@@ -25,7 +25,7 @@ STANDALONE = ROOT / "mcs_standalone"
 # the ledger read-write is a regression of the snapshot/read-only contract.
 LEDGER_WRITERS = {
     "extract.py", "extract_llm.py", "init_data.py", "rollup.py",
-    "run_check.py", "semantic.py", "semantic_drain.py", "mcs_update.py",
+    "run_check.py", "semantic.py", "semantic_drain.py", "mcs_update.py", "update_services.py",
     "project_metadata.py",
     "cross_lists.py", "cloud_backlog.py", "locked_command.py", "mcs_ocr.py",
 }

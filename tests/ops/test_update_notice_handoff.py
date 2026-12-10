@@ -1,0 +1,94 @@
+"""Update notices are handed off before a Hermes gateway restart."""
+import json
+from types import SimpleNamespace
+
+import ledger as ledger_mod
+import notify_flush
+import notify_sender
+import update_services
+
+
+def _notice_db(tmp_path):
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    eid = db.outbox_add("update_notice", None, {
+        "text": "[MCS] 更新を適用しました: v9.9.9",
+        "notice_code": "applied", "tag": "v9.9.9"})
+    db.db.close()
+    return eid
+
+
+def _patch_sender(monkeypatch, result, calls):
+    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_sender, "target", lambda *args: "slack:#ops")
+    monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
+    monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
+
+    def run(*args, **kwargs):
+        calls.append((args, kwargs))
+        return result
+
+    monkeypatch.setattr(notify_sender.subprocess, "run", run)
+
+
+def _restart(monkeypatch, tmp_path, cfg=None):
+    monkeypatch.setattr(update_services, "LEDGER", str(tmp_path / "ledger.db"))
+    restarts = []
+    monkeypatch.setattr(update_services, "_request_gateway_restart",
+                        lambda *args: restarts.append(args) or True)
+    update_services.restart_gateway(cfg or {})
+    return restarts
+
+
+def test_update_notice_is_accepted_before_restart_request(tmp_path, monkeypatch):
+    eid = _notice_db(tmp_path)
+    calls = []
+    _patch_sender(monkeypatch, SimpleNamespace(returncode=0, stdout="", stderr=""), calls)
+
+    restarts = _restart(monkeypatch, tmp_path)
+
+    assert len(calls) == len(restarts) == 1
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    row = db.db.execute("SELECT state,attempts,progress FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    assert row["state"] == "accepted" and row["attempts"] == 1
+    db.db.close()
+
+
+def test_uncertain_update_notice_is_held_once_and_restart_continues(tmp_path, monkeypatch):
+    eid = _notice_db(tmp_path)
+    calls = []
+    _patch_sender(monkeypatch, SimpleNamespace(returncode=1, stdout="", stderr="lost"), calls)
+
+    restarts = _restart(monkeypatch, tmp_path)
+
+    assert len(calls) == len(restarts) == 1
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    row = db.db.execute("SELECT state,attempts,progress FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    progress = json.loads(row["progress"])
+    assert row["state"] == "failed" and row["attempts"] == 0
+    assert progress["hold_reason"] == "send_outcome_unknown"
+    db.db.close()
+
+
+def test_pre_send_failure_keeps_bounded_retry_receipt(tmp_path, monkeypatch):
+    eid = _notice_db(tmp_path)
+    calls = []
+
+    def refused(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise OSError("cannot start")
+
+    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_sender, "target", lambda *args: "slack:#ops")
+    monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
+    monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
+    monkeypatch.setattr(notify_sender.subprocess, "run", refused)
+
+    restarts = _restart(monkeypatch, tmp_path)
+
+    assert len(calls) == len(restarts) == 1
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    row = db.db.execute("SELECT state,attempts,next_try,progress FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    progress = json.loads(row["progress"])
+    assert row["state"] == "failed" and row["attempts"] == 1 and row["next_try"] is not None
+    assert progress["sending"] is None and progress["next"] == 0
+    db.db.close()

@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from contextlib import suppress
 import service_contract  # noqa: E402
+import ledger  # noqa: E402
 import mcs_util  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_discovery  # noqa: E402
@@ -22,6 +23,7 @@ import present_lineworks  # noqa: E402,F401 - restored card presentation
 import local_llm  # noqa: E402,F401 - postcheck model/admission diagnostics
 import llm_admission  # noqa: E402,F401 - postcheck admission diagnostics
 import mcs_restore  # noqa: E402,F401 - existing backup-adoption marker gate
+import restore_evidence  # noqa: E402
 import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
 from mcs_util import REPO
 from service_management import launchd_bootstrap
@@ -30,6 +32,7 @@ from update_lifecycle_context import (
     AGENTS_DIR,
     DATA,
     GIT_LOCK_MIN_AGE_S,
+    LEDGER,
     MARKER_PATH,
     RESTART_BUDGET_S,
     T_LAUNCHCTL,
@@ -293,6 +296,28 @@ def restart_agents(bounce: bool = True) -> list[str]:
     return problems
 
 
+UPDATE_NOTICE_HANDOFF_BUDGET_S = 60
+
+
+def _deliver_update_notices_before_restart() -> None:
+    """Send queued update notices while the pre-restart gateway is still up.
+
+    The updater holds run.lock here, so no collection tick can take one of
+    these notices concurrently. Delivery failures keep the existing outbox
+    retry/unknown-hold receipts; restart must still proceed."""
+    stored = restore_evidence.database_version(LEDGER)
+    loaded = getattr(ledger, "SCHEMA_VERSION", None)
+    if stored is not None and loaded is not None and stored != loaded:
+        return             # schema-crossing update: the post-restart tick owns the notice
+    db = ledger.Ledger(LEDGER)
+    try:
+        notify_flush.flush(db, limit=20,
+                           deadline=time.monotonic() + UPDATE_NOTICE_HANDOFF_BUDGET_S,
+                           kinds=frozenset({"update_notice"}))
+    finally:
+        db.db.close()
+
+
 def restart_gateway(cfg: dict) -> None:
     """Fire-and-forget — a cron-spawned updater is a gateway descendant;
     a synchronous `gateway restart` would wait on ourselves (S12)."""
@@ -303,6 +328,10 @@ def restart_gateway(cfg: dict) -> None:
         except (OSError, ValueError):
             _enqueue_notice("[MCS] 独立プロセスの再起動要求を確認できません。更新状態を確認し、常駐プロセスを再起動してください。", notice_code="standalone_restart_failed")
         return
+    try:
+        _deliver_update_notices_before_restart()
+    except Exception:
+        pass
     if _request_gateway_restart is None \
             or not _request_gateway_restart(DATA, AGENTS_DIR, _uid()):
         _enqueue_notice("[MCS] gatewayの再起動要求を保存・起動できません。更新記録と稼働プロセスを確認してください。", notice_code="gateway_restart_failed")
