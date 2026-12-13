@@ -206,8 +206,10 @@ def test_digest_sealed_intent_not_merged(led):
     _dispatch(led, ev)                        # sealed
     # a new digest member must NOT fold into the sealed intent
     import signal_notices
-    added, merged = signal_notices._digest_add(
-        led, "sig-y", NOW, {"notify_cooldown_d": 0.0}, 24)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        added, merged = signal_notices._digest_add(
+            led, "sig-y", NOW, {"notify_cooldown_d": 0.0}, 24)
     assert added == 1 and not merged
     rows = led.db.execute(
         "SELECT payload FROM notify_outbox WHERE kind='signal' "

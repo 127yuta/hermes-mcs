@@ -70,6 +70,7 @@ def _msg(led, mid, pid=1, parent=None, body="本文", ts=None,
 
 def _intent(led, kind="new_messages", pid=1, payload=None):
     payload = payload or {"message_ids": [100, 101]}
+    led.db.commit()
     eid = led.outbox_add(kind, pid, payload)
     return led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
                           (eid,)).fetchone()
