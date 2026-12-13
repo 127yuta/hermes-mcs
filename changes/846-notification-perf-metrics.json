@@ -5,6 +5,7 @@
   "upgrade": "設定の変更は不要です。通常の更新が適用された後の実行から記録します。",
   "details": [
     "患者集約の詳細走査で未確認となった対象と、同時に別の接続が書き込んだ場合の再検査の扱いは維持します。",
+    "同じ失効済み集約が時間切れを繰り返しても後続の候補に順番が回るように、再構築順を詳細走査の再開位置から独立させます。旧形式の走査カーソルをそのまま読み、最初の再構築は従来の順を使います。",
     "実行結果の stage_elapsed_s に derive_work_deadline、derive_rule_scope、derive_input_fingerprint、derive_medication_setup、derive_rollup_selection を記録します。",
     "data/health_watch_status.json の auto_repair.drain_elapsed_s は、自動修復の処理を開始した回にだけ記録します。自動修復の再開位置を管理するファイルの形式は変わりません。",
     "data/health.json の notify.incomplete_parts.observation.elapsed_s は集計が正常に終わった回にも記録します。",

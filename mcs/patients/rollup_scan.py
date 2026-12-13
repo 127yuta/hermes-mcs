@@ -129,14 +129,7 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
             # consumed the slice or was already cut off, so one slow input cannot pin the cursor.
             interrupted = ids[current]
             step = checked == expiry_dirty or interrupted in stalled
-            if step:
-                advance = current + 1
-                # Rotate queued rebuilds once no detail checks remain ahead.
-                if ids[0] in expiry_dirty and all(pid in expiry_dirty for pid in ids[advance:]):
-                    advance = 1
-                next_project_id = ids[advance % len(ids)]
-            else:
-                next_project_id = interrupted
+            next_project_id = ids[(current + 1) % len(ids)] if step else interrupted
         hold(set(ids) - checked, "deadline")
         if expiry_dirty and db.execute("PRAGMA data_version").fetchone()[0] != version:
             latest_ids = set(_rollup_patient_ids(db))
@@ -183,6 +176,11 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
 
 
 def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commit_deadline=None):
+    """Persist scan and rebuild ordering hints together within the cursor write budget.
+
+    The v1 cursor keeps ``next``/``stalled`` and adds optional ``rebuild_after``.
+    Old cursors use scan order on the first run; old readers ignore the new key.
+    """
     import collection_stages
     db = ledger.db
     if db.in_transaction:
@@ -196,15 +194,27 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
     raw = stored.get("stalled") if isinstance(stored.get("stalled"), list) else []
     prior = {item[0]: item[1] for item in raw
              if isinstance(item, list) and len(item) == 2 and all(type(v) is int for v in item) and item[1] > 0}
-    scan = scan_dirty_projects(ledger, now=now, cfg=cfg, deadline=deadline, start_id=stored.get("next"),
+    scan_start = stored.get("next")
+    scan = scan_dirty_projects(ledger, now=now, cfg=cfg, deadline=deadline, start_id=scan_start,
                                stalled=prior, expiry_first=deadline is not None)
     stalled = {pid: n for pid, n in prior.items() if pid in scan.unknown_deadline}
     if scan.interrupted is not None:
         stalled[scan.interrupted] = prior.get(scan.interrupted, 0) + 1
     scan = replace(scan, deadline_streak=max(stalled.values(), default=0))
-    if scan.next_project_id is None:
+    if scan.next_project_id is None and not scan.dirty:
         return scan
-    content = json.dumps({"next": scan.next_project_id, "stalled": sorted([pid, n] for pid, n in stalled.items())})
+    next_scan = scan.next_project_id
+    if next_scan is None and type(scan_start) is int:
+        next_scan = scan_start
+    cursor = {"next": next_scan, "stalled": sorted([pid, n] for pid, n in stalled.items())}
+    rebuild_after = stored.get("rebuild_after")
+    if type(rebuild_after) is int:
+        scan = replace(scan, dirty=tuple(sorted(scan.dirty, key=lambda pid: (pid <= rebuild_after, pid))))
+        cursor["rebuild_after"] = rebuild_after
+    if scan.dirty:
+        # Advance past the first candidate offered, even if its rebuild times out.
+        cursor["rebuild_after"] = scan.dirty[0]
+    content = json.dumps(cursor)
     previous_wait = None
     try:
         rollup_source_pages._check_deadline(commit_deadline)
