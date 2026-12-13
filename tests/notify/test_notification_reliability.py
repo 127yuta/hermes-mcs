@@ -25,7 +25,7 @@ def text_world(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(notify_flush.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(notify_flush.time, "time", lambda: 1_790_000_000.0)
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: sys.executable)
     monkeypatch.setattr(notify_sender, 'target', lambda *args: "synthetic")
     monkeypatch.setattr(notify_sender, 'send_argv', lambda *args, kind=None: ["hermes", "send"])

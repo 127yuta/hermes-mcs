@@ -189,7 +189,11 @@ def run(home: str, cfg: dict, now: float, *, min_interval_s=PASS_INTERVAL_S) -> 
         db = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=rw", timeout=30, uri=True)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=30000")
-        repair, cursor = _drain(db, cfg, now, state)
+        started = time.perf_counter()
+        try:
+            repair, cursor = _drain(db, cfg, now, state)
+        finally:
+            result["drain_elapsed_s"] = round(time.perf_counter() - started, 6)
         state.update(last_run_at=now, cursor=cursor, last_result=repair)
         try:
             _save_state(home, state)
@@ -197,7 +201,7 @@ def run(home: str, cfg: dict, now: float, *, min_interval_s=PASS_INTERVAL_S) -> 
             return {**result, "enabled": True, "reason": "state_persist_failed",
                     "last_result": repair}
         action = {"action": "tracking_ack_repair", **repair}
-        return {"enabled": True, "actions": [action], "last_result": repair}
+        return {**result, "enabled": True, "actions": [action], "last_result": repair}
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
         return {**result, "enabled": True, "reason": "repair_unverified"}
     finally:

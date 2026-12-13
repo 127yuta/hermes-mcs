@@ -51,6 +51,7 @@ import homecare_recipient_schedules
 import homecare_report_favorites
 import homecare_series
 import homecare_sessions
+import homecare_stats
 import homecare_suggestions as suggestions
 import homecare_urgent
 
@@ -99,6 +100,11 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
         if sub_route:
             return registry.module(module).api.read(db, sub_route, params, registry=registry)
         raise ValueError("bad_request")
+
+
+def _read_stats(db, params, ctx):
+    day = params.get("day") or None
+    return homecare_stats.overview(db, ctx.registry, today=day)
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
@@ -221,10 +227,15 @@ def _read_visit_move_preview(db, params, ctx):
     if not records.calendar_date(day):
         raise ValueError("bad_request")
     staff = params.get("staff_id")
-    try:
-        staff = int(staff) if staff not in (None, "", "none") else row["staff_id"]
-    except (TypeError, ValueError):
-        raise ValueError("bad_request") from None
+    if staff is None:
+        staff = row["staff_id"]  # 引数がないときだけ現在の担当。空は「担当なし」で判定する
+    elif staff in ("", "none"):
+        staff = None
+    else:
+        try:
+            staff = int(staff)
+        except (TypeError, ValueError):
+            raise ValueError("bad_request") from None
     start_time = params.get("start_time")
     if start_time in (None, ""):
         start_time = row["start_time"]
@@ -468,6 +479,7 @@ def _read_link_candidates(db, params, ctx):
 
 
 READS = {
+    "stats": homecare_registry.read(_read_stats),
     "settings": homecare_registry.read(_read_settings),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule),
     "meetings": homecare_registry.read(_read_meetings),
