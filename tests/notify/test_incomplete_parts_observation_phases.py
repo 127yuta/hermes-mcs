@@ -538,6 +538,22 @@ def test_report_observation_marks_a_depleted_entry_budget(db, monkeypatch):
     assert calls == []
 
 
+def test_report_observation_records_elapsed_time_on_completion(db, monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr(health_report, "time", clock)
+    original = notify_tracking_ack.receipt_targets
+
+    def read_targets(*args, **kwargs):
+        clock.advance(0.125)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(notify_tracking_ack, "receipt_targets", read_targets)
+    report = health_report.incomplete_parts_health(db, NOW, SLACK, seconds=1.0)
+    assert report["status"] == "recorded" and report["total"] == 0
+    assert report["observation"]["stop"] == "complete"
+    assert report["observation"]["elapsed_s"] == 0.125
+
+
 def test_report_observation_marks_the_aggregation_phase_on_overrun(db, monkeypatch):
     """An overrun inside receipt_targets is caught at its post-step boundary
     check and recorded as phase=receipt_targets (the operation active when

@@ -175,6 +175,7 @@ def test_real_scan_timeout_preserves_time_to_rebuild_confirmed_dirty(tmp_path, m
             current_ledger.artifact_add(rollup_builder.KIND, "synthetic", project_id=project_id)
 
         monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
+        monkeypatch.setattr(rollup_scan, "_expired_rollup_projects", lambda *a: set())
         monkeypatch.setattr(rollup, "rebuild", rebuild)
         result = {"errors": []}
         run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)

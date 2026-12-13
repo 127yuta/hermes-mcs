@@ -315,6 +315,8 @@ LINE WORKSアダプターは起動中ずっと送信ロックを持つため、�
 
 計画ファイルは0600で保存します。適用は停止証跡・更新/実行ロック・計画と現在状態の一致を確認し、
 変更前のDBを検証付きで退避してから、対象通知を取消状態（`suppressed`）へ変更します。
+バックアップの復元を採用した環境では `data/restore_pending.json` が残り、
+配送の保留を片付けても、通常の取消の適用は `lifecycle_operation_pending` で拒否され続けます。
 退避先は`data/backups/op-notification_cancel-*.db`です。台帳2つ分と空き容量の下限を合わせた空きがないときは、何も変えずに`backup_disk_low`で止まります。
 取消を記録した実行の退避は、作成から7日を過ぎると日次の保守が自動で消します。取消を記録する前に止まった実行の退避は自動では消えません。
 配送済み・未送信という事実の認定は行いません。集計の終端specは削除せず退避し、
@@ -358,7 +360,7 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 `action: retire_operational_alert`・`delivery_outcome: unknown`・
 `residual: orphan_delivery_unproven` が記録され、リモート投稿の取消・
 削除・子プロセス停止は行いません。復元後の再照合で同じ保留理由の通知が
-新たに見つかった場合も、この経路で個別に確認・適用します。
+新たに見つかっても、`data/restore_pending.json` が残っている間はこの経路で取り下げられません。
 
 
 ## OCR警報の運用受付と本文未回収

@@ -4,10 +4,12 @@ from datetime import datetime
 import json
 import cloud_inference
 import sqlite3
+import time
 
 import pytest
 
 import rollup
+import rollup_scan
 import site_time
 import rollup_source_pages
 import rollup_request_replies
@@ -33,6 +35,32 @@ def _race(ledger, monkeypatch, change):
         return result
 
     monkeypatch.setattr(rollup, 'build_rollup', concurrent)
+
+
+def test_rotated_rebuild_still_rechecks_source_before_publication(tmp_path, monkeypatch):
+    with closing(_seed(tmp_path)) as ledger:
+        ledger.ensure_patient(2)
+        rollup.rebuild(ledger, 1)
+        rollup.rebuild(ledger, 2)
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.valid_until',0) "
+                              "WHERE kind=?", (rollup_builder.KIND,))
+        before = _cached(ledger.db)
+        deadline = time.monotonic() + 10
+        first = rollup_scan.scan_fair_dirty_projects(ledger, deadline=deadline)
+        assert first.dirty == (1, 2)
+        # Keep the detailed scan starting at 1. The rebuild cursor alone moves 2 to the front.
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET content=json_set(content,'$.next',1) "
+                              "WHERE kind='patient_walk_cursor_v1'")
+        second = rollup_scan.scan_fair_dirty_projects(ledger, deadline=deadline)
+        assert second.dirty == (2, 1)
+        _race(ledger, monkeypatch, lambda other: other.execute(
+            "UPDATE patients SET patient_name='合成の変更' WHERE project_id=2"))
+        changed = []
+        assert rollup.rebuild_many(ledger, second.dirty[:1], deadline=deadline, source_changed=changed) == 0
+        assert changed == [2] and _cached(ledger.db) == before
+        assert not ledger.db.in_transaction
 
 
 class _ArtifactSelectionReader:

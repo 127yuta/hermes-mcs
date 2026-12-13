@@ -72,7 +72,7 @@ def test_update_notice_waiter_rechecks_restart_and_sends_once_after_verify(
         "text": "[MCS] 更新を適用しました: v9.9.9",
         "notice_code": "applied", "tag": "v9.9.9"})
     calls = []
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
     monkeypatch.setattr(mcs_util, "hermes_exe", lambda cfg: sys.executable)
     monkeypatch.setattr(notify_sender, "target", lambda *args: "synthetic")
     monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
@@ -113,7 +113,7 @@ def test_text_send_rechecks_restart_before_inflight_or_spawning(tmp_path, monkey
     eid = ledger.outbox_add("update_notice", None, {
         "text": "[MCS] 更新を適用しました: v9.9.9",
         "notice_code": "applied", "tag": "v9.9.9"})
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
     monkeypatch.setattr(notify_sender, "target", lambda *args: "synthetic")
     monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
     monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))

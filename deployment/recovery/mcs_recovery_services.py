@@ -445,7 +445,7 @@ def _notify(text):
             system = cfg.get("notify_system_target")
             patient = patient.strip() if isinstance(patient, str) else ''
             system = system.strip() if isinstance(system, str) else ''
-            if system == 'off':
+            if not system or system == 'off':
                 return
             if patient == 'off':
                 patient = ''
@@ -470,13 +470,11 @@ def _notify(text):
                         and _channel_target(p, cfg) in (None, destination)
                         for p in patients)):
                     return
-            target = system or patient
             python = os.path.join(mcs_recovery_core.HOME, "venv", "bin", "python3")
             entry = os.path.join(mcs_recovery_core.REPO, "mcs_standalone", "__main__.py")
-            if isinstance(target, str) and os.access(python, os.X_OK) \
-                    and os.path.isfile(entry) and not target.startswith("lineworks:"):
+            if os.access(python, os.X_OK) and os.path.isfile(entry) and not system.startswith("lineworks:"):
                 proc = subprocess.Popen(
-                    [python, entry, "send", "--to", target.strip(), "--quiet"],
+                    [python, entry, "send", "--to", system, "--quiet"],
                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, close_fds=True,
                     start_new_session=True)
