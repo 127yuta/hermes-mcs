@@ -362,8 +362,10 @@ def _savepoint(db):
     db.execute("RELEASE coop_post")
 
 
-def _apply_or_failure(db, registry, patient_id, parsed, source, now):
+def _apply_or_failure(db, registry, patient_id, parsed, source, now, blocked_thread_request=False):
     """``(case_id, None)`` once the post is applied, or ``(None, error name)`` with none of its writes kept."""
+    if blocked_thread_request:
+        return None, "UnimportedThreadRequest"
     try:
         with _savepoint(db):
             return _apply_linked_event(db, registry, patient_id, parsed, source, now), None
@@ -709,7 +711,7 @@ def _relink_unlinked(db, registry, rooms, now, limit=RELINK_LIMIT):
     return relinked
 
 
-def _import_post(db, registry, rooms, row, parsed, now):
+def _import_post(db, registry, rooms, row, parsed, now, blocked_thread_request=False):
     """Record one template post and apply it to its patient's ledger; returns the stored match state."""
     patient_id = rooms.get(row["project_id"])
     source = {"project_id": row["project_id"], "message_id": row["message_id"],
@@ -722,7 +724,8 @@ def _import_post(db, registry, rooms, row, parsed, now):
         # post queues behind them instead of overtaking request → answer order
         patient_id = None
     if patient_id is not None and parsed["event_kind"] != "settlement_confirmation":
-        case_id, error = _apply_or_failure(db, registry, patient_id, parsed, source, now)
+        case_id, error = _apply_or_failure(db, registry, patient_id, parsed, source, now,
+                                           blocked_thread_request=blocked_thread_request)
     if parsed["event_kind"] == "settlement_confirmation":
         stored_patient_id, match_state = None, "not_patient"
     else:
@@ -738,33 +741,33 @@ def _import_post(db, registry, rooms, row, parsed, now):
     return match_state
 
 
-def _thread_request_not_imported(ledger_db, homecare_db, row, parsed, last_seq, legacy_cursor, boundary):
+def _thread_request_state(ledger_db, homecare_db, row, parsed, last_seq, legacy_cursor, boundary):
     if parsed["event_kind"] not in ("availability", "report", "urgent"):
-        return False
+        return "clear"
     parent_id = row["parent_id"]
     if type(parent_id) is not int or parent_id <= 0:
-        return False
+        return "clear"
     if homecare_db.execute(
             "SELECT 1 FROM pharmacy_cooperation_events WHERE project_id=? AND message_id=?",
             (row["project_id"], parent_id)).fetchone():
-        return False
+        return "clear"
     if homecare_db.execute(
             "SELECT 1 FROM pharmacy_cooperation_pending_messages WHERE project_id=? AND message_id=?",
             (row["project_id"], parent_id)).fetchone():
-        return True
+        return "wait"
     parent_rows = _messages_by_ids(ledger_db, [parent_id])
     if not parent_rows:
-        return True
+        return "wait"
     parent = parent_rows[0]
     if _body_acquisition_pending(parent):
-        return True
+        return "wait"
     parent_parsed = parse_message(parent["body_text"] or "")
     if parent_parsed is None or parent_parsed["event_kind"] != "request":
-        return False
+        return "clear"
     acquired = ledger_db.execute("SELECT seq FROM message_acquisition WHERE message_id=?", (parent_id,)).fetchone()
     if acquired is not None:
-        return acquired[0] > last_seq
-    return legacy_cursor < parent_id <= boundary
+        return "wait" if acquired[0] > last_seq else "stale"
+    return "wait" if legacy_cursor < parent_id <= boundary else "stale"
 
 
 def _body_acquisition_pending(row):
@@ -876,7 +879,8 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
                 if parsed is None:
                     _clear_pending_message(homecare_db, row["message_id"])
                     continue
-                if _thread_request_not_imported(ledger_db, homecare_db, row, parsed, last_seq, legacy_cursor, boundary):
+                thread_state = _thread_request_state(ledger_db, homecare_db, row, parsed, last_seq, legacy_cursor, boundary)
+                if thread_state == "wait":
                     _mark_pending_message(homecare_db, row, now)
                     pending += 1
                     continue
@@ -892,7 +896,8 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
                     continue
                 _clear_pending_message(homecare_db, row["message_id"])
                 with _savepoint(homecare_db):
-                    match_state = _import_post(homecare_db, registry, rooms, row, parsed, now)
+                    match_state = _import_post(homecare_db, registry, rooms, row, parsed, now,
+                                               blocked_thread_request=thread_state == "stale")
             except Exception as error:  # e.g. a post without a room id cannot even be recorded as an event
                 system_audit(homecare_db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.import_failed",
                              row["message_id"], None, {"error": type(error).__name__},

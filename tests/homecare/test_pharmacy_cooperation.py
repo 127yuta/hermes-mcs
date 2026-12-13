@@ -1131,22 +1131,27 @@ def test_threaded_answer_to_a_reposted_request_updates_that_request_case(db, led
     assert event["parent_id"] == 3 and event["case_id"] == first["case_id"] and event["match_state"] == "linked"
 
 
-def test_reply_to_an_edited_request_does_not_block_newer_posts_when_the_parent_was_scanned(db, ledger):
+def test_reply_to_an_edited_request_does_not_update_another_case_or_block_newer_posts(db, ledger):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])
     links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
-    add_message(ledger, 1, 11, "合成の雑談です")
+    add_message(ledger, 1, 11, REQUEST)
+    add_message(ledger, 2, 11, "合成の雑談です")
     first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
-    assert first["done"] == 1 and first["imported"] == 0
+    assert first["done"] == 2 and first["imported"] == 1
 
-    ledger.execute("UPDATE messages SET body_text=? WHERE message_id=1", (REQUEST,))
-    add_message(ledger, 2, 11, ACCEPT, parent_id=1)
-    add_message(ledger, 3, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
+    ledger.execute("UPDATE messages SET body_text=? WHERE message_id=2", (REQUEST,))
+    add_message(ledger, 3, 11, ACCEPT, parent_id=2)
+    add_message(ledger, 4, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
 
     second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
 
-    assert second["pending"] == 0 and second["imported"] == 2
-    assert db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=3").fetchone() is not None
+    assert second["pending"] == 0 and second["imported"] == 2 and second["unlinked"] == 1
+    cases = sorted(cooperation.list_cases(db, patient_id=row["patient_id"]), key=lambda case: case["case_id"])
+    assert len(cases) == 2 and all(case["status"] == "requested" for case in cases)
+    event = db.execute("SELECT case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=3").fetchone()
+    assert event["case_id"] is None and event["match_state"] == "unlinked"
+    assert db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=4").fetchone() is not None
 
 
 def test_report_threaded_under_an_urgent_notice_does_not_complete_a_case(db, ledger):
