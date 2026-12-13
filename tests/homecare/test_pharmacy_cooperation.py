@@ -1089,3 +1089,43 @@ def test_backfilled_lower_message_ids_are_imported_in_acquisition_order(db, ledg
     assert second["last_message_id"] == 50 and second["left"] == 0
     assert len(cooperation.list_cases(db, patient_id=row["patient_id"])) == 2
     assert db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=50").fetchone() is not None
+
+
+def test_threaded_report_backfilled_before_its_request_waits_for_the_request_case(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 100, 11, REPORT, posted_at="2028-01-04T11:00:00+09:00", parent_id=50)
+    add_message(ledger, 50, 11, REQUEST, posted_at="2028-01-03T10:00:00+09:00")
+
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+
+    assert first["imported"] == 1 and first["pending"] == 1
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 1 and cases[0]["status"] == "requested"
+
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+
+    assert second["imported"] == 1 and second["pending"] == 0
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 1 and cases[0]["status"] == "reported"
+    assert [event["message_id"] for event in cooperation.events_for_case(db, cases[0]["case_id"])] == [50, 100]
+
+
+def test_threaded_answer_to_a_reposted_request_updates_that_request_case(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, REQUEST)
+    add_message(ledger, 2, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
+    add_message(ledger, 3, 11, REQUEST, posted_at="2028-01-03T10:05:00+09:00")
+    add_message(ledger, 4, 11, ACCEPT, parent_id=3)
+
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+
+    assert outcome["imported"] == 4 and outcome["unlinked"] == 0
+    first, second = sorted(cooperation.list_cases(db, patient_id=row["patient_id"]), key=lambda case: case["case_id"])
+    assert first["status"] == "accepted" and first["response_message_id"] == 4
+    assert second["status"] == "requested" and second["response_message_id"] is None
+    event = db.execute("SELECT parent_id,case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=4").fetchone()
+    assert event["parent_id"] == 3 and event["case_id"] == first["case_id"] and event["match_state"] == "linked"

@@ -498,6 +498,14 @@ def _response_case(db, patient_id, statuses, source):
             row.get("request_message_id"), row.get("response_message_id"), row.get("report_message_id")}]
         if len(matches) == 1:
             return matches[0]
+        case_ids = [row["case_id"] for row in rows]
+        marks = ",".join("?" for _ in case_ids)
+        event_cases = [event_row[0] for event_row in db.execute(
+            "SELECT DISTINCT case_id FROM pharmacy_cooperation_events "
+            f"WHERE project_id=? AND message_id=? AND case_id IN ({marks})",
+            (source.get("project_id"), parent_id, *case_ids))]
+        if len(event_cases) == 1:
+            return next(row for row in rows if row["case_id"] == event_cases[0])
     raise AmbiguousOpenCase("ambiguous_open_case")
 
 
@@ -663,7 +671,7 @@ def _relink_unlinked(db, registry, rooms, now, limit=RELINK_LIMIT):
 
     Only events in a room that is now a confirmed patient room are read, so posts in rooms that stay unlinked never
     crowd out the ones that can be applied. Only the internal association columns change; the trigger keeps the
-    copied post itself immutable. The ascending order preserves request → answer → report transitions.
+    copied post itself immutable. Threaded responses stay pending until their request has been imported.
     An event that names its patient but stays ``unlinked`` could not be applied; it waits for a person, not a retry.
     """
     if not rooms:
@@ -730,6 +738,26 @@ def _import_post(db, registry, rooms, row, parsed, now):
     return match_state
 
 
+def _thread_request_not_imported(ledger_db, homecare_db, row, parsed):
+    if parsed["event_kind"] not in ("availability", "report", "urgent"):
+        return False
+    parent_id = row["parent_id"]
+    if type(parent_id) is not int or parent_id <= 0:
+        return False
+    if homecare_db.execute(
+            "SELECT 1 FROM pharmacy_cooperation_events WHERE project_id=? AND message_id=?",
+            (row["project_id"], parent_id)).fetchone():
+        return False
+    parent_rows = _messages_by_ids(ledger_db, [parent_id])
+    if not parent_rows:
+        return True
+    parent = parent_rows[0]
+    if _body_acquisition_pending(parent):
+        return True
+    parent_parsed = parse_message(parent["body_text"] or "")
+    return parent_parsed is not None and parent_parsed["event_kind"] == "request"
+
+
 def _body_acquisition_pending(row):
     """Whether this ledger row may still be replaced by its complete body.
 
@@ -739,7 +767,7 @@ def _body_acquisition_pending(row):
     return state == "snippet" or (state == "unknown" and bool(row["parent_id"]))
 
 
-def _mark_pending_body(homecare_db, row, now):
+def _mark_pending_message(homecare_db, row, now):
     homecare_db.execute(
         "INSERT INTO pharmacy_cooperation_pending_messages(message_id,project_id,first_seen_at,last_seen_at) "
         "VALUES(?,?,?,?) ON CONFLICT(message_id) DO UPDATE SET "
@@ -747,7 +775,7 @@ def _mark_pending_body(homecare_db, row, now):
         (row["message_id"], row["project_id"], now, now))
 
 
-def _clear_pending_body(homecare_db, message_id):
+def _clear_pending_message(homecare_db, message_id):
     homecare_db.execute("DELETE FROM pharmacy_cooperation_pending_messages WHERE message_id=?", (message_id,))
 
 
@@ -768,8 +796,9 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
 
     Patient association uses only the human-confirmed patient-room link in the home-care ledger. Posts in
     unlinked or shared rooms are preserved as unlinked events for review rather than guessed from names.
-    Snippets and not-yet-fetched reply bodies are kept as id-only pending rows and retried when acquisition
-    upgrades them: a partial template is never imported as if complete, and the checkpoint cannot skip it.
+    Snippets, not-yet-fetched reply bodies, and threaded responses whose request has not been imported are kept
+    as id-only pending rows and retried when acquisition or a later scan supplies the missing predecessor:
+    a partial or causally early template is never imported as if complete, and the checkpoint cannot skip it.
     Each post is isolated, so one that cannot be stored or applied never holds the checkpoint back.
     """
     now = time.time() if now is None else now
@@ -817,38 +846,42 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
         relinked = _relink_unlinked(homecare_db, registry, rooms, now)
         seen_pending = {row["message_id"] for row in pending_rows}
         for missing in set(pending_ids) - seen_pending:
-            _clear_pending_body(homecare_db, missing)
+            _clear_pending_message(homecare_db, missing)
         blocked_projects = set()
         for row in rows:
             if homecare_db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=?",
                                    (row["message_id"],)).fetchone():
-                _clear_pending_body(homecare_db, row["message_id"])
+                _clear_pending_message(homecare_db, row["message_id"])
                 continue
             if _body_acquisition_pending(row):
-                _mark_pending_body(homecare_db, row, now)
+                _mark_pending_message(homecare_db, row, now)
                 blocked_projects.add(row["project_id"])
                 pending += 1
                 continue
             try:
                 body_text = row["body_text"] or ""
                 if not any(marker in body_text for marker in _MARKERS):
-                    _clear_pending_body(homecare_db, row["message_id"])
+                    _clear_pending_message(homecare_db, row["message_id"])
                     continue
                 parsed = parse_message(body_text)
                 if parsed is None:
-                    _clear_pending_body(homecare_db, row["message_id"])
+                    _clear_pending_message(homecare_db, row["message_id"])
+                    continue
+                if _thread_request_not_imported(ledger_db, homecare_db, row, parsed):
+                    _mark_pending_message(homecare_db, row, now)
+                    pending += 1
                     continue
                 earlier_pending = row["project_id"] in blocked_projects or homecare_db.execute(
                     "SELECT 1 FROM pharmacy_cooperation_pending_messages WHERE project_id=? AND message_id<? LIMIT 1",
                     (row["project_id"], row["message_id"])).fetchone() is not None
                 if earlier_pending:
                     # A template whose own body is complete still waits behind an older
-                    # incomplete body in the same room; request → answer order cannot
+                    # unresolved predecessor in the same room; request → answer order cannot
                     # be reconstructed if the newer one overtakes it.
-                    _mark_pending_body(homecare_db, row, now)
+                    _mark_pending_message(homecare_db, row, now)
                     pending += 1
                     continue
-                _clear_pending_body(homecare_db, row["message_id"])
+                _clear_pending_message(homecare_db, row["message_id"])
                 with _savepoint(homecare_db):
                     match_state = _import_post(homecare_db, registry, rooms, row, parsed, now)
             except Exception as error:  # e.g. a post without a room id cannot even be recorded as an event
