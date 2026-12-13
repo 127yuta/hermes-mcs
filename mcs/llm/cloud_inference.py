@@ -242,11 +242,17 @@ class CloudInferenceUnit:
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
             if resolved is None:
+                # Patient work distributes per patient (project_id is the patient on this
+                # route), everything else per unit: a stable key, so a retried or
+                # recovered unit always re-resolves to its own provider.
                 resolved, _ = cloud_profile_contract.resolve_profile(
-                    cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True)
+                    cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True,
+                    distribution_key=((route, project_id) if route == "patient_context"
+                                      else (route, unit_key)))
             if resolved is not None and resolved["provider"] != settings["provider"]:
-                # Another provider took over for a stopped one (resolve_profile): the unit sends
-                # under that provider's own contract, settings and key, as a pinned unit does.
+                # Another provider took over for a stopped one or leads this unit's
+                # distribution (resolve_profile): the unit sends under that provider's
+                # own contract, settings and key, as a pinned unit does.
                 pin = cloud_profile_contract.route_contract(raw_cfg, resolved, route=route, purpose=purpose, root=HOME)
                 if pin is None:
                     raise CloudFallback("cloud_profile_invalid")
@@ -863,7 +869,7 @@ def _context_local_request(ledger, cfg, prompt, *, project_id, message_id, unit_
         settings = resolve_cloud_settings(cfg)
         selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route='patient_context', purpose='patient_context', root=HOME,
-            ledger=ledger, ordered=True)
+            ledger=ledger, ordered=True, distribution_key=('patient_context', project_id))
         if selection is None:
             raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
         tokens = cloud_policy.selection_max_tokens(selection)
@@ -916,7 +922,8 @@ def guard_reextract_local(ledger, cfg, prompt, *, project_id, message_id, unit_k
             message_id=message_id, unit_key=unit_key)
         settings = resolve_cloud_settings(cfg)
         selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route='reextract', purpose='backlog', root=HOME, ledger=ledger, ordered=True)
+            cfg, route='reextract', purpose='backlog', root=HOME, ledger=ledger, ordered=True,
+            distribution_key=('reextract', unit_key))
         if selection is None:
             raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
         tokens = cloud_policy.selection_max_tokens(selection)

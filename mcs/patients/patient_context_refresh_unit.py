@@ -764,7 +764,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     if cloud_settings is not None:
         cloud_selection, errors = cloud_profile_contract.resolve_runtime_profile(
             cfg, route="patient_context", purpose="patient_context",
-            root=extract_llm.HOME, ledger=ledger)
+            root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
         if errors or cloud_selection is None:
             return None, {"status": "deferred", "done": 0,
                           "reason": "patient_context_cloud_deferred:profile_invalid", **stats}

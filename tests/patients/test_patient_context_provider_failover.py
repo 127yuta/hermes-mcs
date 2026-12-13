@@ -24,10 +24,11 @@ def failover(monkeypatch):
     stopped = [False]
     original = cloud_profile_contract.resolve_profile
 
-    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False):
+    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False, distribution_key=None):
         if stopped[0] and ordered and ledger is not None:
             return original(_STAND_IN, route=route, purpose=purpose)
-        return original(cfg, route=route, purpose=purpose, root=root, ledger=ledger, ordered=ordered)
+        return original(cfg, route=route, purpose=purpose, root=root, ledger=ledger, ordered=ordered,
+                        distribution_key=distribution_key)
     monkeypatch.setattr(cloud_profile_contract, "resolve_profile", resolve)
     import cloud_policy
     # The stand-in is judged under its own settings, which read its own (synthetic) key.

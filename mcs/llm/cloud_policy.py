@@ -496,8 +496,14 @@ def send_stops(cfg, root=None, *, now=None):
 # A provider's own spending caps (``cloud_llm.provider_budgets``) hold only that provider. The
 # shared caps (daily, monthly, window) hold every provider alike and never fail over.
 PROVIDER_CAP_STOPS = frozenset({"provider_daily_cap", "provider_monthly_cap"})
+# The failure classes of one provider's own circuit: its transient outages and contract
+# violations. The provider-neutral circuit (pricing faults, rows predating the split) holds
+# every provider alike; the takeover scan itself refuses each candidate those global stops
+# hold, so a shared outage never fails over.
+PROVIDER_CIRCUIT_STOPS = frozenset({"transport", "timeout", "http_429", "http_529", "http_5xx",
+                                    "contract_error", "circuit_open"})
 # Every stop that moves new work to another provider under ``provider: auto``.
-FAILOVER_STOPS = ACCOUNT_STOPS | PROVIDER_CAP_STOPS
+FAILOVER_STOPS = ACCOUNT_STOPS | PROVIDER_CAP_STOPS | PROVIDER_CIRCUIT_STOPS
 
 # The send-block codes refusal_code names more precisely; every other code is already final.
 REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"}) | FAILOVER_STOPS
@@ -695,6 +701,10 @@ def global_block_reason(ledger, *, model=MODEL):
     if circuit_open(ledger, kind="cloud_circuit"):
         return _circuit_state(ledger, kind="cloud_circuit").get("failure_class") or "circuit_open"
     provider = model_provider(model)
+    if provider is not None and circuit_open(ledger, kind="cloud_circuit", provider=provider):
+        # The model's own provider cooled down alone: new work may move to another
+        # provider (FAILOVER_STOPS), while a pinned unit waits its provider out.
+        return _circuit_state(ledger, kind="cloud_circuit", provider=provider).get("failure_class") or "circuit_open"
     reason = provider_stop_reason(ledger, provider) if provider is not None else None
     if reason:
         return reason

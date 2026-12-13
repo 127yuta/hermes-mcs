@@ -91,11 +91,16 @@ def _circuit_failure_class(error) -> str | None:
     return None
 
 
-def _circuit_state(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND) -> dict:
+def _circuit_state(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, provider=None) -> dict:
+    # The cloud circuit is keyed per provider in ``model``: the empty key is the
+    # provider-neutral circuit (pricing faults and every row written before the
+    # split). A provider's own transient/contract failures never share one circuit.
+    scope = "AND model=?" if kind == "cloud_circuit" else ""
+    args = (kind, provider or "") if kind == "cloud_circuit" else (kind,)
     row = ledger.db.execute(
         "SELECT content,created_at FROM artifacts WHERE kind=? AND project_id IS NULL "
-        "AND message_id IS NULL ORDER BY artifact_id DESC LIMIT 1",
-        (kind,)).fetchone()
+        "AND message_id IS NULL " + scope + " ORDER BY artifact_id DESC LIMIT 1",
+        args).fetchone()
     if row is None:
         return {"consecutive_failures": 0, "open_until": 0.0,
                 "failure_class": None, "trips": 0}
@@ -140,7 +145,7 @@ def _circuit_is_open(state: dict, now: float) -> bool:
     return float(state.get("open_until", 0.0)) > now
 
 
-def _write_circuit_state(ledger, state: dict, now: float, *, kind=_CIRCUIT_ARTIFACT_KIND) -> None:
+def _write_circuit_state(ledger, state: dict, now: float, *, kind=_CIRCUIT_ARTIFACT_KIND, provider=None) -> None:
     payload = {
         "consecutive_failures": int(state["consecutive_failures"]),
         "open_until": float(state["open_until"]),
@@ -154,18 +159,19 @@ def _write_circuit_state(ledger, state: dict, now: float, *, kind=_CIRCUIT_ARTIF
         kind,
         json.dumps(payload, ensure_ascii=False, separators=(",", ":"),
                    allow_nan=False),
-        model="jev" if kind == _CIRCUIT_ARTIFACT_KIND else "",  # circuit row is provider-neutral
+        model="jev" if kind == _CIRCUIT_ARTIFACT_KIND else (provider or ""),
         meta={"state": "open" if payload["open_until"] > now else "closed"},
     )
 
 
-def circuit_open(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND) -> bool:
+def circuit_open(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, provider=None) -> bool:
     """Return whether the durable Jev circuit is within its cooldown."""
     current = _circuit_now(now)
-    return _circuit_is_open(_circuit_state(ledger, current, kind=kind), current)
+    return _circuit_is_open(_circuit_state(ledger, current, kind=kind, provider=provider), current)
 
 
-def record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, reset=False) -> bool:
+def record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, reset=False,
+                          provider=None) -> bool:
     """Persist one result; cloud read/write owns one immediate transaction.
 
     Cloud rejects a borrowed active transaction without committing caller work.
@@ -178,14 +184,14 @@ def record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIN
         raise RuntimeError("cloud_circuit_transaction_active")
     ledger.db.execute("BEGIN IMMEDIATE")
     with ledger.db:
-        return _record_cloud_circuit_result_tx(ledger, error, now, reset=reset)
+        return _record_cloud_circuit_result_tx(ledger, error, now, reset=reset, provider=provider)
 
 
-def _record_cloud_circuit_result_tx(ledger, error, now=None, *, reset=False) -> bool:
+def _record_cloud_circuit_result_tx(ledger, error, now=None, *, reset=False, provider=None) -> bool:
     """Update the cloud circuit inside its caller's active transaction."""
     if not ledger.db.in_transaction:
         raise RuntimeError("cloud_circuit_transaction_required")
-    return _record_circuit_result(ledger, error, now, kind="cloud_circuit", reset=reset)
+    return _record_circuit_result(ledger, error, now, kind="cloud_circuit", reset=reset, provider=provider)
 
 
 def _provider_stop_state(ledger, provider):
@@ -333,13 +339,15 @@ def unknown_failure_evidence(ledger, provider, request_fp, now=None) -> str | No
 
 
 def reset_cloud_circuits_tx(db, providers, now) -> None:
-    """Close the provider-neutral cloud circuit and every provider's stop in one transaction."""
+    """Close the provider-neutral cloud circuit, every provider's own circuit and stop in one transaction."""
     _insert_circuit_row(db, "cloud_circuit", "", None, now)
     for provider in providers:
+        _insert_circuit_row(db, "cloud_circuit", provider, None, now)
         _insert_circuit_row(db, PROVIDER_STOP_KIND, provider, None, now)
 
 
-def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, reset=False) -> bool:
+def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, reset=False,
+                           provider=None) -> bool:
     """Persist one Jev result and return the resulting open state.
 
     Retryable rate-limit/5xx/transport/timeout failures count; cloud circuits
@@ -348,8 +356,12 @@ def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KI
     ``None`` represents a successful Jev call and resets the consecutive
     failure count.
     """
+    if kind == "cloud_circuit" and getattr(error, "kind", "") == "pricing_unverified":
+        # A pricing or accounting fault is this installation's own, never one
+        # provider's: it holds every provider alike on the provider-neutral circuit.
+        provider = None
     current = _circuit_now(now)
-    state = _circuit_state(ledger, current, kind=kind)
+    state = _circuit_state(ledger, current, kind=kind, provider=provider)
     terminal = {"auth_error", "payment_required", "pricing_unverified"}
     if (kind == "cloud_circuit" and not reset
             and state["failure_class"] in terminal):
@@ -357,7 +369,7 @@ def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KI
     if kind == "cloud_circuit" and getattr(error, "kind", "") in terminal:
         updated = {"consecutive_failures": _CIRCUIT_FAILURE_LIMIT,
                    "open_until": 1e30, "failure_class": error.kind}
-        _write_circuit_state(ledger, updated, current, kind=kind)
+        _write_circuit_state(ledger, updated, current, kind=kind, provider=provider)
         return True
     failure_class = _circuit_failure_class(error)
     if (kind == "cloud_circuit" and getattr(error, "kind", "") == "contract_error"
@@ -374,7 +386,7 @@ def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KI
             return False
         clean = {"consecutive_failures": 0, "open_until": 0.0,
                  "failure_class": None, "trips": 0}
-        _write_circuit_state(ledger, clean, current, kind=kind)
+        _write_circuit_state(ledger, clean, current, kind=kind, provider=provider)
         return False
     if failure_class is None or _circuit_is_open(state, current):
         return _circuit_is_open(state, current)
@@ -390,5 +402,5 @@ def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KI
         open_until = 0.0
     updated = {"consecutive_failures": failures, "open_until": open_until,
                "failure_class": failure_class, "trips": trips}
-    _write_circuit_state(ledger, updated, current, kind=kind)
+    _write_circuit_state(ledger, updated, current, kind=kind, provider=provider)
     return open_until > current

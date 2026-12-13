@@ -210,7 +210,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
                      "messages": [{"content": prompt}]}
     selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route="patient_context", purpose="quality_repair",
-        root=extract_llm.HOME, ledger=ledger)
+        root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
     if errors or selection is None:
         _note("repair_profile")
         return "deferred", None
@@ -459,7 +459,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
                                       claim, current, deadline)
     selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route='patient_context', purpose='quality_repair',
-        root=extract_llm.HOME, ledger=ledger)
+        root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
     if errors or selection is None:
         _note('repair_profile')
         return 'deferred', None

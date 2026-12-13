@@ -310,3 +310,176 @@ def test_an_account_stop_another_provider_takes_over_waits_instead_of_going_loca
     assert verdict(_cfg(root, provider="anthropic")) == (kind, "local")
     _stop(db, "openai")
     assert verdict(_cfg(root)) == (kind, "local")
+
+
+def _trip(db, provider, kind="transport"):
+    """Trip one provider's own circuit with consecutive transient failures."""
+    from anthropic_client import AnthropicError
+    error = (AnthropicError(kind, retryable=True, status=200) if kind == "contract_error"
+             else AnthropicError(kind, retryable=True))
+    for _ in range(cloud_circuit._CIRCUIT_FAILURE_LIMIT):
+        cloud_circuit.record_circuit_result(db, error, kind="cloud_circuit", provider=provider)
+
+
+def test_a_provider_circuit_open_yields_to_the_next_usable_one(world):
+    root, db = world
+    cfg = _cfg(root)
+    assert _choose(root, db, cfg)[0]["provider"] == "anthropic"
+    _trip(db, "anthropic")
+    selection, errors = _choose(root, db, cfg)
+    assert errors == [] and selection["provider"] == "openai"
+    # openai's own circuit is independent: tripping it too sends nothing anywhere new.
+    _trip(db, "openai")
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["transport"]
+
+
+def test_a_provider_circuit_open_in_the_other_direction(world):
+    root, db = world
+    cfg = _cfg(root, provider_order=["openai", "anthropic"])
+    _trip(db, "openai")
+    selection, errors = _choose(root, db, cfg)
+    assert errors == [] and selection["provider"] == "anthropic"
+
+
+def test_provider_neutral_circuit_rows_hold_every_provider(world):
+    """Rows without a provider key (pricing faults, everything written before the split)
+    hold both providers alike: a shared outage never fails over."""
+    from anthropic_client import AnthropicError
+    root, db = world
+    cfg = _cfg(root)
+    for _ in range(cloud_circuit._CIRCUIT_FAILURE_LIMIT):
+        cloud_circuit.record_circuit_result(db, AnthropicError("transport", retryable=True),
+                                            kind="cloud_circuit")
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["transport"]
+
+
+def test_a_pricing_fault_latches_provider_neutrally_even_with_a_provider(world):
+    from anthropic_client import AnthropicError
+    root, db = world
+    cfg = _cfg(root)
+    cloud_circuit.record_circuit_result(db, AnthropicError("pricing_unverified"),
+                                        kind="cloud_circuit", provider="anthropic")
+    rows = db.artifacts("cloud_circuit")
+    assert len(rows) == 1 and rows[0]["model"] == ""
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == ["pricing_unverified"]
+
+
+def test_one_providers_failures_count_on_its_own_circuit_only(world):
+    from anthropic_client import AnthropicError
+    root, db = world
+    cloud_circuit.record_circuit_result(db, AnthropicError("transport", retryable=True),
+                                        kind="cloud_circuit", provider="anthropic")
+    assert cloud_circuit._circuit_state(db, kind="cloud_circuit", provider="anthropic")["consecutive_failures"] == 1
+    assert cloud_circuit._circuit_state(db, kind="cloud_circuit", provider="openai")["consecutive_failures"] == 0
+    assert cloud_circuit._circuit_state(db, kind="cloud_circuit")["consecutive_failures"] == 0
+    # A success on openai leaves anthropic's count untouched.
+    cloud_circuit.record_circuit_result(db, None, kind="cloud_circuit", provider="openai")
+    assert cloud_circuit._circuit_state(db, kind="cloud_circuit", provider="anthropic")["consecutive_failures"] == 1
+    cloud_circuit.record_circuit_result(db, None, kind="cloud_circuit", provider="anthropic")
+    assert cloud_circuit._circuit_state(db, kind="cloud_circuit", provider="anthropic")["consecutive_failures"] == 0
+
+
+def test_resume_closes_every_providers_circuit(world):
+    root, db = world
+    cfg = _cfg(root)
+    _trip(db, "anthropic")
+    _trip(db, "openai")
+    cloud_policy.resume(db)
+    selection, errors = _choose(root, db, cfg)
+    assert errors == [] and selection["provider"] == "anthropic"
+
+
+def test_a_contract_error_on_one_provider_moves_new_work(world):
+    root, db = world
+    cfg = _cfg(root)
+    _trip(db, "anthropic", kind="contract_error")
+    selection, errors = _choose(root, db, cfg)
+    assert errors == [] and selection["provider"] == "openai"
+
+
+def test_distribution_assigns_a_stable_provider_per_key(world):
+    root, db = world
+    cfg = _cfg(root)
+    seen = {}
+    for n in range(40):
+        key = ("patient_context", n + 1)
+        provider = cloud_profile_contract.distributed_provider(cfg, key)
+        assert provider in ("anthropic", "openai")
+        assert cloud_profile_contract.distributed_provider(cfg, key) == provider  # stable
+        seen[provider] = seen.get(provider, 0) + 1
+    # 40 keys reach both providers (a degenerate hash would put them all on one).
+    assert set(seen) == {"anthropic", "openai"}
+
+
+def test_new_work_follows_its_assigned_provider(world):
+    root, db = world
+    cfg = _cfg(root)
+    openai_key = next(("patient_context", n) for n in range(1, 200)
+                      if cloud_profile_contract.distributed_provider(cfg, ("patient_context", n)) == "openai")
+    selection, errors = cloud_profile_contract.resolve_profile(
+        cfg, route="patient_context", purpose="patient_context", root=str(root), ledger=db,
+        ordered=True, distribution_key=openai_key)
+    assert errors == [] and selection["provider"] == "openai"
+    # Without a key the first provider in the order leads, exactly as before.
+    selection, errors = cloud_profile_contract.resolve_profile(
+        cfg, route="patient_context", purpose="patient_context", root=str(root), ledger=db, ordered=True)
+    assert errors == [] and selection["provider"] == "anthropic"
+
+
+def test_an_unusable_assigned_provider_yields_to_the_primary(world):
+    root, db = world
+    cfg = _cfg(root)
+    openai_key = next(("patient_context", n) for n in range(1, 200)
+                      if cloud_profile_contract.distributed_provider(cfg, ("patient_context", n)) == "openai")
+    _trip(db, "openai")
+    selection, errors = cloud_profile_contract.resolve_profile(
+        cfg, route="patient_context", purpose="patient_context", root=str(root), ledger=db,
+        ordered=True, distribution_key=openai_key)
+    assert errors == [] and selection["provider"] == "anthropic"
+
+
+def test_an_explicit_provider_disables_distribution(world):
+    root, db = world
+    cfg = _cfg(root, provider="openai")
+    assert cloud_profile_contract.distributed_provider(cfg, ("patient_context", 1)) is None
+    selection, errors = cloud_profile_contract.resolve_profile(
+        cfg, route="patient_context", purpose="patient_context", root=str(root), ledger=db,
+        ordered=True, distribution_key=("patient_context", 1))
+    assert errors == [] and selection["provider"] == "openai"
+
+
+def test_a_distributed_send_reaches_the_assigned_provider(world, monkeypatch):
+    from contextlib import nullcontext
+    import cloud_backlog
+    import openai_client
+    root, db = world
+    cfg = _cfg(root)
+    monkeypatch.setattr(cloud_policy, "send_route", lambda route: True)
+    monkeypatch.setattr(cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
+    monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: True)
+    import cloud_inference
+    monkeypatch.setattr(cloud_inference, "load_config", lambda: cfg)
+    received = []
+
+    def request(self, method, body, timeout, **kwargs):
+        received.append(body)
+        return 200, {}, json.dumps({"status": "completed", "model": body["model"], "service_tier": "default",
+            "output": [{"type": "message", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "{}"}]}],
+            "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3,
+                      "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}}).encode()
+    monkeypatch.setattr(openai_client.OpenAIClient, "request", request)
+    openai_unit_key = next(str(n) for n in range(1, 400)
+                           if cloud_profile_contract.distributed_provider(cfg, ("reextract", str(n))) == "openai")
+    direct = cloud_inference.CloudInferenceUnit(db, cfg, route="reextract", project_id=1,
+        unit_key=openai_unit_key, deadline=time.monotonic() + 60,
+        current=lambda: True, dispatch=lambda fn, **kw: fn())
+    assert direct.selection["provider"] == "openai" and direct.pin is not None
+    response = direct("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert response["status"] == 200 and len(received) == 1
+    assert received[0]["model"] == openai_client.MODEL
+    reserve, = db.artifacts("cloud_usage_reserve")
+    assert json.loads(reserve["meta"])["model"] == openai_client.MODEL

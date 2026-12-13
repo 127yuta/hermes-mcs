@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "provider が auto のとき、患者ごとに処理を Anthropic と OpenAI へ振り分け",
+  "summary": "cloud_llm.provider が auto で、キーがあり施設の確認で許可された提供元が複数ある間、患者コンテキストの新しい処理は患者ごとに、保存済み投稿の再抽出・意味解析は処理の単位ごとに、決定的な方法でどちらかの提供元へ振り分けられ、両方のAPIを並列に使います。同じ患者・同じ単位は provider_order を変えない限り常に同じ提供元へ行くため、支払い済みの回答はそのまま再利用でき、買い直しは起きません。振り分け先の提供元が停止・上限・一時停止で使えないときは、これまでどおり次の使える提供元が処理します。provider を明示した設定や、使える提供元が1つの環境では、これまでどおり先頭の提供元だけを使います。",
+  "upgrade": "追加操作は不要です。provider が auto で両方のキーと施設の確認がある環境だけが対象です。意味解析の候補指紋の対象ファイル（cloud_inference・extract_llm_prepare・cloud_profile_contract）を変えるため、候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "振り分けは provider_order と患者・単位の識別子だけから決まる固定の計算で、キーの追加や停止では割り当てが変わらない（使えないときは次の提供元へ送るだけ）。",
+    "振り分け先が設定上の先頭と異なる処理は、その提供元の契約に固定（pin）され、キー・設定・予約・価格はその提供元のもので判定する。送信中の処理は振り分け直しも別APIへの移動もしない。",
+    "実際に答えた提供元はこれまでどおり記録の sent_provider に残り、患者コンテキストの公開・再利用の条件は変わらない。"
+  ],
+  "refs": ["mcs/llm/cloud_profile_contract.py", "mcs/llm/cloud_inference.py", "mcs/patients/patient_context_refresh_unit.py", "mcs/extract/llm/extract_llm_prepare.py", "docs/guides/CLOUD_LLM.md"]
+}

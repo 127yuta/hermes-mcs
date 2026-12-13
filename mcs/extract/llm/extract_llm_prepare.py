@@ -418,7 +418,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             r["_cloud_config"] = copy.deepcopy(cfg)
             r["_cloud_settings"] = cloud_inference.resolve_cloud_settings(cfg)
             selection, _errors = cloud_profile_contract.resolve_runtime_profile(
-                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
+                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger,
+                distribution_key=("reextract", str(r["message_id"])))
             if mode == "on" and r.get("qc_cloud"):
                 pinned = _qc_contract(ledger, cfg, r, selection)
                 selection = None if pinned is None else pinned[1]
