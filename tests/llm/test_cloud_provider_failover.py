@@ -109,6 +109,58 @@ def test_an_alternate_over_its_own_cap_is_skipped(world, monkeypatch):
     assert selection["provider"] == "anthropic" and errors == ["payment_required"]
 
 
+def _cap_only(monkeypatch, provider, code):
+    """Make ``code`` the budget verdict for ``provider`` alone (a synthetic cap)."""
+    real = cloud_policy.budget_block_reason
+
+    def capped(ledger, settings, *, selection=None, **kwargs):
+        if selection is not None and selection["provider"] == provider:
+            return code
+        return real(ledger, settings, selection=selection, **kwargs)
+    monkeypatch.setattr(cloud_policy, "budget_block_reason", capped)
+
+
+@pytest.mark.parametrize("code", ["provider_daily_cap", "provider_monthly_cap"])
+def test_a_provider_over_its_own_cap_yields_to_the_next_usable_one(world, monkeypatch, code):
+    root, db = world
+    cfg = _cfg(root)
+    _cap_only(monkeypatch, "anthropic", code)
+    selection, errors = _choose(root, db, cfg)
+    assert errors == [] and selection["provider"] == "openai"
+    # Both over their own caps: nothing takes over, the first keeps its reason.
+    real = cloud_policy.budget_block_reason
+    monkeypatch.setattr(cloud_policy, "budget_block_reason", lambda *a, **k: code)
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == [code]
+    monkeypatch.setattr(cloud_policy, "budget_block_reason", real)
+
+
+@pytest.mark.parametrize("code", ["provider_daily_cap", "provider_monthly_cap"])
+def test_a_provider_cap_another_provider_takes_over_waits_instead_of_going_local(world, monkeypatch, code):
+    import cloud_send_admission
+    root, db = world
+    model = _choose(root, db, _cfg(root))[0]["model"]
+    _cap_only(monkeypatch, "anthropic", code)
+
+    def verdict(cfg):
+        refused = cloud_policy.refusal_code(cfg, code, model=model, root=str(root), route="reextract",
+                                            project_id=1, ledger=db)
+        return refused, cloud_send_admission.classify_refusal("pre_send", refused, progress=True)
+
+    assert verdict(_cfg(root)) == ("provider_failover", "defer")
+    # An explicit provider stays pinned: its own cap keeps its fixed classification.
+    assert verdict(_cfg(root, provider="anthropic"))[0] == code
+
+
+@pytest.mark.parametrize("code", ["daily_cost_cap", "monthly_cap", "window_cap"])
+def test_shared_caps_hold_every_provider_alike(world, monkeypatch, code):
+    root, db = world
+    cfg = _cfg(root)
+    monkeypatch.setattr(cloud_policy, "budget_block_reason", lambda *a, **k: code)
+    selection, errors = _choose(root, db, cfg)
+    assert selection["provider"] == "anthropic" and errors == [code]
+
+
 def test_global_stops_and_caps_never_fail_over(world):
     root, db = world
     cfg = _cfg(root)

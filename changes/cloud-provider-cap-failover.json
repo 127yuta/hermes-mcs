@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "提供元別の予算上限に達したら、もう一方のAPIへ新しい処理を切り替え",
+  "summary": "cloud_llm.provider が auto のとき、Anthropic・OpenAI のどちらかが提供元別の日額・月額の予算上限に達しても、キーがあり施設の確認で許可され上限に余裕のあるもう一方の提供元で、新しい処理（患者コンテキスト・再抽出・意味解析）を続けます。これまでは認証・支払いの停止だけが切替の対象で、提供元別の上限に達すると待機またはローカル処理になっていました。合計の日額・月額・期間予算の上限は全提供元に共通で、切り替えても超えません。provider を明示した設定では切り替えません。",
+  "upgrade": "追加操作は不要です。provider が auto で provider_budgets を設定している環境だけが対象です。意味解析の候補指紋の対象ファイル（cloud_policy・cloud_profile_contract）を変えるため、候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "提供元別の上限（provider_daily_cap・provider_monthly_cap）を、認証・支払いの停止と同じ切替対象（FAILOVER_STOPS）にした。",
+    "切替先も、その提供元自身のキー・施設の確認・上限・契約で判定する。送信済みの要求の再送や、送信状況が不明な同一要求の別API送信はしない。",
+    "一時的な混雑・通信障害による送信の一時停止（共通の回路）と、提供元ごとの並列分散は変更していない。"
+  ],
+  "refs": ["mcs/llm/cloud_policy.py", "mcs/llm/cloud_profile_contract.py", "docs/guides/CLOUD_LLM.md"]
+}

@@ -493,8 +493,14 @@ def send_stops(cfg, root=None, *, now=None):
     return settings, errors, "off" if key and mode in ("on", "shadow") else mode, stops
 
 
+# A provider's own spending caps (``cloud_llm.provider_budgets``) hold only that provider. The
+# shared caps (daily, monthly, window) hold every provider alike and never fail over.
+PROVIDER_CAP_STOPS = frozenset({"provider_daily_cap", "provider_monthly_cap"})
+# Every stop that moves new work to another provider under ``provider: auto``.
+FAILOVER_STOPS = ACCOUNT_STOPS | PROVIDER_CAP_STOPS
+
 # The send-block codes refusal_code names more precisely; every other code is already final.
-REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"}) | ACCOUNT_STOPS
+REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"}) | FAILOVER_STOPS
 
 
 def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None, ledger=None):
@@ -507,11 +513,12 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     computed off (the key problem, else ``unknown``) and an unreadable review record are not.
     With ``route`` and ``project_id``, a scope stop that a second reading finds open and in
     scope was a key or review read that has since recovered: ``env_file_unreadable``.
-    With ``route`` and ``ledger``, an account stop of ``model``'s provider that another provider
-    takes over now (``provider: auto``) is a wait for that provider: ``provider_failover``.
+    With ``route`` and ``ledger``, an account stop or provider spending cap of ``model``'s provider
+    that another provider takes over now (``provider: auto``) is a wait for that provider:
+    ``provider_failover``.
     Every other code is returned as it is."""
     try:
-        if code in ACCOUNT_STOPS:
+        if code in FAILOVER_STOPS:
             if ledger is None or route is None:
                 return code
             import cloud_profile_contract

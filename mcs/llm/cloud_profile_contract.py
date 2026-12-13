@@ -7,7 +7,6 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 import cloud_policy
-from cloud_circuit import ACCOUNT_STOPS
 import provider_registry
 from cloud_usage_accounting import PROVIDERS, PURPOSE_MAX_TOKENS, _price_definition, price_info
 
@@ -19,7 +18,8 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     Its selection remains available for history matching while sends are
     blocked. Already pinned QC requests use resolve_contract independently.
     Under ``provider: auto`` a provider stopped for its account or key
-    (:data:`cloud_circuit.ACCOUNT_STOPS`) yields to the next provider in
+    (:data:`cloud_circuit.ACCOUNT_STOPS`) or over its own spending cap
+    (:data:`cloud_policy.PROVIDER_CAP_STOPS`) yields to the next provider in
     ``provider_order`` whose own contract is usable now; that selection is
     sent under its provider's pinned contract (:func:`route_contract`)."""
     settings, errors = cloud_policy.resolve_settings(cfg, root)
@@ -34,7 +34,7 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
               or cloud_policy.budget_block_reason(
                   ledger, settings, max_tokens=cloud_policy.selection_max_tokens(selection),
                   selection=selection))
-    if reason in ACCOUNT_STOPS:
+    if reason in cloud_policy.FAILOVER_STOPS:
         alternate = _failover_selection(cfg, selection["provider"], route=route, purpose=purpose,
                                         root=root, ledger=ledger)
         if alternate is not None:
@@ -65,9 +65,9 @@ def resolve_runtime_profile(cfg, *, route, purpose, root=None, ledger=None, fall
     return None, fallback_errors or errors
 
 
-# Only a provider's own account or key stop (ACCOUNT_STOPS), latched or suspected for a while,
-# moves new work to another provider: caps, cooldowns, prices and the owner's stop switch hold
-# every provider alike.
+# Only a provider's own account or key stop (ACCOUNT_STOPS) or its own spending cap
+# (PROVIDER_CAP_STOPS) moves new work to another provider: the shared caps, cooldowns, prices and
+# the owner's stop switch hold every provider alike.
 
 
 def failover_available(cfg, stopped, *, route, purpose, root, ledger) -> bool:
