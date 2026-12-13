@@ -26,25 +26,29 @@ def update_notice_key(notice_id):
 
 
 def _stored_intent_key(row):
-    payload = loads_dict(row["payload"])
+    payload = loads_dict(row[3])
     if payload is None:
         return None
-    kind = row["kind"]
+    kind = row[1]
     if kind == "new_messages":
         ids = payload.get("message_ids")
         if isinstance(ids, list) and ids and all(positive(mid) for mid in ids):
-            return new_messages_key(row["project_id"], ids, payload.get("rescue_of"))
+            return new_messages_key(row[2], ids, payload.get("rescue_of"))
     elif kind == "update_notice" and isinstance(payload.get("notice_id"), str) and payload["notice_id"]:
         return update_notice_key(payload["notice_id"])
     return None
 
 
 def backfill_intent_keys_tx(db):
-    """Populate durable keys for pre-upgrade rows inside the schema migration transaction."""
+    """Populate durable keys for unscanned rows inside the schema migration transaction."""
     if not db.in_transaction:
         raise ValueError("outbox_transaction_required")
+    scan = db.execute(
+        "SELECT last_event_id FROM notification_outbox_idempotency_scan WHERE scan_id=1").fetchone()
+    scanned = 0 if scan is None else scan[0]
     rows = db.execute(
-        "SELECT event_id,kind,project_id,payload FROM notify_outbox ORDER BY event_id").fetchall()
+        "SELECT event_id,kind,project_id,payload FROM notify_outbox WHERE event_id>? ORDER BY event_id",
+        (scanned,)).fetchall()
     for row in rows:
         key = _stored_intent_key(row)
         if key is None:
@@ -55,7 +59,12 @@ def backfill_intent_keys_tx(db):
             continue
         db.execute(
             "INSERT INTO notification_outbox_idempotency(dedupe_key,event_id) VALUES(?,?)",
-            (key, row["event_id"]))
+            (key, row[0]))
+    maximum = db.execute("SELECT COALESCE(MAX(event_id),?) FROM notify_outbox", (scanned,)).fetchone()[0]
+    db.execute(
+        "INSERT INTO notification_outbox_idempotency_scan(scan_id,last_event_id) VALUES(1,?) "
+        "ON CONFLICT(scan_id) DO UPDATE SET last_event_id=excluded.last_event_id",
+        (max(scanned, maximum),))
 
 
 def insert_intent_once_tx(db, kind, project_id, payload, dedupe_key,
@@ -73,7 +82,7 @@ def insert_intent_once_tx(db, kind, project_id, payload, dedupe_key,
         "SELECT event_id FROM notification_outbox_idempotency WHERE dedupe_key=?",
         (dedupe_key,)).fetchone()
     if row is not None:
-        return row["event_id"]
+        return row[0]
     event_id = insert_intent_tx(db, kind, project_id, payload, next_try, route)
     db.execute(
         "INSERT INTO notification_outbox_idempotency(dedupe_key,event_id) VALUES(?,?)",

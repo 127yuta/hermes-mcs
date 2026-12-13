@@ -256,6 +256,9 @@ CREATE TABLE IF NOT EXISTS notification_intent_cards(
 CREATE TABLE IF NOT EXISTS notification_outbox_idempotency(
   dedupe_key TEXT PRIMARY KEY,
   event_id INTEGER NOT NULL REFERENCES notify_outbox(event_id));
+CREATE TABLE IF NOT EXISTS notification_outbox_idempotency_scan(
+  scan_id INTEGER PRIMARY KEY CHECK(scan_id=1),
+  last_event_id INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_nooutbox_idem_event
   ON notification_outbox_idempotency(event_id);
 CREATE INDEX IF NOT EXISTS idx_nic_card
