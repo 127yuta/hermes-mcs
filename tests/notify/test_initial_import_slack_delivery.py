@@ -26,9 +26,8 @@ def test_initial_history_does_not_delay_the_new_slack_card(led, monkeypatch, par
     led.save_messages([_message(mid=i, body=f"OLD_SYNTHETIC_{i}", unread=True, posted_at=old_stamp)
                        for i in range(1, 257)], project_id=1, notify={"source": "discovery"}, notify_all_new=True)
     assert not led.db.execute("SELECT 1 FROM notify_outbox").fetchone()
-    with led.db:
-        for _ in range(20):
-            led.outbox_add_tx("patient_history", 1, {"source": "initial_history"}, route="interactive")
+    for _ in range(20):
+        led.outbox_add("patient_history", 1, {"source": "initial_history"}, route="interactive")
     message = _message(mid=257, body="LIVE_SYNTHETIC", unread=True, posted_at=live_stamp, parent_id=parent)
     if parent is None:
         led.save_messages([message], project_id=1, notify={"source": "unread"})

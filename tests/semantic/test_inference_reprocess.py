@@ -2128,6 +2128,7 @@ def test_initial_history_edit_does_not_quiet_a_live_arrival_in_the_shared_job(st
     _save(store, 10)
     _save(store, 30, parent=10)
     with store.db:
+        store.db.execute("BEGIN IMMEDIATE")
         event = store._outbox_insert('new_messages', 1, {'source': 'unread', 'message_ids': [30]})
         store.semantic_seed_tx(1, [30], {'source': 'unread', 'event_id': event})
     payload = _history_edit_seed(store, 10)
