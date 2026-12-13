@@ -330,6 +330,25 @@ def test_identical_text_and_time_preserve_distinct_message_ids_and_projects(tmp_
     db.close()
 
 
+def test_save_patient_notification_replay_does_not_duplicate_intent(tmp_path):
+    db = _ledger(tmp_path)
+    patient = _unread_patient(90)
+    patient.messages = [_message(mid=10, project_id=90, unread=True)]
+    assert db.save_patient(patient, notify={"source": "unread", "run_id": 1}) == [10]
+    assert db.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0] == 1
+
+    db.db.execute("UPDATE messages SET notified_at=NULL WHERE message_id=10")
+    db.db.commit()
+    replay = _unread_patient(90)
+    replay.messages = [_message(mid=10, project_id=90, unread=True)]
+    assert db.save_patient(replay, notify={"source": "unread", "run_id": 2}) == []
+
+    rows = db.db.execute("SELECT payload FROM notify_outbox").fetchall()
+    assert len(rows) == 1
+    assert json.loads(rows[0]["payload"])["run_id"] == 1
+    db.close()
+
+
 def test_json_object_skips_trailing_prose_braces():
     """A greedy first-{/last-} regex used to swallow trailing prose
     braces and fail the whole parse; raw_decode must stop at the

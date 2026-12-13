@@ -7,6 +7,7 @@ import pytest
 import ledger
 import ledger_schema
 import ledger_migrations
+from notify_outbox_contract import new_messages_key
 
 FIXTURES = Path(__file__).resolve().parents[1] / 'fixtures' / 'schema_upgrade'
 
@@ -47,7 +48,12 @@ def test_card_migration_preserves_all_children_ids_unknown_receipts_and_connecti
         (*row, None, None) for row in before['notification_render_parts']],
         'notification_cards': [(*row, 'default') for row in before['notification_cards']],
         'notification_renders': [(*row, 'default') for row in before['notification_renders']]}
-    assert _rows(db) == expected
+    after = _rows(db)
+    idempotency = after.pop('notification_outbox_idempotency')
+    assert after == expected
+    assert idempotency == [
+        (new_messages_key(101, [201]), 801),
+        (new_messages_key(101, [202]), 802)]
     assert [tuple(r) for r in db.execute("SELECT name,sql FROM sqlite_schema WHERE type IN ('index','trigger') AND tbl_name='notification_cards' ORDER BY name")] == objects
     expected_children = [
         (name, sql.replace(' intent_event_id INTEGER,\n  UNIQUE',

@@ -13,6 +13,7 @@ import initial_import_state
 from message_observations import only_field_errors
 from mcs_util import RETRY_LATER_4XX, html_to_text, loads_dict, valid_hash
 from mcs_queries import posted_epoch
+from notify_outbox_contract import new_messages_key
 
 
 def _patient_name_for_write(patient, previous):
@@ -356,8 +357,9 @@ class LedgerCaptureMixin:
                 list(dict.fromkeys(notify_ids + reply_ids)), now, notify_max_age_s)
             if notify_ids:
                 payload = dict(notify, message_ids=notify_ids)
-                origin["event_id"] = self._outbox_insert(
-                    "new_messages", project_id, payload)
+                origin["event_id"] = self._outbox_insert_once(
+                    "new_messages", project_id, payload,
+                    new_messages_key(project_id, notify_ids))
                 self._mark_notified(notify_ids, now)
         if semantic:
             # Every new/changed post is evaluation input, including

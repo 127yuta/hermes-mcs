@@ -27,7 +27,7 @@
 | `mcs/core/snapshots.py` | snapshotのコピー・候補検証・atomic publish | 一時接続・一時ファイル・検証用子プロセスを生成し、成功/失敗時の終了と破棄を所有 |
 | `mcs/core/snapshot_evidence.py` | 静止snapshotファイルのhashと公開generationの読取証拠 | ファイル・借用connectionを読むだけで、公開・復元・修復の実行は持たない |
 | `mcs/core/history_walk.py` | 初回履歴walkのscope・page証拠の形式検証 | 通信・保存・job状態を持たない純粋なhash検証。coreの初期取込状態がingest統括へ戻らないように置く |
-| `mcs/core/notify_outbox_contract.py` | 永続化する通知intentの配送route分類とINSERT契約 | outboxへのINSERTを1か所で所有し、active transactionのない登録を拒否する。配送設定・scope判定・送信はnotify側に残す |
+| `mcs/core/notify_outbox_contract.py` | 永続化する通知intentの配送route分類・INSERT契約・冪等キー | outboxへのINSERTと冪等キー登録を1か所で所有し、active transactionのない登録を拒否する。配送設定・scope判定・送信はnotify側に残す |
 | `mcs/core/ledger/snapshot_access.py` | 借用snapshotの世代・時刻とtable存在確認 | 呼出元の同一connectionを借用し、open/close/commitしない |
 | `mcs/core/runtime/worker_process.py` | 通信workerの終了後のpipe排出・FD閉鎖・wait | workerを生成・停止する呼出元から終了対象を受け取る。プロセスグループのTERM/KILL・停止判断は移さない |
 | `mcs/ingest/` | `mcs_adapter`の取得統括と`mcs_authentication`の認証Mixin、`mcs_worker`の子process統括、`mcs_cdp`のWebSocket、`mcs_download`の添付stream、`mcs_payload`の応答正規化、`mcs_read_api`の読取りAPI（GETのみ）の正規化と`mcs_reaction_actors`のスタンプ押下者の読切り | session/retry/全体deadline/最終ファイル置換はadapter。wireとpartialは子process側。`collection_stages`が取得・再ログイン・walk cursorのstageを実行し、`run_check`が順序・全体締切・run lockを所有 |

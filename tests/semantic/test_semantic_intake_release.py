@@ -330,6 +330,7 @@ def test_unverified_dependencies_refuse_prepare(store, problem):
             store.db.execute("CREATE TRIGGER cloud_usage_guard_delete AFTER DELETE ON artifacts "
                              "BEGIN DELETE FROM fetch_jobs WHERE kind='semantic'; END")
         elif problem == 'event_missing':
+            store.db.execute('DELETE FROM notification_outbox_idempotency WHERE event_id=?', (event,))
             store.db.execute('DELETE FROM notify_outbox WHERE event_id=?', (event,))
         elif problem == 'event_in_flight':
             store.db.execute("UPDATE notify_outbox SET state='in_flight' WHERE event_id=?", (event,))
@@ -562,6 +563,7 @@ def test_original_arrival_is_required_even_when_every_hold_is_quiet(store):
     _hold(store)
     event_id = json.loads(_job(store)['payload'])['origin']['event_id']
     with store.db:
+        store.db.execute('DELETE FROM notification_outbox_idempotency WHERE event_id=?', (event_id,))
         store.db.execute('DELETE FROM notify_outbox WHERE event_id=?', (event_id,))
     before = _state(store)
     with pytest.raises(ValueError, match='semantic_hold_origin_unverified'):
