@@ -42,7 +42,10 @@ def _retirement_rows(db, limit=20):
     rows = db.execute(
         "SELECT event_id,kind,created_at,updated_at,attempts,progress FROM notify_outbox "
         f"WHERE kind IN ({marks}) AND project_id IS NULL AND route='text' "
-        "AND state='failed' AND next_try IS NULL ORDER BY created_at DESC,event_id DESC LIMIT ?",
+        "AND state='failed' AND next_try IS NULL "
+        "AND CASE WHEN json_valid(progress) THEN json_extract(progress,'$.hold_reason') END "
+        "IN ('send_outcome_unknown','restore_text_unverified') "
+        "ORDER BY created_at DESC,event_id DESC LIMIT ?",
         (*kinds, limit + 1)).fetchall()
     answer = []
     for row in rows[:limit]:

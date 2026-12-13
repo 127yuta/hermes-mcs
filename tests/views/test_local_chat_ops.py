@@ -427,6 +427,23 @@ def test_notification_holds_list_is_operational_metadata_only_and_audited(env):
     assert len(entries) == 1 and entries[0]["op"] == "view" and entries[0]["project_id"] is None
 
 
+def test_notification_holds_keep_retirable_alerts_visible_behind_failed_noise(env):
+    event_id = held_system_alert(env)
+    store = ledger.Ledger(str(env.live))
+    for _ in range(20):
+        noise_id = store.outbox_add("run_failed", None, {"code": "synthetic_noise"})
+        store.db.execute(
+            "UPDATE notify_outbox SET state='failed',next_try=NULL,route='text',progress='{}' "
+            "WHERE event_id=?", (noise_id,))
+        store.db.commit()
+    store.close()
+
+    status, raw = call(env.server, "GET", "/api/ops/notification-holds", cookie=env.cookie)
+    answer = json.loads(raw)
+    ids = [item["event_id"] for item in answer["items"]]
+    assert status == 200 and ids == [event_id]
+
+
 def notification_preview(env, event_id, **kw):
     kw.setdefault("cookie", env.cookie)
     return call(env.server, "POST", "/api/ops/notification-retire.preview", {"event_id": event_id}, **kw)
