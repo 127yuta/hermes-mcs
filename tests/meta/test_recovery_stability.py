@@ -152,8 +152,7 @@ def test_compatible_schema_restore_reconciles_and_resumes(
     source = tmp_path / "synthetic-source.db"
     writer = ledger.Ledger(str(source))
     try:
-        event_id = writer.outbox_add_tx("new_messages", None, {"message_ids": [1]}, route="text")
-        writer.db.commit()
+        event_id = writer.outbox_add("new_messages", None, {"message_ids": [1]}, route="text")
     finally:
         writer.close()
     original = source.read_bytes()
