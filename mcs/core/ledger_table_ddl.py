@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS patient_list_stats(
 MESSAGE_ACQUISITION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS message_acquisition(
   seq INTEGER PRIMARY KEY,
-  message_id INTEGER NOT NULL UNIQUE REFERENCES messages(message_id));
+  message_id INTEGER NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS message_acquisition_state(
   state_id INTEGER PRIMARY KEY CHECK(state_id=1),
   boundary_message_id INTEGER NOT NULL);
