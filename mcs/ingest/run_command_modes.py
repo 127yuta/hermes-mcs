@@ -285,10 +285,7 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
             # drain_int sweeps after its own applies; data/cmd applies
             # (card_resolve, request.create) drift cards the same way —
             # re-render here or the change waits for the next tick
-            try:
-                notify_card_maintenance.sweep(ledger, cfg)
-            except Exception as e:
-                result["errors"].append(f"cmd_sweep:{type(e).__name__}")
+            notify_card_maintenance.sweep_after_commands(ledger, cfg, result, stage="cmd_sweep")
         _run_stage(result, "cmd_int_drain", deadline, lambda: notify_cmds.drain_int_commands(
             ledger, result, cfg, root,
             deadline=min(deadline, time.monotonic() + min(120, max(

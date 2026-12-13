@@ -193,7 +193,8 @@ def stage_derive(ledger, result, deadline, cfg=None,
     # Keep the existing run cap and verification policy. Derived work yields
     # early enough for size-based snapshot validation (unless this run's
     # publish is held by the interval) and the existing tail.
-    work_deadline = _optional_work_deadline(ledger, result, deadline, finish_deadline)
+    with _stage_timer(result, "derive_work_deadline", deadline):
+        work_deadline = _optional_work_deadline(ledger, result, deadline, finish_deadline)
     try:
         import extract
         import upgrade_scope
@@ -201,7 +202,8 @@ def stage_derive(ledger, result, deadline, cfg=None,
         rule_deadline = time.monotonic() + max(0, work_deadline - time.monotonic()) / 2
         # The host extract.upgrade_scope, read as the LLM selection reads it,
         # keeps a closed scope's earlier rule versions; open passes "" (query unchanged).
-        rule_scope = upgrade_scope.selection_sql(upgrade_scope.live(), "rule")
+        with _stage_timer(result, "derive_rule_scope", work_deadline):
+            rule_scope = upgrade_scope.selection_sql(upgrade_scope.live(), "rule")
         ex = _run_stage(result, "derive_rules", work_deadline,
                         lambda: extract.run_pending(ledger, deadline=rule_deadline, scope_sql=rule_scope),
                         required=True)
@@ -218,32 +220,32 @@ def stage_derive(ledger, result, deadline, cfg=None,
 
     transaction_pending()
     import derive_inputs
-    input_fingerprint = derive_inputs.fingerprint(ledger.db)
+    with _stage_timer(result, "derive_input_fingerprint", work_deadline):
+        input_fingerprint = derive_inputs.fingerprint(ledger.db)
     try:
         import drug_map
-        dictionary, error = drug_map.configured(cfg)
-        invalid = error is not None
-        if invalid:
-            result["errors"].append(f"drug_map: {error}")
-        generation = _med_derive_generation(dictionary)
-        progress = drug_map.read_annotation_progress(ledger.db)
-        state_id, med_state = _read_med_derive_state(ledger.db)
-        progress_complete = progress is None or (
-            not progress.get("invalid") and progress.get("cursor") == 0
-            and progress.get("dictionary") == generation)
-        med_state_valid = (
-            med_state is not None and progress_complete
-            and med_state.get("generation") == generation
-            and med_state.get("input_fingerprint") == input_fingerprint)
-        # A walk resumed mid-cycle has not re-read the messages before its
-        # cursor since the cycle began, so only the fingerprint taken when
-        # that cycle started at cursor 0 may be marked complete.
-        starts_cycle = drug_map.resume_cursor(progress, generation) == 0
-        cycle_fingerprint = (
-            input_fingerprint if starts_cycle else
-            med_state.get("cycle_fingerprint")
-            if med_state is not None and med_state.get("generation") == generation
-            else None)
+        with _stage_timer(result, "derive_medication_setup", work_deadline):
+            dictionary, error = drug_map.configured(cfg)
+            invalid = error is not None
+            if invalid:
+                result["errors"].append(f"drug_map: {error}")
+            generation = _med_derive_generation(dictionary)
+            progress = drug_map.read_annotation_progress(ledger.db)
+            state_id, med_state = _read_med_derive_state(ledger.db)
+            progress_complete = progress is None or (
+                not progress.get("invalid") and progress.get("cursor") == 0
+                and progress.get("dictionary") == generation)
+            med_state_valid = (
+                med_state is not None and progress_complete
+                and med_state.get("generation") == generation
+                and med_state.get("input_fingerprint") == input_fingerprint)
+            # A resumed walk can only certify the input at the start of its cycle.
+            starts_cycle = drug_map.resume_cursor(progress, generation) == 0
+            cycle_fingerprint = (
+                input_fingerprint if starts_cycle else
+                med_state.get("cycle_fingerprint")
+                if med_state is not None and med_state.get("generation") == generation
+                else None)
         map_start = time.monotonic()
         map_budget = max(0, work_deadline - map_start) / 3
 
@@ -309,9 +311,10 @@ def stage_derive(ledger, result, deadline, cfg=None,
                 pass  # Observation must not replace a scan failure.
         touched.difference_update(scan.unknown)
         import patient_list_stats
-        missing_stats = patient_list_stats.projects_missing_current_rows(
-            ledger.db, patient_list_stats.settings_digest(cfg))
-        rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *missing_stats]))
+        with _stage_timer(result, "derive_rollup_selection", work_deadline):
+            missing_stats = patient_list_stats.projects_missing_current_rows(
+                ledger.db, patient_list_stats.settings_digest(cfg))
+            rebuild_ids = list(dict.fromkeys([*scan.dirty, *sorted(touched), *missing_stats]))
         result["rollup_scan"] = {"state": "unknown" if scan.incomplete else "checked",
                                  "unknown_observed": len(scan.unknown),
                                  "unknown_reasons": dict(scan.unknown_reasons),

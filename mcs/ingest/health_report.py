@@ -638,7 +638,7 @@ def incomplete_parts_health(db, now, cfg=None, seconds=None, active_rows=None) -
                 "oldest_age_s": None, "observed_at": now,
                 "status": "unknown", "reason": _observation_failure(exc),
                 "observation": observation}
-    return {**report, "status": "recorded"}
+    return {**report, "status": "recorded", "observation": observation}
 
 
 RECOVERY_BREAKDOWN_S = 1.0
