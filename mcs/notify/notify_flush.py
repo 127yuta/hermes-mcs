@@ -54,10 +54,21 @@ def _format_event(ledger, ev) -> tuple[str, list[tuple[str, str]]]:
     return format_event(ledger, ev, _config)
 
 
-def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
-    """Suppress a まとめ配信 turned off before any of it was sent, in either runtime and whether or
-    not the Hermes command exists — dropped like the formatter's StaleSend, never sent late."""
-    if ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg):
+def _drop_turned_off_notice(ledger, ev, cfg, res) -> bool:
+    """Suppress intentionally disabled notices without losing evidence of a possible send."""
+    if ev["kind"] == "periodic_summary":
+        disabled = summary_schedule.turned_off(cfg) and not _has_sent_progress(ev)
+    elif (ev["kind"] in notify_sender.SYSTEM_ALERT_KINDS
+          and _route(ev) == "text" and not isinstance(cfg, mcs_util.UnreadableConfig)):
+        system = cfg.get("notify_system_target")
+        disabled = (system is None or isinstance(system, str) and system.strip() in ("", "off"))
+        if not disabled or not _send_never_began(ev):
+            return False
+        import notify_spool
+        disabled = notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
+    else:
+        disabled = False
+    if not disabled:
         return False
     ledger.outbox_suppress(ev["event_id"])
     res["suppressed"] += 1
@@ -857,8 +868,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             else:
                 _record_dispatch_outcome(ledger, event, res, outcome)
 
-    # a summary turned off before it was sent is dropped here too, even while nothing else can send
-    due = [e for e in due if not _drop_turned_off_summary(ledger, e, cfg, res)]
+    due = [e for e in due if not _drop_turned_off_notice(ledger, e, cfg, res)]
     if not exe_ok and not any(
             card_route(e)
             or notify_sender.hermes_free(cfg, notify_sender.target(cfg, e["kind"])) for e in due):

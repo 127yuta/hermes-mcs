@@ -128,6 +128,8 @@ _REASON_JA = {
                                 "llama-server と extract-drainer の稼働を確認（launchctl list | grep mcs）"),
     "semantic_backlog_stalled": ("意味チェックが6時間以上止まっています",
                                  f"extract-drainer の稼働と {_COLLECTION_LOG} の jev_error を確認"),
+    "semantic_user_facing_backlog_stalled": ("通知対象の意味チェックが6時間以上止まっています",
+                                            f"extract-drainer の稼働と {_COLLECTION_LOG} の jev_error を確認"),
     "local_llm_down": ("ローカルLLMに1時間以上つながらず、要約の抽出が止まっています",
                        "llama-server の稼働を確認（再起動後は自動で再開します）"),
     "llm_endpoint_down": ("ローカルLLMの失敗が続き、要約の抽出が6時間以上進んでいません",
