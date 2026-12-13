@@ -501,7 +501,7 @@ function identityManager(person, refresh) {
   return wrap;
 }
 function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["stats", "統計"], ["statistics", "統計(期間)"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["stats", "統計"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
     key => setScreen("office", {section: key}));
 }
 
@@ -593,103 +593,6 @@ function fileRows(info) {
   rows.push(["ファイルを取得できていない", missing === 0 ? "なし" : `${missing}件`]);
   if ((info.orphan_content || 0) > 0) rows.push(["台帳にない実体", `${info.orphan_content}件`]);
   return rows;
-}
-
-async function showStatistics() {
-  const current = hcScreen(); closeDetail(); markPatient(null);
-  shell.heading("統計", "事業所全体の記録");
-  hcMain(officePage("statistics", el("p", "集計中…", "empty")));
-  let data;
-  try {data = await api("ops/statistics");}
-  catch {
-    if (current()) hcMain(officePage("statistics", el("p", "統計を読み込めません。閲覧範囲と公開状況を確認し、更新してください。", "state-note")));
-    return;
-  }
-  if (!current()) return;
-  const c = data.counts;
-  const section = (title, note, rows) => {
-    const {table, body} = rowTable(["項目", "集計"]);
-    for (const [label, key, unit = "件"] of rows) {
-      const line = el("tr"), value = c[key];
-      let text = "集計不可";
-      if (Number.isFinite(value)) {
-        const n = unit === "%" ? Math.round(value * 1000) / 10 : unit === "分" ? Math.round(value / 6) / 10 : value;
-        text = n.toLocaleString("ja-JP") + unit;
-      } else if (value === null) text = "対象なし";
-      line.append(el("th", label, null, {scope: "row"}), el("td", text));
-      body.append(line);
-    }
-    return card(title, [el("p", note, "hc-quiet"), table]);
-  };
-  const stamps = [["viewed", "見ました"], ["accepted", "承知"], ["thanked", "感謝"], ["good", "いいね"], ["completed", "完了"]];
-  const grid = el("div", null, "cards hc-statistics");
-  grid.append(
-    section("依頼と期限", "台帳で未着手・進行中の依頼。集計日が期限のものは期限超過に含みません。", [
-      ["未着手・進行中", "open"], ["期限超過", "overdue"], ["うち8日以上超過", "over_week"],
-      ["集計日が期限", "today"], ["期限の指定なし", "undated"], ["期限を読み取れない", "invalid"]]),
-    section("訪問と担当", data.visit_date ? "訪問台帳 " + data.visit_date + " 時点。予定のままの記録には実施後の入力待ちも含みます。" : "訪問台帳を読み取れません。", [
-      ["今日の残り予定", "planned_today"], ["今日の実施記録", "done_today"], ["今日から7日間の予定", "planned_week"],
-      ["予定のある患者", "patients_week", "人"], ["7日間・担当未定の訪問", "unassigned"], ["7日間・時刻未定の訪問", "untimed"],
-      ["昨日までの30日間・予定のまま", "past_planned"], ["同期間の実施記録", "done_month"], ["同期間の中止", "cancelled_month"]]),
-    section("患者と訪問実績", "在宅台帳の患者を1人ずつ数えます。訪問実績は台帳の基準日の前日までの30日間です。", [
-      ["登録患者", "registered", "人"], ["利用中", "active_patients", "人"], ["休止中", "suspended", "人"], ["終了", "ended", "人"],
-      ["利用中・本日以降の訪問予定なし", "no_next", "人"], ["利用中・有効な担当職員なし", "no_team", "人"],
-      ["訪問した患者（実人数）", "visited_month", "人"], ["実施した職員（実人数）", "visiting_staff", "人"],
-      ["訪問した患者1人あたりの回数", "visits_per_patient", "回"]]),
-    section("投稿の確認", "直近30日間。時間は最初の確認時刻を特定できた投稿のみで集計します。", [
-      ["確認記録なし・投稿から24時間以上", "unconfirmed_over_24h"], ["確認記録なし（全体）", "posts_without_confirmation"],
-      ["確認記録あり", "posts_with_any_confirmation"], ["確認の有無を判定できない", "uncountable_confirmation_posts"],
-      ["時間を計測できた投稿", "observed"], ["確認までの中央値", "median", "分"], ["90%が確認された時間", "p90", "分"]]),
-    section("チャット処理時間", "直近30日間の投稿。90パーセンタイルは計測できた投稿の約9割が収まる時間です。通知処理は配送完了とは異なります。", [
-      ["対象投稿", "chat_posts"], ["初回取得まで計測できた投稿", "capture_measured"],
-      ["投稿から初回取得・中央値", "capture_median", "秒"], ["同・90パーセンタイル", "capture_p90", "秒"],
-      ["初回取得まで計測不可", "capture_missing"], ["通知処理まで計測できた投稿", "notification_measured"],
-      ["初回取得から通知処理・中央値", "notification_median", "秒"], ["同・90パーセンタイル", "notification_p90", "秒"],
-      ["古い投稿のため通知対象外", "age_excluded"], ["その他・通知処理まで計測不可", "notification_missing"]]),
-    section("スタンプの受信", "直近30日間の投稿を対象に、ログイン中のMCSアカウントの投稿に他の人が付けたスタンプを数えます。", [
-      ["観測できた本人の投稿", "stamp_own_posts"], ["受信合計", "stamp_received"],
-      ...stamps.map(([key, label]) => [label, "received_" + key])]),
-    section("スタンプの送信", "同じ期間の投稿に本人が付けたスタンプ。送受信とも最終観測時に残っている数で、取消済みは含みません。", [
-      ["送信合計", "stamp_sent"], ...stamps.map(([key, label]) => [label, "sent_" + key])]),
-    section("スタンプの取得状況", "直近30日間の投稿。未取得・取得失敗はスタンプなしに含めません。", [
-      ["観測済み", "stamp_observed"], ["スタンプあり", "stamp_reacted"], ["スタンプなし", "stamp_zero"],
-      ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者ID不明", "stamp_unknown_sender"]]),
-    section("在宅協力薬局の登録", "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : "協力薬局の台帳を参照できません。", [
-      ["登録患者", "coop_total", "人"], ["利用中", "coop_active", "人"], ["準備中", "coop_preparing", "人"],
-      ["休止中", "coop_suspended", "人"], ["終了", "coop_ended", "人"], ["契約の記録なし", "coop_contract", "人"],
-      ["患者への説明記録なし", "coop_patient", "人"], ["関係職種への説明記録なし", "coop_team", "人"], ["初回文書の交付記録なし", "coop_doc", "人"]]),
-    section("協力薬局への依頼と精算", "全期間の案件を現在の状態で集計。精算の内訳は報告済み・精算済みの案件が対象です。", [
-      ["案件合計", "cases_total"], ["対象患者（実人数）", "cases_people", "人"], ["依頼中", "cases_requested"], ["受諾済み", "cases_accepted"],
-      ["依頼中・受諾済みのうち緊急度が高い案件", "cases_urgent"], ["辞退", "cases_declined"], ["報告済み", "cases_reported"],
-      ["精算済み", "cases_settled"], ["取消", "cases_cancelled"], ["精算未確認", "cases_unconfirmed"],
-      ["請求済み", "cases_invoiced"], ["支払済み", "cases_paid"]]),
-    section("投稿量と偏り", "直近30日間。週の比較は集計日を除く7日間ずつ。部屋数と患者数は一致しない場合があります。", [
-      ["集計日前の7日間", "week"], ["その前の7日間", "previous"], ["30日間の投稿", "posts"],
-      ["1日の最多投稿", "peak"], ["平日8〜20時以外", "outside"], ["依頼を抽出した投稿", "requests"],
-      ["投稿のある部屋", "rooms", "室"], ["投稿数上位1割の部屋が占める割合", "concentrated", "%"],
-      ["取得済みで投稿ゼロの部屋", "quiet", "室"], ["取得が不完全な部屋", "incomplete", "室"], ["本文の状態により除外した投稿", "excluded"]]),
-    section("薬の変更と期限", "変更は言及のある部屋数。終了日は投稿から抽出した候補です。", [
-      ["変更あり・7日間", "last_7d", "室"], ["変更あり・14日間", "last_14d", "室"], ["変更あり・30日間", "last_30d", "室"],
-      ["集計日から14日後までに終了する期間", "periods"], ["該当する部屋", "expiring", "室"],
-      ["変更後の確認期間", "window", "日"], ["確認期間を経過した変更投稿（全期間）", "changes"],
-      ["うち依頼登録も期間内の後続投稿も見つからない", "no_follow"]]),
-    section("曜日別の投稿", "直近30日間の合計。曜日によって集計日数が異なります。",
-      [..."月火水木金土日"].map((day, i) => [day + "曜日", "weekday_" + i])),
-    section("緊急度の記録", "直近30日間の投稿。未抽出の投稿は通常に含めません。", [
-      ["緊急度が高い", "urgency_high"], ["通常", "urgency_normal"], ["判定不明", "urgency_unknown"], ["未抽出", "urgency_unextracted"]]),
-    section("通知の配送", "直近30日間。送信結果と職員の確認記録は別に数えます。", [
-      ["通知カード", "cards"], ["うち確認記録あり", "card_confirmed"], ["新規送信", "create"], ["更新", "update"],
-      ["送信なし", "not_sent"], ["送信結果不明", "unknown"]]),
-    section("保存している記録", "MCSの全期間。保管済みの部屋や本文を取得できなかった投稿も含みます。", [
-      ["部屋", "rooms_total", "室"], ["投稿のある部屋", "rooms_with_posts_in_scope", "室"], ["投稿", "posts_in_scope"],
-      ["投稿者IDの種類", "distinct_senders_in_scope", "種類"], ["組織名の種類", "distinct_organizations_in_scope", "種類"],
-      ["通知の構成要素", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
-    section("締めと引き継ぎ", "最後に締めた日までの365日間。各日の最新版を集計し、読取不能な記録は内訳から除きます。", [
-      ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
-      ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
-      ["読取不能な記録", "malformed"]]));
-  hcMain(officePage("statistics",
-    periodReport(current), el("p", "MCS集計時点 " + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"), grid));
 }
 
 async function showOfficeSystem() {
@@ -932,14 +835,7 @@ async function showUrgentStaffing() {
   hcMain(officePage("urgent", ...lines));
 }
 
-async function showStats() {
-  hcScreen(); closeDetail(); markPatient(null);
-  shell.heading("統計", "台帳が把握している数字を1面に。事実だけで、請求や算定の判断は人が行います");
-  const box = el("div");
-  hcMain(officePage("stats", box));
-  box.replaceChildren(el("p", "読み込んでいます…", "state-note"));
-  const data = await api("hc/stats", {}).catch(() => null);
-  if (!data) {box.replaceChildren(el("p", "統計を読み込めませんでした。", "state-note")); return;}
+function overviewCards(data) {
   const lines = [];
   const pair = (label, value) => el("p", null, "hc-inline", el("span", `${label}: `), el("strong", String(value)));
 
@@ -983,6 +879,8 @@ async function showStats() {
     pair("利用中の患者", patients.active ?? 0), pair("入院中", patients.hospitalized ?? 0)];
   if (patients.no_coverage != null) holes.push(pair("保険の登録がない患者", patients.no_coverage));
   if (patients.no_location != null) holes.push(pair("位置がない患者", patients.no_location));
+  holes.push(pair("次の訪問予定がない患者", patients.no_next ?? 0));
+  holes.push(pair("担当職員がいない患者", patients.no_team ?? 0));
   for (const stale of patients.stale || [])
     holes.push(el("p", `${stale.name}: 最後の訪問から ${stale.days_since} 日${stale.has_planned ? "（予定あり）" : "（予定なし）"}`,
                   stale.has_planned ? "hc-quiet" : "hc-caution"));
@@ -1007,6 +905,105 @@ async function showStats() {
   outNodes.push(pair("お知らせ（未確認/うち重要）", `${notices.open || 0} / ${notices.high || 0}`));
   lines.push(card("出力・お知らせ", outNodes, {wide: true}));
 
+  return lines;
+}
+
+function mcsStatsCards(data) {
+  const c = data.counts;
+  const section = (title, note, rows) => {
+    const {table, body} = rowTable(["項目", "集計"]);
+    for (const [label, key, unit = "件"] of rows) {
+      const line = el("tr"), value = c[key];
+      let text = "集計不可";
+      if (Number.isFinite(value)) {
+        const n = unit === "%" ? Math.round(value * 1000) / 10 : unit === "分" ? Math.round(value / 6) / 10 : value;
+        text = n.toLocaleString("ja-JP") + unit;
+      } else if (value === null) text = "対象なし";
+      line.append(el("th", label, null, {scope: "row"}), el("td", text));
+      body.append(line);
+    }
+    return card(title, [el("p", note, "hc-quiet"), table]);
+  };
+  const stamps = [["viewed", "見ました"], ["accepted", "承知"], ["thanked", "感謝"], ["good", "いいね"], ["completed", "完了"]];
+  const grid = el("div", null, "cards hc-statistics");
+  grid.append(
+    section("依頼と期限", "台帳で未着手・進行中の依頼。集計日が期限のものは期限超過に含みません。", [
+      ["未着手・進行中", "open"], ["期限超過", "overdue"], ["うち8日以上超過", "over_week"],
+      ["集計日が期限", "today"], ["期限の指定なし", "undated"], ["期限を読み取れない", "invalid"]]),
+    section("投稿の確認", "直近30日間。時間は最初の確認時刻を特定できた投稿のみで集計します。", [
+      ["確認記録なし・投稿から24時間以上", "unconfirmed_over_24h"], ["確認記録なし（全体）", "posts_without_confirmation"],
+      ["確認記録あり", "posts_with_any_confirmation"], ["確認の有無を判定できない", "uncountable_confirmation_posts"],
+      ["時間を計測できた投稿", "observed"], ["確認までの中央値", "median", "分"], ["90%が確認された時間", "p90", "分"]]),
+    section("チャット処理時間", "直近30日間の投稿。90パーセンタイルは計測できた投稿の約9割が収まる時間です。通知処理は配送完了とは異なります。", [
+      ["対象投稿", "chat_posts"], ["初回取得まで計測できた投稿", "capture_measured"],
+      ["投稿から初回取得・中央値", "capture_median", "秒"], ["同・90パーセンタイル", "capture_p90", "秒"],
+      ["初回取得まで計測不可", "capture_missing"], ["通知処理まで計測できた投稿", "notification_measured"],
+      ["初回取得から通知処理・中央値", "notification_median", "秒"], ["同・90パーセンタイル", "notification_p90", "秒"],
+      ["古い投稿のため通知対象外", "age_excluded"], ["その他・通知処理まで計測不可", "notification_missing"]]),
+    section("スタンプの受信", "直近30日間の投稿を対象に、ログイン中のMCSアカウントの投稿に他の人が付けたスタンプを数えます。", [
+      ["観測できた本人の投稿", "stamp_own_posts"], ["受信合計", "stamp_received"],
+      ...stamps.map(([key, label]) => [label, "received_" + key])]),
+    section("スタンプの送信", "同じ期間の投稿に本人が付けたスタンプ。送受信とも最終観測時に残っている数で、取消済みは含みません。", [
+      ["送信合計", "stamp_sent"], ...stamps.map(([key, label]) => [label, "sent_" + key])]),
+    section("スタンプの取得状況", "直近30日間の投稿。未取得・取得失敗はスタンプなしに含めません。", [
+      ["観測済み", "stamp_observed"], ["スタンプあり", "stamp_reacted"], ["スタンプなし", "stamp_zero"],
+      ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者ID不明", "stamp_unknown_sender"]]),
+    section("在宅協力薬局の登録", "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : "協力薬局の台帳を参照できません。", [
+      ["登録患者", "coop_total", "人"], ["利用中", "coop_active", "人"], ["準備中", "coop_preparing", "人"],
+      ["休止中", "coop_suspended", "人"], ["終了", "coop_ended", "人"], ["契約の記録なし", "coop_contract", "人"],
+      ["患者への説明記録なし", "coop_patient", "人"], ["関係職種への説明記録なし", "coop_team", "人"], ["初回文書の交付記録なし", "coop_doc", "人"]]),
+    section("協力薬局への依頼と精算", "全期間の案件を現在の状態で集計。精算の内訳は報告済み・精算済みの案件が対象です。", [
+      ["案件合計", "cases_total"], ["対象患者（実人数）", "cases_people", "人"], ["依頼中", "cases_requested"], ["受諾済み", "cases_accepted"],
+      ["依頼中・受諾済みのうち緊急度が高い案件", "cases_urgent"], ["辞退", "cases_declined"], ["報告済み", "cases_reported"],
+      ["精算済み", "cases_settled"], ["取消", "cases_cancelled"], ["精算未確認", "cases_unconfirmed"],
+      ["請求済み", "cases_invoiced"], ["支払済み", "cases_paid"]]),
+    section("投稿量と偏り", "直近30日間。週の比較は集計日を除く7日間ずつ。部屋数と患者数は一致しない場合があります。", [
+      ["集計日前の7日間", "week"], ["その前の7日間", "previous"], ["30日間の投稿", "posts"],
+      ["1日の最多投稿", "peak"], ["平日8〜20時以外", "outside"], ["依頼を抽出した投稿", "requests"],
+      ["投稿のある部屋", "rooms", "室"], ["投稿数上位1割の部屋が占める割合", "concentrated", "%"],
+      ["取得済みで投稿ゼロの部屋", "quiet", "室"], ["取得が不完全な部屋", "incomplete", "室"], ["本文の状態により除外した投稿", "excluded"]]),
+    section("薬の変更と期限", "変更は言及のある部屋数。終了日は投稿から抽出した候補です。", [
+      ["変更あり・7日間", "last_7d", "室"], ["変更あり・14日間", "last_14d", "室"], ["変更あり・30日間", "last_30d", "室"],
+      ["集計日から14日後までに終了する期間", "periods"], ["該当する部屋", "expiring", "室"],
+      ["変更後の確認期間", "window", "日"], ["確認期間を経過した変更投稿（全期間）", "changes"],
+      ["うち依頼登録も期間内の後続投稿も見つからない", "no_follow"]]),
+    section("曜日別の投稿", "直近30日間の合計。曜日によって集計日数が異なります。",
+      [..."月火水木金土日"].map((day, i) => [day + "曜日", "weekday_" + i])),
+    section("緊急度の記録", "直近30日間の投稿。未抽出の投稿は通常に含めません。", [
+      ["緊急度が高い", "urgency_high"], ["通常", "urgency_normal"], ["判定不明", "urgency_unknown"], ["未抽出", "urgency_unextracted"]]),
+    section("通知の配送", "直近30日間。送信結果と職員の確認記録は別に数えます。", [
+      ["通知カード", "cards"], ["うち確認記録あり", "card_confirmed"], ["新規送信", "create"], ["更新", "update"],
+      ["送信なし", "not_sent"], ["送信結果不明", "unknown"]]),
+    section("保存している記録", "MCSの全期間。保管済みの部屋や本文を取得できなかった投稿も含みます。", [
+      ["部屋", "rooms_total", "室"], ["投稿のある部屋", "rooms_with_posts_in_scope", "室"], ["投稿", "posts_in_scope"],
+      ["投稿者IDの種類", "distinct_senders_in_scope", "種類"], ["組織名の種類", "distinct_organizations_in_scope", "種類"],
+      ["通知の構成要素", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
+    section("締めと引き継ぎ", "最後に締めた日までの365日間。各日の最新版を集計し、読取不能な記録は内訳から除きます。", [
+      ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
+      ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
+      ["読取不能な記録", "malformed"]]));
+  return grid;
+}
+
+async function showStats() {
+  const current = hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("統計", "台帳の数字とチャットの記録を1つの画面に。事実だけで、請求や算定の判断は人が行います");
+  const box = el("div");
+  hcMain(officePage("stats", box));
+  box.replaceChildren(el("p", "読み込んでいます…", "state-note"));
+  const [ledger, ops] = await Promise.all([
+    api("hc/stats", {}).catch(() => null),
+    api("ops/statistics").catch(() => null)]);
+  if (!current()) return;
+  if (!ledger && !ops) {box.replaceChildren(el("p", "統計を読み込めませんでした。", "state-note")); return;}
+  const lines = [];
+  if (ledger) lines.push(...overviewCards(ledger));
+  else lines.push(el("p", "台帳の統計を読み込めませんでした。", "state-note"));
+  lines.push(periodReport(current));
+  if (ops) {
+    lines.push(mcsStatsCards(ops),
+      el("p", "MCS集計時点 " + postTime(ops.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"));
+  } else lines.push(el("p", "チャットの統計を読み込めません。閲覧範囲と公開状況を確認し、更新してください。", "state-note"));
   box.replaceChildren(...lines);
 }
 
@@ -1118,7 +1115,6 @@ function showOffice(options = {}) {
   if (section === "checks") return showScheduleChecks();
   if (section === "stats") return showStats();
   if (section === "closing") return showClosingHistory();
-  if (section === "statistics") return showStatistics();
   if (section === "system") return showOfficeSystem();
   return showStaff();
 }

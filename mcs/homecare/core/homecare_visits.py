@@ -217,20 +217,3 @@ def week(db, first_day, *, days=7):
     return [{"date": day, **counts[day]} for day in dates]
 
 
-def office_visit_counts(db, today):
-    """Count visit records by site date, without attributing them to individual staff."""
-    row = db.execute(
-        """SELECT count(*) FILTER (WHERE visit_date < :day AND status='planned') AS past_planned,
-                  count(*) FILTER (WHERE visit_date = :day AND status='planned') AS planned_today,
-                  count(*) FILTER (WHERE visit_date = :day AND status='done') AS done_today,
-                  count(*) FILTER (WHERE visit_date >= :day AND status='planned') AS planned_week,
-                  count(*) FILTER (WHERE visit_date >= :day AND status='planned' AND staff_id IS NULL) AS unassigned,
-                  count(*) FILTER (WHERE visit_date >= :day AND status='planned' AND start_time IS NULL) AS untimed,
-                  count(DISTINCT CASE WHEN visit_date >= :day AND status='planned' THEN patient_id END) AS patients_week,
-                  count(DISTINCT patient_id) FILTER (WHERE visit_date < :day AND status='done') AS visited_month,
-                  count(DISTINCT staff_id) FILTER (WHERE visit_date < :day AND status='done') AS visiting_staff,
-                  count(*) FILTER (WHERE visit_date < :day AND status='done') AS done_month,
-                  count(*) FILTER (WHERE visit_date < :day AND status='cancelled') AS cancelled_month
-             FROM visits WHERE visit_date >= date(:day, '-30 days') AND visit_date < date(:day, '+7 days')""",
-        {"day": today}).fetchone()
-    return dict(row)

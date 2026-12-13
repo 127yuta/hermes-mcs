@@ -689,9 +689,7 @@ def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):
     status, raw = call(env.server, "GET", path, cookie=env.cookie)
     assert status == 200
     result = json.loads(raw)
-    assert set(result) == {"snapshot", "counts", "visit_date"}
-    assert result["counts"]["planned_week"] == 0
-    assert result["counts"]["registered"] == 0
+    assert set(result) == {"snapshot", "counts"}
     assert result["counts"]["chat_posts"] == 0
     assert result["counts"]["stamp_observed"] == 0
     assert "coop_total" not in result["counts"]
@@ -748,36 +746,12 @@ def test_statistics_period_endpoint_shape_permissions_and_favorites(env):
     assert json.loads(raw)["favorites"] == []
 
 
-def test_office_visit_windows_exclude_future_boundary_and_count_people_once():
-    import homecare_visits
-
-    db = sqlite3.connect(":memory:")
-    db.row_factory = sqlite3.Row
-    db.execute("CREATE TABLE visits(visit_date, status, patient_id, staff_id, start_time)")
-    db.executemany("INSERT INTO visits VALUES(?,?,?,?,?)", [
-        ("2026-09-01", "planned", 1, None, None), ("2026-09-07", "planned", 1, 2, "10:00"),
-        ("2026-09-08", "planned", 2, None, None), ("2026-08-31", "planned", 3, 2, None),
-        ("2026-08-02", "done", 1, 2, None), ("2026-08-01", "cancelled", 3, None, None)])
-    assert homecare_visits.office_visit_counts(db, "2026-09-01") == {
-        "planned_today": 1, "done_today": 0, "planned_week": 2, "patients_week": 1,
-        "unassigned": 1, "untimed": 1, "past_planned": 1, "visited_month": 1, "visiting_staff": 1, "done_month": 1, "cancelled_month": 0}
-    db.close()
-
-
-def test_patient_and_cooperation_statistics():
+def test_cooperation_statistics():
     import homecare_statistics
 
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript("""
-        CREATE TABLE patients(patient_id, status);
-        INSERT INTO patients VALUES(1,'active'),(2,'active'),(3,'suspended'),(4,'ended');
-        CREATE TABLE visits(patient_id, visit_date, status);
-        INSERT INTO visits VALUES(1,'2026-12-13','planned'),(1,'2026-12-14','planned'),(2,'2026-12-14','cancelled');
-        CREATE TABLE care_team(patient_id, staff_id, ended_at);
-        CREATE TABLE staff(staff_id, active);
-        INSERT INTO staff VALUES(1,1),(2,0);
-        INSERT INTO care_team VALUES(1,1,NULL),(2,2,NULL);
         CREATE TABLE pharmacy_cooperation_enrollments(status, contracted, patient_explained,
                                                        professions_explained, initial_document_delivered);
         INSERT INTO pharmacy_cooperation_enrollments VALUES('preparing',0,1,0,0),('ended',0,0,0,0);
@@ -786,9 +760,17 @@ def test_patient_and_cooperation_statistics():
             (1,'reported','high','invoiced'),(2,'cancelled','high','unconfirmed');
     """)
     db.execute("PRAGMA query_only=ON")
-    counts = homecare_statistics.office_counts(db, "2026-12-13")
-    assert (counts["active_patients"], counts["no_next"], counts["no_team"]) == (2, 1, 1)
+    counts = homecare_statistics.office_counts(db)
     assert (counts["coop_total"], counts["coop_contract"], counts["coop_patient"]) == (2, 1, 0)
     assert (counts["cases_people"], counts["cases_total"], counts["cases_urgent"]) == (2, 3, 1)
     assert (counts["cases_invoiced"], counts["cases_unconfirmed"]) == (1, 0)
     db.close()
+
+
+def test_cooperation_statistics_missing_tables_are_empty():
+    import homecare_statistics
+
+    db = sqlite3.connect(":memory:")
+    assert homecare_statistics.office_counts(db) == {}
+    db.close()
+

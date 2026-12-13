@@ -110,18 +110,15 @@ def statistics(handler, query, *, period=False):
     if handler.server.homecare is not None:
         from contextlib import closing
 
-        import homecare_store
         import homecare_statistics
-        import homecare_visits
+        import homecare_store
 
         try:
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:
-                day = homecare_visits.site_today()
                 db.execute("BEGIN")
-                answer["counts"].update(homecare_statistics.office_counts(db, day))
-                answer["visit_date"] = day
+                answer["counts"].update(homecare_statistics.office_counts(db))
         except (OSError, sqlite3.Error, ValueError):
-            answer["visit_date"] = None
+            pass
     if handler.server.tailnet_host and not handler._audit("view", "office_statistics", outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return

@@ -1,26 +1,5 @@
-"""Aggregate the home-care register and optional cooperation records without returning identities."""
+"""Aggregate optional cooperation records without returning identities."""
 import sqlite3
-
-import homecare_visits
-
-
-def patient_counts(db, day):
-    """Count people once across visit kinds; a planned visit today is a next visit."""
-    return dict(db.execute(
-        """WITH upcoming AS (
-               SELECT DISTINCT patient_id FROM visits WHERE status='planned' AND visit_date>=?
-           ), assigned AS (
-               SELECT DISTINCT patient_id FROM care_team JOIN staff USING(staff_id)
-               WHERE ended_at IS NULL AND active=1
-           )
-           SELECT count(*) AS registered,
-                  count(*) FILTER (WHERE status='active') AS active_patients,
-                  count(*) FILTER (WHERE status='suspended') AS suspended,
-                  count(*) FILTER (WHERE status='ended') AS ended,
-                  count(*) FILTER (WHERE status='active' AND u.patient_id IS NULL) AS no_next,
-                  count(*) FILTER (WHERE status='active' AND a.patient_id IS NULL) AS no_team
-           FROM patients p LEFT JOIN upcoming u ON u.patient_id=p.patient_id
-           LEFT JOIN assigned a ON a.patient_id=p.patient_id""", (day,)).fetchone())
 
 
 def cooperation_counts(db):
@@ -53,16 +32,9 @@ def cooperation_counts(db):
     return counts
 
 
-def office_counts(db, day):
+def office_counts(db):
     """Keep missing module tables distinct from observed zeros on older installations."""
-    counts = {}
-    for query, params in ((homecare_visits.office_visit_counts, (day,)), (patient_counts, (day,)),
-                          (cooperation_counts, ())):
-        try:
-            counts.update(query(db, *params))
-        except sqlite3.Error:
-            continue
-    if "visited_month" in counts:
-        people = counts["visited_month"]
-        counts["visits_per_patient"] = round(counts["done_month"] / people, 2) if people else None
-    return counts
+    try:
+        return cooperation_counts(db)
+    except sqlite3.Error:
+        return {}

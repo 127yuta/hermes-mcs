@@ -1804,13 +1804,34 @@ function checkResidencyDisplay() {
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
 async function checkOfficeSystem() {
+  // The statistics tab is one screen: the ledger one-pager first, then the period report panel, then the chat aggregates.
   sandbox.api = async kind => {
-    assert.equal(kind, "ops/statistics");
-    return {snapshot: {generated_at: 1793491200}, counts: {open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, active_patients: 41, capture_median: 17, stamp_received: 23, visits_per_patient: 1.75}};
+    if (kind === "hc/stats") return {
+      date: "2026-11-03",
+      visits: {today: {done: 2, planned: 3, cancelled: 1, timeless: 1, unassigned: 1, total: 6},
+               week: {done: 5, planned: 4, cancelled: 2, total: 11},
+               month: {done: 9, planned: 6, cancelled: 3, total: 18, by_kind: {"pharmacy.home_visit": 8}, emergency_done: 1, cancel_share: 0.25}},
+      staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 6, week_target: 40}], over_weekly_guide: [], note: "週40回は目安"},
+      patients: {active: 41, hospitalized: 1, no_location: 0, no_coverage: null, no_next: 2, no_team: 3, stale: []},
+      records: {month_done: 9, memo_written: 8, memo_missing: 1},
+      outputs: {schedules_issued_month: 2, handovers_month: 1, issued_without_handover: 0},
+      notices: {open: 4, high: 1, acked: 2}};
+    if (kind === "ops/statistics")
+      return {snapshot: {generated_at: 1793491200}, counts: {open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23}};
+    throw new Error(`unexpected ${kind}`);
   };
-  await vm.runInContext('showOffice({section: "statistics"})', sandbox);
+  await vm.runInContext('showOffice({section: "stats"})', sandbox);
   const stats = content(document.getElementById("panel-view"));
-  for (const label of ["期限超過", "12件", "0件", "対象なし", "集計不可", "2.5分", "32.5%", "41人", "17秒", "23件", "1.75回", "協力薬局の台帳を参照できません"]) assert.ok(stats.includes(label), label);
+  for (const label of ["訪問の数", "今日（終了/予定/取消）", "2 / 3 / 1", "今日の時刻未定: 1 件", "職員の負荷", "患者と記録の穴",
+                       "利用中の患者", "41", "次の訪問予定がない患者", "担当職員がいない患者", "記録と文書（今月）",
+                       "期限超過", "12件", "0件", "対象なし", "集計不可", "2.5分", "32.5%", "17秒", "23件",
+                       "協力薬局の台帳を参照できません"]) assert.ok(stats.includes(label), label);
+  // The rolling-window ledger tallies are deduplicated into the one-pager and the period report: their sections are gone.
+  assert.doesNotMatch(stats, /訪問と担当/);
+  assert.doesNotMatch(stats, /患者と訪問実績/);
+  assert.doesNotMatch(stats, /1\.75回/);
+  // The period report panel is part of the same screen.
+  assert.match(stats, /期間比較・月報・CSV/);
   sandbox.api = async kind => {
     assert.equal(kind, "ops/system.status");
     return {snapshot: {generated_at: 1793491200}, patients: {total: 3, not_complete: 1},
