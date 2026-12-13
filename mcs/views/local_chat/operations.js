@@ -51,7 +51,7 @@ function operationHoldRow(item, redraw) {
   row.append(el("p", meta.join(" · "), "item-meta"));
   const note = item.retirable
     ? "実際に届いたかどうかは断定せず、運用上の保留だけを終了します。取り下げても証跡は残り、自動再送はされません。"
-    : "この状態はこの画面の取り下げ条件に合いません。通知の復旧手順で確認してください。";
+    : operationErrors[item.error] || "この状態はこの画面の取り下げ条件に合いません。通知の復旧手順で確認してください。";
   row.append(el("p", note, "item-reason"));
   const tools = el("div", null, "item-actions");
   if (item.retirable) {

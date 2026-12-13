@@ -427,6 +427,28 @@ def test_notification_holds_list_is_operational_metadata_only_and_audited(env):
     assert len(entries) == 1 and entries[0]["op"] == "view" and entries[0]["project_id"] is None
 
 
+def test_notification_holds_are_not_retirable_during_restore_reconciliation(env):
+    event_id = held_system_alert(env)
+    db = sqlite3.connect(env.live)
+    db.execute("INSERT INTO notification_restore_holds(reason,held_at) VALUES('synthetic_restore',?)",
+               (time.time(),))
+    db.commit()
+    db.close()
+
+    status, raw = call(env.server, "GET", "/api/ops/notification-holds", cookie=env.cookie)
+    [item] = json.loads(raw)["items"]
+    assert status == 200 and item["event_id"] == event_id
+    assert item["retirable"] is False and item["error"] == "restore_delivery_held"
+    assert notification_preview(env, event_id)[0] == 409
+    assert json.loads(notification_preview(env, event_id)[1])["error"] == "restore_delivery_held"
+
+    db = sqlite3.connect(env.live)
+    db.execute("UPDATE notification_restore_holds SET released_at=?", (time.time(),))
+    db.commit()
+    db.close()
+    assert notification_preview(env, event_id)[0] == 200
+
+
 def test_notification_holds_keep_retirable_alerts_visible_behind_failed_noise(env):
     event_id = held_system_alert(env)
     store = ledger.Ledger(str(env.live))
