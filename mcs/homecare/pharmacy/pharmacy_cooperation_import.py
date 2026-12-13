@@ -681,15 +681,13 @@ def _relink_unlinked(ledger_db, db, registry, rooms, now, *, last_seq, legacy_cu
         return 0
     projects = sorted(rooms)
     rows = db.execute(
-        "SELECT event_id,project_id,message_id,parent_id,sender_id,posted_at,parsed_json FROM pharmacy_cooperation_events "
+        "SELECT event_id,project_id,message_id,parent_id,sender_id,posted_at,parsed_json FROM pharmacy_cooperation_events e "
         f"WHERE match_state='unlinked' AND patient_id IS NULL AND project_id IN ({','.join('?' * len(projects))}) "
+        "AND NOT EXISTS(SELECT 1 FROM pharmacy_cooperation_pending_messages p "
+        "WHERE p.project_id=e.project_id AND p.message_id<e.message_id) "
         "ORDER BY message_id LIMIT ?", (*projects, limit)).fetchall()
     relinked = 0
     for row in rows:
-        if db.execute(
-                "SELECT 1 FROM pharmacy_cooperation_pending_messages WHERE project_id=? AND message_id<? LIMIT 1",
-                (row["project_id"], row["message_id"])).fetchone():
-            continue
         patient_id = rooms[row["project_id"]]
         source = {"project_id": row["project_id"], "message_id": row["message_id"],
                       "parent_id": row["parent_id"], "sender_id": row["sender_id"], "posted_at": row["posted_at"] or ""}

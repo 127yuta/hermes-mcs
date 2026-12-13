@@ -1218,3 +1218,24 @@ def test_relink_waits_behind_a_pending_earlier_answer_until_the_request_arrives(
     cases = cooperation.list_cases(db, patient_id=row["patient_id"])
     assert len(cases) == 1 and cases[0]["status"] == "reported"
     assert sorted(event["message_id"] for event in cooperation.events_for_case(db, cases[0]["case_id"])) == [1, 2, 3]
+
+
+def test_pending_room_does_not_starve_relinks_for_other_patients(db, ledger):
+    actor = pharmacist(db)
+    blocked_patient = patient(db, actor["staff_id"])
+    other = patient(db, actor["staff_id"], name="合成 次郎")
+    for message_id in range(2, 52):
+        add_message(ledger, message_id, 11, REPORT, posted_at="2028-01-04T11:00:00+09:00")
+    add_message(ledger, 1, 11, ACCEPT, parent_id=999)
+    add_message(ledger, 100, 12, REQUEST)
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["pending"] == 1 and first["imported"] == 51
+
+    links.link(db, blocked_patient["patient_id"], 11, actor=actor["staff_id"])
+    links.link(db, other["patient_id"], 12, actor=actor["staff_id"])
+    linked = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+
+    assert linked["relinked"] == 1
+    cases = cooperation.list_cases(db, patient_id=other["patient_id"])
+    assert len(cases) == 1 and cases[0]["status"] == "requested"
+    assert cooperation.list_cases(db, patient_id=blocked_patient["patient_id"]) == []
