@@ -88,7 +88,7 @@ def create_tx(db, registry, values, *, actor):
     """The checked visit write inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("visit write outside transaction")
-    if not isinstance(values, dict) or "round_id" in values:
+    if not isinstance(values, dict):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     row = _clean(db, registry, values)
@@ -102,6 +102,8 @@ def create_tx(db, registry, values, *, actor):
 
 
 def create(db, registry, values, *, actor):
+    if not isinstance(values, dict) or "round_id" in values:
+        raise InvalidFields(["values"])
     with transaction(db):
         return create_tx(db, registry, values, actor=actor)
 
@@ -110,7 +112,7 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     """The checked visit edit inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("visit write outside transaction")
-    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
+    if not isinstance(values, dict) or type(expected_version) is not int:
         raise InvalidFields(["values"])
     require_actor(db, actor)
     before = visit(db, visit_id)
@@ -132,6 +134,8 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
 
 def update(db, registry, visit_id, values, *, expected_version, actor):
     """Edit a visit; the patient stays fixed, so a visit never moves to another patient's history."""
+    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
+        raise InvalidFields(["values"])
     with transaction(db):
         return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
 

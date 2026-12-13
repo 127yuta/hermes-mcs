@@ -55,6 +55,16 @@
 - 束ねる側は通信・ファイル解析・長い計算をトランザクションの外で済ませ、中では書込みだけを行う。入れ子の SAVEPOINT は使わず、1件ごとに分けるべき処理は束ねる側がトランザクションを分ける。
 - ロックを持つ時間の目安: トランザクションの中は台帳への書込みとその検査だけなので1件あたりミリ秒の級であり、通信・ファイル解析・OCR・長い計算を入れてはいけない。1回に束ねる件数の目安は200件までとし、それを超える処理は入院・休止の予定の取消しと同じく200件ごとの塊に分けて、塊の途中で失敗したときは全体を書かずに止まる形にする。
 
+## route registry（#933）
+
+core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は、宣言的な registry に集める。契約は `homecare_registry` が正本である。
+
+- 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
+- 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。dispatcher は body の形の検査・スナップショット・モジュールへの委譲・未登録の `bad_request` だけを持つ。
+- `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。dispatcher はトランザクションを開かず、通信やファイル出力を内側に入れない現在の境界を保つ。
+- 経路の一覧は `homecare_registry.describe` で機械検査できる。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
+- 関数内 import は循環回避が必要なものだけ残す（`pharmacy_module` はモジュール宣言が api を読むので関数内のまま）。
+
 ## 検証
 
 合成の台帳だけを使い、`scripts/run_tests.sh tests/homecare/` で確かめる。core の語彙に職種名を持ち込まないことは、表・列・経路と画面文言のテストで確認する。
