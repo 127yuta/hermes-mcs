@@ -15,6 +15,9 @@ from rollup_source_signature import _REF_SIG_SQL, _message_source_signature
 from semantic_projection import PROJECTION_VERSION
 
 
+_EXPIRY_BATCH = 64
+
+
 def dirty_projects(ledger, *, now=None) -> list:
     """Patients whose rollup is missing or older than its newest source
     (message/artifact). Rolls forward artifact-only changes too — an LLM
@@ -43,7 +46,7 @@ class RollupScan:
 
 
 def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=None,
-                        stalled=()) -> RollupScan:
+                        stalled=(), expiry_first=False) -> RollupScan:
     """Check markers at read snapshots, rechecking clean candidates once on external writes.
 
     Clean is valid at the observed snapshot, not after its release. Rebuild's
@@ -93,9 +96,26 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
 
     observed_now = rollup_source_pages.time.time() if now is None else now
     checked = set()
+    expiry_dirty = set()
     current = None
     try:
+        if expiry_first:
+            with rollup_source_pages._freshness_snapshot(db):
+                for offset in range(0, len(ids), _EXPIRY_BATCH):
+                    rollup_source_pages._check_deadline(deadline)
+                    try:
+                        expired = _expired_rollup_projects(db, ids[offset:offset + _EXPIRY_BATCH], observed_now)
+                    except sqlite3.OperationalError as error:
+                        if not rollup_builder._invalid_sqlite_text(error):
+                            raise
+                        continue  # The full check isolates corrupt input per patient.
+                    rollup_source_pages._check_deadline(deadline)
+                    expiry_dirty.update(expired)
+                    checked.update(expired)
+                    dirty.update(expired)
         for index, project_id in enumerate(ids):
+            if project_id in expiry_dirty:
+                continue
             rollup_source_pages._check_deadline(deadline)
             current = index
             check(project_id, observed_now)
@@ -108,9 +128,14 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
             # Resume at the interrupted patient; step past it only when it alone
             # consumed the slice or was already cut off, so one slow input cannot pin the cursor.
             interrupted = ids[current]
-            step = not checked or interrupted in stalled
+            step = checked == expiry_dirty or interrupted in stalled
             next_project_id = ids[(current + 1) % len(ids)] if step else interrupted
         hold(set(ids) - checked, "deadline")
+        if expiry_dirty and db.execute("PRAGMA data_version").fetchone()[0] != version:
+            latest_ids = set(_rollup_patient_ids(db))
+            hold(initial - latest_ids, "patient_removed")
+            hold(latest_ids - initial, "new_patient")
+            return result([*ids, *sorted(latest_ids - initial)])
         return result(ids)
     if ids:
         next_project_id = ids[1 % len(ids)]
@@ -165,7 +190,7 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
     prior = {item[0]: item[1] for item in raw
              if isinstance(item, list) and len(item) == 2 and all(type(v) is int for v in item) and item[1] > 0}
     scan = scan_dirty_projects(ledger, now=now, cfg=cfg, deadline=deadline, start_id=stored.get("next"),
-                               stalled=prior)
+                               stalled=prior, expiry_first=deadline is not None)
     stalled = {pid: n for pid, n in prior.items() if pid in scan.unknown_deadline}
     if scan.interrupted is not None:
         stalled[scan.interrupted] = prior.get(scan.interrupted, 0) + 1
@@ -232,6 +257,21 @@ def _rollup_patient_ids(db):
         "SELECT project_id FROM patients ORDER BY project_id")]
 
 
+def _expiry_dirty(valid_until, now):
+    return type(valid_until) not in (int, float) or not now < valid_until < 1e12
+
+
+def _expired_rollup_projects(db, project_ids, now):
+    """Find only provably dirty markers before reading any source signatures."""
+    rows = db.execute(
+        "SELECT p.project_id, (SELECT MAX(json_extract(meta,'$.valid_until')) "
+        "FROM artifacts INDEXED BY idx_artifacts_lookup WHERE kind=? AND project_id=p.project_id "
+        "AND " + inference.current_meta_pred("meta") + ") AS valid_until "
+        "FROM json_each(?) AS ids CROSS JOIN patients AS p ON p.project_id=ids.value",
+        (rollup_builder.KIND, json.dumps(project_ids)))
+    return {pid for pid, valid_until in rows if _expiry_dirty(valid_until, now)}
+
+
 def _dirty_project_snapshot(db, project_id, now, *, deadline=None):
     # art_ts names the (kind, project_id) index: the planner otherwise read
     # every patient's rows of those kinds through the (kind, created_at) one.
@@ -281,8 +321,7 @@ def _dirty_project_snapshot(db, project_id, now, *, deadline=None):
     return (type(x["gen"]) not in (int, float)
             or not 0 <= x["gen"] <= now < 1e12
             or x["period_version"] != rollup_builder.PERIOD_CHECK_VERSION
-            or type(x["valid_until"]) not in (int, float)
-            or not now < x["valid_until"] < 1e12
+            or _expiry_dirty(x["valid_until"], now)
             or (x["has_projection"] and x["projection_version"] != PROJECTION_VERSION)
             or x["ref_sig"] != x["cur_ref_sig"]
             or x["ref_generation"] != ref_generation

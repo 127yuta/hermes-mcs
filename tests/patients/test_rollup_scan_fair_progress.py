@@ -1,16 +1,19 @@
 """Synthetic multi-tick fairness for the rollup dirty scan."""
 
-import rollup_builder
 import json
 import sqlite3
+from datetime import datetime
 from types import SimpleNamespace
 
+import inference_version
 import pytest
 import rollup
+import rollup_builder
 import rollup_coverage
 import rollup_scan
 import rollup_source_pages
 from common_testkit import ledger_fixture
+from mcs_queries import JST
 
 
 ledger = ledger_fixture(name="ledger", patients=(1, 2, 3, 4))
@@ -29,6 +32,7 @@ def scan_clock(monkeypatch):
         return True
 
     monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
+    monkeypatch.setattr(rollup_scan, "_expired_rollup_projects", lambda *args: set())
     return clock
 
 
@@ -60,6 +64,51 @@ def test_timeout_holds_attempted_patient_and_continues_after_it(ledger, scan_clo
     assert dict(scan.unknown_reasons)["deadline"] == 4
     assert scan.next_project_id == 2
     assert not ledger.db.in_transaction
+
+
+def test_scheduled_scan_finds_jst_expiries_before_slow_source_check(ledger, monkeypatch):
+    midnight = datetime(2026, 12, 1, tzinfo=JST).timestamp()
+    for pid, expiry in ((1, midnight + 3600), (2, midnight), (4, midnight)):
+        ledger.artifact_add(rollup_builder.KIND, "{}", project_id=pid, meta={
+            inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+            "valid_until": expiry,
+        })
+    clock, calls = [0], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+
+    def slow(_db, pid, _now, *, deadline):
+        calls.append(pid)
+        clock[0] = deadline
+        return False
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", slow)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, now=midnight, deadline=1)
+    assert calls == [1]
+    assert scan.dirty == (2, 3, 4)  # Includes a patient with no rollup yet.
+    assert scan.unknown_deadline == (1,) and scan.next_project_id == 2
+    assert not ledger.db.in_transaction
+
+
+def test_scheduled_scan_does_not_confirm_removed_expiry_candidate(ledger, monkeypatch):
+    ledger.artifact_add(rollup_builder.KIND, "{}", project_id=1, meta={
+        inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+        "valid_until": 20,
+    })
+    clock = [0]
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+    path = ledger.db.execute("PRAGMA database_list").fetchone()[2]
+
+    def remove_then_stop(_db, _pid, _now, *, deadline):
+        with sqlite3.connect(path) as writer:
+            writer.execute("DELETE FROM patients WHERE project_id=4")
+        clock[0] = deadline
+        return False
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", remove_then_stop)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1)
+    assert scan.dirty == (2, 3)
+    assert scan.unknown == (1, 4)
+    assert dict(scan.unknown_reasons) == {"deadline": 1, "patient_removed": 1}
 
 
 def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledger, scan_clock):
