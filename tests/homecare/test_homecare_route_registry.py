@@ -30,7 +30,7 @@ def test_every_entry_carries_the_contract_metadata_and_a_handler():
             for name, entry in table.items():
                 assert set(entry) == {"handler", "actor", "transactional", "idempotent", "kind"}
                 assert callable(entry["handler"])
-                assert entry["actor"] in ("none", "required")
+                assert entry["actor"] in ("none", "required", "first_optional")
                 assert entry["kind"] in ("read", "write")
 
 
@@ -45,6 +45,17 @@ def test_the_route_list_is_machine_readable_without_handlers():
                 assert set(entry) == {"actor", "transactional", "idempotent", "kind"}
     assert len(homecare_api.READS) >= 40 and len(homecare_api.WRITES) >= 80
     assert len(pharmacy_api.READS) >= 25 and len(pharmacy_api.WRITES) >= 25
+
+
+def test_non_atomic_and_idempotent_and_bootstrap_ops_are_marked_correctly():
+    writes = homecare_api.WRITES
+    # 行ごとに確定する一括対応付けは単一トランザクションではない
+    assert writes["link.bulk"]["transactional"] is False
+    # 同じ重複鍵の候補登録は再利用で済む（冪等）
+    assert writes["suggestion.propose"]["idempotent"] is True
+    # 最初の職員だけ実行者なしで作れる
+    assert writes["staff.create"]["actor"] == "first_optional"
+    assert writes["patient.create"]["actor"] == "required"
 
 
 def test_unknown_routes_and_ops_answer_bad_request_like_before(db, actor):

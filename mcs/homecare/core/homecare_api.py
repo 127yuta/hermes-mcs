@@ -1220,7 +1220,7 @@ WRITES = {
     "visit-suggestions.generate": homecare_registry.write(_write_visit_suggestions_generate),
     "suggestion.accept": homecare_registry.write(_write_suggestion_accept),
     "suggestion.reject": homecare_registry.write(_write_suggestion_reject),
-    "suggestion.propose": homecare_registry.write(_write_suggestion_propose),
+    "suggestion.propose": homecare_registry.write(_write_suggestion_propose, idempotent=True),
     "visit-proposal.confirm": homecare_registry.write(_write_visit_proposal_confirm),
     "external-visit.create": homecare_registry.write(_write_external_visit_create),
     "external-visit.update": homecare_registry.write(_write_external_visit_update),
@@ -1285,7 +1285,7 @@ WRITES = {
     "staff-event.create": homecare_registry.write(_write_staff_event_create),
     "staff-event.update": homecare_registry.write(_write_staff_event_update),
     "staff-event.delete": homecare_registry.write(_write_staff_event_delete),
-    "staff.create": homecare_registry.write(_write_staff_create),
+    "staff.create": homecare_registry.write(_write_staff_create, actor="first_optional"),
     "patient.create": homecare_registry.write(_write_staff_create),
     "staff.update": homecare_registry.write(_write_staff_update),
     "patient.update": homecare_registry.write(_write_staff_update),
@@ -1299,7 +1299,7 @@ WRITES = {
     "team.end": homecare_registry.write(_write_team_end),
     "link": homecare_registry.write(_write_link),
     "unlink": homecare_registry.write(_write_link),
-    "link.bulk": homecare_registry.write(_write_link_bulk),
+    "link.bulk": homecare_registry.write(_write_link_bulk, transactional=False),
 }
 
 
