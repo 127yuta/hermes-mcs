@@ -106,7 +106,7 @@ ARGV = [sys.executable, "/synthetic/lineworks_adapter/__main__.py", "send"]
 
 @pytest.mark.parametrize("returncode", [75, 1])
 def test_lineworks_tempfail_is_retried_and_unknown_is_held(tmp_path, monkeypatch, returncode):
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "lineworks:synthetic"})
     monkeypatch.setattr(notify_sender, 'target', lambda *a: "lineworks:synthetic")
     monkeypatch.setattr(notify_sender, 'send_argv', lambda *a, kind=None: list(ARGV))
     monkeypatch.setattr(notify_flush, "_format_event", lambda *a: ("合成通知", []))
