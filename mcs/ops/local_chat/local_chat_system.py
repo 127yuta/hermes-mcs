@@ -92,12 +92,14 @@ def statistics(handler, query):
         from contextlib import closing
 
         import homecare_store
+        import homecare_statistics
         import homecare_visits
 
         try:
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:
                 day = homecare_visits.site_today()
-                answer["counts"].update(homecare_visits.office_visit_counts(db, day))
+                db.execute("BEGIN")
+                answer["counts"].update(homecare_statistics.office_counts(db, day))
                 answer["visit_date"] = day
         except (OSError, sqlite3.Error, ValueError):
             answer["visit_date"] = None
@@ -114,6 +116,8 @@ def office_counts(stats):
     from mcs_queries import JST
 
     counts = {}
+    for name in ("chat_processing", "stamps"):
+        counts.update(stats[name].get("counts", {}))
     for name, keys in (
         ("overview", ("rooms_total", "rooms_with_posts_in_scope", "posts_in_scope",
                       "distinct_senders_in_scope", "distinct_organizations_in_scope")),

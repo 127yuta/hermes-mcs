@@ -1799,11 +1799,11 @@ function checkResidencyDisplay() {
 async function checkOfficeSystem() {
   sandbox.api = async kind => {
     assert.equal(kind, "ops/statistics");
-    return {snapshot: {generated_at: 1793491200}, counts: {open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325}};
+    return {snapshot: {generated_at: 1793491200}, counts: {open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, active_patients: 41, capture_median: 17, stamp_received: 23, visits_per_patient: 1.75}};
   };
   await vm.runInContext('showOffice({section: "statistics"})', sandbox);
   const stats = content(document.getElementById("panel-view"));
-  for (const label of ["期限超過", "12件", "0件", "対象なし", "集計不可", "2.5分", "32.5%"]) assert.ok(stats.includes(label), label);
+  for (const label of ["期限超過", "12件", "0件", "対象なし", "集計不可", "2.5分", "32.5%", "41人", "17秒", "23件", "1.75回", "協力薬局の台帳を参照できません"]) assert.ok(stats.includes(label), label);
   sandbox.api = async kind => {
     assert.equal(kind, "ops/system.status");
     return {snapshot: {generated_at: 1793491200}, patients: {total: 3, not_complete: 1},

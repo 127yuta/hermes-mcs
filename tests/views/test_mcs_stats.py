@@ -791,3 +791,30 @@ def test_office_counts_use_full_register_and_complete_weeks(db):
     assert all(value is None or type(value) in (int, float) for value in counts.values())
     assert set(run(db, preset="all")) == set(mcs_stats.REGISTRY)
     assert "due_today" not in run(db, stat="open_loop_aging")["open_loop_aging"]
+
+
+def test_chat_processing_and_stamp_direction(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 3600
+    for mid, sender in enumerate((7, 8, 7, 9, 9), 1):
+        _msg(db, mid, sender=sender, ts=base)
+    for field in ("first_seen", "notified_at", "notify_age_excluded"):
+        db.execute(f"ALTER TABLE messages ADD COLUMN {field} INTEGER")
+    db.execute("UPDATE messages SET first_seen=?, notified_at=?, notify_age_excluded=0", (base + 10, base + 35))
+    db.execute("UPDATE messages SET notify_age_excluded=1 WHERE message_id=2")
+    db.execute("UPDATE messages SET first_seen=? WHERE message_id=3", (base - 1,))
+    db.execute("UPDATE messages SET notified_at=NULL WHERE message_id=4")
+    for mid, amount in ((1, 4), (2, 3), (3, 0), (4, 2)):
+        value = [{"type": "viewed", "count": amount, "self_reacted": True}]
+        content = json.dumps({"reactions": {"value": value, "observed_at": SNAP_TS + (1 if mid == 4 else -1)}})
+        db.execute("INSERT INTO message_metadata VALUES(?, 'capture', ?, ?, NULL)", (mid, content, base + 60))
+    stats = run(db, preset="office")
+    stamps = stats["stamps"]["counts"]
+    assert stamps["stamp_sent"] == stamps["sent_viewed"] == 2
+    assert stamps["stamp_received"] == stamps["received_viewed"] == 3
+    assert (stamps["stamp_observed"], stamps["stamp_failed"], stamps["stamp_missing"]) == (2, 1, 2)
+    timing = stats["chat_processing"]["counts"]
+    assert (timing["capture_measured"], timing["capture_median"]) == (4, 10)
+    assert (timing["notification_measured"], timing["notification_p90"], timing["age_excluded"]) == (2, 25, 1)
+    db.execute("DELETE FROM artifacts WHERE kind='station_staff_v1'")
+    assert "stamp_received" not in run(db, stat="stamps")["stamps"]["counts"]
