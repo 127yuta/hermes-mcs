@@ -34,6 +34,7 @@ def stored(tmp_path, monkeypatch):
 
 def pending(db, *, kind="synthetic_notice", payload=None, due=NOW, progress=None):
     count = db.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0]
+    db.db.commit()
     eid = db.outbox_add(kind, 1, payload or {"synthetic_id": count})
     db.db.execute(
         "UPDATE notify_outbox SET created_at=?,updated_at=?,next_try=?,progress=? "

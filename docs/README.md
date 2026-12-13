@@ -37,6 +37,7 @@
 | 推論の呼出し・保存・資源所有を調べる | [推論経路と処理結果の所有者](development/LLM_RUNTIME.md) · [レーンと起動構成](../deployment/launchagents/README.md#3レーン構成) · [OCR・ローカル・クラウド処理の連動](specs/ocr-processing.md) |
 | 抽出・意味解析を評価する | [意味解析の評価](specs/semantic-evaluation.md) · [封印候補の評価と昇格](specs/SEALED_CANDIDATE_EVALUATION.md) · [段階導入の記録](specs/semantic-facts-v2-rollout.md) · [評価基準と資産](../evaluation/README.md) · [人手ラベルの記入手順](../evaluation/annotation-guide.md) |
 | GitHub で計画・ラベル・PR を管理する | [GitHub の使い方](development/GITHUB_WORKFLOW.md) |
+| homecare の基盤リファクタリングの順序を確認する | [基盤リファクタリングの依存関係](development/HOMECARE_REFACTOR_DEPENDENCIES.md) |
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) |
 | 実機へ配置する資産を調べる | [配備資産](../deployment/README.md) · [接続アダプター](../adapters/README.md) |
 | 計画を調べる | [ロードマップ](ROADMAP.md) · [残っている個別の計画と公開計画のJSON](roadmap/) |

@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "通知outboxへの登録をトランザクション内に限定",
+  "summary": "通知の登録処理がデータベースの書込みトランザクション外で実行された場合、通知だけが残る不整合を防ぐため、その時点でエラーにします。通常の通知条件、送信内容、再送条件は変わりません。",
+  "upgrade": "通知workerと通知を登録する処理を新しいコードへ切り替えてください。利用者の追加操作は不要です。",
+  "details": [
+    "通知outboxへのINSERTを1か所の共有契約に集約し、トランザクション外の登録を実行時に拒否します。既存の登録経路は、状態更新と通知intentを同じcommitまたはrollbackに含める設計を維持します。",
+    "単独の運用通知を登録する`outbox_add`は、その通知だけを1件のトランザクションで登録し、呼出し元の未確定な書込みを誤ってcommitしません。"
+  ],
+  "refs": ["mcs/core/notify_outbox_contract.py", "mcs/core/ledger/ledger_outbox.py", "mcs/core/ledger/attachment_followups.py"]
+}
