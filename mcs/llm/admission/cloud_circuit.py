@@ -94,8 +94,9 @@ def _circuit_failure_class(error) -> str | None:
 def _circuit_state(ledger, now=None, *, kind=_CIRCUIT_ARTIFACT_KIND, provider=None) -> dict:
     # The cloud circuit is keyed per provider in ``model``: the empty key is the
     # provider-neutral circuit (pricing faults and every row written before the
-    # split). A provider's own transient/contract failures never share one circuit.
-    scope = "AND model=?" if kind == "cloud_circuit" else ""
+    # split, including rows whose model column predates it). A provider's own
+    # transient/contract failures never share one circuit.
+    scope = "AND COALESCE(model,'')=?" if kind == "cloud_circuit" else ""
     args = (kind, provider or "") if kind == "cloud_circuit" else (kind,)
     row = ledger.db.execute(
         "SELECT content,created_at FROM artifacts WHERE kind=? AND project_id IS NULL "
