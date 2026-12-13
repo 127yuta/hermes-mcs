@@ -555,6 +555,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_closing.history(self, query)
         elif route == "api/ops/closing.carryover":
             local_chat_closing.carryover(self, query)
+        elif route == "api/ops/statistics":
+            local_chat_system.statistics(self, query)
         elif route == "api/ops/system.status":
             local_chat_system.status(self, query)
         elif route == "api/requests":

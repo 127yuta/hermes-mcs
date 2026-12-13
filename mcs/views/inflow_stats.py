@@ -235,6 +235,8 @@ def _st_inflow_impl(db, scope):
         pp = [scope["project_id"]] if scope["project_id"] is not None else []
         room_states = db.execute(f"SELECT project_id,COALESCE(fetch_state,'') FROM patients{pw}", pp).fetchall()
     except sqlite3.Error:
+        if scope.get("extended_counts"):
+            raise
         room_states = []
     incomplete_rooms = sum(1 for _, state in room_states if state != "complete")
     # zero only where the room is fully fetched and has no post at all in the window;
@@ -276,6 +278,8 @@ def _st_inflow_impl(db, scope):
         state_rows = db.execute("SELECT project_id,COALESCE(fetch_state,'') FROM patients").fetchall()
         complete_rooms = {pid for pid, state in state_rows if state == "complete"}
     except sqlite3.Error:
+        if scope.get("extended_counts"):
+            raise
         complete_rooms = {r["project_id"] for r in countable}
     metadata_unknown = set()
     metadata_confirmed = set()
@@ -336,6 +340,7 @@ def _st_inflow_impl(db, scope):
         "urgency": dict(urgency),
         "requests": _request_rows(db, [r["message_id"] for r in countable]),
         "confirmation": {
+            **({"cards_available": "rows" in cards} if scope.get("extended_counts") else {}),
             "cards": cards["cards"], "card_by_kind": cards["by_kind"],
             "card_confirmed": cards["confirmed"],
             "own_response_observation": response_state,

@@ -501,7 +501,7 @@ function identityManager(person, refresh) {
   return wrap;
 }
 function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["closing", "締めの履歴"], ["statistics", "統計"], ["system", "システムの状態"]], current,
     key => setScreen("office", {section: key}));
 }
 
@@ -593,6 +593,74 @@ function fileRows(info) {
   rows.push(["ファイルを取得できていない", missing === 0 ? "なし" : `${missing}件`]);
   if ((info.orphan_content || 0) > 0) rows.push(["台帳にない実体", `${info.orphan_content}件`]);
   return rows;
+}
+
+async function showStatistics() {
+  const current = hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("統計", "事業所全体の記録");
+  hcMain(officePage("statistics", el("p", "集計中…", "empty")));
+  let data;
+  try {data = await api("ops/statistics");}
+  catch {
+    if (current()) hcMain(officePage("statistics", el("p", "統計を読み込めません。閲覧範囲と公開状況を確認し、更新してください。", "state-note")));
+    return;
+  }
+  if (!current()) return;
+  const c = data.counts;
+  const section = (title, note, rows) => {
+    const {table, body} = rowTable(["項目", "集計"]);
+    for (const [label, key, unit = "件"] of rows) {
+      const line = el("tr"), value = c[key];
+      let text = "集計不可";
+      if (Number.isFinite(value)) {
+        const n = unit === "%" ? Math.round(value * 1000) / 10 : unit === "分" ? Math.round(value / 6) / 10 : value;
+        text = n.toLocaleString("ja-JP") + unit;
+      } else if (value === null) text = "対象なし";
+      line.append(el("th", label, null, {scope: "row"}), el("td", text));
+      body.append(line);
+    }
+    return card(title, [el("p", note, "hc-quiet"), table]);
+  };
+  const grid = el("div", null, "cards hc-statistics");
+  grid.append(
+    section("依頼と期限", "台帳で未着手・進行中の依頼。集計日が期限のものは期限超過に含みません。", [
+      ["未着手・進行中", "open"], ["期限超過", "overdue"], ["うち8日以上超過", "over_week"],
+      ["集計日が期限", "today"], ["期限の指定なし", "undated"], ["期限を読み取れない", "invalid"]]),
+    section("訪問と担当", data.visit_date ? "訪問台帳 " + data.visit_date + " 時点。予定のままの記録には実施後の入力待ちも含みます。" : "訪問台帳を読み取れません。", [
+      ["今日の残り予定", "planned_today"], ["今日の実施記録", "done_today"], ["今日から7日間の予定", "planned_week"],
+      ["予定のある患者", "patients_week", "人"], ["7日間・担当未定の訪問", "unassigned"], ["7日間・時刻未定の訪問", "untimed"],
+      ["昨日までの30日間・予定のまま", "past_planned"], ["同期間の実施記録", "done_month"], ["同期間の中止", "cancelled_month"]]),
+    section("投稿の確認", "直近30日間。時間は最初の確認時刻を特定できた投稿のみで集計します。", [
+      ["確認記録なし・投稿から24時間以上", "unconfirmed_over_24h"], ["確認記録なし（全体）", "posts_without_confirmation"],
+      ["確認記録あり", "posts_with_any_confirmation"], ["確認の有無を判定できない", "uncountable_confirmation_posts"],
+      ["時間を計測できた投稿", "observed"], ["確認までの中央値", "median", "分"], ["90%が確認された時間", "p90", "分"]]),
+    section("投稿量と偏り", "直近30日間。週の比較は集計日を除く7日間ずつ。部屋数と患者数は一致しない場合があります。", [
+      ["集計日前の7日間", "week"], ["その前の7日間", "previous"], ["30日間の投稿", "posts"],
+      ["1日の最多投稿", "peak"], ["平日8〜20時以外", "outside"], ["依頼を抽出した投稿", "requests"],
+      ["投稿のある部屋", "rooms", "室"], ["投稿数上位1割の部屋が占める割合", "concentrated", "%"],
+      ["取得済みで投稿ゼロの部屋", "quiet", "室"], ["取得が不完全な部屋", "incomplete", "室"], ["本文の状態により除外した投稿", "excluded"]]),
+    section("薬の変更と期限", "変更は言及のある部屋数。終了日は投稿から抽出した候補です。", [
+      ["変更あり・7日間", "last_7d", "室"], ["変更あり・14日間", "last_14d", "室"], ["変更あり・30日間", "last_30d", "室"],
+      ["集計日から14日後までに終了する期間", "periods"], ["該当する部屋", "expiring", "室"],
+      ["変更後の確認期間", "window", "日"], ["確認期間を経過した変更投稿（全期間）", "changes"],
+      ["うち依頼登録も期間内の後続投稿も見つからない", "no_follow"]]),
+    section("曜日別の投稿", "直近30日間の合計。曜日によって集計日数が異なります。",
+      [..."月火水木金土日"].map((day, i) => [day + "曜日", "weekday_" + i])),
+    section("緊急度の記録", "直近30日間の投稿。未抽出の投稿は通常に含めません。", [
+      ["緊急度が高い", "urgency_high"], ["通常", "urgency_normal"], ["判定不明", "urgency_unknown"], ["未抽出", "urgency_unextracted"]]),
+    section("通知の配送", "直近30日間。送信結果と職員の確認記録は別に数えます。", [
+      ["通知カード", "cards"], ["うち確認記録あり", "card_confirmed"], ["新規送信", "create"], ["更新", "update"],
+      ["送信なし", "not_sent"], ["送信結果不明", "unknown"]]),
+    section("保存している記録", "MCSの全期間。保管済みの部屋や本文を取得できなかった投稿も含みます。", [
+      ["部屋", "rooms_total", "室"], ["投稿のある部屋", "rooms_with_posts_in_scope", "室"], ["投稿", "posts_in_scope"],
+      ["投稿者IDの種類", "distinct_senders_in_scope", "種類"], ["組織名の種類", "distinct_organizations_in_scope", "種類"],
+      ["通知の構成要素", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
+    section("締めと引き継ぎ", "最後に締めた日までの365日間。各日の最新版を集計し、読取不能な記録は内訳から除きます。", [
+      ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
+      ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
+      ["読取不能な記録", "malformed"]]));
+  hcMain(officePage("statistics",
+    el("p", "MCS集計時点 " + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"), grid));
 }
 
 async function showOfficeSystem() {
@@ -942,6 +1010,7 @@ function showOffice(options = {}) {
   if (section === "suggestions") return showSuggestions();
   if (section === "checks") return showScheduleChecks();
   if (section === "closing") return showClosingHistory();
+  if (section === "statistics") return showStatistics();
   if (section === "system") return showOfficeSystem();
   return showStaff();
 }

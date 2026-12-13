@@ -770,3 +770,24 @@ def test_daily_closing_counts_zero_unconfirmed_days(tmp_path):
         assert result["close_days"] == 2 and result["closing_rows"] == 3 and result["latest_versions"] == 2
     finally:
         store.close()
+
+
+def test_office_counts_use_full_register_and_complete_weeks(db):
+    from local_chat_system import office_counts
+
+    db.row_factory = sqlite3.Row
+    db.execute("INSERT INTO patients VALUES(1,0,'complete',0,'synthetic')")
+    for mid, days in enumerate((0, 1, 7, 8, 14, 15, 31), 1):
+        _msg(db, mid, ts=SNAP_TS - days * 86400)
+    for rid, due in enumerate(("2026-09-21", "2026-09-20", "2026-09-13", None, "bad", "2026-09-22"), 1):
+        db.execute("INSERT INTO requests VALUES(?,1,'open',?,0,0,NULL)", (rid, due))
+    db.execute("PRAGMA query_only=ON")
+    stats = run(db, preset="office", limit=1)
+    counts = office_counts(stats)
+    assert (counts["week"], counts["previous"], counts["posts"]) == (2, 2, 5)  # inflow excludes the exact snapshot instant
+    assert (counts["open"], counts["overdue"], counts["over_week"], counts["today"]) == (6, 2, 1, 1)
+    assert counts["invalid"] == counts["undated"] == 1
+    assert "days" not in counts and "cards" not in counts
+    assert all(value is None or type(value) in (int, float) for value in counts.values())
+    assert set(run(db, preset="all")) == set(mcs_stats.REGISTRY)
+    assert "due_today" not in run(db, stat="open_loop_aging")["open_loop_aging"]

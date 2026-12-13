@@ -682,3 +682,34 @@ def test_system_status_homecare_file_counts(tmp_path, monkeypatch):
     info = local_chat_system._homecare_files(handler)
     assert info["available"] is True and info["orphan_content"] == 1
     assert info["missing_content"] == 0 and info["last_backup"] is None
+
+
+def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):
+    path = "/api/ops/statistics"
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 200
+    result = json.loads(raw)
+    assert set(result) == {"snapshot", "counts", "visit_date"}
+    assert result["counts"]["planned_week"] == 0
+    assert result["counts"]["open"] == 1
+    assert all(v is None or type(v) in (int, float) for v in result["counts"].values())
+    assert "合成 花子" not in raw.decode() and "合成記録" not in raw.decode()
+    assert call(env.server, "GET", path + "?project=1", cookie=env.cookie)[0] == 400
+    env.server.allowed = {1}
+    assert call(env.server, "GET", path, cookie=env.cookie)[0] == 403
+
+
+def test_office_visit_windows_exclude_future_boundary_and_count_people_once():
+    import homecare_visits
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE visits(visit_date, status, patient_id, staff_id, start_time)")
+    db.executemany("INSERT INTO visits VALUES(?,?,?,?,?)", [
+        ("2026-09-01", "planned", 1, None, None), ("2026-09-07", "planned", 1, 2, "10:00"),
+        ("2026-09-08", "planned", 2, None, None), ("2026-08-31", "planned", 3, 2, None),
+        ("2026-08-02", "done", 1, 2, None), ("2026-08-01", "cancelled", 3, None, None)])
+    assert homecare_visits.office_visit_counts(db, "2026-09-01") == {
+        "planned_today": 1, "done_today": 0, "planned_week": 2, "patients_week": 1,
+        "unassigned": 1, "untimed": 1, "past_planned": 1, "done_month": 1, "cancelled_month": 0}
+    db.close()

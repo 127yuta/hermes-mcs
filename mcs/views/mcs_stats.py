@@ -366,6 +366,7 @@ def st_open_loop_aging(db, scope):
     if as_of_day is None:
         return stats_contract.stat_result("unavailable", scope, {}, reason="data_error:timestamp_unrepresentable")
     items = []
+    due_today = invalid_due = 0
     for rid, pid, status, due in rows:
         age_d = None
         unparseable = False
@@ -381,8 +382,10 @@ def st_open_loop_aging(db, scope):
         if due is None:
             buckets["no_due"] += 1
         elif unparseable:
+            invalid_due += 1
             buckets["no_due"] += 1  # counted but flagged, not hidden
         elif age_d <= 0:
+            due_today += age_d == 0
             buckets["not_yet_due"] += 1
         else:
             buckets["over_90d" if age_d > 90 else
@@ -397,6 +400,9 @@ def st_open_loop_aging(db, scope):
     return stats_contract.stat_result("partial", scope, {
         "formal_open_requests": stats_contract.limited_items(items, scope["limit"]),
         "age_buckets": buckets,
+        **({"due_today": due_today, "invalid_due": invalid_due,
+            "overdue": len(rows) - buckets["not_yet_due"] - buckets["no_due"]}
+           if scope.get("extended_counts") else {}),
         "oldest_open_due": min((i["due_date"] for i in items
                                 if i["due_date"] is not None
                                 and not i["due_unparseable"]), default=None),
@@ -567,7 +573,7 @@ REGISTRY = {
                   "needs": ["med_periods (extract_v1 surface forms)"],
                   "fn": st_rx_expiry},
     "open_loop_aging": {"tier": "T2",
-                        "needs": ["interaction_links", "episode_links"],
+                        "needs": ["requests", "interaction_links (text candidates only)"],
                         "fn": st_open_loop_aging},
     "med_change_followup": {"tier": "T2", "needs": ["med_events"],
                             "fn": st_med_change_followup},
@@ -592,6 +598,9 @@ REGISTRY = {
 }
 
 PRESETS = {
+    "all": list(REGISTRY),
+    "office": ["inflow", "open_loop_aging", "med_change_burden", "rx_expiry",
+               "med_change_followup", "daily_closing", "overview", "card_parts"],
     "extraction_audit": list(extraction_audit.STAT_NAMES),
     "operational": ["data_quality", "patient_activity",
                     "med_change_burden", "open_loop_aging",
@@ -619,6 +628,8 @@ def run_stats(db, snapshot_ts: int, args: dict) -> dict:
     else:
         raise ValueError("stat_or_preset_required")
     scope = stats_contract.resolve_scope(args, snapshot_ts)
+    # Existing reference reports compare every key, including newly added ones.
+    scope["extended_counts"] = not args.get("stat") and args.get("preset") in ("office", "all")
     stats = {}
     audit_results = None
     for name in names:

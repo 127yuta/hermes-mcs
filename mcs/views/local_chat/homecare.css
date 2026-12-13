@@ -364,3 +364,10 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 .visit-move { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; background: var(--bg-soft); }
 .visit-move .hc-inline { flex-wrap: wrap; gap: 6px; }
 .visit-move-slots button { margin: 2px 4px 2px 0; }
+
+.hc-statistics .rows tbody th { white-space: normal; font-size: var(--fs-sm); color: inherit; }
+.hc-statistics .rows :is(th, td):last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+@media (max-width: 699px) {
+  .hc-statistics .rows tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .hc-statistics .rows tbody th { padding: 0; border: 0; }
+}
