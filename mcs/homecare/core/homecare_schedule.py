@@ -219,10 +219,13 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             cursor = _minutes_of(availability_row["start_time"])
             close = _minutes_of(availability_row["end_time"])
             for start_min, end_min in busy + [(close, close)]:
-                if start_min - cursor >= minutes:
-                    windows.append({"date": day_text, "start": _clock(cursor), "end": _clock(start_min),
-                                    "minutes": start_min - cursor})
+                end_cap = min(start_min, close)
+                if end_cap - cursor >= minutes:
+                    windows.append({"date": day_text, "start": _clock(cursor), "end": _clock(end_cap),
+                                    "minutes": end_cap - cursor})
                 cursor = max(cursor, end_min)
+                if cursor >= close:
+                    break
         if windows:
             out[staff_id] = windows
     return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間は60分の目安"}

@@ -43,3 +43,19 @@ def test_blocking_events_close_the_day(world):
     homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": day,
                                             "all_day": True, "title": "休み"}, actor=actor)
     assert actor not in homecare_schedule.free_slots(db, REGISTRY, day, 30)["staff"]
+
+def test_windows_never_cross_close_even_with_late_visits(world):
+    db, actor, pid = world
+    monday = datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)
+    day = monday.isoformat()
+    # 終業（18:00）より後に始まる予定があっても、窓は終業で閉じる
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": "19:00", "status": "planned"}, actor=actor)
+    windows = homecare_schedule.free_slots(db, REGISTRY, day, 30)["staff"][actor]
+    assert windows and all(window["end"] <= "18:00" for window in windows)
+    # 終業をまたぐ予定（17:30開始の60分）の後に窓は出ない
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": "17:30", "status": "planned"}, actor=actor)
+    windows = homecare_schedule.free_slots(db, REGISTRY, day, 30)["staff"][actor]
+    assert all(window["end"] <= "17:30" for window in windows)
+
