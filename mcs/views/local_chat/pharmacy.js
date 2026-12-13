@@ -784,7 +784,7 @@ hc.modules.pharmacy = {
             const doc = await api("hc/pharmacy/report-document", {id: report.report_id}).catch(() => null);
             if (!doc) {state.textContent = "書面を読み込めませんでした。"; return;}
             const win = window.open("", "_blank");
-            if (win) {win.document.write(doc.document); win.document.close();}
+            if (win) {win.document.write(doc.document.html || doc.document); win.document.close();}
           };
           const provided = el("button", "提供したことを記録", "text-button"); provided.type = "button";
           provided.onclick = async () => {
