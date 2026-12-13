@@ -121,3 +121,10 @@ def test_visit_move_preview_reads_warnings_without_writing(db, world):
     answer = homecare_api.read(db, "visit-move-preview", {"id": str(created["visit_id"])},
                                registry=REGISTRY, mcs_patients=[])
     assert "outside_working_day" not in [w["code"] for w in answer["warnings"]]
+
+    # 担当なし（空）で確かめると元の担当の稼働は警告に出ない — 担当を外す移動の確認は担当なしで判定する
+    answer = homecare_api.read(db, "visit-move-preview",
+                               {"id": str(created["visit_id"]), "visit_date": tuesday.isoformat(),
+                                "staff_id": "", "start_time": "10:00"},
+                               registry=REGISTRY, mcs_patients=[])
+    assert "outside_working_day" not in [w["code"] for w in answer["warnings"]]

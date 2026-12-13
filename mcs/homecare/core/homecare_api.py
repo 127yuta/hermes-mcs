@@ -226,10 +226,15 @@ def _read_visit_move_preview(db, params, ctx):
     if not records.calendar_date(day):
         raise ValueError("bad_request")
     staff = params.get("staff_id")
-    try:
-        staff = int(staff) if staff not in (None, "", "none") else row["staff_id"]
-    except (TypeError, ValueError):
-        raise ValueError("bad_request") from None
+    if staff is None:
+        staff = row["staff_id"]  # 引数がないときだけ現在の担当。空は「担当なし」で判定する
+    elif staff in ("", "none"):
+        staff = None
+    else:
+        try:
+            staff = int(staff)
+        except (TypeError, ValueError):
+            raise ValueError("bad_request") from None
     start_time = params.get("start_time")
     if start_time in (None, ""):
         start_time = row["start_time"]
