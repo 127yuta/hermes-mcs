@@ -150,9 +150,13 @@ def chat(r, db, stamp, links, choices):
         meta = decode_metadata((content,checked,error) if checked is not None else None)
         self_hit = mentions_self(meta,identity)
         station_hit = mentions_own_station(meta,stations)
-        counts["mention"]+=self_hit is True or station_hit is True
-        # 一方でも評価できれば観測ありとみなす。両方 None なら未取得・失敗・主体不明で評価不能
-        counts["mention_known"]+=self_hit is not None or station_hit is not None
+        hit = self_hit is True or station_hit is True
+        counts["mention"]+=hit
+        # 三値の論理和: どちらかが真なら確定。そうでなければ両方評価できたときだけ確定で、
+        # 片方の None は「メンションしていない」と区別する(未取得・失敗・主体不明の評価不能)
+        determined = hit or (self_hit is not None and station_hit is not None)
+        counts["mention_known"]+=determined
+        counts["mention_unknown"]+=not determined
         observed = not meta["last_error"] and meta["reactions_status"]=="observed" and meta["reactions_observed_at"]<=stamp
         try:
             reactions = normalize_reactions(meta["reactions"]) if observed else []
@@ -190,6 +194,7 @@ def chat(r, db, stamp, links, choices):
     r.add("投稿・削除済みを除く",("投稿",len(posts)),("親投稿",len(posts)-counts["reply"]),("返信",counts["reply"]),
           ("スレッドあたり投稿",round(len(posts)/len(threads),2) if threads else None,"件"),("職種",len(roles),"種類"),("組織",len(orgs),"種類"),
           ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if counts["mention_known"] else None),
+          ("本人・自局宛を判定できない記録",counts["mention_unknown"]),
           ("現在の個別連携患者あたり投稿",round(counts["linked"]/len(people),2) if people else None,"件"))
     if own:
         r.trend("他者の投稿",received_days)
@@ -242,9 +247,12 @@ def meds(r,db,ids,links,until):
 def system(r,db,stamp):
     import inflow_stats
     cards = inflow_stats._card_confirmation(db,{"project_id":None},r.lo,min(r.hi,stamp+1))
+    # rows のない返り値は通知表を読めなかった縮退で、測定した0件ではない
+    unavailable = "rows" not in cards
     waits = [(x["ack_at"]-x["created_at"])/3600 for x in cards.get("rows",()) if x["ack_at"] is not None]
-    r.add("通知・期間内の確認操作",("カード",cards["cards"]),("確認までの中央値",middle(waits),"時間"),
-          *((f"{n}時間以内",ratio(sum(0<=w<=n for w in waits),cards["cards"]),"%") for n in (1,3,6,24)))
+    total = None if unavailable else cards["cards"]
+    r.add("通知・期間内の確認操作",("カード",total),("確認までの中央値",None if unavailable else middle(waits),"時間"),
+          *((f"{n}時間以内",None if unavailable else ratio(sum(0<=w<=n for w in waits),cards["cards"]),"%") for n in (1,3,6,24)))
     kinds = Counter(dict(db.execute("SELECT kind,count(*) FROM artifacts WHERE created_at>=? AND created_at<? GROUP BY kind",(r.lo,r.hi))))
     states=Counter(state for state, in db.execute("""SELECT CASE WHEN json_valid(content) THEN json_extract(content,'$.state') END
         FROM artifacts WHERE kind='mcs_stamp_operation_v1' AND created_at>=? AND created_at<?""",(r.lo,r.hi)))

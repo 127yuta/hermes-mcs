@@ -424,3 +424,33 @@ def test_unobserved_mentions_report_unavailable_not_zero(tmp_path, monkeypatch):
     result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
     posts = rows_of(result["selected"], "投稿・削除済みを除く")
     assert posts["本人・自局宛の記録"] == (None,)
+
+
+def test_partially_evaluable_mentions_report_the_unevaluable_count(tmp_path, monkeypatch):
+    """Posts whose mention state cannot be evaluated are counted explicitly, not folded into zero."""
+    def mutate(db):
+        db.execute("DELETE FROM message_metadata WHERE message_id=102")
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    posts = rows_of(result["selected"], "投稿・削除済みを除く")
+    assert posts["本人・自局宛の記録"] == (1,)
+    assert posts["本人・自局宛を判定できない記録"] == (1,)
+
+
+def test_missing_notification_tables_report_unavailable_not_zero(tmp_path, monkeypatch):
+    """A snapshot without the notification tables yields an unavailable section, never measured zeros."""
+    base = tmp_path / "base"
+    base.mkdir()
+    result = build_mutated(base, monkeypatch)
+    cards = rows_of(result["selected"], "通知・期間内の確認操作")
+    assert cards["カード"] == (0,)
+
+    def mutate(db):
+        db.execute("DROP TABLE notification_cards")
+        db.execute("DROP TABLE notification_acknowledgements")
+        db.execute("DROP TABLE notification_triage")
+    degraded = tmp_path / "degraded"
+    degraded.mkdir()
+    result = build_mutated(degraded, monkeypatch, mutate_snapshot=mutate)
+    cards = rows_of(result["selected"], "通知・期間内の確認操作")
+    assert cards["カード"] == (None,)
+    assert cards["確認までの中央値"] == (None, "時間")
