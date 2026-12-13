@@ -1194,3 +1194,27 @@ def test_relinking_an_unlinked_room_keeps_edited_thread_replies_fail_closed(db, 
     assert case["status"] == "requested" and case["response_message_id"] is None
     event = db.execute("SELECT patient_id,case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=2").fetchone()
     assert event["patient_id"] == row["patient_id"] and event["case_id"] is None and event["match_state"] == "unlinked"
+
+
+def test_relink_waits_behind_a_pending_earlier_answer_until_the_request_arrives(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    add_message(ledger, 3, 11, REPORT, posted_at="2028-01-04T11:00:00+09:00")
+    add_message(ledger, 2, 11, ACCEPT, parent_id=1)
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["pending"] == 1 and first["imported"] == 1 and first["unlinked"] == 1
+
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    linked = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert linked["relinked"] == 0
+    assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
+
+    add_message(ledger, 1, 11, REQUEST, posted_at="2028-01-03T10:00:00+09:00")
+    importing.scan_messages(ledger, db, REGISTRY, now=1700000002)
+    importing.scan_messages(ledger, db, REGISTRY, now=1700000003)
+    final = importing.scan_messages(ledger, db, REGISTRY, now=1700000004)
+
+    assert final["relinked"] == 2
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 1 and cases[0]["status"] == "reported"
+    assert sorted(event["message_id"] for event in cooperation.events_for_case(db, cases[0]["case_id"])) == [1, 2, 3]
