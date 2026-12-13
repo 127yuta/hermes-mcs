@@ -3,15 +3,18 @@ from contextlib import closing
 
 import pytest
 
+import derive_inputs
 import drug_map
 import extract
 import mcs_signals
+import patient_list_stats
 import rollup
 import rollup_builder
 import rollup_scan
 import run_check
 import run_derive
 import snapshots
+import upgrade_scope
 from extract_testkit import _ledger
 
 
@@ -55,8 +58,10 @@ def test_derive_rollup_timing_has_remaining_budget_and_no_stage_double_count(tim
     assert result["rollups"] == 1 and result["rollup_source_unknown"] == 1
     assert result["errors"] == ["deadline_deferred:rollup_scan", "rollup: source_unknown"]
     assert set(result["stage_elapsed_s"]) == {
-        "derive_rules", "derive_llm", "derive_medications", "derive_signals", "derive_followup_items"}
-    assert result["run"]["slowest_stage"] == "derive_rules"
+        "derive_work_deadline", "derive_rule_scope", "derive_rules", "derive_llm",
+        "derive_input_fingerprint", "derive_medication_setup", "derive_medications",
+        "derive_signals", "derive_followup_items", "derive_rollup_selection"}
+    assert result["run"]["slowest_stage"] == "derive_work_deadline"
 
 
 @pytest.mark.parametrize("fail_scan", [False, True])
@@ -125,3 +130,31 @@ def test_derive_records_realtime_llm_and_signals_seconds(timing_case, monkeypatc
     run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
     assert result["stage_elapsed_s"]["derive_llm"] == 7.25
     assert result["stage_elapsed_s"]["derive_signals"] == 4.5
+
+
+def test_derive_reports_preparation_separately_from_scan_rebuild_and_mapping(timing_case, monkeypatch):
+    ledger, clock = timing_case
+
+    def timed(fn, elapsed):
+        def call(*args, **kwargs):
+            clock[0] += elapsed
+            return fn(*args, **kwargs)
+        return call
+
+    for module, name, elapsed in (
+            (run_derive, "_optional_work_deadline", 1.25),
+            (upgrade_scope, "live", 2.25),
+            (derive_inputs, "fingerprint", 3.25),
+            (drug_map, "configured", 4.25),
+            (patient_list_stats, "projects_missing_current_rows", 5.25)):
+        monkeypatch.setattr(module, name, timed(getattr(module, name), elapsed))
+
+    result = {"errors": []}
+    run_derive.stage_derive(ledger, result, 200, {}, llm_budget_cap=0)
+    assert {name: result["stage_elapsed_s"][name] for name in (
+        "derive_work_deadline", "derive_rule_scope", "derive_input_fingerprint",
+        "derive_medication_setup", "derive_rollup_selection", "derive_medications")} == {
+        "derive_work_deadline": 1.25, "derive_rule_scope": 2.25, "derive_input_fingerprint": 3.25,
+        "derive_medication_setup": 4.25, "derive_rollup_selection": 5.25, "derive_medications": 0,
+    }
+    assert result["rollup_timing"]["scan_s"] == result["rollup_timing"]["rebuild_s"] == 0

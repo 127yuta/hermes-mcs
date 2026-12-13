@@ -81,6 +81,7 @@ def test_notification_readers_use_separate_time_budget(stored, monkeypatch, read
         monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", read)
         report = health_report.incomplete_parts_health(stored, NOW, {})
         if recorded:
+            assert report.pop("observation")["elapsed_s"] == elapsed
             assert report == {**_empty(), "status": "recorded"}
         else:
             _assert_unknown(report, "observation_limit")
@@ -134,6 +135,7 @@ def test_build_health_bounds_part_read_and_keeps_observed_zero_healthy(stored, m
     monkeypatch.setattr(notify_delivery_health, "incomplete_parts_health", read)
     report = health_report.build_health(stored, {"errors": ["code_changed"], "notify": {}},
                                         "partial", cfg={})
+    assert report["notify"]["incomplete_parts"].pop("observation")["stop"] == "complete"
     assert report["notify"]["incomplete_parts"] == {**_empty(), "status": "recorded"}
     assert report["overall"] == report["notify"]["state"] == "ok"
     assert report["state_reasons"] == ["code_changed"]
