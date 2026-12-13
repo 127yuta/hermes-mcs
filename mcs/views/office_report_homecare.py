@@ -202,16 +202,19 @@ def forecast(r, db, today):
     tomorrow = today + timedelta(days=1)
     next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
     last = (next_month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    # 予測の抽出は翌月末と30日先の遅い方まで。月末直後は30日の窓が翌月末をはみ出すため。
+    query_end = max(last, today + timedelta(days=30))
     rows = [(date.fromisoformat(day), patient, staff, start) for day, patient, staff, start in db.execute(
         "SELECT visit_date,patient_id,staff_id,start_time FROM visits "
-        "WHERE status='planned' AND visit_date>=? AND visit_date<=?", (str(today), str(last)))
+        "WHERE status='planned' AND visit_date>=? AND visit_date<=?", (str(today), str(query_end)))
         if r.kind != "staff" or staff == r.value]
-    slots = Counter((day, staff, start) for day, _, staff, start in rows if staff and start)
-    loads = Counter((day, staff) for day, _, staff, _ in rows if staff)
+    # 翌月末までを読む指標は、30日の窓用に延長した抽出から該当の日までに絞る
+    slots = Counter((day, staff, start) for day, _, staff, start in rows if staff and start and day <= last)
+    loads = Counter((day, staff) for day, _, staff, _ in rows if staff and day <= last)
     targets = {staff: (days.split(","), target) for staff, days, target in db.execute(
         "SELECT staff_id,weekdays,daily_target FROM staff_availability")}
     daily = Counter(day for day, _, _, _ in rows if next_month <= day <= last)
-    patient_days = Counter((patient, day) for day, patient, _, _ in rows)
+    patient_days = Counter((patient, day) for day, patient, _, _ in rows if day <= last)
     r.trend("翌月の予定", daily.elements())
     over_target = sum(n > targets[staff][1] for (day, staff), n in loads.items()
                       if staff in targets and str(day.weekday()) in targets[staff][0])
@@ -225,9 +228,11 @@ def forecast(r, db, today):
           ("勤務曜日の目標超過", over_target, "人日"), ("目標超過の割合・計測できた人日", ratio(over_target, measured_days), "%"))
     if r.kind:
         return
-    upcoming = {}
-    for day, patient, _, _ in rows:
-        upcoming[patient] = min(upcoming.get(patient, day), day)
+    # 次回訪問の有無は翌月末までの予測とは別に、上限なく調べる（月またぎの先の予定を「なし」と誤らない）
+    staff_where = "AND staff_id=?" if r.kind == "staff" else ""
+    upcoming = {patient: date.fromisoformat(day) for patient, day in db.execute(
+        "SELECT patient_id,MIN(visit_date) FROM visits WHERE status='planned' AND visit_date>=? "
+        + staff_where + " GROUP BY patient_id", (str(today), *([r.value] if r.kind == "staff" else [])))}
     active = {p for p, in db.execute("SELECT patient_id FROM patients WHERE status='active'")}
     ends = {}
     for patient in active:

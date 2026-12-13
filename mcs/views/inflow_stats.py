@@ -378,19 +378,23 @@ def st_chat_processing(db, scope):
 
     start, end = _window(scope)
     where, params = _scope_sql(scope, start, end)
+    # 削除済みの投稿は集計から外す。通知処理時間の母集団からは初回取り込みの履歴も外す
+    # （履歴は通知候補でないが、再通知防止の notified_at が入るため）。初回取得時間には履歴も含める。
     rows = db.execute(
-        "SELECT m.posted_at_ts,m.first_seen,m.notified_at,m.notify_age_excluded "
-        "FROM messages m WHERE 1=1" + where, params)
+        "SELECT m.posted_at_ts,m.first_seen,m.notified_at,m.notify_age_excluded,"
+        "json_extract(d.content,'$._initial_import.role') FROM messages m "
+        "LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture' "
+        "WHERE m.body_state IS NOT 'deleted'" + where, params)
     capture, notification = [], []
     excluded = total = 0
-    for posted, seen, notified, aged in rows:
+    for posted, seen, notified, aged, role in rows:
         total += 1
         if aged:
             excluded += 1
         if not isinstance(seen, (float, int)) or not isfinite(seen) or not posted <= seen <= scope["as_of"]:
             continue
         capture.append(seen - posted)
-        if aged == 0 and isinstance(notified, (float, int)) and seen <= notified <= scope["as_of"]:
+        if aged == 0 and role != "history" and isinstance(notified, (float, int)) and seen <= notified <= scope["as_of"]:
             notification.append(notified - seen)
     counts = {"chat_posts": total, "age_excluded": excluded}
     for prefix, values in (("capture", capture), ("notification", notification)):

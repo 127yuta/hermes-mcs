@@ -198,16 +198,19 @@ def chat(r, db, stamp, links, choices):
           ("未観測・取得失敗",len(posts)-counts["observed"]))
     if identity is not None and own:
         n = sum(counts[a,b] for a in (True,False) for b in (True,False))
-        r.add("本人のスタンプと自局返信",("送信",counts["sent"]),("受信",counts["received"]),
+        # 観測できた母集団がなければ未取得の明示として None（観測済みで反応がないときだけ0）
+        observed_any = counts["observed"] > 0
+        r.add("本人のスタンプと自局返信",("送信",counts["sent"] if observed_any else None),
+              ("受信",counts["received"] if counts["own_observed"] else None),
               ("受信した投稿の割合",ratio(counts["got"],counts["own_observed"]),"%"),
               ("他者投稿への送信率",ratio(counts[True,True]+counts[True,False],n),"%"),
-              *((label,counts[a,b]) for a,b,label in ((True,False,"スタンプのみ"),(False,True,"返信のみ"),
+              *((label,counts[a,b] if observed_any else None) for a,b,label in ((True,False,"スタンプのみ"),(False,True,"返信のみ"),
               (True,True,"両方"),(False,False,"いずれも記録なし"))))
     else:
         r.missing.append("本人のスタンプ")
     files = Counter(PurePath(name or "").suffix.lower() for mid,name in db.execute(
         """SELECT a.message_id,a.name FROM attachments a JOIN messages m USING(message_id)
-        WHERE m.posted_at_ts>=? AND m.posted_at_ts<?""",(r.lo,until)) if mid in ids)
+        WHERE m.posted_at_ts>=? AND m.posted_at_ts<? AND a.state IS NOT 'withdrawn'""",(r.lo,until)) if mid in ids)
     r.add("添付",("合計",sum(files.values())),("PDF",files[".pdf"]),("画像",sum(files[k] for k in (".jpg",".jpeg",".png",".gif",".heic",".webp"))))
     r.collect("薬剤変更",meds,db,ids,links,until)
 
@@ -237,7 +240,8 @@ def system(r,db,stamp):
     kinds = Counter(dict(db.execute("SELECT kind,count(*) FROM artifacts WHERE created_at>=? AND created_at<? GROUP BY kind",(r.lo,r.hi))))
     states=Counter(state for state, in db.execute("""SELECT CASE WHEN json_valid(content) THEN json_extract(content,'$.state') END
         FROM artifacts WHERE kind='mcs_stamp_operation_v1' AND created_at>=? AND created_at<?""",(r.lo,r.hi)))
-    analyzed,feedback=db.execute("""SELECT count(DISTINCT CASE WHEN kind='extract_llm' THEN message_id END),
+    from extraction_predicates import FACT_KINDS_SQL
+    analyzed,feedback=db.execute(f"""SELECT count(DISTINCT CASE WHEN kind IN ({FACT_KINDS_SQL}) THEN message_id END),
         count(DISTINCT CASE WHEN kind='extract_feedback_v1' THEN message_id END)
         FROM artifacts WHERE created_at>=? AND created_at<?""",(r.lo,r.hi)).fetchone()
     r.add("解析記録・作成日基準",("抽出記録のある投稿",analyzed),("フィードバックのある投稿",feedback),

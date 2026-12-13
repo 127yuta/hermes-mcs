@@ -296,3 +296,95 @@ def test_cooperation_reads_stubbed_v150_tables():
     assert settlement["請求済み"] == (4000, "円")  # base 2000 x 150% + transport 1000, from the reported case alone
     assert settlement["交通費の記録額"] == (1000, "円")
     db.close()
+
+
+def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=None, today="2026-12-14"):
+    """Rebuild the synthetic scene, mutate stores before the first read, and build the report."""
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: today)
+    snapshot, homecare = build_scene(tmp_path)
+    if mutate_snapshot is not None:
+        db = sqlite3.connect(str(snapshot))
+        try:
+            mutate_snapshot(db)
+            db.commit()
+        finally:
+            db.close()
+    if mutate_homecare is not None:
+        db = sqlite3.connect(str(homecare))
+        try:
+            mutate_homecare(db)
+            db.commit()
+        finally:
+            db.close()
+    view = mcs_view.View(snapshot)
+    try:
+        return office_report.build(view, homecare, office_report.options("start=2026-12-01&end=2026-12-07"))
+    finally:
+        view.close()
+
+
+def test_next_visit_beyond_next_month_still_counts_as_planned(tmp_path, monkeypatch):
+    """'次回訪問予定がない' must look past the forecast window that ends with next month."""
+    def mutate(db):
+        # Patient 5 is active with a single planned visit past next month's end (2027-01-31).
+        db.execute("INSERT INTO patients(patient_id,name,status,created_at,updated_at) VALUES(5,'合成 患者5','active',1,1)")
+        db.execute("INSERT INTO visits(visit_id,patient_id,staff_id,kind,visit_date,start_time,status,created_at,updated_at)"
+                   " VALUES(11,5,1,'pharmacy.home_visit','2027-02-02','09:00','planned',1,1)")
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=mutate)
+    section = rows_of(result["current"], "最新処方の服用終了見込み")
+    assert section["次回訪問予定がない利用中"] == (0, "人")
+
+    def mutate_no_visit(db):
+        db.execute("INSERT INTO patients(patient_id,name,status,created_at,updated_at) VALUES(5,'合成 患者5','active',1,1)")
+    second = tmp_path / "second"
+    second.mkdir()
+    result = build_mutated(second, monkeypatch, mutate_homecare=mutate_no_visit)
+    section = rows_of(result["current"], "最新処方の服用終了見込み")
+    assert section["次回訪問予定がない利用中"] == (1, "人")
+
+
+def test_unobserved_stamps_report_unavailable_not_zero(tmp_path, monkeypatch):
+    """Without a single observed post the stamp totals are unknown (None), never measured zeros."""
+    def mutate(db):
+        db.execute("DELETE FROM message_metadata")
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    stamps = rows_of(result["selected"], "スタンプ・公開時点の観測")
+    assert stamps["観測率"] == (0.0, "%")
+    direction = rows_of(result["selected"], "本人のスタンプと自局返信")
+    assert direction["送信"] == (None,)
+    assert direction["受信"] == (None,)
+    assert direction["スタンプのみ"] == (None,)
+
+
+def test_withdrawn_attachments_are_not_counted(tmp_path, monkeypatch):
+    """Attachments removed from their post stay out of the monthly totals."""
+    def mutate(db):
+        db.execute("INSERT INTO attachments(message_id,name,state) VALUES(100,'合成a.pdf','downloaded'),(100,'合成b.pdf','withdrawn')")
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    files = rows_of(result["selected"], "添付")
+    assert files["合計"] == (1,)
+    assert files["PDF"] == (1,)
+
+
+def test_current_extraction_forms_count_as_extracted(tmp_path, monkeypatch):
+    """semantic_facts_v4 publications count toward 'posts with extraction records' like legacy extract_llm."""
+    def mutate(db):
+        db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,created_at) VALUES('semantic_facts_v4',1,100,'{}',?)",
+                   (ts("2026-12-02", 10),))
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    analysis = rows_of(result["selected"], "解析記録・作成日基準")
+    assert analysis["抽出記録のある投稿"] == (1,)
+
+
+def test_thirty_day_forecast_reaches_past_next_month_end(tmp_path, monkeypatch):
+    """Late in a month the 30-day horizon extends past next month's end; the query window must follow."""
+    def mutate(db):
+        db.execute("INSERT INTO visits(visit_id,patient_id,staff_id,kind,visit_date,start_time,status,created_at,updated_at)"
+                   " VALUES(11,1,1,'pharmacy.home_visit','2027-03-01','09:00','planned',1,1)")
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=mutate, today="2027-01-31")
+    forecast = rows_of(result["current"], "訪問予定・今日を除く")
+    assert forecast["今後30日間"] == (1,)
+    # The same visit does not enter the metrics bounded by next month's end.
+    assert forecast["翌月の最多訪問日・件数"] == (0,)

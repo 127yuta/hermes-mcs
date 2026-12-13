@@ -102,7 +102,8 @@ def statistics(handler, query, *, period=False):
         return
     try:
         with handler._view() as view:
-            report = view.stats({"preset": "office", "limit": 1})
+            import mcs_stats
+            report = view.stats({"stats": mcs_stats.OFFICE_STATS, "limit": 1})
             answer = {"snapshot": report["snapshot"], "counts": office_counts(report["stats"])}
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "snapshot_unavailable")
@@ -113,6 +114,7 @@ def statistics(handler, query, *, period=False):
         import homecare_statistics
         import homecare_store
 
+        answer["coop_labels"] = homecare_statistics.COOP_LABELS
         try:
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:
                 db.execute("BEGIN")

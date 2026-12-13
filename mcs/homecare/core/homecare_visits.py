@@ -215,5 +215,3 @@ def week(db, first_day, *, days=7):
                           "GROUP BY visit_date, status", (dates[0], dates[-1])):
         counts[row["visit_date"]][row["status"]] = row["n"]
     return [{"date": day, **counts[day]} for day in dates]
-
-

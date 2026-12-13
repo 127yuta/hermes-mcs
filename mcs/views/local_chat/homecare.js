@@ -948,15 +948,16 @@ function mcsStatsCards(data) {
     section("スタンプの取得状況", "直近30日間の投稿。未取得・取得失敗はスタンプなしに含めません。", [
       ["観測済み", "stamp_observed"], ["スタンプあり", "stamp_reacted"], ["スタンプなし", "stamp_zero"],
       ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者ID不明", "stamp_unknown_sender"]]),
-    section("在宅協力薬局の登録", "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : "協力薬局の台帳を参照できません。", [
+    ...(data.coop_labels ? [
+    section(data.coop_labels.enrollment, "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : data.coop_labels.unavailable, [
       ["登録患者", "coop_total", "人"], ["利用中", "coop_active", "人"], ["準備中", "coop_preparing", "人"],
       ["休止中", "coop_suspended", "人"], ["終了", "coop_ended", "人"], ["契約の記録なし", "coop_contract", "人"],
       ["患者への説明記録なし", "coop_patient", "人"], ["関係職種への説明記録なし", "coop_team", "人"], ["初回文書の交付記録なし", "coop_doc", "人"]]),
-    section("協力薬局への依頼と精算", "全期間の案件を現在の状態で集計。精算の内訳は報告済み・精算済みの案件が対象です。", [
+    section(data.coop_labels.settlement, "全期間の案件を現在の状態で集計。精算の内訳は報告済み・精算済みの案件が対象です。", [
       ["案件合計", "cases_total"], ["対象患者（実人数）", "cases_people", "人"], ["依頼中", "cases_requested"], ["受諾済み", "cases_accepted"],
       ["依頼中・受諾済みのうち緊急度が高い案件", "cases_urgent"], ["辞退", "cases_declined"], ["報告済み", "cases_reported"],
       ["精算済み", "cases_settled"], ["取消", "cases_cancelled"], ["精算未確認", "cases_unconfirmed"],
-      ["請求済み", "cases_invoiced"], ["支払済み", "cases_paid"]]),
+      ["請求済み", "cases_invoiced"], ["支払済み", "cases_paid"]])] : []),
     section("投稿量と偏り", "直近30日間。週の比較は集計日を除く7日間ずつ。部屋数と患者数は一致しない場合があります。", [
       ["集計日前の7日間", "week"], ["その前の7日間", "previous"], ["30日間の投稿", "posts"],
       ["1日の最多投稿", "peak"], ["平日8〜20時以外", "outside"], ["依頼を抽出した投稿", "requests"],
@@ -4378,7 +4379,7 @@ function periodReport(current) {
       const data = await api("ops/statistics.period", {start: start.value, end: end.value, compare: compare.value,
         filter: filter.value, value: value.value});
       if (!current() || token !== seq) return;
-      choices = data.choices;
+      choices = {...choices, ...data.choices};
       renderPeriod(output, data, filter.value);
     } catch {if (token === seq) output.replaceChildren(el("p", "集計できません。期間と閲覧範囲を確認してください。"));}
     finally {if (token === seq) run.disabled = false;}

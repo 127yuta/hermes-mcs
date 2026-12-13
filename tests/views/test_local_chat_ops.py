@@ -689,7 +689,8 @@ def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):
     status, raw = call(env.server, "GET", path, cookie=env.cookie)
     assert status == 200
     result = json.loads(raw)
-    assert set(result) == {"snapshot", "counts"}
+    assert set(result) == {"snapshot", "counts", "coop_labels"}
+    assert result["coop_labels"]["enrollment"] and result["coop_labels"]["unavailable"]
     assert result["counts"]["chat_posts"] == 0
     assert result["counts"]["stamp_observed"] == 0
     assert "coop_total" not in result["counts"]

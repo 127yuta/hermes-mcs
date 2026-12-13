@@ -1817,7 +1817,8 @@ async function checkOfficeSystem() {
       outputs: {schedules_issued_month: 2, handovers_month: 1, issued_without_handover: 0},
       notices: {open: 4, high: 1, acked: 2}};
     if (kind === "ops/statistics")
-      return {snapshot: {generated_at: 1793491200}, counts: {open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23}};
+      return {snapshot: {generated_at: 1793491200}, counts: {open: 12, overdue: 0, median: null, p90: 150, concentrated: 0.325, capture_median: 17, stamp_received: 23},
+              coop_labels: {enrollment: "在宅協力薬局の登録", settlement: "協力薬局への依頼と精算", unavailable: "協力薬局の台帳を参照できません。"}};
     throw new Error(`unexpected ${kind}`);
   };
   await vm.runInContext('showOffice({section: "stats"})', sandbox);

@@ -32,6 +32,12 @@ def cooperation_counts(db):
     return counts
 
 
+# Section labels for the office screen. They travel in the response payload because
+# profession-specific text may not be hardcoded in the shared screen script.
+COOP_LABELS = {"enrollment": "在宅協力薬局の登録", "settlement": "協力薬局への依頼と精算",
+               "unavailable": "協力薬局の台帳を参照できません。"}
+
+
 def office_counts(db):
     """Keep missing module tables distinct from observed zeros on older installations."""
     try:

@@ -599,10 +599,12 @@ REGISTRY = {
                             "fn": st_interaction_latency},
 }
 
+# Internal batch selection for the office statistics endpoint. Not a PRESETS entry:
+# presets are the export contract surface, and these stats carry no export schema.
+OFFICE_STATS = ["inflow", "chat_processing", "stamps", "open_loop_aging", "med_change_burden", "rx_expiry",
+                "med_change_followup", "daily_closing", "overview", "card_parts"]
+
 PRESETS = {
-    "all": list(REGISTRY),
-    "office": ["inflow", "chat_processing", "stamps", "open_loop_aging", "med_change_burden", "rx_expiry",
-               "med_change_followup", "daily_closing", "overview", "card_parts"],
     "extraction_audit": list(extraction_audit.STAT_NAMES),
     "operational": ["data_quality", "patient_activity",
                     "med_change_burden", "open_loop_aging",
@@ -623,6 +625,10 @@ def run_stats(db, snapshot_ts: int, args: dict) -> dict:
         if args["stat"] not in REGISTRY:
             raise ValueError("unknown_stat")
         names = [args["stat"]]
+    elif args.get("stats"):
+        names = list(args["stats"])
+        if not names or any(name not in REGISTRY for name in names):
+            raise ValueError("unknown_stat")
     elif args.get("preset"):
         if args["preset"] not in PRESETS:
             raise ValueError("unknown_preset")
@@ -631,7 +637,7 @@ def run_stats(db, snapshot_ts: int, args: dict) -> dict:
         raise ValueError("stat_or_preset_required")
     scope = stats_contract.resolve_scope(args, snapshot_ts)
     # Existing reference reports compare every key, including newly added ones.
-    scope["extended_counts"] = not args.get("stat") and args.get("preset") in ("office", "all")
+    scope["extended_counts"] = not args.get("stat") and bool(args.get("stats"))
     stats = {}
     audit_results = None
     for name in names:

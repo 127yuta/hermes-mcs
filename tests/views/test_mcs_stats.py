@@ -782,14 +782,15 @@ def test_office_counts_use_full_register_and_complete_weeks(db):
     for rid, due in enumerate(("2026-09-21", "2026-09-20", "2026-09-13", None, "bad", "2026-09-22"), 1):
         db.execute("INSERT INTO requests VALUES(?,1,'open',?,0,0,NULL)", (rid, due))
     db.execute("PRAGMA query_only=ON")
-    stats = run(db, preset="office", limit=1)
+    stats = run(db, stats=mcs_stats.OFFICE_STATS, limit=1)
     counts = office_counts(stats)
     assert (counts["week"], counts["previous"], counts["posts"]) == (2, 2, 5)  # inflow excludes the exact snapshot instant
     assert (counts["open"], counts["overdue"], counts["over_week"], counts["today"]) == (6, 2, 1, 1)
     assert counts["invalid"] == counts["undated"] == 1
     assert "days" not in counts and "cards" not in counts
     assert all(value is None or type(value) in (int, float) for value in counts.values())
-    assert set(run(db, preset="all")) == set(mcs_stats.REGISTRY)
+    names = [name for name in mcs_stats.REGISTRY if name != "interaction_latency"]
+    assert set(run(db, stats=names)) == set(names)
     assert "due_today" not in run(db, stat="open_loop_aging")["open_loop_aging"]
 
 
@@ -808,7 +809,7 @@ def test_chat_processing_and_stamp_direction(db):
         value = [{"type": "viewed", "count": amount, "self_reacted": True}]
         content = json.dumps({"reactions": {"value": value, "observed_at": SNAP_TS + (1 if mid == 4 else -1)}})
         db.execute("INSERT INTO message_metadata VALUES(?, 'capture', ?, ?, NULL)", (mid, content, base + 60))
-    stats = run(db, preset="office")
+    stats = run(db, stats=mcs_stats.OFFICE_STATS)
     stamps = stats["stamps"]["counts"]
     assert stamps["stamp_sent"] == stamps["sent_viewed"] == 2
     assert stamps["stamp_received"] == stamps["received_viewed"] == 3
@@ -818,3 +819,16 @@ def test_chat_processing_and_stamp_direction(db):
     assert (timing["notification_measured"], timing["notification_p90"], timing["age_excluded"]) == (2, 25, 1)
     db.execute("DELETE FROM artifacts WHERE kind='station_staff_v1'")
     assert "stamp_received" not in run(db, stat="stamps")["stamps"]["counts"]
+    # Initial-import history keeps its capture timing but never enters notification timing:
+    # its notified_at is re-notification bookkeeping, not a dispatched notification.
+    db.execute("INSERT INTO message_metadata VALUES(5, 'capture', ?, NULL, NULL)",
+               (json.dumps({"_initial_import": {"role": "history"}}),))
+    timing = run(db, stat="chat_processing")["chat_processing"]["counts"]
+    assert timing["notification_measured"] == 1 and timing["capture_measured"] == 4
+    # Deleted posts leave the measurement population entirely.
+    db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,sender_type,profession,"
+               "organization,posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at,notify_age_excluded)"
+               " VALUES(6,1,NULL,7,'n6','staff','看護師','orgA','2026-09-20T10:00:00+09:00',?,'b','deleted','h6',?,?,0)",
+               (base, base + 10, base + 35))
+    timing = run(db, stat="chat_processing")["chat_processing"]["counts"]
+    assert timing["chat_posts"] == 5 and timing["capture_measured"] == 4 and timing["notification_measured"] == 1
