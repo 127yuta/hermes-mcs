@@ -114,6 +114,13 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
     availability_row = availability.of_staff(db, staff_id)
     cursor = max(_minutes(depart_time), _minutes(availability_row["start_time"]))
     close = _minutes(availability_row["end_time"])
+    # すでに入っている訪問の時間帯は空きではない。重なりは警告ではなく配置しない（#658 は重複を作らない）。
+    busy = []
+    for row in db.execute("SELECT start_time FROM visits WHERE staff_id=? AND visit_date=? AND status='planned' "
+                          "AND start_time IS NOT NULL", (staff_id, day)):
+        begin = _minutes(row["start_time"])
+        busy.append((begin, begin + VISIT_MINUTES))
+    busy.sort()
     items = []
     previous = origin
     for patient_id in ordered:
@@ -124,6 +131,10 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         if pref["preferred_start"]:
             start_min = max(start_min, _minutes(pref["preferred_start"]))
         end_min = start_min + VISIT_MINUTES
+        for begin, end in busy:
+            if start_min < end and end_min > begin:
+                start_min = end
+                end_min = start_min + VISIT_MINUTES
         over_close = end_min > close
         over_pref = pref["preferred_end"] and end_min > _minutes(pref["preferred_end"])
         if over_close or over_pref:

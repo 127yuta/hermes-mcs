@@ -101,3 +101,19 @@ def test_unqualified_staff_excludes(world):
                                depart_time="09:00", origin=(34.0, 135.0))
     assert result["items"] == []
     assert "staff_unqualified" in [r["code"] for r in result["unplaceable"][0]["reasons"]]
+
+def test_proposal_steps_around_existing_visits(world):
+    import homecare_visits
+    db, actor, pid = world
+    near = _patient(db, actor, "合成 近い", 34.01, 135.01)
+    far = _patient(db, actor, "合成 遠い", 34.02, 135.02)
+    monday = "2026-01-12"
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": monday, "start_time": "10:00", "status": "planned"}, actor=actor)
+    result = proposals.propose(db, REGISTRY, monday, [near, far], actor, "pharmacy.home_visit",
+                               depart_time="09:00", origin=(34.0, 135.0))
+    for item in result["items"]:
+        start = int(item["start_time"][:2]) * 60 + int(item["start_time"][3:5])
+        end = start + 60
+        assert end <= 600 or start >= 660, f"既存の 10:00-11:00 の訪問と重なる: {item}"
+
