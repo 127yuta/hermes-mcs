@@ -816,17 +816,17 @@ async function showUrgentStaffing() {
     for (const left of proposal.unplaceable || [])
       nodes.push(el("p", `${nameOf(left.patient_id)}: ${(left.reasons || []).map(reason => reason.label).join("・")}`, "hc-caution"));
     if (proposal.ordering_note) nodes.push(el("p", proposal.ordering_note, "hc-quiet"));
-    const confirm = el("button", "この並びで予定にする", "btn primary"); confirm.type = "button";
+    const confirmButton = el("button", "この並びで予定にする", "btn primary"); confirmButton.type = "button";
     const confirmState = el("span", "", "hc-quiet");
-    confirm.onclick = async () => {
-      if (!confirm("提案どおりに訪問の予定を書き込みます。よろしいですか？")) return;
+    confirmButton.onclick = async () => {
+      if (!window.confirm("提案どおりに訪問の予定を書き込みます。よろしいですか？")) return;
       try {
         const written = await hcPost("visit-proposal.confirm", {proposal});
         confirmState.textContent = `${(written.visits || []).length} 件の予定を書き込みました`;
-        confirm.disabled = true;
+        confirmButton.disabled = true;
       } catch (error) {confirmState.textContent = error.message;}
     };
-    nodes.push(el("p", null, "hc-actions", confirm, confirmState));
+    nodes.push(el("p", null, "hc-actions", confirmButton, confirmState));
     propResult.replaceChildren(...nodes);
   };
   lines.push(el("div", null, "hc-inline", propDay, propStaff, propKind, patientPicker, chosenBox),
@@ -2426,7 +2426,7 @@ function visitMoveWrap(visit, reload) {
     const data = await api("hc/free-slots", {day: dayInput.value, minutes: 60, kind: visit.kind}).catch(() => null);
     if (!data) {state.textContent = "空きを読み込めませんでした。"; return;}
     const buttons = [];
-    for (const [staffId, windows] of Object.entries(data.slots || {})) {
+    for (const [staffId, windows] of Object.entries((data.slots && data.slots.staff) || {})) {
       const person = hc.staff.find(s => String(s.staff_id) === String(staffId));
       for (const window of windows) {
         const pick = el("button", `${person ? person.name : staffId} ${window.start}〜`, "btn"); pick.type = "button";
