@@ -84,7 +84,7 @@ def test_check_install_without_jev_raises_no_jev_warning(monkeypatch):
 def test_check_warns_when_ops_target_is_not_separate(monkeypatch):
     _linux_probe(monkeypatch)
     _, warnings = mcs_setup.check_environment({"notify_target": "slack:C123"})
-    assert any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
+    assert any("運用の通知先が未設定です" in w and "運用通知は送られません" in w for w in warnings)
     _, warnings = mcs_setup.check_environment(
         {"notify_target": "slack:C123", "notify_system_target": "slack:C456"})
     assert not any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
@@ -124,7 +124,7 @@ def test_check_warns_when_ops_target_matches_card_or_summary_patient_target(monk
 def test_check_lineworks_ops_target_guidance_names_the_single_room_limit(monkeypatch):
     _linux_probe(monkeypatch)
     _, warnings = mcs_setup.check_environment({"notify_target": "lineworks:room1"})
-    assert any("運用の通知先が患者の通知先と同じです" in w and "LINE WORKS" in w and "別サービス" in w
+    assert any("運用の通知先が未設定です" in w and "LINE WORKS" in w and "別サービス" in w
                for w in warnings)
 
 
