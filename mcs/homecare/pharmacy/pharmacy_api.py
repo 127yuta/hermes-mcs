@@ -21,7 +21,7 @@ def _months(value):
     return value
 
 
-def read(db, route, params):
+def read(db, route, params, *, mcs_patients=None):
     if route == "prescriptions":
         patient_id = _id(params.get("patient"))
         return page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
@@ -48,8 +48,10 @@ def read(db, route, params):
         return page(lambda limit, offset: cooperation.events_for_patient(db, _id(params.get("patient")),
                                                                           limit=limit, offset=offset), params, size=20)
     if route == "cooperation/events/unlinked":
-        return page(lambda limit, offset: cooperation.list_unlinked_events(db, limit=limit, offset=offset),
-                    params, size=50)
+        visible = {row["project_id"] for row in (mcs_patients() if mcs_patients is not None else [])
+                   if row.get("project_id") is not None}
+        return page(lambda limit, offset: cooperation.list_unlinked_events(
+            db, visible_projects=visible, limit=limit, offset=offset), params, size=50)
     if route == "cooperation/contacts":
         patient = params.get("patient")
         return page(lambda limit, offset: cooperation.list_contacts(

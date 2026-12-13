@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 import re
 import time
 
@@ -754,12 +755,16 @@ def events_for_patient(db, patient_id, *, limit=20, offset=0):
         (patient_id, limit, offset))]
 
 
-def list_unlinked_events(db, *, limit=50, offset=0):
-    """Recent imported template posts whose room has no confirmed single-patient link."""
+def list_unlinked_events(db, *, visible_projects, limit=50, offset=0):
+    """Recent imported unlinked template posts inside the reader's MCS scope."""
+    ids = sorted(visible_projects)
+    if not ids:
+        return []
     return [dict(row) for row in db.execute(
         "SELECT event_id,project_id,message_id,template_no,event_kind,sender_name,organization,posted_at,"
         "substr(body_text,1,160) AS body_excerpt,imported_at FROM pharmacy_cooperation_events "
-        "WHERE match_state='unlinked' ORDER BY event_id DESC LIMIT ? OFFSET ?", (limit, offset))]
+        "WHERE match_state='unlinked' AND project_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY event_id DESC LIMIT ? OFFSET ?", (json.dumps(ids), limit, offset))]
 
 
 def list_enrollments(db, *, status=None):

@@ -57,7 +57,7 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items, mcs_activity):
     module, _, sub_route = route.partition("/")
     if sub_route:
-        return registry.module(module).api.read(db, sub_route, params)
+        return registry.module(module).api.read(db, sub_route, params, mcs_patients=mcs_patients)
     if route == "visits":
         if params.get("date"):
             return {"items": visits.for_day(db, params["date"])}

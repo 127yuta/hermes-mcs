@@ -189,6 +189,9 @@ def mcs_subject(method, route, query, body, result):
         ids = [_homecare_id(project) for project in (result.get("projects") or {})]
         ids = [project for project in ids if project is not None]
         return (None, ids) if ids else None
+    if method == "GET" and route == "pharmacy/cooperation/events/unlinked":
+        ids = list(dict.fromkeys(_ids(result.get("items"))))
+        return (None, ids) if ids else None
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None

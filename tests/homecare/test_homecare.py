@@ -486,6 +486,12 @@ def test_mcs_context_audit_subject_reads_the_returned_project_keys():
     assert hc.mcs_subject("GET", "mcs-context", None, None, result) == (None, [11, 12])
 
 
+def test_unlinked_cooperation_events_audit_subject_reads_the_scoped_project_keys():
+    import local_chat_homecare as hc
+    result = {"items": [{"project_id": 11}, {"project_id": "12"}, {"project_id": 11}]}
+    assert hc.mcs_subject("GET", "pharmacy/cooperation/events/unlinked", None, None, result) == (None, [11, 12])
+
+
 def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server, tmp_path, monkeypatch):
     import access_log
 

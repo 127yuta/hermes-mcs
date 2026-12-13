@@ -22,6 +22,10 @@ import pharmacy_module
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
 
+def visible_mcs_patients():
+    return [{"project_id": project} for project in (1, 11, 77, 99)]
+
+
 @pytest.fixture
 def db(tmp_path):
     connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
@@ -185,9 +189,12 @@ def test_scan_imports_a_request_answer_report_sequence_only_for_a_confirmed_pati
     assert all(event["match_state"] == "linked" for event in events)
     unlinked = db.execute("SELECT * FROM pharmacy_cooperation_events WHERE match_state='unlinked'").fetchone()
     assert unlinked["message_id"] == 4 and unlinked["patient_id"] is None and unlinked["case_id"] is None
-    waiting = pharmacy_api.read(db, "cooperation/events/unlinked", {})
+    waiting = pharmacy_api.read(db, "cooperation/events/unlinked", {}, mcs_patients=visible_mcs_patients)
     assert waiting["items"][0]["message_id"] == 4 and "body_text" not in waiting["items"][0]
     assert "合成 花子" in waiting["items"][0]["body_excerpt"]
+    hidden = pharmacy_api.read(db, "cooperation/events/unlinked", {},
+                               mcs_patients=lambda: [{"project_id": 11}])
+    assert hidden["items"] == []
     again = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
     assert again["done"] == 0 and db.execute("SELECT COUNT(*) FROM pharmacy_cooperation_events").fetchone()[0] == 4
     systems = db.execute("SELECT COUNT(*) FROM audit_events WHERE system_code='pharmacy.cooperation_import'").fetchone()[0]
@@ -200,7 +207,7 @@ def test_settlement_confirmation_is_kept_out_of_the_patient_linking_queue(db, le
     assert outcome["imported"] == 1 and outcome["unlinked"] == 0
     row = db.execute("SELECT match_state FROM pharmacy_cooperation_events").fetchone()
     assert row["match_state"] == "not_patient"
-    assert pharmacy_api.read(db, "cooperation/events/unlinked", {})["items"] == []
+    assert pharmacy_api.read(db, "cooperation/events/unlinked", {}, mcs_patients=visible_mcs_patients)["items"] == []
 
 
 def test_scan_checkpoint_processes_limited_batches_without_repeating(db, ledger):
@@ -771,7 +778,7 @@ def test_a_post_that_cannot_be_applied_is_kept_for_review_and_the_checkpoint_adv
     failed = db.execute("SELECT * FROM pharmacy_cooperation_events WHERE message_id=1").fetchone()
     assert failed["match_state"] == "unlinked" and failed["patient_id"] == row["patient_id"] and failed["case_id"] is None
     assert len(cooperation.list_cases(db, patient_id=row["patient_id"])) == 1
-    assert [item["message_id"] for item in pharmacy_api.read(db, "cooperation/events/unlinked", {})["items"]] == [1]
+    assert [item["message_id"] for item in pharmacy_api.read(db, "cooperation/events/unlinked", {}, mcs_patients=visible_mcs_patients)["items"]] == [1]
     audits = db.execute("SELECT entity_id,after_json FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed'").fetchall()
     assert [audit["entity_id"] for audit in audits] == [failed["event_id"]] and "InvalidFields" in audits[0]["after_json"]
     # A later tick does not retry the failed post forever.
