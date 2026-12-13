@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
+import homecare_identities
 import homecare_links
 from homecare_store import system_audit, transaction
 import pharmacy_cooperation as cooperation
@@ -17,6 +18,14 @@ SCAN_LIMIT = 200
 RELINK_LIMIT = 50
 # Lengths of the copied post's columns in pharmacy_cooperation_events.
 EVENT_TEXT_LIMITS = {"sender_name": 100, "organization": 100, "posted_at": 40}
+
+
+class AmbiguousOpenCase(ValueError):
+    pass
+
+
+class UnverifiedTerminationSender(ValueError):
+    pass
 
 _MARKERS = (
     "開始手続きの完了状況", "【患者登録のお願い】",
@@ -370,10 +379,11 @@ def _audit_apply_failure(db, registry, event_id, patient_id, error, source):
 def _insert_event(db, row, parsed, patient_id, case_id, match_state, now):
     cursor = db.execute(
         "INSERT INTO pharmacy_cooperation_events(case_id,patient_id,project_id,message_id,template_no,event_kind,"
-        "match_state,sender_name,organization,posted_at,posted_at_ts,body_text,parsed_json,imported_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "match_state,parent_id,sender_id,sender_name,organization,posted_at,posted_at_ts,body_text,parsed_json,imported_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (case_id, patient_id, row["project_id"], row["message_id"], parsed["template_no"], parsed["event_kind"],
-         match_state, (row["sender_name"] or "")[:EVENT_TEXT_LIMITS["sender_name"]],
+         match_state, row["parent_id"], row["sender_id"],
+         (row["sender_name"] or "")[:EVENT_TEXT_LIMITS["sender_name"]],
          (row["organization"] or "")[:EVENT_TEXT_LIMITS["organization"]],
          _message_posted_at(row), row["posted_at_ts"], row["body_text"],
          json.dumps(parsed, ensure_ascii=False, sort_keys=True), now))
@@ -435,6 +445,8 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
 
 
 def _apply_termination(db, registry, patient_id, parsed, source, now):
+    if homecare_identities.staff_for(db, "mcs_sender", str(source.get("sender_id") or "")) is None:
+        raise UnverifiedTerminationSender("unverified_termination_sender")
     ended_on = _japanese_date(parsed.get("ended_on_text"), source.get("posted_at") or "")
     reason = _enrollment_text("end_reason", parsed)
     before = _enrollment_row(db, patient_id)
@@ -469,12 +481,24 @@ def _case_row(db, case_id):
     return None if row is None else dict(row)
 
 
-def _latest_open_case(db, patient_id, statuses):
+def _open_cases(db, patient_id, statuses):
     marks = ",".join("?" for _ in statuses)
-    row = db.execute(
+    return [dict(row) for row in db.execute(
         f"SELECT * FROM pharmacy_cooperation_cases WHERE patient_id=? AND status IN ({marks}) "
-        "ORDER BY case_id DESC LIMIT 1", (patient_id, *statuses)).fetchone()
-    return None if row is None else dict(row)
+        "ORDER BY case_id", (patient_id, *statuses))]
+
+
+def _response_case(db, patient_id, statuses, source):
+    rows = _open_cases(db, patient_id, statuses)
+    if len(rows) <= 1:
+        return rows[0] if rows else None
+    parent_id = source.get("parent_id")
+    if type(parent_id) is int and parent_id > 0:
+        matches = [row for row in rows if parent_id in {
+            row.get("request_message_id"), row.get("response_message_id"), row.get("report_message_id")}]
+        if len(matches) == 1:
+            return matches[0]
+    raise AmbiguousOpenCase("ambiguous_open_case")
 
 
 def _insert_case(db, registry, patient_id, values, source, now):
@@ -536,8 +560,9 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
                                "physician_name": parsed.get("physician_name") or "",
                                "physician_requested_at": parsed.get("physician_requested_at") or ""})
         # A re-posted identical request is evidence of the same open case, not a second concurrent visit.
-        before = _latest_open_case(db, patient_id, ("requested", "accepted"))
-        if before is not None and all(before[field] == values[field] for field in values):
+        before = next((case for case in reversed(_open_cases(db, patient_id, ("requested", "accepted")))
+                       if all(case[field] == values[field] for field in values)), None)
+        if before is not None:
             return before["case_id"]
         row = _insert_case(db, registry, patient_id, {
             "status": "requested", "requested_at": source.get("posted_at") or "", **values,
@@ -545,7 +570,7 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
         return row["case_id"]
     if kind == "availability":
         accepted = parsed.get("accepted")
-        before = _latest_open_case(db, patient_id, ("requested", "accepted"))
+        before = _response_case(db, patient_id, ("requested", "accepted"), source)
         if accepted is None:
             # An unedited できます／できません line is evidence to review, never a refusal.
             return None if before is None else before["case_id"]
@@ -567,7 +592,7 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
             merged.pop("status")
         return _update_case(db, registry, before, merged, source, now)["case_id"]
     if kind == "report":
-        before = _latest_open_case(db, patient_id, ("requested", "accepted"))
+        before = _response_case(db, patient_id, ("requested", "accepted"), source)
         reported_at = source.get("posted_at") or ""
         changes = {"status": "reported", "reported_at": reported_at, "report_message_id": source["message_id"],
                    "report_summary": _report_summary(parsed),
@@ -601,7 +626,7 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
             return before["case_id"]
         return _update_case(db, registry, before, changes, source, now)["case_id"]
     if kind == "urgent":
-        before = _latest_open_case(db, patient_id, ("requested", "accepted"))
+        before = _response_case(db, patient_id, ("requested", "accepted"), source)
         if before is not None and before["urgency"] != "high":
             return _update_case(db, registry, before, {"urgency": "high"}, source, now)["case_id"]
     return None
@@ -645,13 +670,14 @@ def _relink_unlinked(db, registry, rooms, now, limit=RELINK_LIMIT):
         return 0
     projects = sorted(rooms)
     rows = db.execute(
-        "SELECT event_id,project_id,message_id,posted_at,parsed_json FROM pharmacy_cooperation_events "
+        "SELECT event_id,project_id,message_id,parent_id,sender_id,posted_at,parsed_json FROM pharmacy_cooperation_events "
         f"WHERE match_state='unlinked' AND patient_id IS NULL AND project_id IN ({','.join('?' * len(projects))}) "
         "ORDER BY event_id LIMIT ?", (*projects, limit)).fetchall()
     relinked = 0
     for row in rows:
         patient_id = rooms[row["project_id"]]
-        source = {"project_id": row["project_id"], "message_id": row["message_id"], "posted_at": row["posted_at"] or ""}
+        source = {"project_id": row["project_id"], "message_id": row["message_id"],
+                      "parent_id": row["parent_id"], "sender_id": row["sender_id"], "posted_at": row["posted_at"] or ""}
         try:
             parsed = json.loads(row["parsed_json"])
         except (ValueError, TypeError):
@@ -678,7 +704,8 @@ def _relink_unlinked(db, registry, rooms, now, limit=RELINK_LIMIT):
 def _import_post(db, registry, rooms, row, parsed, now):
     """Record one template post and apply it to its patient's ledger; returns the stored match state."""
     patient_id = rooms.get(row["project_id"])
-    source = {"project_id": row["project_id"], "message_id": row["message_id"], "posted_at": _message_posted_at(row)}
+    source = {"project_id": row["project_id"], "message_id": row["message_id"],
+                  "parent_id": row["parent_id"], "sender_id": row["sender_id"], "posted_at": _message_posted_at(row)}
     case_id = error = None
     if parsed["event_kind"] != "settlement_confirmation" and patient_id is not None and db.execute(
             "SELECT 1 FROM pharmacy_cooperation_events WHERE project_id=? "
@@ -729,14 +756,15 @@ def _messages_by_ids(ledger_db, message_ids):
         return []
     marks = ",".join("?" for _ in message_ids)
     rows = ledger_db.execute(
-        "SELECT message_id,project_id,parent_id,sender_name,organization,posted_at,posted_at_ts,body_text,body_state "
-        f"FROM messages WHERE message_id IN ({marks})", tuple(message_ids)).fetchall()
+        "SELECT message_id,project_id,parent_id,sender_id,sender_name,organization,"
+        f"posted_at,posted_at_ts,body_text,body_state FROM messages WHERE message_id IN ({marks})",
+        tuple(message_ids)).fetchall()
     by_id = {row["message_id"]: row for row in rows}
     return [by_id[message_id] for message_id in message_ids if message_id in by_id]
 
 
 def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=None):
-    """Import newly collected MCS template posts; returns counts and the checkpoint.
+    """Import newly collected MCS template posts in ledger acquisition order.
 
     Patient association uses only the human-confirmed patient-room link in the home-care ledger. Posts in
     unlinked or shared rooms are preserved as unlinked events for review rather than guessed from names.
@@ -745,25 +773,44 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
     Each post is isolated, so one that cannot be stored or applied never holds the checkpoint back.
     """
     now = time.time() if now is None else now
-    state = homecare_db.execute("SELECT last_message_id FROM pharmacy_cooperation_import_state WHERE state_id=1").fetchone()
-    last = 0 if state is None else state["last_message_id"]
-    maximum = ledger_db.execute("SELECT COALESCE(MAX(message_id),0) FROM messages").fetchone()[0]
+    state = homecare_db.execute(
+        "SELECT last_message_id,last_acquisition_seq,legacy_message_id FROM pharmacy_cooperation_import_state "
+        "WHERE state_id=1").fetchone()
+    last_message = 0 if state is None else state["last_message_id"]
+    last_seq = 0 if state is None else state["last_acquisition_seq"]
+    legacy_cursor = 0 if state is None else state["legacy_message_id"]
+    boundary = ledger_db.execute(
+        "SELECT boundary_message_id FROM message_acquisition_state WHERE state_id=1").fetchone()[0]
+    maximum_seq = ledger_db.execute("SELECT COALESCE(MAX(seq),0) FROM message_acquisition").fetchone()[0]
+    remaining = max(0, boundary - legacy_cursor) + max(0, maximum_seq - last_seq)
     pending_ids = [row["message_id"] for row in homecare_db.execute(
         "SELECT message_id FROM pharmacy_cooperation_pending_messages ORDER BY message_id LIMIT ?",
         (max(1, limit // 2),)).fetchall()]
     pending_rows = _messages_by_ids(ledger_db, pending_ids)
-    if last >= maximum and not pending_ids:
+    if remaining == 0 and not pending_ids:
         with transaction(homecare_db):
             relinked = _relink_unlinked(homecare_db, registry, _patient_rooms(homecare_db), now)
         return {"done": 0, "imported": 0, "unlinked": 0, "relinked": relinked, "pending": 0,
-                "last_message_id": last, "left": 0}
-    new_limit = max(1, limit - len(pending_rows))
-    # Scan a bounded slice of every new message in Python. A SQL LIKE prefilter would still
-    # have to inspect the same unindexed bodies without limiting how much history one tick reads.
-    new_rows = [] if last >= maximum else ledger_db.execute(
-        "SELECT message_id,project_id,parent_id,sender_name,organization,posted_at,posted_at_ts,body_text,body_state "
-        "FROM messages WHERE message_id>? ORDER BY message_id LIMIT ?",
-        (last, new_limit)).fetchall()
+                "last_message_id": last_message, "left": 0}
+    scan_budget = max(1, limit - len(pending_rows))
+    legacy_rows = [] if legacy_cursor >= boundary else ledger_db.execute(
+        "SELECT message_id,project_id,parent_id,sender_id,sender_name,organization,"
+        "posted_at,posted_at_ts,body_text,body_state "
+        "FROM messages WHERE message_id>? AND message_id<=? ORDER BY message_id LIMIT ?",
+        (legacy_cursor, boundary, scan_budget)).fetchall()
+    new_budget = max(0, scan_budget - len(legacy_rows))
+    new_rows = [] if new_budget == 0 or maximum_seq <= last_seq else ledger_db.execute(
+        "SELECT a.seq,m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.organization,"
+        "m.posted_at,m.posted_at_ts,m.body_text,m.body_state "
+        "FROM message_acquisition a JOIN messages m ON m.message_id=a.message_id "
+        "WHERE a.seq>? ORDER BY a.seq LIMIT ?",
+        (last_seq, new_budget)).fetchall()
+    rows = []
+    seen_rows = set()
+    for row in [*pending_rows, *legacy_rows, *new_rows]:
+        if row["message_id"] not in seen_rows:
+            rows.append(row)
+            seen_rows.add(row["message_id"])
     imported = unlinked = pending = 0
     with transaction(homecare_db):
         rooms = _patient_rooms(homecare_db)
@@ -772,7 +819,7 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
         for missing in set(pending_ids) - seen_pending:
             _clear_pending_body(homecare_db, missing)
         blocked_projects = set()
-        for row in [*pending_rows, *new_rows]:
+        for row in rows:
             if homecare_db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=?",
                                    (row["message_id"],)).fetchone():
                 _clear_pending_body(homecare_db, row["message_id"])
@@ -811,11 +858,23 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
                 continue
             imported += 1
             unlinked += match_state == "unlinked"
-        checkpoint = new_rows[-1]["message_id"] if len(new_rows) == new_limit else maximum
+        legacy_checkpoint = legacy_rows[-1]["message_id"] if legacy_rows else legacy_cursor
+        checkpoint_seq = new_rows[-1]["seq"] if new_rows else last_seq
+        if new_rows:
+            checkpoint = new_rows[-1]["message_id"]
+        elif legacy_rows:
+            checkpoint = legacy_rows[-1]["message_id"]
+        else:
+            checkpoint = last_message
         homecare_db.execute(
-            "INSERT INTO pharmacy_cooperation_import_state(state_id,last_message_id,updated_at) VALUES(1,?,?) "
-            "ON CONFLICT(state_id) DO UPDATE SET last_message_id=excluded.last_message_id,updated_at=excluded.updated_at",
-            (checkpoint, now))
-    return {"done": len(pending_rows) + len(new_rows), "imported": imported, "unlinked": unlinked,
+            "INSERT INTO pharmacy_cooperation_import_state("
+            "state_id,last_message_id,last_acquisition_seq,legacy_message_id,updated_at) VALUES(1,?,?,?,?) "
+            "ON CONFLICT(state_id) DO UPDATE SET last_message_id=excluded.last_message_id,"
+            "last_acquisition_seq=excluded.last_acquisition_seq,legacy_message_id=excluded.legacy_message_id,"
+            "updated_at=excluded.updated_at",
+            (checkpoint, checkpoint_seq, legacy_checkpoint, now))
+    latest_seq = ledger_db.execute("SELECT COALESCE(MAX(seq),0) FROM message_acquisition").fetchone()[0]
+    left = max(0, boundary - legacy_checkpoint) + max(0, latest_seq - checkpoint_seq)
+    return {"done": len(rows), "imported": imported, "unlinked": unlinked,
             "relinked": relinked, "pending": pending, "last_message_id": checkpoint,
-            "left": max(0, maximum - checkpoint)}
+            "left": left}

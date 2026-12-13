@@ -9,6 +9,7 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_identities
 import homecare_links as links
 import homecare_modules
 import homecare_records as records
@@ -37,8 +38,16 @@ def db(tmp_path):
 def ledger():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
-    connection.execute("CREATE TABLE messages(message_id INTEGER PRIMARY KEY,project_id INTEGER,parent_id INTEGER,sender_name TEXT,"
-                       "organization TEXT,posted_at TEXT,posted_at_ts INTEGER,body_text TEXT,body_state TEXT)")
+    connection.executescript("""
+        CREATE TABLE messages(message_id INTEGER PRIMARY KEY,project_id INTEGER,parent_id INTEGER,sender_id INTEGER,sender_name TEXT,
+                              organization TEXT,posted_at TEXT,posted_at_ts INTEGER,body_text TEXT,body_state TEXT,first_seen REAL);
+        CREATE TABLE message_acquisition(seq INTEGER PRIMARY KEY,message_id INTEGER NOT NULL UNIQUE);
+        CREATE TABLE message_acquisition_state(state_id INTEGER PRIMARY KEY CHECK(state_id=1),boundary_message_id INTEGER NOT NULL);
+        INSERT INTO message_acquisition_state(state_id,boundary_message_id) VALUES(1,0);
+        CREATE TRIGGER message_acquisition_insert AFTER INSERT ON messages BEGIN
+          INSERT INTO message_acquisition(message_id) VALUES(NEW.message_id);
+        END;
+        """)
     yield connection
     connection.close()
 
@@ -54,10 +63,10 @@ def patient(db, actor, name="合成 花子"):
 
 
 def add_message(ledger, message_id, project_id, body, posted_at="2028-01-03T10:00:00+09:00",
-                *, parent_id=None, body_state="full"):
-    ledger.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_name,organization,posted_at,posted_at_ts,body_text,body_state) "
-                   "VALUES(?,?,?,?,?,?,?,?,?)",
-                   (message_id, project_id, parent_id, "合成 送信者", "合成薬局", posted_at, time.time(), body, body_state))
+                *, parent_id=None, sender_id=None, body_state="full"):
+    ledger.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,organization,posted_at,posted_at_ts,body_text,body_state) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (message_id, project_id, parent_id, sender_id, "合成 送信者", "合成薬局", posted_at, time.time(), body, body_state))
 
 
 REQUEST = """患者: 合成 花子 様（生年月日: 1930年1月1日）
@@ -556,11 +565,29 @@ def test_termination_import_ends_enrollment_and_blocks_later_requests(db, ledger
 理由: 入院（長期）
 
 本日をもって登録の解除をお願いします。""")
-    add_message(ledger, 2, 11, REQUEST)
-    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
-    assert outcome["imported"] == 2
+    unverified = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert unverified["imported"] == 1
+    enrollment = cooperation.enrollment_of(db, row["patient_id"])
+    assert enrollment["status"] == "active"
+    failed = db.execute("SELECT match_state FROM pharmacy_cooperation_events WHERE message_id=1").fetchone()
+    assert failed["match_state"] == "unlinked"
+    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed' "
+                      "AND json_extract(after_json,'$.error')='UnverifiedTerminationSender'").fetchone()[0] == 1
+
+    homecare_identities.create(db, actor["staff_id"], "mcs_sender", "77", actor=actor["staff_id"])
+    add_message(ledger, 3, 11, """【連携終了のお知らせ】
+患者: 合成 花子 様（管理番号: A001）
+終了日: 1月3日
+理由: 入院（長期）
+
+本日をもって登録の解除をお願いします。""", sender_id=77)
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert outcome["imported"] == 1
     enrollment = cooperation.enrollment_of(db, row["patient_id"])
     assert enrollment["status"] == "ended" and enrollment["ended_on"] == "2028-01-03"
+    add_message(ledger, 4, 11, REQUEST)
+    after_end = importing.scan_messages(ledger, db, REGISTRY, now=1700000002)
+    assert after_end["imported"] == 1
     assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
     with pytest.raises(ValueError, match="bad_request"):
         cooperation.create_case(db, {"patient_id": row["patient_id"], "reason": "終了後"}, actor=actor["staff_id"])
@@ -629,6 +656,7 @@ def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
     db = homecare_store.connect(path, REGISTRY.modules)
     try:
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=4").fetchone() is not None
+        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=6").fetchone() is not None
         enrollment = db.execute("SELECT * FROM pharmacy_cooperation_enrollments").fetchone()
         assert enrollment["status"] == "active" and enrollment["ended_on"] is None
         case = db.execute("SELECT * FROM pharmacy_cooperation_cases").fetchone()
@@ -640,6 +668,8 @@ def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
                    (row["patient_id"], 11, 502, 8, "direct_contact", "linked", "合成の直接連絡", "{}", now))
         with pytest.raises(sqlite3.IntegrityError, match="append_only"):
             db.execute("UPDATE pharmacy_cooperation_events SET body_text='書換え' WHERE message_id=501")
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("UPDATE pharmacy_cooperation_events SET sender_id=77 WHERE message_id=501")
     finally:
         db.close()
 
@@ -985,3 +1015,77 @@ def test_a_broken_stored_event_does_not_stop_the_relink_of_later_events(db, ledg
     assert failures == 1
     case = cooperation.list_cases(db, patient_id=row["patient_id"])[0]
     assert case["status"] == "accepted"
+
+
+def test_threaded_answer_updates_the_request_case_when_two_cases_are_open(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, REQUEST)
+    add_message(ledger, 2, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
+    add_message(ledger, 3, 11, ACCEPT, parent_id=1)
+
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+
+    assert outcome["imported"] == 3 and outcome["unlinked"] == 0
+    first, second = sorted(cooperation.list_cases(db, patient_id=row["patient_id"]), key=lambda case: case["case_id"])
+    assert first["status"] == "accepted" and first["response_message_id"] == 3
+    assert first["planned_visit_at"] == "1月4日 10時"
+    assert second["status"] == "requested" and second["response_message_id"] is None
+    event = db.execute("SELECT parent_id,case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=3").fetchone()
+    assert event["parent_id"] == 1 and event["case_id"] == first["case_id"] and event["match_state"] == "linked"
+
+
+def test_unthreaded_answer_does_not_update_any_case_when_two_cases_are_open(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, REQUEST)
+    add_message(ledger, 2, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
+    add_message(ledger, 3, 11, ACCEPT)
+
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+
+    assert outcome["imported"] == 3 and outcome["unlinked"] == 1
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 2 and all(case["status"] == "requested" for case in cases)
+    event = db.execute("SELECT patient_id,case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=3").fetchone()
+    assert event["patient_id"] == row["patient_id"] and event["case_id"] is None
+    assert event["match_state"] == "unlinked"
+    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed' "
+                      "AND json_extract(after_json,'$.error')='AmbiguousOpenCase'").fetchone()[0] == 1
+
+
+def test_preexisting_history_is_scanned_once_in_message_order_before_acquisition_rows(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 50, 11, "合成の雑談です")
+    add_message(ledger, 100, 11, REQUEST)
+    ledger.execute("DELETE FROM message_acquisition WHERE message_id IN (50,100)")
+    ledger.execute("UPDATE message_acquisition_state SET boundary_message_id=100 WHERE state_id=1")
+
+    first = importing.scan_messages(ledger, db, REGISTRY, limit=1, now=1700000000)
+    assert first["done"] == 1 and first["imported"] == 0 and first["last_message_id"] == 50
+    assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
+
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert second["imported"] == 1 and second["last_message_id"] == 100 and second["left"] == 0
+    assert len(cooperation.list_cases(db, patient_id=row["patient_id"])) == 1
+
+
+def test_backfilled_lower_message_ids_are_imported_in_acquisition_order(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 100, 11, REQUEST)
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["imported"] == 1 and first["left"] == 0
+
+    add_message(ledger, 50, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+
+    assert second["done"] == 1 and second["imported"] == 1
+    assert second["last_message_id"] == 50 and second["left"] == 0
+    assert len(cooperation.list_cases(db, patient_id=row["patient_id"])) == 2
+    assert db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=50").fetchone() is not None
