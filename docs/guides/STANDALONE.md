@@ -136,9 +136,10 @@ LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。カード
 `mcs_setup.py check`が分離を促します。繰り返し通知の分類は[USER_GUIDE.md](USER_GUIDE.md)の
 「運用通知の分類と重複整理」を参照してください。
 
-明示の`local`は端末内の出力先として扱います。通常送信のLINE WORKSは既存の
-`notify.lineworks.channel_id`と一致する通知先だけを使います。独立モードの復旧用コピーは
-LINE WORKSへ送信しません。Hermesモードの復旧用コピーは従来どおり`local`へ送ります。
+独立モードの運用通知にはSlack・Discord・LINE WORKSの通知先を指定します。`local`には
+送信できません。通常送信のLINE WORKSは既存の`notify.lineworks.channel_id`と一致する
+通知先だけを使います。独立モードの復旧用コピーはSlack・Discordのみです。
+Hermesモードの復旧用コピーは従来どおり`local`へ送ります。
 Hermes連携の通常送信・稼働監視も同じ条件で送り先を選びます。
 複数経路は `notify.routes` で設定し、standaloneのconnectorが同じBotアプリに属する経路集合を読みます。追加・変更後はstandaloneを再起動し、旧版へのrollback前に追加経路向けの未配送分を処理または破棄して単一経路設定へ戻してください。
 
