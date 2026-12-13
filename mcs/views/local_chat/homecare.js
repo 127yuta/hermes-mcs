@@ -501,7 +501,7 @@ function identityManager(person, refresh) {
   return wrap;
 }
 function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["stats", "統計"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
     key => setScreen("office", {section: key}));
 }
 
@@ -835,6 +835,84 @@ async function showUrgentStaffing() {
   hcMain(officePage("urgent", ...lines));
 }
 
+async function showStats() {
+  hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("統計", "台帳が把握している数字を1面に。事実だけで、請求や算定の判断は人が行います");
+  const box = el("div");
+  hcMain(officePage("stats", box));
+  box.replaceChildren(el("p", "読み込んでいます…", "state-note"));
+  const data = await api("hc/stats", {}).catch(() => null);
+  if (!data) {box.replaceChildren(el("p", "統計を読み込めませんでした。", "state-note")); return;}
+  const lines = [];
+  const pair = (label, value) => el("p", null, "hc-inline", el("span", `${label}: `), el("strong", String(value)));
+
+  // 訪問の数
+  const visits = data.visits || {}, tv = visits.today || {}, wk = visits.week || {}, mo = visits.month || {};
+  const visitNodes = [el("h4", "訪問の数"),
+    pair("今日（終了/予定/取消）", `${tv.done || 0} / ${tv.planned || 0} / ${tv.cancelled || 0}`)];
+  if (tv.timeless) visitNodes.push(el("p", `今日の時刻未定: ${tv.timeless} 件`, "hc-caution"));
+  if (tv.unassigned) visitNodes.push(el("p", `今日の担当なし: ${tv.unassigned} 件`, "hc-caution"));
+  visitNodes.push(pair("今週（終了/予定/取消）", `${wk.done || 0} / ${wk.planned || 0} / ${wk.cancelled || 0}`));
+  visitNodes.push(pair("今月（終了/予定/取消）", `${mo.done || 0} / ${mo.planned || 0} / ${mo.cancelled || 0}`));
+  const kinds = Object.entries(mo.by_kind || {}).map(([k, v]) => `${k}: ${v}`).join("・");
+  if (kinds) visitNodes.push(el("p", `今月の種類別の終了: ${kinds}`, "hc-quiet"));
+  if (mo.emergency_done) visitNodes.push(pair("今月の緊急の終了", mo.emergency_done));
+  visitNodes.push(el("p", `今月の取消しの割合: ${Math.round((mo.cancel_share || 0) * 100)}%`, "hc-quiet"));
+  lines.push(card("訪問", visitNodes, {wide: true}));
+
+  // 職員の負荷
+  const load = data.staff_load || {}, rows = [];
+  for (const person of load.items || []) {
+    const row = el("tr");
+    for (const text of [person.name, `${person.week_count}`, `${person.week_target}`]) {
+      const cell = el("td", text); row.append(cell);
+    }
+    rows.push(row);
+  }
+  const loadNodes = [el("h4", "職員ごとの今週の件数と稼働の目安")];
+  if (rows.length) {
+    const head = el("tr");
+    for (const text of ["職員", "今週の件数", "週の目安"]) head.append(el("th", text));
+    const table = el("table", null, "hc-table"); table.append(el("thead", null, "", head), el("tbody", null, "", ...rows));
+    loadNodes.push(table);
+  }
+  for (const over of load.over_weekly_guide || [])
+    loadNodes.push(el("p", `${over.name}: 今週 ${over.week_count} 件`, "hc-caution"));
+  loadNodes.push(el("p", load.note || "", "hc-quiet"));
+  lines.push(card("職員の負荷", loadNodes, {wide: true}));
+
+  // 患者と記録の穴
+  const patients = data.patients || {}, holes = [el("h4", "患者と記録の穴"),
+    pair("利用中の患者", patients.active ?? 0), pair("入院中", patients.hospitalized ?? 0)];
+  if (patients.no_coverage != null) holes.push(pair("保険の登録がない患者", patients.no_coverage));
+  if (patients.no_location != null) holes.push(pair("位置がない患者", patients.no_location));
+  for (const stale of patients.stale || [])
+    holes.push(el("p", `${stale.name}: 最後の訪問から ${stale.days_since} 日${stale.has_planned ? "（予定あり）" : "（予定なし）"}`,
+                  stale.has_planned ? "hc-quiet" : "hc-caution"));
+  lines.push(card("患者", holes, {wide: true}));
+
+  // 記録と文書
+  const recs = data.records || {}, recNodes = [el("h4", "記録と文書（今月）")];
+  recNodes.push(pair("終了した訪問", recs.month_done || 0));
+  if (recs.memo_missing) recNodes.push(el("p", `訪問メモがない終了: ${recs.memo_missing} 件`, "hc-caution"));
+  else recNodes.push(el("p", "訪問メモはすべての終了にあります。", "hc-quiet"));
+  if (recs.rx_records_draft) recNodes.push(el("p", `訪問の記録の下書き: ${recs.rx_records_draft} 件`, "hc-caution"));
+  if (recs.rx_reports_draft) recNodes.push(el("p", `報告の下書き: ${recs.rx_reports_draft} 件`, "hc-caution"));
+  if (recs.care_plans_draft) recNodes.push(el("p", `計画書の下書き: ${recs.care_plans_draft} 件`, "hc-caution"));
+  recNodes.push(el("p", "未確定・未記入は月末にまとめて苦しむ元です。今日の分から確かめられます。", "hc-quiet"));
+  lines.push(card("記録", recNodes, {wide: true}));
+
+  // 出力とお知らせ
+  const outs = data.outputs || {}, notices = data.notices || {}, outNodes = [el("h4", "出力とお知らせ（今月）")];
+  outNodes.push(pair("出した予定表", outs.schedules_issued_month || 0));
+  outNodes.push(pair("渡した記録", outs.handovers_month || 0));
+  if (outs.issued_without_handover) outNodes.push(el("p", `出したのに渡した記録がない相手: ${outs.issued_without_handover}`, "hc-caution"));
+  outNodes.push(pair("お知らせ（未確認/うち重要）", `${notices.open || 0} / ${notices.high || 0}`));
+  lines.push(card("出力・お知らせ", outNodes, {wide: true}));
+
+  box.replaceChildren(...lines);
+}
+
 async function showOutputs() {
   hcScreen(); closeDetail(); markPatient(null);
   shell.heading("出力・実績", "相手ごとの予定表・渡した記録・月の実績。事実だけで、請求の判断は人が行います");
@@ -941,6 +1019,7 @@ function showOffice(options = {}) {
   if (section === "urgent") return showUrgentStaffing();
   if (section === "suggestions") return showSuggestions();
   if (section === "checks") return showScheduleChecks();
+  if (section === "stats") return showStats();
   if (section === "closing") return showClosingHistory();
   if (section === "system") return showOfficeSystem();
   return showStaff();

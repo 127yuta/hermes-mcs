@@ -50,6 +50,7 @@ import homecare_proposals as proposals
 import homecare_recipient_schedules
 import homecare_series
 import homecare_sessions
+import homecare_stats
 import homecare_suggestions as suggestions
 import homecare_urgent
 
@@ -98,6 +99,11 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
         if sub_route:
             return registry.module(module).api.read(db, sub_route, params, registry=registry)
         raise ValueError("bad_request")
+
+
+def _read_stats(db, params, ctx):
+    day = params.get("day") or None
+    return homecare_stats.overview(db, ctx.registry, today=day)
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
@@ -467,6 +473,7 @@ def _read_link_candidates(db, params, ctx):
 
 
 READS = {
+    "stats": homecare_registry.read(_read_stats),
     "settings": homecare_registry.read(_read_settings),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule),
     "meetings": homecare_registry.read(_read_meetings),
