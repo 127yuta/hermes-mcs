@@ -1171,3 +1171,26 @@ def test_report_threaded_under_an_urgent_notice_does_not_complete_a_case(db, led
     assert len(cases) == 2 and all(case["status"] == "requested" for case in cases)
     event = db.execute("SELECT case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=4").fetchone()
     assert event["case_id"] is None and event["match_state"] == "unlinked"
+
+
+def test_relinking_an_unlinked_room_keeps_edited_thread_replies_fail_closed(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    case = cooperation.create_case(db, {"patient_id": row["patient_id"], "reason": "合成の既存案件"}, actor=actor["staff_id"])
+    assert case["status"] == "requested"
+
+    add_message(ledger, 1, 11, "合成の雑談です")
+    importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    ledger.execute("UPDATE messages SET body_text=? WHERE message_id=1", (REQUEST,))
+    add_message(ledger, 2, 11, ACCEPT, parent_id=1)
+    before_link = importing.scan_messages(ledger, db, REGISTRY, now=1700000002)
+    assert before_link["imported"] == 1 and before_link["unlinked"] == 1
+
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    after_link = importing.scan_messages(ledger, db, REGISTRY, now=1700000003)
+
+    assert after_link["relinked"] == 0
+    case = cooperation.list_cases(db, patient_id=row["patient_id"])[0]
+    assert case["status"] == "requested" and case["response_message_id"] is None
+    event = db.execute("SELECT patient_id,case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=2").fetchone()
+    assert event["patient_id"] == row["patient_id"] and event["case_id"] is None and event["match_state"] == "unlinked"

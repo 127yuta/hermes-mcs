@@ -668,7 +668,7 @@ def _apply_linked_event(db, registry, patient_id, parsed, source, now):
     return _apply_case_event(db, registry, patient_id, parsed, source, now)
 
 
-def _relink_unlinked(db, registry, rooms, now, limit=RELINK_LIMIT):
+def _relink_unlinked(ledger_db, db, registry, rooms, now, *, last_seq, legacy_cursor, boundary, limit=RELINK_LIMIT):
     """Apply already imported events whose room was linked after the first scan.
 
     Only events in a room that is now a confirmed patient room are read, so posts in rooms that stay unlinked never
@@ -697,7 +697,11 @@ def _relink_unlinked(db, registry, rooms, now, limit=RELINK_LIMIT):
             # with the same failure audit as a post whose application failed
             case_id, error = None, "invalid_event"
         else:
-            case_id, error = _apply_or_failure(db, registry, patient_id, parsed, source, now)
+            thread_state = _thread_request_state(ledger_db, db, row, parsed, last_seq, legacy_cursor, boundary)
+            if thread_state == "wait":
+                continue
+            case_id, error = _apply_or_failure(db, registry, patient_id, parsed, source, now,
+                                               blocked_thread_request=thread_state == "stale")
         if error is not None:
             db.execute("UPDATE pharmacy_cooperation_events SET patient_id=? WHERE event_id=?", (patient_id, row["event_id"]))
             _audit_apply_failure(db, registry, row["event_id"], patient_id, error, source)
@@ -830,7 +834,8 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
     pending_rows = _messages_by_ids(ledger_db, pending_ids)
     if remaining == 0 and not pending_ids:
         with transaction(homecare_db):
-            relinked = _relink_unlinked(homecare_db, registry, _patient_rooms(homecare_db), now)
+            relinked = _relink_unlinked(ledger_db, homecare_db, registry, _patient_rooms(homecare_db), now,
+                                        last_seq=last_seq, legacy_cursor=legacy_cursor, boundary=boundary)
         return {"done": 0, "imported": 0, "unlinked": 0, "relinked": relinked, "pending": 0,
                 "last_message_id": last_message, "left": 0}
     scan_budget = max(1, limit - len(pending_rows))
@@ -855,7 +860,8 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
     imported = unlinked = pending = 0
     with transaction(homecare_db):
         rooms = _patient_rooms(homecare_db)
-        relinked = _relink_unlinked(homecare_db, registry, rooms, now)
+        relinked = _relink_unlinked(ledger_db, homecare_db, registry, rooms, now,
+                                    last_seq=last_seq, legacy_cursor=legacy_cursor, boundary=boundary)
         seen_pending = {row["message_id"] for row in pending_rows}
         for missing in set(pending_ids) - seen_pending:
             _clear_pending_message(homecare_db, missing)
