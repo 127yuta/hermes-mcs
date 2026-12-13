@@ -488,7 +488,7 @@ def test_resealed_pending_intents_do_not_starve_text_events(tmp_path,
     outbox_due slot ahead of a later text event."""
     db = Ledger(str(tmp_path / "ledger.db"))
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: sys.executable)
-    monkeypatch.setattr(notify_flush, "_config", lambda: _CARD_CFG)
+    monkeypatch.setattr(notify_flush, "_config", lambda: {**_CARD_CFG, "notify_system_target": "discord:123"})
     monkeypatch.setattr(notify_sender, 'target', lambda *args: "synthetic")
     monkeypatch.setattr(notify_sender, 'send_argv', lambda *args, kind=None: ["hermes"])
     monkeypatch.setattr(notify_flush, "_format_event",
