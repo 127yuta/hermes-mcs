@@ -3,9 +3,9 @@ import json
 from types import SimpleNamespace
 
 from adapters.sdc.telemetry import (LOG_WINDOW_SECONDS, MAX_LOG_ENTRIES, MAX_REPORT_BYTES,
-                                    SECTIONS, build_report, collect_errors, collect_hardware, collect_logs,
-                                    collect_mcs, collect_operations, collect_performance, collect_sections,
-                                    latest_error_at)
+                                    SECTIONS, build_report, collect_errors, collect_extraction, collect_hardware,
+                                    collect_host, collect_llm, collect_logs, collect_mcs, collect_operations,
+                                    collect_performance, collect_sections, latest_error_at)
 
 NOW = 1792713600.0
 
@@ -22,7 +22,10 @@ def test_collect_sections_emit_only_contract_shaped_sections(tmp_path):
         'semantic_jobs': {'pending': 3, 'oldest_age_s': 90},
         'extract_qc_jobs': {'pending': 2, 'oldest_age_s': 80},
         'cards': {'pending': 4, 'oldest_pending_age_s': 70, 'renders_queued': 5,
-                  'renders_unknown': 1, 'attempts_unsettled': 2}}), encoding='utf-8')
+                  'renders_unknown': 1, 'attempts_unsettled': 2},
+        'extract_v2_coverage': {'current': 850, 'eligible': 1000, 'poison_gated': 12,
+                                'ratio': 0.85, 'note': 'must not leak'}}), encoding='utf-8')
+    (data / 'llm_health.json').write_text(json.dumps({'last_success': NOW - 10, 'down_since': NOW - 300}), encoding='utf-8')
     (data / 'mcs.log').write_bytes(b'\n'.join([
         json.dumps({'event': 'extract_loop_error', 'ts': NOW - 30, 'detail': 'must not leak'}).encode(),
         json.dumps({'event': 'nightly', 'ts': NOW - 20}).encode(),
@@ -30,9 +33,19 @@ def test_collect_sections_emit_only_contract_shaped_sections(tmp_path):
         json.dumps({'event': 'Bad Event!', 'ts': NOW - 10}).encode(),
         json.dumps({'event': 'too_old', 'ts': NOW - LOG_WINDOW_SECONDS - 10}).encode(),
     ]) + b'\n')
-    sections = collect_sections({'mode': 'standalone', 'mcs_process': 'running'},
-                                {'state': 'active'}, data_dir=str(data), clock=lambda: NOW)
+    facts = {'mode': 'standalone', 'mcs_process': 'running',
+             'llm_health': 'ok', 'llm_slots_total': 3, 'llm_slots_busy': 1}
+    sections = collect_sections(facts, {'state': 'active'}, data_dir=str(data), clock=lambda: NOW)
     assert set(sections) == set(SECTIONS)
+    extraction = sections['extraction']
+    assert extraction == {'schema_version': 'sdc.telemetry.extraction.v1',
+                          'current': 850, 'eligible': 1000, 'poison_gated': 12}
+    llm = sections['llm']
+    assert llm == {'schema_version': 'sdc.telemetry.llm.v1', 'down_for_seconds': 300,
+                   'health': 'ok', 'slots_total': 3, 'slots_busy': 1}
+    host = sections['host']
+    assert host is None or set(host) <= {'schema_version', 'cpu_count', 'load1', 'load5', 'load15',
+                                         'mem_total_bytes', 'mem_free_pct', 'swap_used_mb', 'swap_total_mb'}
     logs = sections['logs']
     assert logs['schema_version'] == 'sdc.telemetry.logs.v1' and logs['window_seconds'] == LOG_WINDOW_SECONDS
     assert [entry['source'] for entry in logs['entries']] == ['extract_loop_error', 'nightly']
@@ -217,3 +230,94 @@ def test_huge_integers_never_break_other_sections(tmp_path, monkeypatch):
     assert sections['performance'] == {'schema_version': 'sdc.telemetry.performance.v1', 'ledger_bytes': 10}
     assert sections['operations']['services'] == [{'name': 'mcs', 'state': 'running'}, {'name': 'sdc', 'state': 'running'}]
     assert collect_operations({}, {}, boot_time=10 ** 310) is None
+def test_collect_host_values_are_numbers_within_contract(monkeypatch):
+    monkeypatch.setattr('adapters.sdc.telemetry._sysctl', lambda *args, **kwargs: None)
+    host = collect_host()
+    if host is not None:
+        assert host['schema_version'] == 'sdc.telemetry.host.v1'
+        assert set(host) <= {'schema_version', 'cpu_count', 'load1', 'load5', 'load15',
+                             'mem_total_bytes', 'mem_free_pct', 'swap_used_mb', 'swap_total_mb'}
+        for key, value in host.items():
+            if key != 'schema_version':
+                assert type(value) in (int, float) and value >= 0
+        if 'mem_free_pct' in host:
+            assert host['mem_free_pct'] <= 100
+
+
+def test_collect_host_parses_swap_and_sysctl(monkeypatch):
+    values = {'hw.memsize': '17179869184', 'kern.memorystatus_level': '42',
+              'vm.swapusage': 'total = 2048.00M  used = 512.25M  free = 1535.75M  (encrypted)'}
+    monkeypatch.setattr('adapters.sdc.telemetry._sysctl', lambda name, **kwargs: values.get(name))
+    host = collect_host()
+    assert host['mem_total_bytes'] == 17179869184
+    assert host['mem_free_pct'] == 42
+    assert host['swap_total_mb'] == 2048.0 and host['swap_used_mb'] == 512.25
+
+
+def test_collect_host_drops_out_of_range_memory_level(monkeypatch):
+    values = {'kern.memorystatus_level': '137'}
+    monkeypatch.setattr('adapters.sdc.telemetry._sysctl', lambda name, **kwargs: values.get(name))
+    host = collect_host()
+    assert host is None or 'mem_free_pct' not in host
+
+
+def test_collect_llm_circuit_record_and_facts(tmp_path):
+    data = tmp_path / 'data'
+    data.mkdir()
+    (data / 'llm_health.json').write_text(json.dumps({'last_success': NOW - 5, 'down_since': NOW - 120}), encoding='utf-8')
+    section = collect_llm(str(data), {'llm_health': 'ok', 'llm_slots_total': 3, 'llm_slots_busy': 2}, now=NOW)
+    assert section == {'schema_version': 'sdc.telemetry.llm.v1', 'down_for_seconds': 120,
+                       'health': 'ok', 'slots_total': 3, 'slots_busy': 2}
+    # healthy lane: no down-streak, no down time reported
+    (data / 'llm_health.json').write_text(json.dumps({'last_success': NOW - 5, 'down_since': None}), encoding='utf-8')
+    section = collect_llm(str(data), {}, now=NOW)
+    assert section is None
+    # future or malformed stamps are unknown, never negative ages
+    (data / 'llm_health.json').write_text(json.dumps({'down_since': NOW + 600}), encoding='utf-8')
+    assert collect_llm(str(data), {}, now=NOW) is None
+    (data / 'llm_health.json').write_text(json.dumps({'down_since': 'unknown'}), encoding='utf-8')
+    assert collect_llm(str(data), {}, now=NOW) is None
+
+
+def test_collect_llm_drops_inconsistent_slots_and_bad_tokens(tmp_path):
+    data = tmp_path / 'data'
+    data.mkdir()
+    facts = {'llm_health': 'Has Spaces', 'llm_slots_total': 2, 'llm_slots_busy': 5}
+    assert collect_llm(str(data), facts, now=NOW) is None
+    facts = {'llm_health': 'ok', 'llm_slots_total': -1, 'llm_slots_busy': 0}
+    section = collect_llm(str(data), facts, now=NOW)
+    assert section == {'schema_version': 'sdc.telemetry.llm.v1', 'health': 'ok'}
+    # consistent partial data still reports
+    facts = {'llm_slots_total': 3}
+    section = collect_llm(str(data), facts, now=NOW)
+    assert section == {'schema_version': 'sdc.telemetry.llm.v1', 'slots_total': 3}
+
+
+def test_collect_extraction_copies_only_fixed_counters(tmp_path):
+    health = tmp_path / 'health.json'
+    health.write_text(json.dumps({'extract_v2_coverage': {'current': 3, 'eligible': 5, 'poison_gated': 1,
+                                                          'reason': 'patient text must not leak'}}), encoding='utf-8')
+    section = collect_extraction(str(health))
+    assert section == {'schema_version': 'sdc.telemetry.extraction.v1', 'current': 3, 'eligible': 5, 'poison_gated': 1}
+    health.write_text(json.dumps({'extract_v2_coverage': {'current': -1}}), encoding='utf-8')
+    assert collect_extraction(str(health)) is None
+    health.write_text(json.dumps({'overall': 'ok'}), encoding='utf-8')
+    assert collect_extraction(str(health)) is None
+    health.write_text(json.dumps({'extract_v2_coverage': 'stale'}), encoding='utf-8')
+    assert collect_extraction(str(health)) is None
+
+
+def test_build_report_admits_eleven_sections_within_byte_cap(tmp_path):
+    data = tmp_path / 'data'
+    data.mkdir()
+    (data / 'health.json').write_text(json.dumps({
+        'overall': 'ok', 'extract_v2_coverage': {'current': 1, 'eligible': 2, 'poison_gated': 0}}), encoding='utf-8')
+    (data / 'llm_health.json').write_text(json.dumps({'down_since': NOW - 30}), encoding='utf-8')
+    (data / 'mcs.log').write_bytes(b'')
+    facts = {'mode': 'standalone', 'mcs_process': 'running', 'llm_health': 'ok', 'llm_slots_total': 2, 'llm_slots_busy': 0}
+    sections = collect_sections(facts, {'state': 'active'}, data_dir=str(data), clock=lambda: NOW)
+    built = build_report(sections, sequence=1, clock=lambda: NOW)
+    assert built is not None
+    report, raw = built
+    assert len(report['sections']) >= 9
+    assert len(raw) <= MAX_REPORT_BYTES

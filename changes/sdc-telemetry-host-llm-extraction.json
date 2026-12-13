@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "状態監視テレメトリにホスト資源・ローカルLLM・抽出世代カバレッジの3項目を追加",
+  "summary": "許可した場合、中央の状態監視へMacのCPUコア数・load平均・メモリ空き・swap使用量、ローカルLLMの状態・slot使用数・停止からの経過秒数、抽出が現行世代で済んでいる件数のカウンタを送れるようになります。更新後の端末異常やsemantic滞留の原因切り分けを中央で確認しやすくなります。いずれも数値と固定codeだけで、患者情報・本文・job ID・ホスト名・パスを含みません。",
+  "upgrade": "既にテレメトリを許可していても新しい3項目は自動では送られません。送るには `mcs telemetry enable` を再度実行し、項目を選択して許可し直してください（省略時は全項目）。中央側が新版の契約を受理するまでは、これらの項目を含む報告は拒否されます。",
+  "details": [
+    "host は cpu_count・load1/5/15・mem_total_bytes・mem_free_pct・swap_used_mb・swap_total_mb の数値だけです。",
+    "llm は loopback の llama-server を2秒以内の読取りでprobeし、health(固定code)・slots_total・slots_busy を点数します。失敗・不正な応答は unknown として項目ごと省略し、健全とは表示しません。停止からの経過秒数は LLM lane 自身の回路記録(llm_health.json)から計算します。",
+    "extraction は health.json の extract_v2_coverage から current・eligible・poison_gated の件数だけを写します。",
+    "probe の結果はテレメトリの収集だけに注入し、心拍・棚卸など他の経路へは載せません。",
+    "同意は項目ごとの既存の仕組みのままで、新項目だけを選んで有効化することもできます。"
+  ],
+  "refs": [
+    "adapters/sdc/telemetry.py",
+    "mcs/llm/transport/local_llm.py",
+    "mcs/ops/sdc/sdc_cli.py",
+    "mcs/ops/sdc/sdc_telemetry_cli.py"
+  ]
+}
