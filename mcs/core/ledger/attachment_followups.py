@@ -4,7 +4,7 @@ Borrow SQLite only: never BEGIN, commit, close, publish, or send. Deduplication
 and accepted-message coverage are evaluated at the original caller's save or
 settlement point, so the attachment and its intent commit together.
 """
-import json
+from notify_outbox_contract import insert_intent_tx
 
 def enqueue_attachment_followup_tx(db, attachment_id, project_id, message_id, now):
     """Insert one deduplicated followup on borrowed db; return whether inserted.
@@ -18,12 +18,9 @@ def enqueue_attachment_followup_tx(db, attachment_id, project_id, message_id, no
           AND json_extract(payload,'$.attachment_id')=?
         LIMIT 1""", (attachment_id,)).fetchone():
         return False
-    db.execute("""
-        INSERT INTO notify_outbox(kind,project_id,payload,state,next_try,
-          route,created_at,updated_at)
-        VALUES('attachment_followup',?,?,'pending',?,'text',?,?)
-    """, (project_id, json.dumps({"attachment_id": attachment_id,
-                                 "message_id": message_id}), now, now, now))
+    insert_intent_tx(db, "attachment_followup", project_id,
+                     {"attachment_id": attachment_id, "message_id": message_id},
+                     next_try=now, route="text", now=now)
     return True
 
 

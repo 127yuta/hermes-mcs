@@ -928,6 +928,7 @@ def test_repeat_reconcile_preserves_exact_spec_bytes_and_unrelated_pending_inten
         "VALUES(?,?,?,?,?,?,?,?,?)",
         (202, 2, "職員", "2026-09-24T08:02", int(NOW) + 202,
          "別スレッド本文", f"{202:064x}", "full", None))
+    world.led.db.commit()
     disputed_eid = world.led.outbox_add(
         "new_messages", 1, {"message_ids": [100, 101]})
     other_eid = world.led.outbox_add(
