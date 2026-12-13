@@ -170,6 +170,9 @@ def carryover(handler, query):
     finally:
         if db is not None:
             db.close()
+    if not handler._audit("view", "closing_carryover", outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
     handler._json(200, {"close_date": close_date, "items": items, "count": len(items)})
 
 
@@ -186,10 +189,26 @@ def history(handler, query):
     try:
         db = _live(handler)
         rows = closing_view.latest(db, close_date)
+        if handler.server.allowed is not None:
+            # 閲覧範囲を限定した画面には範囲外の部屋・投稿の識別子を返さない。件数は事業所全体の集計のまま。
+            allowed = set(handler.server.allowed)
+            message_ids = sorted({mid for row in rows for mid in (row.get("unconfirmed") or []) if type(mid) is int})
+            owners = {}
+            if message_ids:
+                marks = ",".join("?" for _ in message_ids)
+                owners = {row["message_id"]: row["project_id"] for row in db.execute(
+                    f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})", message_ids)}
+            for row in rows:
+                row["unconfirmed"] = [mid for mid in (row.get("unconfirmed") or [])
+                                      if owners.get(mid) in allowed]
+                row["uncounted"] = [pid for pid in (row.get("uncounted") or []) if pid in allowed]
     except (OSError, sqlite3.Error):
         handler._error(503, "closing_unavailable")
         return
     finally:
         if db is not None:
             db.close()
+    if not handler._audit("view", "closing_history", outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
     handler._json(200, {"items": rows})

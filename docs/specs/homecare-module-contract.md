@@ -62,7 +62,7 @@ core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は
 - 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
 - 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。dispatcher は body の形の検査・スナップショット・モジュールへの委譲・未登録の `bad_request` だけを持つ。
 - `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。dispatcher はトランザクションを開かず、通信やファイル出力を内側に入れない現在の境界を保つ。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
-- 経路の一覧は `homecare_registry.describe` で機械検査できる。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
+- 経路の一覧は `homecare_registry.describe` で機械検査できる。対象は JSON の read/write 経路で、患者ファイルの閲覧（`file`）は対象外: バイナリ応答で、閲覧の監査書込みが済まない限り実体を返さない安全ゲートなので、常にロールバックする read_snapshot の内側には置けず、dispatcher の専用分岐のままにする。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
 - 関数内 import は循環回避が必要なものだけ残す（`pharmacy_module` はモジュール宣言が api を読むので関数内のまま）。
 
 ## 検証
