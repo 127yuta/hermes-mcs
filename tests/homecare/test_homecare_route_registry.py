@@ -111,6 +111,17 @@ def test_representative_payload_shapes_are_fixed(db, actor):
     assert {"record", "warnings"} <= set(updated)
 
 
+def test_suggestion_reject_roundtrip_through_the_api(db, actor):
+    import homecare_suggestions as suggestions
+    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    with homecare_store.transaction(db):
+        made = suggestions.propose_tx(db, "visit.move", pid, {"op": "visit.update", "body": {}}, [], "合成 dedupe", mechanism="manual", actor=actor)
+    sid, version = made["record"]["suggestion_id"], made["record"]["version"]
+    result = homecare_api.write(db, "suggestion.reject", {"actor": actor, "id": sid, "expected_version": version, "reason": "not_needed"},
+                                registry=REGISTRY, allowed=set(), mcs_patients=list)
+    assert result["record"]["status"] == "rejected"
+
+
 def test_module_sub_routes_still_delegate_through_the_core_dispatcher(db, actor):
     pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     direct = pharmacy_api.read(db, "coverages", {"patient": str(pid)}, registry=REGISTRY)

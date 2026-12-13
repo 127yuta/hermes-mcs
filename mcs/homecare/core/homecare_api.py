@@ -668,11 +668,12 @@ def _write_suggestion_accept(db, body, op, ctx):
 
 def _write_suggestion_reject(db, body, op, ctx):
     actor = body.get("actor")
-    decided = suggestions.decide_tx(db, _id(body.get("id")), "rejected",
-                                    expected_version=body.get("expected_version"), actor=actor,
-                                    reason=body.get("reason") or "", note=body.get("note") or "")
-    homecare_store.audit(db, actor, "suggestion.reject", _id(body.get("id")), None,
-          {"reason": body.get("reason") or ""})
+    with transaction(db):
+        decided = suggestions.decide_tx(db, _id(body.get("id")), "rejected",
+                                        expected_version=body.get("expected_version"), actor=actor,
+                                        reason=body.get("reason") or "", note=body.get("note") or "")
+        homecare_store.audit(db, actor, "suggestion.reject", _id(body.get("id")), None,
+              {"reason": body.get("reason") or ""})
     return {"record": decided}
 
 
