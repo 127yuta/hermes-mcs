@@ -31,12 +31,15 @@ def _visit_stats(db, today):
     """今日・今週・今月の訪問の数。状態別・種類別・緊急と取消しの分。"""
     day = today.isoformat()
     week_start = _week_start(today)
+    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
     month_start, month_end = _month_bounds(today)
+    # 週は月をまたぎ得るので、月と週の和の範囲で読んでからそれぞれに分ける
     rows = db.execute(
         "SELECT status,kind,visit_date,start_time,staff_id FROM visits WHERE visit_date>=? AND visit_date<=?",
-        (month_start, month_end)).fetchall()
+        (min(month_start, week_start), max(month_end, week_end))).fetchall()
+    month_rows = [row for row in rows if month_start <= row["visit_date"] <= month_end]
     today_rows = [row for row in rows if row["visit_date"] == day]
-    week_rows = [row for row in rows if row["visit_date"] >= week_start]
+    week_rows = [row for row in rows if week_start <= row["visit_date"] <= week_end]
 
     def tally(subset):
         out = {"planned": 0, "done": 0, "cancelled": 0, "total": len(subset)}
@@ -46,33 +49,36 @@ def _visit_stats(db, today):
 
     by_kind = {}
     emergency = 0
-    for row in rows:
+    for row in month_rows:
         if row["status"] != "done":
             continue
         by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
         if "emergency" in row["kind"]:
             emergency += 1
-    done_month = sum(1 for row in rows if row["status"] == "done")
-    cancelled_month = sum(1 for row in rows if row["status"] == "cancelled")
+    done_month = sum(1 for row in month_rows if row["status"] == "done")
+    cancelled_month = sum(1 for row in month_rows if row["status"] == "cancelled")
     return {
         "today": {**tally(today_rows),
                   "timeless": sum(1 for row in today_rows if row["status"] == "planned" and not row["start_time"]),
                   "unassigned": sum(1 for row in today_rows if row["status"] == "planned" and row["staff_id"] is None)},
         "week": tally(week_rows),
-        "month": {**tally(rows), "by_kind": by_kind, "emergency_done": emergency,
+        "month": {**tally(month_rows), "by_kind": by_kind, "emergency_done": emergency,
                   "cancel_share": round(cancelled_month / (done_month + cancelled_month), 3) if done_month + cancelled_month else 0},
     }
 
 
 def _staff_load(db, today):
-    """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。"""
+    """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
+
+    件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
+    """
     week_start = _week_start(today)
-    day = today.isoformat()
+    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
     out = []
     counts = {}
     for row in db.execute("SELECT staff_id,COUNT(*) AS c FROM visits "
                           "WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') GROUP BY staff_id",
-                          (week_start, day)):
+                          (week_start, week_end)):
         counts[row["staff_id"]] = row["c"]
     over_weekly = []
     for staff in db.execute("SELECT staff_id,name FROM staff WHERE active=1 ORDER BY name"):

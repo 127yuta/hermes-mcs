@@ -93,3 +93,25 @@ def test_stats_is_a_pure_read(world):
     _read(db)
     after = {t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
     assert before == after
+
+def test_week_spans_month_boundary_and_excludes_next_week(world):
+    """月をまたぐ週: 月末側の訪問も週に数え、同じ月の翌週の予定は混ぜない。"""
+    db, actor, pid = world
+    for day in ("2025-12-30", "2026-01-01", "2026-01-06"):
+        homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                              "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
+    result = homecare_api.read(db, "stats", {"day": "2026-01-01"}, registry=REGISTRY, mcs_patients=list)
+    assert result["visits"]["week"]["total"] == 2  # 12/29週: 12/30 と 1/1
+    assert result["visits"]["month"]["total"] == 2  # 1月: 1/1 と 1/6
+
+
+def test_staff_load_counts_the_rest_of_the_week(world):
+    """週の途中の読取りでも、残りの曜日に入っている予定は負荷に数える。"""
+    db, actor, pid = world
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-01-15", "start_time": "10:00", "status": "planned"},
+                           actor=actor)
+    result = homecare_api.read(db, "stats", {"day": "2026-01-12"}, registry=REGISTRY, mcs_patients=list)
+    load = {row["staff_id"]: row for row in result["staff_load"]["items"]}
+    assert load[actor]["week_count"] == 1
+
