@@ -2,7 +2,7 @@
   "category": "changed",
   "title": "独立接続の依存ライブラリ idna を3.21へ更新",
   "summary": "独立接続モードの新規導入と依存環境の更新で、国際化ドメイン名を処理する idna の固定版が3.20から3.21に変わります。",
-  "upgrade": "通常の導入・更新手順に追加操作は不要です。Hermes 接続の依存環境は対象外です。",
+  "upgrade": "独立接続の既存環境では、通常の更新メニュー（mcs update）で計画に表示される再導入を確認してから実行してください。再導入までは旧版が使われます。Hermes 接続の依存環境は対象外です。",
   "details": ["idna 3.21 の配布物の SHA-256 をハッシュ付きロックに記録しました。他の依存の固定版とハッシュは変更しません。"],
   "refs": ["deployment/requirements-standalone.txt", "deployment/requirements-standalone.lock"]
 }
