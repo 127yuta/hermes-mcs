@@ -69,7 +69,7 @@ def _provider_context(states, prefix=None, visible=None, sequence=None, *, compa
 
 def _compact_header_context(header, quiet=False, display_version=None):
     """The sealed compact header as context blocks: the Jev logo image
-    plus the local 💻 mark. The frozen 👤 context stays inside the text
+    plus the local 💻 mark. The sealed 💬/👤 progress stays inside the text
     prefix, split into plain context blocks when it overflows."""
     from processing_route import compact_header_view
     view = compact_header_view(header, quiet, display_version)
@@ -293,7 +293,7 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
         if (card_kind == "thread" and version in (2, 3, 4) and item.get("provider_scope") == "header"
                 and kind == "text"):
             display = parts.get('processing_display_version')
-            if display in (3, 4) or (version == 4 and display in (1, 2)):
+            if display in (3, 4, 5) or (version == 4 and display in (1, 2)):
                 # One compact path for every transport (processing_route).
                 from processing_route import quiet_header
                 blocks.extend(_compact_header_context(item, quiet_header(parts), display))

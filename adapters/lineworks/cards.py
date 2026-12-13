@@ -229,7 +229,7 @@ def _face_nodes(parts, posts):
     # Header logos replace only the provider-name suffix; the status stays text.
     headers = {line: item for item in parts["containers"]
                if item.get("provider_scope") == "header"
-               and parts.get("processing_display_version") in (1, 2, 3, 4)
+               and parts.get("processing_display_version") in (1, 2, 3, 4, 5)
                for line in [processing_route.compact_header(item, quiet, parts.get("processing_display_version"))] if line}
     if not posts:
         out, plain = [], []
@@ -276,7 +276,7 @@ def _face_nodes(parts, posts):
         value = notify_render.render_text({**parts, "containers": [item], "footer": []}, head="{}")
         if item.get("rule") and out:
             out.append(SEPARATOR)
-        if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3, 4):
+        if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3, 4, 5):
             display_version = parts.get("processing_display_version")
             view = processing_route.compact_header_view(item, quiet, display_version)
             box = _provider_box(item, quiet, display_version, header_view=view)

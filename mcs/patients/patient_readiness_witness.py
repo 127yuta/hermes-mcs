@@ -128,7 +128,7 @@ class _Handle:
             else:
                 self._owner._rows += 1
                 self._owner._bytes += len(digest)
-                if self._owner._rows > MAX_ROWS or self._owner._bytes > MAX_BYTES:
+                if self._owner._rows > MAX_ROWS or self._owner._bytes > self._owner._max_bytes:
                     raise ValueError('witness_limit')
                 entry['rows'].append(digest)
             self._position += 1
@@ -166,10 +166,11 @@ class _IgnoredHandle:
 
 class Recording:
     """Record only deterministic reads on an owned, already active snapshot."""
-    def __init__(self, db, *, drug_generation_only=False):
+    def __init__(self, db, *, drug_generation_only=False, max_bytes=MAX_BYTES):
         self._db = db
         # Only use this when the entire observed closure ignores the cursor.
         self._drug_generation_only = drug_generation_only is True
+        self._max_bytes = max_bytes
         self._entries = {}
         self._active = self._valid = False
         self._open = self._rows = self._bytes = self._handles = 0
@@ -260,7 +261,7 @@ class Recording:
             entry = self._entries.get(key)
             if entry is None:
                 self._bytes += len(sql.encode('utf-8')) + len(encoded) + len(_values(columns))
-                if len(self._entries) >= MAX_QUERIES or self._bytes > MAX_BYTES:
+                if len(self._entries) >= MAX_QUERIES or self._bytes > self._max_bytes:
                     raise ValueError('witness_limit')
                 drug_progress = False
                 if self._drug_generation_only:

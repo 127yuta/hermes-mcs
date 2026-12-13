@@ -95,7 +95,7 @@ def _zones(spec: dict, esc, *, face=False) -> tuple:
         t = c["type"]
         if t == "meta":
             continue                       # correlation — not displayed
-        if spec["parts"].get("processing_display_version") in (1, 2, 3, 4) and c.get("provider_scope") == "header":
+        if spec["parts"].get("processing_display_version") in (1, 2, 3, 4, 5) and c.get("provider_scope") == "header":
             from processing_route import compact_header_view, quiet_header
             quiet = quiet_header(spec["parts"])
             display_version = spec["parts"].get("processing_display_version")

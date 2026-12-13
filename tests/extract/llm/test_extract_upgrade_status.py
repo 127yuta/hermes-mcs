@@ -70,6 +70,10 @@ def test_new_generation_settles_once_and_projection_is_a_disjoint_population(tmp
         db.artifact_add(V4_PROJECTION_KIND, '{"facts":[]}', project_id=1, message_id=2,
             meta={VERSION_KEY: CURRENT_VERSION, "hash": _hash(db, 2), "engine_version": 4,
                   "projection_version": PROJECTION_VERSION})
+        shadowed = dict(db.db.execute("SELECT * FROM messages WHERE message_id=2").fetchone())
+        shadowed_progress = llm.progress_for_message(db.db, shadowed, model=llm.MODEL)
+        assert shadowed_progress["state"] == "attention"
+        assert shadowed_progress["attention_reason"] == "extraction_pending"
         before = llm.upgrade_status(db.db, model=llm.MODEL)
         assert before["pending"] == before["projection_shadowed"] == 1
         assert llm.run_pending(db, limit=3, budget_s=10)["done"] == 1
@@ -99,6 +103,10 @@ def test_malformed_or_positive_validation_counts_never_look_clean(tmp_path, monk
             db.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), artifact["artifact_id"]))
         status = llm.upgrade_status(db.db, model=llm.MODEL)
         assert status["done_clean"] == 0 and status["needs_review"] == 1
+        row = dict(db.db.execute("SELECT * FROM messages").fetchone())
+        progress = llm.progress_for_message(db.db, row, model=llm.MODEL)
+        assert progress["state"] == "attention"
+        assert progress.get("attention_reason") != "extraction_pending"
     finally:
         db.close()
 

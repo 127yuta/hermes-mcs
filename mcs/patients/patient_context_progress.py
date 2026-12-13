@@ -12,7 +12,10 @@ import provider_registry
 from mcs_util import positive
 from mcs_queries import paused
 
-READ_SECONDS = 0.25
+READ_SECONDS = 5.0
+# Display evidence may replay more source rows than an inference-authorizing read;
+# it still has the same row/query bounds and never grants inference permission.
+WITNESS_MAX_BYTES = 64 * 1024 * 1024
 MAX_SOURCES = 1024
 MAX_CHARS = 8 * 1024 * 1024
 
@@ -225,7 +228,7 @@ def read(db, project_id, cfg):
         with sources._candidate_reader(SimpleNamespace(db=db), deadline) as reader:
             reader.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_CHARS)
             from patient_readiness_witness import Recording
-            with Recording(reader.db) as recording:
+            with Recording(reader.db, max_bytes=WITNESS_MAX_BYTES) as recording:
                 result = _read(reader.db, project_id, cfg)
                 sources._scan_check(reader.db)
                 witness = recording.seal()

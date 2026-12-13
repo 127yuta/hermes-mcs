@@ -28,12 +28,31 @@ def test_private_summary_uses_only_validated_counts_and_no_checkpoint_text(led, 
     monkeypatch.setattr(extract_llm_selection, 'progress_for_message', extract_llm.progress_for_message)
     led.db.execute("PRAGMA query_only=ON")
     progress = extraction_progress.patient_progress(led.db, 1, cfg={})
-    assert progress == {"processing": 1, "complete": 1, "attention": 1, "unknown": 0,
-                        "completed": 4, "total": 7, "posts": 3, "limited": False}
+    assert progress == {"pending": 0, "processing": 1, "complete": 1, "attention": 1, "unknown": 0,
+                        "completeness_attention": 0, "completed": 4, "total": 7, "posts": 3, "limited": False}
     text = notify_patient_summary.patient_summary_text(led.db, 1, cfg={})[1]
-    assert "未完了1・完了1・要確認1（7区間中4区間完了）" in text
+    assert "処理待ち0・未完了1・完了1・要確認1（7区間中4区間完了）" in text
     assert "完了は抽出処理のみ" not in text
     assert "CANARY" not in text and "CANARY" not in str(progress)
+
+
+def test_waiting_and_possible_omission_are_not_reported_as_review(led, monkeypatch):
+    _patient(led)
+    for mid in (1, 2):
+        _msg(led, mid)
+    states = {1: {"state": "attention", "completed": 0, "total": 1,
+                  "attention_reason": "extraction_pending"},
+              2: {"state": "attention", "completed": 0, "total": 1,
+                  "attention_reason": "completeness_unconfirmed"}}
+    monkeypatch.setattr(extract_llm, "progress_for_message",
+                        lambda db, row, **kwargs: dict(states[row["message_id"]]), raising=False)
+    monkeypatch.setattr(extract_llm_selection, 'progress_for_message', extract_llm.progress_for_message)
+    progress = extraction_progress.patient_progress(led.db, 1, cfg={})
+    assert (progress["pending"], progress["attention"], progress["completeness_attention"]) == (1, 1, 1)
+    line = extraction_progress.summary_lines(led.db, 1, cfg={})[0]
+    assert "処理待ち1" in line and "要確認0" in line and "抽出漏れの可能性1" in line
+    assert extraction_progress.compact_label(progress | {"state": "pending", "completed": 0, "total": 1}) == "⏳ 処理待ち"
+    assert extraction_progress.compact_label(states[2]) == "⚠ 抽出漏れの可能性"
 
 
 def test_missing_progress_reader_counts_as_unknown(led, monkeypatch):
@@ -200,7 +219,9 @@ def test_generation_upgrade_and_retry_status_reaches_summary_and_shared_render(l
                 "preparing" if progress["total"] and progress["completed"] == progress["total"]
                 else "processing")
     assert header["processing_status"] == expected
-    assert notify_render.PROCESSING_STATUS_LABELS[expected] in header["text"]
+    extraction = header["extraction_progress"]
+    assert extraction["percent"] == 0 and extraction["attention"] == (1 if state == "attention" else 0)
+    assert processing_route.extraction_progress_text(extraction) in header["text"]
     face = notify_render.display_text(content)
     assert "解析更新中" not in face and "解析要確認" not in face
     assert "SOURCE_CANARY" not in face

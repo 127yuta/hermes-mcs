@@ -277,6 +277,13 @@ def completeness_resolved(meta: dict) -> bool:
         for entry in entries)
 
 
+def completeness_hint_candidates(meta: dict) -> int | None:
+    """Count source hints left unresolved after the bounded completeness repair."""
+    entries = _completeness_entries(meta)
+    return (None if entries is None else
+            sum(entry["remaining_hint_candidates"] for entry in entries if entry["state"] == "unresolved"))
+
+
 def completeness_repair_exhausted(meta: dict):
     """Counts for an unresolved completeness proof whose one repair pass already finished.
 
