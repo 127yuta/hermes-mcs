@@ -125,7 +125,8 @@ def _request_error(body):
         return "bad_command_id"
     if not valid_text(body.get("reason"), 2000):
         return "reason_required"
-    if not isinstance(body.get("plan"), dict):
+    if (not isinstance(body.get("plan"), dict)
+            or body["plan"].get("action") != "retire_operational_alert"):
         return "bad_plan"
     return None
 

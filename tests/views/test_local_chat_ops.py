@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 from types import SimpleNamespace
+import uuid
 
 import pytest
 
@@ -470,6 +471,33 @@ def test_notification_retire_confirm_rejects_stale_or_bad_input(env):
     assert json.loads(call(env.server, "POST", "/api/ops/notification-retire.confirm",
                            {"command_id": answer["command_id"], "plan": answer["plan"]}, cookie=env.cookie)[1])["error"] == "bad_confirmation"
     assert json.loads(notification_preview(env, event_id)[1])["error"] == "unsupported_event"
+
+
+def test_notification_retire_confirm_rejects_a_cancel_plan_for_patient_history(env):
+    import initial_import_state
+    import notification_cancel
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        initial_import_state.start_tx(store, 1, 1000, time.time(), boundary_source="server")
+        state = initial_import_state.load(store.db, 1)
+        event_id = store._outbox_insert(
+            "patient_history", 1,
+            {"source": "initial_history", "cohort_id": state["cohort_id"], "message_ids": []},
+            route="interactive")
+        store.db.execute("UPDATE notify_outbox SET next_try=?,progress='{}' WHERE event_id=?",
+                         (time.time(), event_id))
+    plan = notification_cancel.build_plan(store.db, [event_id])
+    plan["action"] = "cancel"
+    store.close()
+
+    body = {"command_id": str(uuid.uuid4()), "plan": plan, "reason": "合成の確認"}
+    status, raw = call(env.server, "POST", "/api/ops/notification-retire.confirm", body, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "bad_plan"
+    db = sqlite3.connect(env.live)
+    state = db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()[0]
+    db.close()
+    assert state == "pending"
+    assert not list((env.live.parent / "backups").glob("op-notification_cancel-*.db"))
 
 
 def test_notification_operations_require_session_and_csrf(env):
