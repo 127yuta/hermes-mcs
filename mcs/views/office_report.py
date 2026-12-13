@@ -220,8 +220,11 @@ def meds(r,db,ids,links,until):
     actions=Counter()
     people=set()
     changed=set()
+    from medication_queries import med_capability_evidence
     for pid,mid,med,ts in stats_medications._med_rows(db,{"project_id":None,"since":r.lo,"until":until}):
-        if mid in ids and med.get("action") in stats_medications.CHANGE_ACTIONS:
+        # 能力の記述(「〜は出来ない」)は薬の変更ではない。既存の薬剤統計と同じ除外を適用する
+        if mid in ids and med.get("action") in stats_medications.CHANGE_ACTIONS \
+                and not med_capability_evidence(med.get("evidence")):
             actions[med["action"]]+=1
             changed.add(mid)
             if pid in links:

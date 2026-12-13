@@ -832,3 +832,10 @@ def test_chat_processing_and_stamp_direction(db):
                (base, base + 10, base + 35))
     timing = run(db, stat="chat_processing")["chat_processing"]["counts"]
     assert timing["chat_posts"] == 5 and timing["capture_measured"] == 4 and timing["notification_measured"] == 1
+    # A deleted post is no acquisition gap and contributes no reactions to the stamp statistics.
+    before = run(db, stat="stamps")["stamps"]["counts"]
+    db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,sender_type,profession,"
+               "organization,posted_at,posted_at_ts,body_text,body_state,content_hash)"
+               " VALUES(7,1,NULL,7,'n7','staff','看護師','orgA','2026-09-20T10:00:00+09:00',?,'b','deleted','h7')", (base,))
+    after = run(db, stat="stamps")["stamps"]["counts"]
+    assert after == before

@@ -388,3 +388,21 @@ def test_thirty_day_forecast_reaches_past_next_month_end(tmp_path, monkeypatch):
     assert forecast["今後30日間"] == (1,)
     # The same visit does not enter the metrics bounded by next month's end.
     assert forecast["翌月の最多訪問日・件数"] == (0,)
+
+
+def test_capability_evidence_is_not_a_med_change_in_the_report(tmp_path, monkeypatch):
+    """Capability statements (「〜は出来ない」) stay out of the monthly medication-change rows."""
+    def mutate(db):
+        import inference_version
+        def meta(mid):
+            return json.dumps({"hash": "h" + str(mid), inference_version.VERSION_KEY: inference_version.CURRENT_VERSION})
+        capability = json.dumps({"meds": [{"name": "インスリン", "action": "stop", "evidence": "自己注射は出来ない"}]}, ensure_ascii=False)
+        change = json.dumps({"meds": [{"name": "薬B", "action": "stop", "evidence": "薬Bは中止"}]}, ensure_ascii=False)
+        db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES('extract_llm',1,100,?,?,?)",
+                   (capability, meta(100), ts("2026-12-02", 10)))
+        db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES('extract_llm',1,102,?,?,?)",
+                   (change, meta(102), ts("2026-12-02", 11)))
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    meds = rows_of(result["selected"], "薬の変更候補")
+    assert meds["変更言及のある投稿"] == (1,)
+    assert meds["中止"] == (1,)

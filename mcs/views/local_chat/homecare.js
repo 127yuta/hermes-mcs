@@ -4378,8 +4378,9 @@ function periodReport(current) {
     try {
       const data = await api("ops/statistics.period", {start: start.value, end: end.value, compare: compare.value,
         filter: filter.value, value: value.value});
+      // 候補は集計本体と別の人口統計なので、描画を破棄する応答からでも保存する
+      if (data.choices) choices = {...choices, ...data.choices};
       if (!current() || token !== seq) return;
-      choices = {...choices, ...data.choices};
       renderPeriod(output, data, filter.value);
     } catch {if (token === seq) output.replaceChildren(el("p", "集計できません。期間と閲覧範囲を確認してください。"));}
     finally {if (token === seq) run.disabled = false;}

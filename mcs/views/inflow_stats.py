@@ -416,7 +416,7 @@ def st_stamps(db, scope):
     rows = db.execute(
         "SELECT m.sender_id,d.message_id,d.content,d.checked_at,d.last_error FROM messages m "
         "LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture' "
-        "WHERE 1=1" + where, params)
+        "WHERE m.body_state IS NOT 'deleted'" + where, params)
     old_factory = db.row_factory
     try:
         db.row_factory = sqlite3.Row
