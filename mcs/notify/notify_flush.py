@@ -38,6 +38,7 @@ from mcs_queries import HOLD_PROGRESS_SET
 from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
+from notify_outbox_contract import new_messages_key
 from notify_flush_progress import _has_sent_progress, _send_never_began, _owned_progress, _progress
 from notify_flush_errors import _TRANSIENT_SEND_CODES as _TRANSIENT_SEND_CODES, TRANSIENT_HOLD_AFTER_S as TRANSIENT_HOLD_AFTER_S, PRE_SEND_MAX_ATTEMPTS as PRE_SEND_MAX_ATTEMPTS, _retry_backoff as _retry_backoff, _transient_failing_for as _transient_failing_for, _transient_pre_send as _transient_pre_send
 TEXT_CHUNK_WIDTH = 1900
@@ -125,11 +126,12 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
                         # single-shot: a rescued intent that also
                         # quarantines does not respawn (rescue_of marks
                         # the lineage)
-                        ledger.outbox_add_tx(
-                            "new_messages", ev["project_id"],
-                            {"message_ids": mids,
-                             "source": payload.get("source"),
-                             "rescue_of": ev["event_id"]})
+                        rescue_payload = {"message_ids": mids,
+                                          "source": payload.get("source"),
+                                          "rescue_of": ev["event_id"]}
+                        ledger.outbox_add_once_tx(
+                            "new_messages", ev["project_id"], rescue_payload,
+                            new_messages_key(ev["project_id"], mids, ev["event_id"]))
                     else:
                         signal_notices.rescue_digest_members(
                             ledger, payload, time.time(), interval_h,

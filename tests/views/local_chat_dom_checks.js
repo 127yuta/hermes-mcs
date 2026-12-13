@@ -1910,9 +1910,36 @@ async function checkScopeBar() {
   run('hc.scope = "all"; hc.scopeResolved = null');
 }
 
+function checkNotificationOperationsScreen() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.resident = true; hc.user = {staff_id: 3}');
+  const definition = run('hcScreens.definition("operations")');
+  assert.equal(definition.label, "運用");
+  assert.equal(definition.listKind, "none");
+  assert.equal(Boolean(run('hcScreens.items.operations.available()')), true);
+  run('hc.user = null');
+  assert.equal(Boolean(run('hcScreens.items.operations.available()')), false);
+  assert.equal(run('hcScreens.definition("operations")'), null);
+  const row = run(`operationHoldRow({event_id: 12, kind: "run_failed", created_at: 1793491200,
+    updated_at: 1793491260, attempts: 2, retirable: true}, () => {})`);
+  const text = content(row);
+  assert.match(text, /収集処理の失敗/);
+  assert.match(text, /送信結果不明/);
+  assert.match(text, /通知 12/);
+  assert.match(text, /試行 2回/);
+  assert.match(text, /実際に届いたかどうかは断定せず/);
+  assert.doesNotMatch(text, /synthetic_crash/);
+  assert.ok(button(row, "確認して取り下げる"));
+  const unavailable = run(`operationHoldRow({event_id: 13, kind: "run_failed", created_at: 1793491200,
+    updated_at: 1793491260, attempts: 1, retirable: false}, () => {})`);
+  assert.equal(button(unavailable, "確認して取り下げる"), null);
+  assert.match(content(unavailable), /取り下げ不可/);
+}
+
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkFivePlaceDisplayConditions(); checkSharedItemRow(); await checkTodayScreen(); await checkSnapshotGenerationRefresh();
+  checkNotificationOperationsScreen();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); await checkScopeBar();
   assert.deepEqual(storageUses, [], "browser storage used");

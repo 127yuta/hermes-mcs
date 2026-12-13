@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 from types import SimpleNamespace
+import uuid
 
 import pytest
 
@@ -396,3 +397,151 @@ def test_nonfinite_json_numbers_are_refused_as_bad_request(env):
                        {"payload": {**answer["payload"], "due_date": float("nan")}, "payload_hash": answer["payload_hash"]},
                        cookie=env.cookie)
     assert status == 400 and json.loads(raw)["error"] == "bad_request"
+
+
+def held_system_alert(env, kind="run_failed"):
+    store = ledger.Ledger(str(env.live))
+    event_id = store.outbox_add(kind, None, {"code": "synthetic_crash"})
+    progress = {"sending": {"chunk": 0}, "fingerprint": "synthetic-fp",
+                "sent": {"chunk": 0}, "hold_reason": "send_outcome_unknown"}
+    store.db.execute(
+        "UPDATE notify_outbox SET state='failed',next_try=NULL,route='text',progress=?,attempts=2 "
+        "WHERE event_id=?", (json.dumps(progress), event_id))
+    store.db.commit()
+    store.close()
+    return event_id
+
+
+def test_notification_holds_list_is_operational_metadata_only_and_audited(env):
+    import access_log
+    event_id = held_system_alert(env)
+    status, raw = call(env.server, "GET", "/api/ops/notification-holds", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200
+    [item] = answer["items"]
+    assert item["event_id"] == event_id and item["kind"] == "run_failed"
+    assert item["retirable"] is True and item["hold_reason"] == "send_outcome_unknown"
+    assert "synthetic_crash" not in json.dumps(answer) and "payload" not in item
+    entries = [entry for entry in access_log.read(env.server.access_log_dir)
+               if entry.get("kind") == "notification_holds"]
+    assert len(entries) == 1 and entries[0]["op"] == "view" and entries[0]["project_id"] is None
+
+
+def test_notification_holds_keep_retirable_alerts_visible_behind_failed_noise(env):
+    event_id = held_system_alert(env)
+    store = ledger.Ledger(str(env.live))
+    for _ in range(20):
+        noise_id = store.outbox_add("run_failed", None, {"code": "synthetic_noise"})
+        store.db.execute(
+            "UPDATE notify_outbox SET state='failed',next_try=NULL,route='text',progress='{}' "
+            "WHERE event_id=?", (noise_id,))
+        store.db.commit()
+    store.close()
+
+    status, raw = call(env.server, "GET", "/api/ops/notification-holds", cookie=env.cookie)
+    answer = json.loads(raw)
+    ids = [item["event_id"] for item in answer["items"]]
+    assert status == 200 and ids == [event_id]
+
+
+def notification_preview(env, event_id, **kw):
+    kw.setdefault("cookie", env.cookie)
+    return call(env.server, "POST", "/api/ops/notification-retire.preview", {"event_id": event_id}, **kw)
+
+
+def test_notification_retire_preview_confirm_and_replay(env):
+    event_id = held_system_alert(env)
+    status, raw = notification_preview(env, event_id)
+    answer = json.loads(raw)
+    assert status == 200 and answer["phase"] == "preview"
+    assert mcs_util.valid_uuid(answer["command_id"])
+    assert answer["plan"]["action"] == "retire_operational_alert"
+    assert answer["plan"]["events"][0]["event_id"] == event_id
+    body = {"command_id": answer["command_id"], "plan": answer["plan"], "reason": "配送状況を人が確認したため"}
+    status, raw2 = call(env.server, "POST", "/api/ops/notification-retire.confirm", body, cookie=env.cookie)
+    outcome = json.loads(raw2)
+    assert status == 200 and outcome["receipt"]["outcome"] == "applied"
+    assert outcome["receipt"]["delivery_outcome"] == "unknown"
+    assert outcome["receipt"]["residual"] == "orphan_delivery_unproven"
+    db = sqlite3.connect(env.live)
+    row = db.execute("SELECT state,next_try,progress,attempts FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()
+    assert row[0] == "suppressed" and row[1] is None
+    assert json.loads(row[2])["hold_reason"] == "send_outcome_unknown" and row[3] == 2
+    db.close()
+    assert list((env.live.parent / "backups").glob("op-notification_cancel-*.db"))
+    # Repeating the exact confirmed request is the same operation, never a second retirement.
+    status, raw3 = call(env.server, "POST", "/api/ops/notification-retire.confirm", body, cookie=env.cookie)
+    assert status == 200 and json.loads(raw3)["receipt"]["outcome"] == "applied"
+
+
+def test_notification_retire_confirm_rejects_stale_or_bad_input(env):
+    event_id = held_system_alert(env)
+    _status, raw = notification_preview(env, event_id)
+    answer = json.loads(raw)
+    db = sqlite3.connect(env.live)
+    db.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (event_id,))
+    db.commit()
+    db.close()
+    body = {"command_id": answer["command_id"], "plan": answer["plan"], "reason": "合成の確認"}
+    status, raw2 = call(env.server, "POST", "/api/ops/notification-retire.confirm", body, cookie=env.cookie)
+    assert status == 400 and json.loads(raw2)["error"] == "unsupported_event"
+    assert json.loads(call(env.server, "POST", "/api/ops/notification-retire.confirm",
+                           {"command_id": answer["command_id"], "plan": answer["plan"]}, cookie=env.cookie)[1])["error"] == "bad_confirmation"
+    assert json.loads(notification_preview(env, event_id)[1])["error"] == "unsupported_event"
+
+
+def test_notification_retire_confirm_rejects_a_cancel_plan_for_patient_history(env):
+    import initial_import_state
+    import notification_cancel
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        initial_import_state.start_tx(store, 1, 1000, time.time(), boundary_source="server")
+        state = initial_import_state.load(store.db, 1)
+        event_id = store._outbox_insert(
+            "patient_history", 1,
+            {"source": "initial_history", "cohort_id": state["cohort_id"], "message_ids": []},
+            route="interactive")
+        store.db.execute("UPDATE notify_outbox SET next_try=?,progress='{}' WHERE event_id=?",
+                         (time.time(), event_id))
+    plan = notification_cancel.build_plan(store.db, [event_id])
+    plan["action"] = "cancel"
+    store.close()
+
+    body = {"command_id": str(uuid.uuid4()), "plan": plan, "reason": "合成の確認"}
+    status, raw = call(env.server, "POST", "/api/ops/notification-retire.confirm", body, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "bad_plan"
+    db = sqlite3.connect(env.live)
+    state = db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()[0]
+    db.close()
+    assert state == "pending"
+    assert not list((env.live.parent / "backups").glob("op-notification_cancel-*.db"))
+
+
+def test_notification_operations_require_session_and_csrf(env):
+    event_id = held_system_alert(env)
+    assert call(env.server, "GET", "/api/ops/notification-holds", cookie=None)[0] == 403
+    assert notification_preview(env, event_id, cookie=None)[0] == 403
+    status, _raw = notification_preview(env, event_id)
+    assert status == 200
+    env.server.csrf = "other-csrf"
+    assert notification_preview(env, event_id)[0] == 403
+
+
+def test_notification_retire_backup_failure_is_structured_and_unchanged(env, monkeypatch):
+    import maintenance_errors
+    import notification_cancel
+    event_id = held_system_alert(env)
+    _status, raw = notification_preview(env, event_id)
+    answer = json.loads(raw)
+
+    def no_room(*args, **kwargs):
+        raise maintenance_errors.MaintenanceError("backup_disk_low")
+
+    monkeypatch.setattr(notification_cancel, "operation_backup", no_room)
+    body = {"command_id": answer["command_id"], "plan": answer["plan"], "reason": "合成の確認"}
+    status, raw2 = call(env.server, "POST", "/api/ops/notification-retire.confirm", body, cookie=env.cookie)
+    assert status == 503 and json.loads(raw2)["error"] == "backup_disk_low"
+    db = sqlite3.connect(env.live)
+    state = db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()[0]
+    db.close()
+    assert state == "failed"

@@ -3,7 +3,7 @@ import json
 import time
 
 from mcs_util import loads_dict
-from notify_outbox_contract import insert_intent_tx
+from notify_outbox_contract import insert_intent_once_tx, insert_intent_tx
 
 
 class LedgerOutboxMixin:
@@ -11,6 +11,12 @@ class LedgerOutboxMixin:
                        route=None):
         """In-transaction outbox insert — the caller must already hold a write transaction."""
         return insert_intent_tx(self.db, kind, project_id, payload, next_try, route)
+
+    def _outbox_insert_once(self, kind, project_id, payload, dedupe_key,
+                            next_try=None, route=None):
+        """In-transaction idempotent insert; returns the new or original event id."""
+        return insert_intent_once_tx(self.db, kind, project_id, payload, dedupe_key,
+                                     next_try, route)
 
     def pending_notify_message_ids(self) -> list[int]:
         """message_ids referenced by unsent notify events — their
@@ -40,6 +46,14 @@ class LedgerOutboxMixin:
         return self._outbox_insert(kind, project_id, payload, next_try,
                                    route)
 
+    def outbox_add_once_tx(self, kind: str, project_id: int | None,
+                           payload: dict, dedupe_key: str,
+                           next_try: float | None = None,
+                           route: str | None = None) -> int:
+        """In-transaction idempotent insert; returns the new or original event id."""
+        return self._outbox_insert_once(kind, project_id, payload, dedupe_key,
+                                        next_try, route)
+
     def outbox_add(self, kind: str, project_id: int | None, payload: dict,
                    next_try: float | None = None, route: str | None = None) -> int:
         """Insert a standalone intent as its own transaction, never committing outer work."""
@@ -48,6 +62,17 @@ class LedgerOutboxMixin:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             return self._outbox_insert(kind, project_id, payload, next_try, route)
+
+    def outbox_add_once(self, kind: str, project_id: int | None, payload: dict,
+                        dedupe_key: str, next_try: float | None = None,
+                        route: str | None = None) -> int:
+        """Insert a standalone intent unless its durable identity already exists."""
+        if self.db.in_transaction:
+            raise ValueError("outbox_transaction_active")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            return self._outbox_insert_once(kind, project_id, payload, dedupe_key,
+                                            next_try, route)
 
     def outbox_due(self, limit: int = 20, *, history_fair: bool = False,
                    arrivals_after: int | None = None, interactive_arrivals_only: bool = False) -> list:

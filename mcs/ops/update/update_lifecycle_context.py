@@ -21,6 +21,7 @@ import update_policy  # noqa: E402
 import owned_process  # noqa: E402
 import run_log_install  # noqa: E402
 import ledger  # noqa: E402
+from notify_outbox_contract import update_notice_key  # noqa: E402
 import notify_spool  # noqa: E402
 import restore_evidence  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
@@ -500,12 +501,17 @@ def _remove_marker() -> None:
 # (possibly committed) enqueue reuses the event instead of adding another.
 _NOTICE_SEEN_SQL = ("SELECT 1 FROM notify_outbox WHERE kind='update_notice' "
                     "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.notice_id')=? END LIMIT 1")
+# During an upgrade this child intentionally runs the pre-upgrade live tree,
+# so the newer idempotent entry point can be absent there.
 _NOTICE_CHILD = (
     "import sys, json; sys.path.insert(0, sys.argv[1]); import _mcs_path, ledger\n"
     "db = ledger.Ledger(sys.argv[2])\n"
     "payload = json.loads(sys.argv[3])\n"
     "try:\n"
-    "    if payload.get('notice_id') is None or db.db.execute(sys.argv[4], (payload['notice_id'],)).fetchone() is None:\n"
+    "    if payload.get('notice_id') is not None and hasattr(db, 'outbox_add_once'):\n"
+    "        from notify_outbox_contract import update_notice_key\n"
+    "        db.outbox_add_once('update_notice', None, payload, update_notice_key(payload['notice_id']))\n"
+    "    elif payload.get('notice_id') is None or db.db.execute(sys.argv[4], (payload['notice_id'],)).fetchone() is None:\n"
     "        db.outbox_add('update_notice', None, payload)\n"
     "finally:\n"
     "    db.db.close()\n")
@@ -549,7 +555,9 @@ def _enqueue_notice(text: str, use_run_lock: bool = False, *, notice_code=None, 
             return r.returncode == 0
         db = ledger.Ledger(LEDGER)
         try:
-            if notice_id is None or db.db.execute(_NOTICE_SEEN_SQL, (notice_id,)).fetchone() is None:
+            if notice_id is not None:
+                db.outbox_add_once("update_notice", None, payload, update_notice_key(notice_id))
+            else:
                 db.outbox_add("update_notice", None, payload)
         finally:
             db.db.close()
