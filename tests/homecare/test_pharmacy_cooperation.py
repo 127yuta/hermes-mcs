@@ -1129,3 +1129,40 @@ def test_threaded_answer_to_a_reposted_request_updates_that_request_case(db, led
     assert second["status"] == "requested" and second["response_message_id"] is None
     event = db.execute("SELECT parent_id,case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=4").fetchone()
     assert event["parent_id"] == 3 and event["case_id"] == first["case_id"] and event["match_state"] == "linked"
+
+
+def test_reply_to_an_edited_request_does_not_block_newer_posts_when_the_parent_was_scanned(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, "合成の雑談です")
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["done"] == 1 and first["imported"] == 0
+
+    ledger.execute("UPDATE messages SET body_text=? WHERE message_id=1", (REQUEST,))
+    add_message(ledger, 2, 11, ACCEPT, parent_id=1)
+    add_message(ledger, 3, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
+
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+
+    assert second["pending"] == 0 and second["imported"] == 2
+    assert db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=3").fetchone() is not None
+
+
+def test_report_threaded_under_an_urgent_notice_does_not_complete_a_case(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    urgent = "急変・異常のご連絡\n患者: 合成 花子 様\n発生・発見日時: 1月4日 8時\n\n■ 状況\n合成の状況"
+    add_message(ledger, 1, 11, REQUEST)
+    add_message(ledger, 2, 11, urgent)
+    add_message(ledger, 3, 11, REQUEST.replace("1月4日 午前", "1月5日 午前"))
+    add_message(ledger, 4, 11, REPORT, posted_at="2028-01-04T11:00:00+09:00", parent_id=2)
+
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+
+    assert outcome["imported"] == 4 and outcome["unlinked"] == 1
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 2 and all(case["status"] == "requested" for case in cases)
+    event = db.execute("SELECT case_id,match_state FROM pharmacy_cooperation_events WHERE message_id=4").fetchone()
+    assert event["case_id"] is None and event["match_state"] == "unlinked"

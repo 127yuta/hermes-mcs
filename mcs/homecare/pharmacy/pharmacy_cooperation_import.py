@@ -502,7 +502,7 @@ def _response_case(db, patient_id, statuses, source):
         marks = ",".join("?" for _ in case_ids)
         event_cases = [event_row[0] for event_row in db.execute(
             "SELECT DISTINCT case_id FROM pharmacy_cooperation_events "
-            f"WHERE project_id=? AND message_id=? AND case_id IN ({marks})",
+            f"WHERE project_id=? AND message_id=? AND event_kind='request' AND case_id IN ({marks})",
             (source.get("project_id"), parent_id, *case_ids))]
         if len(event_cases) == 1:
             return next(row for row in rows if row["case_id"] == event_cases[0])
@@ -738,7 +738,7 @@ def _import_post(db, registry, rooms, row, parsed, now):
     return match_state
 
 
-def _thread_request_not_imported(ledger_db, homecare_db, row, parsed):
+def _thread_request_not_imported(ledger_db, homecare_db, row, parsed, last_seq, legacy_cursor, boundary):
     if parsed["event_kind"] not in ("availability", "report", "urgent"):
         return False
     parent_id = row["parent_id"]
@@ -748,6 +748,10 @@ def _thread_request_not_imported(ledger_db, homecare_db, row, parsed):
             "SELECT 1 FROM pharmacy_cooperation_events WHERE project_id=? AND message_id=?",
             (row["project_id"], parent_id)).fetchone():
         return False
+    if homecare_db.execute(
+            "SELECT 1 FROM pharmacy_cooperation_pending_messages WHERE project_id=? AND message_id=?",
+            (row["project_id"], parent_id)).fetchone():
+        return True
     parent_rows = _messages_by_ids(ledger_db, [parent_id])
     if not parent_rows:
         return True
@@ -755,7 +759,12 @@ def _thread_request_not_imported(ledger_db, homecare_db, row, parsed):
     if _body_acquisition_pending(parent):
         return True
     parent_parsed = parse_message(parent["body_text"] or "")
-    return parent_parsed is not None and parent_parsed["event_kind"] == "request"
+    if parent_parsed is None or parent_parsed["event_kind"] != "request":
+        return False
+    acquired = ledger_db.execute("SELECT seq FROM message_acquisition WHERE message_id=?", (parent_id,)).fetchone()
+    if acquired is not None:
+        return acquired[0] > last_seq
+    return legacy_cursor < parent_id <= boundary
 
 
 def _body_acquisition_pending(row):
@@ -867,7 +876,7 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
                 if parsed is None:
                     _clear_pending_message(homecare_db, row["message_id"])
                     continue
-                if _thread_request_not_imported(ledger_db, homecare_db, row, parsed):
+                if _thread_request_not_imported(ledger_db, homecare_db, row, parsed, last_seq, legacy_cursor, boundary):
                     _mark_pending_message(homecare_db, row, now)
                     pending += 1
                     continue
