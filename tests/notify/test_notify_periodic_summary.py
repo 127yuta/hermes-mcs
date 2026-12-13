@@ -557,6 +557,20 @@ def test_retrying_or_partly_sent_summaries_are_not_carried_forward(led):
         assert "一度伝えた内容" not in _text(led)
 
 
+@pytest.mark.parametrize("hold_reason", ["send_outcome_unknown", "restore_text_unverified"])
+def test_uncertain_summary_delivery_is_not_carried_forward(led, hold_reason):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "一度伝えた内容", "meds": [{"name": "合成薬A"}]})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    progress = json.dumps({"hold_reason": hold_reason})
+    led.db.execute("UPDATE notify_outbox SET state='failed',next_try=NULL,progress=?", (progress,))
+    led.db.commit()
+    _post(led, 101, T + 600, facts={"summary": "新しい内容", "meds": [{"name": "合成薬A"}]})
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
+    assert _records(led)[-1]["since"] == T
+    assert "一度伝えた内容" not in _text(led) and "新しい内容" in _text(led)
+
+
 def test_a_long_gap_is_limited_to_a_day_and_counts_what_it_skips(led):
     _patient(led)
     led.db.commit()

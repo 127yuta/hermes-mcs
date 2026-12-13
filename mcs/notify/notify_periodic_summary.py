@@ -370,6 +370,16 @@ def _delivery_event(db, artifact_id: int, slot: str | None):
         (KIND, artifact_id, slot)).fetchone()
 
 
+def _uncertain_delivery_hold(event) -> bool:
+    """Whether the terminal hold explicitly cannot prove non-delivery."""
+    try:
+        progress = json.loads(event["progress"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return True
+    return not isinstance(progress, dict) or progress.get("hold_reason") in (
+        "send_outcome_unknown", "restore_text_unverified")
+
+
 def _reported_until(db):
     """Start of the next reporting window, carrying forward consecutive summaries
     quarantined before any part of their chat copy could have been delivered."""
@@ -386,7 +396,7 @@ def _reported_until(db):
             continue
         event = _delivery_event(db, row["artifact_id"], record.get("slot"))
         terminal_miss = (event is not None and event["state"] == "failed" and event["next_try"] is None
-                         and not _has_sent_progress(event))
+                         and not _has_sent_progress(event) and not _uncertain_delivery_hold(event))
         if terminal_miss:
             since = record.get("since")
             if type(since) in (int, float) and 0 < since < record["until"]:
