@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "意味解析の観測で使われていない内部関数を削除",
+  "summary": "意味解析の観測表示で、どこからも呼ばれていない数値検査の内部関数を削除しました。観測の表示・集計・解析・通知の動作は変わりません。",
+  "upgrade": "設定変更・DB移行・追加操作は不要です。",
+  "details": [
+    "mcs/ops/semantic_observe.py の未使用の _finite_nonnegative を削除する。math は同じファイルのほかの検査で使うため残す。"
+  ],
+  "refs": [
+    "mcs/ops/semantic_observe.py"
+  ]
+}
