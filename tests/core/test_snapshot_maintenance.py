@@ -259,8 +259,8 @@ def test_prune_removes_alias_and_keeps_pending_refs(tmp_path):
         "INSERT INTO attachments(attachment_id,message_id,name,"
         "local_path,state,downloaded_at,created_at)"
         " VALUES(2,11,'b.pdf',?,'downloaded',?,0)", (str(keep), old))
-    db.outbox_add("new_messages", 1, {"message_ids": [11]})
     db.db.commit()
+    db.outbox_add("new_messages", 1, {"message_ids": [11]})
     n = maintenance.prune_attachments(str(db.db.execute(
         "PRAGMA database_list").fetchone()[2]))
     assert n == 1
@@ -371,6 +371,7 @@ def test_prune_preserves_followup_and_retires_withdrawn_payload(tmp_path):
         db.db.execute(
             "INSERT INTO attachments(attachment_id,message_id,name,local_path,state,downloaded_at) "
             "VALUES(?,?, 'file.pdf',?,?,?)", (aid, aid, str(path), state, old))
+    db.db.commit()
     db.outbox_add("attachment_followup", 1, {"attachment_id": 1, "message_id": 1})
     assert maintenance.prune_attachments(str(tmp_path / "ledger.db")) == 1
     assert (att / "1").exists()
