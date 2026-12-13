@@ -588,19 +588,29 @@ def _deliver_arrivals(ledger, cfg, result, deadline, *, after_event=0):
     return checked
 
 
-def _deliver(ledger, args, cfg, result, deadline):
-    """Committed sends first — notify outbox flush, live-card sweep and
-    card gc — ahead of any new semantic analysis (§19.1)."""
-    import notify_card_maintenance
-    import notify_auto_verify
-    import notify_digest
+def _issue_periodic_summary(ledger, cfg, result):
+    """Commit the due summary record as soon as collection jobs have settled.
+
+    The chat send still belongs to delivery. Issuing before the expensive derive
+    slice makes the artifact/outbox durable even when derive consumes the run;
+    the delivery-stage call is then only a cheap same-slot check."""
     try:
         import notify_periodic_summary
         # the morning brief must commit first: its receipt is what may suppress the digest
         if notify_periodic_summary.maybe_issue(ledger, cfg):
             result["periodic_summary"] = 1
     except Exception as e:
-        result["errors"].append(f"periodic_summary: {type(e).__name__}")
+        if not any(error.startswith("periodic_summary:") for error in result["errors"]):
+            result["errors"].append(f"periodic_summary: {type(e).__name__}")
+
+
+def _deliver(ledger, args, cfg, result, deadline):
+    """Committed sends first — notify outbox flush, live-card sweep and
+    card gc — ahead of any new semantic analysis (§19.1)."""
+    import notify_card_maintenance
+    import notify_auto_verify
+    import notify_digest
+    _issue_periodic_summary(ledger, cfg, result)
     try:
         # 🌅 queued even under --no-notify; the next flush sends it
         if notify_digest.maybe_enqueue(ledger, cfg):
@@ -1139,6 +1149,12 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                adapter, ledger, args, cfg, result, deadline,
                run_id, seed_on, notify_max_age_s, ack_exclusions)
     _require_closed_transaction(ledger, result)
+    # Backlog jobs (OCR first) can consume the rest of a tick. The summary is
+    # lightweight and already has the newly collected posts here, so commit it
+    # before that queue; the later same-slot checks stay cheap no-ops.
+    _run_stage(result, "periodic_summary_prejobs", deadline, _issue_periodic_summary,
+               ledger, cfg, result, required=True)
+    _require_closed_transaction(ledger, result)
     _run_stage(result, "jobs", deadline, _run_jobs,
                adapter, ledger, args, cfg, result, deadline, seed_on,
                notify_max_age_s, ack_exclusions)
@@ -1147,9 +1163,9 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
 
 def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                      lock_fd, db_baseline):
-    """Stage ORDER of one tick after its run row exists: collection,
-    jobs, derive, delivery, summaries, semantic, metadata, housekeeping,
-    finish, post-finish backup validation and the health write."""
+    """Stage ORDER of one tick after its run row exists: fetch, periodic-summary
+    issue, jobs, a cheap same-slot summary check, derive, delivery, summaries,
+    semantic, metadata, housekeeping, finish, post-finish backup validation and the health write."""
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
@@ -1165,6 +1181,10 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     else:
         _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                           seed_on, notify_max_age_s)
+
+    _run_stage(result, "periodic_summary_issue", deadline, _issue_periodic_summary,
+               ledger, cfg, result, required=True)
+    _require_closed_transaction(ledger, result)
 
     # -- derived data ----------------------------------------------
     # jobs-only runs give the realtime LLM slice no budget: the

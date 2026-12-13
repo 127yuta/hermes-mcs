@@ -1320,6 +1320,19 @@ function detailActionCopies(actions) {
   });
 }
 
+function loopAdoptionButton(detail) {
+  const candidate = detail.loop_candidate;
+  if (!opsAvailable() || !candidate?.adoption_eligible || !detail.message_id) return null;
+  const button = el("button", "Loop候補を依頼に採用", "text-button");
+  button.type = "button";
+  button.onclick = event => {
+    event.stopPropagation();
+    requestFormPanel({mode: "create", project: detail.project_id,
+                      sourceMessageId: detail.message_id, loop: candidate});
+  };
+  return button;
+}
+
 function openFollowupItemDetail(item, {title, openSource, actions = []} = {}) {
   const fallback = () => itemDetail(item, {
     title,
@@ -1336,16 +1349,18 @@ function openFollowupItemDetail(item, {title, openSource, actions = []} = {}) {
     const detail = data.item, facts = detail.facts || {}, missing = detail.missing || [];
     const rows = [
       ["種類", detail.title || title], ["状態", detail.state === "closed" ? "閉じています" : "開いています"],
-      ["最初に検出", postTime(detail.first_seen_at)], ["依頼", facts.request_title], ["担当", facts.assignee],
+      ["最初に検出", postTime(detail.first_seen_at)], ["Loop候補", facts.loop_description],
+      ["依頼", facts.request_title], ["担当", facts.assignee],
       ["期限", facts.due_date], ["見つかっていないこと", missing.join("、")]
     ].filter(pair => pair[1] != null && pair[1] !== "");
     const evidence = (detail.evidence || []).map(line => ({
       text: line.text, source: [line.source, line.sender_name, line.posted_at != null ? postTime(line.posted_at) : ""].filter(Boolean).join(" — ")
     }));
+    const adopt = loopAdoptionButton(detail);
     const node = itemDetail({...item, ...detail}, {
       title: detail.title || title, rows, evidence,
       note: missing.length ? missing.join("。") : "根拠の投稿は特定されていません。",
-      actions: [openSource, ...detailActionCopies(actions)]
+      actions: [openSource, ...(adopt ? [adopt] : []), ...detailActionCopies(actions)]
     });
     $("detail-content").replaceChildren(node);
   }).catch(() => {

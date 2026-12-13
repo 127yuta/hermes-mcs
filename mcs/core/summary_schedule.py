@@ -17,9 +17,12 @@ from mcs_util import UnreadableConfig
 JST = ZoneInfo("Asia/Tokyo")
 
 MIN_INTERVAL = 10         # minutes — collection itself runs every 10 minutes
-LATE_MAX_MIN = 30         # how late a slot of the previous day may still be sent
+LATE_MAX_MIN = 30         # how late a slot may still be sent, whatever day it belongs to
+FIRST_WINDOW_H = 1        # hours the first enabled summary reaches back unless configured otherwise
 DEFAULT_SCHEDULE = ({"days": "all", "start": "08:00", "end": "20:00", "interval_min": 60},)
 DAY_KINDS = ("all", "weekday", "holiday")
+SECTION_FILTER_KEYS = ("med_change", "adherence", "pharmacy", "own", "admission", "discharge", "eol",
+                       "unsummarized", "other", "attachment_only", "unfetched")
 _CLOCK = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TARGET = re.compile(r"slack:[CG][A-Z0-9]{8,}|discord:[0-9]{1,20}|lineworks:[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}")
@@ -74,12 +77,27 @@ def config_problems(value) -> list[str]:
     holidays = value.get("holidays", [])
     if not isinstance(holidays, list) or len(holidays) > 400 or any(_holiday(d) is None for d in holidays):
         errors.append("periodic_summary.holidays: \"2027-01-01\" の形の日付を並べたリストを指定してください")
-    for key in ("morning_brief", "morning_brief_suppress_digest"):
+    for key in ("morning_brief", "morning_brief_suppress_digest", "skip_when_empty"):
         if key in value and type(value[key]) is not bool:
             errors.append(f"periodic_summary.{key}: true（有効）かfalse（無効）を指定してください")
     if value.get("morning_brief") is False and "morning_brief_suppress_digest" in value \
             and value.get("morning_brief_suppress_digest") is True:
         errors.append("periodic_summary.morning_brief_suppress_digest: morning_brief が false のときは true にできません")
+    if "max_late_min" in value:
+        minutes = value["max_late_min"]
+        if type(minutes) is not int or not 1 <= minutes <= 720:
+            errors.append("periodic_summary.max_late_min: 1から720までの整数（分）を指定してください")
+    if "first_window_h" in value:
+        hours = value["first_window_h"]
+        if type(hours) not in (int, float) or not 0 < hours <= 24:
+            errors.append("periodic_summary.first_window_h: 0より大きく24以下の数値（時間）を指定してください")
+    if "sections" in value:
+        sections = value["sections"]
+        valid = (isinstance(sections, list) and 1 <= len(sections) <= len(SECTION_FILTER_KEYS)
+                 and all(isinstance(section, str) and section in SECTION_FILTER_KEYS for section in sections))
+        if not valid or len(set(sections)) != len(sections):
+            errors.append("periodic_summary.sections: " + "・".join(SECTION_FILTER_KEYS)
+                          + " から重複なく1つ以上を選んだリストを指定してください")
     return errors
 
 
@@ -130,11 +148,16 @@ def settings(cfg) -> dict | None:
         return None
     brief = block.get("morning_brief", True)
     suppress = block.get("morning_brief_suppress_digest", brief)
+    sections = block.get("sections")
     return {"rules": [(rule.get("days", "all"), _rule_minutes(rule))
                       for rule in block.get("schedule", DEFAULT_SCHEDULE)],
             "holidays": frozenset(_holiday(d) for d in block.get("holidays", [])),
             "morning_brief": brief is True,
-            "morning_brief_suppress_digest": brief is True and suppress is True}
+            "morning_brief_suppress_digest": brief is True and suppress is True,
+            "skip_when_empty": block.get("skip_when_empty") is True,
+            "max_late_min": block.get("max_late_min", LATE_MAX_MIN),
+            "first_window_s": block.get("first_window_h", FIRST_WINDOW_H) * 3600,
+            "sections": frozenset(sections) if sections is not None else None}
 
 
 def _day_slots(s, day) -> list:
@@ -148,15 +171,19 @@ def _at(day, minute) -> datetime:
 
 
 def due_slot(s, now) -> datetime | None:
-    """The latest slot at or before ``now``: today's, or yesterday's last one when it passed within
-    ``LATE_MAX_MIN`` (a slot just before midnight); older slots are never sent late."""
+    """The latest slot at or before ``now`` and no more than ``max_late_min`` old.
+
+    The same lateness limit applies on both sides of midnight: a slot missed by longer
+    is skipped, and its posts are carried into the next issued summary's window."""
     local = datetime.fromtimestamp(now, JST)
-    passed = [m for m in _day_slots(s, local.date()) if m <= local.hour * 60 + local.minute]
-    if passed:
-        return _at(local.date(), passed[-1])
-    yesterday = local.date() - timedelta(days=1)
-    late = [_at(yesterday, m) for m in _day_slots(s, yesterday)]
-    return late[-1] if late and local - late[-1] <= timedelta(minutes=LATE_MAX_MIN) else None
+    late_by = timedelta(minutes=s.get("max_late_min", LATE_MAX_MIN))
+    for offset in (0, 1):
+        day = local.date() - timedelta(days=offset)
+        passed = [slot for minute in _day_slots(s, day)
+                  if (slot := _at(day, minute)) <= local and local - slot <= late_by]
+        if passed:
+            return passed[-1]
+    return None
 
 
 def next_slot(s, now) -> datetime | None:

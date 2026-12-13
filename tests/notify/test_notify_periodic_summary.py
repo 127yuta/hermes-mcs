@@ -56,9 +56,20 @@ def test_default_schedule_is_hourly_from_8_to_20_every_day():
     s = _settings()
     assert summary_schedule.due_slot(s, _at(DAY, 7, 59)) is None
     assert summary_schedule.due_slot(s, _at(DAY, 12, 3)).isoformat() == "2026-10-01T12:00:00+09:00"
-    assert summary_schedule.due_slot(s, _at(DAY, 23, 0)).hour == 20
+    assert summary_schedule.due_slot(s, _at(DAY, 20, 29)).hour == 20
+    assert summary_schedule.due_slot(s, _at(DAY, 20, 31)) is None
+    assert summary_schedule.due_slot(s, _at(DAY, 23, 0)) is None
     assert summary_schedule.next_slot(s, _at(DAY, 20, 0)).isoformat() == "2026-10-02T08:00:00+09:00"
     assert summary.settings({"periodic_summary": {}}) is None
+
+
+def test_the_same_lateness_limit_applies_across_midnight_and_is_configurable():
+    s = _settings(schedule=[{"days": "all", "times": ["23:55"]}], max_late_min=45)
+    assert summary_schedule.due_slot(s, _at("2026-10-02", 0, 39)).isoformat() == "2026-10-01T23:55:00+09:00"
+    assert summary_schedule.due_slot(s, _at("2026-10-02", 0, 41)) is None
+    s = _settings(schedule=[{"days": "all", "times": ["12:00"]}], max_late_min=45)
+    assert summary_schedule.due_slot(s, _at(DAY, 12, 44)).isoformat() == "2026-10-01T12:00:00+09:00"
+    assert summary_schedule.due_slot(s, _at(DAY, 12, 46)) is None
 
 
 def test_weekday_holiday_and_listed_holiday_rules():
@@ -151,6 +162,16 @@ def test_a_disabled_summary_keeps_no_destination():
     ({"holidays": ["2026-13-01"]}, "holidays"),
     ({"holidays": ["2027-W01-1"]}, "holidays"),
     ({"target": "general"}, "target"),
+    ({"skip_when_empty": "yes"}, "skip_when_empty"),
+    ({"max_late_min": 0}, "max_late_min"),
+    ({"max_late_min": 721}, "max_late_min"),
+    ({"first_window_h": 0}, "first_window_h"),
+    ({"first_window_h": 25}, "first_window_h"),
+    ({"sections": []}, "sections"),
+    ({"sections": "pharmacy"}, "sections"),
+    ({"sections": [{}]}, "sections"),
+    ({"sections": ["pharmacy", "pharmacy"]}, "sections"),
+    ({"sections": ["薬局"]}, "sections"),
 ])
 def test_invalid_blocks_are_config_errors_and_turn_the_summary_off(block, key):
     errors, _warnings = mcs_config.validate_config({"periodic_summary": block})
@@ -179,6 +200,39 @@ def test_without_a_dedicated_channel_the_record_is_kept_and_nothing_is_sent(led)
     assert notify_sender.target(cfg, "periodic_summary") is None
     assert summary.maybe_issue(led, cfg, now=T) == 1
     assert len(_records(led)) == 1 and _events(led) == []
+
+
+def test_the_first_window_is_configurable_up_to_a_day(led):
+    cfg = {**ON, "periodic_summary": {**ON["periodic_summary"], "first_window_h": 3}}
+    assert summary.maybe_issue(led, cfg, now=T) == 1
+    assert _records(led)[0]["since"] == T - 3 * 3600
+
+
+def test_skip_when_empty_suppresses_only_the_chat_copy_and_keeps_the_window(led):
+    cfg = {**ON, "periodic_summary": {**ON["periodic_summary"], "skip_when_empty": True}}
+    assert summary.maybe_issue(led, cfg, now=T) == 1
+    [empty] = _records(led)
+    assert empty["total"] == 0 and empty["empty_suppressed"] is True and _events(led) == []
+    _patient(led)
+    _post(led, 100, T + 600, facts={"summary": "後で届いた内容", "meds": [{"name": "合成薬A"}]})
+    assert summary.maybe_issue(led, cfg, now=_at(DAY, 13, 1)) == 1
+    assert _records(led)[-1]["since"] == T
+    assert "後で届いた内容" in _text(led)
+
+
+def test_a_section_filter_can_send_pharmacy_only_posts(led):
+    cfg = {**ON, "periodic_summary": {**ON["periodic_summary"],
+                                      "sections": ["pharmacy"], "skip_when_empty": True}}
+    _patient(led)
+    _post(led, 100, T - 1200, facts={"summary": "総合病院へ入院", "events": ["admission"]})
+    assert summary.maybe_issue(led, cfg, now=T) == 1
+    assert _records(led)[0]["total"] == 0 and _events(led) == []   # no pharmacy post: nothing is sent
+    _post(led, 101, T + 600, facts={"summary": "残薬の確認をお願いしたい"})
+    assert summary.maybe_issue(led, cfg, now=_at(DAY, 13, 1)) == 1
+    record = _records(led)[-1]
+    assert record["total"] == 1 and [e["section"] for e in record["entries"]] == ["pharmacy"]
+    text = _text(led)
+    assert "💊 **患者A**" in text and "総合病院へ入院" not in text and "その他" not in text
 
 
 def test_a_summary_never_shares_a_patient_card_or_ops_channel():
@@ -467,18 +521,40 @@ def test_posts_the_patient_notification_leaves_out_are_left_out(led):
     assert "新着 1件" in text and "合成 花子" not in text
 
 
-def test_next_window_starts_where_the_last_record_ended(led):
+def test_a_summary_proven_undelivered_is_carried_into_the_next_window(led):
     _patient(led)
     _post(led, 100, T - 600, facts={"summary": "一度伝えた内容", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
-    # the chat copy failing does not bring the post back: the record is what was reported
+    # no send marker exists: the terminal failure could not have delivered any chunk
     led.db.execute("UPDATE notify_outbox SET state='failed',next_try=NULL")
     led.db.commit()
     _post(led, 101, T + 600, facts={"summary": "新しい内容", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
     second = _records(led)[-1]
-    assert second["since"] == T
-    assert "新着 1件" in _text(led) and "一度伝えた内容" not in _text(led)
+    assert second["since"] == T - 3600
+    text = _text(led)
+    assert "新着 2件" in text and "一度伝えた内容" in text and "新しい内容" in text
+
+
+def test_retrying_or_partly_sent_summaries_are_not_carried_forward(led):
+    _patient(led)
+    facts = {"summary": "一度伝えた内容", "meds": [{"name": "合成薬A"}]}
+    for index, progress in enumerate(
+            (None, json.dumps({"next": 1, "sent": ["1"], "fingerprint": "x"}))):
+        led.db.execute("DELETE FROM artifacts WHERE kind='periodic_summary'")
+        led.db.execute("DELETE FROM notify_outbox WHERE kind='periodic_summary'")
+        led.db.commit()
+        first_mid = 100 + index * 10
+        _post(led, first_mid, T - 600, facts=facts)
+        assert summary.maybe_issue(led, ON, now=T) == 1
+        next_try = str(int(T + 3600)) if progress is None else "NULL"
+        led.db.execute("UPDATE notify_outbox SET state='failed',next_try=" + next_try + ",progress=?",
+                       (progress,))
+        led.db.commit()
+        _post(led, first_mid + 1, T + 600, facts={"summary": "新しい内容", "meds": [{"name": "合成薬A"}]})
+        assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
+        assert _records(led)[-1]["since"] == T
+        assert "一度伝えた内容" not in _text(led)
 
 
 def test_a_long_gap_is_limited_to_a_day_and_counts_what_it_skips(led):
@@ -516,6 +592,59 @@ def test_only_waiting_posts_delay_the_slot_instead_of_reporting_zero(led):
     assert summary.maybe_issue(led, ON, now=T) == 0
     assert summary.maybe_issue(led, ON, now=T + summary.GRACE_S) == 1
     assert "⏳ 要約待ち 1\n⏳ **患者A** 11:58\n" in _text(led)
+
+
+def test_summary_issue_runs_before_backlog_jobs_even_when_the_deadline_is_spent(led, monkeypatch):
+    import run_check
+
+    order = []
+    monkeypatch.setattr(run_check, "_collection_account_ok", lambda *args: True)
+    monkeypatch.setattr(run_check, "_stage_fetch", lambda *args, **kwargs: order.append("fetch"))
+    monkeypatch.setattr(run_check, "_issue_periodic_summary",
+                        lambda *args, **kwargs: order.append("issue"))
+    monkeypatch.setattr(run_check, "_run_jobs", lambda *args, **kwargs: order.append("jobs"))
+    args = SimpleNamespace(jobs_only=False, no_notify=True, metadata_shadow=False)
+    result = {"errors": []}
+    run_check._collect_or_drain(None, led, args, ON, result,
+                                time.monotonic() + 30, "run", False, None)
+    assert order == ["fetch", "issue", "jobs"]
+
+    order.clear()
+    result = {"errors": []}
+    run_check._collect_or_drain(None, led, args, ON, result,
+                                time.monotonic() - 1, "run", False, None)
+    assert order == ["issue"]
+    assert "periodic_summary_prejobs" in result["stage_elapsed_s"]
+
+
+def test_summary_issue_is_committed_before_the_expensive_derive_stage(led, monkeypatch):
+    import run_check
+    import run_derive
+
+    order = []
+    monkeypatch.setattr(run_check, "_semantic_enabled", lambda *args: False)
+    monkeypatch.setattr(run_check, "_semantic_seeding", lambda cfg: False)
+    monkeypatch.setattr(run_check, "_notify_max_age_s", lambda cfg, result: None)
+    monkeypatch.setattr(run_check, "_code_changed", lambda result: False)
+    monkeypatch.setattr(run_check, "_collect_or_drain", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_check, "_issue_periodic_summary",
+                        lambda *args, **kwargs: order.append("issue"))
+    monkeypatch.setattr(run_derive, "stage_derive",
+                        lambda *args, **kwargs: order.append("derive"))
+    monkeypatch.setattr(run_check, "_deliver", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_check, "_run_semantic", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_check, "_rotate_logs", lambda result: None)
+    monkeypatch.setattr(run_check, "_housekeeping", lambda result: None)
+    monkeypatch.setattr(run_check, "_finish_run", lambda *args, **kwargs: "ok")
+    monkeypatch.setattr(run_check, "_write_health", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_check.local_backup, "backup_overdue", lambda: False)
+
+    args = SimpleNamespace(jobs_only=False, no_notify=True, metadata_shadow=False)
+    result = {"errors": [], "account_mismatch": True}
+    run_check._run_tick_stages(None, led, args, ON, result,
+                               time.monotonic() + 30, "run", None, None)
+    assert order == ["issue", "derive"]
+    assert "periodic_summary_issue" in result["stage_elapsed_s"]
 
 
 def test_tick_hook_and_text_relay(led, monkeypatch):

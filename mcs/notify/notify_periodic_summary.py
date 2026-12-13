@@ -10,10 +10,11 @@ Every post lands in exactly one place: 逝去・看取り, 入院, 退院・転�
 explicit not-summarized / attachment-only count. What a post states is reported as stated:
 nothing here compares it with an earlier post.
 
-The record is what "already reported" means: the next window starts where
-the last record ended, whatever happened to its chat delivery. Posts the
-per-patient notification leaves out (archived rooms, initial history,
-``notify_max_age_h``) are left out here too. A post whose extraction is
+The record is what "already reported" means: the next window normally starts where
+the last record ended. When its chat copy is quarantined before any part could have
+been delivered, that record's window is carried forward into the next issue instead
+of going silent. Posts the per-patient notification leaves out (archived rooms,
+initial history, ``notify_max_age_h``) are left out here too. A post whose extraction is
 still running closes the window just before it until ``GRACE_S`` passes.
 The chat copy is a frozen text event for ``periodic_summary.target`` only;
 the record itself stores ids, never names. When a home-care ledger exists, its
@@ -32,6 +33,7 @@ from addressee import own_target_words
 from mcs_config import positive_number_problem
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name, project_identity
+from notify_flush_progress import _has_sent_progress
 from notify_preview import masked_name, preview_privacy
 from notify_render import live_notification_rows
 from notify_morning_brief import clinical_section
@@ -149,9 +151,10 @@ def _brief_from_snapshot(snap) -> dict:
             "ocr_state": ocr.get("state"), "quiet_morning": snap.get("quiet_morning") is True}
 
 
-def collect(db, cfg, since: float, now: float) -> dict | None:
+def collect(db, cfg, since: float, now: float, *, sections=None) -> dict | None:
     """The record for posts first seen from ``since``: the window ends at ``now`` or just before
-    the first post still waiting for extraction. None when only waiting posts exist so far."""
+    the first post still waiting for extraction. None when only waiting posts exist so far.
+    ``sections`` is the configured content filter; None keeps every section and counted bucket."""
     rows = _rows(db, cfg, since, now)
     until = next((r["first_seen"] for r in rows if _waiting(db, r, now)), now)
     rows = [r for r in rows if r["first_seen"] < until]
@@ -160,12 +163,18 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
+    selected = None if sections is None else frozenset(sections)
+
+    def wanted(bucket) -> bool:
+        return selected is None or bucket in selected
+
     # project_counts keeps each room's share of the counted-only buckets, so a room archived
     # before the send leaves the counts as well as the entries (text_without_archived)
-    record = {"since": since, "until": until, "total": len(rows), **dict.fromkeys(COUNTED, 0),
+    record = {"since": since, "until": until, "total": 0, **dict.fromkeys(COUNTED, 0),
               "own": own_names[0] if own_names else None, "entries": [], "project_counts": {}}
 
     def count(row, bucket):
+        record["total"] += 1
         record[bucket] += 1
         room = record["project_counts"].setdefault(str(row["project_id"]), dict.fromkeys(COUNTED, 0))
         room[bucket] += 1
@@ -175,15 +184,21 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
         if not (row["body_text"] or "").strip():
             # an empty fetched body is an attachment-only post (attachments are not read here);
             # an empty body not yet fetched is said to be not fetched, never "attachment only"
-            count(row, "attachment_only" if row["body_state"] == "full" else "unfetched")
+            bucket = "attachment_only" if row["body_state"] == "full" else "unfetched"
+            if wanted(bucket):
+                count(row, bucket)
             continue
         summary = _summary(db, row["message_id"], facts) if isinstance(facts, dict) else None
         section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary, target_words)
         if section == "other":
-            count(row, "other")
+            if wanted("other"):
+                count(row, "other")
+            continue
+        if not wanted(section):
             continue
         entry = {"section": section, "project_id": row["project_id"], "message_id": row["message_id"],
                  "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary}
+        record["total"] += 1
         record["entries"].append(entry)
     return record
 
@@ -341,6 +356,46 @@ def _homecare_places(record, now):
         homecare.close()
 
 
+def _delivery_event(db, artifact_id: int, slot: str | None):
+    """The newest queued chat copy of one summary record, matched by id or by its frozen slot."""
+    if slot is None:
+        return db.execute(
+            "SELECT * FROM notify_outbox WHERE kind=? AND json_valid(payload) "
+            "AND json_extract(payload,'$.record_id')=? ORDER BY event_id DESC LIMIT 1",
+            (KIND, artifact_id)).fetchone()
+    return db.execute(
+        "SELECT * FROM notify_outbox WHERE kind=? AND json_valid(payload) "
+        "AND (json_extract(payload,'$.record_id')=? OR json_extract(payload,'$.slot')=?) "
+        "ORDER BY event_id DESC LIMIT 1",
+        (KIND, artifact_id, slot)).fetchone()
+
+
+def _reported_until(db):
+    """Start of the next reporting window, carrying forward consecutive summaries
+    quarantined before any part of their chat copy could have been delivered."""
+    carried_since = None
+    rows = db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 100",
+        (KIND,)).fetchall()
+    for row in rows:
+        try:
+            record = json.loads(row["content"])
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
+            continue
+        event = _delivery_event(db, row["artifact_id"], record.get("slot"))
+        terminal_miss = (event is not None and event["state"] == "failed" and event["next_try"] is None
+                         and not _has_sent_progress(event))
+        if terminal_miss:
+            since = record.get("since")
+            if type(since) in (int, float) and 0 < since < record["until"]:
+                carried_since = since if carried_since is None else min(carried_since, since)
+            continue
+        return carried_since if carried_since is not None else record["until"]
+    return carried_since
+
+
 def maybe_issue(ledger, cfg, now=None) -> int:
     """Issue the due slot's record once, and queue its chat copy when a dedicated target is set."""
     import notify_sender
@@ -356,13 +411,13 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     last = last or {}
     if last.get("slot") == slot.isoformat():
         return 0
-    since = last.get("until")
+    since = _reported_until(db)
     if type(since) not in (int, float) or not 0 < since < now:
-        since = now - FIRST_WINDOW_S
+        since = now - s.get("first_window_s", FIRST_WINDOW_S)
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer issued a summary meanwhile
     window_since = max(since, now - DAY_S)
-    record = collect(db, cfg, window_since, now)
+    record = collect(db, cfg, window_since, now, sections=s.get("sections"))
     if record is None:
         return 0                     # only waiting posts so far — the next run looks again
     local_day = datetime.fromtimestamp(now, JST).date()
@@ -370,6 +425,9 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     snap = notify_morning_brief.snapshot(db, cfg, window_since, now) if morning else None
     if morning and snap.get("quiet_morning") is True and record["total"] == 0:
         return 0
+    empty_suppressed = not morning and s.get("skip_when_empty") is True and record["total"] == 0
+    if empty_suppressed:
+        record["empty_suppressed"] = True       # the local record still advances the reporting window
     upcoming = next_slot(s, now)
     record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
                   skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
@@ -388,7 +446,7 @@ def maybe_issue(ledger, cfg, now=None) -> int:
         if mcs_queries.latest_artifact(db, KIND)[0] != last_id:
             return 0
         record_id = ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
-        if target is not None:
+        if target is not None and not empty_suppressed:
             # the listed patients travel with the text; the record and its render inputs let the
             # send drop a patient archived meanwhile (text_without_archived) instead of the whole text
             ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"],

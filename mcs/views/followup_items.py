@@ -339,7 +339,29 @@ def detail(view, allowed, item_id, *, now=None):
                 post_ids.append(request["source_message_id"])
         else:
             item["missing"].append("依頼の記録は見つかっていません")
-    item["evidence"] = _message_evidence(view, post_ids)
+    if row["kind"] == "loop":
+        loop_id = row["source_key"].split(":", 1)[1]
+        if loop_id.isascii() and loop_id.isdigit():
+            from request_loops import current_eligible_loop
+            candidate = current_eligible_loop(view.db, row["project_id"], int(loop_id))
+            if candidate is None:
+                item["missing"].append("採用できる現行のLoop候補は見つかっていません")
+            else:
+                item["loop_candidate"] = {
+                    "artifact_id": candidate["artifact_id"],
+                    "description": candidate.get("description") or "",
+                    "kind": candidate.get("kind"),
+                    "adoption_eligible": True,
+                }
+                item["facts"].update({"loop_description": candidate.get("description"),
+                                      "loop_state": candidate.get("effective_state")})
+                quote = ((candidate.get("origin") or {}).get("evidence") or {}).get("quote")
+                if isinstance(quote, str) and quote.strip():
+                    item["evidence"].append({"kind": "loop_evidence", "source": "Loop候補の引用",
+                                             "text": quote.strip()})
+        else:
+            item["missing"].append("Loop候補の記録は見つかっていません")
+    item["evidence"].extend(_message_evidence(view, post_ids))
     if post_ids and not item["evidence"]:
         item["missing"].append("根拠の投稿は見つかっていません")
     if not post_ids and row["message_id"] is None and not row["signal_key"] and row["kind"] != "task":

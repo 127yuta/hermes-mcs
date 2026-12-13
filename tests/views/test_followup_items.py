@@ -9,7 +9,9 @@ import pytest
 import followup_items
 import ledger
 import mcs_local_chat as chat
+import mcs_view
 from common_testkit import make_ledger
+from ops_testkit import _source
 from notify_testkit import led
 
 __all__ = ["led"]
@@ -185,6 +187,47 @@ def test_followups_page_exposes_pins_only_for_supported_targets(tmp_path):
     assert by_kind["loop"]["external_target"] == {"target_kind": "loop", "loop_artifact_id": loop_id}
     assert "external_target" not in by_kind["mention"]
     assert all("source_key" not in item for item in answer["items"])
+
+
+def test_loop_detail_exposes_the_adoption_candidate_and_its_quote(tmp_path):
+    store = _source(tmp_path)
+    try:
+        import semantic_store
+        source = store.db.execute("SELECT content_hash,body_text FROM messages WHERE message_id=1").fetchone()
+        body, quote = source["body_text"], "確認お願いします"
+        start = body.index(quote)
+        bundle = semantic_store.thread_bundle(store.db, 1, 1)
+        policy = "a" * 64
+        candidate = {
+            "state": "PROPOSED", "kind": "confirm", "project_id": 1, "root_id": 1,
+            "description": "確認依頼を合成患者へ送る",
+            "origin": {
+                "message_id": 1, "revision": source["content_hash"], "evidence_refs": ["ev-loop"],
+                "evidence": {"evidence_id": "ev-loop", "message_id": 1,
+                             "revision_id": source["content_hash"], "quote": quote,
+                             "start_codepoint": start, "end_codepoint": start + len(quote)},
+            },
+        }
+        with store.db:
+            store.artifact_add_tx("semantic_policy", policy, meta={})
+            loop_id = store.artifact_add_tx(
+                "loop_candidate", json.dumps(candidate, ensure_ascii=False), project_id=1, message_id=1,
+                meta={"source_fingerprint": bundle["source_fingerprint"], "policy_fingerprint": policy})
+            store.db.execute(
+                "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at) "
+                "VALUES(?,?,?,?,?,?,1,1)", ("f" * 32, f"loop:{loop_id}", "loop", 1, 1, 8))
+        snapshot = ledger.publish_snapshot(str(tmp_path / "source.db"), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    view = mcs_view.View(snapshot)
+    try:
+        item = followup_items.detail(view, {1}, "f" * 32)["item"]
+    finally:
+        view.close()
+    assert item["loop_candidate"] == {"artifact_id": loop_id, "description": candidate["description"],
+                                      "kind": "confirm", "adoption_eligible": True}
+    assert item["facts"]["loop_description"] == candidate["description"]
+    assert item["evidence"][0]["source"] == "Loop候補の引用" and item["evidence"][0]["text"] == quote
 
 
 def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snapshot):
