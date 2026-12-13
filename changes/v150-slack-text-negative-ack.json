@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "Slackが明示的に拒否した本文のみの通知を保留しすぎないように修正",
+  "summary": "Hermes経路で本文のみのSlack通知がチャンネル不明・権限不足・認証失敗・レート制限など、Slackがリクエスト拒否と明示するエラーで確実に拒否された場合、送信済みか不明としてすぐ保留せず、未送信として再試行または恒久失敗へ進みます。Slack側の一時障害、添付付き通知、応答不明のままの送信は従来どおり安全側に保留します。",
+  "upgrade": "通知workerを新しいコードへ切り替えてください。利用者の追加操作は不要です。すでに保留されている通知は自動では再送されません。",
+  "details": [
+    "Hermesのtext-only Slack送信は1件のchat.postMessageだけを行うため、Slackが拒否を明示する対象・認証・権限・レート制限エラーはその送信が成立しなかった否定応答として扱います。",
+    "internal_error・fatal_error・service_unavailableなどのサーバー側一時障害、添付を伴う送信、タイムアウトや子process停止など応答を確認できなかった送信は、二重投稿を避けるため従来どおり outcome unknown として保留します。"
+  ],
+  "refs": [
+    "mcs/notify/notify_sender.py",
+    "mcs/notify/notify_flush_errors.py",
+    "tests/notify/test_notify_sender_boundary.py"
+  ]
+}

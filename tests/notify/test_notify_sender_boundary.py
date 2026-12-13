@@ -72,7 +72,6 @@ def test_hermes_json_pre_delivery_errors_are_safe_to_retry(monkeypatch, payload,
 
 
 @pytest.mark.parametrize("payload,code", [
-    ({"error": "Slack API error: channel_not_found"}, "slack_api_channel_not_found"),
     ({"error": "Slack send failed: synthetic transport"}, "slack_send_failed"),
     ({"error": "Adapter send failed: synthetic"}, "adapter_send_failed"),
     ({"error": "Plugin standalone send failed: synthetic"}, "plugin_standalone_send_failed"),
@@ -87,6 +86,42 @@ def test_hermes_json_delivery_errors_remain_uncertain_but_coded(monkeypatch, pay
     with pytest.raises(notify_sender.SendUncertain) as caught:
         notify_sender.send(['hermes', 'send'], 'synthetic')
     assert caught.value.code == code
+
+
+@pytest.mark.parametrize("error", ["channel_not_found", "invalid_auth", "not_in_channel", "ratelimited"])
+def test_text_only_slack_api_rejection_is_safe_to_retry(monkeypatch, error):
+    import json
+    payload = {"error": "Slack API error: " + error}
+    monkeypatch.setattr(notify_sender.subprocess, 'run', lambda *args, **kwargs:
+                        SimpleNamespace(returncode=1, stdout=json.dumps(payload), stderr=''))
+    with pytest.raises(notify_sender.SendFailed) as caught:
+        notify_sender.send(['hermes', 'send'], 'synthetic')
+    assert caught.value.code == "slack_api_" + error
+
+
+@pytest.mark.parametrize("error,code", [
+    ("Slack API error: internal_error", "slack_api_internal_error"),
+    ("Slack API error: fatal_error", "slack_api_fatal_error"),
+    ("Slack API error: service_unavailable", "slack_api_service_unavailable"),
+])
+def test_slack_api_error_outside_negative_proof_stays_uncertain(monkeypatch, error, code):
+    import json
+    monkeypatch.setattr(notify_sender.subprocess, 'run', lambda *args, **kwargs:
+                        SimpleNamespace(returncode=1, stdout=json.dumps({"error": error}), stderr=''))
+    with pytest.raises(notify_sender.SendUncertain) as caught:
+        notify_sender.send(['hermes', 'send'], 'synthetic')
+    assert caught.value.code == code
+
+
+def test_file_bearing_slack_api_error_stays_uncertain(monkeypatch):
+    import json
+    payload = {"error": "Slack API error: channel_not_found"}
+    monkeypatch.setattr(notify_sender.subprocess, 'run', lambda *args, **kwargs:
+                        SimpleNamespace(returncode=1, stdout=json.dumps(payload), stderr=''))
+    with pytest.raises(notify_sender.SendUncertain) as caught:
+        notify_sender.send(['hermes', 'send'], 'synthetic',
+                           files=[("synthetic.txt", "/synthetic/file")])
+    assert caught.value.code == "slack_api_channel_not_found"
 
 
 def test_unknown_json_option_retries_once_without_json(monkeypatch):

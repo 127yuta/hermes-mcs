@@ -199,15 +199,32 @@ def test_uncertain_hermes_json_hold_records_a_safe_detail_code(text_world, monke
 
     def child(argv, **kwargs):
         return SimpleNamespace(returncode=1, stdout=json.dumps(
-            {"error": "Slack API error: channel_not_found"}), stderr="")
+            {"error": "Slack API error: service_unavailable"}), stderr="")
 
     monkeypatch.setattr(notify_sender.subprocess, "run", child)
     result = notify_flush.flush(w.led)
     progress = json.loads(_row(w.led, eid)["progress"])
     assert result["uncertain"] == 1
     assert progress["hold_reason"] == "send_outcome_unknown"
-    assert progress["hold_detail"] == "slack_api_channel_not_found"
-    assert "channel" in progress["hold_detail"] and "synthetic" not in json.dumps(progress)
+    assert progress["hold_detail"] == "slack_api_service_unavailable"
+    assert "service" in progress["hold_detail"] and "synthetic" not in json.dumps(progress)
+
+
+def test_text_only_slack_negative_ack_retries_instead_of_unknown_hold(text_world, monkeypatch):
+    w = text_world
+    eid = w.led.outbox_add("run_failed", None, {})
+
+    def child(argv, **kwargs):
+        return SimpleNamespace(returncode=1, stdout=json.dumps(
+            {"error": "Slack API error: channel_not_found"}), stderr="")
+
+    monkeypatch.setattr(notify_sender.subprocess, "run", child)
+    result = notify_flush.flush(w.led)
+    row = _row(w.led, eid)
+    progress = json.loads(row["progress"] or "{}")
+    assert result["failed"] == 1 and result.get("uncertain", 0) == 0
+    assert row["state"] == "failed" and row["next_try"] is not None
+    assert "hold_reason" not in progress
 
 
 @pytest.mark.parametrize("phase", ["restored", "awaiting_consent", "corrupt"])

@@ -4,7 +4,7 @@ from __future__ import annotations
 import notify_sender
 
 
-# Direct-sender codes (exit 75) that prove nothing was accepted AND name a
+# Send-failure codes that prove nothing was accepted AND name a
 # condition that heals on its own: connectivity/DNS/timeout before any post,
 # a busy local sender lock, or a platform rate limit. The standalone
 # Slack/Discord sender reports every not_sent outcome (including its
@@ -18,7 +18,8 @@ PRE_SEND_MAX_ATTEMPTS = 4
 
 _TRANSIENT_SEND_CODES = frozenset({
     "transport_unknown", "rate_limited", "sender_busy",
-    "delivery_not_accepted", "http_429", "slack_identity_unreachable",
+    "delivery_not_accepted", "http_429", "slack_api_rate_limited", "slack_api_ratelimited",
+    "slack_identity_unreachable",
     "discord_unreachable", "lineworks_token_unavailable",
     "slack_transport_not_sent",
     "slack_configuration_changed_restart_required", "channel_external_shared"})
