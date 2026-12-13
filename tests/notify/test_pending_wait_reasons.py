@@ -73,12 +73,14 @@ def test_reseat_keeps_existing_progress(led, before, kept):
 
 def _pending(led, kind="new_messages", payload=None, *, progress=None,
              updated_at=None, created_at=NOW, next_try=NOW):
+    led.db.commit()
     eid = led.outbox_add(kind, 1, payload or {"message_ids": [1]})
     led.db.execute(
         "UPDATE notify_outbox SET progress=?,updated_at=?,created_at=?,next_try=? "
         "WHERE event_id=?",
         (progress, updated_at if updated_at is not None else created_at,
          created_at, next_try, eid))
+    led.db.commit()
     return eid
 
 
