@@ -39,12 +39,11 @@ def test_create_read_and_day_scoping(db, patient):
 
 def test_validation_and_version_conflict(db, patient):
     actor, pid = patient
-    with pytest.raises(ValueError, match="invalid_fields"):
-        exceptions.create_tx(db, pid, {"started_on": "1/1", "note": ""}, actor=actor)
-    with pytest.raises(ValueError, match="invalid_fields"):
-        exceptions.create_tx(db, pid, {"started_on": "2026-01-01", "ended_on": "2025-12-31"}, actor=actor)
-    with pytest.raises(ValueError, match="invalid_fields"):
-        exceptions.create_tx(db, pid, {"started_on": "2026-01-01", "unknown": 1}, actor=actor)
+    for bad in ({"started_on": "1/1", "note": ""}, {"started_on": "2026-01-01", "ended_on": "2025-12-31"},
+                {"started_on": "2026-01-01", "unknown": 1}):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            with homecare_store.transaction(db):
+                exceptions.create_tx(db, pid, bad, actor=actor)
     with homecare_store.transaction(db):
         first = exceptions.create_tx(db, pid, {"started_on": "2026-01-01"}, actor=actor)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):

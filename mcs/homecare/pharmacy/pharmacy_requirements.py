@@ -60,6 +60,8 @@ def building_candidates(db, patient_id):
 
 def confirm_building_tx(db, patient_a, patient_b, same_building, note, *, actor, expected_version=None):
     """A human's answer to a same-building possibility; only people decide, and the decision can change."""
+    if not db.in_transaction:
+        raise RuntimeError("requirement write outside transaction")
     import datetime
     if type(same_building) is not bool:
         raise records.InvalidFields(["same_building"])

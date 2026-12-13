@@ -136,6 +136,8 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
 
     ``admin``/``resident`` come from the server-side actor context, never from the request body.
     """
+    if not db.in_transaction:
+        raise RuntimeError("settings write outside transaction")
     if not isinstance(reason, str) or not reason.strip():
         raise ValueError("reason_required")
     if not isinstance(changes, list) or not changes or len(changes) > 50:

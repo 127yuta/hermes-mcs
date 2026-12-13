@@ -53,9 +53,11 @@ def test_reject_reasons_and_no_revival(world):
         made = suggestions.propose_tx(db, "absence", pid, {"op": "x", "body": {}}, {"q": 1}, KEY, actor=actor)
     sid = made["record"]["suggestion_id"]
     with pytest.raises(Exception):
-        suggestions.decide_tx(db, sid, "rejected", expected_version=1, actor=actor, reason="bad")
-    decided = suggestions.decide_tx(db, sid, "rejected", expected_version=1, actor=actor,
-                                    reason="incorrect", note="合成の確認")
+        with homecare_store.transaction(db):
+            suggestions.decide_tx(db, sid, "rejected", expected_version=1, actor=actor, reason="bad")
+    with homecare_store.transaction(db):
+        decided = suggestions.decide_tx(db, sid, "rejected", expected_version=1, actor=actor,
+                                        reason="incorrect", note="合成の確認")
     assert decided["status"] == "rejected"
     # 不採用のあと同じ鍵では再び作らない
     with homecare_store.transaction(db):
@@ -64,7 +66,8 @@ def test_reject_reasons_and_no_revival(world):
     assert suggestions.pending(db, patient_id=pid) == []
     # 決めた候補は二度と決められない
     with pytest.raises(Exception):
-        suggestions.decide_tx(db, sid, "adopted", expected_version=2, actor=actor)
+        with homecare_store.transaction(db):
+            suggestions.decide_tx(db, sid, "adopted", expected_version=2, actor=actor)
 
 
 def test_accept_runs_target_op_in_same_entry(world):

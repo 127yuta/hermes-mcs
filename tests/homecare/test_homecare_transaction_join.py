@@ -83,3 +83,20 @@ def test_a_joining_write_alone_still_commits_on_its_own(db):
     """Without an outer transaction the same callee is the outermost and commits normally."""
     _write_staff(db, "合成 単独")
     assert _staff_count(db) == 1
+
+
+def test_per_row_writes_split_failures_from_successes_when_the_caller_separates_transactions(db):
+    """The no-SAVEPOINT contract: a per-row ingest opens one transaction per row, so a bad row
+    rolls back alone and the rows before and after it still commit."""
+    written = []
+    for index, fail in enumerate((False, True, False)):
+        try:
+            with transaction(db):
+                _insert_staff(db, f"合成 行{index}")
+                if fail:
+                    raise ValueError("合成の行の失敗")
+            written.append(index)
+        except ValueError:
+            pass
+    assert written == [0, 2]
+    assert _staff_count(db) == 2

@@ -144,6 +144,8 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
 
 def confirm_tx(db, registry, proposal, *, actor, request_key=None):
     """Write the proposal as planned visits in one batch (#693); one failure rolls back every visit."""
+    if not db.in_transaction:
+        raise RuntimeError("proposal write outside transaction")
     operations = [{"op": "create", "values": {"patient_id": item["patient_id"], "staff_id": proposal["staff_id"],
                                               "kind": proposal["kind"], "visit_date": proposal["day"],
                                               "start_time": item["start_time"]}}

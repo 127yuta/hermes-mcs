@@ -64,6 +64,8 @@ def _insert_tx(db, row, digest, *, reverses, actor):
 def record_tx(db, registry, values, *, actor):
     """Record one handover of the recipient's schedule as it stands now: the hash is always the server's summary
     of the current rows, never one the client sends."""
+    if not db.in_transaction:
+        raise RuntimeError("handover write outside transaction")
     records.require_actor(db, actor)
     row = _clean(values)
     if db.execute(_RECIPIENTS[row["recipient_type"]], (row["recipient_id"],)).fetchone() is None:
@@ -81,6 +83,8 @@ def record(db, registry, values, *, actor):
 def reverse_tx(db, handover_id, *, actor):
     """Correct a mistaken record with a reversal row; the original stays. A record is reversed once, and a
     reversal row itself is never reversed."""
+    if not db.in_transaction:
+        raise RuntimeError("handover write outside transaction")
     records.require_actor(db, actor)
     row = db.execute("SELECT * FROM schedule_handovers WHERE handover_id=?", (handover_id,)).fetchone()
     if row is None:

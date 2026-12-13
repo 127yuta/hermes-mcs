@@ -78,6 +78,8 @@ def create_tx(db, values, *, actor):
 
 def update_tx(db, plan_id, values, *, expected_version, actor):
     """Edit a draft's fields. Confirmed plans are revised with revise_tx so the confirmed text never drifts."""
+    if not db.in_transaction:
+        raise RuntimeError("care plan write outside transaction")
     row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
@@ -95,6 +97,8 @@ def update_tx(db, plan_id, values, *, expected_version, actor):
 
 def confirm_tx(db, registry, plan_id, *, expected_version, actor):
     """Confirm a draft or a revision: pharmacists only. The whole snapshot is appended to the revisions."""
+    if not db.in_transaction:
+        raise RuntimeError("care plan write outside transaction")
     require_pharmacist(db, actor, registry)
     row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
     if row is None:
@@ -116,6 +120,8 @@ def revise_tx(db, plan_id, values, *, expected_version, actor):
     """Start a revision of a confirmed plan: fields change and the plan goes back to draft until confirmed.
 
     Draft input is open to clerical staff; only the confirm is pharmacist-only."""
+    if not db.in_transaction:
+        raise RuntimeError("care plan write outside transaction")
     row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")

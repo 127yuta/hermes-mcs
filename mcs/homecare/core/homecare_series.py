@@ -105,6 +105,8 @@ def of_patient(db, patient_id):
 
 
 def create_tx(db, registry, values, *, actor):
+    if not db.in_transaction:
+        raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
     cleaned = _clean(values)
     patient_id, kind, staff_id = values.get("patient_id"), values.get("kind"), values.get("staff_id")
@@ -125,6 +127,8 @@ def create_tx(db, registry, values, *, actor):
 def update_tx(db, registry, series_id, values, *, expected_version, actor):
     """Edit the rule; future planned visits the series wrote and nobody touched since move with it. Past, done,
     cancelled or hand-edited visits never change (#441 acceptance: 過去実績保護)."""
+    if not db.in_transaction:
+        raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -172,6 +176,8 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
 def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=True):
     """Stop the series; the past stays exactly as it happened. Future planned visits are cancelled
     in one batch unless told otherwise, so stopping never silently leaves orphans."""
+    if not db.in_transaction:
+        raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None:
@@ -204,6 +210,8 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None):
     feature's own cancel path is what closes them — a skipped generation would leave the absence
     invisible in the day board (owner decision recorded in #441).
     """
+    if not db.in_transaction:
+        raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None or row["stopped_at"] is not None:

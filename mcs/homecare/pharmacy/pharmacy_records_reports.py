@@ -67,6 +67,8 @@ def create_tx(db, values, *, actor):
 
 
 def update_tx(db, record_id, values, *, expected_version, actor):
+    if not db.in_transaction:
+        raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
     row = _record(db, record_id)
     if row["version"] != expected_version:
@@ -86,6 +88,8 @@ def update_tx(db, record_id, values, *, expected_version, actor):
 def confirm_tx(db, registry, record_id, *, expected_version, actor):
     """Confirm a draft: pharmacists only, and a patient-specific finding is required so the record
     is never boilerplate-only."""
+    if not db.in_transaction:
+        raise RuntimeError("record write outside transaction")
     require_pharmacist(db, actor, registry)
     row = _record(db, record_id)
     if row["version"] != expected_version:
@@ -104,6 +108,8 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor):
 def correct_tx(db, record_id, values, *, reason, expected_version, actor):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
+    if not db.in_transaction:
+        raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
     row = _record(db, record_id)
     if row["version"] != expected_version:
@@ -145,6 +151,8 @@ def revisions(db, record_id):
 
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor):
     """Draft a report from a confirmed record: the content snapshot is taken at confirmation time."""
+    if not db.in_transaction:
+        raise RuntimeError("report write outside transaction")
     bad = []
     if recipient_kind not in ("physician", "caremanager"):
         bad.append("recipient_kind")
@@ -169,6 +177,8 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
 
 
 def confirm_report_tx(db, registry, report_id, *, expected_version, actor):
+    if not db.in_transaction:
+        raise RuntimeError("report write outside transaction")
     require_pharmacist(db, actor, registry)
     row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
     if row is None:
@@ -186,6 +196,8 @@ def confirm_report_tx(db, registry, report_id, *, expected_version, actor):
 
 def record_provided_tx(db, report_id, values, *, expected_version, actor):
     """The fact of provision: method and day. Sending itself is done by people — never 'received' or 'read'."""
+    if not db.in_transaction:
+        raise RuntimeError("report write outside transaction")
     row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")

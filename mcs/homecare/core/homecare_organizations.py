@@ -145,6 +145,8 @@ def link_tx(db, values, *, actor):
 
 
 def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
+    if not db.in_transaction:
+        raise RuntimeError("organization link write outside transaction")
     records.require_actor(db, actor)
     row = db.execute("SELECT * FROM patient_organizations WHERE link_id=?", (link_id,)).fetchone()
     if row is None:

@@ -78,6 +78,8 @@ def _with_staff(db, row):
 
 
 def create_tx(db, registry, patient_id, values, *, actor):
+    if not db.in_transaction:
+        raise RuntimeError("meeting write outside transaction")
     if not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone():
         raise ValueError("not_found")
     row = _clean(db, registry, values)
@@ -105,6 +107,8 @@ def create_tx(db, registry, patient_id, values, *, actor):
 
 
 def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
+    if not db.in_transaction:
+        raise RuntimeError("meeting write outside transaction")
     before = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
     if before is None:
         raise ValueError("not_found")
@@ -152,6 +156,8 @@ def staff_busy_rows(db, staff_id, day):
 
 def transfer_discharge_tx(db, meeting_id, *, expected_version, actor):
     """Move the decided discharge day onto the patient's open hospital stay — a person's confirm, never automatic."""
+    if not db.in_transaction:
+        raise RuntimeError("meeting write outside transaction")
     meeting = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
     if meeting is None:
         raise ValueError("not_found")
@@ -174,6 +180,8 @@ def transfer_discharge_tx(db, meeting_id, *, expected_version, actor):
 
 def transfer_first_visit_tx(db, registry, meeting_id, values, *, expected_version, actor):
     """Create the first visit decided at the conference through the visit write path, inside the caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("meeting write outside transaction")
     meeting = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
     if meeting is None:
         raise ValueError("not_found")

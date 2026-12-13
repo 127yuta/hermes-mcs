@@ -20,6 +20,8 @@ def all_staff(db):
 
 def set_tx(db, staff_id, values, *, expected_version, actor):
     """Write one member's availability; the unsaved row is version 0 like the settings."""
+    if not db.in_transaction:
+        raise RuntimeError("availability write outside transaction")
     records.require_actor(db, actor)
     if not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
         raise ValueError("not_found")

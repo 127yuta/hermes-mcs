@@ -50,8 +50,10 @@
 
 - 外側は従来どおり `with homecare_store.transaction(db)` を開き、内側を呼ぶ。画面からの呼び方と戻り値は変えない。
 - 内側は名前の末尾を `_tx` とし、`db.in_transaction` を確認してから、入力検査・実行者確認・`expected_version`・書込み・監査までを行う。外側は内側を呼ぶだけで、入力検査を外側にだけ置かない。
-- 現時点でこの形を満たすのは職員・患者（`homecare_records`）、ケアチーム（`homecare_team`）、処方（`pharmacy_prescriptions`）、対応付け（`homecare_links`）、一括の訪問（`homecare_visit_batches`）の内側である。訪問（`homecare_visits`）・職員の予定（`homecare_schedule`）・施設（`homecare_facilities`）の内側は、値がJSONオブジェクトかなど入力検査の一部をまだ外側に残している。
+- 公開の `_tx` はすべて `db.in_transaction` を確認し、トランザクションの外では書く前に失敗する。入力検査は型の簡易検査も含めて内側に置き、外側は内側を呼ぶだけである。施設（`homecare_facilities`）の更新系のように内側を持たない書込みは、外側の `with transaction(db)` の中に検査と書込みを同居させる従来の形で、束ねる使い方はしない。
+- `transaction()` は既存のトランザクションへ暗黙に join する明示設計である。commit・rollback は最外側だけが行い、内側の失敗は全体を巻き戻す。呼び出し側からは、自分が開いた `with transaction(db)` のブロックが巻き戻しの境界である。この仕様は `tests/homecare/test_homecare_transaction_join.py` が直接固定する。
 - 束ねる側は通信・ファイル解析・長い計算をトランザクションの外で済ませ、中では書込みだけを行う。入れ子の SAVEPOINT は使わず、1件ごとに分けるべき処理は束ねる側がトランザクションを分ける。
+- ロックを持つ時間の目安: トランザクションの中は台帳への書込みとその検査だけなので1件あたりミリ秒の級であり、通信・ファイル解析・OCR・長い計算を入れてはいけない。1回に束ねる件数の目安は200件までとし、それを超える処理は入院・休止の予定の取消しと同じく200件ごとの塊に分けて、塊の途中で失敗したときは全体を書かずに止まる形にする。
 
 ## 検証
 

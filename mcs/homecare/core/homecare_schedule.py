@@ -69,6 +69,8 @@ def create_tx(db, registry, values, *, actor):
     """The checked staff-event creation inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("staff event write outside transaction")
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     records.require_actor(db, actor)
     row = _clean(db, registry, values)
     now = time.time()
@@ -80,8 +82,6 @@ def create_tx(db, registry, values, *, actor):
 
 
 def create(db, registry, values, *, actor):
-    if not isinstance(values, dict):
-        raise records.InvalidFields(["values"])
     with homecare_store.transaction(db):
         return create_tx(db, registry, values, actor=actor)
 
@@ -90,7 +90,7 @@ def update_tx(db, registry, event_id, values, *, expected_version, actor):
     """The checked staff-event update inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("staff event write outside transaction")
-    if type(expected_version) is not int:
+    if not isinstance(values, dict) or type(expected_version) is not int:
         raise records.InvalidFields(["values"])
     records.require_actor(db, actor)
     before = event(db, event_id)
@@ -106,8 +106,6 @@ def update_tx(db, registry, event_id, values, *, expected_version, actor):
 
 
 def update(db, registry, event_id, values, *, expected_version, actor):
-    if not isinstance(values, dict):
-        raise records.InvalidFields(["values"])
     with homecare_store.transaction(db):
         return update_tx(db, registry, event_id, values, expected_version=expected_version, actor=actor)
 

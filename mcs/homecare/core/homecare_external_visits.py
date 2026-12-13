@@ -57,6 +57,8 @@ def _clean(values):
 
 
 def create_tx(db, values, *, actor):
+    if not db.in_transaction:
+        raise RuntimeError("external visit write outside transaction")
     row = _clean(values)
     db.execute(
         "INSERT INTO external_visits(patient_id,facility_id,organization_id,kind,rule,weekday,start_date,end_date,"
@@ -71,6 +73,8 @@ def create_tx(db, values, *, actor):
 
 
 def update_tx(db, external_id, values, *, expected_version, actor):
+    if not db.in_transaction:
+        raise RuntimeError("external visit write outside transaction")
     before = db.execute("SELECT * FROM external_visits WHERE external_id=?", (external_id,)).fetchone()
     if before is None:
         raise ValueError("not_found")

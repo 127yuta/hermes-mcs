@@ -25,6 +25,8 @@ def _json(value, field, limit=8000):
 
 def propose_tx(db, kind, patient_id, payload, evidence, dedupe_key, *, mechanism="", actor=None):
     """Offer a candidate; an existing dedupe key returns the stored row unchanged (never revived, never duplicated)."""
+    if not db.in_transaction:
+        raise RuntimeError("suggestion write outside transaction")
     if not isinstance(kind, str) or not 1 <= len(kind) <= 60:
         raise records.InvalidFields(["kind"])
     if patient_id is not None and type(patient_id) is not int:
@@ -74,6 +76,8 @@ def pending(db, *, patient_id=None, kind=None, limit=100):
 
 def decide_tx(db, suggestion_id, status, *, expected_version, actor, reason="", note="", adopted_record=None):
     """The only state change a candidate allows; the trigger keeps the content itself fixed."""
+    if not db.in_transaction:
+        raise RuntimeError("suggestion write outside transaction")
     row = _row(db, suggestion_id)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")

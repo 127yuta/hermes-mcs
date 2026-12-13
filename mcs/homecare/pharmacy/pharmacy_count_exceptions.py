@@ -58,6 +58,8 @@ def on_day_of(db, patient_ids, day):
 
 
 def create_tx(db, patient_id, values, *, actor):
+    if not db.in_transaction:
+        raise RuntimeError("count exception write outside transaction")
     require_actor(db, actor)
     cleaned = _clean(values)
     if type(patient_id) is not int or db.execute(
@@ -72,6 +74,8 @@ def create_tx(db, patient_id, values, *, actor):
 
 
 def update_tx(db, exception_id, values, *, expected_version, actor):
+    if not db.in_transaction:
+        raise RuntimeError("count exception write outside transaction")
     require_actor(db, actor)
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
@@ -88,6 +92,8 @@ def update_tx(db, exception_id, values, *, expected_version, actor):
 
 def end_tx(db, exception_id, ended_on, *, expected_version, actor):
     """Close the period; reopening is a new row, so the history of the flag is never rewritten."""
+    if not db.in_transaction:
+        raise RuntimeError("count exception write outside transaction")
     require_actor(db, actor)
     row = _row(db, exception_id)
     if row["version"] != expected_version:

@@ -14,6 +14,8 @@ def of_patient(db, patient_id):
 
 
 def set_tx(db, patient_id, values, *, expected_version, actor):
+    if not db.in_transaction:
+        raise RuntimeError("preference write outside transaction")
     records.require_actor(db, actor)
     if not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone():
         raise ValueError("not_found")
