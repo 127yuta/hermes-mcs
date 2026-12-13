@@ -648,10 +648,11 @@ def incomplete_parts_breakdown_health(db, parts, active_rows, cfg, now, seconds=
     """Counts only: active unfinished parts by fixed code and applicable recovery plan.
 
     Classifies ``active_rows``, the rows the verdict's own read counted, so the
-    unfinished-part scan and tracking-ack reproof are not repeated here. Runs
-    in its own bounded window after every other observation and never changes
-    the incomplete-part verdict. Omitted when the measured report is not
-    current or has no active unknown/not_sent/held part; a stopped read is
+    unfinished-part scan and tracking-ack reproof are not repeated here. In
+    the health report this runs last, using at most one second of the remaining
+    observation budget. It never changes the incomplete-part verdict.
+    Omitted when the measured report is not current or has no active
+    unknown/not_sent/held part; a stopped read is
     'unknown' with no counts, never zero."""
     import notify_recovery_breakdown
     active = parts.get("active_by_state") if parts.get("status") == "recorded" else None
