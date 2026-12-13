@@ -40,6 +40,7 @@ def _snapshot(db):
 
 
 def _event(led, kind, pid, payload):
+    led.db.commit()
     eid = led.outbox_add(kind, pid, payload)
     led.db.execute("UPDATE notify_outbox SET route='interactive',next_try=?,progress='{}' "
                    "WHERE event_id=?", (NOW, eid))

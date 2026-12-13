@@ -407,6 +407,7 @@ def test_degraded_producer_keeps_live_reply_from_mixed_history_origin(tmp_path, 
         scfg = semantic_policy.semantic_config(cfg)[0]
         # Existing bootstrap intents would otherwise produce another notice.
         db.db.execute("UPDATE notify_outbox SET state='suppressed'")
+        db.db.commit()
         source = db.outbox_add("new_messages", 1, {"message_ids": [1,2]})
         db.db.execute("UPDATE notify_outbox SET created_at=0 WHERE event_id=?", (source,))
         db.db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES(1,'capture',?,0) "

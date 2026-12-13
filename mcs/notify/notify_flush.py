@@ -116,6 +116,7 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
                 # would leave both the old intent and the rescue live,
                 # sending the same members twice
                 with ledger.db:
+                    ledger.db.execute("BEGIN IMMEDIATE")
                     if ev["kind"] == "new_messages":
                         # a held new_messages intent strands its ids the
                         # same way — notified_at was already consumed, so

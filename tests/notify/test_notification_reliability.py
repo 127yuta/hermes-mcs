@@ -215,7 +215,7 @@ def test_restore_marker_holds_content_but_allows_existing_alerts(text_world, mon
     w = text_world
     kinds = ["new_messages", "signal", "attachment_followup", "semantic_notice",
              "future_content", *sorted(notify_sender.SYSTEM_ALERT_KINDS)]
-    ids = {kind: w.led.outbox_add_tx(kind, None, {}, route="text") for kind in kinds}
+    ids = {kind: w.led.outbox_add(kind, None, {}, route="text") for kind in kinds}
     # The semantic marker also binds a real arrival even when this restore
     # test stubs the rest of the semantic formatting/gate pipeline.
     w.led.db.execute('UPDATE notify_outbox SET project_id=1,payload=? WHERE event_id=?',
@@ -252,8 +252,7 @@ def test_restore_marker_holds_content_but_allows_existing_alerts(text_world, mon
 
 def test_reconcile_retains_unverifiable_text_after_marker_clears(text_world):
     w = text_world
-    eid = w.led.outbox_add_tx("new_messages", None, {"message_ids": [1]}, route="text")
-    w.led.db.commit()
+    eid = w.led.outbox_add("new_messages", None, {"message_ids": [1]}, route="text")
     notify_spool.mark_restored(str(w.data))
     result = notify_reconcile.reconcile_after_restore(w.led, {})
     row = _row(w.led, eid)
@@ -274,11 +273,11 @@ def test_reconcile_retains_unverifiable_text_after_marker_clears(text_world):
 
 def test_events_created_after_the_restore_point_wait_instead_of_quarantine(text_world):
     w = text_world
-    before = w.led.outbox_add_tx("new_messages", None, {"message_ids": [1]}, route="text")
-    w.led.db.commit()
+    before = w.led.outbox_add("new_messages", None, {"message_ids": [1]}, route="text")
     notify_spool.mark_restored(str(w.data), now=1000.0)
     w.led.db.execute("UPDATE notify_outbox SET created_at=999.0 WHERE event_id=?", (before,))
-    after = w.led.outbox_add_tx("new_messages", None, {"message_ids": [2]}, route="text")
+    w.led.db.commit()
+    after = w.led.outbox_add("new_messages", None, {"message_ids": [2]}, route="text")
     w.led.db.execute("UPDATE notify_outbox SET created_at=1001.0 WHERE event_id=?", (after,))
     w.led.db.commit()
     result = notify_reconcile.reconcile_after_restore(w.led, {})
@@ -288,8 +287,7 @@ def test_events_created_after_the_restore_point_wait_instead_of_quarantine(text_
 
 def test_consent_reconcile_does_not_quarantine_or_clear_marker(text_world):
     w = text_world
-    eid = w.led.outbox_add_tx("new_messages", None, {"message_ids": [1]}, route="text")
-    w.led.db.commit()
+    eid = w.led.outbox_add("new_messages", None, {"message_ids": [1]}, route="text")
     notify_spool.mark_restored(str(w.data), phase="awaiting_consent")
     result = notify_reconcile.reconcile_after_restore(w.led, {})
     assert result["skipped"] == "awaiting_consent"
@@ -299,7 +297,7 @@ def test_consent_reconcile_does_not_quarantine_or_clear_marker(text_world):
 
 def test_corrupt_receipt_keeps_evidence_and_cannot_be_rescued(text_world):
     w = text_world
-    eid = w.led.outbox_add_tx(
+    eid = w.led.outbox_add(
         "new_messages", None, {"message_ids": [1]}, route="text")
     w.led.db.execute("UPDATE notify_outbox SET progress='[]' WHERE event_id=?", (eid,))
     w.led.db.commit()
@@ -316,8 +314,7 @@ def test_corrupt_receipt_keeps_evidence_and_cannot_be_rescued(text_world):
 
 def test_reconcile_receipt_failure_keeps_restore_gate(text_world, monkeypatch):
     w = text_world
-    eid = w.led.outbox_add_tx("new_messages", None, {}, route="text")
-    w.led.db.commit()
+    eid = w.led.outbox_add("new_messages", None, {}, route="text")
     notify_spool.mark_restored(str(w.data))
 
     def fail(*args):
@@ -338,9 +335,8 @@ def test_reconcile_receipt_failure_keeps_restore_gate(text_world, monkeypatch):
 def test_restore_marker_defers_content_and_run_failed_but_other_alerts_send(
         text_world, monkeypatch, kind, expected):
     w = text_world
-    content = [w.led.outbox_add_tx("new_messages", None, {}, route="text") for _ in range(12)]
-    alert = w.led.outbox_add_tx(kind, None, {}, route="text")
-    w.led.db.commit()
+    content = [w.led.outbox_add("new_messages", None, {}, route="text") for _ in range(12)]
+    alert = w.led.outbox_add(kind, None, {}, route="text")
     notify_spool.mark_restored(str(w.data))
     notify_flush.flush(w.led)
     assert _row(w.led, content[0])["attempts"] == 0
@@ -361,11 +357,11 @@ def test_restore_marker_defers_content_and_run_failed_but_other_alerts_send(
 def test_reconcile_quarantines_prerestore_run_failed_and_it_becomes_retirable(text_world):
     import notification_cancel
     w = text_world
-    old = w.led.outbox_add_tx("run_failed", None, {"code": "synthetic"}, route="text")
+    old = w.led.outbox_add("run_failed", None, {"code": "synthetic"}, route="text")
     w.led.db.execute("UPDATE notify_outbox SET created_at=999.0 WHERE event_id=?", (old,))
     w.led.db.commit()
     notify_spool.mark_restored(str(w.data), now=1000.0)
-    fresh = w.led.outbox_add_tx("run_failed", None, {"code": "synthetic2"}, route="text")
+    fresh = w.led.outbox_add("run_failed", None, {"code": "synthetic2"}, route="text")
     w.led.db.execute("UPDATE notify_outbox SET created_at=1001.0 WHERE event_id=?", (fresh,))
     w.led.db.commit()
     notify_reconcile.reconcile_after_restore(w.led, {})
@@ -391,8 +387,7 @@ def test_reconcile_quarantines_prerestore_run_failed_and_it_becomes_retirable(te
 @pytest.mark.parametrize("kind", ["signal", "new_messages", "attachment_followup"])
 def test_unknown_send_outcome_is_held_before_format_for_every_kind(text_world, monkeypatch, kind):
     w = text_world
-    eid = w.led.outbox_add_tx(kind, None, {}, route="text")
-    w.led.db.commit()
+    eid = w.led.outbox_add(kind, None, {}, route="text")
     w.led.outbox_progress(eid, 0, [], "fp", 1)
 
     def stale(*args):
@@ -408,8 +403,7 @@ def test_unknown_send_outcome_is_held_before_format_for_every_kind(text_world, m
 
 def test_archived_event_with_unknown_send_outcome_is_held_not_suppressed(text_world, monkeypatch):
     w = text_world
-    eid = w.led.outbox_add_tx("signal", 1, {}, route="text")
-    w.led.db.commit()
+    eid = w.led.outbox_add("signal", 1, {}, route="text")
     w.led.outbox_progress(eid, 0, [], "fp", 1)
     monkeypatch.setattr(w.led, "is_archived", lambda pid: True)
     notify_flush.flush(w.led)

@@ -892,19 +892,20 @@ def reconcile_after_restore(ledger, cfg, now=None) -> dict:
     # mass_held counts only events this run moved out of pending
     if ((held and _hold_rows(db) > holds_before) or new_text_holds or parts_marked
             or mass_held):
-        ledger.outbox_add("update_notice", None, {
-            "notice_code": "delivery_reconcile_held",
-            "text": "[MCS] DB復元後の配送照合で未解決の配送があります"
-                    f"（card held={len(held)}件、part unknown={len(parts_held)}件、"
-                    f"part 要調査={len(parts_unresolvable)}件、"
-                    f"text held={len(text_held)}件、"
-                    f"未配送の操作通知 held={mass_held}件）。"
-                    "restore_reconcile.json を確認してください。"
-                    "カードは ops.card_resolve、スレッド・本文・添付は "
-                    "ops.card_part_resolve で確認・解除し、"
-                    "要調査の添付は送信記録と照合できないため ops.card_part_resolve では解除できず、"
-                    "送信先と通知ワーカーの記録の個別調査が必要です。"
-                    "text は個別の配送確認と復旧方針の判断が必要です。"})
-        cards.mark_snapshot_dirty(db)
-        db.commit()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            ledger.outbox_add_tx("update_notice", None, {
+                "notice_code": "delivery_reconcile_held",
+                "text": "[MCS] DB復元後の配送照合で未解決の配送があります"
+                        f"（card held={len(held)}件、part unknown={len(parts_held)}件、"
+                        f"part 要調査={len(parts_unresolvable)}件、"
+                        f"text held={len(text_held)}件、"
+                        f"未配送の操作通知 held={mass_held}件）。"
+                        "restore_reconcile.json を確認してください。"
+                        "カードは ops.card_resolve、スレッド・本文・添付は "
+                        "ops.card_part_resolve で確認・解除し、"
+                        "要調査の添付は送信記録と照合できないため ops.card_part_resolve では解除できず、"
+                        "送信先と通知ワーカーの記録の個別調査が必要です。"
+                        "text は個別の配送確認と復旧方針の判断が必要です。"})
+            cards.mark_snapshot_dirty(db)
     return receipt
