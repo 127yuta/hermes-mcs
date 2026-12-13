@@ -73,6 +73,7 @@ def test_health_groups_only_safe_held_reason_codes(tmp_path, monkeypatch, progre
             db.outbox_hold(eid)
             db.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?",
                           (progress, eid))
+            db.db.commit()
         # A reason on a pending event must not become held evidence.
         pending = db.outbox_add("run_failed", None, {})
         db.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?",
@@ -112,7 +113,7 @@ def test_health_retired_holds_preserve_live_reason_evidence(
                     "INSERT INTO notification_intent_batches("
                     "event_id,frozen_payload,payload_hash,route_epoch,transport,sealed_at) "
                     "VALUES(?,'{}','synthetic',1,?,1000)", (eid, transport))
-        db.db.commit()
+            db.db.commit()
         health = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok", cfg=cfg)
         assert health["notify"]["held"] == expected_held
         assert health["notify"]["retired_held"] == expected_retired

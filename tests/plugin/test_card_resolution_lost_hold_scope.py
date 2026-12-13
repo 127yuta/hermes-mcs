@@ -34,8 +34,7 @@ def _hold(world, **change):
 
 
 def _event(world, project_id):
-    with world.led.db:
-        return world.led.outbox_add_tx("new_messages", project_id, {"message_ids": [1]})
+    return world.led.outbox_add("new_messages", project_id, {"message_ids": [1]})
 
 
 def test_the_held_card_project_in_scope_resolves(world):
