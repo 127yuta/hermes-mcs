@@ -385,7 +385,8 @@ def test_summary_state_and_observed_edits_and_deletions(snapshot):
 
 def test_summary_empty_state_is_the_chat_card_reading():
     import notify_render
-    assert notify_render.SUMMARY_EMPTY_LABELS == {"failed": "作成失敗", "attention": "要確認", "pending": "処理待ち"}
+    assert notify_render.SUMMARY_EMPTY_LABELS == {"failed": "作成失敗", "attention": "要確認", "pending": "処理待ち",
+                                                "completeness": "抽出漏れの可能性"}
 
 
 @pytest.mark.parametrize("details,expected", [

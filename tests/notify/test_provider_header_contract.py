@@ -169,6 +169,24 @@ def _render_discord(spec):
 
 @pytest.mark.parametrize("render", [_render_slack, _render_lineworks, _render_discord],
                          ids=["slack", "lineworks", "discord"])
+def test_each_transport_renders_the_v5_progress_indicators(led, render):
+    import processing_route
+    from notify_testkit import _dispatch, _intent, _seed_thread, _spec as written_spec
+    from slack_testkit import SLACK
+
+    _seed_thread(led, mids=(100,))
+    _dispatch(led, _intent(led, payload={"message_ids": [100]}), SLACK)
+    spec = written_spec(led)
+    validate(spec)
+    header = spec["parts"]["containers"][1]
+    extraction = processing_route.extraction_progress_text(header["extraction_progress"])
+    context = processing_route.context_progress_text(header["context_progress"])
+    rendered = render(spec)
+    assert extraction in rendered and context in rendered
+
+
+@pytest.mark.parametrize("render", [_render_slack, _render_lineworks, _render_discord],
+                         ids=["slack", "lineworks", "discord"])
 @pytest.mark.parametrize("display_version,shown,hidden", [(3, "…", "⏳"), (4, "⏳", "…")])
 def test_each_transport_renders_the_pending_mark_of_the_sealed_display_version(
         render, display_version, shown, hidden):
