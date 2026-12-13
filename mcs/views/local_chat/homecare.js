@@ -2492,6 +2492,7 @@ function visitMoveWrap(visit, reload) {
   const dayInput = el("input"); dayInput.type = "date"; dayInput.value = visit.visit_date;
   const timeInput = el("input"); timeInput.type = "time"; timeInput.value = visit.start_time || "";
   const staffPick = el("select");
+  const none = el("option", "（担当なし）"); none.value = ""; staffPick.append(none);
   for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); staffPick.append(node);}
   if (visit.staff_id) staffPick.value = String(visit.staff_id);
   const slotsButton = el("button", "空きを検索", "btn"); slotsButton.type = "button";
@@ -2528,7 +2529,7 @@ function visitMoveWrap(visit, reload) {
     moveButton.disabled = true;
     try {
       const answer = await hcPost("visit.update", {id: visit.visit_id, expected_version: visit.version,
-        values: {visit_date: dayInput.value, start_time: timeInput.value || null, staff_id: Number(staffPick.value)}});
+        values: {visit_date: dayInput.value, start_time: timeInput.value || null, staff_id: staffPick.value ? Number(staffPick.value) : null}});
       state.textContent = "移しました。";
       const notes = (answer.warnings || []).map(w => el("p", w.label || w.code, "hc-caution"));
       if (notes.length) warningsBox.replaceChildren(...notes);
