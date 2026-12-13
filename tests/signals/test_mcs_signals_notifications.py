@@ -683,8 +683,8 @@ def test_held_single_signal_key_salvaged(led):
 
 
 def test_malformed_pending_digest_does_not_block_new_signal(led):
-    led.outbox_add_tx("signal", None,
-                      {"digest": True, "signal_keys": 7}, next_try=NOW + DAY)
+    led.outbox_add("signal", None,
+                   {"digest": True, "signal_keys": 7}, next_try=NOW + DAY)
     _req(led.db, "open", due="2026-09-10")
     result = _ev(led, cfg={"signals": {"notify": True}})
     assert result["notify_enqueued"] == 1
@@ -700,7 +700,7 @@ def test_sql_valid_unreadable_pending_digest_does_not_block_new_signal(led, cove
     assert led.db.execute("SELECT json_valid(?)", (raw,)).fetchone()[0] == 1
     with pytest.raises(ValueError):
         json.loads(raw)
-    old = led.outbox_add_tx("signal", None, {}, next_try=NOW + DAY)
+    old = led.outbox_add("signal", None, {}, next_try=NOW + DAY)
     led.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (raw, old))
     _req(led.db, "open", created=NOW - 40 * DAY)
     result = _ev(led, cfg={"signals": {"notify": True}})

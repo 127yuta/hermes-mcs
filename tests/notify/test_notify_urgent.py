@@ -466,8 +466,7 @@ def test_signal_text_warning_uses_current_urgency_not_frozen_modifier(world, llm
 
 def test_real_initial_sender_captures_ordinary_then_late_high_e1(world):
     store, cfg, clock, calls = world
-    with store.db:
-        base = store.outbox_add_tx("new_messages", 1, {"message_ids": [100]}, route="text")
+    base = store.outbox_add("new_messages", 1, {"message_ids": [100]}, route="text")
     assert notify_flush.flush(store)["sent"] == 1
     initial = notify_urgent._initial(store.db, base, 100)
     assert initial["urgency_source"] is None and initial["observed_at"] == NOW
@@ -500,11 +499,10 @@ def test_preexisting_text_e2_is_cancelled_at_send_time(world):
     store, _, _, calls = world
     aid = _fact(store, at=NOW - 3600)
     base = _base(store, interactive=False)
-    with store.db:
-        store.outbox_add_tx("urgent_notice", 1, {
-            "message_id": 100, "hash": f"{100:064x}", "stage": "E2:1",
-            "base_event_id": base, "urgency_artifact_id": aid, "shadow": False,
-        }, route="text")
+    store.outbox_add("urgent_notice", 1, {
+        "message_id": 100, "hash": f"{100:064x}", "stage": "E2:1",
+        "base_event_id": base, "urgency_artifact_id": aid, "shadow": False,
+    }, route="text")
     assert notify_flush.flush(store)["suppressed"] == 1
     assert not calls
 
@@ -512,8 +510,7 @@ def test_preexisting_text_e2_is_cancelled_at_send_time(world):
 def test_text_initial_render_and_urgency_witness_share_writer_snapshot(world, monkeypatch):
     store, cfg, clock, calls = world
     aid = _fact(store, urgency="routine", at=NOW - 1)
-    with store.db:
-        base = store.outbox_add_tx("new_messages", 1, {"message_ids": [100]}, route="text")
+    base = store.outbox_add("new_messages", 1, {"message_ids": [100]}, route="text")
     other = Ledger(store.db.execute("PRAGMA database_list").fetchone()["file"])
     other.db.execute("PRAGMA busy_timeout=0")
     original = notify_flush._format_event

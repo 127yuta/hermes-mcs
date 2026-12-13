@@ -184,9 +184,8 @@ def test_unavailable_text_window_cannot_hide_a_slack_arrival(tmp_path, monkeypat
     monkeypatch.setattr(run_check.time, "sleep", lambda _: None)
     with closing(Ledger(run_check.DB)) as store:
         store.ensure_patient(1)
-        with store.db:
-            for mid in range(1, 11):
-                store.outbox_add_tx("new_messages", 1, {"message_ids": [mid]}, route="text")
+        for mid in range(1, 11):
+            store.outbox_add("new_messages", 1, {"message_ids": [mid]}, route="text")
         # An unverified in-flight record must retain its original receipt and eligibility.
         store.outbox_progress(1, 0, [], "synthetic-fingerprint", sending=0)
         def old_rows():
