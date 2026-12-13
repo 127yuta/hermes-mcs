@@ -116,7 +116,8 @@ class _GuardedSession:
 
             yield SimpleNamespace(status=response.status, headers=response.headers,
                                   content_type=response.content_type,
-                                  read=read, text=text, json=parsed_json)
+                                  read=read, text=text, json=parsed_json,
+                                  raise_for_status=response.raise_for_status)
 
     def ws_connect(self, url, **kwargs):
         self._verify()
