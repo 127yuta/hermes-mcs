@@ -130,8 +130,10 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
             interrupted = ids[current]
             step = checked == expiry_dirty or interrupted in stalled
             if step:
-                # Advance past the first queued expiry too, so a slow rebuild can't pin it.
-                advance = 1 if ids[0] in expiry_dirty else current + 1
+                advance = current + 1
+                # Rotate queued rebuilds once no detail checks remain ahead.
+                if ids[0] in expiry_dirty and all(pid in expiry_dirty for pid in ids[advance:]):
+                    advance = 1
                 next_project_id = ids[advance % len(ids)]
             else:
                 next_project_id = interrupted

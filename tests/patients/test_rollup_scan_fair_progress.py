@@ -141,6 +141,46 @@ def test_slow_scan_and_rebuild_do_not_pin_first_expiry_candidate(ledger, monkeyp
     assert attempted == [2, 2, 3, 4] and rebuilt == 1
 
 
+@pytest.mark.parametrize(("patient_count", "slow_pid", "previously_stalled"), [
+    (3, 2, False),
+    (4, 3, True),
+])
+def test_expiry_at_front_does_not_rewind_cursor_after_timeout(
+        ledger, monkeypatch, patient_count, slow_pid, previously_stalled):
+    with ledger.db:
+        ledger.db.execute("DELETE FROM patients WHERE project_id>?", (patient_count,))
+    for pid in range(1, patient_count + 1):
+        ledger.artifact_add(rollup_builder.KIND, "{}", project_id=pid, meta={
+            inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+            "valid_until": 10 if pid == 1 else 20,
+        })
+    if previously_stalled:
+        ledger.artifact_add("patient_walk_cursor_v1", json.dumps({
+            "next": 1, "stalled": [[slow_pid, 1]],
+        }), meta={"stage": "rollup"})
+    clock, calls = [0], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+    following = slow_pid + 1
+
+    def scan_patient(_db, pid, _now, *, deadline):
+        calls.append(pid)
+        if pid == slow_pid:
+            clock[0] = deadline
+        return pid == following
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", scan_patient)
+    first = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+    assert calls == list(range(2, slow_pid + 1))
+    assert first.dirty == (1,) and first.interrupted == slow_pid
+    assert first.next_project_id == following and _cursor(ledger) == [following]
+
+    clock[0] = 0
+    calls.clear()
+    second = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+    assert calls[0] == following
+    assert second.dirty == (following, 1)
+
+
 def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledger, scan_clock):
     first = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
     assert scan_clock.calls == [1]
