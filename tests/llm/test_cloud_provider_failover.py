@@ -483,3 +483,86 @@ def test_a_distributed_send_reaches_the_assigned_provider(world, monkeypatch):
     assert received[0]["model"] == openai_client.MODEL
     reserve, = db.artifacts("cloud_usage_reserve")
     assert json.loads(reserve["meta"])["model"] == openai_client.MODEL
+def _anthropic_reply(received):
+    def request(self, method, body, timeout, **kwargs):
+        received.append(body)
+        return 200, {}, json.dumps({"model": body["model"], "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "{\"synthetic\":\"answer\"}"}],
+            "usage": {"input_tokens": 2, "output_tokens": 1}}).encode()
+    return request
+
+
+def _openai_reply(received):
+    def request(self, method, body, timeout, **kwargs):
+        received.append(body)
+        return 200, {}, json.dumps({"status": "completed", "model": body["model"], "service_tier": "default",
+            "output": [{"type": "message", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "{\"synthetic\":\"answer\"}"}]}],
+            "usage": {"input_tokens": 2, "output_tokens": 1, "total_tokens": 3,
+                      "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}}}).encode()
+    return request
+
+
+def _cloud_harness(world, monkeypatch):
+    from contextlib import nullcontext
+    import cloud_backlog
+    import cloud_inference
+    import anthropic_client
+    import openai_client
+    root, db = world
+    cfg = _cfg(root)
+    monkeypatch.setattr(cloud_policy, "send_route", lambda route: True)
+    monkeypatch.setattr(cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
+    monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: True)
+    monkeypatch.setattr(cloud_inference, "load_config", lambda: cfg)
+    anthropic_calls, openai_calls = [], []
+    monkeypatch.setattr(anthropic_client.AnthropicClient, "request", _anthropic_reply(anthropic_calls))
+    monkeypatch.setattr(openai_client.OpenAIClient, "request", _openai_reply(openai_calls))
+    key = next(str(n) for n in range(1, 400)
+               if cloud_profile_contract.distributed_provider(cfg, ("reextract", str(n))) == "openai")
+
+    def unit():
+        return cloud_inference.CloudInferenceUnit(db, cfg, route="reextract", project_id=1,
+            unit_key=key, deadline=time.monotonic() + 60, current=lambda: True,
+            dispatch=lambda fn, **_kw: fn(), input_binding="synthetic-input")
+    return db, cfg, key, unit, anthropic_calls, openai_calls
+
+
+def test_a_predistribution_answer_is_adopted_by_the_unit_its_key_now_assigns(world, monkeypatch):
+    """The pre-distribution regime sent every unit on the primary provider; a page whose key
+    now assigns to the alternate resumes that shape and adopts its paid answer -- no second
+    bill, no deadlock."""
+    import cloud_inference  # noqa: F401  (harness patches it)
+    db, cfg, key, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    state = {"distribute": False}
+    real = cloud_profile_contract.distributed_provider
+    monkeypatch.setattr(cloud_profile_contract, "distributed_provider",
+                        lambda cfg_, key_: real(cfg_, key_) if state["distribute"] else None)
+    first = unit()
+    assert first.pin is None and first.selection["provider"] == "anthropic"
+    response = first("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert response["status"] == 200 and len(anthropic_calls) == 1
+    state["distribute"] = True
+    assert cloud_profile_contract.distributed_provider(cfg, ("reextract", key)) == "openai"
+    resumed = unit()
+    assert resumed.pin is None and resumed.selection["provider"] == "anthropic"
+    answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert answer["reused_response"] is True and answer["text"] == "{\"synthetic\":\"answer\"}"
+    assert len(anthropic_calls) == 1 and not openai_calls
+
+
+def test_a_distributed_answer_is_adopted_while_its_provider_is_stopped(world, monkeypatch):
+    """A unit whose provider answered before a transient stop resumes the contract its paid
+    work belongs to: it still adopts the answer instead of failing over or re-buying."""
+    import cloud_inference  # noqa: F401  (harness patches it)
+    db, cfg, key, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    first = unit()
+    assert first.pin is not None and first.selection["provider"] == "openai"
+    response = first("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert response["status"] == 200 and len(openai_calls) == 1
+    _stop(db, "openai")
+    resumed = unit()
+    assert resumed.pin is not None and resumed.selection["provider"] == "openai"
+    answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert answer["reused_response"] is True and answer["text"] == "{\"synthetic\":\"answer\"}"
+    assert len(openai_calls) == 1 and not anthropic_calls

@@ -97,3 +97,62 @@ def test_contexts_built_before_the_change_stay_current_when_the_stand_in_takes_o
     assert _fresh(led)
     drain(runtime)
     assert len(cloud[0]) == sent and not local_calls
+
+def _chunks(led):
+    return [json.loads(row[0]) for row in led.db.execute(
+        "SELECT meta FROM artifacts WHERE kind=? ORDER BY artifact_id", (patient_context_refresh_state.CHUNK,))]
+
+
+def _scan_one_chunk(led, runtime, cloud):
+    for _ in range(30):
+        step_result = context_step(runtime)
+        if len(_chunks(led)) == 1:
+            return step_result
+    raise AssertionError("scan never wrote its first chunk")
+
+
+def test_a_scan_started_on_the_route_provider_never_moves_its_chunks_across(runtime, cloud, failover):
+    """A scan whose first chunk anthropic answered keeps scanning on anthropic while the
+    ordered read would fail over: chunk bindings never diverge, so the scan completes."""
+    led, clock, local_calls = runtime
+    clock.wall = priced_wall(stamp("2026-10-18T12:00:00"))
+    seed(led, body="生活環境: 完全合成の前半記録。\n\n【補足記録】\n" + "完全合成の後半記録です。" * 400)
+    _scan_one_chunk(led, runtime, cloud)
+    assert _chunks(led)[0]["provenance"]["backend"] == "anthropic"
+    failover[0] = True   # the ordered read now answers every new resolution with the stand-in
+    drain(runtime)
+    assert _fresh(led)
+    backends = {chunk["provenance"]["backend"] for chunk in _chunks(led)}
+    assert backends == {"anthropic"} and len(_chunks(led)) >= 2
+    assert not local_calls
+
+
+def test_a_scan_waits_when_the_provider_that_started_it_cannot_send(runtime, cloud, failover, monkeypatch):
+    """The scan in progress defers while its own provider's contract is stopped; it writes
+    nothing under the stand-in, and resumes once the contract is usable again."""
+    led, clock, local_calls = runtime
+    clock.wall = priced_wall(stamp("2026-10-18T12:00:00"))
+    seed(led, body="生活環境: 完全合成の前半記録。\n\n【補足記録】\n" + "完全合成の後半記録です。" * 400)
+    _scan_one_chunk(led, runtime, cloud)
+    failover[0] = True
+    original = cloud_profile_contract.resolve_contract
+    stopped = [True]
+
+    def resolve(cfg, pin, *, route, purpose, root=None, ledger=None, wait=True):
+        state = original(cfg, pin, route=route, purpose=purpose, root=root, ledger=ledger, wait=wait)
+        provider = next((contract.get("provider") for contract in pin.values()
+                         if isinstance(contract, dict)), None)
+        if stopped[0] and provider == "anthropic":
+            return state._replace(state="waiting", reason="circuit_open", selection=None)
+        return state
+    monkeypatch.setattr(cloud_profile_contract, "resolve_contract", resolve)
+    sent = len(cloud[0])
+    result = context_step(runtime)
+    assert result["status"] == "deferred"
+    assert result["reason"].startswith("patient_context_cloud_deferred:")
+    assert len(cloud[0]) == sent and len(_chunks(led)) == 1
+    stopped[0] = False
+    drain(runtime)
+    assert _fresh(led)
+    assert {chunk["provenance"]["backend"] for chunk in _chunks(led)} == {"anthropic"}
+    assert not local_calls

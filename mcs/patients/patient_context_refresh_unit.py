@@ -1,5 +1,6 @@
 """Hold one claimed patient context unit and decide how each of its inference steps reaches the cloud or local model."""
 import copy
+from contextlib import closing
 import json
 import re
 import sqlite3
@@ -76,7 +77,7 @@ class _Unit:
 
     def __init__(self, ledger, cfg, claim, *, now, workday_id, deadline, admit, complete, local_admit,
                  snapshot, frozen_scan_sig, meta, mode, off_reason, takeover, cloud_requested, quality_required,
-                 cloud_settings, cloud_selection, cloud_input):
+                 cloud_settings, cloud_selection, cloud_input, scan_pin=None):
         self.ledger = ledger
         self.cfg = cfg
         self.now = now
@@ -107,6 +108,7 @@ class _Unit:
         self.summary_input_key = (claim.generation_plan or {}).get('quality_input_key')
         self.cloud_settings = cloud_settings
         self.cloud_selection = cloud_selection
+        self.scan_pin = scan_pin
         self.result = None
         self.failure = None
         self.deferred_reason = None
@@ -395,7 +397,8 @@ class _Unit:
             message_id=mid, unit_key=unit_key, deadline=self.deadline,
             current=provider_current,
             dispatch=lambda fn, **kw: fn(), owner={"workday_id": self.workday_id, "source_sig": self.unit_sig()},
-            selection=self.cloud_selection, input_binding=self.scan_input if self.lane == "B" else self.cloud_input)
+            selection=self.cloud_selection, input_binding=self.scan_input if self.lane == "B" else self.cloud_input,
+            pin=self.scan_pin if self.lane == "B" else None)
 
     def guard_provider(self, unit):
         """Run the cloud unit's commit guard; the readiness state is not checked by it."""
@@ -723,6 +726,33 @@ class _Unit:
         return value
 
 
+def _stored_scan_provider(db, pid, contract, source_sigs):
+    """The provider whose contract answers this patient's scan in progress, or None.
+
+    Every chunk of a scan binds the backend that produced it, so a scan already started
+    resumes under the provider that answers its newest stored row (``sent_provider`` when
+    another provider stood in, else ``provider``): distribution and failover assign only
+    scans that never started. Local rows, completed scans and rows of a source whose
+    signature has since changed pin nothing."""
+    from inference_version import current_meta_pred
+    from mcs_util import loads_dict
+    with closing(db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
+                            + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+                            + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+                            "ORDER BY artifact_id DESC",
+                            (patient_context_refresh_state.SCAN, pid))) as rows:
+        for row in rows:
+            doc, meta = loads_dict(row[0]) or {}, loads_dict(row[1]) or {}
+            if doc.get("complete") or meta.get("contract") != contract:
+                continue
+            if meta.get("source_sig") not in source_sigs:
+                continue
+            answering = meta.get("sent_provider") or meta.get("provider")
+            if isinstance(answering, dict) and isinstance(answering.get("backend"), str):
+                return answering["backend"]
+    return None
+
+
 def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete, local_admit, role):
     """Read what a claimed unit runs under: its hydrated input, its cloud mode and its cloud profile.
 
@@ -775,10 +805,30 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         if cloud_settings is None:
             return None, {"status": "deferred", "done": 0,
                           "reason": "patient_context_cloud_deferred:profile_invalid", **stats}
+    scan_pin = None
+    if cloud_settings is not None and lane == "B":
+        scan_sigs = {context_plan.source_signature(source) for source in snapshot["sources"]}
+        scan_provider = _stored_scan_provider(ledger.db, pid, snapshot["contract"], scan_sigs)
+        if scan_provider is not None:
+            # A scan in progress resumes under the contract its paid chunks belong to; while
+            # that contract cannot send the scan waits, it never moves its chunks across providers.
+            scan_pin = cloud_profile_contract.route_contract(
+                cfg, {"provider": scan_provider}, route="patient_context", purpose="patient_context",
+                root=extract_llm.HOME)
+            state = (cloud_profile_contract.resolve_contract(
+                cfg, scan_pin, route="patient_context", purpose="patient_context",
+                root=extract_llm.HOME, ledger=ledger) if scan_pin is not None else None)
+            if state is None or state.state != "usable" or state.selection is None or state.settings is None:
+                return None, {"status": "deferred", "done": 0,
+                              "reason": "patient_context_cloud_deferred:"
+                                        + ((state.reason or state.state) if state is not None else "contract_gone"),
+                              **stats}
+            cloud_selection, cloud_settings = state.selection, state.settings
     cloud_input = (patient_context_refresh_state._cloud_input_binding(ledger.db, pid, snapshot)
                    if cloud_settings is not None and lane != "B" else None)
     return _Unit(ledger, cfg, claim, now=now, workday_id=workday_id, deadline=deadline, admit=admit,
                  complete=complete, local_admit=local_admit, snapshot=snapshot,
                  frozen_scan_sig=frozen_scan_sig, meta=meta, mode=mode, off_reason=off_reason, takeover=takeover,
                  cloud_requested=cloud_requested, quality_required=quality_required,
-                 cloud_settings=cloud_settings, cloud_selection=cloud_selection, cloud_input=cloud_input), None
+                 cloud_settings=cloud_settings, cloud_selection=cloud_selection, cloud_input=cloud_input,
+                 scan_pin=scan_pin), None
