@@ -61,10 +61,12 @@ def backfill_intent_keys_tx(db):
             "INSERT INTO notification_outbox_idempotency(dedupe_key,event_id) VALUES(?,?)",
             (key, row[0]))
     maximum = db.execute("SELECT COALESCE(MAX(event_id),?) FROM notify_outbox", (scanned,)).fetchone()[0]
-    db.execute(
-        "INSERT INTO notification_outbox_idempotency_scan(scan_id,last_event_id) VALUES(1,?) "
-        "ON CONFLICT(scan_id) DO UPDATE SET last_event_id=excluded.last_event_id",
-        (max(scanned, maximum),))
+    target = max(scanned, maximum)
+    if scan is None or target != scanned:
+        db.execute(
+            "INSERT INTO notification_outbox_idempotency_scan(scan_id,last_event_id) VALUES(1,?) "
+            "ON CONFLICT(scan_id) DO UPDATE SET last_event_id=excluded.last_event_id",
+            (target,))
 
 
 def insert_intent_once_tx(db, kind, project_id, payload, dedupe_key,
