@@ -2494,6 +2494,13 @@ function visitMoveWrap(visit, reload) {
   const staffPick = el("select");
   const none = el("option", "（担当なし）"); none.value = ""; staffPick.append(none);
   for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); staffPick.append(node);}
+  if (visit.staff_id && !hc.staff.some(s => s.active && String(s.staff_id) === String(visit.staff_id))) {
+    // 非稼働の職員が現在の担当でも、日付だけの移動で担当が消えないよう選択肢に残す
+    const held = hc.staff.find(s => String(s.staff_id) === String(visit.staff_id));
+    const node = el("option", held ? `${held.name}（非稼働）` : `職員 ${visit.staff_id}`);
+    node.value = String(visit.staff_id);
+    staffPick.append(node);
+  }
   if (visit.staff_id) staffPick.value = String(visit.staff_id);
   const slotsButton = el("button", "空きを検索", "btn"); slotsButton.type = "button";
   const checkButton = el("button", "警告を確かめる", "btn"); checkButton.type = "button";
