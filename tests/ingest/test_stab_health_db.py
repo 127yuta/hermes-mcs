@@ -67,6 +67,25 @@ def test_due_episode_ends_when_no_job_is_due(tmp_path, health_file):
     db.close()
 
 
+def test_user_facing_stall_carries_and_resets_its_own_episode(tmp_path, health_file):
+    db = _ledger(tmp_path)
+    now = time.time()
+    _sem_job(db, 1, next_try=now + 60, updated_at=now - 30)
+    db.db.execute("UPDATE fetch_jobs SET payload='{\"eligible\":true}' WHERE message_id=1")
+    _sem_job(db, 2, next_try=now, updated_at=now - 60, state="done")
+    marks = {}
+    assert health_report.backlog_stalls(db.db, ON, now, marks=marks) == []
+    assert marks["semantic_user_facing_due_since"] == now
+    health_file(stall_marks={"semantic_due_since": now - 8 * H,
+                             "semantic_user_facing_due_since": now - 7 * H})
+    assert health_report.backlog_stalls(db.db, ON, now, marks=marks) == ["semantic_user_facing_backlog_stalled"]
+    assert marks["semantic_user_facing_due_since"] == now - 7 * H
+    db.db.execute("UPDATE fetch_jobs SET next_try=? WHERE message_id=1", (now + H,))
+    assert health_report.backlog_stalls(db.db, ON, now, marks=marks) == []
+    assert marks["semantic_user_facing_due_since"] is None
+    db.close()
+
+
 def _legacy_extract(db, mid, *, exhausted):
     import extract_llm
     digest = db.db.execute("SELECT content_hash FROM messages WHERE message_id=?",

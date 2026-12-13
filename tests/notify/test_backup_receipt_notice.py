@@ -187,6 +187,43 @@ def test_flush_uses_system_outbox_without_direct_backup_send(led, tmp_path, monk
     assert "last_successful_run" not in sent[0]
 
 
+@pytest.mark.parametrize("hermes_available", [True, False])
+def test_backup_copy_without_system_target_is_suppressed(led, tmp_path, monkeypatch, hermes_available):
+    backup_receipt_notice.write_receipt_handoff(str(tmp_path), _receipt(tmp_path))
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_target": "discord:123"})
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda _: sys.executable if hermes_available
+                        else str(tmp_path / "missing-hermes"))
+    monkeypatch.setattr(notify_sender, "send", lambda *a, **k: pytest.fail("must not send"))
+
+    result = notify_flush.flush(led)
+
+    assert (result["failed"], result["skipped"], result["suppressed"]) == (0, 0, 1)
+    event = led.db.execute("SELECT state, attempts, next_try FROM notify_outbox "
+                           "WHERE kind='backup_receipt'").fetchone()
+    assert tuple(event) == ("suppressed", 0, None)
+    assert not led.outbox_due(10)
+
+
+@pytest.mark.parametrize("blocker", ["unreadable_config", "unverified_target", "unknown_send", "restore"])
+def test_backup_copy_is_not_suppressed_when_absence_or_nondelivery_is_unverified(led, tmp_path, monkeypatch, blocker):
+    cfg = {"notify_target": "slack:C12345678"}
+    event_id = led.outbox_add("backup_receipt", None, backup_receipt_notice.payload_from_receipt(_receipt(tmp_path)))
+    if blocker == "unreadable_config":
+        cfg = mcs_util.UnreadableConfig()
+    elif blocker == "unverified_target":
+        cfg["notify_system_target"] = cfg["notify_target"]
+    elif blocker == "unknown_send":
+        led.outbox_progress(event_id, 0, [], "synthetic", sending=0)
+    else:
+        import notify_spool
+        notify_spool.mark_restored(str(tmp_path))
+    monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda _: sys.executable)
+    monkeypatch.setattr(notify_sender, "send", lambda *a, **k: pytest.fail("must not send"))
+
+    assert notify_flush.flush(led)["suppressed"] == 0
+
+
 def test_same_day_backup_receipts_keep_each_sha_and_dedup_only_same_receipt(led, monkeypatch):
     receipts = [
         ("0" * 64, "snapshot-" + format(0, "032x") + ".mcsb"),

@@ -119,6 +119,25 @@ def cloud_stop_reason(db, cfg) -> str | None:
     return None if state in ("config_invalid", "off", "paused") else state
 
 
+def _semantic_stalled(db, now, *, enabled, carried_since, marks, mark, cohort_sql=""):
+    window = now - BACKLOG_STALL_S
+    due = enabled and db.execute(
+        "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
+        f"AND state='pending' AND next_try<=? {cohort_sql} LIMIT 1",
+        (now + DUE_SLACK_S,)).fetchone() is not None
+    due_since = carried_since(mark, due, now)
+    marks[mark] = due_since
+    return due and not db.execute(
+        "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
+        f"AND state='done' AND updated_at>=? {cohort_sql} LIMIT 1",
+        (window,)).fetchone() and (
+        (due_since is not None and due_since < window)
+        or db.execute(
+            "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
+            f"AND state='pending' AND next_try<=? AND updated_at<? {cohort_sql} LIMIT 1",
+            (now, window)).fetchone() is not None)
+
+
 def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = None,
                    observation: dict | None = None, checkpoint=None) -> list:
     """Degraded reasons for work that silently stopped moving. Each
@@ -139,6 +158,8 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
       (tracked across health writes, independent of updated_at: a
       drainer that only defers keeps refreshing updated_at), or a due
       pending job untouched for BACKLOG_STALL_S.
+    - semantic_user_facing_backlog_stalled: the same test and an independent
+      episode for jobs eligible to notify, ignoring reprocess-only progress.
     ``marks`` receives the episode start times carried in health.json;
     ``carried_since(key, active, now)`` reads them back (health_report owns that file).
     - extract_backlog_stalled: legacy extraction admitting (fact_source
@@ -151,6 +172,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
     import notify_spool
     import semantic_policy
     from extraction_predicates import current_v4_id
+    from semantic_due_selection import _ARRIVAL_FIRST_SQL
 
     def _phase(name):
         # Phase transitions double as observation checkpoints: non-SQL work
@@ -266,22 +288,14 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
     # Semantic jobs nobody reads stay queued unrun: they are not a stalled backlog.
     sem_on = semantic_policy.primary_verdicts_consumed(scfg)
     _phase("semantic_backlog")
-    due = sem_on and db.execute(
-        "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-        "AND state='pending' AND next_try<=? LIMIT 1",
-        (now + DUE_SLACK_S,)).fetchone() is not None
-    due_since = carried_since("semantic_due_since", due, now)
-    marks["semantic_due_since"] = due_since
-    if due and not db.execute(
-            "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-            "AND state='done' AND updated_at>=? LIMIT 1",
-            (window,)).fetchone() and (
-            (due_since is not None and due_since < window)
-            or db.execute(
-                "SELECT 1 FROM fetch_jobs WHERE kind='semantic' "
-                "AND state='pending' AND next_try<=? AND updated_at<? LIMIT 1",
-                (now, window)).fetchone()):
+    if _semantic_stalled(db, now, enabled=sem_on, carried_since=carried_since,
+                         marks=marks, mark="semantic_due_since"):
         reasons.append("semantic_backlog_stalled")
+    _phase("semantic_user_facing_backlog")
+    if _semantic_stalled(db, now, enabled=sem_on, carried_since=carried_since,
+                         marks=marks, mark="semantic_user_facing_due_since",
+                         cohort_sql=f"AND ({_ARRIVAL_FIRST_SQL})=0"):
+        reasons.append("semantic_user_facing_backlog_stalled")
     if scfg["fact_source"] != "canonical":
         _phase("extract_backlog")
         newest = db.execute(

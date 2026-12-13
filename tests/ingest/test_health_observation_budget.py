@@ -771,6 +771,30 @@ def _semantic_job(db, mid, payload):
         (mid, payload, NOW - 7 * 3600, NOW - 7 * 3600, NOW - 7 * 3600))
 
 
+@pytest.mark.parametrize("pending_payload,done_payload,expected", [
+    ('{"eligible":true}', '{"eligible":true}', []),
+    ('{"eligible":true}', '{"reprocess_only":true,"notification_free":true}',
+     ["semantic_user_facing_backlog_stalled"]),
+    ('{"eligible":true}', None, ["semantic_backlog_stalled", "semantic_user_facing_backlog_stalled"]),
+    ('{"eligible":true,"reprocess_only":true,"notification_free":true}', None, ["semantic_backlog_stalled"]),
+    ('not json', None, ["semantic_backlog_stalled"]),
+])
+def test_semantic_stall_uses_separate_user_facing_progress(stored, pending_payload, done_payload, expected):
+    _semantic_job(stored, 1, pending_payload)
+    if done_payload:
+        _semantic_job(stored, 2, done_payload)
+        stored.execute("UPDATE fetch_jobs SET state='done', updated_at=? WHERE message_id=2", (NOW - 60,))
+    assert health_report.backlog_stalls(stored, SEMANTIC_ON, NOW, marks={}) == expected
+
+
+def test_user_facing_semantic_stall_has_own_alert_text():
+    lines = health_alert_text._alert_lines({
+        "status": "degraded", "alert": True, "disk_alert": False, "health_at": NOW,
+        "state_reasons": ["semantic_user_facing_backlog_stalled"],
+    })
+    assert "・通知対象の意味チェックが6時間以上止まっています" in lines
+
+
 def test_semantic_stall_detail_splits_pending_and_keeps_the_verdict(stored, monkeypatch):
     for mid, payload in enumerate((
             '{"reprocess_only": true, "notification_free": true}',
