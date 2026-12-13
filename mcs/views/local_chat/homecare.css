@@ -371,3 +371,17 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
   .hc-statistics .rows tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   .hc-statistics .rows tbody th { padding: 0; border: 0; }
 }
+.hc-period { display: block; margin-block: 1rem; }
+.hc-period summary { cursor: pointer; font-weight: 650; padding-block: .6rem; }
+.hc-period-controls, .hc-period-trend > div { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin-block: .7rem; }
+.hc-period-controls > * { max-width: 100%; min-height: 2.5rem; }
+.hc-period .card { margin-block: .8rem; overflow-x: auto; }
+.hc-period .rows tr { display: table-row; }
+.hc-period .rows td { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hc-period .rows th { white-space: normal; }
+.hc-period-trend { max-height: 20rem; overflow: auto; }
+.hc-period-trend meter { flex: 1; min-width: 5rem; }
+@media print {
+  .print-sheet .hc-period .card { break-inside: avoid; overflow: visible; }
+  .print-sheet .hc-period h3 { break-after: avoid; }
+}

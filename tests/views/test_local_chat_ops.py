@@ -703,6 +703,51 @@ def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):
     assert call(env.server, "GET", path, cookie=env.cookie)[0] == 403
 
 
+def test_statistics_period_endpoint_shape_permissions_and_favorites(env):
+    path = "/api/ops/statistics.period?start=2026-12-01&end=2026-12-07"
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 200
+    result = json.loads(raw)
+    assert set(result) == {"selected", "previous", "current", "choices", "favorites", "snapshot"}
+    for report in (result["selected"], result["previous"], result["current"]):
+        assert set(report) == {"start", "end", "sections", "series", "missing"}
+    assert result["selected"]["start"] == "2026-12-01" and result["selected"]["end"] == "2026-12-07"
+    assert result["previous"]["end"] == "2026-11-30"
+    assert result["favorites"] == []
+    # The snapshot field is the meta object the shared api() helper generation-checks on every screen.
+    assert sorted(result["snapshot"]) == ["generated_at", "generation_id"]
+    # Only fixed labels, aggregate values and dates: no fixture name or post text reaches the payload.
+    text = raw.decode()
+    assert "合成 花子" not in text and "合成記録" not in text and "合成の依頼" not in text
+    # The comparison mode shifts the whole window.
+    status, raw = call(env.server, "GET", path + "&compare=year", cookie=env.cookie)
+    assert status == 200
+    assert json.loads(raw)["previous"]["start"] == "2025-12-01"
+    # A malformed or incomplete query is a plain 400.
+    for bad in ("/api/ops/statistics.period", path + "&compare=daily", path.replace("2026-12-01", "2026-13-01"),
+                path + "&filter=patient"):
+        assert call(env.server, "GET", bad, cookie=env.cookie)[0] == 400
+    # The office report stays closed to room-restricted and to unauthenticated tailnet sessions.
+    env.server.allowed = {1}
+    assert call(env.server, "GET", path, cookie=env.cookie)[0] == 403
+    env.server.allowed = None
+    assert call(env.server, "GET", path)[0] == 403
+    # Favorites are written through the ledger and shared back in the next report.
+    status, raw = call(env.server, "POST", "/api/hc/statistics.favorite",
+                       {"section": "訪問日別の実績", "favorite": True}, cookie=env.cookie)
+    assert status == 200, raw
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert json.loads(raw)["favorites"] == ["訪問日別の実績"]
+    status, raw = call(env.server, "POST", "/api/hc/statistics.favorite",
+                       {"section": "訪問日別の実績", "favorite": "yes"}, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "invalid_fields"
+    status, raw = call(env.server, "POST", "/api/hc/statistics.favorite",
+                       {"section": "訪問日別の実績", "favorite": False}, cookie=env.cookie)
+    assert status == 200
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert json.loads(raw)["favorites"] == []
+
+
 def test_office_visit_windows_exclude_future_boundary_and_count_people_once():
     import homecare_visits
 

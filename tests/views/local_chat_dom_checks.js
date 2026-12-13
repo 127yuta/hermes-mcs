@@ -3,7 +3,7 @@
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 class Element {
   constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
-  append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {node.parentNode = this; this.children.push(node);}}}
+  append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; this.children.push(node);}}}
   prepend(node) {const items = node.tagName === "fragment" ? node.children : [node]; for (const item of items) item.parentNode = this; this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
   get firstElementChild() {return this.children[0];}
@@ -17,6 +17,13 @@ class Element {
   scrollIntoView() {}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
+  click() {this.onclick?.({preventDefault() {}});}
+  cloneNode(deep) {
+    const copy = new Element(this.tagName);
+    copy.className = this.className; copy.textContent = this.textContent; copy.value = this.value; copy.hidden = this.hidden;
+    if (deep) for (const child of this.children) copy.append(child.cloneNode(true));
+    return copy;
+  }
   get options() {return this.children.filter(node => node.tagName === "option");}
   matches(selector) {return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}
   querySelector(selector) {return this.querySelectorAll(selector)[0] || null;}
@@ -2035,6 +2042,79 @@ async function checkNavBadgesAndPatientView() {
   run('hc.patientView = "unified"; hc.enabled = true');
   sandbox.api = realApi;
 }
+async function checkPeriodReport() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.printSheet = null; hc.staff = []');
+  const rows = (a, b) => [["訪問", a], ["中止", b]];
+  const payload = {
+    selected: {start: "2026-12-01", end: "2026-12-07", missing: [], series: {},
+               sections: {"訪問日別の実績": rows(10, 2), "患者の増減": [["新規登録", 1, "人"]], "投稿・削除済みを除く": [["投稿", 20]]}},
+    previous: {start: "2026-11-24", end: "2026-11-30", missing: [], series: {},
+               sections: {"訪問日別の実績": rows(8, 1), "患者の増減": [["新規登録", 2, "人"]], "投稿・削除済みを除く": [["投稿", 12]]}},
+    current: {start: "2026-12-14", end: "2026-12-14", missing: [], series: {},
+              sections: {"利用中の患者・現在": [["利用中", 5, "人"]], "訪問予定・今日を除く": [["今後7日間", 4]]}},
+    choices: {}, favorites: ["投稿・削除済みを除く"], snapshot: {generation_id: "g1", generated_at: 1797000000}};
+  sandbox.api = async kind => {
+    if (kind === "ops/statistics.period") return payload;
+    throw new Error(`unexpected ${kind}`);
+  };
+  sandbox.window = {print: () => printed++};
+  const blobs = [];
+  sandbox.Blob = class {constructor(parts) {this.parts = parts; blobs.push(this);}};
+  sandbox.URL = {createObjectURL: () => "blob:fake", revokeObjectURL() {}};
+  let printed = 0;
+  const output = run('el("div")');
+  await run("renderPeriod")(output, payload, "");
+  const text = content(output);
+  assert.match(text, /業務月報　2026-12-01 〜 2026-12-07/);
+  // The delta is the selected value minus the comparison one.
+  const cardOf = title => output.querySelectorAll(".card").find(node => node.querySelector("h3").textContent === title);
+  const visitTds = cardOf("訪問日別の実績").querySelectorAll("tr")[1].querySelectorAll("td").map(node => node.textContent);
+  assert.deepEqual(visitTds, ["10", "8", "2"]);
+  // A pinned section leads its group, ahead of the unpinned ones; the current sections render after their heading.
+  const titles = () => output.querySelectorAll(".card").map(node => node.querySelector("h3").textContent);
+  assert.ok(titles().indexOf("投稿・削除済みを除く") < titles().indexOf("訪問日別の実績"), `favorites first: ${titles()}`);
+  assert.ok(titles().includes("利用中の患者・現在") && titles().includes("訪問予定・今日を除く"), "current sections render");
+  assert.match(text, /現在の状況と今後の予定　2026-12-14/);
+  // Starring a section posts the office-shared favorite and reorders the group without a reload.
+  const posted = [];
+  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply({done: true});};
+  const star = cardOf("訪問日別の実績").querySelectorAll("button").find(node => node.textContent === "☆ お気に入り");
+  await star.onclick(); await settle();
+  assert.equal(posted[0][0], "api/hc/statistics.favorite");
+  assert.deepEqual(posted[0][1], {section: "訪問日別の実績", favorite: true, actor: 1});
+  assert.equal(star.textContent, "★ 登録済み");
+  assert.ok(titles().indexOf("訪問日別の実績") < titles().indexOf("患者の増減"), "new favorite pinned without a reload");
+  // The monthly report prints from an in-page sheet: the app hides behind the body class, no buttons on paper.
+  output.querySelectorAll("button").find(node => node.textContent === "月報を印刷").onclick();
+  assert.equal(printed, 1);
+  const sheet = document.body.children.find(node => node.className === "print-sheet");
+  assert.ok(sheet, "the report prints as a page section");
+  assert.equal(document.body.classList.contains("printing"), true);
+  const copy = sheet.querySelector(".hc-period");
+  assert.equal(copy.querySelectorAll("button").length, 0, "no interactive control reaches the paper");
+  assert.match(content(copy), /訪問（件）/);
+  assert.match(content(sheet), /個人の名前は出ません/);
+  sheet.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
+  assert.equal(document.body.classList.contains("printing"), false);
+  // The CSV carries only aggregate values and fixed labels, quoted, one row per metric.
+  output.querySelectorAll("button").find(node => node.textContent === "集計CSV").onclick();
+  assert.equal(blobs.length, 1, "the download is one blob");
+  const csvText = blobs[0].parts[0];
+  assert.match(csvText, /^\uFEFF"集計期間","比較期間","分類","項目","単位","対象","比較","差"/);
+  assert.match(csvText, /"訪問日別の実績","訪問","件","10","8","2"/);
+  assert.match(csvText, /\r\n/);
+  assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師/);
+  // The period panel validates its range before it asks the server.
+  sandbox.api = async () => {throw new Error("must not be called");};
+  const panel = run("periodReport(() => true)");
+  const start = panel.querySelectorAll("input")[0], end = panel.querySelectorAll("input")[1];
+  start.value = "2026-12-31"; end.value = "2026-12-01";
+  await panel.querySelectorAll("button").find(node => node.textContent === "集計する").onclick();
+  await settle();
+  assert.match(content(panel), /366日以内の期間を指定してください/);
+  delete sandbox.window; delete sandbox.Blob; delete sandbox.URL;
+}
 async function checkRoundFailures() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
@@ -2086,7 +2166,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
-  await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkRoundFailures();
+  await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

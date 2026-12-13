@@ -1,0 +1,298 @@
+"""Dated office statistics: parser contract, aggregate correctness on a synthetic scene, cooperation stubs.
+
+Synthetic only — a real ledger and its published snapshot, never any live data."""
+from datetime import date
+import json
+import sqlite3
+
+import pytest
+
+import ledger
+import mcs_view
+import office_report
+import office_report_homecare
+import stats_contract
+
+
+def ts(day, hour=0, minute=0):
+    return stats_contract.parse_timestamp(day) + hour * 3600 + minute * 60
+
+
+def test_options_parser():
+    period, earlier, kind, value = office_report.options("start=2026-12-01&end=2026-12-07")
+    assert str(period[0]) == "2026-12-01" and str(period[1]) == "2026-12-07"
+    assert str(earlier[0]) == "2026-11-24" and str(earlier[1]) == "2026-11-30"
+    assert (kind, value) == ("", 0)
+    # Month comparison shifts whole months and clamps the day; a month-end selection stays month-end.
+    period, earlier, _, _ = office_report.options("start=2026-03-01&end=2026-03-31&compare=month")
+    assert str(earlier[0]) == "2026-02-01" and str(earlier[1]) == "2026-02-28"
+    period, earlier, _, _ = office_report.options("start=2024-02-01&end=2024-02-29&compare=year")
+    assert str(earlier[1]) == "2023-02-28"
+    period, earlier, _, _ = office_report.options("start=2026-12-08&end=2026-12-14&compare=week")
+    assert str(earlier[0]) == "2026-12-01" and str(earlier[1]) == "2026-12-07"
+    _, _, kind, value = office_report.options("start=2026-12-01&end=2026-12-07&filter=patient&value=3")
+    assert (kind, value) == ("patient", 3)
+    # The single-date shape rejects ISO week dates, incomplete dates, inverted or year-plus ranges.
+    for query in ("start=2026-W50-1&end=2026-12-07", "start=2026-12-1&end=2026-12-07",
+                  "start=2026-12-07&end=2026-12-01", "start=2025-12-01&end=2026-12-07",
+                  "start=2026-12-01", "start=2026-12-01&end=2026-12-07&filter=patient",
+                  "start=2026-12-01&end=2026-12-07&compare=daily", "start=2026-12-01&end=2026-12-07&extra=1"):
+        with pytest.raises(ValueError):
+            office_report.options(query)
+
+
+def build_scene(root):
+    import homecare_catalog
+    import homecare_store
+    import self_identity
+
+    live = root / "ledger.db"
+    store = ledger.Ledger(str(live))
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','complete'),(2,'合成 次郎','complete')")
+        messages = [
+            (100, 1, None, 7, "看護師", "A病院", "2026-12-01", 9, 0, 0),
+            (101, 1, 100, 1, "薬剤師", "合成薬局", "2026-12-01", 10, 30, 60),
+            (102, 1, None, 8, "医師", "A病院", "2026-12-02", 20, 0, 120),
+            (103, 2, None, 7, "看護師", "A病院", "2026-11-25", 9, 0, 0),
+            (104, 1, None, 7, "看護師", "A病院", "2026-12-03", 9, 0, 0),
+        ]
+        for mid, pid, parent, sender, prof, org, day, hour, minute, lag in messages:
+            posted = ts(day, hour, minute)
+            state = "deleted" if mid == 104 else "full"
+            store.db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,profession,organization,"
+                             "posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (mid, pid, parent, sender, "合成 " + str(mid), prof, org, f"{day} {hour:02}:{minute:02}", posted,
+                              "合成記録", state, "h" + str(mid), posted + lag, posted + lag + 5))
+        for mid, reactions, mentions in [
+                (100, [{"type": "viewed", "count": 2, "self_reacted": False}], [{"type": "station", "id": 55}]),
+                (101, [{"type": "accepted", "count": 1, "self_reacted": True}], []),
+                (102, [], [])]:
+            observed = ts("2026-12-03", 12)
+            content = json.dumps({"reactions": {"value": reactions, "observed_at": observed},
+                                  "mentions": {"value": mentions, "observed_at": observed}}, ensure_ascii=False)
+            store.db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES(?,?,?,?)",
+                             (mid, "capture", content, observed))
+        self_identity.record_self_profile(store.db, {"sender_id": 1, "name": "合成 薬剤師", "professions": ["薬剤師"],
+                                                     "organizations": ["合成薬局"], "stations": [{"id": 55, "name": "合成薬局"}]})
+        self_identity.record_station_staff(store.db, [{"staff_id": 1, "is_self": True}, {"staff_id": 2, "is_self": False}])
+        store.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,created_at,updated_at,due_date)"
+                         " VALUES(1,100,'h100','合成依頼','open',1,?,?,?)", (ts("2026-12-01", 11), ts("2026-12-01", 11), "2026-12-15"))
+    snapshot = ledger.publish_snapshot(str(live), str(root / "snapshots"))
+    store.close()
+
+    homecare = root / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    db = homecare_store.connect(homecare, registry.modules)
+    db.execute("BEGIN")
+    db.execute("INSERT INTO staff(staff_id,name,created_at,updated_at) VALUES(1,'合成 薬剤師',1,1),(2,'合成 助手',1,1)")
+    db.execute("INSERT INTO staff_availability(staff_id,weekdays,daily_target) VALUES(1,'0,1,2,3,4',1)")
+    patients = [(1, "active", ts("2026-12-01", 8)), (2, "active", ts("2026-10-01", 8)),
+                (3, "suspended", ts("2026-09-01", 8)), (4, "ended", ts("2026-08-01", 8))]
+    db.executemany("INSERT INTO patients(patient_id,name,status,created_at,updated_at) VALUES(?,?,?,?,1)",
+                   [(p, "合成 患者" + str(p), s, c) for p, s, c in patients])
+    db.execute("INSERT INTO facilities(facility_id,name,created_at,updated_at) VALUES(1,'合成施設',1,1)")
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(2,1,'2026-01-01')")
+    db.execute("INSERT INTO pharmacy_patient_coverages(patient_id,kind,started_on,confirmed_on,confirmed_method)"
+               " VALUES(1,'medical','2026-01-01','2026-01-01','card')")
+    db.execute("INSERT INTO patient_absences(patient_id,kind,started_on,created_at,updated_at) VALUES(1,'hospital','2026-12-10',1,1)")
+    db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) VALUES(1,1,'link','patient_room',1,1)")
+    db.execute("INSERT INTO visit_series(series_id,patient_id,kind,staff_id,rule,weekday,start_date,created_at)"
+               " VALUES(1,1,'pharmacy.home_visit',1,'weekly',0,'2026-11-01',1)")
+    visits = [
+        (1, 1, 1, "pharmacy.home_visit", "2026-12-01", "09:00", "done", ts("2026-11-30", 12), 1, None),
+        (2, 1, 1, "pharmacy.home_visit", "2026-12-05", "14:00", "done", ts("2026-12-05", 8), None, None),
+        (3, 2, 2, "pharmacy.emergency_visit", "2026-12-02", "19:00", "done", ts("2026-12-01", 8), None, None),
+        (4, 1, 1, "pharmacy.home_visit", "2026-12-07", None, "cancelled", ts("2026-12-07", 8), 1, None),
+        (5, 2, None, "pharmacy.home_visit", "2026-12-10", None, "planned", ts("2026-12-01", 8), None, None),
+        (6, 1, 1, "pharmacy.delivery", "2026-12-03", "10:00", "done", ts("2026-12-01", 8), None, None),
+        (7, 1, 1, "pharmacy.home_visit", "2026-11-25", "09:00", "done", ts("2026-11-20", 8), 1, None),
+        (8, 1, 1, "pharmacy.home_visit", "2026-12-15", "09:00", "planned", ts("2026-12-01", 8), 1, None),
+        (9, 2, 1, "pharmacy.home_visit", "2026-12-20", "09:00", "planned", ts("2026-12-01", 8), None, None),
+        (10, 1, 1, "pharmacy.home_visit", "2027-01-05", "09:00", "planned", ts("2026-12-01", 8), 1, None),
+    ]
+    db.executemany("INSERT INTO visits(visit_id,patient_id,staff_id,kind,visit_date,start_time,status,created_at,updated_at,series_id,round_id)"
+                   " VALUES(?,?,?,?,?,?,?,?,1,?,?)", visits)
+    db.execute("INSERT INTO pharmacy_visit_records(record_id,visit_id,patient_id,status,confirmed_at,leftover,created_at,updated_at)"
+               " VALUES(1,1,1,'confirmed',?,'残薬あり',?,1)", (ts("2026-12-01", 18), ts("2026-12-01", 12)))
+    db.execute("INSERT INTO pharmacy_visit_records(record_id,visit_id,patient_id,status,created_at,updated_at)"
+               " VALUES(2,2,1,'draft',?,1)", (ts("2026-12-05", 18),))
+    db.execute("INSERT INTO pharmacy_visit_record_revisions(record_id,version,reason,snapshot_json,actor,created_at)"
+               " VALUES(1,2,'合成訂正','{}',1,?)", (ts("2026-12-02", 9),))
+    db.execute("INSERT INTO pharmacy_visit_record_revisions(record_id,version,reason,snapshot_json,actor,created_at)"
+               " VALUES(1,3,'合成訂正2','{}',1,?)", (ts("2026-12-02", 10),))
+    db.execute("INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,snapshot_json,status,created_by,confirmed_by,"
+               "confirmed_at,provided_on,created_at,updated_at) VALUES(1,1,'physician','{}','confirmed',1,1,?,'2026-12-03',?,1)",
+               (ts("2026-12-02", 9), ts("2026-12-02", 8)))
+    before = json.dumps({"status": "active"}, ensure_ascii=False)
+    after = json.dumps({"status": "ended"}, ensure_ascii=False)
+    db.execute("INSERT INTO audit_events(at,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?)",
+               (ts("2026-12-04", 10), "patient.update", 4, before, after))
+    before = json.dumps({"visit_date": "2026-12-04", "start_time": "14:00", "staff_id": 1}, ensure_ascii=False)
+    after = json.dumps({"visit_date": "2026-12-05", "start_time": "14:00", "staff_id": 1}, ensure_ascii=False)
+    db.execute("INSERT INTO audit_events(at,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?)",
+               (ts("2026-12-04", 11), "visit.update", 2, before, after))
+    db.execute("INSERT INTO pharmacy_prescriptions(prescription_id,patient_id,issued_on,institution,created_at,updated_at)"
+               " VALUES(1,1,'2026-12-03','合成医院',?,1)", (ts("2026-12-03", 9),))
+    db.execute("INSERT INTO pharmacy_prescription_lines(prescription_id,position,drug_name,line_kind,days,started_on)"
+               " VALUES(1,1,'合成薬A','regular',14,'2026-12-03'),(1,2,'合成薬B','prn',NULL,NULL)")
+    db.execute("INSERT INTO report_favorites(section,actor,created_at) VALUES('訪問日別の実績',1,1)")
+    db.execute("COMMIT")
+    db.close()
+    return snapshot, homecare
+
+
+def rows_of(report, title):
+    return {row[0]: row[1:] for row in report["sections"].get(title, ())}
+
+
+@pytest.fixture
+def scene(tmp_path, monkeypatch):
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    snapshot, homecare = build_scene(tmp_path)
+    view = mcs_view.View(snapshot)
+    try:
+        yield view, homecare
+    finally:
+        view.close()
+
+
+def build(scene, query="start=2026-12-01&end=2026-12-07"):
+    view, homecare = scene
+    return office_report.build(view, homecare, office_report.options(query))
+
+
+def test_build_counts_the_synthetic_scene(scene):
+    result = build(scene)
+    selected, previous, current = result["selected"], result["previous"], result["current"]
+    assert result["favorites"] == ["訪問日別の実績"]
+    # The cooperation tables only exist once the v1.5.0 register merges; their absence is reported, not fatal.
+    assert selected["missing"] == ["協力薬局"]
+    visits = rows_of(selected, "訪問日別の実績")
+    assert visits["登録訪問（中止を含む）"] == (5,)
+    assert visits["実施"] == (4,)
+    assert visits["中止"] == (1,)
+    assert visits["定期訪問"] == (2,)
+    assert visits["緊急訪問・緊急共同指導"] == (1,)
+    assert visits["実施患者"] == (2, "人")
+    assert visits["当日登録"] == (2,)
+    assert visits["定期シリーズ外の実施（臨時を含む）"] == (3,)
+    before = rows_of(previous, "訪問日別の実績")
+    assert before["実施"] == (1,)
+    # The visit moved inside the period by a visit.update audit row is a schedule change.
+    changes = rows_of(selected, "予定の変更")
+    assert changes["期間内の訪問で日時・担当を期間内に変更"] == (1, "回")
+    # Records: one confirmed the same day, one draft, one visit without any; two revision rows of one record.
+    documents = rows_of(selected, "薬局の訪問記録・配薬のみを除く")
+    assert documents["実施済み・記録なし"] == (1,)
+    assert documents["記録下書き"] == (1,)
+    assert documents["残薬欄に記載あり"] == (1,)
+    assert documents["実施当日の記録確定率"] == (33.3, "%")
+    assert documents["確定後の訂正版"] == (2, "版")
+    assert documents["訂正のある記録"] == (1, "件")
+    reports = rows_of(selected, "報告書・訪問日基準")
+    assert reports["医師へ提供"] == (1,)
+    assert reports["提供までの平均日数"] == (2.0, "日")
+    # The patient whose status changed to ended inside the period is counted once, by the audit row.
+    patients = rows_of(selected, "患者の増減")
+    assert patients["新規登録"] == (1, "人")
+    assert patients["終了への変更（実人数）"] == (1, "人")
+    # Current sections carry the ledger state at the report date, not the period.
+    people = rows_of(current, "利用中の患者・現在")
+    assert people["利用中"] == (2, "人")
+    assert people["施設入居"] == (1, "人")
+    assert people["入院中"] == (1, "人")
+    backlog = rows_of(current, "記録・報告書の残り・現在")
+    assert backlog["記録下書き"] == (1,)
+    forecast = rows_of(current, "訪問予定・今日を除く")
+    assert forecast["今後7日間"] == (2,)
+    # The deleted post never counts; the reply inside the period answers the same-thread post.
+    posts = rows_of(selected, "投稿・削除済みを除く")
+    assert posts["投稿"] == (3,)
+    assert posts["返信"] == (1,)
+    replies = rows_of(selected, "期間内の同一スレッド・自局の初回返信")
+    assert replies["他者投稿"] == (2,)
+    assert replies["当日"] == (1,)
+    stamps = rows_of(selected, "スタンプ・公開時点の観測")
+    assert stamps["観測率"] == (100.0, "%")
+    # Nothing but fixed labels, aggregate values and dates: no name from the fixture anywhere.
+    text = json.dumps(result, ensure_ascii=False)
+    for name in ("合成 花子", "合成 次郎", "合成 患者", "合成 薬剤師", "合成記録", "合成依頼", "合成薬A", "合成医院"):
+        assert name not in text
+
+
+def test_build_filters_by_patient(scene):
+    result = build(scene, "start=2026-12-01&end=2026-12-07&filter=patient&value=1")
+    visits = rows_of(result["selected"], "訪問日別の実績")
+    assert visits["実施"] == (3,)  # patient 2's emergency visit leaves the cohort
+    posts = rows_of(result["selected"], "投稿・削除済みを除く")
+    assert posts["投稿"] == (3,)  # project 1 is linked to patient 1; the deleted post stays out
+
+
+def test_build_survives_an_empty_register(tmp_path, monkeypatch):
+    import homecare_catalog
+    import homecare_store
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-14")
+    live = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(live))
+    snapshot = ledger.publish_snapshot(str(live), str(tmp_path / "snapshots"))
+    store.close()
+    homecare = tmp_path / "homecare.db"
+    registry = homecare_catalog.registry(("pharmacy",))
+    homecare_store.connect(homecare, registry.modules).close()
+    view = mcs_view.View(snapshot)
+    try:
+        result = office_report.build(view, homecare, office_report.options("start=2026-12-01&end=2026-12-07"))
+    finally:
+        view.close()
+    assert result["selected"]["sections"] and result["favorites"] == []
+    assert "協力薬局" in result["selected"]["missing"]
+
+
+def test_cooperation_reads_stubbed_v150_tables():
+    """The cooperation ledger arrives with v1.5.0; stub its shape the way the committed statistics tests do."""
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE patients(patient_id, status);
+        INSERT INTO patients VALUES(1,'active'),(2,'active');
+        CREATE TABLE pharmacy_cooperation_enrollments(patient_id, status, contracted, patient_explained,
+                                                       professions_explained, initial_document_delivered);
+        INSERT INTO pharmacy_cooperation_enrollments VALUES(1,'active',1,1,1,1),(2,'active',1,1,0,0);
+        CREATE TABLE pharmacy_cooperation_cases(case_id, patient_id, status, urgency, time_band, prescription_accepted,
+                                                doctor_report_needed, settlement_status, transport_amount,
+                                                requested_at, reported_at, accepted_at, created_at, base_amount, rate_percent);
+        INSERT INTO pharmacy_cooperation_cases VALUES
+            (1,1,'reported','high','night',1,1,'invoiced',1000,'2026-12-02 19:00','2026-12-02 23:00',NULL,0,2000,150),
+            (2,2,'declined','normal','none',0,0,'unconfirmed',0,'2026-12-03 09:00',NULL,NULL,0,0,150),
+            (3,1,'requested','high','midnight',0,1,'unconfirmed',0,'2026-11-01 09:00',NULL,NULL,0,NULL,150);
+        CREATE TABLE audit_events(event_id INTEGER PRIMARY KEY AUTOINCREMENT, at, kind, entity_id, before_json, after_json);
+    """)
+    created = ts("2026-12-02", 18)
+    db.execute("UPDATE pharmacy_cooperation_cases SET created_at=?", (created,))
+    old = json.dumps({"status": "requested"}, ensure_ascii=False)
+    new = json.dumps({"status": "accepted"}, ensure_ascii=False)
+    db.execute("INSERT INTO audit_events(at,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?)",
+               (created + 1800, "pharmacy.cooperation.case.update", 1, old, new))
+    report = office_report.Report((date(2026, 12, 1), date(2026, 12, 7)), "", 0)
+    office_report_homecare.cooperation(report, db)
+    current = rows_of(report.export(), "協力薬局・現在")
+    assert current["利用患者の登録率"] == (100.0, "%")
+    assert current["契約・説明・文書が揃う登録"] == (1, "人")
+    cases = rows_of(report.export(), "協力薬局・依頼日基準")
+    assert cases["依頼"] == (2,)  # only the two December requests; November is outside
+    assert cases["受諾率"] == (50.0, "%")
+    assert cases["辞退率"] == (50.0, "%")
+    assert cases["夜間"] == (1,) and cases["深夜"] == (0,)
+    assert cases["当日報告率・報告済みのうち"] == (100.0, "%")
+    acceptance = rows_of(report.export(), "協力薬局・受諾までの時間")
+    assert acceptance["時間を計測できた受諾"] == (1, "件")
+    assert acceptance["登録から受諾の記録まで・中央値"] == (0.5, "時間")
+    settlement = rows_of(report.export(), "協力薬局・依頼分の精算")
+    assert settlement["請求済み"] == (4000, "円")  # base 2000 x 150% + transport 1000, from the reported case alone
+    assert settlement["交通費の記録額"] == (1000, "円")
+    db.close()

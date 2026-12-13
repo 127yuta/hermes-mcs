@@ -689,7 +689,7 @@ async function showStatistics() {
       ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
       ["読取不能な記録", "malformed"]]));
   hcMain(officePage("statistics",
-    el("p", "MCS集計時点 " + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"), grid));
+    periodReport(current), el("p", "MCS集計時点 " + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"), grid));
 }
 
 async function showOfficeSystem() {
@@ -4236,3 +4236,186 @@ async function initHomecare() {
 // Deferred screen scripts (pharmacy.js, summary.js) register after this one, and the session request
 // can answer in between: start once every screen is registered.
 document.addEventListener("DOMContentLoaded", () => initHomecare());
+
+// The report is loaded on demand. Only fixed section titles are persisted.
+function periodReport(current) {
+  const panel = el("details", null, "card hc-period"), controls = el("div", null, "hc-period-controls");
+  const output = el("div"), today = siteToday(), month = today.slice(0, 8) + "01";
+  const monday = shiftDay(today, -(dayOf(today).getUTCDay() + 6) % 7);
+  const fiscal = String(Number(today.slice(0, 4)) - (today.slice(5, 7) < "04" ? 1 : 0)) + "-04-01";
+  const ranges = [["今月", month, today], ["先月", shiftDay(month, -1).slice(0, 8) + "01", shiftDay(month, -1)],
+    ["今日", today, today], ["昨日", shiftDay(today, -1), shiftDay(today, -1)], ["今週", monday, today],
+    ["先週", shiftDay(monday, -7), shiftDay(monday, -1)], ["今年度", fiscal, today], ["指定期間"]];
+  const select = (label, entries) => {
+    const node = el("select", null, null, {"aria-label": label});
+    entries.forEach(([key, text]) => node.append(el("option", text, null, {value: String(key)})));
+    return node;
+  };
+  const preset = select("対象期間", ranges.map(([name], i) => [i, name]));
+  const start = el("input", null, null, {type: "date", value: month, "aria-label": "開始日"});
+  const end = el("input", null, null, {type: "date", value: today, "aria-label": "終了日"});
+  const compare = select("比較期間", [["previous", "直前の同日数"], ["week", "前週"], ["month", "前月"], ["year", "前年"]]);
+  const filter = select("集計対象", [["", "事業所全体"], ["staff", "担当職員"], ["patient", "患者"], ["facility", "施設"],
+    ["profession", "投稿者の職種"], ["organization", "投稿者の組織"]]);
+  const value = select("絞り込み", []); value.hidden = true;
+  const run = el("button", "集計する", "button button-primary", {type: "button"});
+  let choices = {}, seq = 0;
+  const invalidate = () => {seq++; output.replaceChildren(); run.disabled = false;};
+  preset.onchange = () => {
+    invalidate();
+    const [, a, b] = ranges[Number(preset.value)];
+    if (a) {start.value = a; end.value = b;}
+  };
+  start.onchange = end.onchange = () => {invalidate(); preset.value = String(ranges.length - 1);};
+  compare.onchange = value.onchange = invalidate;
+  filter.onchange = async () => {
+    invalidate();
+    const kind = filter.value, token = seq;
+    value.replaceChildren(); value.hidden = !kind;
+    if (!kind) return;
+    try {
+      let rows;
+      if (kind === "staff") rows = hc.staff;
+      else if (kind === "patient") rows = (await api("hc/patients")).items;
+      else if (kind === "facility") rows = (await api("hc/facilities")).items;
+      else rows = choices[kind] || [];
+      if (!current() || token !== seq) return;
+      rows.forEach((row, i) => value.append(el("option", row.name || String(row), null, {value: String(row[kind + "_id"] || i + 1)})));
+      if (!rows.length) output.append(el("p", "選択できる項目がありません。"));
+    } catch {output.append(el("p", "候補を取得できません。"));}
+  };
+  run.onclick = async () => {
+    if (!start.value || !end.value || start.value > end.value || dayOf(end.value) - dayOf(start.value) > 365 * 86400000 ||
+        (filter.value && !value.value)) {
+      output.replaceChildren(el("p", "対象を選び、366日以内の期間を指定してください。")); return;
+    }
+    const token = ++seq;
+    run.disabled = true; output.replaceChildren(el("p", "集計中…"));
+    try {
+      const data = await api("ops/statistics.period", {start: start.value, end: end.value, compare: compare.value,
+        filter: filter.value, value: value.value});
+      if (!current() || token !== seq) return;
+      choices = data.choices;
+      renderPeriod(output, data, filter.value);
+    } catch {if (token === seq) output.replaceChildren(el("p", "集計できません。期間と閲覧範囲を確認してください。"));}
+    finally {if (token === seq) run.disabled = false;}
+  };
+  controls.append(preset, start, end, compare, filter, value, run);
+  panel.append(el("summary", "期間比較・月報・CSV"), controls, output);
+  panel.ontoggle = () => {if (panel.open && !output.firstChild && !filter.value) run.onclick();};
+  return panel;
+}
+
+function renderPeriod(output, data, filter) {
+  const {selected, previous, current} = data, dates = r => r.start + " 〜 " + r.end;
+  const tools = el("div", null, "hc-period-controls"), tables = el("div");
+  const csv = [["集計期間", "比較期間", "分類", "項目", "単位", "対象", "比較", "差"]];
+  const download = el("button", "集計CSV", "button", {type: "button"});
+  const print = el("button", "月報を印刷", "button", {type: "button"});
+  // Favorites live in the office ledger, never on the terminal: any device shows the same pinned sections first.
+  const saved = new Set(data.favorites || []);
+  const groups = [];
+  const pin = () => {
+    for (const group of groups) {
+      const order = [...group.cards].sort((a, b) => saved.has(b[0]) - saved.has(a[0]));
+      for (const [, node] of order) group.box.append(node);
+    }
+  };
+  print.onclick = () => {
+    hc.printSheet?.remove();
+    const sheet = el("section", null, "print-sheet"), bar = el("div", null, "hc-inline print-tools");
+    sheet.setAttribute("aria-label", "印刷用の月報");
+    const again = el("button", "印刷する", "button button-primary", {type: "button"});
+    const close = el("button", "閉じる", "text-button", {type: "button"});
+    again.onclick = () => window.print();
+    close.onclick = () => {sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");};
+    bar.append(again, close);
+    const copy = el("div", null, "hc-period");
+    for (const node of [...tables.children]) {
+      const cloned = node.cloneNode(true);
+      for (const button of cloned.querySelectorAll("button")) button.remove();
+      copy.append(cloned);
+    }
+    sheet.append(bar, el("h1", "業務月報　" + dates(selected)),
+      el("p", "比較 " + dates(previous) + " ／ MCS公開 " + postTime(data.snapshot.generated_at) + " ／ 集計値だけを含み、個人の名前は出ません。", "hc-quiet"), copy);
+    hc.printSheet = sheet; document.body.append(sheet); document.body.classList.add("printing");
+    window.print();
+  };
+  download.onclick = () => {
+    downloadBlob(new Blob(["\uFEFF" + csv.map(row => row.map(x => '"' + String(x ?? "").replaceAll('"', '""') + '"').join(",")).join("\r\n")],
+      {type: "text/csv;charset=utf-8"}), "office-" + selected.start + "-" + selected.end + ".csv");
+  };
+  tools.append(download, print);
+  output.replaceChildren(el("h3", "業務月報　" + dates(selected)), el("p", "比較 " + dates(previous) + " ／ MCS公開 " + postTime(data.snapshot.generated_at)),
+    el("p", "訪問日は現在の台帳の状態で集計します。返信は期間内の後続投稿、スタンプは公開時点の観測です。差は対象から比較を引いた値です。割合の差はポイントです。お気に入りは事業所で共有され、登録した集計が先頭に並びます。", "hc-quiet"), tools);
+  if (filter) tables.append(el("p", "絞り込みに対応する集計のみ表示しています。CSVに対象者名は含みません。"));
+  for (const [label, report] of [["対象",selected],["比較",previous],["現在",current]]) {
+    if (report.missing.length) tables.append(el("p", label + "の集計不可　" + report.missing.join("、"), "hc-quiet"));
+  }
+  for (const report of [selected, current]) {
+    const live = report === current;
+    const group = {box: el("div"), cards: []};
+    groups.push(group);
+    if (live && Object.keys(report.sections).length) tables.append(el("h3", "現在の状況と今後の予定　" + current.start));
+    tables.append(group.box);
+    for (const [title, rows] of Object.entries(report.sections)) {
+      const {table, body} = rowTable(live ? ["項目", "現在"] : ["項目", "対象", "比較", "差"]);
+      const before = new Map(previous.sections[title] || []);
+      for (const [label, n, unit = "件"] of rows) {
+        const p = live ? null : before.get(label);
+        const delta = Number.isFinite(n) && Number.isFinite(p) ? Number((n - p).toFixed(3)) : null;
+        csv.push([dates(report), live ? "" : dates(previous), title, label, unit, n, p, delta]);
+        const tr = el("tr"); tr.append(el("th", label + "（" + unit + "）", null, {scope: "row"}));
+        for (const num of live ? [n] : [n,p,delta]) tr.append(el("td", num == null ? "—" : String(num)));
+        body.append(tr);
+      }
+      const star = el("button", "", "text-button", {type: "button"});
+      const mark = () => {star.textContent = saved.has(title) ? "★ 登録済み" : "☆ お気に入り"; star.setAttribute("aria-pressed", String(saved.has(title)));};
+      star.onclick = async () => {
+        star.disabled = true;
+        try {
+          await hcPost("statistics.favorite", {section: title, favorite: !saved.has(title)}, {quiet: true});
+          if (saved.has(title)) saved.delete(title); else saved.add(title);
+          mark(); pin();
+        } catch (error) {fail(error);}
+        finally {star.disabled = false;}
+      };
+      mark();
+      const box = card(title, [table], {wide: true, actions: [star]});
+      group.cards.push([title, box]); group.box.append(box);
+    }
+  }
+  pin();
+  output.append(periodTrends({...selected.series, ...current.series}), tables,
+    el("p", "— は分母なし、または取得できない値です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
+}
+
+function periodTrends(series) {
+  const box = el("details"), controls = el("div", null, "hc-period-controls");
+  const metric = el("select", null, null, {"aria-label": "推移の項目"}), unit = el("select", null, null, {"aria-label": "集計単位"});
+  for (const title of Object.keys(series)) metric.append(el("option", title));
+  for (const label of ["日","週","月","四半期"]) unit.append(el("option", label));
+  const list = el("div", null, "hc-period-trend");
+  const draw = () => {
+    const bins = new Map();
+    for (const [day, count] of Object.entries(series[metric.value] || {})) {
+      const key = unit.value === "週" ? shiftDay(day, -(dayOf(day).getUTCDay()+6)%7) :
+        unit.value === "月" ? day.slice(0,7) : unit.value === "四半期" ? day.slice(0,4) + " Q" + Math.ceil(Number(day.slice(5,7))/3) : day;
+      bins.set(key, (bins.get(key) || 0) + count);
+    }
+    list.replaceChildren();
+    if (!bins.size) list.append(el("p", "該当する記録がありません。"));
+    const max = Math.max(1,...bins.values());
+    for (const [day, count] of [...bins].sort()) {
+      const line = el("div"), label = el("span", day);
+      if (unit.value === "日" && /訪問|翌月/.test(metric.value)) {
+        const open = el("button", day, "text-button", {type: "button"});
+        open.onclick = () => showDay(day); label.replaceChildren(open);
+      }
+      line.append(label, el("meter", null, null, {min: 0, max, value: count, "aria-label": day}), el("span", count + "件"));
+      list.append(line);
+    }
+  };
+  metric.onchange = unit.onchange = draw; controls.append(metric, unit); draw();
+  box.append(el("summary", "記録のある日の推移・訪問一覧"), controls, list); return box;
+}

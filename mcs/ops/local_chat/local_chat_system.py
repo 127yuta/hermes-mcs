@@ -73,10 +73,29 @@ def status(handler, query):
     handler._json(200, answer)
 
 
-def statistics(handler, query):
+def statistics(handler, query, *, period=False):
     """Office-wide aggregates are unavailable to room-restricted sessions."""
     if handler.server.allowed is not None or (handler.server.tailnet_host and handler.user is None):
         handler._send(403)
+        return
+    if period:
+        import office_report
+
+        try:
+            parsed = office_report.options(query)
+        except ValueError:
+            handler._error(400, "bad_request")
+            return
+        try:
+            with handler._view() as view:
+                answer = office_report.build(view, handler.server.homecare, parsed)
+        except (OSError, sqlite3.Error, ValueError):
+            handler._error(503, "snapshot_unavailable")
+            return
+        if handler.server.tailnet_host and not handler._audit("view", "office_statistics", outcome="ok"):
+            handler._error(503, "access_log_unavailable")
+            return
+        handler._json(200, answer)
         return
     if query:
         handler._error(400, "bad_request")
