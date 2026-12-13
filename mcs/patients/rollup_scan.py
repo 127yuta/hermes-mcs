@@ -129,7 +129,12 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
             # consumed the slice or was already cut off, so one slow input cannot pin the cursor.
             interrupted = ids[current]
             step = checked == expiry_dirty or interrupted in stalled
-            next_project_id = ids[(current + 1) % len(ids)] if step else interrupted
+            if step:
+                # Advance past the first queued expiry too, so a slow rebuild can't pin it.
+                advance = 1 if ids[0] in expiry_dirty else current + 1
+                next_project_id = ids[advance % len(ids)]
+            else:
+                next_project_id = interrupted
         hold(set(ids) - checked, "deadline")
         if expiry_dirty and db.execute("PRAGMA data_version").fetchone()[0] != version:
             latest_ids = set(_rollup_patient_ids(db))

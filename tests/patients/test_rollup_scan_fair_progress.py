@@ -111,6 +111,36 @@ def test_scheduled_scan_does_not_confirm_removed_expiry_candidate(ledger, monkey
     assert dict(scan.unknown_reasons) == {"deadline": 1, "patient_removed": 1}
 
 
+def test_slow_scan_and_rebuild_do_not_pin_first_expiry_candidate(ledger, monkeypatch):
+    ledger.artifact_add(rollup_builder.KIND, "{}", project_id=1, meta={
+        inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+        "valid_until": 20,
+    })
+    clock, attempted = [0], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+
+    def slow_scan(_db, pid, _now, *, deadline):
+        assert pid == 1
+        clock[0] = deadline
+        return False
+
+    def rebuild(_ledger, pid, *, cfg, deadline):
+        attempted.append(pid)
+        if pid in (2, 3):
+            clock[0] = deadline
+            raise rollup_source_pages.RollupDeadlineExceeded()
+        clock[0] = deadline  # Fits, but leaves no time to start another rebuild.
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", slow_scan)
+    monkeypatch.setattr(rollup, "rebuild", rebuild)
+    rebuilt = 0
+    for _ in range(4):
+        clock[0] = 0
+        scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+        rebuilt += rollup.rebuild_many(ledger, scan.dirty, deadline=2)
+    assert attempted == [2, 2, 3, 4] and rebuilt == 1
+
+
 def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledger, scan_clock):
     first = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1.0, commit_deadline=10.0)
     assert scan_clock.calls == [1]
