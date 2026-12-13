@@ -124,10 +124,12 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
     items = []
     previous = origin
     for patient_id in ordered:
+        # 移動の時間は置けたときだけ進める。見送った患者への移動で次の患者が遅れないように。
+        tentative = cursor
         if previous is not None:
-            cursor += max(MIN_TRAVEL_MINUTES, round(_distance_km(previous, positions[patient_id]) / SPEED_KMH * 60))
+            tentative += max(MIN_TRAVEL_MINUTES, round(_distance_km(previous, positions[patient_id]) / SPEED_KMH * 60))
         pref = preferences.of_patient(db, patient_id)
-        start_min = cursor
+        start_min = tentative
         if pref["preferred_start"]:
             start_min = max(start_min, _minutes(pref["preferred_start"]))
         end_min = start_min + VISIT_MINUTES

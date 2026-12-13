@@ -117,3 +117,18 @@ def test_proposal_steps_around_existing_visits(world):
         end = start + 60
         assert end <= 600 or start >= 660, f"既存の 10:00-11:00 の訪問と重なる: {item}"
 
+def test_skipped_patient_does_not_consume_travel_time(world):
+    import homecare_preferences as preferences
+    db, actor, pid = world
+    first = _patient(db, actor, "合成 見送り", 34.01, 135.01)
+    second = _patient(db, actor, "合成 置ける", 34.01, 135.01)
+    with homecare_store.transaction(db):
+        preferences.set_tx(db, first, {"preferred_weekdays": "", "preferred_start": "", "preferred_end": "09:30",
+                                       "avoid_note": ""}, expected_version=0, actor=actor)
+    monday = "2026-01-12"
+    result = proposals.propose(db, REGISTRY, monday, [first, second], actor, "pharmacy.home_visit",
+                               depart_time="09:00", origin=(34.0, 135.0))
+    assert [item["patient_id"] for item in result["items"]] == [second]
+    # 見送った患者への移動は進めない: 出発地からの5分だけ
+    assert result["items"][0]["start_time"] == "09:05"
+
