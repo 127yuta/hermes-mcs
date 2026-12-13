@@ -406,3 +406,21 @@ def test_capability_evidence_is_not_a_med_change_in_the_report(tmp_path, monkeyp
     meds = rows_of(result["selected"], "薬の変更候補")
     assert meds["変更言及のある投稿"] == (1,)
     assert meds["中止"] == (1,)
+
+
+def test_self_reactions_count_even_when_the_author_is_unknown(tmp_path, monkeypatch):
+    """self_reacted observations are the account's own reactions, independent of who authored the post."""
+    def mutate(db):
+        db.execute("UPDATE messages SET sender_id=NULL WHERE message_id=101")
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    direction = rows_of(result["selected"], "本人のスタンプと自局返信")
+    assert direction["送信"] == (1,)
+
+
+def test_unobserved_mentions_report_unavailable_not_zero(tmp_path, monkeypatch):
+    """Without a single evaluable mention observation the mention row is unknown (None), never a measured zero."""
+    def mutate(db):
+        db.execute("DELETE FROM message_metadata")
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    posts = rows_of(result["selected"], "投稿・削除済みを除く")
+    assert posts["本人・自局宛の記録"] == (None,)

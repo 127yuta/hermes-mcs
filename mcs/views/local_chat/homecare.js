@@ -4343,7 +4343,7 @@ function periodReport(current) {
     ["profession", "投稿者の職種"], ["organization", "投稿者の組織"]]);
   const value = select("絞り込み", []); value.hidden = true;
   const run = el("button", "集計する", "button button-primary", {type: "button"});
-  let choices = {}, seq = 0;
+  let choices = {}, seq = 0, choicesToken = 0;
   const invalidate = () => {seq++; output.replaceChildren(); run.disabled = false;};
   preset.onchange = () => {
     invalidate();
@@ -4378,8 +4378,12 @@ function periodReport(current) {
     try {
       const data = await api("ops/statistics.period", {start: start.value, end: end.value, compare: compare.value,
         filter: filter.value, value: value.value});
-      // 候補は集計本体と別の人口統計なので、描画を破棄する応答からでも保存する
-      if (data.choices) choices = {...choices, ...data.choices};
+      // 候補は集計本体と別の人口統計なので、描画を破棄する応答からでも保存する。
+      // ただし古い要求の応答で新しい候補を上書きしないよう世代を見る
+      if (data.choices && token >= choicesToken) {
+        choicesToken = token;
+        choices = {...choices, ...data.choices};
+      }
       if (!current() || token !== seq) return;
       renderPeriod(output, data, filter.value);
     } catch {if (token === seq) output.replaceChildren(el("p", "集計できません。期間と閲覧範囲を確認してください。"));}

@@ -148,7 +148,11 @@ def chat(r, db, stamp, links, choices):
         counts["reply"]+=bool(parent)
         counts["outside"]+=not 9<=datetime.fromtimestamp(ts,JST).hour<18
         meta = decode_metadata((content,checked,error) if checked is not None else None)
-        counts["mention"]+=mentions_self(meta,identity) is True or mentions_own_station(meta,stations) is True
+        self_hit = mentions_self(meta,identity)
+        station_hit = mentions_own_station(meta,stations)
+        counts["mention"]+=self_hit is True or station_hit is True
+        # 一方でも評価できれば観測ありとみなす。両方 None なら未取得・失敗・主体不明で評価不能
+        counts["mention_known"]+=self_hit is not None or station_hit is not None
         observed = not meta["last_error"] and meta["reactions_status"]=="observed" and meta["reactions_observed_at"]<=stamp
         try:
             reactions = normalize_reactions(meta["reactions"]) if observed else []
@@ -156,6 +160,9 @@ def chat(r, db, stamp, links, choices):
             observed=False
             reactions=[]
         counts["observed"]+=observed
+        # 自分のリアクション(self_reacted)は投稿の作者・本人特定と独立に観測できるため先に数える
+        sent = sum(x["self_reacted"] for x in reactions)
+        counts["sent"]+=sent
         if not own or not sender:
             continue
         mine = sender in own
@@ -163,12 +170,10 @@ def chat(r, db, stamp, links, choices):
         times = replies[pid,parent or mid,not mine]
         idx = bisect_right(times,ts)
         replied = idx<len(times)
-        sent = sum(x["self_reacted"] for x in reactions)
         if sender==identity:
             counts["received"]+=sum(x["count"] for x in reactions)-sent
             counts["own_observed"]+=observed
             counts["got"]+=any(x["count"]>x["self_reacted"] for x in reactions)
-        counts["sent"]+=sent
         if mine:
             counts["answered"]+=replied
             continue
@@ -184,7 +189,7 @@ def chat(r, db, stamp, links, choices):
     r.trend("投稿",posts)
     r.add("投稿・削除済みを除く",("投稿",len(posts)),("親投稿",len(posts)-counts["reply"]),("返信",counts["reply"]),
           ("スレッドあたり投稿",round(len(posts)/len(threads),2) if threads else None,"件"),("職種",len(roles),"種類"),("組織",len(orgs),"種類"),
-          ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if identity or stations else None),
+          ("9時〜18時以外",counts["outside"]),("本人・自局宛の記録",counts["mention"] if counts["mention_known"] else None),
           ("現在の個別連携患者あたり投稿",round(counts["linked"]/len(people),2) if people else None,"件"))
     if own:
         r.trend("他者の投稿",received_days)
