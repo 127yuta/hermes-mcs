@@ -196,7 +196,7 @@ def revoke_card(db, card_id, now) -> list:
     return [(r["delivery_id"], r["transport"]) for r in withdrawn]
 
 
-def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
+def sweep(ledger, cfg, limit=100, now=None, deadline=None, *, observation=None) -> dict:
     """Tick-side change detection over live cards: edited/deleted
     thread messages, signal state transitions, archive revokes,
     defer_until arrival, and renders stuck unpublished. Bounded per
@@ -205,7 +205,8 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
     or after the monotonic ``deadline`` (those stay first for the next
     call and are counted as ``deferred``).
     Each group rotates independently; cards with an unsettled attempt
-    are left to the settle path."""
+    are left to the settle path. When requested, record the writer wait
+    and uninterrupted hold of the committed sweep before spool publication."""
     db = connection(ledger)
     now = time.time() if now is None else now
     root = notify_spool.data_root(ledger)
@@ -215,7 +216,11 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
     withdrawn = []
     scanned = updated = deferred = 0
     with db:
+        if observation is not None:
+            waiting = time.perf_counter()
         db.execute("BEGIN IMMEDIATE")
+        if observation is not None:
+            acquired = time.perf_counter()
         ordinary = db.execute(
             """SELECT card_id,kind,project_id,delivery_state FROM
                  notification_cards
@@ -297,6 +302,9 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
             if r["spec_json"])
         if specs:
             mark_snapshot_dirty(db)
+    if observation is not None:
+        observation.update(writer_wait_s=round(acquired - waiting, 6),
+                           writer_hold_s=round(time.perf_counter() - acquired, 6))
     # The worker never reads the DB: a withdrawn spec file is what stops
     # it sending revoked parts. Withdraw before publishing, so a failed
     # publish (disk full, permissions) cannot leave it in place; a crash
@@ -312,6 +320,17 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None) -> dict:
     if deferred:
         out["deferred"] = deferred
     return out
+
+
+def sweep_after_commands(ledger, cfg, result, *, stage):
+    """Record each post-command sweep separately in the run result."""
+    observation = {}
+    try:
+        sweep(ledger, cfg, observation=observation)
+    except Exception as error:
+        result.setdefault("errors", []).append(f"{stage}:{type(error).__name__}")
+    if observation:
+        result.setdefault("command_card_sweeps", []).append({"stage": stage, **observation})
 
 
 def gc(ledger, cfg=None, now=None, limit=500) -> dict:

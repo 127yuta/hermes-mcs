@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "通知まわりの処理時間を診断記録で確認できるようにする",
+  "summary": "通知の自動修復、未完了部品の正常な集計、コマンド後のカード見回りにかかった時間を確認できます。見回りでは書込みロックの待ち時間と保持時間を区別します。通知・自動修復・コマンドの判定や実行条件は変わりません。",
+  "upgrade": "設定の変更は不要です。通常の更新が適用された後の実行から記録します。",
+  "details": [
+    "data/health_watch_status.json の auto_repair.drain_elapsed_s は、自動修復の処理を開始した回にだけ記録します。自動修復の再開位置を管理するファイルの形式は変わりません。",
+    "data/health.json の notify.incomplete_parts.observation.elapsed_s は集計が正常に終わった回にも記録します。",
+    "実行ログのコマンド処理結果には、カード見回りの書込みトランザクションが確定した回ごとに command_card_sweeps を記録します。保持時間に後続のファイル公開は含みません。"
+  ],
+  "refs": [
+    "mcs/notify/notify_auto_repair.py",
+    "mcs/ingest/health_report.py",
+    "mcs/notify/notify_card_maintenance.py",
+    "mcs/notify/notify_cmds.py",
+    "mcs/ingest/run_command_modes.py"
+  ]
+}

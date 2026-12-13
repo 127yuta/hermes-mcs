@@ -683,9 +683,5 @@ def drain_int_commands(ledger, result, cfg, root, deadline=None,
         # its own successor render (thread and part receipts do not),
         # and recover + the tick sweep remain the unpublished-spec
         # watchdog.
-        try:
-            notify_card_maintenance.sweep(ledger, cfg)
-        except Exception as e:
-            result.setdefault("errors", []).append(
-                f"cmd_int_sweep:{type(e).__name__}")
+        notify_card_maintenance.sweep_after_commands(ledger, cfg, result, stage="cmd_int_sweep")
     return done
