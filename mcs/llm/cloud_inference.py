@@ -321,27 +321,23 @@ class CloudInferenceUnit:
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
             history = None
-            if resolved is None and input_binding is not None and ledger is not None and purpose != "quality_repair":
-                # History recovery is for units that stand alone. A quality repair is always
-                # spawned by its live parent, which passes the pin its contract continuity
-                # rides on -- and its reservation history belongs to that parent's shape.
-                history = _history_shape(ledger, cfg, route=route, purpose=purpose,
-                                         project_id=project_id, unit_key=unit_key,
-                                         message_id=message_id, owner=owner, raw_binding=input_binding)
+            if input_binding is not None and ledger is not None and purpose != "quality_repair":
+                # Caller selections describe new work. A matching reservation takes
+                # precedence even when the caller has already distributed the unit.
+                history = dispatch(lambda: _history_shape(
+                    ledger, cfg, route=route, purpose=purpose, project_id=project_id,
+                    unit_key=unit_key, message_id=message_id, owner=owner,
+                    raw_binding=input_binding), result=True)
             if history is not None and history[0] == "pinned":
-                # A started unit resumes the contract its paid work belongs to; when that
-                # contract is stopped the unit waits rather than moving paid work across
-                # providers. Distribution and failover assign only never-started units.
                 pin = history[1]
-            if pin is None and resolved is None:
-                # Patient work distributes per patient (project_id is the patient on this
-                # route), everything else per unit: a stable key, so a retried or
-                # recovered unit always re-resolves to its own provider.
+            elif history is not None:
+                # Recreate the original scope without distribution *or* failover.
+                resolved, _ = cloud_profile_contract.profile_for_settings(
+                    cfg, settings, route=route, purpose=purpose)
+            elif resolved is None:
                 resolved, _ = cloud_profile_contract.resolve_profile(
                     cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True,
-                    distribution_key=(None if history is not None else
-                                      ((route, project_id) if route == "patient_context"
-                                       else (route, unit_key))))
+                    distribution_key=(route, project_id if route == "patient_context" else unit_key))
             if pin is None and resolved is not None and resolved["provider"] != settings["provider"]:
                 # Another provider took over for a stopped one or leads this unit's
                 # distribution (resolve_profile): the unit sends under that provider's
@@ -514,13 +510,19 @@ class CloudInferenceUnit:
             self._effect_started = True   # a started repair is work, even before its child sends
             if route != "reextract" or purpose != "backlog":
                 raise CloudFallback("cloud_repair_invalid")
-            # A pinned unit's repair keeps the same contract (its repair profile), and its
-            # paid requests are recorded like the unit's own.
+            # Preserve the parent's scope, including legacy unpinned reservations.
+            repair = None
+            if pin is None:
+                repair, errors = cloud_profile_contract.profile_for_settings(
+                    raw_cfg, settings, route=route, purpose="quality_repair",
+                    provider=self.selection["provider"])
+                if errors or repair is None:
+                    raise CloudFallback("cloud_profile_invalid")
             child = CloudInferenceUnit(ledger, raw_cfg, route=route, project_id=project_id,
                 unit_key=unit_key, deadline=deadline, current=current, dispatch=dispatch,
                 message_id=message_id, owner=owner, discard_reason=discard_reason,
                 max_attempts=max_attempts, reserve_dispatch=reserve_dispatch, transport=transport,
-                purpose="quality_repair", cache_heads=self._cache_heads, input_binding=self.input_binding,
+                purpose="quality_repair", selection=repair, cache_heads=self._cache_heads, input_binding=self.input_binding,
                 dispatch_current=dispatch_current, pin=pin, on_reserved_tx=on_reserved_tx)
             self._children.append(child)
             return child

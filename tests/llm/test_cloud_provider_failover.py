@@ -521,14 +521,15 @@ def _cloud_harness(world, monkeypatch):
     key = next(str(n) for n in range(1, 400)
                if cloud_profile_contract.distributed_provider(cfg, ("reextract", str(n))) == "openai")
 
-    def unit():
-        return cloud_inference.CloudInferenceUnit(db, cfg, route="reextract", project_id=1,
+    def unit(selection=None):
+        return cloud_inference.CloudInferenceUnit(db, cfg, selection=selection, route="reextract", project_id=1,
             unit_key=key, deadline=time.monotonic() + 60, current=lambda: True,
             dispatch=lambda fn, **_kw: fn(), input_binding="synthetic-input")
     return db, cfg, key, unit, anthropic_calls, openai_calls
 
 
-def test_a_predistribution_answer_is_adopted_by_the_unit_its_key_now_assigns(world, monkeypatch):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_a_predistribution_answer_is_adopted_by_the_unit_its_key_now_assigns(world, monkeypatch, explicit):
     """The pre-distribution regime sent every unit on the primary provider; a page whose key
     now assigns to the alternate resumes that shape and adopts its paid answer -- no second
     bill, no deadlock."""
@@ -544,7 +545,10 @@ def test_a_predistribution_answer_is_adopted_by_the_unit_its_key_now_assigns(wor
     assert response["status"] == 200 and len(anthropic_calls) == 1
     state["distribute"] = True
     assert cloud_profile_contract.distributed_provider(cfg, ("reextract", key)) == "openai"
-    resumed = unit()
+    _stop(db, "anthropic")
+    alternate = _choose(world[0], db, cfg)[0]
+    assert alternate["provider"] == "openai"
+    resumed = unit(alternate if explicit else None)
     assert resumed.pin is None and resumed.selection["provider"] == "anthropic"
     answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
     assert answer["reused_response"] is True and answer["text"] == "{\"synthetic\":\"answer\"}"
@@ -566,3 +570,15 @@ def test_a_distributed_answer_is_adopted_while_its_provider_is_stopped(world, mo
     answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
     assert answer["reused_response"] is True and answer["text"] == "{\"synthetic\":\"answer\"}"
     assert len(openai_calls) == 1 and not anthropic_calls
+
+
+def test_repair_keeps_the_unpinned_parent_when_distribution_changes(world, monkeypatch):
+    root, db = world
+    cfg = _cfg(root)
+    monkeypatch.setattr(cloud_profile_contract, "distributed_provider", lambda *_: "anthropic")
+    parent = _unit(db, cfg)
+    assert parent.pin is None and parent.selection["provider"] == "anthropic"
+    monkeypatch.setattr(cloud_profile_contract, "distributed_provider", lambda *_: "openai")
+    repair = parent.spawn_quality_repair()
+    assert repair.pin is None and repair.selection["provider"] == "anthropic"
+    assert repair.purpose == "quality_repair"

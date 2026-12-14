@@ -172,3 +172,18 @@ def test_an_unfinished_source_does_not_pin_a_newer_source(runtime, cloud, failov
     assert first["source_sig"] != second["source_sig"]
     assert first["provenance"]["backend"] == "anthropic"
     assert second["provenance"]["backend"] == "openai"
+
+
+def test_stand_in_becoming_route_provider_keeps_unfinished_scan(runtime, cloud, failover):
+    led, clock, _ = runtime
+    clock.wall = priced_wall(stamp("2026-10-18T12:00:00"))
+    failover[0] = True
+    seed(led, body="生活環境: 合成の記録。\\n\\n" + "合成の後半記録です。" * 400)
+    _scan_one_chunk(led, runtime, cloud)
+    meta = _scans(led)[-1]
+    assert meta["sent_provider"]["backend"] == "openai"
+    route = {"contract": meta["contract"], "provider": meta["sent_provider"]}
+    accepts = patient_context_refresh_sources._scan_row_accepts
+    assert accepts(route, {"complete": False}, meta)
+    assert not accepts({**route, "contract": {}}, {"complete": False}, meta)
+    assert not accepts(route, {"complete": False}, {**meta, "sent_provider": None})

@@ -457,6 +457,12 @@ class _Unit:
         An answer from another provider standing in for a stopped one is recorded under the
         route's provider, with the provider that answered beside it, so a switch never makes
         the patient's context stale."""
+        # Keep the original route/producer pair in every part of a resumed scan.
+        if self.lane == "B" and self.saved and not self.saved.get("complete"):
+            meta = self.saved.get("_source_meta", {})
+            if meta.get("sent_provider") == unit.contract and unit.contract is not None:
+                self.saved_route(meta)
+                return
         route_provider = self.snapshot["route"]["provider"]
         stood_in = (isinstance(route_provider, dict)
                     and route_provider.get("backend") != unit.contract.get("backend"))

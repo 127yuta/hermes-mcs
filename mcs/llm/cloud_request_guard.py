@@ -795,7 +795,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 continue
             failed_send = (not successful
                            and _resendable_failure(previous, candidate, result, settled, validation_rows))
-            if failed_send and not local_fallback and prompt_verified:
+            if failed_send and same_provider and not local_fallback and prompt_verified:
                 failed_sends += 1
                 if failed_sends < FAILED_SEND_BILLED_LIMIT:
                     continue
