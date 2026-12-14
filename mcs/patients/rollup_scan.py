@@ -175,11 +175,31 @@ def scan_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, start_id=N
     return result(candidates)
 
 
-def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commit_deadline=None):
-    """Persist scan and rebuild ordering hints together within the cursor write budget.
+def _rebuild_order(scan, stored):
+    """Keep a place for unknown patients, but offer only freshly confirmed candidates."""
+    dirty = scan.dirty
+    waiting = stored.get("rebuild_waiting")
+    if not isinstance(waiting, list):
+        after = stored.get("rebuild_after")
+        if type(after) is int:
+            dirty = tuple(sorted(dirty, key=lambda pid: (pid <= after, pid)))
+        waiting = ()
+    current = set(dirty)
+    still_waiting = current.union(scan.unknown)
+    order = dict.fromkeys(pid for pid in waiting if type(pid) is int and pid in still_waiting)
+    order.update(dict.fromkeys(dirty))
+    offered = tuple(pid for pid in order if pid in current)
+    if offered:
+        # Yield after the first offer even if it consumes the whole rebuild slice.
+        del order[offered[0]]
+    return offered, list(order)
 
-    The v1 cursor keeps ``next``/``stalled`` and adds optional ``rebuild_after``.
-    Old cursors use scan order on the first run; old readers ignore the new key.
+
+def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commit_deadline=None):
+    """Save the detailed scan position and an independent rebuild queue in the v1 cursor.
+
+    Legacy cursors seed the queue from scan order (rotated by rebuild_after
+    when present). Older readers still read next/stalled and ignore the queue.
     """
     import collection_stages
     db = ledger.db
@@ -201,19 +221,19 @@ def scan_fair_dirty_projects(ledger, *, now=None, cfg=None, deadline=None, commi
     if scan.interrupted is not None:
         stalled[scan.interrupted] = prior.get(scan.interrupted, 0) + 1
     scan = replace(scan, deadline_streak=max(stalled.values(), default=0))
-    if scan.next_project_id is None and not scan.dirty:
+    has_waiting = isinstance(stored.get("rebuild_waiting"), list)
+    if scan.next_project_id is None and not scan.dirty and not has_waiting:
         return scan
     next_scan = scan.next_project_id
     if next_scan is None and type(scan_start) is int:
         next_scan = scan_start
     cursor = {"next": next_scan, "stalled": sorted([pid, n] for pid, n in stalled.items())}
-    rebuild_after = stored.get("rebuild_after")
-    if type(rebuild_after) is int:
-        scan = replace(scan, dirty=tuple(sorted(scan.dirty, key=lambda pid: (pid <= rebuild_after, pid))))
-        cursor["rebuild_after"] = rebuild_after
-    if scan.dirty:
-        # Advance past the first candidate offered, even if its rebuild times out.
-        cursor["rebuild_after"] = scan.dirty[0]
+    if scan.dirty or has_waiting:
+        offered, waiting = _rebuild_order(scan, stored)
+        scan = replace(scan, dirty=offered)
+        cursor["rebuild_waiting"] = waiting
+    elif type(stored.get("rebuild_after")) is int:
+        cursor["rebuild_after"] = stored["rebuild_after"]
     content = json.dumps(cursor)
     previous_wait = None
     try:
