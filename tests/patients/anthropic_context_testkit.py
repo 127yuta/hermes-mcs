@@ -22,6 +22,7 @@ import cloud_usage_accounting
 import cloud_request_guard
 import extract_llm as worker
 import cloud_inference
+import cloud_profile_contract
 import patient_context_refresh as context_refresh
 import patient_context_refresh_sources as context_sources
 from test_patient_context_refresh import CFG as BASE_CFG, JST, runtime, seed, step as base_step
@@ -142,14 +143,41 @@ def cloud(runtime, monkeypatch):
             self.discard_reason = kwargs.get("discard_reason")
             route = kwargs["route"]
             purpose = kwargs.get("purpose") or ("patient_context" if route == "patient_context" else "backlog")
+            # The fake honors the pin contract the way the real unit does: the scan in
+            # progress sends under the provider its paid chunks belong to, and a contract
+            # that cannot send now stops the send the way cloud_inference.pinned does.
+            self.pin = kwargs.get("pin")
+            self.route = route
+            self.purpose = purpose
+            selection = kwargs.get("selection")
+            if self.pin is not None:
+                pinned = self.pin.get(purpose) or next(
+                    (contract for contract in self.pin.values() if isinstance(contract, dict)), None)
+                selection = {"provider": pinned["provider"], "model": pinned["model"], "effort": pinned.get("effort"),
+                             "profile": pinned.get("profile")}
+            self.selection = selection
             self.contract = cloud_inference.cloud_provider_contract(
-                cfg, route=route, purpose=purpose, selection=kwargs.get("selection"))
+                cfg, route=route, purpose=purpose, selection=selection)
             self.model = self.contract["model"]
             self.final_disposition = None
             self.possibly_sent = False
         def guard(self):
             if not self.current():
                 raise cloud_inference.CloudFallback("synthetic_stale")
+            if self.pin is not None:
+                live = cloud_inference.load_config()
+                state = cloud_profile_contract.resolve_contract(
+                    live, self.pin, route=self.route, purpose=self.purpose)
+                if state.state != "usable":
+                    pin_provider = next((contract.get("provider") for contract in self.pin.values()
+                                         if isinstance(contract, dict)), None)
+                    loss = cloud_request_guard.terminal_loss_code(
+                        live, root=worker.HOME, provider=pin_provider, settings=state.settings,
+                        key_present=bool(state.key))
+                    if loss is not None:
+                        self.refusal = ("pre_send", loss)
+                        raise cloud_inference.CloudFallback("cloud_send_blocked")
+                    raise cloud_inference.CloudObservationIncomplete("cloud_contract_" + state.state)
         def commit_guard(self):
             return self.guard()
         def discard(self):

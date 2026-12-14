@@ -72,15 +72,25 @@ def _stamp_legacy(ledger, **marker):
         ledger.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
 
 
-@pytest.mark.parametrize('provider', ['anthropic', 'openai'])
-def test_transport_failure_retries_same_logical_prompt_even_after_provider_switch(tmp_path, monkeypatch, provider):
+def test_transport_failure_retries_same_logical_prompt_on_the_same_provider(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     with closing(_db(tmp_path)) as ledger:
         reservation = _reserve(ledger, 'synthetic prompt')
         cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
-        _reserve(ledger, 'synthetic prompt', provider)
+        _reserve(ledger, 'synthetic prompt', 'anthropic')
         assert len(ledger.artifacts('cloud_usage_reserve')) == 2
         assert cloud_usage_tally.usage_report(ledger)['unresolved_requests'] == 2
+
+
+def test_transport_failure_never_resends_across_providers(tmp_path, monkeypatch):
+    monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
+    with closing(_db(tmp_path)) as ledger:
+        reservation = _reserve(ledger, 'synthetic prompt')
+        cloud_usage_record.record_result(ledger, reservation, _result(reservation, 'timeout', 'timeout'))
+        with pytest.raises(anthropic_client.AnthropicError) as caught:
+            _reserve(ledger, 'synthetic prompt', 'openai')
+        assert caught.value.detail == 'cloud_unit_unresolved'
+        assert len(ledger.artifacts('cloud_usage_reserve')) == 1
 
 
 @pytest.mark.parametrize('legacy', [False, True])
@@ -95,7 +105,7 @@ def test_patient_transport_failure_retries_only_when_the_logical_prompt_is_verif
                 ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.logical_request_fp') "
                                   "WHERE kind IN ('cloud_usage_reserve','cloud_usage_result')")
         def retry():
-            return _reserve(ledger, 'synthetic prompt', 'openai', route='patient_context', unit='new-unit',
+            return _reserve(ledger, 'synthetic prompt', 'anthropic', route='patient_context', unit='new-unit',
                             owner={'workday_id': 'new', 'source_sig': 'new'}, message_id=1)
         if legacy:
             with pytest.raises(anthropic_client.AnthropicError) as caught:
