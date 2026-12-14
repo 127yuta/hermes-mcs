@@ -159,7 +159,10 @@ def test_refetch_timestamp_day_and_fresh_ledger_do_not_repeat_paid_work(runtime,
         ledger.db.execute('UPDATE messages SET updated_seen=updated_seen+200 WHERE message_id=1')
         ledger.db.execute('UPDATE artifacts SET created_at=created_at+200,meta=? WHERE artifact_id=?',
                           (json.dumps(meta), aid))
-    assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] == 'complete'
+    import patient_context_refresh_readiness as readiness
+    first = step(runtime, cfg=cfg, local_admit=lambda: False)
+    _snap, _prog, _pend = readiness._pending(ledger.db, 1, cfg)
+    assert first['status'] == 'complete', repr(first) + repr(_prog) + repr({k: v for k, v in _pend.items() if v})
     clock.wall += 86400
     assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] == 'complete'
     path = ledger.db.execute('PRAGMA database_list').fetchone()[2]
@@ -171,6 +174,45 @@ def test_refetch_timestamp_day_and_fresh_ledger_do_not_repeat_paid_work(runtime,
         assert len(posts) == count
     finally:
         reopened.close()
+
+
+def test_a_profile_change_never_rebuilds_a_finished_context(runtime, real_cloud):
+    """The owner's invariant: a finished patient context is never reprocessed for a mere
+    settings change. Building under one profile and switching the resolution to another
+    model afterwards must not rescan, resend or locally rework anything -- the context
+    stays current on the evidence it already holds."""
+    ledger, clock, local_calls = runtime
+    cfg, posts = real_cloud
+    import cloud_profile_contract
+    settings = cfg['cloud_llm']
+    settings['provider_profiles'] = {'anthropic': {'patient_context': 'haiku-medium'}}
+    chosen, errors = cloud_profile_contract.profile_for_settings(
+        cfg, settings, route='patient_context', purpose='patient_context')
+    assert not errors and chosen['model'] == 'claude-haiku-5-5'
+    finish(runtime, cfg)
+    before, saved, count = receipts(ledger), document(ledger), len(posts)
+    assert count and not local_calls
+    del settings['provider_profiles']
+    chosen, errors = cloud_profile_contract.profile_for_settings(
+        cfg, settings, route='patient_context', purpose='patient_context')
+    assert not errors and chosen['model'] == 'claude-sonnet-5-5'
+    outcomes = []
+    for _ in range(30):
+        result = step(runtime, cfg=cfg, local_admit=lambda: False)
+        outcomes.append(result)
+        clock.wall += 86400
+        clock.mono += 86400
+        if result['status'] == 'complete':
+            break
+    assert outcomes[-1]['status'] == 'complete', repr(outcomes)
+    after = receipts(ledger)
+    assert len(after) == len(before)
+    assert [(aid, content) for aid, content, _ in after] == [(aid, content) for aid, content, _ in before]
+    # The kept overview may be re-stamped with a fresh read time; its clinical
+    # content -- facts, summary, temporal view -- must be byte-identical.
+    now_doc = document(ledger)
+    assert {k: v for k, v in now_doc.items() if k != 'as_of'} == {k: v for k, v in saved.items() if k != 'as_of'}
+    assert len(posts) == count and not local_calls
 
 
 @pytest.mark.parametrize('changed', ['original', 'summary', 'delayed_ocr'])

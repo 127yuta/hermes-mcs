@@ -30,6 +30,7 @@ from extract_llm_context import (
     _guard_superseded_request,
     _medication_reference_current,
     _pending_context_frame,
+    _pending_frames,
     _pending_superseded_scan,
     _thread_context,
 )
@@ -304,6 +305,43 @@ def _prepare_context_rejection(stage, error):
     return "prepare_context_other"
 
 
+def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
+    """Recover a paid extraction's model before loading its model-specific context."""
+    settings = r["_cloud_settings"]
+    if not cloud_request_guard.owns_request(ledger.db, route="reextract",
+            project_id=r["project_id"], message_id=r["message_id"]):
+        return selection
+    for name in settings["provider_order"]:
+        if name == selection["provider"]:
+            continue
+        pin = cloud_profile_contract.route_contract(
+            cfg, {"provider": name}, route="reextract", purpose="backlog", root=HOME)
+        if pin is None:
+            continue
+        state = cloud_profile_contract.resolve_contract(
+            cfg, pin, route="reextract", purpose="backlog", root=HOME)
+        candidate = state.selection
+        if candidate is None:
+            continue
+        model = candidate["model"]
+        contract = cloud_inference.cloud_provider_contract(selection=candidate)
+        target = {**r, "_target": (r["_target"][0], model), "_provider_contract": contract}
+        for frame, old in _pending_frames(ledger.db, target, model):
+            if (old["_source_binding"] != r["_source_binding"]
+                    or frame["source"] != extraction_context._source(target)
+                    or not any(extraction_context.matches_attempt(
+                        frame, target, model=model, contract=c, attempt=attempt, enabled=enabled)
+                        for c in _context_contracts())):
+                continue
+            raw = _chunk_context({**target, "_frame": frame}, frame["text"], checkpoint=True)
+            shape = cloud_inference._history_shape(
+                ledger, cfg, route="reextract", purpose="backlog", project_id=r["project_id"],
+                message_id=r["message_id"], unit_key=str(r["message_id"]), owner={}, raw_binding=raw)
+            if shape == ("pinned", pin) or (shape == ("unpinned",) and name == settings["provider"]):
+                return candidate
+    return selection
+
+
 def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                   background=False, cloud_only=False, load_checkpoints=True, deadline=None,
                   blocked_reasons=None, blocked_rows=None) -> tuple[list, int, int]:
@@ -418,7 +456,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             r["_cloud_config"] = copy.deepcopy(cfg)
             r["_cloud_settings"] = cloud_inference.resolve_cloud_settings(cfg)
             selection, _errors = cloud_profile_contract.resolve_runtime_profile(
-                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
+                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger,
+                distribution_key=("reextract", str(r["message_id"])))
             if mode == "on" and r.get("qc_cloud"):
                 pinned = _qc_contract(ledger, cfg, r, selection)
                 selection = None if pinned is None else pinned[1]
@@ -428,11 +467,6 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                 block("prepare_profile_unavailable")
                 continue
             r["_cloud_selection"] = selection
-        if mode == "on":
-            r["_provider_contract"] = cloud_inference.cloud_provider_contract(selection=selection)
-            if cloud_only:
-                r["_required_cloud_contract"] = r["_provider_contract"]
-            r["_target"] = (target[0], r["_provider_contract"]["model"])
         qc = _qc_feedback(ledger, r["qc_src"]) if r["qc_src"] else None
         if r["qc_src"] and qc is None:
             continue   # flagged in SQL but the audit is gone or clean
@@ -459,6 +493,14 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         attempt["auto_retry"] = auto if type(auto) is int and auto >= 0 else 0
         stage = "load"
         try:
+            if mode == "on" and not r.get("qc_cloud"):
+                selection = _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection)
+                r["_cloud_selection"] = selection
+            if mode == "on":
+                r["_provider_contract"] = cloud_inference.cloud_provider_contract(selection=selection)
+                if cloud_only:
+                    r["_required_cloud_contract"] = r["_provider_contract"]
+                r["_target"] = (target[0], r["_provider_contract"]["model"])
             # A superseded cohort never resumes its retired frames: the
             # current-contract frame is prepared below (an interrupted attempt
             # gets the same immutable frame back, so its checkpoints resume).
