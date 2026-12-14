@@ -123,8 +123,9 @@ def docs_only(files):
     """True when every changed file is an edited or added document outside docs/specs/.
 
     The auto-merge bar, deliberately narrower than the CI docs set of docs_set_only():
-    specs, the agent instructions, change records, issue templates and images merge by
-    a person even when their CI scope legitimately skipped the heavy lanes."""
+    specs, the agent instructions, change records, issue templates and .jpg/.jpeg
+    images merge by a person even when their CI scope legitimately skipped the heavy
+    lanes."""
     if not files:
         return False
     for f in files:
@@ -527,9 +528,9 @@ def decide_gate(pr, check_runs, files, behind_by, automation_enabled, ci_conclus
         state, notes = "pending", ["下書きのため判定保留"]
     reasons = human_reasons(files)
     # A pull request made only of CI-scope documents that misses the narrow auto-merge
-    # bar (specs, change records, images, LICENSE) passes the gate on legitimately
-    # skipped lanes, but a person verifies and merges it: otherwise the merge-ready
-    # sweep would take Dots' approval alone. Mixed pull requests are unaffected -
+    # bar (specs, change records, .jpg/.jpeg images, LICENSE) passes the gate on
+    # legitimately skipped lanes, but a person verifies and merges it: otherwise the
+    # merge-ready sweep would take Dots' approval alone. Mixed pull requests are unaffected -
     # their code or data files already keep them out of both document sets.
     if docs_set_only(files) and not docs_only(files):
         reasons.append("仕様・変更記録などの文書だけの変更")
