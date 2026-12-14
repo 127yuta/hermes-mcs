@@ -1008,10 +1008,12 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
             return written
 
 
-def _proven_unsent(ledger, row):
-    """True when a reservation row is proven to have left nothing with the provider: its one
-    result settles it as never sent and no disposition names it. Anything missing, repeated
-    or unreadable is not proof."""
+def _settled_result_proof(ledger, row):
+    """The reservation's one settled result as accounting reads it, or None.
+
+    Proof is exact: a single result row bound to a single reservation row, no disposition
+    naming it, every receipt readable. Anything missing, repeated or unreadable is not
+    proof of anything, so the callers then keep the row as evidence of possible paid work."""
     try:
         reservation = _receipt_meta(row['meta'])
         maximum = _reserve_valid(reservation, row)
@@ -1019,13 +1021,45 @@ def _proven_unsent(ledger, row):
         results = _matching_bound_rows(ledger, KINDS[1], rid)
         if (len(results) != 1 or len(_matching_bound_rows(ledger, KINDS[0], rid)) != 1
                 or _matching_bound_rows(ledger, 'cloud_usage_disposition', rid)):
-            return False
+            return None
         result = _receipt_meta(results[0]['meta'])
         _, settled = _settled(reservation, maximum, [(result, results[0])])
-        return bool(cloud_usage_record._never_sent(result, settled) and result.get('usage') is None
-                    and not result.get('disposition'))
+        return result, settled, row['model']
     except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+def _proven_unsent(ledger, row):
+    """True when a reservation row is proven to have left nothing with the provider: its one
+    result settles it as never sent and no disposition names it. Anything missing, repeated
+    or unreadable is not proof."""
+    proof = _settled_result_proof(ledger, row)
+    if proof is None:
         return False
+    result, settled, _model = proof
+    return bool(cloud_usage_record._never_sent(result, settled) and result.get('usage') is None
+                and not result.get('disposition'))
+
+
+def _proven_unpaid_rejection(ledger, row):
+    """True when a reservation row is proven to have been refused by the provider's account
+    before any work: its one result settles it as a confirmed unpaid rejection.
+
+    Such a row holds no paid work and no answer now or later, so it must not anchor a unit
+    to the refused provider -- the account stop already bars new sends there, and treating
+    the refusal as continuity evidence would wait on a provider that can never answer while
+    the alternate stands ready. Anything missing, repeated or unreadable is not proof."""
+    proof = _settled_result_proof(ledger, row)
+    if proof is None:
+        return False
+    result, _settled_flag, model = proof
+    if isinstance(result.get('model'), str):
+        model = result['model']
+    # The reserved cost a confirmed refusal retains is budget conservatism, not evidence of
+    # work: the confirmation rules accept only account-scope refusals the provider issued
+    # before doing anything, so the row holds no answer now or later however it was charged.
+    return bool(isinstance(model, str) and not result.get('disposition')
+                and _confirmed_account_rejection(result, model))
 
 
 def unit_reserved(ledger, *, route, project_id, message_id, unit_key, source_sig=None, sent_only=False):

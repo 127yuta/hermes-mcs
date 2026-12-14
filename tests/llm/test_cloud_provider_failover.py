@@ -555,6 +555,37 @@ def test_a_predistribution_answer_is_adopted_by_the_unit_its_key_now_assigns(wor
     assert len(anthropic_calls) == 1 and not openai_calls
 
 
+def test_an_unpaid_account_rejection_does_not_pin_the_unit(world, monkeypatch):
+    """A reservation the provider refused before any work -- no charge, no answer now or
+    later -- holds no continuity worth keeping: it must not anchor the unit to the stopped
+    provider while the alternate stands ready. Undetermined rows still pin."""
+    import anthropic_errors
+    import cloud_inference  # noqa: F401  (harness patches it)
+    db, cfg, key, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    monkeypatch.setattr(cloud_profile_contract, "distributed_provider", lambda cfg_, key_: None)
+
+    def refuse(self, method, body, timeout, **kwargs):
+        anthropic_calls.append(body)
+        return 400, {}, json.dumps({"type": "error", "error": {
+            "type": "invalid_request_error",
+            "message": anthropic_errors.CREDIT_BALANCE_400_PREFIX + " (synthetic)."}}).encode()
+    import anthropic_client
+    monkeypatch.setattr(anthropic_client.AnthropicClient, "request", refuse)
+    first = unit()
+    assert first.pin is None and first.selection["provider"] == "anthropic"
+    import cloud_send_admission
+    with pytest.raises(cloud_send_admission.CloudFallback):
+        first("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert len(anthropic_calls) == 1
+    assert cloud_circuit.account_stop(db, "anthropic") is not None
+    resumed = cloud_inference.CloudInferenceUnit(db, cfg, route="reextract", project_id=1,
+        unit_key=key, deadline=time.monotonic() + 60, current=lambda: True,
+        dispatch=lambda fn, **_kw: fn(), input_binding="synthetic-input")
+    assert resumed.selection["provider"] == "openai"
+    answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert answer["status"] == 200 and len(openai_calls) == 1 and len(anthropic_calls) == 1
+
+
 def test_pinned_history_outranks_an_explicit_caller_pin(world, monkeypatch):
     """A caller pin says where new sends go; the paid reservation is what the unit already
     is. A unit constructed with a pin that names another provider adopts the pin its paid
