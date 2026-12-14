@@ -299,12 +299,23 @@ def restart_agents(bounce: bool = True) -> list[str]:
 UPDATE_NOTICE_HANDOFF_BUDGET_S = 60
 
 
-def _deliver_update_notices_before_restart() -> None:
+def _deliver_update_notices_before_restart(cfg: dict) -> None:
     """Send queued update notices while the pre-restart gateway is still up.
 
-    The updater holds run.lock here, so no collection tick can take one of
-    these notices concurrently. Delivery failures keep the existing outbox
-    retry/unknown-hold receipts; restart must still proceed."""
+    Only an update-driven restart hands off: the updater holds run.lock then,
+    so no collection tick can take one of these notices concurrently. A
+    restart after a settings save holds no lock — racing the periodic flush
+    would double-send — and does not need one: the tree is unchanged, the
+    gateway comes back healthy, and the post-restart tick sends what is
+    queued. A notice aimed at the independent LINE WORKS adapter never
+    travels the gateway, so the gateway restart does not threaten it either.
+    Delivery failures keep the existing outbox retry/unknown-hold receipts;
+    restart must still proceed."""
+    if not os.path.lexists(MARKER_PATH):
+        return             # not an update restart: the periodic flush owns the notice
+    import notify_sender
+    if notify_sender.hermes_free(cfg, notify_sender.target(cfg, "update_notice")):
+        return             # the independent sender does not go down with the gateway
     stored = restore_evidence.database_version(LEDGER)
     loaded = getattr(ledger, "SCHEMA_VERSION", None)
     if stored is not None and loaded is not None and stored != loaded:
@@ -329,7 +340,7 @@ def restart_gateway(cfg: dict) -> None:
             _enqueue_notice("[MCS] 独立プロセスの再起動要求を確認できません。更新状態を確認し、常駐プロセスを再起動してください。", notice_code="standalone_restart_failed")
         return
     try:
-        _deliver_update_notices_before_restart()
+        _deliver_update_notices_before_restart(cfg)
     except Exception:
         pass
     if _request_gateway_restart is None \

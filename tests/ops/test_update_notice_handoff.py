@@ -18,7 +18,7 @@ def _notice_db(tmp_path):
 
 
 def _patch_sender(monkeypatch, result, calls):
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "slack:#ops"})
     monkeypatch.setattr(notify_sender, "target", lambda *args: "slack:#ops")
     monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
     monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
@@ -30,8 +30,12 @@ def _patch_sender(monkeypatch, result, calls):
     monkeypatch.setattr(notify_sender.subprocess, "run", run)
 
 
-def _restart(monkeypatch, tmp_path, cfg=None):
+def _restart(monkeypatch, tmp_path, cfg=None, marker=True):
     monkeypatch.setattr(update_services, "LEDGER", str(tmp_path / "ledger.db"))
+    marker_path = tmp_path / "update_in_progress.marker"
+    monkeypatch.setattr(update_services, "MARKER_PATH", str(marker_path))
+    if marker:
+        marker_path.write_text("test")
     restarts = []
     monkeypatch.setattr(update_services, "_request_gateway_restart",
                         lambda *args: restarts.append(args) or True)
@@ -77,7 +81,7 @@ def test_pre_send_failure_keeps_bounded_retry_receipt(tmp_path, monkeypatch):
         calls.append((args, kwargs))
         raise OSError("cannot start")
 
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "slack:#ops"})
     monkeypatch.setattr(notify_sender, "target", lambda *args: "slack:#ops")
     monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
     monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
@@ -91,4 +95,31 @@ def test_pre_send_failure_keeps_bounded_retry_receipt(tmp_path, monkeypatch):
     progress = json.loads(row["progress"])
     assert row["state"] == "failed" and row["attempts"] == 1 and row["next_try"] is not None
     assert progress["sending"] is None and progress["next"] == 0
+    db.db.close()
+def test_restart_without_update_marker_does_not_hand_off(tmp_path, monkeypatch):
+    eid = _notice_db(tmp_path)
+    calls = []
+    _patch_sender(monkeypatch, SimpleNamespace(returncode=0, stdout="", stderr=""), calls)
+
+    restarts = _restart(monkeypatch, tmp_path, marker=False)
+
+    assert calls == [] and len(restarts) == 1
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    row = db.db.execute("SELECT state,attempts FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    assert row["state"] == "pending" and row["attempts"] == 0
+    db.db.close()
+
+
+def test_lineworks_target_is_not_handed_off(tmp_path, monkeypatch):
+    eid = _notice_db(tmp_path)
+    calls = []
+    _patch_sender(monkeypatch, SimpleNamespace(returncode=0, stdout="", stderr=""), calls)
+    monkeypatch.setattr(notify_sender, "target", lambda *args: "lineworks:room-ops")
+
+    restarts = _restart(monkeypatch, tmp_path)
+
+    assert calls == [] and len(restarts) == 1
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    row = db.db.execute("SELECT state,attempts FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    assert row["state"] == "pending" and row["attempts"] == 0
     db.db.close()
