@@ -77,7 +77,7 @@ def config_problems(value) -> list[str]:
     holidays = value.get("holidays", [])
     if not isinstance(holidays, list) or len(holidays) > 400 or any(_holiday(d) is None for d in holidays):
         errors.append("periodic_summary.holidays: \"2027-01-01\" の形の日付を並べたリストを指定してください")
-    for key in ("morning_brief", "morning_brief_suppress_digest", "skip_when_empty"):
+    for key in ("morning_brief", "morning_brief_suppress_digest"):
         if key in value and type(value[key]) is not bool:
             errors.append(f"periodic_summary.{key}: true（有効）かfalse（無効）を指定してください")
     if value.get("morning_brief") is False and "morning_brief_suppress_digest" in value \
@@ -154,7 +154,6 @@ def settings(cfg) -> dict | None:
             "holidays": frozenset(_holiday(d) for d in block.get("holidays", [])),
             "morning_brief": brief is True,
             "morning_brief_suppress_digest": brief is True and suppress is True,
-            "skip_when_empty": block.get("skip_when_empty") is True,
             "max_late_min": block.get("max_late_min", LATE_MAX_MIN),
             "first_window_s": block.get("first_window_h", FIRST_WINDOW_H) * 3600,
             "sections": frozenset(sections) if sections is not None else None}
