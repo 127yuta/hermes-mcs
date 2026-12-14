@@ -158,12 +158,44 @@ def test_apply_deletes_only_contained_branches(repo):
 
 
 def test_remote_branches_are_report_only_without_gh(repo, monkeypatch):
-    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {})
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: None)
     _git(repo, "checkout", "-q", "-b", "merged-pr")
     _git(repo, "checkout", "-q", "main")
     _git(repo, "push", "-q", "origin", "merged-pr")
     report = consolidate_local.plan(str(repo))
     assert not report["remote_deletions"]
+
+
+def test_unknown_pr_state_blocks_every_branch_deletion(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: None)
+    _git(repo, "checkout", "-q", "-b", "merged-x")
+    _git(repo, "checkout", "-q", "main")
+    report = consolidate_local.plan(str(repo))
+    assert not report["branch_deletions"]
+    assert any("PR の状態を確認できない" in line for line in report["kept"])
+
+
+def test_open_pr_branch_is_not_deleted_even_when_contained(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"open-pr": "OPEN"})
+    _git(repo, "checkout", "-q", "-b", "open-pr")
+    _git(repo, "checkout", "-q", "main")
+    report = consolidate_local.plan(str(repo))
+    assert not any(d["branch"] == "open-pr" for d in report["branch_deletions"])
+    consolidate_local.apply_plan(str(repo), report)
+    assert "open-pr" in consolidate_local.refs(str(repo), "heads")
+
+
+def test_worktree_removal_is_skipped_when_its_head_moved(repo):
+    wt = Path(repo).parent / "wt-moved"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "moved-wt")
+    report = consolidate_local.plan(str(repo))
+    assert any(item["branch"] == "moved-wt" for item in report["worktree_removals"])
+    _git(repo, "-C", str(wt), "checkout", "-q", "--detach")
+    _git(repo, "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@t",
+         "commit", "-q", "--allow-empty", "-m", "unpushed")
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("skipped" in line for line in done)
+    assert wt.exists()
 
 
 def test_merged_pr_remote_branch_is_deleted(repo, monkeypatch):

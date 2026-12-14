@@ -62,7 +62,10 @@ PROTECTED_PREFIXES = ("release/", "group/")
 
 def run(repo, args):
     """Command in the repository; stdout on success, empty string on any failure."""
-    proc = subprocess.run(args, cwd=repo, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(args, cwd=repo, capture_output=True, text=True)
+    except OSError:
+        return ""
     return proc.stdout if proc.returncode == 0 else ""
 
 
@@ -128,15 +131,21 @@ def unique_subjects(repo, tip, base="origin/main", limit=5):
 
 
 def pr_states(repo):
-    """branch -> 'OPEN'/'MERGED'/'CLOSED' via gh; empty when gh is unusable."""
+    """branch -> 'OPEN'/'MERGED'/'CLOSED' via gh; ``None`` when gh cannot answer.
+
+    A missing or unauthenticated gh must not read as "no open PRs": the caller
+    then skips every deletion the PR state protects.
+    """
     out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", "100",
                      "--json", "headRefName,state"])
+    if not out.strip():
+        return None
     states = {}
     try:
-        for pr in json.loads(out or "[]"):
+        for pr in json.loads(out):
             states.setdefault(pr["headRefName"], pr["state"])
     except (json.JSONDecodeError, TypeError):
-        pass
+        return None
     return states
 
 
@@ -156,10 +165,15 @@ def plan(repo):
                if name.startswith("origin/") and name != "origin/HEAD"}
     trees = worktrees(repo)
     prs = pr_states(repo)
+    prs_unknown = prs is None
+    if prs_unknown:
+        prs = {}
     on_worktree = {t["branch"] for t in trees if t["branch"]}
 
     report = {"main": {"state": "missing"}, "worktree_removals": [], "branch_deletions": [],
               "remote_deletions": [], "loose": [], "kept": []}
+    if prs_unknown:
+        report["kept"].append("gh で PR の状態を確認できないため、削除は行わない")
 
     if branches.get("main"):
         main_covers_base = is_ancestor(repo, base, "main")
@@ -194,13 +208,14 @@ def plan(repo):
             report["kept"].append(f"{path}: 未コミットの変更あり")
         elif ignored:
             report["kept"].append(f"{path}: ignore 対象のファイルあり（中身を確認して手で片付ける）")
-        elif prs.get(branch) == "OPEN":
-            report["kept"].append(f"{path}: open PR のブランチ")
+        elif prs_unknown or prs.get(branch) == "OPEN":
+            if not prs_unknown:
+                report["kept"].append(f"{path}: open PR のブランチ")
         elif is_ancestor(repo, branches[branch], base):
             report["worktree_removals"].append({"path": path, "branch": branch})
 
     for branch, tip in sorted(branches.items()):
-        if protected_branch(branch):
+        if protected_branch(branch) or prs_unknown or prs.get(branch) == "OPEN":
             continue
         if is_ancestor(repo, tip, base):
             if branch != "main" and branch not in on_worktree:
@@ -216,7 +231,7 @@ def plan(repo):
     planned = {item["branch"] for item in report["branch_deletions"]}
     for branch, tip in sorted(branches.items()):
         if (branch in on_worktree and branch in removed_wt and branch not in planned
-                and branch != "main" and not protected_branch(branch)
+                and branch != "main" and not protected_branch(branch) and not prs_unknown
                 and prs.get(branch) != "OPEN" and is_ancestor(repo, tip, base)):
             report["branch_deletions"].append({"branch": branch, "tip": tip[:9],
                                                "after_worktree_removal": True})
@@ -224,7 +239,7 @@ def plan(repo):
     for branch, tip in sorted(remotes.items()):
         if protected_branch(branch) or branch == "main":
             continue
-        if prs.get(branch) == "MERGED" and is_ancestor(repo, tip, base):
+        if not prs_unknown and prs.get(branch) == "MERGED" and is_ancestor(repo, tip, base):
             report["remote_deletions"].append({"branch": branch})
     return report
 
@@ -241,8 +256,11 @@ def apply_plan(repo, report):
     base = "origin/main"
     for item in report["worktree_removals"]:
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
+        head = git(repo, "-C", item["path"], "rev-parse", "HEAD").strip() if os.path.isdir(item["path"]) else ""
         dirty, ignored, unknown = worktree_state(repo, item["path"])
-        if unknown or not tip or not is_ancestor(repo, tip, base) or dirty or ignored:
+        # The checkout's HEAD must still be the branch's tip: a detached or advanced HEAD
+        # may hold unpushed commits the branch tip knows nothing about.
+        if unknown or not tip or head != tip or not is_ancestor(repo, tip, base) or dirty or ignored:
             done.append(f"worktree skipped (state moved or unknown): {item['path']}")
             continue
         proc = subprocess.run(["git", "worktree", "remove", item["path"]], cwd=repo,
@@ -283,7 +301,8 @@ def apply_plan(repo, report):
         if not tip or not is_ancestor(repo, tip, base):
             done.append(f"remote skipped (main にない commit あり): {item['branch']}")
             continue
-        proc = subprocess.run(["git", "push", "origin", "--delete", item["branch"]],
+        lease = f"--force-with-lease=refs/heads/{item['branch']}:{tip}"
+        proc = subprocess.run(["git", "push", "origin", "--delete", item["branch"], lease],
                               cwd=repo, capture_output=True, text=True)
         done.append(f"remote deleted: {item['branch']}" if proc.returncode == 0
                     else f"remote kept (push refused): {item['branch']}")
