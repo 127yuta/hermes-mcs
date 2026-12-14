@@ -5,6 +5,12 @@
 to GitHub only through the `gh` CLI with the workflow's GITHUB_TOKEN and
 imports nothing from the application. Standard library only.
 
+- When SYNC_PUSH_TOKEN (a maintainer's token, readable only from main) is set,
+  the "Update branch" call alone is made with it. Since 2026-06-11 GitHub
+  creates every pull_request run of a GITHUB_TOKEN-made update in an
+  approval-required state; a maintainer's update runs every PR workflow by
+  itself, so nothing is dispatched. Without it, the GITHUB_TOKEN path below.
+
 - A PR from a fork, or one already up to date, is left alone.
 - The merge is GitHub's "Update branch" (a merge commit on the head branch,
   bound to the head we read): never a rebase or force-push.
@@ -28,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -49,8 +56,9 @@ class GitHubError(Exception):
     """A `gh api` call that GitHub refused; the message is GitHub's."""
 
 
-def gh_api(*args: str) -> object:
-    result = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+def gh_api(*args: str, token: str | None = None) -> object:
+    env = {**os.environ, "GH_TOKEN": token} if token else None
+    result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, env=env)
     if result.returncode:
         try:
             message = json.loads(result.stdout).get("message") or ""
@@ -75,8 +83,9 @@ def success_body(base: str, base_sha: str) -> str:
 
 
 class Sync:
-    def __init__(self, repo: str, base: str, api=gh_api, sleep=time.sleep):
+    def __init__(self, repo: str, base: str, api=gh_api, sleep=time.sleep, push_api=None):
         self.repo, self.base, self.api, self.sleep = repo, base, api, sleep
+        self.push_api = push_api  # update-branch with a maintainer's token, or None
 
     def open_prs(self) -> list[dict]:
         pages = self.api(f"repos/{self.repo}/pulls?state=open&base={self.base}&per_page=100",
@@ -181,14 +190,17 @@ class Sync:
                      "query=mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}",
                      "-f", f"id={pr['node_id']}")
         try:
-            self.api("-X", "PUT", f"repos/{self.repo}/pulls/{number}/update-branch",
-                     "-f", f"expected_head_sha={head['sha']}")
+            (self.push_api or self.api)("-X", "PUT", f"repos/{self.repo}/pulls/{number}/update-branch",
+                                        "-f", f"expected_head_sha={head['sha']}")
         except GitHubError as e:
             self.comment(number, failure_body(self.base, base_sha, str(e)))
             return f"failed: {e}"
         updated = self.wait_for_new_head(number, head["sha"])
         if updated is None:
             return "merged, but the new head did not appear in time; CI not started"
+        if self.push_api:
+            self.comment(number, success_body(self.base, base_sha), only_if_exists=True)
+            return f"merged {base_sha[:7]} -> {updated['head']['sha'][:7]} (token push; pull_request CI runs)"
         self.cancel_obsolete_dispatched_ci(updated["head"]["ref"], updated["head"]["sha"], number)
         self.dispatch_ci(updated["head"]["ref"], pr_number=number)
         self.comment(number, success_body(self.base, base_sha), only_if_exists=True)
@@ -217,7 +229,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", required=True)
     ap.add_argument("--cancel-obsolete-ci-only", action="store_true")
     args = ap.parse_args(argv)
-    return Sync(args.repo, args.base).run(cancel_only=args.cancel_obsolete_ci_only)
+    return Sync(args.repo, args.base, push_api=token_api(os.environ.get("SYNC_PUSH_TOKEN"))
+                ).run(cancel_only=args.cancel_obsolete_ci_only)
+
+
+def token_api(token: str | None):
+    """`gh_api` bound to `token`, or None when no token is configured."""
+    return (lambda *args: gh_api(*args, token=token)) if token else None
 
 
 if __name__ == "__main__":
