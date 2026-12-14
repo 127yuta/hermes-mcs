@@ -293,10 +293,12 @@ def apply_plan(repo, report):
         elif not is_ancestor(repo, "main", base) or is_ancestor(repo, base, "main"):
             done.append("main skipped: 純粋な fast-forward でなくなった")
         else:
-            proc = subprocess.run(["git", "update-ref", "refs/heads/main", "origin/main"],
+            proc = subprocess.run(["git", "update-ref", "refs/heads/main", "origin/main", current],
                                   cwd=repo, capture_output=True, text=True)
             if proc.returncode == 0:
                 done.append("main fast-forwarded to origin/main")
+            else:
+                done.append("main skipped: 確認と更新の間に main が動いた")
     occupied = {t["branch"] for t in worktrees(repo) if t["branch"]}
     candidates = list(report["branch_deletions"])
     for item in candidates:
