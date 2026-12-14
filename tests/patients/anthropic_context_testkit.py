@@ -161,7 +161,7 @@ def cloud(runtime, monkeypatch):
             self.model = self.contract["model"]
             self.final_disposition = None
             self.possibly_sent = False
-        def guard(self, *, inference=True):
+        def guard(self):
             if not self.current():
                 raise cloud_inference.CloudFallback("synthetic_stale")
             if self.pin is not None:
@@ -174,7 +174,7 @@ def cloud(runtime, monkeypatch):
                     loss = cloud_request_guard.terminal_loss_code(
                         live, root=worker.HOME, provider=pin_provider, settings=state.settings,
                         key_present=bool(state.key))
-                    if not inference:
+                    if not getattr(self, "_inference", True):
                         return
                     import cloud_send_admission
                     code = loss or (state.reason if type(state.reason) is str
@@ -184,7 +184,12 @@ def cloud(runtime, monkeypatch):
                         raise cloud_inference.CloudFallback("cloud_send_blocked")
                     raise cloud_inference.CloudObservationIncomplete("cloud_contract_" + state.state)
         def commit_guard(self):
-            return self.guard(inference=False)
+            prev = getattr(self, "_inference", True)
+            self._inference = False
+            try:
+                return self.guard()
+            finally:
+                self._inference = prev
         def discard(self):
             assert not led.db.in_transaction
             discarded.append(self.discard_reason() if self.discard_reason else "discarded_scope")
