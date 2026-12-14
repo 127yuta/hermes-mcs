@@ -248,6 +248,7 @@ def test_failed_breakdown_never_changes_the_verdict(stored, monkeypatch):
     assert bad_parts.pop("recovery_breakdown") == {"status": "unknown", "reason": "observation_limit",
                                                    "observed_at": NOW}
     good_parts.pop("recovery_breakdown")
+    assert bad_parts.pop("observation")["stop"] == good_parts.pop("observation")["stop"] == "complete"
     assert bad_parts == good_parts
     assert bad["state_reasons"] == good["state_reasons"] and bad["overall"] == good["overall"]
 

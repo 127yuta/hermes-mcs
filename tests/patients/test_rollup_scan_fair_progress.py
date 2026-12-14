@@ -1,16 +1,19 @@
 """Synthetic multi-tick fairness for the rollup dirty scan."""
 
-import rollup_builder
 import json
 import sqlite3
+from datetime import datetime
 from types import SimpleNamespace
 
+import inference_version
 import pytest
 import rollup
+import rollup_builder
 import rollup_coverage
 import rollup_scan
 import rollup_source_pages
 from common_testkit import ledger_fixture
+from mcs_queries import JST
 
 
 ledger = ledger_fixture(name="ledger", patients=(1, 2, 3, 4))
@@ -29,15 +32,20 @@ def scan_clock(monkeypatch):
         return True
 
     monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
+    monkeypatch.setattr(rollup_scan, "_expired_rollup_projects", lambda *args: set())
     return clock
 
 
-def _cursor(ledger):
+def _stored_cursors(ledger):
     rows = ledger.db.execute(
         "SELECT content FROM artifacts WHERE kind='patient_walk_cursor_v1' "
         "AND json_valid(content) AND json_valid(meta) AND json_extract(meta,'$.stage')='rollup' "
         "ORDER BY artifact_id DESC").fetchall()
-    return [json.loads(row[0])["next"] for row in rows]
+    return [json.loads(row[0]) for row in rows]
+
+
+def _cursor(ledger):
+    return [cursor["next"] for cursor in _stored_cursors(ledger)]
 
 
 def test_scan_rotation_wraps_and_full_pass_advances_the_next_start(ledger, scan_clock):
@@ -60,6 +68,194 @@ def test_timeout_holds_attempted_patient_and_continues_after_it(ledger, scan_clo
     assert dict(scan.unknown_reasons)["deadline"] == 4
     assert scan.next_project_id == 2
     assert not ledger.db.in_transaction
+
+
+def test_scheduled_scan_finds_jst_expiries_before_slow_source_check(ledger, monkeypatch):
+    midnight = datetime(2026, 12, 1, tzinfo=JST).timestamp()
+    for pid, expiry in ((1, midnight + 3600), (2, midnight), (4, midnight)):
+        ledger.artifact_add(rollup_builder.KIND, "{}", project_id=pid, meta={
+            inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+            "valid_until": expiry,
+        })
+    clock, calls = [0], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+
+    def slow(_db, pid, _now, *, deadline):
+        calls.append(pid)
+        clock[0] = deadline
+        return False
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", slow)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, now=midnight, deadline=1)
+    assert calls == [1]
+    assert scan.dirty == (2, 3, 4)  # Includes a patient with no rollup yet.
+    assert scan.unknown_deadline == (1,) and scan.next_project_id == 2
+    assert not ledger.db.in_transaction
+
+
+def test_scheduled_scan_does_not_confirm_removed_expiry_candidate(ledger, monkeypatch):
+    ledger.artifact_add(rollup_builder.KIND, "{}", project_id=1, meta={
+        inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+        "valid_until": 20,
+    })
+    clock = [0]
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+    path = ledger.db.execute("PRAGMA database_list").fetchone()[2]
+
+    def remove_then_stop(_db, _pid, _now, *, deadline):
+        with sqlite3.connect(path) as writer:
+            writer.execute("DELETE FROM patients WHERE project_id=4")
+        clock[0] = deadline
+        return False
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", remove_then_stop)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1)
+    assert scan.dirty == (2, 3)
+    assert scan.unknown == (1, 4)
+    assert dict(scan.unknown_reasons) == {"deadline": 1, "patient_removed": 1}
+
+
+def test_slow_scan_and_rebuild_do_not_pin_first_expiry_candidate(ledger, monkeypatch):
+    ledger.artifact_add(rollup_builder.KIND, "{}", project_id=1, meta={
+        inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+        "valid_until": 20,
+    })
+    clock, attempted = [0], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+
+    def slow_scan(_db, pid, _now, *, deadline):
+        assert pid == 1
+        clock[0] = deadline
+        return False
+
+    def rebuild(_ledger, pid, *, cfg, deadline):
+        attempted.append(pid)
+        if pid in (2, 3):
+            clock[0] = deadline
+            raise rollup_source_pages.RollupDeadlineExceeded()
+        clock[0] = deadline  # Fits, but leaves no time to start another rebuild.
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", slow_scan)
+    monkeypatch.setattr(rollup, "rebuild", rebuild)
+    rebuilt = 0
+    for _ in range(4):
+        clock[0] = 0
+        scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+        rebuilt += rollup.rebuild_many(ledger, scan.dirty, deadline=2)
+    assert attempted == [2, 3, 4, 2] and rebuilt == 1
+
+
+def test_two_slow_detail_checks_cannot_pin_expiry_rebuild_order(ledger, monkeypatch):
+    for pid in (1, 2, 3, 4):
+        ledger.artifact_add(rollup_builder.KIND, "{}", project_id=pid, meta={
+            inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+            "valid_until": 10 if pid in (1, 2) else 20,
+        })
+    clock, attempted, completed = [0], [], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+
+    def slow_scan(_db, pid, _now, *, deadline):
+        assert pid in (3, 4)
+        clock[0] = deadline
+        return False
+
+    def rebuild(_ledger, pid, *, cfg, deadline):
+        attempted.append(pid)
+        clock[0] = deadline
+        if pid == 1:
+            raise rollup_source_pages.RollupDeadlineExceeded()
+        completed.append(pid)
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", slow_scan)
+    monkeypatch.setattr(rollup, "rebuild", rebuild)
+    scan_starts = []
+    for _ in range(4):
+        clock[0] = 0
+        scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+        assert set(scan.dirty) == {1, 2}
+        assert scan.unknown_deadline and set(scan.unknown_deadline) == {3, 4}
+        scan_starts.append(scan.next_project_id)
+        rollup.rebuild_many(ledger, scan.dirty, deadline=2)
+    assert scan_starts == [4, 1, 4, 1]
+    assert attempted == [1, 2, 1, 2] and completed == [2, 2]
+
+
+def test_legacy_cursor_retains_first_order_and_candidates(ledger, scan_clock):
+    ledger.artifact_add("patient_walk_cursor_v1", '{"next":3,"stalled":[[1,2]]}',
+                        meta={"stage": "rollup"})
+    first = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1, commit_deadline=5)
+    assert scan_clock.calls == [3, 4, 1]
+    assert first.dirty == (3, 4)
+    assert first.unknown_deadline == (1, 2)
+    assert _stored_cursors(ledger) == [{"next": 2, "stalled": [[1, 3]], "rebuild_after": 3}]
+
+    scan_clock.mono = 0
+    scan_clock.slow = False
+    scan_clock.calls.clear()
+    second = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1, commit_deadline=5)
+    assert scan_clock.calls == [2, 3, 4, 1]
+    assert second.dirty == (4, 1, 2, 3)
+    assert second.unknown == ()
+    assert _stored_cursors(ledger) == [{"next": 3, "stalled": [], "rebuild_after": 4}]
+
+
+def test_partial_expiry_pass_can_rotate_rebuilds_without_advancing_detail_cursor(ledger, monkeypatch):
+    clock = [0]
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(rollup_scan, "_EXPIRY_BATCH", 2)
+
+    def expiries(_db, ids, _now):
+        if 3 in ids:
+            clock[0] = 1
+        return set(ids)
+
+    monkeypatch.setattr(rollup_scan, "_expired_rollup_projects", expiries)
+    for order in ((1, 2), (2, 1)):
+        clock[0] = 0
+        scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+        assert scan.dirty == order
+        assert scan.next_project_id is None and scan.unknown_deadline == (3, 4)
+        assert _stored_cursors(ledger) == [{"next": None, "stalled": [], "rebuild_after": order[0]}]
+
+
+@pytest.mark.parametrize(("patient_count", "slow_pid", "previously_stalled"), [
+    (3, 2, False),
+    (4, 3, True),
+])
+def test_expiry_at_front_does_not_rewind_cursor_after_timeout(
+        ledger, monkeypatch, patient_count, slow_pid, previously_stalled):
+    with ledger.db:
+        ledger.db.execute("DELETE FROM patients WHERE project_id>?", (patient_count,))
+    for pid in range(1, patient_count + 1):
+        ledger.artifact_add(rollup_builder.KIND, "{}", project_id=pid, meta={
+            inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+            "valid_until": 10 if pid == 1 else 20,
+        })
+    if previously_stalled:
+        ledger.artifact_add("patient_walk_cursor_v1", json.dumps({
+            "next": 1, "stalled": [[slow_pid, 1]],
+        }), meta={"stage": "rollup"})
+    clock, calls = [0], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+    following = slow_pid + 1
+
+    def scan_patient(_db, pid, _now, *, deadline):
+        calls.append(pid)
+        if pid == slow_pid:
+            clock[0] = deadline
+        return pid == following
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", scan_patient)
+    first = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+    assert calls == list(range(2, slow_pid + 1))
+    assert first.dirty == (1,) and first.interrupted == slow_pid
+    assert first.next_project_id == following and _cursor(ledger) == [following]
+
+    clock[0] = 0
+    calls.clear()
+    second = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+    assert calls[0] == following
+    assert second.dirty == (following, 1)
 
 
 def test_persisted_cursor_lets_later_patients_progress_and_revisits_timeout(ledger, scan_clock):
