@@ -57,8 +57,8 @@ def _result(r, **kw):
 @pytest.mark.parametrize('route,purpose,model,effort,limit', [
     ('reextract', 'backlog', 'gpt-6-luna', 'medium', 8192),
     ('semantic_backlog', 'backlog', 'gpt-6-luna', 'medium', 8192),
-    ('patient_context', 'patient_context', 'gpt-6.1-sol', 'medium', 16384),
-    ('semantic_backlog', 'quality_repair', 'gpt-6.1-sol', 'high', 32768),
+    ('patient_context', 'patient_context', 'gpt-6.2-sol', 'medium', 16384),
+    ('semantic_backlog', 'quality_repair', 'gpt-6.2-sol', 'high', 32768),
 ])
 def test_openai_profile_resolution_is_purpose_bound(route, purpose, model, effort, limit):
     selection, errors = cloud_profile_contract.resolve_profile(_cfg(provider='openai'), route=route, purpose=purpose)

@@ -12,6 +12,7 @@ from mcs_util import payload_hash
 AnthropicError = CloudError
 MODEL = "gpt-6-luna"
 SOL_MODEL = "gpt-6.1-sol"
+SOL62_MODEL = "gpt-6.2-sol"
 ENDPOINT = "https://api.openai.com/v1/responses"
 KEY_ENV = "MCS_OPENAI_API_KEY"
 PRICE_VERSION = "openai-gpt-6-luna-2026-12-05"
@@ -29,22 +30,30 @@ SOL_PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6.1-sol"
 SOL_PRICES_20261031 = MappingProxyType({"input": "2", "output": "10", "cached_input": "0.10",
     "cache_write_30m": "2.50", "long_input_multiplier": "2", "long_output": "15",
     "reservation_input": "5", "reservation_output": "15"})
-CURRENT_PRICE_VERSIONS = MappingProxyType({MODEL: PRICE_VERSION, SOL_MODEL: SOL_PRICE_VERSION})
+# GPT-6.2 Sol is priced like GPT-6.1 Sol (checked on its model page, 2026-12-14).
+SOL62_PRICE_VERSION = "openai-gpt-6.2-sol-2026-12-14"
+SOL62_PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+                       "https://developers.openai.com/api/docs/pricing")
+CURRENT_PRICE_VERSIONS = MappingProxyType({
+    MODEL: PRICE_VERSION, SOL_MODEL: SOL_PRICE_VERSION, SOL62_MODEL: SOL62_PRICE_VERSION})
 PROFILE_DEFINITIONS = MappingProxyType({
     "luna-medium": (MODEL, "medium"),
     "sol-medium": (SOL_MODEL, "medium"),
     "sol-high": (SOL_MODEL, "high"),
+    "sol62-medium": (SOL62_MODEL, "medium"),
+    "sol62-high": (SOL62_MODEL, "high"),
 })
 PROFILE_PURPOSES = frozenset({"backlog", "patient_context", "quality_repair"})
-DEFAULT_PROFILES = MappingProxyType({"backlog": "luna-medium", "patient_context": "sol-medium",
-                                     "quality_repair": "sol-high"})
+DEFAULT_PROFILES = MappingProxyType({"backlog": "luna-medium", "patient_context": "sol62-medium",
+                                     "quality_repair": "sol62-high"})
 ORIGINAL_CONTRACT = (MODEL, "low")
 VALID_MODEL_EFFORTS = frozenset({ORIGINAL_CONTRACT, *PROFILE_DEFINITIONS.values()})
 # Per-attempt wait of each request shape (non-streaming). The named profiles' values are
 # initial settings without measurements, and the unit deadline still caps every attempt.
 ATTEMPT_TIMEOUTS = MappingProxyType({
     ORIGINAL_CONTRACT: 120.0, (MODEL, "medium"): 300.0, (SOL_MODEL, "medium"): 300.0,
-    (SOL_MODEL, "high"): 600.0})
+    (SOL_MODEL, "high"): 600.0,
+    (SOL62_MODEL, "medium"): 300.0, (SOL62_MODEL, "high"): 600.0})
 DISPLAY_NAME = "OpenAI"
 # The request field that carries the output limit.
 MAX_TOKENS_FIELD = "max_output_tokens"
@@ -66,12 +75,12 @@ def original_selection_valid(model, max_tokens, *, default_model, purpose_limits
 
 def select_profile(purpose, chosen, configured_model):
     """(profile, model, effort) for ``purpose``. Without a chosen profile, a configured
-    Luna keeps the original contract and a configured Sol takes "sol-medium"."""
+    Luna keeps the original contract and a configured Sol takes its "medium" profile."""
     profile = chosen.get(purpose)
     if profile is None and configured_model == MODEL:
         return (None, *ORIGINAL_CONTRACT)
     if profile is None:
-        profile = "sol-medium" if configured_model == SOL_MODEL else DEFAULT_PROFILES[purpose]
+        profile = {SOL_MODEL: "sol-medium", SOL62_MODEL: "sol62-medium"}.get(configured_model, DEFAULT_PROFILES[purpose])
     return (profile, *PROFILE_DEFINITIONS[profile]) if profile in PROFILE_DEFINITIONS else None
 
 
@@ -167,6 +176,8 @@ PRICE_SNAPSHOTS = MappingProxyType({
         SOL_MODEL, "openai-gpt-6.1-sol-2026-11-24", "2026-11-24", "2026-12-24", SOL_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL_MODEL, SOL_PRICE_VERSION): _snapshot(
         SOL_MODEL, SOL_PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL, SOL_PRICE_SOURCES, SOL_PRICES_20261031),
+    (SOL62_MODEL, SOL62_PRICE_VERSION): _snapshot(
+        SOL62_MODEL, SOL62_PRICE_VERSION, "2026-12-14", "2027-01-13", SOL62_PRICE_SOURCES, SOL_PRICES_20261031),
 })
 
 
