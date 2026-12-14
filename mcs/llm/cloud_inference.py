@@ -321,7 +321,10 @@ class CloudInferenceUnit:
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
             history = None
-            if resolved is None and input_binding is not None and ledger is not None:
+            if resolved is None and input_binding is not None and ledger is not None and purpose != "quality_repair":
+                # History recovery is for units that stand alone. A quality repair is always
+                # spawned by its live parent, which passes the pin its contract continuity
+                # rides on -- and its reservation history belongs to that parent's shape.
                 history = _history_shape(ledger, cfg, route=route, purpose=purpose,
                                          project_id=project_id, unit_key=unit_key,
                                          message_id=message_id, owner=owner, raw_binding=input_binding)

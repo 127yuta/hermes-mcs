@@ -149,10 +149,26 @@ def test_a_scan_waits_when_the_provider_that_started_it_cannot_send(runtime, clo
     sent = len(cloud[0])
     result = context_step(runtime)
     assert result["status"] == "deferred"
-    assert result["reason"].startswith("patient_context_cloud_deferred:")
+    assert result["reason"] == "patient_context_cloud_deferred:circuit_open"
     assert len(cloud[0]) == sent and len(_chunks(led)) == 1
     stopped[0] = False
     drain(runtime)
     assert _fresh(led)
     assert {chunk["provenance"]["backend"] for chunk in _chunks(led)} == {"anthropic"}
     assert not local_calls
+
+def test_an_unfinished_source_does_not_pin_a_newer_source(runtime, cloud, failover):
+    led, clock, _ = runtime
+    clock.wall = priced_wall(stamp("2026-10-18T12:00:00"))
+    seed(led, body="生活環境: 合成の記録。\n\n" + "合成の後半記録です。" * 400)
+    _scan_one_chunk(led, runtime, cloud)
+    failover[0] = True
+    seed(led, mid=2, body="生活環境: 新しい合成の記録。")
+    for _ in range(30):
+        context_step(runtime)
+        if len(_chunks(led)) > 1:
+            break
+    first, second = _chunks(led)[:2]
+    assert first["source_sig"] != second["source_sig"]
+    assert first["provenance"]["backend"] == "anthropic"
+    assert second["provenance"]["backend"] == "openai"
