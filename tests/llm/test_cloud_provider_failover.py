@@ -582,3 +582,19 @@ def test_repair_keeps_the_unpinned_parent_when_distribution_changes(world, monke
     repair = parent.spawn_quality_repair()
     assert repair.pin is None and repair.selection["provider"] == "anthropic"
     assert repair.purpose == "quality_repair"
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_only_proven_unsent_reservations_release_the_distributed_provider(world, monkeypatch, settled):
+    from test_cloud_resend_guard import _result
+
+    db, _, _, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    first = unit()
+    assert first.selection["provider"] == "openai"
+    reservation = first.reserve(first.client.body("synthetic prompt", 100, None), 30)
+    if settled:
+        first.result(reservation, _result(reservation, "not_sent", None))
+    _cap_only(monkeypatch, "openai", "provider_daily_cap")
+    resumed = unit()
+    assert resumed.selection["provider"] == ("anthropic" if settled else "openai")
+    assert not openai_calls and not anthropic_calls

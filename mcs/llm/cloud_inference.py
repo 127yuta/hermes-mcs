@@ -195,11 +195,16 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
     guard judges their reuse as before -- so the unit is new work and None is returned.
     Only the scope the row's own binding reproduces is used, so adoption keeps exactly
     the validation the recovery path already performs."""
-    rows = ledger.db.execute(
-        "SELECT artifact_id,model,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
-        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route')=? AND "
-        "json_extract(meta,'$.unit_key')=? END ORDER BY artifact_id DESC",
-        (cloud_usage_record.KINDS[0], project_id, message_id, route, unit_key)).fetchall()
+    # Read reservations and their settlement proofs from one accounting snapshot.
+    # An older paid attempt still owns the unit after a later unsent reservation.
+    with cloud_policy._accounting_snapshot(ledger.db):
+        rows = ledger.db.execute(
+            "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
+            "WHERE kind=? AND project_id=? AND message_id IS ? "
+            "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route')=? AND "
+            "json_extract(meta,'$.unit_key')=? END ORDER BY artifact_id DESC",
+            (cloud_usage_record.KINDS[0], project_id, message_id, route, unit_key)).fetchall()
+        rows = [row for row in rows if not cloud_request_guard._proven_unsent(ledger, row)]
     if not rows:
         return None
     scopes = {}
