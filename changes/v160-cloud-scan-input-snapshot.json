@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "Cloud患者コンテキストの支払い済み回答を設定変更後も引き継ぐ",
+  "summary": "Cloudのprovider・profile・model設定を変えても、進行中の患者コンテキストscanは支払い済みの契約とscan開始時の入力を引き継ぎ、同じ回答を買い直しません。補助要約の世代だけが変わった場合はscan開始時の入力を使い続け、抽出入力自体が変わった場合だけ新しい入力として扱います。",
+  "upgrade": "通常の利用では追加操作は不要です。ただし意味解析の候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されません。",
+  "details": [
+    "scanのcloud利用予約には、開始時に使った補助要約のartifact参照とdigestを記録します。要約本文は利用予約へ複写せず、参照先artifactから復元します。",
+    "参照先の抽出artifactが置き換わっても、対応するscanが完了するまでは物理削除せずinvalidatedな履歴として保持します。scan完了後は通常どおり置換履歴を削除できます。",
+    "provider・profile・modelの優先順位や既定値の変更だけでは、進行中の患者コンテキストscanの契約を取り消しません。支払い済み回答の回収はその契約を再現し、新しい送信は現在のguardが許可する場合だけ行います。",
+    "抽出入力または元記録のoccurrenceが変わった場合は開始時snapshotの対象外なので、古い支払い済み回答を新しい入力へ使い回しません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_scan_snapshot.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/core/patient_context_artifacts.py",
+    "mcs/core/mcs_queries.py",
+    "mcs/llm/cloud_profile_contract.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/extract/llm/extract_llm_store.py",
+    "mcs/extract/rules/extract.py"
+  ]
+}

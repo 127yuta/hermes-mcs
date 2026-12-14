@@ -1017,7 +1017,7 @@ def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
         record["items"] = items if hydrate else []
         if not hydrate:
             record.pop("body_text")
-        yield record
+        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate)
 
 
 def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
@@ -1159,6 +1159,183 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
     return summaries, derived_summaries_signature(summaries)
 
 
+def _scan_snapshot_binding(source, occurrence):
+    """Sign one scan input occurrence without its derived-summary generation.
+
+    The snapshot restores that generation separately; this binding is what decides
+    whether a stored snapshot belongs to the same original occurrence and extraction input."""
+    from patient_context_plan import source_digest, source_signature
+    unsigned = dict(source)
+    unsigned["derived_summary_sig"] = None
+    return source_digest([source_signature(unsigned), occurrence])
+
+
+def scan_input_snapshot(source, occurrence):
+    """The durable snapshot of one hydrated scan input's derived summaries, or None.
+
+    A chat or attachment page always carries ``derived_summary_sig``; karte records do
+    not participate in the derived-summary read and need no snapshot. Summary text is
+    deliberately not copied into cloud accounting: immutable artifact ids plus their
+    digest are enough to restore the exact input."""
+    import patient_context_scan_snapshot as scan_snapshot
+    if "derived_summary_sig" not in source:
+        return None
+    if not isinstance(occurrence, dict):
+        raise ValueError("patient_context_scan_snapshot_invalid")
+    summaries = source.get("derived_summaries", [])
+    if (not isinstance(summaries, list) or len(summaries) > scan_snapshot.SUMMARY_LIMIT
+            or source["derived_summary_sig"] != derived_summaries_signature(summaries)
+            or source.get("derived_summary_chars") != sum(len(summary.get("text", "")) for summary in summaries
+                                                         if isinstance(summary, dict))):
+        raise ValueError("patient_context_scan_snapshot_invalid")
+    entries = []
+    for summary in summaries:
+        if (not isinstance(summary, dict) or not isinstance(summary.get("text"), str)
+                or not summary["text"].strip()):
+            raise ValueError("patient_context_scan_snapshot_invalid")
+        entries.append({"kind": summary.get("kind"), "artifact_id": summary.get("artifact_id")})
+    body_chars = source.get("body_length")
+    if type(body_chars) is not int and isinstance(source.get("body_text"), str):
+        body_chars = len(source["body_text"])
+    from patient_context_plan import source_digest, source_signature
+    return scan_snapshot.valid_snapshot({
+        "version": scan_snapshot.SNAPSHOT_VERSION,
+        "source_binding": _scan_snapshot_binding(source, occurrence),
+        "source_sig": source_signature(source),
+        "occurrence_sig": source_digest(occurrence),
+        "summary_sig": derived_summaries_signature(summaries),
+        "summary_chars": sum(len(summary["text"]) for summary in summaries),
+        "summaries": entries,
+        "body_chars": body_chars})
+
+
+def _pinned_scan_snapshot(db, pid, source):
+    """The oldest valid scan-input snapshot of this unfinished scan input, or None.
+
+    Completion ends the birth snapshot's protection: a later summary generation is a
+    new input and is judged by the ordinary scan-currentness rules. While no complete
+    scan row nor a complete covering set of its stored units exists, the reservation
+    is the only durable evidence of the input that was already paid for."""
+    import patient_context_scan_snapshot as scan_snapshot
+    from patient_context_plan import source_key
+    if "derived_summary_sig" not in source:
+        return None
+    key = source_key(source)
+    unit_key = "scan:" + str(key)
+    rows = db.execute(
+        "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
+        "WHERE kind='cloud_usage_reserve' AND project_id=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END='patient_context' "
+        "ORDER BY artifact_id",
+        (pid, unit_key)).fetchall()
+    if not rows:
+        return None
+    complete_rows = db.execute(
+        "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
+        + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? END "
+        "AND CASE WHEN json_valid(content) THEN json_extract(content,'$.complete')=1 ELSE 0 END",
+        (pid, key)).fetchall()
+    complete_sigs = set()
+    for raw, in complete_rows:
+        try:
+            scan_meta = strict_json(raw)
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            continue
+        if isinstance(scan_meta, dict) and valid_hash(scan_meta.get("source_sig")):
+            import patient_context_plan
+            occurrence = scan_meta.get("source_occurrence")
+            occurrence_sig = (patient_context_plan.source_digest(occurrence)
+                              if isinstance(occurrence, dict) else None)
+            complete_sigs.add((scan_meta["source_sig"], occurrence_sig))
+    try:
+        import patient_context_artifacts
+        occurrence = patient_context_artifacts.source_occurrence(db, pid, source)
+        binding = _scan_snapshot_binding(source, occurrence)
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None
+    for row in rows:
+        if not scan_snapshot.reservation_may_hold_paid_work(db, row):
+            continue
+        try:
+            meta = strict_json(row["meta"])
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            continue
+        snapshot = meta.get("scan_snapshot") if isinstance(meta, dict) else None
+        if not isinstance(snapshot, dict) or snapshot.get("source_binding") != binding:
+            continue
+        try:
+            snapshot = scan_snapshot.valid_snapshot(snapshot)
+        except ValueError:
+            continue
+        if ((snapshot["source_sig"], snapshot["occurrence_sig"]) not in complete_sigs
+                and not scan_snapshot.snapshot_units_complete(db, pid, key, snapshot)):
+            return snapshot
+    return None
+
+
+def _scan_snapshot_text(db, pid, source, entry):
+    """Restore one snapshotted summary's exact text, or None when its evidence is incomplete."""
+    row = db.execute("SELECT kind,project_id,message_id,content FROM artifacts WHERE artifact_id=?",
+                     (entry["artifact_id"],)).fetchone()
+    if row is None:
+        return None
+    kind, project_id, message_id, raw = row
+    content = loads_dict(raw)
+    if content is None:
+        return None
+    label = entry["kind"]
+    if label in ("extract_v1", "extract_llm"):
+        # Legacy extraction rows predate per-patient artifact scoping.
+        if (kind != label or project_id not in (pid, None)
+                or message_id != source.get("message_id")):
+            return None
+        text = content.get("summary")
+    elif label == "semantic_summary":
+        import semantic_policy
+        if (kind != semantic_policy.KIND_SUMMARY or project_id != pid
+                or message_id != source.get("message_id")):
+            return None
+        text = json.dumps(content, ensure_ascii=False, sort_keys=True)
+    elif label.startswith("attachment_extract_"):
+        stage = label[len("attachment_extract_"):]
+        document = content.get("document")
+        if (kind != "attachment_extract_v1" or project_id != pid or content.get("stage") != stage
+                or content.get("source_key") != source.get("source_key")
+                or not isinstance(document, dict)):
+            return None
+        text = document.get("summary")
+    else:
+        return None
+    return text if isinstance(text, str) and text.strip() else None
+
+
+def _pin_scan_summaries(db, pid, source, *, hydrate):
+    """Apply a fully verified scan-input snapshot to one source read when its binding matches.
+
+    Shallow and hydrated reads run the same reconstruction, so a missing or changed
+    artifact never leaves the two signatures split. Such a receipt simply does not pin:
+    the source is then the newer input its ordinary scan-currentness rules already judge."""
+    snapshot = _pinned_scan_snapshot(db, pid, source)
+    if snapshot is None:
+        return source
+    summaries = []
+    for entry in snapshot["summaries"]:
+        text = _scan_snapshot_text(db, pid, source, entry)
+        if text is None:
+            return source
+        summaries.append({"kind": entry["kind"], "artifact_id": entry["artifact_id"], "text": text})
+    if (derived_summaries_signature(summaries) != snapshot["summary_sig"]
+            or sum(len(summary["text"]) for summary in summaries) != snapshot["summary_chars"]):
+        return source
+    if hydrate:
+        source["derived_summaries"] = summaries
+    source["derived_summary_sig"] = snapshot["summary_sig"]
+    source["derived_summary_chars"] = snapshot["summary_chars"]
+    return source
+
+
 def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
                             material=True, allow_partial=None):
     """Read original records with current derived summaries as supplemental inputs.
@@ -1238,9 +1415,10 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         items = context_items({"patient_context": items + (extract_context(message.get("body_text")) if hydrate else [])},
                               message.get("body_text"))
         extraction_partial = (by_kind or {}).get("extract_llm", {}).get("partial")
-        yield {**message, "source": "chat", "items": items,
-               **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
-               "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
+        record = {**message, "source": "chat", "items": items,
+                  **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
+                  "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
+        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate)
     if cfg is None or (isinstance(cfg.get("attachment_ocr"), dict) and cfg["attachment_ocr"].get("enabled") is True):
         yield from attachment_ocr_sources(db, pid, mid=mid, hydrate=hydrate, cfg=cfg)
     if mid not in (None, 0) and not (isinstance(mid, str) and mid.startswith("karte:")):

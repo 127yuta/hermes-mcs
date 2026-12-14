@@ -10,6 +10,7 @@ import extract_llm as llm
 import inference_version as inference
 import inference_dependency_loss as dependency_loss
 import extraction_predicates
+import patient_context_plan
 from extract_testkit import _message
 from inference_v1_writers_testkit import _adoption_witness as _adoption_witness, _intervention_row as _intervention_row, _scheduler_payload as _scheduler_payload, _write_adopted as _write_adopted, _write_intervention_v1 as _write_intervention_v1, add as add, source as source
 
@@ -210,6 +211,86 @@ def test_rule_version_reprocessing_replaces_current_old_rule_without_touching_le
     assert json.loads(current[0]['meta'])['source_binding'] == row['_source_binding']
     assert json.loads(current[0]['meta'])['intervention_zero'] == 1
     assert 'intervention_zero' not in json.loads(next(r['meta'] for r in rows if r['artifact_id'] == old_legacy))
+
+
+_SCAN_OCCURRENCE = {"synthetic": "occurrence"}
+
+
+def _scan_snapshot_reservation(led, row, artifact_id, source_sig, *, kind="extract_v1"):
+    snapshot = {"version": 1, "source_binding": "b" * 64, "source_sig": source_sig,
+                "occurrence_sig": patient_context_plan.source_digest(_SCAN_OCCURRENCE),
+                "summary_sig": "c" * 64, "summary_chars": 1,
+                "summaries": [{"kind": kind, "artifact_id": artifact_id}], "body_chars": 1}
+    return led.artifact_add("cloud_usage_reserve", "{}", project_id=row["project_id"],
+                            message_id=row["message_id"],
+                            meta={"route": "patient_context", "unit_key": "scan:" + str(row["message_id"]),
+                                  "scan_snapshot": snapshot})
+
+
+def _replace_rule_v1(led, row, writer, monkeypatch):
+    if writer == "rules":
+        monkeypatch.setattr(extract, "extract_message", lambda *args: {"summary": "合成の再生成済み要約"})
+        assert extract._extract_rows(led, [row]) == (1, {row["project_id"]})
+    else:
+        llm._ensure_v1(led, row, {"summary": "合成の再生成済み要約"})
+
+
+@pytest.mark.parametrize("writer", ["llm", "rules"])
+def test_rule_replacement_preserves_a_snapshot_referenced_row_while_its_scan_is_unfinished(source, monkeypatch, writer):
+    led, row = source
+    prior = add(led, row, kind=extract.KIND, version=inference.CURRENT_VERSION,
+                rule_version=extract.RULE_VERSION - 1, content={"summary": "合成の出生時要約"})
+    source_sig = "a" * 64
+    _scan_snapshot_reservation(led, row, prior, source_sig)
+    _replace_rule_v1(led, row, writer, monkeypatch)
+    stored = led.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
+    assert stored is not None and json.loads(stored[0])["invalidated"] is True
+
+
+def test_llm_replacement_preserves_a_snapshot_referenced_row_while_its_scan_is_unfinished(source):
+    led, row = source
+    prior = add(led, row, version=inference.CURRENT_VERSION)
+    _scan_snapshot_reservation(led, row, prior, "a" * 64, kind=llm.KIND)
+    assert llm._replace_current(led, row, '{"summary":"合成の再生成済み要約"}')
+    stored = led.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
+    assert stored is not None and json.loads(stored[0])["invalidated"] is True
+
+
+@pytest.mark.parametrize("writer", ["llm", "rules"])
+def test_rule_replacement_deletes_the_row_once_that_scan_input_is_complete(source, monkeypatch, writer):
+    led, row = source
+    prior = add(led, row, kind=extract.KIND, version=inference.CURRENT_VERSION,
+                rule_version=extract.RULE_VERSION - 1, content={"summary": "合成の出生時要約"})
+    source_sig = "a" * 64
+    _scan_snapshot_reservation(led, row, prior, source_sig)
+    led.artifact_add("patient_context_scan_v1", json.dumps({"complete": True}),
+                     project_id=row["project_id"], message_id=row["message_id"],
+                     meta={inference.VERSION_KEY: inference.CURRENT_VERSION,
+                           "source_key": row["message_id"], "source_sig": source_sig,
+                           "source_occurrence": _SCAN_OCCURRENCE})
+    _replace_rule_v1(led, row, writer, monkeypatch)
+    assert not led.db.execute("SELECT 1 FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
+
+
+@pytest.mark.parametrize("writer", ["llm", "rules"])
+def test_rule_replacement_deletes_a_snapshot_row_when_covering_units_outlive_the_scan_row(source, monkeypatch, writer):
+    led, row = source
+    prior = add(led, row, kind=extract.KIND, version=inference.CURRENT_VERSION,
+                rule_version=extract.RULE_VERSION - 1, content={"summary": "合成の出生時要約"})
+    source_sig = "a" * 64
+    _scan_snapshot_reservation(led, row, prior, source_sig)
+    contract = {"version": "patient-context-nightly/1", "chunks": 1, "facts": 1,
+                "scan_code": "d" * 64, "context": 1}
+    unit_key = patient_context_plan.source_digest([
+        source_sig, [0, 1], contract, None, "synthetic-local", _SCAN_OCCURRENCE])
+    led.artifact_add("patient_context_scan_chunk_v1", json.dumps({"chunk_span": [0, 1], "part": 0, "parts": 1, "facts": []}),
+                     project_id=row["project_id"], message_id=row["message_id"],
+                     meta={inference.VERSION_KEY: inference.CURRENT_VERSION,
+                           "source_key": row["message_id"], "source_sig": source_sig,
+                           "source_occurrence": _SCAN_OCCURRENCE, "contract": contract,
+                           "unit_key": unit_key, "provenance": {"model": "synthetic-local"}})
+    _replace_rule_v1(led, row, writer, monkeypatch)
+    assert not led.db.execute("SELECT 1 FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
 
 
 def test_ensure_v1_captures_replaced_dependencies_and_invalidates_current_patient_cache(source, monkeypatch):

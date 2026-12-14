@@ -585,7 +585,7 @@ def provenance(meta):
     if provider is not None:
         if (not isinstance(provider, dict) or not isinstance(sent, dict) or 'route_provider' in meta
                 or meta.get('local_fallback') is True
-                or stand_in is not None and sent.get('backend') == provider.get('backend')
+                or stand_in is not None and sent == provider
                 or value['backend'] != sent.get('backend') or value['backend'] == 'local'
                 or value['profile'] is not None and not isinstance(value['profile'], str)):
             return None
