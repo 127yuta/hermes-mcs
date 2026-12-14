@@ -286,7 +286,8 @@ def test_collect_llm_drops_inconsistent_slots_and_bad_tokens(tmp_path):
     assert collect_llm(str(data), facts, now=NOW) is None
     facts = {'llm_health': 'ok', 'llm_slots_total': -1, 'llm_slots_busy': 0}
     section = collect_llm(str(data), facts, now=NOW)
-    assert section == {'schema_version': 'sdc.telemetry.llm.v1', 'health': 'ok'}
+    # 範囲外のtotalだけ落ち、busyは独立した任意gaugeとして残る(契約は各項目独立の任意)
+    assert section == {'schema_version': 'sdc.telemetry.llm.v1', 'health': 'ok', 'slots_busy': 0}
     # consistent partial data still reports
     facts = {'llm_slots_total': 3}
     section = collect_llm(str(data), facts, now=NOW)

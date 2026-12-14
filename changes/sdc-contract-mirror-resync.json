@@ -5,6 +5,7 @@
   "upgrade": "追加操作は不要です。製品の実行時の挙動は変わりません。",
   "details": [
     "provision schema/vectors・diagnostics schema・restart-registration vectors・telemetry schema/READMEを中央正本と同じbytesに更新しました。",
+    "diagnostic_contractのPlatformFault component受理enumを正本schemaへ追従させ、web/mcs-auto/mcs-auto-publicationを受理できるようにしました(製品が送信する内容は変わりません)。",
     "artifact-manifest.schema.jsonは製品側の実行・試験コードが参照しないため収録しません。source_sha256の出典hashはOpenAPIと同じく非収録の出典記録として扱います。",
     "telemetry/README.mdをsources.jsonの台帳へ追加し、記録漏れを埋めました。",
     "mcs-auto/v3の契約treeは既に全件byte一致であることを確認しました。"
