@@ -10,7 +10,7 @@ one processable patient while others wait.
 import patient_context_refresh_selection as refresh_selection
 import patient_context_refresh_state
 
-from test_patient_context_refresh import CFG, document, seed, step
+from test_patient_context_refresh import CFG, document, runtime as runtime, seed, step
 
 # The issue's operation: no cloud, the local model alone.
 LOCAL_CFG = dict(CFG)
