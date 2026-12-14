@@ -127,7 +127,7 @@ def test_uncertain_child_delivery_is_held_without_retry(tmp_path, monkeypatch,
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: sys.executable)
     monkeypatch.setattr(notify_sender, 'target', lambda cfg, kind: "synthetic")
     monkeypatch.setattr(notify_sender, 'send_argv', lambda cfg, target, config_path, *, kind=None: ["hermes"])
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
     monkeypatch.setattr(notify_flush, "_format_event", lambda *a: ("synthetic", []))
 
     def child(argv, **kwargs):
@@ -157,7 +157,8 @@ def test_missing_exe_does_not_starve_interactive(tmp_path, monkeypatch):
     not break the loop — the card still dispatches (regression: the old
     bulk-skip break swallowed every later event)."""
     db = Ledger(str(tmp_path / "ledger.db"))
-    cfg = {"notify": {"interactive": "discord", "route_epoch": 1,
+    cfg = {"notify_system_target": "discord:123",
+           "notify": {"interactive": "discord", "route_epoch": 1,
                       "discord": {"profile": "mcs", "application_id": "a",
                                   "guild_id": "g", "channel_id": "c"}}}
     monkeypatch.setattr(mcs_util, 'hermes_exe',

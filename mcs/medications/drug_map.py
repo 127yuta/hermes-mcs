@@ -647,12 +647,13 @@ def generation_signature(db: sqlite3.Connection) -> str:
 
 def _save_progress(db: sqlite3.Connection, progress: dict) -> None:
     # One metadata-only artifact uses the existing durable storage mechanism.
-    row = db.execute("SELECT artifact_id FROM artifacts WHERE kind=? "
+    row = db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? "
                      "ORDER BY artifact_id DESC LIMIT 1", (PROGRESS_KIND,)).fetchone()
     payload = json.dumps(progress, sort_keys=True)
     if row:
-        db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
-                   (payload, row[0]))
+        if row[1] != payload:
+            db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                       (payload, row[0]))
     else:
         db.execute("INSERT INTO artifacts(kind,content,meta,created_at) VALUES(?,?,'{}',?)",
                    (PROGRESS_KIND, payload, time.time()))
