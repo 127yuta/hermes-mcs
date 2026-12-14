@@ -150,3 +150,31 @@ def test_lineworks_target_is_not_handed_off(tmp_path, monkeypatch):
     row = db.db.execute("SELECT state,attempts FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
     assert row["state"] == "pending" and row["attempts"] == 0
     db.db.close()
+
+
+def test_completion_notice_is_not_crowded_out_by_a_stale_backlog(tmp_path, monkeypatch):
+    """A deep backlog must not push the fresh completion notice out of the
+    handoff window: the kinds batch is newest-first, so the notice enqueued
+    last is both inside the limit and sent before older rows."""
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    stale = [db.outbox_add("update_notice", None, {
+        "text": f"[MCS] 古い更新通知 {i}", "notice_code": "applied", "tag": "v0.0.1"})
+        for i in range(25)]
+    completion = db.outbox_add("update_notice", None, {
+        "text": "[MCS] 更新を適用しました: v9.9.9",
+        "notice_code": "applied", "tag": "v9.9.9"})
+    assert completion == max(stale) + 1
+    db.db.close()
+    calls = []
+    _patch_sender(monkeypatch, SimpleNamespace(returncode=0, stdout="", stderr=""), calls)
+
+    restarts = _restart(monkeypatch, tmp_path)
+
+    assert len(restarts) == 1
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    row = db.db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (completion,)).fetchone()
+    assert row["state"] == "accepted"
+    remaining = db.db.execute(
+        "SELECT COUNT(*) AS n FROM notify_outbox WHERE state IN ('pending','failed')").fetchone()["n"]
+    assert remaining > 0  # the backlog drains post-restart, never blocking the restart
+    db.db.close()

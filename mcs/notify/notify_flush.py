@@ -829,10 +829,13 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
                    and not notify_sender.hermes_free(cfg, notify_sender.target(cfg, "new_messages")))
     if kinds is not None:
         marks = ",".join("?" for _ in kinds)
+        # kinds is only the pre-restart update handoff: newest first, so the
+        # completion notice enqueued last is never crowded out of the limit
+        # window (or the deadline) by a stale unsent backlog
         due = ledger.db.execute(
             "SELECT event_id,kind,project_id,payload,attempts,progress,route,state,next_try "
             "FROM notify_outbox WHERE state IN ('pending','failed') AND next_try<=? "
-            f"AND kind IN ({marks}) ORDER BY event_id LIMIT ?",
+            f"AND kind IN ({marks}) ORDER BY event_id DESC LIMIT ?",
             (time.time(), *sorted(kinds), limit)).fetchall()
     else:
         due = [event for event in ledger.outbox_due(
