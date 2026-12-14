@@ -224,7 +224,6 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       let values = {...formValues(form, spec), ...(current ? {} : fixed)};
       if (collect) collect(form, values);
       if (transform) values = transform(values);
-
       data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
                      : await hcPost(`${kind}.create`, {values});
     } catch (error) {
@@ -2170,15 +2169,34 @@ function registerView(patientId, data, current) {
     allergyBody.replaceChildren(allergySection(patientId, fresh.patient.allergies || {items: [], none: {}}, drawAllergies));
   };
   allergyBody.append(allergySection(patientId, data.patient.allergies || {items: [], none: {}}, drawAllergies));
+  const jumpNav = sections => {
+    const jumps = el("nav", null, "hc-jumps");
+    jumps.setAttribute("aria-label", "台帳の節");
+    for (const section of sections) {
+      const heading = section.querySelector("h3");
+      if (!heading) continue;
+      const go = el("button", heading.textContent.replace(/（.*）$/, ""), "chip");
+      go.type = "button";
+      go.onclick = () => section.scrollIntoView({block: "start", behavior: "smooth"});
+      jumps.append(go);
+    }
+    return jumps.children.length > 1 ? jumps : null;
+  };
+  const withJumps = sections => {
+    const jumps = jumpNav(sections);
+    return jumps ? [jumps, ...sections] : sections;
+  };
+  const basicSections = [basic, keypersonBody, conditionBody, allergyBody,
+                         card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, preferences];
+  const visitSections = [meetings, externalVisits, visits, seriesSec];
+  const mcsSections = [card("MCS の患者", [linkBody], {wide: true})];
   const groups = [
-    ["basic", "基本", [basic, keypersonBody, conditionBody, allergyBody,
-                       card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, preferences]],
-    ["visits", "訪問", [meetings, externalVisits, visits, seriesSec]],
-    ...(parts.length ? [["modules", moduleLabel, parts]] : []),
-    ["mcs", "MCS", [card("MCS の患者", [linkBody], {wide: true})]]];
+    ["basic", "基本", withJumps(basicSections)],
+    ["visits", "訪問", withJumps(visitSections)],
+    ...(parts.length ? [["modules", moduleLabel, withJumps(parts)]] : []),
+    ["mcs", "MCS", withJumps(mcsSections)]];
   const page = el("div", null, "hc-register");
   page.append(tabbedPanels(groups, "basic").node);
-
   return page;
 }
 // One beforeunload guard for every memo editor: the page asks before leaving while any editor still on screen holds unsaved text.
@@ -3105,7 +3123,6 @@ async function showRoundScreen(items, labels, actionLabels) {
       if (!queue.includes(last.item)) queue.splice(Math.min(last.position ?? queue.length, queue.length), 0, last.item);
       frame.syncCount(queue.length);
       frame.go(queue.indexOf(last.item));
-
     });
     frame.actions.append(undo);
     try {
@@ -3320,7 +3337,6 @@ async function showToday() {
     }).catch(() => {});
   }
   if (hc.enabled) host.append(noticesCard());
-
   const list = el("div", null, "hc-card-list");
   host.append(list);
   let marksFailed = false;  // said once per screen, however many pages are loaded
@@ -3385,7 +3401,6 @@ async function showToday() {
           const mark = recorded && typeof recorded.marked_at === "number" && !(recorded.marked_at < opened) ? recorded : null;
           if (mark && action === "confirmed") confirmedItems.add(item);
           const button = el("button", mark ? `${label}済み` : label, "text-button");
-
           button.disabled = Boolean(mark);
           button.dataset.followupAction = `${item.item_id}:${action}`;
           const status = el("span", null, "hc-quiet");
@@ -3493,13 +3508,11 @@ async function showFacilities() {
     const [data, register, candidates] = await Promise.all([api("hc/facilities"), api("hc/patients"), api("hc/facility-candidates").catch(() => null)]);
     const addBox = el("div", null, "card"), addBoxDetails = el("details", null, "hc-details"), add = el("form", null, "hc-form");
     const spec = facilitySpec();
-
     const submit = el("button", "施設を登録", "button button-primary"); submit.type = "submit";
     add.append(...spec.map(item => field(item, null, "facility-add")), submit);
     wireFacilityKind(add);
     addBoxDetails.append(el("summary", "＋ 施設を登録"), add);
     addBox.append(addBoxDetails);
-
     add.onsubmit = async event => {
       event.preventDefault();
       try {await hcPost("facility.create", {values: formValues(add, spec)}); await showFacilities();}
