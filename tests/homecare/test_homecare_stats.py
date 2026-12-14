@@ -35,6 +35,8 @@ def test_empty_ledger_returns_zeroed_sections(db):
     result = _read(db)
     assert result["visits"]["month"]["total"] == 0
     assert result["patients"]["active"] == 0
+    assert result["patients"]["no_next"] == 0
+    assert result["patients"]["no_team"] == 0
     assert result["records"]["month_done"] == 0
     assert result["notices"]["open"] == 0
     assert result["date"] == "2026-01-12"
@@ -52,11 +54,27 @@ def test_counts_follow_the_ledger(world):
     assert result["visits"]["today"]["planned"] == 1
     assert result["visits"]["month"]["emergency_done"] == 0
     assert result["patients"]["active"] == 1
+    assert result["patients"]["no_next"] == 0  # 当日の予定がある
+    assert result["patients"]["no_team"] == 1  # 担当の登録がない
     load = {row["staff_id"]: row for row in result["staff_load"]["items"]}
     assert load[actor]["week_count"] == 2
     assert load[actor]["week_target"] == 40  # 平日5日 × 目安8件
     assert result["records"]["month_done"] == 1
     assert result["records"]["memo_missing"] == 1
+
+
+def test_patient_holes_follow_team_and_visits(world):
+    import homecare_team
+
+    db, actor, pid = world
+    day = "2026-01-12"
+    result = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
+    assert (result["patients"]["no_next"], result["patients"]["no_team"]) == (1, 1)
+    homecare_team.assign(db, REGISTRY, pid, actor, "pharmacy.primary_pharmacist", expected_assignments=[], actor=actor)
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
+    result = homecare_api.read(db, "stats", {"day": day}, registry=REGISTRY, mcs_patients=list)
+    assert (result["patients"]["no_next"], result["patients"]["no_team"]) == (0, 0)
 
 
 def test_memos_reduce_the_missing_count(world):
