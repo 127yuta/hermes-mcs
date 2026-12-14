@@ -641,6 +641,25 @@
               "$ref": "#/$defs/RestartPins"
             }
           }
+        },
+        {
+          "properties": {
+            "profile_id": {
+              "const": "auto"
+            },
+            "device_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "claim_id": {
+              "$ref": "#/$defs/UUID"
+            },
+            "device_epoch": {
+              "$ref": "#/$defs/Epoch"
+            },
+            "pins": {
+              "$ref": "#/$defs/AutoPins"
+            }
+          }
         }
       ],
       "description": "Hash every exact field with existing support CJSON; no self hash field. Runtime binds immutable ID/scope/bytes to current policy/realm/head/enrollment/device. issued_at < import_expires_at <= issued_at+30min (monitor <= token deadline); expires_at <= issued_at+30days and shortest selected pin expiry. Shape does not prove authorization or current authority."

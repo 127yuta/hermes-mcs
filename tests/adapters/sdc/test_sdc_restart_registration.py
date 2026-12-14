@@ -39,10 +39,10 @@ def rejected(value, *, request=False, now_ms=NOW):
 def test_central_copies_and_existing_shared_contracts_keep_their_frozen_bytes():
     sources = json.loads((ROOT / 'sources.json').read_text())
     frozen = {'support/restart-registration.schema.json': '01a05565e821ab0b134e69903513b97c3608779da1818de217dad6fd87d774d8',
-              'support/restart-registration-vectors.json': 'eb6ce02d696631810d3ab58ce98085407d8303da7adb1389eb98439e1338387c',
-              'provision/provision.schema.json': 'a30a8e68357f553dd16a24f33fad345d0544c14adb88b2ec026c4e1b7781db60',
-              'provision/provision-vectors.json': '54f214d163470ccf41fe1cd5c7fa939eab0fb0af19abd5581ecec9afcb978d20',
-              'diagnostics/diagnostics.schema.json': 'ada29dd8777db53672e75a14a16fc1ed175135a34c4fdb21e56e29908b3ac427',
+              'support/restart-registration-vectors.json': '98650a1ac354101419f8978a5ec08086b17aee7c3e30cd4436903f1aacbde2a3',
+              'provision/provision.schema.json': '674c4d3e715ffd992d61f87c8bc25c35e6603f3b7b27c3f2d171e63ce410b852',
+              'provision/provision-vectors.json': 'defd025411af4cc52a109cb0e34de766d846459d91b66409094c586f7e45a68c',
+              'diagnostics/diagnostics.schema.json': '41c46aa34e2a729db4127121ab5bee355dc0d5a91dad8eb57ba278c7829fb8f6',
               'diagnostics/diagnostics-vectors.json': '97ee03a1766fc538ac5c505a508b5e16f765b64c698c76b8bf04218a1b561fae'}
     release_files = {
         'releases/apply-api.schema.json': 'a7f68f5cdc8c69b32b3803c03556106e67b464337b5def9089e1d8532d80b082',
@@ -53,14 +53,14 @@ def test_central_copies_and_existing_shared_contracts_keep_their_frozen_bytes():
         'releases/signature-vectors.json': '6c33fb6823f2c784f126b6b6f3be6ab3dd3e9c17882fba100ba22a08f1b31379',
     }
     registration_files = {'releases/registration.schema.json': '1be14db4bb3979ed3cfdfa063d1ebcdb629f58b2283aefb3351ad0957eeaca2d', 'releases/registration-vectors.json': '25438bf8b2fbb1db8f26fb637c4b08d2366c71cb1b44debf9f90e1aabb20648a'}
-    assert len(sources['files']) == 29
+    assert len(sources['files']) == 30
     assert {path: sources['files'][path] for path in registration_files} == registration_files
     assert {path: sources['files'][path] for path in release_files} == release_files
     assert set(sources['release_apply_component']['files']) == release_files.keys()
     original = {path: digest for path, digest in sources['files'].items() if path not in release_files and path not in registration_files}
-    # Pin the original 21 entries as well as the six byte-identical central release contracts.
-    assert len(original) == 21
-    assert hashlib.sha256(raw(original)).hexdigest() == '4eee09a521a8716b8a2b1d2d381e53da95e3b8d3864987dce25d75ae2e1796dd'
+    # Pin the original 22 entries as well as the six byte-identical central release contracts.
+    assert len(original) == 22
+    assert hashlib.sha256(raw(original)).hexdigest() == '20c0c2fd16d8f213aed13b4eb37b1205ca4d74e579f5ccb217bbdb9cd7beea77'
     assert frozen.keys() <= sources['files'].keys()
     for path, expected in sources['files'].items():
         assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == expected

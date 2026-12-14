@@ -805,7 +805,10 @@
             "console",
             "support",
             "diagnostics",
-            "retention"
+            "retention",
+            "web",
+            "mcs-auto",
+            "mcs-auto-publication"
           ]
         },
         "code": {
