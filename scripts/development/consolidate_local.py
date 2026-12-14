@@ -152,7 +152,7 @@ def canonical_remote_repo(repo, owner, name):
     attribution is then impossible and the caller treats the inventory as
     unavailable rather than as unprotected.
     """
-    out = run(repo, ["gh", "api", f"repos/{owner}/{name}", "--jq", ".nameWithOwner"])
+    out = run(repo, ["gh", "api", f"repos/{owner}/{name}", "--jq", ".full_name"])
     out = out.strip().lower()
     return out if "/" in out else None
 
@@ -160,7 +160,7 @@ def canonical_remote_repo(repo, owner, name):
 def _pr_rows(repo, extra_args):
     """Raw gh pull request rows for one inventory query; ``None`` on any failure."""
     out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIST_LIMIT),
-                     "--json", "headRefName,state,number,createdAt,headRepository",
+                     "--json", "headRefName,state,number,createdAt,headRepository,headRepositoryOwner",
                      *extra_args])
     if not out.strip():
         return None
@@ -170,7 +170,7 @@ def _pr_rows(repo, extra_args):
         return None
     if type(rows) is not list:
         return None
-    required = ("headRefName", "state", "number", "createdAt", "headRepository")
+    required = ("headRefName", "state", "number", "createdAt", "headRepository", "headRepositoryOwner")
     if any(type(pr) is not dict or any(key not in pr for key in required)
            or type(pr["headRepository"]) not in (dict, type(None)) for pr in rows):
         # a shape gh did not document cannot be attributed safely
@@ -188,9 +188,12 @@ def pr_states(repo):
     A missing or unauthenticated gh must not read as "no open PRs": the caller
     then skips every deletion the PR state protects. Deletions target branches
     that live in ``origin``, so only pull requests whose head repository *is*
-    origin count either way. Attribution compares ``nameWithOwner`` against
-    origin's current coordinates resolved through the API, which follows
-    renames — a stale remote URL must not silently drop open protection.
+    origin count either way. Attribution compares each row's head
+    coordinates (``nameWithOwner``, rebuilt from owner and name on gh
+    versions that do not expose it) against origin's current coordinates
+    resolved through the API, which follows renames — a stale remote URL
+    must not silently drop open protection. Rows gh cannot shape at all
+    make the whole inventory unknown rather than unprotected.
 
     The inventory is the union of two listings: gh's default resolution
     (upstream in a fork workflow, covering pull requests opened *from* origin)
@@ -220,8 +223,21 @@ def pr_states(repo):
     for pr in rows:
         head_repo = pr["headRepository"]
         if head_repo is None:
+            # the head repository itself is gone; the row cannot protect
+            # a branch that lives in origin
             continue
-        if head_repo.get("nameWithOwner", "").lower() != canonical:
+        coords = head_repo.get("nameWithOwner")
+        if not coords:
+            # gh builds before nameWithOwner was exposed only carry the bare
+            # name; the owner object then completes the coordinates
+            owner, name = pr.get("headRepositoryOwner"), head_repo.get("name")
+            if type(owner) is dict and owner.get("login") and name:
+                coords = f"{owner['login']}/{name}"
+        if not coords:
+            # a row we cannot attribute at all means the inventory cannot be
+            # trusted to surface this branch's protection
+            return None
+        if coords.lower() != canonical:
             continue
         per_branch.setdefault(pr["headRefName"], []).append(pr)
     states = {}

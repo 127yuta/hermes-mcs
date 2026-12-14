@@ -182,7 +182,8 @@ def test_unknown_pr_state_blocks_every_branch_deletion(repo, monkeypatch):
 
 def _pr_row(branch, state, number, owner="octo", repo="hermes-mcs", created="2026-01-01T00:00:00Z"):
     return {"headRefName": branch, "state": state, "number": number, "createdAt": created,
-            "headRepository": {"name": repo, "nameWithOwner": f"{owner}/{repo}"}}
+            "headRepository": {"name": repo, "nameWithOwner": f"{owner}/{repo}"},
+            "headRepositoryOwner": {"login": owner}}
 
 
 def _as_github(monkeypatch, owner="octo", repo="hermes-mcs"):
@@ -497,4 +498,25 @@ def test_failed_origin_listing_reads_as_unknown(repo, monkeypatch):
         return json.dumps([_pr_row("fix-feed", "CLOSED", 1)])
 
     monkeypatch.setattr(consolidate_local, "run", fake_run)
+    assert _REAL_PR_STATES(str(repo)) is None
+
+
+def test_rows_without_name_with_owner_fall_back_to_owner_and_name(repo, monkeypatch):
+    # nameWithOwner を返さない gh 版でも open PR の保護が効く
+    _as_github(monkeypatch)
+    rows = [{"headRefName": "fix-feed", "state": "OPEN", "number": 1,
+             "createdAt": "2026-01-01T00:00:00Z",
+             "headRepository": {"name": "hermes-mcs"},
+             "headRepositoryOwner": {"login": "octo"}}]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "OPEN"}
+
+
+def test_unshapeable_rows_read_as_unknown(repo, monkeypatch):
+    # 帰属を組み立てられない行がある台帳は信用できないので unknown
+    _as_github(monkeypatch)
+    rows = [{"headRefName": "fix-feed", "state": "OPEN", "number": 1,
+             "createdAt": "2026-01-01T00:00:00Z",
+             "headRepository": {}, "headRepositoryOwner": None}]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) is None
