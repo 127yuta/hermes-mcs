@@ -90,14 +90,25 @@ def _work_overview(u):
     summary_scans = patient_context_refresh_sources._current_scans(
         ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
     cloud_sources_ready = all(scan.get("_provider_contract") for scan in summary_scans.values())
+    # A finished overview (quality-checked, input unchanged) is evidence on its own
+    # provenance: a settings-only backend, model or profile change never reprocesses
+    # it. The backend comparison still governs unfinished work and local replacement.
+    finished_overview = bool(old and old_meta.get("summary_checked") is True
+                             and patient_context_refresh_readiness._publication_route(cfg, old_meta) is not None)
     same_backend = (not facts or u.mode != "on" or old_meta.get("local_fallback") is True
                     or old_meta.get("provider") == snapshot["route"]["provider"]
+                    or finished_overview
                     or not cloud_sources_ready and not old_meta.get("provider"))
     if old and overview_bound and same_backend:
         route_consistent = patient_context_refresh_readiness._overview_route_consistent(
             ledger.db, pid, cfg, old_meta)
         if route_consistent:
             reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
+            if reuse_route is None and finished_overview:
+                # A finished overview whose input still binds is evidence, not work in
+                # progress: a settings-only model, profile or provider change never
+                # reprocesses it. Exact-contract reuse still governs incomplete units.
+                reuse_route = patient_context_refresh_readiness._publication_route(cfg, old_meta)
     same = old.get("facts_sig") == changed and overview_bound and route_consistent and reuse_route is not None and same_backend
     if (same_backend and old_meta.get("quality_audit_key") and overview_bound and route_consistent
             and old_meta.get("scan_sig") == u.frozen_scan_sig
