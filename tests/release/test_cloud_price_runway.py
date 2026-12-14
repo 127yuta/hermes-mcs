@@ -32,7 +32,7 @@ RUNWAY_DAYS = 21
 VERSION_DATE = re.compile(r"^## \[\d+\.\d+\.\d+\] — (\d{4}-\d{2}-\d{2})\s*$", re.MULTILINE)
 CURRENT_MODELS = {
     anthropic_client.MODEL, anthropic_client.SONNET_MODEL,
-    openai_client.MODEL, openai_client.SOL_MODEL,
+    openai_client.MODEL, openai_client.SOL_MODEL, openai_client.SOL62_MODEL,
 }
 USAGE = {
     "anthropic": {"input_tokens": 1000, "output_tokens": 100},
@@ -57,6 +57,7 @@ EXPECTED_SNAPSHOT_VERSIONS = frozenset({
     ("claude-sonnet-5-5", "anthropic-sonnet-5-5-2026-12-05"),
     ("gpt-6-luna", "openai-gpt-6-luna-2026-12-05"),
     ("gpt-6.1-sol", "openai-gpt-6.1-sol-2026-12-05"),
+    ("gpt-6.2-sol", "openai-gpt-6.2-sol-2026-12-14"),
 })
 
 
@@ -81,7 +82,7 @@ def _runway_ok(now):
 
 
 class CloudPriceRunwayTest(unittest.TestCase):
-    def test_gate_covers_exactly_the_four_current_models(self):
+    def test_gate_covers_exactly_the_five_current_models(self):
         self.assertEqual(_current_models(), CURRENT_MODELS)
 
     def test_current_price_runway_at_the_release_reference_date(self):

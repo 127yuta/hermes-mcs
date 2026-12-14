@@ -155,9 +155,9 @@ def record_validation_failure_tx(ledger, reservation, *, failure_reason=None, re
         model=reservation["model"], meta=meta)
 
 
-def _circuit_result(ledger, error, *, reset=False):
+def _circuit_result(ledger, error, *, reset=False, provider=None):
     from cloud_circuit import record_circuit_result
-    return record_circuit_result(ledger, error, kind="cloud_circuit", reset=reset)
+    return record_circuit_result(ledger, error, kind="cloud_circuit", reset=reset, provider=provider)
 
 
 def _never_sent(result, settled):
@@ -401,7 +401,9 @@ def record_result(ledger, reservation, metadata, *, answer=None):
             if evidence is not None:
                 write_provider_suspect_tx(ledger, definition["provider"], evidence)
         else:
-            _record_cloud_circuit_result_tx(ledger, error)
+            # Transient and contract failures trip only this provider's own circuit;
+            # a pricing fault stays provider-neutral inside the circuit write.
+            _record_cloud_circuit_result_tx(ledger, error, provider=definition["provider"])
         return "ok"
 
     outcome = reserve_artifact(ledger, check, write)
