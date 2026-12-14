@@ -1220,8 +1220,8 @@ def scan_input_snapshot(source, occurrence):
         "body_chars": body_chars})
 
 
-def _pinned_scan_snapshot(db, pid, source):
-    """The oldest valid scan-input snapshot of this unfinished scan input, or None.
+def _pinned_scan_snapshots(db, pid, source):
+    """Yield valid unfinished scan-input snapshots of this input, oldest first.
 
     Completion ends the birth snapshot's protection: a later summary generation is a
     new input and is judged by the ordinary scan-currentness rules. While no complete
@@ -1230,7 +1230,7 @@ def _pinned_scan_snapshot(db, pid, source):
     import patient_context_scan_snapshot as scan_snapshot
     from patient_context_plan import source_key
     if "derived_summary_sig" not in source:
-        return None
+        return
     key = source_key(source)
     unit_key = "scan:" + str(key)
     rows = db.execute(
@@ -1241,7 +1241,7 @@ def _pinned_scan_snapshot(db, pid, source):
         "ORDER BY artifact_id",
         (pid, unit_key)).fetchall()
     if not rows:
-        return None
+        return
     complete_rows = db.execute(
         "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
@@ -1266,7 +1266,8 @@ def _pinned_scan_snapshot(db, pid, source):
         occurrence = patient_context_artifacts.source_occurrence(db, pid, source)
         binding = _scan_snapshot_binding(source, occurrence)
     except (ValueError, TypeError, KeyError, OverflowError):
-        return None
+        return
+    seen = set()
     for row in rows:
         if not scan_snapshot.reservation_may_hold_paid_work(db, row):
             continue
@@ -1281,10 +1282,12 @@ def _pinned_scan_snapshot(db, pid, source):
             snapshot = scan_snapshot.valid_snapshot(snapshot)
         except ValueError:
             continue
-        if ((snapshot["source_sig"], snapshot["occurrence_sig"]) not in complete_sigs
-                and not scan_snapshot.snapshot_units_complete(db, pid, key, snapshot)):
-            return snapshot
-    return None
+        pair = (snapshot["source_sig"], snapshot["occurrence_sig"])
+        if pair in seen or pair in complete_sigs:
+            continue
+        seen.add(pair)
+        if not scan_snapshot.snapshot_units_complete(db, pid, key, snapshot):
+            yield snapshot
 
 
 def _scan_snapshot_text(db, pid, source, entry, *, cfg=None):
@@ -1326,28 +1329,36 @@ def _scan_snapshot_text(db, pid, source, entry, *, cfg=None):
     return text if isinstance(text, str) and text.strip() else None
 
 
-def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
-    """Apply a fully verified scan-input snapshot to one source read when its binding matches.
-
-    Shallow and hydrated reads run the same reconstruction, so a missing or changed
-    artifact never leaves the two signatures split. Such a receipt simply does not pin:
-    the source is then the newer input its ordinary scan-currentness rules already judge."""
-    snapshot = _pinned_scan_snapshot(db, pid, source)
-    if snapshot is None:
-        return source
+def _restore_scan_snapshot(db, pid, source, snapshot, *, cfg=None):
+    """Restore every snapshotted summary and verify its digest and length, or return None."""
     summaries = []
     for entry in snapshot["summaries"]:
         text = _scan_snapshot_text(db, pid, source, entry, cfg=cfg)
         if text is None:
-            return source
+            return None
         summaries.append({"kind": entry["kind"], "artifact_id": entry["artifact_id"], "text": text})
     if (derived_summaries_signature(summaries) != snapshot["summary_sig"]
             or sum(len(summary["text"]) for summary in summaries) != snapshot["summary_chars"]):
+        return None
+    return summaries
+
+
+def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
+    """Apply the oldest fully verified scan-input snapshot whose binding and gates hold.
+
+    Shallow and hydrated reads run the same reconstruction, so a missing, blocked or changed
+    artifact never leaves the two signatures split. An unusable older snapshot is skipped so
+    a later unfinished scan started without the blocked summary can still restore its own
+    birth-time extraction summary."""
+    for snapshot in _pinned_scan_snapshots(db, pid, source):
+        summaries = _restore_scan_snapshot(db, pid, source, snapshot, cfg=cfg)
+        if summaries is None:
+            continue
+        if hydrate:
+            source["derived_summaries"] = summaries
+        source["derived_summary_sig"] = snapshot["summary_sig"]
+        source["derived_summary_chars"] = snapshot["summary_chars"]
         return source
-    if hydrate:
-        source["derived_summaries"] = summaries
-    source["derived_summary_sig"] = snapshot["summary_sig"]
-    source["derived_summary_chars"] = snapshot["summary_chars"]
     return source
 
 

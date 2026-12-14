@@ -1138,6 +1138,67 @@ def test_semantic_stop_blocks_restoring_snapshotted_semantic_summary(runtime, mo
     assert stopped_hydrated["derived_summary_sig"] != snapshot["summary_sig"]
 
 
+def test_blocked_older_semantic_snapshot_does_not_block_later_extract_snapshot(runtime, monkeypatch):
+    """An older unfinished snapshot blocked by a semantic stop must not shadow a newer
+    unfinished scan's valid extraction snapshot after the extraction summary drifts."""
+    import mcs_queries
+    import patient_context_artifacts
+    import semantic_policy
+    import semantic_send_gate
+
+    ledger, _, _ = runtime
+    seed(ledger, body=BODY)
+    body_hash = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
+    extract_a = ledger.artifact_add(
+        "extract_v1", json.dumps({"summary": "合成の抽出要約A"}, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-rules",
+        meta={VERSION_KEY: CURRENT_VERSION, "hash": body_hash})
+    summary_payload = {"summary": "合成のセマンティック要約"}
+    summary_id = ledger.artifact_add(
+        semantic_policy.KIND_SUMMARY, json.dumps(summary_payload, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-semantic",
+        meta={VERSION_KEY: CURRENT_VERSION})
+    enforce_cfg = {"semantic": {"mode": "enforce", "summary_mode": "enforce",
+                                "project_ids": [1], "threshold_mode": "calibrated",
+                                "calibration_version": "cal-1"}}
+    monkeypatch.setattr(semantic_send_gate, "current_summary",
+                        lambda db, pid, mid, bundle, fp: {"artifact_id": summary_id, "content": summary_payload})
+    monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: False)
+    first_source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=enforce_cfg, hydrate=True)
+    first_occ = patient_context_artifacts.source_occurrence(ledger.db, 1, first_source)
+    first_snapshot = mcs_queries.scan_input_snapshot(first_source, first_occ)
+    ledger.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1,
+                        meta={"route": "patient_context", "unit_key": "scan:1",
+                              "scan_snapshot": first_snapshot})
+
+    # Disable semantic, then start a follow-up scan with extract_v1(A) (no semantic_summary).
+    shadow_cfg = {"semantic": {"mode": "shadow", "summary_mode": "shadow"}}
+    second_source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=shadow_cfg, hydrate=True)
+    second_entries = [(e["kind"], e["artifact_id"]) for e in second_source["derived_summaries"]]
+    assert ("extract_v1", extract_a) in second_entries
+    assert all(kind != "semantic_summary" for kind, _ in second_entries)
+    second_occ = patient_context_artifacts.source_occurrence(ledger.db, 1, second_source)
+    second_snapshot = mcs_queries.scan_input_snapshot(second_source, second_occ)
+    ledger.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1,
+                        meta={"route": "patient_context", "unit_key": "scan:1",
+                              "scan_snapshot": second_snapshot})
+
+    # Extraction summary drifts from A to B while A stays physically present (invalidated).
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
+                          (extract_a,))
+    ledger.artifact_add(
+        "extract_v1", json.dumps({"summary": "合成の抽出要約B"}, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-rules",
+        meta={VERSION_KEY: CURRENT_VERSION, "hash": body_hash})
+
+    hydrated = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=shadow_cfg, hydrate=True)
+    shallow = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=shadow_cfg, hydrate=False)
+    assert [(e["kind"], e["artifact_id"]) for e in hydrated["derived_summaries"]] == second_entries
+    assert hydrated["derived_summary_sig"] == second_snapshot["summary_sig"]
+    assert shallow["derived_summary_sig"] == second_snapshot["summary_sig"]
+
+
 def test_capacity_mid_unit_keeps_the_received_answer_recoverable(runtime, real_cloud, monkeypatch):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
