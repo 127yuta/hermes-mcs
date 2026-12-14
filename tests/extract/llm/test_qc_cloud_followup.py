@@ -519,12 +519,13 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
     assert cloud_profile_contract.selection_contract(first.selection) == pin['quality_repair']
     assert first(prompt, deadline=time.monotonic() + 60, max_tokens=64)['text']
     assert len(cloud_calls) == 1 and _reservations(ledger) == 1
-    # An unpinned repair follows its unit's deterministic distribution, which assigns
-    # this unit key to the other provider -- independent of the preference order...
+    # Distribution assigns this unit key to the other provider, but a unit with paid
+    # history never follows it: the reservation pins the work back to its provider,
+    # even when the caller already distributed the unit...
     assert cloud_profile_contract.distributed_provider(cfg, ("reextract", "1")) == 'openai'
     fresh = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
                                                    ledger=ledger, ordered=True)[0]
-    assert repair(None, fresh).selection['provider'] == 'openai'
+    assert repair(None, fresh).selection['provider'] == 'anthropic'
     # ...the pinned one keeps its contract and reuses its paid answer.
     again = repair()
     assert cloud_profile_contract.selection_contract(again.selection) == pin['quality_repair']
