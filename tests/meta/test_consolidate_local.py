@@ -351,3 +351,45 @@ def test_dirty_worktree_is_kept(repo):
     assert not any(item["branch"] == "dirty-wt" for item in report["worktree_removals"])
     assert any("未コミット" in line for line in report["kept"])
 
+
+
+def test_cross_repository_rows_are_dropped(repo, monkeypatch):
+    rows = [{"headRefName": "feature-x", "state": "OPEN", "isCrossRepository": True}]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) == {}
+
+
+def test_open_state_wins_over_merged_regardless_of_order(repo, monkeypatch):
+    for rows in (
+        [{"headRefName": "br", "state": "MERGED", "isCrossRepository": False},
+         {"headRefName": "br", "state": "OPEN", "isCrossRepository": False}],
+        [{"headRefName": "br", "state": "OPEN", "isCrossRepository": False},
+         {"headRefName": "br", "state": "MERGED", "isCrossRepository": False}],
+    ):
+        monkeypatch.setattr(consolidate_local, "run", lambda repo, argv, rows=rows: json.dumps(rows))
+        assert _REAL_PR_STATES(str(repo)) == {"br": "OPEN"}
+
+
+def test_apply_skips_branch_deletion_when_pr_opened_after_plan(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {})
+    _git(repo, "checkout", "-q", "-b", "late-pr")
+    _git(repo, "checkout", "-q", "main")
+    report = consolidate_local.plan(str(repo))
+    assert any(d["branch"] == "late-pr" for d in report["branch_deletions"])
+    # the pull request is opened between planning and applying
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"late-pr": "OPEN"})
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("skipped" in line and "late-pr" in line for line in done)
+    assert "late-pr" in consolidate_local.refs(str(repo), "heads")
+
+
+def test_apply_skips_every_deletion_when_gh_cannot_answer(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {})
+    _git(repo, "checkout", "-q", "-b", "doomed")
+    _git(repo, "checkout", "-q", "main")
+    report = consolidate_local.plan(str(repo))
+    assert any(d["branch"] == "doomed" for d in report["branch_deletions"])
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: None)
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("skipped" in line and "doomed" in line for line in done)
+    assert "doomed" in consolidate_local.refs(str(repo), "heads")

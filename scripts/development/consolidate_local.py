@@ -133,22 +133,35 @@ def unique_subjects(repo, tip, base="origin/main", limit=5):
     return git(repo, "log", f"{base}..{tip}", "--format=%h %s").splitlines()[:limit]
 
 
+# Lower rank wins when several pull requests share one head branch name:
+# an open pull request must never be masked by a merged or closed sibling.
+_PR_STATE_RANK = {"OPEN": 0, "MERGED": 1, "CLOSED": 2}
+
+
 def pr_states(repo):
     """branch -> 'OPEN'/'MERGED'/'CLOSED' via gh; ``None`` when gh cannot answer.
 
     A missing or unauthenticated gh must not read as "no open PRs": the caller
-    then skips every deletion the PR state protects.
+    then skips every deletion the PR state protects. Cross-repository rows are
+    dropped: a fork's head branch is not a ref of this repository, so its pull
+    request neither protects nor unprotects anything here. When several pull
+    requests share a branch name, the most protective state (OPEN) wins
+    regardless of listing order.
     """
     out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIST_LIMIT),
-                     "--json", "headRefName,state"])
+                     "--json", "headRefName,state,isCrossRepository"])
     if not out.strip():
         return None
     states = {}
     try:
         rows = json.loads(out)
         for pr in rows:
-            states.setdefault(pr["headRefName"], pr["state"])
-    except (json.JSONDecodeError, TypeError):
+            if pr.get("isCrossRepository"):
+                continue
+            branch, state = pr["headRefName"], pr["state"]
+            if _PR_STATE_RANK.get(state, 9) < _PR_STATE_RANK.get(states.get(branch), 9):
+                states[branch] = state
+    except (json.JSONDecodeError, TypeError, AttributeError):
         return None
     if type(rows) is list and len(rows) >= PR_LIST_LIMIT:
         # hitting the cap means unlisted pull requests may exist; treat the
@@ -266,7 +279,27 @@ def apply_plan(repo, report):
     """
     done = []
     base = "origin/main"
+    # The plan's PR snapshot is stale by the time deletions run: a pull
+    # request opened after planning must still protect its branch. Re-read
+    # the states here; when gh cannot answer, every deletion is skipped
+    # fail-closed (the main fast-forward deletes nothing and still runs).
+    prs_now = pr_states(repo)
+    prs_unanswered = prs_now is None
+    if prs_unanswered:
+        prs_now = {}
+
+    def pr_guard(branch):
+        if prs_unanswered:
+            return "PR 状態を確認できない"
+        if prs_now.get(branch) == "OPEN":
+            return "計画後に open PR あり"
+        return None
+
     for item in report["worktree_removals"]:
+        guard = pr_guard(item["branch"])
+        if guard:
+            done.append(f"worktree skipped ({guard}): {item['path']}")
+            continue
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
         head = git(repo, "-C", item["path"], "rev-parse", "HEAD").strip() if os.path.isdir(item["path"]) else ""
         checked = git(repo, "-C", item["path"], "branch", "--show-current").strip() if os.path.isdir(item["path"]) else ""
@@ -302,6 +335,10 @@ def apply_plan(repo, report):
     occupied = {t["branch"] for t in worktrees(repo) if t["branch"]}
     candidates = list(report["branch_deletions"])
     for item in candidates:
+        guard = pr_guard(item["branch"])
+        if guard:
+            done.append(f"branch skipped ({guard}): {item['branch']}")
+            continue
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
         if not tip or not is_ancestor(repo, tip, base):
             done.append(f"branch skipped (state moved): {item['branch']}")
@@ -314,6 +351,10 @@ def apply_plan(repo, report):
         done.append(f"branch deleted: {item['branch']}" if proc.returncode == 0
                     else f"branch kept (git refused): {item['branch']}")
     for item in report["remote_deletions"]:
+        guard = pr_guard(item["branch"])
+        if guard:
+            done.append(f"remote skipped ({guard}): {item['branch']}")
+            continue
         git(repo, "fetch", "origin", f"+refs/heads/{item['branch']}:refs/remotes/origin/{item['branch']}")
         tip = git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{item['branch']}").strip()
         if not tip or not is_ancestor(repo, tip, base):
