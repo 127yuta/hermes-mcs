@@ -96,7 +96,7 @@ def _staff_load(db, today):
 
 
 def _patient_stats(db, today):
-    """患者の数と、記録の穴（保険・位置・長期の空白）。"""
+    """患者の数と、記録の穴（保険・位置・次の予定・担当・長期の空白）。"""
     day = today.isoformat()
     active = _scalar(db, "SELECT COUNT(*) FROM patients WHERE status='active'")
     hospitalized = _scalar(
@@ -105,6 +105,14 @@ def _patient_stats(db, today):
     no_location = _scalar(
         db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
             "AND NOT EXISTS (SELECT 1 FROM patient_locations pl WHERE pl.patient_id=p.patient_id)")
+    no_next = _scalar(
+        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
+            "AND v.status='planned' AND v.visit_date>=?)", (day,))
+    no_team = _scalar(
+        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
+            "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
     no_coverage = None
     if _table_exists(db, "pharmacy_patient_coverages"):
         no_coverage = _scalar(
@@ -122,7 +130,8 @@ def _patient_stats(db, today):
             stale.append({"patient_id": row["patient_id"], "name": row["name"], "days_since": gap,
                           "has_planned": future is not None})
     return {"active": active, "hospitalized": hospitalized, "no_location": no_location,
-            "no_coverage": no_coverage, "stale": sorted(stale, key=lambda row: -row["days_since"])[:20]}
+            "no_coverage": no_coverage, "no_next": no_next, "no_team": no_team,
+            "stale": sorted(stale, key=lambda row: -row["days_since"])[:20]}
 
 
 def _record_stats(db, today):
