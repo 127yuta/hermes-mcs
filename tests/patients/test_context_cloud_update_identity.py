@@ -159,11 +159,9 @@ def test_refetch_timestamp_day_and_fresh_ledger_do_not_repeat_paid_work(runtime,
         ledger.db.execute('UPDATE messages SET updated_seen=updated_seen+200 WHERE message_id=1')
         ledger.db.execute('UPDATE artifacts SET created_at=created_at+200,meta=? WHERE artifact_id=?',
                           (json.dumps(meta), aid))
-    first = step(runtime, cfg=cfg, local_admit=lambda: False)
-    print("\nPOST-FLIP:", first)
     import patient_context_refresh_readiness as readiness
+    first = step(runtime, cfg=cfg, local_admit=lambda: False)
     _snap, _prog, _pend = readiness._pending(ledger.db, 1, cfg)
-    print("progress:", _prog, "pending:", {k: v for k, v in _pend.items() if v})
     assert first['status'] == 'complete', repr(first) + repr(_prog) + repr({k: v for k, v in _pend.items() if v})
     clock.wall += 86400
     assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] == 'complete'
