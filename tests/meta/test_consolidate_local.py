@@ -180,14 +180,16 @@ def test_unknown_pr_state_blocks_every_branch_deletion(repo, monkeypatch):
     assert any("PR の状態を確認できない" in line for line in report["kept"])
 
 
-def _pr_row(branch, state, number, owner="octo", repo="hermes-mcs"):
-    return {"headRefName": branch, "state": state, "number": number,
-            "headRepository": {"name": repo}, "headRepositoryOwner": {"login": owner}}
+def _pr_row(branch, state, number, owner="octo", repo="hermes-mcs", created="2026-01-01T00:00:00Z"):
+    return {"headRefName": branch, "state": state, "number": number, "createdAt": created,
+            "headRepository": {"name": repo, "nameWithOwner": f"{owner}/{repo}"}}
 
 
 def _as_github(monkeypatch, owner="octo", repo="hermes-mcs"):
     monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
                         lambda repo_: (owner, repo))
+    monkeypatch.setattr(consolidate_local, "canonical_remote_repo",
+                        lambda repo_, owner_, name_: f"{owner}/{repo}")
 
 
 def test_pr_list_at_cap_is_treated_as_unknown(repo, monkeypatch):
@@ -426,8 +428,10 @@ def test_apply_skips_every_deletion_when_gh_cannot_answer(repo, monkeypatch):
 def test_newer_closed_beats_older_merged(repo, monkeypatch):
     _as_github(monkeypatch)
     for rows in (
-        [_pr_row("br", "MERGED", 100), _pr_row("br", "CLOSED", 120)],
-        [_pr_row("br", "CLOSED", 120), _pr_row("br", "MERGED", 100)],
+        [_pr_row("br", "MERGED", 100, created="2026-01-01T00:00:00Z"),
+         _pr_row("br", "CLOSED", 120, created="2026-02-01T00:00:00Z")],
+        [_pr_row("br", "CLOSED", 120, created="2026-02-01T00:00:00Z"),
+         _pr_row("br", "MERGED", 100, created="2026-01-01T00:00:00Z")],
     ):
         monkeypatch.setattr(consolidate_local, "run", lambda repo, argv, rows=rows: json.dumps(rows))
         assert _REAL_PR_STATES(str(repo)) == {"br": "CLOSED"}
@@ -449,3 +453,48 @@ def test_open_wins_even_when_older(repo, monkeypatch):
     rows = [_pr_row("br", "OPEN", 100), _pr_row("br", "MERGED", 120)]
     monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) == {"br": "OPEN"}
+
+
+def test_userinfo_github_url_is_parsed(repo):
+    _git(repo, "remote", "set-url", "origin", "https://alice@github.com/octo/hermes-mcs.git")
+    assert consolidate_local.gh_repo_coordinates(str(repo)) == ("octo", "hermes-mcs")
+
+
+def test_rename_keeps_open_protection(repo, monkeypatch):
+    # remote URL は改名前のまま、API は現在の名前を返し、行も現在の名前を持つ
+    monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
+                        lambda repo_: ("octo", "old-name"))
+    monkeypatch.setattr(consolidate_local, "canonical_remote_repo",
+                        lambda repo_, owner_, name_: "octo/new-name")
+    rows = [_pr_row("fix-feed", "OPEN", 1, owner="octo", repo="new-name")]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "OPEN"}
+
+
+def test_fork_internal_pull_requests_are_inventoried(repo, monkeypatch):
+    # upstream の一覧には出ない fork 内部の PR も、origin への問合せで拾う。
+    # upstream 側に同名の古い MERGED 行があっても、新しい CLOSED が勝つ
+    _as_github(monkeypatch)
+    upstream_rows = [_pr_row("fix-feed", "MERGED", 100, created="2026-01-01T00:00:00Z")]
+    origin_rows = [_pr_row("fix-feed", "CLOSED", 5, created="2026-02-01T00:00:00Z")]
+
+    def fake_run(repo, argv):
+        if "--repo" in argv:
+            return json.dumps(origin_rows)
+        return json.dumps(upstream_rows)
+
+    monkeypatch.setattr(consolidate_local, "run", fake_run)
+    assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "CLOSED"}
+
+
+def test_failed_origin_listing_reads_as_unknown(repo, monkeypatch):
+    # 片方の問合せが失敗したら網羅できないので unknown（削除は全て止まる）
+    _as_github(monkeypatch)
+
+    def fake_run(repo, argv):
+        if "--repo" in argv:
+            return ""
+        return json.dumps([_pr_row("fix-feed", "CLOSED", 1)])
+
+    monkeypatch.setattr(consolidate_local, "run", fake_run)
+    assert _REAL_PR_STATES(str(repo)) is None

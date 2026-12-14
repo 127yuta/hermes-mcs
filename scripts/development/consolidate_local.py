@@ -137,10 +137,49 @@ def unique_subjects(repo, tip, base="origin/main", limit=5):
 def gh_repo_coordinates(repo):
     """Lowercased (owner, name) of the origin remote; ``None`` when it is not a GitHub remote."""
     url = git(repo, "remote", "get-url", "origin").strip()
-    m = re.match(r"(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    m = re.match(r"(?:git@github\.com:|https://(?:[^/@]+@)?github\.com/|ssh://git@github\.com/)([^/]+)/([^/]+?)(?:\.git)?/?$", url)
     if not m:
         return None
     return m.group(1).lower(), m.group(2).lower()
+
+
+def canonical_remote_repo(repo, owner, name):
+    """Current lowercase ``owner/name`` of a GitHub repository; ``None`` when unknown.
+
+    Repositories can be renamed while the local remote keeps the old URL. The
+    API follows the rename and answers with the current coordinates, so rows
+    gh returns (always current) stay comparable. Any failure reads as unknown:
+    attribution is then impossible and the caller treats the inventory as
+    unavailable rather than as unprotected.
+    """
+    out = run(repo, ["gh", "api", f"repos/{owner}/{name}", "--jq", ".nameWithOwner"])
+    out = out.strip().lower()
+    return out if "/" in out else None
+
+
+def _pr_rows(repo, extra_args):
+    """Raw gh pull request rows for one inventory query; ``None`` on any failure."""
+    out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIST_LIMIT),
+                     "--json", "headRefName,state,number,createdAt,headRepository",
+                     *extra_args])
+    if not out.strip():
+        return None
+    try:
+        rows = json.loads(out)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if type(rows) is not list:
+        return None
+    required = ("headRefName", "state", "number", "createdAt", "headRepository")
+    if any(type(pr) is not dict or any(key not in pr for key in required)
+           or type(pr["headRepository"]) not in (dict, type(None)) for pr in rows):
+        # a shape gh did not document cannot be attributed safely
+        return None
+    if len(rows) >= PR_LIST_LIMIT:
+        # hitting the cap means unlisted pull requests may exist; treat the
+        # inventory as unknown rather than as "no open PRs"
+        return None
+    return rows
 
 
 def pr_states(repo):
@@ -149,51 +188,40 @@ def pr_states(repo):
     A missing or unauthenticated gh must not read as "no open PRs": the caller
     then skips every deletion the PR state protects. Deletions target branches
     that live in ``origin``, so only pull requests whose head repository *is*
-    origin count either way: an internal pull request of the upstream gh
-    resolves to, or a pull request from somebody else's fork, says nothing
-    about origin's same-named branches — but a pull request opened *from*
-    origin (the fork workflow, where gh defaults to the upstream) must still
-    protect. When origin cannot be identified as a GitHub remote the
-    attribution is impossible, and the whole inventory reads as unknown.
-    Rows whose head repository was deleted cannot protect anything either.
+    origin count either way. Attribution compares ``nameWithOwner`` against
+    origin's current coordinates resolved through the API, which follows
+    renames — a stale remote URL must not silently drop open protection.
+
+    The inventory is the union of two listings: gh's default resolution
+    (upstream in a fork workflow, covering pull requests opened *from* origin)
+    and origin's own repository (covering pull requests opened *inside* the
+    fork). Neither alone is complete in the fork workflow, and a failure of
+    either means pull requests may exist that nothing counted — unknown.
 
     An open pull request always protects its branch. Otherwise the newest
     pull request decides: reusing a branch name after a merge must not let
     the old MERGED row license deletion when the latest pull request was
     closed unmerged.
     """
-    out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIST_LIMIT),
-                     "--json", "headRefName,state,number,headRepository,headRepositoryOwner"])
-    if not out.strip():
+    coords = gh_repo_coordinates(repo)
+    if coords is None:
         return None
-    try:
-        rows = json.loads(out)
-        if type(rows) is not list:
-            return None
-        required = ("headRefName", "state", "number", "headRepository", "headRepositoryOwner")
-        if rows and any(type(pr) is not dict or any(key not in pr for key in required)
-                        or type(pr["headRepository"]) not in (dict, type(None))
-                        or type(pr["headRepositoryOwner"]) not in (dict, type(None)) for pr in rows):
-            # a shape gh did not document cannot be attributed safely
-            return None
-    except (json.JSONDecodeError, TypeError):
+    canonical = canonical_remote_repo(repo, *coords)
+    if canonical is None:
         return None
-    if len(rows) >= PR_LIST_LIMIT:
-        # hitting the cap means unlisted pull requests may exist; treat the
-        # inventory as unknown rather than as "no open PRs"
+    rows_a = _pr_rows(repo, [])
+    rows_b = _pr_rows(repo, ["--repo", canonical])
+    if rows_a is None or rows_b is None:
         return None
+    rows = rows_a + rows_b
     if not rows:
         return {}
-    origin_repo = gh_repo_coordinates(repo)
-    if origin_repo is None:
-        return None
     per_branch = {}
     for pr in rows:
-        head_repo, head_owner = pr.get("headRepository"), pr.get("headRepositoryOwner")
-        if head_repo is None or head_owner is None:
+        head_repo = pr["headRepository"]
+        if head_repo is None:
             continue
-        coords = (head_owner.get("login", "").lower(), head_repo.get("name", "").lower())
-        if coords != origin_repo:
+        if head_repo.get("nameWithOwner", "").lower() != canonical:
             continue
         per_branch.setdefault(pr["headRefName"], []).append(pr)
     states = {}
@@ -201,7 +229,8 @@ def pr_states(repo):
         if any(pr["state"] == "OPEN" for pr in prs):
             states[branch] = "OPEN"
         else:
-            states[branch] = max(prs, key=lambda pr: pr.get("number") or 0)["state"]
+            newest = max(prs, key=lambda pr: (pr.get("createdAt") or "", pr.get("number") or 0))
+            states[branch] = newest["state"]
     return states
 
 
