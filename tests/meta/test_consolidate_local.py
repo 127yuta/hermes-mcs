@@ -202,6 +202,31 @@ def test_open_pr_branch_is_not_deleted_even_when_contained(repo, monkeypatch):
     assert "open-pr" in consolidate_local.refs(str(repo), "heads")
 
 
+def test_worktree_detached_at_the_same_sha_is_kept(repo):
+    wt = Path(repo).parent / "wt-detached-same"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "detached-same")
+    report = consolidate_local.plan(str(repo))
+    assert any(item["branch"] == "detached-same" for item in report["worktree_removals"])
+    _git(repo, "-C", str(wt), "checkout", "-q", "--detach")
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("skipped" in line for line in done)
+    assert wt.exists()
+    _git(repo, "worktree", "remove", "--force", str(wt))
+
+
+def test_worktree_switched_to_another_branch_at_same_sha_is_kept(repo):
+    wt = Path(repo).parent / "wt-switched"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "switch-me")
+    report = consolidate_local.plan(str(repo))
+    assert any(item["branch"] == "switch-me" for item in report["worktree_removals"])
+    _git(repo, "branch", "other-branch", "switch-me")
+    _git(repo, "-C", str(wt), "checkout", "-q", "other-branch")
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("skipped" in line for line in done)
+    assert wt.exists()
+    _git(repo, "worktree", "remove", "--force", str(wt))
+
+
 def test_open_pr_branch_with_unique_commits_is_inventoried_not_deleted(repo, monkeypatch):
     monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"open-pr": "OPEN"})
     _git(repo, "checkout", "-q", "-b", "open-pr")

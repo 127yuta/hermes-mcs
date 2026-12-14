@@ -269,10 +269,14 @@ def apply_plan(repo, report):
     for item in report["worktree_removals"]:
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
         head = git(repo, "-C", item["path"], "rev-parse", "HEAD").strip() if os.path.isdir(item["path"]) else ""
+        checked = git(repo, "-C", item["path"], "branch", "--show-current").strip() if os.path.isdir(item["path"]) else ""
         dirty, ignored, unknown = worktree_state(repo, item["path"])
-        # The checkout's HEAD must still be the branch's tip: a detached or advanced HEAD
-        # may hold unpushed commits the branch tip knows nothing about.
-        if unknown or not tip or head != tip or not is_ancestor(repo, tip, base) or dirty or ignored:
+        # The checkout must still be the planned branch at its tip: a detached or advanced
+        # HEAD may hold unpushed commits the branch tip knows nothing about, and a checkout
+        # that moved to another branch (even at the same SHA, even a protected one) is not
+        # the worktree the plan vouched for.
+        if unknown or not tip or head != tip or checked != item["branch"] \
+                or not is_ancestor(repo, tip, base) or dirty or ignored:
             done.append(f"worktree skipped (state moved or unknown): {item['path']}")
             continue
         proc = subprocess.run(["git", "worktree", "remove", item["path"]], cwd=repo,
