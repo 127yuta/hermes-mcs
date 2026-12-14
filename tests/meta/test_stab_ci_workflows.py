@@ -178,6 +178,9 @@ def test_main_sync_keeps_its_push_key_on_main_and_never_runs_pr_code():
     assert "persist-credentials: false" in sync
     assert "if: ${{ !cancelled() }}" in sync
     assert "python3 ci/pr_branch_sync.py" in sync
+    assert "environment: main-sync" in sync  # the maintainer token is readable only from main
+    assert "SYNC_PUSH_TOKEN: ${{ secrets.SYNC_PUSH_TOKEN }}" in sync
+    assert "SYNC_PUSH_TOKEN" not in doc
 
 
 def test_test_matrices_finish_every_slice_with_their_own_artifacts():
