@@ -227,7 +227,8 @@ def test_non_utf8_encodable_answer_is_charged_without_proof():
 
 def test_sol_selection_binds_reservation_result_and_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, 'pricing_valid', lambda *args, **kwargs: True)
-    cfg = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1]}}
+    cfg = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1],
+                         'provider_profiles': {'openai': {'patient_context': 'sol62-medium'}}}}
     selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors
     instance = client.OpenAIClient('synthetic', model=selection['model'], effort=selection['effort'])

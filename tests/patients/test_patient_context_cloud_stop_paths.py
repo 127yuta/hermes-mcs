@@ -977,12 +977,12 @@ def test_an_unsaved_answer_survives_a_profile_change_on_resume(runtime, real_clo
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
     settings = cfg['cloud_llm']
-    settings['provider_profiles'] = {'anthropic': {'patient_context': 'haiku-medium'}}
+    settings['provider_profiles'] = {'anthropic': {'patient_context': 'sonnet-high'}}
     sent = _unsaved_answer(runtime, cfg, monkeypatch)
     assert len(sent) == 1
     metas = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')]
     first_model = metas[0]['model']
-    assert 'haiku' in first_model
+    assert 'sonnet' in first_model
     del settings['provider_profiles']
     settings['provider'] = 'openai'
     settings['provider_order'] = ['openai']
@@ -1004,11 +1004,11 @@ def test_a_partial_cloud_scan_survives_a_provider_or_profile_change(runtime, rea
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
     settings = cfg['cloud_llm']
-    settings['provider_profiles'] = {'anthropic': {'patient_context': 'haiku-medium'}}
+    settings['provider_profiles'] = {'anthropic': {'patient_context': 'sonnet-high'}}
     sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=1)
     first_chunk = sent[0]
     first_model = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])['model']
-    assert 'haiku' in first_model
+    assert 'sonnet' in first_model
     del settings['provider_profiles']
     if switch == 'other_provider_model':
         settings['provider'] = 'openai'

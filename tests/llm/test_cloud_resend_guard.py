@@ -136,7 +136,8 @@ def test_patient_settled_success_allows_distinct_model_and_different_prompt(tmp_
                             owner={'workday_id': 'old', 'source_sig': 'old'})
         cloud_usage_record.record_result(ledger, previous, {
             **_result(previous, 'http_200', None), 'usage': {'input_tokens': 10, 'output_tokens': 2}})
-        sonnet = _anthropic_selection('patient_context', 'patient_context')
+        sonnet = _anthropic_profile('patient_context', 'patient_context',
+                                    profiles={'patient_context': 'sonnet-high'})
         assert sonnet['model'] != previous['model']
         _reserve(ledger, 'synthetic prompt', route='patient_context', unit='new',
                  owner={'workday_id': 'new', 'source_sig': 'new'}, selection=sonnet, max_tokens=sonnet['max_tokens'])
@@ -553,7 +554,8 @@ def test_unproved_legacy_low_cannot_authorize_effort_change(tmp_path, monkeypatc
 
 def test_same_model_settled_medium_to_high_is_intentional_reprocessing(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'openai'}}
+    cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'openai',
+                         'provider_profiles': {'openai': {'patient_context': 'sol62-medium'}}}}
     medium, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors
     high, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='quality_repair')
@@ -1210,10 +1212,12 @@ def test_stored_rate_limited_mixed_with_200_evidence_stays_held(tmp_path, monkey
         assert len(ledger.artifacts('cloud_usage_reserve')) == 1
 
 
-def _anthropic_profile(route, purpose):
+def _anthropic_profile(route, purpose, *, profiles=None):
+    block = {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic'}
+    if profiles is not None:
+        block['provider_profiles'] = {'anthropic': profiles}
     selected, errors = cloud_profile_contract.resolve_profile(
-        {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic'}},
-        route=route, purpose=purpose)
+        {'cloud_llm': block}, route=route, purpose=purpose)
     assert not errors
     return selected
 
@@ -1278,7 +1282,7 @@ def test_c1_completed_patient_work_is_rebuilt_once_under_sonnet(tmp_path, monkey
     """Completed patient-context work may be rebuilt exactly once under Sonnet;
     the rebuilt unit then blocks any further resend as a repeat success."""
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    selected = _anthropic_profile('patient_context', purpose)
+    selected = _anthropic_profile('patient_context', purpose, profiles={'patient_context': 'sonnet-high'})
     assert (selected['model'], selected['effort'], selected['profile']) == (
         anthropic_client.SONNET_MODEL, 'high', 'sonnet-high')
     with closing(_db(tmp_path)) as ledger:
