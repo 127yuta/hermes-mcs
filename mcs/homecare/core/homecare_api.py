@@ -48,6 +48,7 @@ import homecare_post_suggestions as post_suggestions
 import homecare_preferences
 import homecare_proposals as proposals
 import homecare_recipient_schedules
+import homecare_report_favorites
 import homecare_series
 import homecare_sessions
 import homecare_stats
@@ -796,6 +797,13 @@ def _write_check_restore(db, body, op, ctx):
     return {"done": True}
 
 
+def _write_statistics_favorite(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        homecare_report_favorites.set(db, body.get("section"), body.get("favorite"), actor=actor)
+    return {"done": True}
+
+
 def _write_availability_update(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
@@ -1247,6 +1255,7 @@ WRITES = {
     "recipient-schedule.issue": homecare_registry.write(_write_recipient_schedule_issue),
     "check.dismiss": homecare_registry.write(_write_check_dismiss),
     "check.restore": homecare_registry.write(_write_check_restore),
+    "statistics.favorite": homecare_registry.write(_write_statistics_favorite, idempotent=True),
     "availability.update": homecare_registry.write(_write_availability_update),
     "series.create": homecare_registry.write(_write_series_create),
     "series.update": homecare_registry.write(_write_series_update),

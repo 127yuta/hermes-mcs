@@ -682,3 +682,96 @@ def test_system_status_homecare_file_counts(tmp_path, monkeypatch):
     info = local_chat_system._homecare_files(handler)
     assert info["available"] is True and info["orphan_content"] == 1
     assert info["missing_content"] == 0 and info["last_backup"] is None
+
+
+def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):
+    path = "/api/ops/statistics"
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 200
+    result = json.loads(raw)
+    assert set(result) == {"snapshot", "counts", "coop_labels"}
+    assert result["coop_labels"]["enrollment"] and result["coop_labels"]["unavailable"]
+    assert result["counts"]["chat_posts"] == 0
+    assert result["counts"]["stamp_observed"] == 0
+    assert "coop_total" not in result["counts"]
+    assert result["counts"]["open"] == 1
+    assert all(v is None or type(v) in (int, float) for v in result["counts"].values())
+    assert "合成 花子" not in raw.decode() and "合成記録" not in raw.decode()
+    assert call(env.server, "GET", path + "?project=1", cookie=env.cookie)[0] == 400
+    env.server.allowed = {1}
+    assert call(env.server, "GET", path, cookie=env.cookie)[0] == 403
+
+
+def test_statistics_period_endpoint_shape_permissions_and_favorites(env):
+    path = "/api/ops/statistics.period?start=2026-12-01&end=2026-12-07"
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert status == 200
+    result = json.loads(raw)
+    assert set(result) == {"selected", "previous", "current", "choices", "favorites", "snapshot"}
+    for report in (result["selected"], result["previous"], result["current"]):
+        assert set(report) == {"start", "end", "sections", "series", "missing"}
+    assert result["selected"]["start"] == "2026-12-01" and result["selected"]["end"] == "2026-12-07"
+    assert result["previous"]["end"] == "2026-11-30"
+    assert result["favorites"] == []
+    # The snapshot field is the meta object the shared api() helper generation-checks on every screen.
+    assert sorted(result["snapshot"]) == ["generated_at", "generation_id"]
+    # Only fixed labels, aggregate values and dates: no fixture name or post text reaches the payload.
+    text = raw.decode()
+    assert "合成 花子" not in text and "合成記録" not in text and "合成の依頼" not in text
+    # The comparison mode shifts the whole window.
+    status, raw = call(env.server, "GET", path + "&compare=year", cookie=env.cookie)
+    assert status == 200
+    assert json.loads(raw)["previous"]["start"] == "2025-12-01"
+    # A malformed or incomplete query is a plain 400.
+    for bad in ("/api/ops/statistics.period", path + "&compare=daily", path.replace("2026-12-01", "2026-13-01"),
+                path + "&filter=patient"):
+        assert call(env.server, "GET", bad, cookie=env.cookie)[0] == 400
+    # The office report stays closed to room-restricted and to unauthenticated tailnet sessions.
+    env.server.allowed = {1}
+    assert call(env.server, "GET", path, cookie=env.cookie)[0] == 403
+    env.server.allowed = None
+    assert call(env.server, "GET", path)[0] == 403
+    # Favorites are written through the ledger and shared back in the next report.
+    status, raw = call(env.server, "POST", "/api/hc/statistics.favorite",
+                       {"section": "訪問日別の実績", "favorite": True}, cookie=env.cookie)
+    assert status == 200, raw
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert json.loads(raw)["favorites"] == ["訪問日別の実績"]
+    status, raw = call(env.server, "POST", "/api/hc/statistics.favorite",
+                       {"section": "訪問日別の実績", "favorite": "yes"}, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "invalid_fields"
+    status, raw = call(env.server, "POST", "/api/hc/statistics.favorite",
+                       {"section": "訪問日別の実績", "favorite": False}, cookie=env.cookie)
+    assert status == 200
+    status, raw = call(env.server, "GET", path, cookie=env.cookie)
+    assert json.loads(raw)["favorites"] == []
+
+
+def test_cooperation_statistics():
+    import homecare_statistics
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE pharmacy_cooperation_enrollments(status, contracted, patient_explained,
+                                                       professions_explained, initial_document_delivered);
+        INSERT INTO pharmacy_cooperation_enrollments VALUES('preparing',0,1,0,0),('ended',0,0,0,0);
+        CREATE TABLE pharmacy_cooperation_cases(patient_id, status, urgency, settlement_status);
+        INSERT INTO pharmacy_cooperation_cases VALUES(1,'accepted','high','unconfirmed'),
+            (1,'reported','high','invoiced'),(2,'cancelled','high','unconfirmed');
+    """)
+    db.execute("PRAGMA query_only=ON")
+    counts = homecare_statistics.office_counts(db)
+    assert (counts["coop_total"], counts["coop_contract"], counts["coop_patient"]) == (2, 1, 0)
+    assert (counts["cases_people"], counts["cases_total"], counts["cases_urgent"]) == (2, 3, 1)
+    assert (counts["cases_invoiced"], counts["cases_unconfirmed"]) == (1, 0)
+    db.close()
+
+
+def test_cooperation_statistics_missing_tables_are_empty():
+    import homecare_statistics
+
+    db = sqlite3.connect(":memory:")
+    assert homecare_statistics.office_counts(db) == {}
+    db.close()
+
