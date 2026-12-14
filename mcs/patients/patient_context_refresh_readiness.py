@@ -825,6 +825,12 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                           and scans_unchanged and not progress.get("summary_pending", False))
     route_consistent = reusable_input and _overview_route_consistent(db, pid, cfg, meta, read=read)
     reuse_route = _snapshot_reuse_route(cfg, meta, snapshot, keyless=estimate) if route_consistent else None
+    if reuse_route is None and route_consistent:
+        # A finished overview whose input still binds is evidence, not work in
+        # progress: a settings-only model, profile or provider change never
+        # reprocesses it. Exact-contract reuse still governs the continuation of
+        # incomplete units; the finished overview stands on its own provenance.
+        reuse_route = _publication_route(cfg, meta)
     reuse_candidate = bool(reusable_input and route_consistent and reuse_route is not None)
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, reuse_candidate)
     quality_input_key = _summary_quality_input_keys(
