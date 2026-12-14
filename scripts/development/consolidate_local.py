@@ -197,6 +197,15 @@ def plan(repo):
             report["loose"].append({"branch": branch, "note": f"{note}・{where}",
                                     "commits": unique_subjects(repo, tip)})
 
+    removed_wt = {item["branch"] for item in report["worktree_removals"]}
+    planned = {item["branch"] for item in report["branch_deletions"]}
+    for branch, tip in sorted(branches.items()):
+        if (branch in on_worktree and branch in removed_wt and branch not in planned
+                and branch != "main" and not protected_branch(branch)
+                and prs.get(branch) != "OPEN" and is_ancestor(repo, tip, base)):
+            report["branch_deletions"].append({"branch": branch, "tip": tip[:9],
+                                               "after_worktree_removal": True})
+
     for branch, tip in sorted(remotes.items()):
         if protected_branch(branch) or branch == "main":
             continue
@@ -245,12 +254,6 @@ def apply_plan(repo, report):
                 done.append("main fast-forwarded to origin/main")
     occupied = {t["branch"] for t in worktrees(repo) if t["branch"]}
     candidates = list(report["branch_deletions"])
-    freed = {item["branch"] for item in report["worktree_removals"]}
-    for branch, tip in sorted(refs(repo, "heads").items()):
-        if (branch in freed and branch not in occupied and branch != "main"
-                and not protected_branch(branch) and is_ancestor(repo, tip, base)
-                and not any(c["branch"] == branch for c in candidates)):
-            candidates.append({"branch": branch, "tip": tip[:9]})
     for item in candidates:
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
         if not tip or not is_ancestor(repo, tip, base):
@@ -286,7 +289,8 @@ def print_report(report, applied):
     for item in report["worktree_removals"]:
         print(f"remove worktree: {item['path']} ({item['branch']})")
     for item in report["branch_deletions"]:
-        print(f"delete branch: {item['branch']} ({item['tip']})")
+        suffix = "（worktree の削除後）" if item.get("after_worktree_removal") else ""
+        print(f"delete branch: {item['branch']} ({item['tip']}){suffix}")
     for item in report["remote_deletions"]:
         print(f"delete remote: {item['branch']}")
     for item in report["loose"]:

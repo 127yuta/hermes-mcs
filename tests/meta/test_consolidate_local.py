@@ -197,6 +197,14 @@ def test_clean_merged_worktree_is_removed(repo):
     assert not wt.exists() or not (wt / ".git").exists()
 
 
+def test_cascade_branch_deletion_is_visible_in_the_plan(repo):
+    wt = Path(repo).parent / "wt-cascade"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "cascade-wt")
+    report = consolidate_local.plan(str(repo))
+    cascade = [d for d in report["branch_deletions"] if d["branch"] == "cascade-wt"]
+    assert cascade and cascade[0].get("after_worktree_removal")
+
+
 def test_worktree_removal_frees_its_branch_in_the_same_run(repo):
     wt = Path(repo).parent / "wt-freed"
     _git(repo, "worktree", "add", "-q", str(wt), "-b", "freed-wt")
