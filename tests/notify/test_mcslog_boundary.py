@@ -48,8 +48,13 @@ def test_off_is_an_explicit_disabled_destination_not_a_delivery_target():
 
 
 @pytest.mark.parametrize('patient', ['discord:123', 'lineworks:synthetic', 'local'])
-def test_other_transports_keep_existing_system_fallback(patient):
-    assert notify_sender.target({'notify_target': patient}, 'run_failed') == patient
+@pytest.mark.parametrize('system', [None, '  ', 'off'])
+def test_other_transports_do_not_fallback_to_patient_destination(monkeypatch, patient, system):
+    cfg = {'runtime_mode': 'standalone', 'notify_target': patient, 'notify_system_target': system}
+    for kind in notify_sender.SYSTEM_ALERT_KINDS:
+        assert notify_sender.target(cfg, kind) is None
+    assert notify_sender.target(cfg, 'new_messages') == patient
+    assert _recovery_destination(monkeypatch, cfg) is None
 
 
 @pytest.mark.parametrize(('patient', 'slack', 'system', 'expected'), [
@@ -119,9 +124,9 @@ def _recovery_destination(monkeypatch, cfg):
     ('local', 'slack', 'C12345678', 'local', 'local'),
     ('slack:C12345678', 'off', None, 'telegram:42', None),
     ('slack:C12345678', 'off', None, 'discord:#mcslog', None),
-    ('discord:42', 'off', None, None, 'discord:42'),
-    ('discord:42', 'discord', '42', None, 'discord:42'),
-    ('local', 'off', None, None, 'local'),
+    ('discord:42', 'off', None, None, None),
+    ('discord:42', 'discord', '42', None, None),
+    ('local', 'off', None, None, None),
 ])
 def test_system_route_compares_transport_and_resolved_channel_ids(
         monkeypatch, patient, interactive, channel, system, expected):

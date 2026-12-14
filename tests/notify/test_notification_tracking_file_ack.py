@@ -3,6 +3,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -147,16 +148,25 @@ def test_auto_ack_closes_only_file_history_with_original_negative_approval(histo
     assert health['acknowledged_unresolved_total'] == 1
 
 
-def test_auto_repair_pass_closes_file_history_once_without_operator_input(history):
+def test_auto_repair_pass_closes_file_history_once_without_operator_input(history, monkeypatch):
     import notify_auto_repair
     db_path = history.db.execute('PRAGMA database_list').fetchone()[2]
     home = str(Path(db_path).parent.parent)
+    stamps = iter((1.0, 1.25, 2.0, 2.5))
+    monkeypatch.setattr(notify_auto_repair, 'time',
+                        SimpleNamespace(monotonic=time.monotonic, perf_counter=lambda: next(stamps)))
     result = notify_auto_repair.run(home, SLACK, NOW + 4, min_interval_s=0)
     assert result['enabled'] is True and result['last_result']['applied'] == 1
     assert result['last_result']['errors'] == {}
+    assert result['drain_elapsed_s'] == 0.25
+    skipped = notify_auto_repair.run(home, SLACK, NOW + 5)
+    assert skipped['reason'] == 'interval_pending'
+    assert skipped['last_result'] == result['last_result']
+    assert 'drain_elapsed_s' not in skipped and 'drain_elapsed_s' not in skipped['last_result']
     assert notify_delivery_health.incomplete_parts_health(history.db, NOW + 5, SLACK)['acknowledged_unresolved_total'] == 1
     second = notify_auto_repair.run(home, SLACK, NOW + 5, min_interval_s=0)
     assert second['last_result']['applied'] == 0
+    assert second['drain_elapsed_s'] == 0.5
     assert history.db.execute("SELECT COUNT(*) FROM command_receipts WHERE outcome='applied' "
                               "AND json_extract(receipt_json,'$.kind')=?",
                               (tracking.AUTO_COMMAND,)).fetchone()[0] == 1

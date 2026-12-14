@@ -260,11 +260,8 @@ def jev_notice(cfg: dict, root) -> str | None:
 
 def system_alert_target_warnings(cfg: dict) -> list[str]:
     """Warn when operational alerts have no separate, deliverable destination."""
-    import notify_sender
-    import summary_schedule
     warnings = []
     system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
-    patient_text_target = _canonical_notice_target(cfg.get("notify_target"))
     patient_targets = _patient_notice_targets(cfg)
     system_notice_target = _canonical_notice_target(system_target)
     notify = cfg.get("notify")
@@ -274,22 +271,11 @@ def system_alert_target_warnings(cfg: dict) -> list[str]:
     lineworks_limit = ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、"
                        "運用通知には別サービスの通知先を使ってください）" if lineworks_target else "")
     if patient_targets and not system_target:
-        if patient_text_target is not None:
-            warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
-                            "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
-        else:
-            warnings.append("運用の通知先が未設定です。更新・稼働の通知を確実に受け取るため、"
-                            "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
+        warnings.append("運用の通知先が未設定です。運用通知は送られません。"
+                        "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
     elif system_notice_target is not None and system_notice_target in patient_targets:
         warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
                         "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
-    if system_target:
-        return warnings
-    summary = summary_schedule.target(cfg)
-    if (isinstance(summary, str) and summary.startswith("slack:"))             and notify_sender.target(cfg, "run_failed") is None:
-        warnings.append("まとめ配信の送り先がSlackで、運用通知の送り先（notify_system_target）が未設定です。"
-                        "現在の送信規則ではrun_failedを含む運用通知は送られません。"
-                        "運用通知が必要なら送り先を設定してください")
     return warnings
 
 def launch_agents_to_check(cfg: dict) -> list[str]:
