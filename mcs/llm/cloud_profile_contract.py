@@ -265,6 +265,49 @@ def contract_selection(contract, provider, purpose):
         "price_version": definition["price_version"], "profile": contract.get("profile")})
 
 
+def _purpose_contracts(provider, purpose):
+    """Every valid contract dict ``provider`` can offer for ``purpose``."""
+    module = provider_registry.provider_module(provider)
+    max_tokens = PURPOSE_MAX_TOKENS.get(purpose)
+    if module is None or max_tokens is None:
+        return []
+    candidates = [
+        {"provider": provider, "model": model, "effort": effort, "profile": profile, "max_tokens": max_tokens}
+        for profile, (model, effort) in module.PROFILE_DEFINITIONS.items()
+    ]
+    orig_model, orig_effort = module.ORIGINAL_CONTRACT
+    candidates.append({"provider": provider, "model": orig_model, "effort": orig_effort,
+                       "profile": None, "max_tokens": max_tokens})
+    return [selection_contract(selected) for candidate in candidates
+            if (selected := contract_selection(candidate, provider, purpose)) is not None]
+
+
+def legacy_route_contracts(provider, *, route, purpose, model, effort, profile, max_tokens):
+    """Candidate route pins for a pre-pin reservation whose own contract is known.
+
+    Callers accept a candidate only when its derived scope reproduces the stored
+    ``input_binding`` digest exactly."""
+    purposes = dict(_ROUTE_PURPOSES).get(route, ())
+    if purpose not in purposes or not isinstance(provider, str) or provider not in PROVIDERS:
+        return []
+    recorded = {"provider": provider, "model": model, "effort": effort, "profile": profile,
+                "max_tokens": max_tokens}
+    own = contract_selection(recorded, provider, purpose)
+    if own is None:
+        return []
+    own_contract = selection_contract(own)
+    others = [name for name in purposes if name != purpose]
+    if not others:
+        return [{purpose: own_contract}]
+    pins = [{purpose: own_contract}]
+    for name in others:
+        choices = _purpose_contracts(provider, name)
+        if not choices:
+            return []
+        pins = [{**pin, name: choice} for pin in pins for choice in choices]
+    return pins
+
+
 class ContractState(NamedTuple):
     """One pinned contract judged against the live configuration (:func:`resolve_contract`)."""
     state: str                  # "usable", "waiting" or "gone"

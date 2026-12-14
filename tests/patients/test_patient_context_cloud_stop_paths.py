@@ -54,22 +54,42 @@ def _answer(payload, model):
     return 200, {'Request-Id': 'synthetic-stop'}, json.dumps(response).encode()
 
 
+def _openai_answer(payload, model):
+    if 'source' in payload:
+        answer = {'patient_context': [{'category': 'living', 'text': payload['source'],
+            'evidence': payload['source'], 'subject': 'unspecified', 'details': []}]}
+    else:
+        answer = {'fact_ids': [item['id'] for item in payload['reports']]}
+    response = {'status': 'completed', 'model': model, 'service_tier': 'default',
+        'output': [{'type': 'message', 'role': 'assistant',
+                    'content': [{'type': 'output_text', 'text': json.dumps(answer)}]}],
+        'usage': {'input_tokens': 10, 'output_tokens': 2, 'total_tokens': 12,
+                  'input_tokens_details': {'cached_tokens': 0, 'cache_write_tokens': 0}}}
+    return 200, {'x-request-id': 'synthetic-stop'}, json.dumps(response).encode()
+
+
 def _wire(monkeypatch, script):
     """Replace the synthetic transport: ``script(index, payload, limit)`` returns None for a
     normal answer, a status for a rejection, a response tuple, or an exception to raise."""
+    import openai_client
     sent = []
 
     def request(_client, method, body, timeout, *, deadline, max_bytes):
-        payload = json.loads(body['messages'][0]['content'])
+        openai_wire = 'input' in body and 'messages' not in body
+        payload = json.loads(body['input'] if openai_wire else body['messages'][0]['content'])
         sent.append(payload)
         outcome = script(len(sent) - 1, payload, max_bytes)
         if isinstance(outcome, BaseException):
             raise outcome
         if isinstance(outcome, int):
             return outcome, {}, b'{"error":{"type":"synthetic_rejection"}}'
-        return outcome if outcome is not None else _answer(payload, body['model'])
+        if outcome is not None:
+            return outcome
+        return (_openai_answer(payload, body['model']) if openai_wire
+                else _answer(payload, body['model']))
 
     monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', request)
+    monkeypatch.setattr(openai_client.OpenAIClient, 'request', request)
     monkeypatch.setattr(cloud_client, 'time', cloud_policy.time)
     return sent
 
@@ -1024,6 +1044,44 @@ def test_a_partial_cloud_scan_survives_a_provider_or_profile_change(runtime, rea
     assert sent.count(first_chunk) == 1
     metas = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')]
     assert len(metas) == len(sent) and all(meta['model'] == first_model for meta in metas)
+    assert not local_calls and not _dispositions(ledger)
+
+
+@pytest.mark.parametrize('provider,old_profile,expected_model', [
+    ('anthropic', 'sonnet-high', 'claude-sonnet-5-5'),
+    ('openai', 'sol62-medium', 'gpt-6.2-sol'),
+])
+def test_a_pre_pin_unsaved_answer_survives_default_profile_upgrade(
+        runtime, real_cloud, monkeypatch, provider, old_profile, expected_model):
+    """A pre-PR reservation (no stored pin) written under the old default profile stays
+    recoverable after upgrading to the cheaper default profiles without re-buying it."""
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    settings = cfg['cloud_llm']
+    settings.pop('model', None)
+    settings['provider'] = provider
+    settings['provider_order'] = [provider]
+    settings['provider_profiles'] = {provider: {'patient_context': old_profile}}
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda name, root=None: 'synthetic-' + name)
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
+                        lambda c: cloud_policy.resolve_settings(c, cloud_inference.HOME)[0])
+    sent = _unsaved_answer(runtime, cfg, monkeypatch)
+    assert len(sent) == 1
+    row, = ledger.artifacts('cloud_usage_reserve')
+    legacy_meta = json.loads(row['meta'])
+    assert legacy_meta['model'] == expected_model
+    legacy_meta.pop('pin', None)
+    legacy_meta.pop('scan_snapshot', None)
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                          (json.dumps(legacy_meta, ensure_ascii=False), row['artifact_id']))
+    del settings['provider_profiles']
+    outcome = step(runtime, cfg=cfg)
+    assert outcome['status'] == 'progressed', outcome
+    assert len(sent) == 2 and sent[1] != sent[0] and sent.count(sent[0]) == 1
+    assert sent[1]['source_identity']['span'] == sent[0]['source_identity']['span']
+    metas = [json.loads(r['meta']) for r in ledger.artifacts('cloud_usage_reserve')]
+    assert len(metas) == 2 and all(meta['model'] == expected_model for meta in metas)
     assert not local_calls and not _dispositions(ledger)
 
 

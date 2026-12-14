@@ -270,7 +270,8 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
             shape = pinned_shape(provider)
             if shape is not None:
                 candidates.append((provider, shape[1], shape[0]))
-        for _provider, scope, candidate_pin in candidates:
+        def match_candidate(scope, candidate_pin):
+            nonlocal source, source_read
             if mcs_util.payload_hash([raw_binding, scope]) == recorded:
                 return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned",)
             if (route == 'reextract' and message_id is None and isinstance(owner, dict)
@@ -286,6 +287,36 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
                     from attachment_cloud_identity import compatible_receipt
                     if compatible_receipt(ledger.db, meta, source, scope):
                         return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned",)
+            return None
+
+        for _provider, scope, candidate_pin in candidates:
+            matched = match_candidate(scope, candidate_pin)
+            if matched is not None:
+                return matched
+        if stored is None and provider is not None and route == "patient_context":
+            # Pre-pin reservations carry no stored pin; reconstruct their historical contract
+            # from the row's recorded model/effort/profile and the provider's finite profiles,
+            # accepting a candidate only on an exact input-binding digest match.
+            seen_pins = {mcs_util.payload_hash(candidate_pin)
+                         for _provider, _scope, candidate_pin in candidates if candidate_pin is not None}
+            for legacy_pin in cloud_profile_contract.legacy_route_contracts(
+                    provider, route=route, purpose=purpose,
+                    model=meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
+                    effort=meta.get("effort"), profile=meta.get("profile"),
+                    max_tokens=meta.get("max_tokens")):
+                pin_hash = mcs_util.payload_hash(legacy_pin)
+                if pin_hash in seen_pins:
+                    continue
+                seen_pins.add(pin_hash)
+                state = cloud_profile_contract.resolve_contract(
+                    cfg, legacy_pin, route=route, purpose=purpose, root=HOME, wait=False)
+                if state.settings is None:
+                    continue
+                matched = match_candidate(
+                    cloud_policy.scope_generation({**cfg, "cloud_llm": state.settings}, legacy_pin),
+                    legacy_pin)
+                if matched is not None:
+                    return matched
     return None
 
 
