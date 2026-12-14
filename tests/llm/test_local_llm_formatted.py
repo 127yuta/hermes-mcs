@@ -144,7 +144,7 @@ def test_resolve_runtime_profile_uses_ordered_then_plain_read(monkeypatch):
     calls = []
     fallback_selection = {"provider": "synthetic", "profile": None}
 
-    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False):
+    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False, distribution_key=None):
         calls.append(ordered)
         if ordered:
             return None, ["ordered_wait"]
@@ -161,7 +161,7 @@ def test_resolve_runtime_profile_keeps_a_usable_ordered_selection(monkeypatch):
     calls = []
     ordered_selection = {"provider": "synthetic", "profile": None}
 
-    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False):
+    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False, distribution_key=None):
         calls.append(ordered)
         return (ordered_selection, ["provider_daily_cap"]) if ordered else (None, ["invalid"])
 
@@ -176,7 +176,7 @@ def test_resolve_runtime_profile_falls_back_from_a_blocked_selection(monkeypatch
     calls = []
     fallback_selection = {"provider": "synthetic", "profile": None}
 
-    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False):
+    def resolve(cfg, *, route, purpose, root=None, ledger=None, ordered=False, distribution_key=None):
         calls.append(ordered)
         if ordered:
             return {"provider": "ordered", "profile": None}, ["provider_daily_cap"]
