@@ -36,12 +36,17 @@ import json
 import re
 import sys
 
+if __package__:
+    from .ci_scope import is_doc_path
+else:
+    from ci_scope import is_doc_path
+
 # The CI jobs main-protect requires. They must have run on the head and
 # succeeded: "skipped" or "neutral" also satisfy a required check on GitHub.
 REQUIRED_JOBS = ("lint-test", "hygiene", "standalone-sdk", "incident-gates",
                  "macos", "hermes-integration")
 # Jobs that carry the test evidence behind a gate job, when ci.yml has them.
-# pytest-macos may be skipped only for a docs-only change (see docs_only()).
+# pytest-macos may be skipped only for a change inside the CI docs set (see docs_set_only()).
 EVIDENCE_JOBS = ("pytest-linux", "pytest-macos")
 ACTIONS_APP = "github-actions"
 # Branches written by an AI agent. claude/ is left out: project threads use it
@@ -115,7 +120,12 @@ def _matches(path, patterns):
 
 
 def docs_only(files):
-    """True when every changed file is an edited or added document outside docs/specs/."""
+    """True when every changed file is an edited or added document outside docs/specs/.
+
+    The auto-merge bar, deliberately narrower than the CI docs set of docs_set_only():
+    specs, the agent instructions, change records, issue templates and .jpg/.jpeg
+    images merge by a person even when their CI scope legitimately skipped the heavy
+    lanes."""
     if not files:
         return False
     for f in files:
@@ -125,6 +135,24 @@ def docs_only(files):
         top_md = "/" not in path and path.endswith(".md") and path not in ("CLAUDE.md", "AGENTS.md", "SECURITY.md")
         in_docs = path.startswith("docs/") and not path.startswith("docs/specs/") and path.endswith(DOC_SUFFIXES)
         if not (top_md or in_docs):
+            return False
+    return True
+
+
+def docs_set_only(files):
+    """True when every changed file is an addition or edit inside ci/ci_scope.py's docs set.
+
+    ci.yml skips standalone-sdk, hermes-integration and pytest-macos for exactly this set,
+    so the merge gate accepts those skips only for the same set: anything narrower and a
+    docs-mode pull request can never pass, anything wider and a lane nobody ran would
+    count as evidence. Deleted or renamed documents run the full CI (a reference to them
+    may break), so their skips never count here either."""
+    if not files:
+        return False
+    for f in files:
+        if f.get("status") in ("removed", "renamed"):
+            return False
+        if not is_doc_path(f["filename"]):
             return False
     return True
 
@@ -204,7 +232,7 @@ def evidence(check_runs, head_sha, files, *, full_ci=False):
             pending.append(name)
         elif run.get("conclusion") == "success":
             continue
-        elif (run.get("conclusion") == "skipped" and docs_only(files)
+        elif (run.get("conclusion") == "skipped" and docs_set_only(files)
               and not full_ci
               and (job == "pytest-macos" or name in ("standalone-sdk", "hermes-integration"))):
             continue
@@ -499,6 +527,13 @@ def decide_gate(pr, check_runs, files, behind_by, automation_enabled, ci_conclus
     if pr.get("draft") and state == "success":
         state, notes = "pending", ["下書きのため判定保留"]
     reasons = human_reasons(files)
+    # A pull request made only of CI-scope documents that misses the narrow auto-merge
+    # bar (specs, change records, .jpg/.jpeg images, LICENSE) passes the gate on
+    # legitimately skipped lanes, but a person verifies and merges it: otherwise the
+    # merge-ready sweep would take Dots' approval alone. Mixed pull requests are unaffected -
+    # their code or data files already keep them out of both document sets.
+    if docs_set_only(files) and not docs_only(files):
+        reasons.append("仕様・変更記録などの文書だけの変更")
     pin_bump = actions_pin_bump(files, author)
     if pin_bump:
         reasons = [r for r in reasons if not r.startswith("保護対象の変更")]
