@@ -901,3 +901,14 @@ def verify_source_repair_rows(db, pid, source_key, origin, rows):
                 raise ValueError('patient_context_source_repair_invalid')
     finally:
         db.execute('RELEASE source_repair_replay')
+
+
+def ranges_complete(ranges, size):
+    """Whether chunk intervals cover the whole source body without gaps."""
+    return context_plan.ranges_complete(ranges, size)
+
+
+def reservation_may_hold_paid_work(db, row):
+    """Whether a cloud usage reservation is not proven to hold no paid work."""
+    import cloud_inference
+    return cloud_inference.reservation_may_hold_paid_work(db, row)

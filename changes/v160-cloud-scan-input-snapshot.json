@@ -10,7 +10,7 @@
     "抽出入力または元記録のoccurrenceが変わった場合は開始時snapshotの対象外なので、古い支払い済み回答を新しい入力へ使い回しません。"
   ],
   "refs": [
-    "mcs/patients/patient_context_scan_snapshot.py",
+    "mcs/core/patient_context_scan_snapshot.py",
     "mcs/patients/patient_context_refresh_unit.py",
     "mcs/core/patient_context_artifacts.py",
     "mcs/core/mcs_queries.py",

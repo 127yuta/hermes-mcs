@@ -186,6 +186,20 @@ def _save_result(save):
                 raise
 
 
+def reservation_may_hold_paid_work(db, row):
+    """Whether a reservation row is not proven to hold no paid work with the provider."""
+    from types import SimpleNamespace
+    ledger = SimpleNamespace(db=db)
+    if (cloud_request_guard._proven_unsent(ledger, row)
+            or cloud_request_guard._proven_unpaid_rejection(ledger, row)):
+        return False
+    try:
+        meta = mcs_util.strict_json(row["meta"])
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        return True
+    return not (isinstance(meta, dict) and cloud_usage_record._superseded_local_ended(db, meta, row))
+
+
 def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message_id, owner, raw_binding):
     """The contract shape this unit's own reservation history was written under, or None.
 
@@ -260,7 +274,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
             if route == "patient_context" and provider is not None and provider == unpinned_provider else None)
         stored = meta.get("pin")
         purposes = dict(cloud_profile_contract._ROUTE_PURPOSES).get(route, ())
-        if (isinstance(stored, dict) and set(stored) == set(purposes)
+        if (route == "patient_context" and isinstance(stored, dict) and set(stored) == set(purposes)
                 and all(isinstance(stored[name], dict)
                         and set(stored[name]) == set(cloud_profile_contract.CONTRACT_FIELDS)
                         for name in purposes)

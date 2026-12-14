@@ -3,7 +3,8 @@ import json
 import re
 
 from inference_version import CURRENT_VERSION, current_meta_pred
-from mcs_util import strict_json, valid_hash
+from mcs_util import payload_hash, strict_json, valid_hash
+import patient_context_artifacts
 
 SNAPSHOT_VERSION = 1
 SUMMARY_LIMIT = 64
@@ -71,8 +72,6 @@ def snapshot_units_complete(db, pid, source_key, snapshot):
         snapshot = valid_snapshot(snapshot)
     except (TypeError, ValueError):
         return False
-    import patient_context_artifacts
-    import patient_context_plan
     size = snapshot["body_chars"]
     if size <= 0:
         return False
@@ -97,17 +96,17 @@ def snapshot_units_complete(db, pid, source_key, snapshot):
                            provenance.get("model") if isinstance(provenance, dict) else None)
             if (meta.get("source_sig") != snapshot["source_sig"]
                     or not isinstance(occurrence, dict)
-                    or patient_context_plan.source_digest(occurrence) != snapshot["occurrence_sig"]
+                    or payload_hash(occurrence) != snapshot["occurrence_sig"]
                     or not isinstance(meta.get("contract"), dict) or not valid_hash(meta.get("unit_key"))
                     or type(part) is not int or type(parts) is not int or not 0 <= part < parts <= 64
-                    or meta["unit_key"] != patient_context_plan.source_digest([
+                    or meta["unit_key"] != payload_hash([
                         meta["source_sig"], span, meta["contract"],
                         meta.get("provider") or meta.get("route_provider"), local_model, occurrence])):
                 continue
         except (TypeError, ValueError, KeyError, RecursionError, OverflowError):
             continue
         unit_key = meta["unit_key"]
-        binding_sig = patient_context_plan.source_digest(patient_context_artifacts.backend_binding(meta))
+        binding_sig = payload_hash(patient_context_artifacts.backend_binding(meta))
         unit = units.setdefault(unit_key, {"binding": binding_sig,
                                            "span": span, "parts": parts, "shards": set(), "duplicate": False})
         if unit["span"] != span or unit["parts"] != parts or unit["binding"] != binding_sig:
@@ -120,23 +119,12 @@ def snapshot_units_complete(db, pid, source_key, snapshot):
     for unit in units.values():
         if not unit["duplicate"] and unit["shards"] == set(range(unit["parts"])):
             spans_by_binding.setdefault(unit["binding"], []).append(unit["span"])
-    return any(patient_context_plan.ranges_complete(spans, size) for spans in spans_by_binding.values())
+    return any(patient_context_artifacts.ranges_complete(spans, size) for spans in spans_by_binding.values())
 
 
 def reservation_may_hold_paid_work(db, row):
     """Whether a reservation is not proven to have left no paid work with the provider."""
-    from types import SimpleNamespace
-    import cloud_request_guard
-    import cloud_usage_record
-    ledger = SimpleNamespace(db=db)
-    if (cloud_request_guard._proven_unsent(ledger, row)
-            or cloud_request_guard._proven_unpaid_rejection(ledger, row)):
-        return False
-    try:
-        meta = strict_json(row["meta"])
-    except (TypeError, ValueError, RecursionError, OverflowError):
-        return True
-    return not (isinstance(meta, dict) and cloud_usage_record._superseded_local_ended(db, meta, row))
+    return patient_context_artifacts.reservation_may_hold_paid_work(db, row)
 
 
 def active_summary_artifact_ids(db, pid, source_key):
@@ -170,10 +158,8 @@ def active_summary_artifact_ids(db, pid, source_key):
         if not isinstance(meta, dict):
             return None
         if valid_hash(meta.get("source_sig")):
-            import patient_context_plan
             occurrence = meta.get("source_occurrence")
-            occurrence_sig = (patient_context_plan.source_digest(occurrence)
-                              if isinstance(occurrence, dict) else None)
+            occurrence_sig = payload_hash(occurrence) if isinstance(occurrence, dict) else None
             complete_sigs.add((meta["source_sig"], occurrence_sig))
     refs = set()
     for row in rows:

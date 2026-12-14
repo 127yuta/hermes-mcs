@@ -235,7 +235,7 @@ _LOADED_SOURCE_PATHS.update({
     'patient_context_quality_identity': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_quality_identity.py'),
     'patient_context_refresh_selection': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_refresh_selection.py'),
     'patient_context_refresh_unit': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_refresh_unit.py'),
-    'patient_context_scan_snapshot': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_scan_snapshot.py'),
+    'patient_context_scan_snapshot': str(Path(__file__).resolve().parents[2] / 'core' / 'patient_context_scan_snapshot.py'),
     'patient_context_refresh_work': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_refresh_work.py'),
     'patient_context_refresh_save': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_refresh_save.py'),
     'rollup_builder': str(Path(__file__).resolve().parents[2] / 'patients' / 'rollup_builder.py'),
