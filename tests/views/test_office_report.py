@@ -454,3 +454,19 @@ def test_missing_notification_tables_report_unavailable_not_zero(tmp_path, monke
     cards = rows_of(result["selected"], "通知・期間内の確認操作")
     assert cards["カード"] == (None,)
     assert cards["確認までの中央値"] == (None, "時間")
+
+
+def test_empty_mentions_are_decidable_even_without_station_ids(tmp_path, monkeypatch):
+    """Posts observed with no user/station mentions are determined not-addressed even when
+    the own station IDs are unknown — they must not count as unevaluable."""
+    def mutate(db):
+        profile = json.dumps({"sender_id": 1, "sender_id_source": "users/self", "name": "合成 薬剤師",
+                              "professions": ["薬剤師"], "organizations": [], "stations": [],
+                              "fetched_at": 2**31}, ensure_ascii=False)
+        db.execute("INSERT INTO artifacts(kind,project_id,content,meta,created_at) VALUES('self_profile_v1',NULL,?,'{}',?)",
+                   (profile, 2**31))
+    result = build_mutated(tmp_path, monkeypatch, mutate_snapshot=mutate)
+    posts = rows_of(result["selected"], "投稿・削除済みを除く")
+    # 102と101はメンションなしと観測済みなので判定できる。100はstationメンションがあり自局不明で判定不能
+    assert posts["本人・自局宛の記録"] == (0,)
+    assert posts["本人・自局宛を判定できない記録"] == (1,)

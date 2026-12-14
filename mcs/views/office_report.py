@@ -155,6 +155,11 @@ def chat(r, db, stamp, links, choices):
         # 三値の論理和: どちらかが真なら確定。そうでなければ両方評価できたときだけ確定で、
         # 片方の None は「メンションしていない」と区別する(未取得・失敗・主体不明の評価不能)
         determined = hit or (self_hit is not None and station_hit is not None)
+        if not determined and isinstance(meta["mentions"], list) \
+                and not any(isinstance(m, dict) and m.get("type") in ("user", "station") for m in meta["mentions"]):
+            # user/station型のメンションが無いと観測できた投稿は、本人・自局のIDが不明でも
+            # 宛てではないと確定できる(空のメンション一覧が典型)
+            determined = True
         counts["mention_known"]+=determined
         counts["mention_unknown"]+=not determined
         observed = not meta["last_error"] and meta["reactions_status"]=="observed" and meta["reactions_observed_at"]<=stamp
