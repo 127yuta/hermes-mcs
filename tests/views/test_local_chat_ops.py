@@ -529,24 +529,83 @@ def test_system_status_returns_counts_and_operational_lines_without_patient_name
     assert len(answer["operation"]["lines"]) == len(set(answer["operation"]["lines"]))
 
 
-def test_closing_carryover_returns_only_ids_and_scopes(env):
+def _record_closing(env, unconfirmed, uncounted):
     from datetime import datetime, timedelta
     import closing_view
+
     yesterday = (datetime.fromtimestamp(time.time(), closing_view.JST).date() - timedelta(days=1)).isoformat()
-    db = sqlite3.connect(env.live)
-    db.execute(
-        "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,"
-        "unconfirmed_json,uncounted_json,at) VALUES(?,1,'homecare:1','carry-command','hash','{}','[100]','[]',?)",
-        (yesterday, time.time()))
-    db.commit()
-    db.close()
+    with sqlite3.connect(env.live) as db:
+        db.execute(
+            "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,"
+            "unconfirmed_json,uncounted_json,at) VALUES(?,1,'homecare:1','carry-command','hash','{}',?,?,?)",
+            (yesterday, json.dumps(unconfirmed), json.dumps(uncounted), time.time()))
+
+
+def _closing_access(env, route):
+    import access_log
+
+    return [entry for entry in access_log.read(env.server.access_log_dir)
+            if entry["kind"] == f"closing_{route}"]
+
+
+@pytest.fixture
+def recorded_closing(env):
+    with sqlite3.connect(env.live) as db:
+        db.executemany("INSERT INTO patients(project_id) VALUES(?)", [(2,), (3,), (4,)])
+        db.execute("INSERT INTO messages(message_id,project_id,body_text) VALUES"
+                   "(101,1,'合成記録2'),(200,2,'合成記録3')")
+    _record_closing(env, [100, 101, 200, 999], [1, 2, 3])
+
+
+@pytest.mark.parametrize(("allowed", "message_ids", "projects"), [
+    (None, [100, 101, 200], [1, 2]),
+    ({1, 3, 4}, [100, 101], [1]),
+    ({4}, [], []),
+])
+def test_closing_carryover_audits_only_returned_patients(env, recorded_closing, allowed, message_ids, projects):
+    env.server.allowed = allowed
     status, raw = call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)
     answer = json.loads(raw)
-    assert status == 200 and answer["items"] == [{"message_id": 100, "project_id": 1}]
-    assert "合成記録" not in raw.decode()
-    env.server.allowed = {2}
-    answer = json.loads(call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)[1])
-    assert answer["items"] == [] and answer["count"] == 0
+    items = [{"message_id": mid, "project_id": 1 if mid < 200 else 2} for mid in message_ids]
+    assert status == 200 and answer["items"] == items and answer["count"] == len(items)
+    entry, = _closing_access(env, "carryover")
+    assert entry["patients"] == projects and entry["outcome"] == "ok"
+    assert "合成記録" not in raw.decode() and "合成記録" not in str(entry)
+
+
+@pytest.mark.parametrize(("allowed", "unconfirmed", "uncounted", "projects"), [
+    (None, [100, 101, 200, 999], [1, 2, 3], [1, 2, 3]),
+    ({1, 3, 4}, [100, 101], [1, 3], [1, 3]),
+    ({4}, [], [], []),
+])
+def test_closing_history_audits_only_returned_patients(env, recorded_closing, allowed, unconfirmed, uncounted, projects):
+    env.server.allowed = allowed
+    status, raw = call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
+    row, = json.loads(raw)["items"]
+    assert status == 200 and row["unconfirmed"] == unconfirmed and row["uncounted"] == uncounted
+    entry, = _closing_access(env, "history")
+    assert entry["patients"] == projects and entry["outcome"] == "ok"
+    assert not any(text in str(entry) for text in ("合成 花子", "合成記録"))
+
+
+def test_closing_history_keeps_each_patient_searchable_above_log_limit(env):
+    projects = list(range(2**63 - 205, 2**63))
+    _record_closing(env, [], projects)
+    status, raw = call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
+    assert status == 200 and json.loads(raw)["items"][0]["uncounted"] == projects
+    entries = _closing_access(env, "history")
+    assert [pid for entry in entries for pid in entry["patients"]] == projects
+    assert all(entry["patients_more"] == 0 for entry in entries)
+
+
+@pytest.mark.parametrize("route", ["carryover", "history"])
+def test_closing_withholds_patient_ids_when_access_log_fails(env, recorded_closing, route):
+    blocker = env.server.access_log_dir / "blocked"
+    blocker.write_text("synthetic")
+    env.server.access_log_dir = blocker
+    status, raw = call(env.server, "GET", f"/api/ops/closing.{route}", cookie=env.cookie)
+    assert status == 503 and json.loads(raw) == {"error": "access_log_unavailable"}
+
 
 def _round_receipt(env, command_id, receipt, at, outcome="applied"):
     db = sqlite3.connect(env.live)

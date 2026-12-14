@@ -1,4 +1,5 @@
 """常駐画面の1日締め操作と締め履歴を、原本DBの記録から提供する。"""
+import json
 import sqlite3
 from urllib.parse import parse_qs
 import time
@@ -23,6 +24,26 @@ def _live(handler):
     db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     return db
+
+
+def _stored_ids(value):
+    return [item for item in value if type(item) is int] if isinstance(value, list) else []
+
+
+def _message_projects(db, message_ids):
+    if not message_ids:
+        return {}
+    return {row["message_id"]: row["project_id"] for row in db.execute(
+        "SELECT message_id,project_id FROM messages WHERE message_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(message_ids)),))}
+
+
+def _audit_read(handler, kind, projects):
+    projects = sorted({project for project in projects if type(project) is int})
+    # Keep every ID searchable, without truncation or an oversized access-log record.
+    batch_size = 100
+    return all(handler._audit("view", kind, patients=projects[start:start + batch_size], outcome="ok")
+               for start in range(0, len(projects) or 1, batch_size))
 
 
 def _today():
@@ -151,26 +172,21 @@ def carryover(handler, query):
             (close_date,)).fetchone()
         ids = []
         if row is not None:
-            import json
             try:
-                ids = [mid for mid in json.loads(row["unconfirmed_json"] or "[]") if type(mid) is int]
+                ids = _stored_ids(json.loads(row["unconfirmed_json"] or "[]"))
             except (TypeError, ValueError, RecursionError):
                 ids = []
-        items = []
-        if ids:
-            marks = ",".join("?" for _ in ids)
-            rows = db.execute(
-                f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})", ids).fetchall()
-            for message in rows:
-                if handler.server.allowed is None or message["project_id"] in handler.server.allowed:
-                    items.append({"message_id": message["message_id"], "project_id": message["project_id"]})
+        allowed = handler.server.allowed
+        items = [{"message_id": mid, "project_id": project}
+                 for mid, project in _message_projects(db, ids).items()
+                 if allowed is None or project in allowed]
     except (OSError, sqlite3.Error):
         handler._error(503, "closing_unavailable")
         return
     finally:
         if db is not None:
             db.close()
-    if not handler._audit("view", "closing_carryover", outcome="ok"):
+    if not _audit_read(handler, "closing_carryover", (item["project_id"] for item in items)):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, {"close_date": close_date, "items": items, "count": len(items)})
@@ -189,26 +205,25 @@ def history(handler, query):
     try:
         db = _live(handler)
         rows = closing_view.latest(db, close_date)
-        if handler.server.allowed is not None:
-            # 閲覧範囲を限定した画面には範囲外の部屋・投稿の識別子を返さない。件数は事業所全体の集計のまま。
-            allowed = set(handler.server.allowed)
-            message_ids = sorted({mid for row in rows for mid in (row.get("unconfirmed") or []) if type(mid) is int})
-            owners = {}
-            if message_ids:
-                marks = ",".join("?" for _ in message_ids)
-                owners = {row["message_id"]: row["project_id"] for row in db.execute(
-                    f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})", message_ids)}
-            for row in rows:
-                row["unconfirmed"] = [mid for mid in (row.get("unconfirmed") or [])
-                                      if owners.get(mid) in allowed]
-                row["uncounted"] = [pid for pid in (row.get("uncounted") or []) if pid in allowed]
+        owners = _message_projects(db, {mid for row in rows for mid in _stored_ids(row.get("unconfirmed"))})
+        allowed = handler.server.allowed
+        projects = set()
+        for row in rows:
+            unconfirmed = _stored_ids(row.get("unconfirmed"))
+            uncounted = _stored_ids(row.get("uncounted"))
+            if allowed is not None:
+                # 閲覧範囲外の識別子は返さず、件数は事業所全体の集計のまま。
+                row["unconfirmed"] = unconfirmed = [mid for mid in unconfirmed if owners.get(mid) in allowed]
+                row["uncounted"] = uncounted = [pid for pid in uncounted if pid in allowed]
+            projects.update(owners[mid] for mid in unconfirmed if mid in owners)
+            projects.update(uncounted)
     except (OSError, sqlite3.Error):
         handler._error(503, "closing_unavailable")
         return
     finally:
         if db is not None:
             db.close()
-    if not handler._audit("view", "closing_history", outcome="ok"):
+    if not _audit_read(handler, "closing_history", projects):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, {"items": rows})
