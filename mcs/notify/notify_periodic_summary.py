@@ -13,9 +13,11 @@ nothing here compares it with an earlier post.
 The record is what "already reported" means: the next window starts where
 the last record ended, whatever happened to its chat delivery. Posts the
 per-patient notification leaves out (archived rooms, initial history,
-``notify_max_age_h``) are left out here too. A post whose extraction is
-still running closes the window just before it until ``GRACE_S`` passes.
-The chat copy is a frozen text event for ``periodic_summary.target`` only;
+``notify_max_age_h``) are left out here too. A text post whose extraction is
+still running is carried by id instead of closing the window: after ``GRACE_S``
+it is listed as waiting on every summary until its facts arrive, and then it is
+listed with its summary. The chat copy is a frozen text event for
+``periodic_summary.target`` only, and an empty summary is not queued;
 the record itself stores ids, never names. When a home-care ledger exists, its
 facility, room and absence context is read once, read-only, and drawn straight
 into that text; the record keeps none of it, only a flag when it could not be read.
@@ -98,10 +100,71 @@ def _rows(db, cfg, since, until) -> list:
     return live_notification_rows(db, None, rows)
 
 
-def _waiting(db, row, now) -> bool:
-    """A post with text whose extraction may still arrive."""
-    return bool((row["body_text"] or "").strip()) and row["first_seen"] > now - GRACE_S \
-        and mcs_queries.current_message_facts(db, row["message_id"]) is None
+def _rows_by_ids(db, message_ids) -> list:
+    """Carried posts still visible to the patient notification, oldest first.
+
+    They already entered a summary window, so the capture-time age filters are not reapplied.
+    """
+    ids = sorted({mid for mid in message_ids if type(mid) is int and mid > 0})
+    if not ids:
+        return []
+    rows = [r for r in db.execute(
+        """SELECT m.message_id,m.project_id,m.organization,m.posted_at_ts,m.first_seen,m.body_text,
+                  m.body_state,m.notify_age_excluded
+           FROM messages m JOIN patients p ON p.project_id=m.project_id
+           WHERE m.message_id IN (SELECT value FROM json_each(?))
+             AND COALESCE(p.is_archived,0)=0
+             AND COALESCE(m.body_state,'')!='deleted'
+           ORDER BY m.first_seen,m.message_id""", (json.dumps(ids),))
+        if not r["notify_age_excluded"]]
+    return live_notification_rows(db, None, rows)
+
+
+def _unsummarized_entry_ids(record) -> set[int]:
+    entries = record.get("entries") if isinstance(record, dict) else None
+    if not isinstance(entries, list):
+        return set()
+    return {entry.get("message_id") for entry in entries
+            if isinstance(entry, dict) and entry.get("section") == "unsummarized"
+            and type(entry.get("message_id")) is int and entry.get("message_id") > 0}
+
+
+def _deferred_ids(record) -> list[int]:
+    """The carried extraction-pending ids of a record, reading pre-carryover records too."""
+    if not isinstance(record, dict):
+        return []
+    ids = {mid for mid in (record.get("deferred") if isinstance(record.get("deferred"), list) else [])
+           if type(mid) is int and mid > 0}
+    return sorted(ids | _unsummarized_entry_ids(record))
+
+
+def _carryover_ids(db, latest) -> list[int]:
+    """The live carryover chain, plus waiting rows left behind by pre-carryover records.
+
+    A record with ``deferred`` is authoritative: every unresolved post was copied into it.
+    Before that key existed, a waiting post appeared only in the one record that first reported it,
+    so the upgrade scan reads the waiting entries of the earlier records once.
+    """
+    if isinstance(latest, dict) and "deferred" in latest:
+        return _deferred_ids(latest)
+    ids = set()
+    for row in db.execute("SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id", (KIND,)):
+        record = mcs_queries.loads_dict(row["content"])
+        entries = record.get("entries") if isinstance(record, dict) else None
+        for entry in entries if isinstance(entries, list) else []:
+            mid = entry.get("message_id") if isinstance(entry, dict) else None
+            if type(mid) is not int or mid <= 0:
+                continue
+            if entry.get("section") == "unsummarized":
+                ids.add(mid)
+            else:
+                ids.discard(mid)
+    return sorted(ids)
+
+
+def _merge_rows(*groups) -> list:
+    rows = {row["message_id"]: row for group in groups for row in group}
+    return sorted(rows.values(), key=lambda row: (row["first_seen"] or 0, row["message_id"]))
 
 
 COUNTED = ("other", "attachment_only", "unfetched")   # buckets the text counts without listing
@@ -149,42 +212,65 @@ def _brief_from_snapshot(snap) -> dict:
             "ocr_state": ocr.get("state"), "quiet_morning": snap.get("quiet_morning") is True}
 
 
-def collect(db, cfg, since: float, now: float) -> dict | None:
-    """The record for posts first seen from ``since``: the window ends at ``now`` or just before
-    the first post still waiting for extraction. None when only waiting posts exist so far."""
-    rows = _rows(db, cfg, since, now)
-    until = next((r["first_seen"] for r in rows if _waiting(db, r, now)), now)
-    rows = [r for r in rows if r["first_seen"] < until]
-    if until < now and not rows:
-        return None
+def _deliverable(record) -> bool:
+    """Whether the record carries visible content; an empty slot is only a watermark."""
+    if record.get("total"):
+        return True
+    brief = record.get("morning_brief")
+    if not isinstance(brief, dict):
+        return False
+    visits = brief.get("visits") if isinstance(brief.get("visits"), list) else []
+    counts = ("late_count", "due_count", "urgent_count", "addressed_count", "ocr_unacknowledged")
+    return bool(visits or any(type(brief.get(key)) is int and brief[key] > 0 for key in counts))
+
+
+def collect(db, cfg, since: float, now: float, *, deferred=()) -> dict:
+    """The record for posts first seen from ``since`` plus the carried extraction-pending posts.
+
+    The window itself always ends at ``now``: a post still inside ``GRACE_S`` is held only in
+    ``deferred`` so it cannot block later posts, and one past the grace period is listed as
+    waiting on every summary until its extraction becomes readable.
+    """
+    rows = _merge_rows(_rows_by_ids(db, deferred), _rows(db, cfg, since, now))
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
     # project_counts keeps each room's share of the counted-only buckets, so a room archived
     # before the send leaves the counts as well as the entries (text_without_archived)
-    record = {"since": since, "until": until, "total": len(rows), **dict.fromkeys(COUNTED, 0),
-              "own": own_names[0] if own_names else None, "entries": [], "project_counts": {}}
+    record = {"since": since, "until": now, "total": 0, **dict.fromkeys(COUNTED, 0),
+              "own": own_names[0] if own_names else None, "entries": [], "project_counts": {},
+              "deferred": []}
 
     def count(row, bucket):
         record[bucket] += 1
         room = record["project_counts"].setdefault(str(row["project_id"]), dict.fromkeys(COUNTED, 0))
         room[bucket] += 1
 
+    pending = []
     for row in rows:
-        facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not (row["body_text"] or "").strip():
             # an empty fetched body is an attachment-only post (attachments are not read here);
             # an empty body not yet fetched is said to be not fetched, never "attachment only"
             count(row, "attachment_only" if row["body_state"] == "full" else "unfetched")
             continue
-        summary = _summary(db, row["message_id"], facts) if isinstance(facts, dict) else None
-        section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary, target_words)
+        facts = mcs_queries.current_message_facts(db, row["message_id"])
+        if not isinstance(facts, dict):
+            pending.append(row["message_id"])
+            if (row["first_seen"] or 0) > now - GRACE_S:
+                continue
+            section = "unsummarized"
+            summary = None
+        else:
+            summary = _summary(db, row["message_id"], facts)
+            section = _section(facts, row, own_names, summary, target_words)
         if section == "other":
             count(row, "other")
             continue
         entry = {"section": section, "project_id": row["project_id"], "message_id": row["message_id"],
                  "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary}
         record["entries"].append(entry)
+    record["deferred"] = sorted(set(pending))
+    record["total"] = len(record["entries"]) + sum(record[key] for key in COUNTED)
     return record
 
 
@@ -362,33 +448,35 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer issued a summary meanwhile
     window_since = max(since, now - DAY_S)
-    record = collect(db, cfg, window_since, now)
-    if record is None:
-        return 0                     # only waiting posts so far — the next run looks again
+    carried = _carryover_ids(db, last)
+    record = collect(db, cfg, window_since, now, deferred=carried)
     local_day = datetime.fromtimestamp(now, JST).date()
     morning = s.get("morning_brief") is True and morning_slot(s, local_day) == slot
     snap = notify_morning_brief.snapshot(db, cfg, window_since, now) if morning else None
-    if morning and snap.get("quiet_morning") is True and record["total"] == 0:
+    if morning and snap.get("quiet_morning") is True and record["total"] == 0 and not record["deferred"]:
         return 0
     upcoming = next_slot(s, now)
+    skipped_rows = _rows(db, cfg, since, now - DAY_S) if since < now - DAY_S else []
     record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
-                  skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
+                  skipped=len(skipped_rows))
     if morning:
         record.update(morning_brief=_brief_from_snapshot(snap),
                       morning_brief_day=local_day.isoformat(), metrics=snap.get("metrics") or {})
+    deliverable = _deliverable(record)
     places, unread = _homecare_places(record, now)
     if unread:
         record["homecare_unread"] = True
     target = notify_sender.target(cfg or {}, KIND)
     render = {"subtext": (target or "").startswith("discord:"), "privacy": preview_privacy(cfg),
               "places": {str(pid): place for pid, place in places.items()}}
-    text = render_text(db, record, subtext=render["subtext"], places=places, privacy=render["privacy"])
+    text = render_text(db, record, subtext=render["subtext"], places=places, privacy=render["privacy"]) \
+        if target is not None and deliverable else None
     with db:
         db.execute("BEGIN IMMEDIATE")
         if mcs_queries.latest_artifact(db, KIND)[0] != last_id:
             return 0
         record_id = ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
-        if target is not None:
+        if text is not None:
             # the listed patients travel with the text; the record and its render inputs let the
             # send drop a patient archived meanwhile (text_without_archived) instead of the whole text
             ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"],
