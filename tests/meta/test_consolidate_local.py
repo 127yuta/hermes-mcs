@@ -226,6 +226,15 @@ def test_worktree_with_ignored_files_is_kept(repo):
     assert any("ignore 対象" in line for line in report["kept"])
 
 
+def test_worktree_with_failed_probe_is_kept(repo):
+    wt = Path(repo).parent / "wt-broken"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "broken-wt")
+    (wt / ".git").unlink()
+    report = consolidate_local.plan(str(repo))
+    assert not any(item["branch"] == "broken-wt" for item in report["worktree_removals"])
+    assert any("確認に失敗" in line for line in report["kept"])
+
+
 def test_main_checkout_is_never_a_removal_candidate(repo):
     _git(repo, "checkout", "-q", "-b", "merged-in-main")
     _git(repo, "checkout", "-q", "main")

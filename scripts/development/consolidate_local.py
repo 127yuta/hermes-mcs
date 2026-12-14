@@ -70,6 +70,23 @@ def git(repo, *args):
     return run(repo, ["git", *args])
 
 
+def probe(repo, *args):
+    """stdout on success, None on any failure — for checks that must fail closed."""
+    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def worktree_state(repo, path):
+    """(dirty, ignored, unknown): unknown is True when the probes themselves fail."""
+    if not os.path.isdir(path):
+        return False, False, False
+    status = probe(repo, "-C", path, "status", "--porcelain")
+    clean = probe(repo, "-C", path, "clean", "-ndX")
+    if status is None or clean is None:
+        return False, False, True
+    return bool(status.strip()), bool(clean.strip()), False
+
+
 def is_ancestor(repo, tip, base):
     """True when every commit of tip is already in base."""
     return subprocess.run(["git", "merge-base", "--is-ancestor", tip, base],
@@ -170,12 +187,10 @@ def plan(repo):
         if "/.t3/" in path:
             report["kept"].append(f"{path}: セッション管理の worktree（T3 が片付ける）")
             continue
-        if not os.path.isdir(path):
-            dirty, ignored = False, False
-        else:
-            dirty = bool(git(repo, "-C", path, "status", "--porcelain").strip())
-            ignored = bool(git(repo, "-C", path, "clean", "-ndX").strip())
-        if dirty:
+        dirty, ignored, unknown = worktree_state(repo, path)
+        if unknown:
+            report["kept"].append(f"{path}: 状態の確認に失敗（壊れた worktree の可能性。手で確かめる）")
+        elif dirty:
             report["kept"].append(f"{path}: 未コミットの変更あり")
         elif ignored:
             report["kept"].append(f"{path}: ignore 対象のファイルあり（中身を確認して手で片付ける）")
@@ -226,13 +241,9 @@ def apply_plan(repo, report):
     base = "origin/main"
     for item in report["worktree_removals"]:
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
-        if os.path.isdir(item["path"]):
-            dirty = bool(git(repo, "-C", item["path"], "status", "--porcelain").strip())
-            ignored = bool(git(repo, "-C", item["path"], "clean", "-ndX").strip())
-        else:
-            dirty = ignored = False
-        if not tip or not is_ancestor(repo, tip, base) or dirty or ignored:
-            done.append(f"worktree skipped (state moved): {item['path']}")
+        dirty, ignored, unknown = worktree_state(repo, item["path"])
+        if unknown or not tip or not is_ancestor(repo, tip, base) or dirty or ignored:
+            done.append(f"worktree skipped (state moved or unknown): {item['path']}")
             continue
         proc = subprocess.run(["git", "worktree", "remove", item["path"]], cwd=repo,
                               capture_output=True, text=True)
