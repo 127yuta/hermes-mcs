@@ -7,6 +7,7 @@ import sqlite3
 from mcs_util import safe_error_code, valid_hash
 import patient_context_plan as context_plan
 import patient_context_schedule as context_schedule
+import patient_context_scan_limits
 import patient_context_quota as context_quota
 import patient_context_refresh_state
 import patient_context_quality_receipts
@@ -181,10 +182,10 @@ _WAIT_COUNTER_KEYS = (
 )
 # Patients of the other worker role, and patients passed over while their unit waits for a
 # context child or are paced after a paid-history conflict, do not use the pass's candidate budget, up to this many.
-_ROLE_SKIP_LIMIT = context_schedule.ROLE_SKIP_LIMIT
+_ROLE_SKIP_LIMIT = patient_context_scan_limits.ROLE_SKIP_LIMIT
 # Waiting patients dominate a backlog pass. The scan may look past enough of them
 # to reach a progressable patient, while the read deadline remains the hard stop.
-_CANDIDATE_LIMIT = context_schedule.CANDIDATE_LIMIT
+_CANDIDATE_LIMIT = patient_context_scan_limits.CANDIDATE_LIMIT
 _SCAN_COUNTER_KEYS = _WAIT_COUNTER_KEYS + ('skip_patient_invalid',)
 _DENIAL_KEYS = ('generation_reason', 'unverified_records')
 _GENERATION_UNVERIFIED = 'patient_context_generation_unverified'

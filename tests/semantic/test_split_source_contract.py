@@ -20,7 +20,7 @@ HELPERS = (
     'patient_context_refresh_sources', 'patient_context_refresh_readiness',
     'patient_context_quality_controller', 'rollup_builder', 'cloud_usage_accounting',
     'cloud_history_scope', 'semantic_usage_receipts', 'cloud_send_admission',
-    'patient_context_selection', 'patient_context_quality_identity',
+    'patient_context_selection', 'patient_context_scan_limits', 'patient_context_quality_identity',
     'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_refresh_work',
     'patient_context_refresh_save',
 )
@@ -76,12 +76,22 @@ def test_split_runtime_namespaces_do_not_change_clinical_sources(monkeypatch):
     ('extract_llm_source_contract', '_CHUNK_SIZE', 3001),
     ('extract_llm_prompts', 'MAX_TOKENS', 4097),
     ('semantic_due_selection', '_CLOUD_SELECTION_PAGE', 129),
+    ('patient_context_scan_limits', 'CANDIDATE_LIMIT', 65),
+    ('patient_context_scan_limits', 'ROLE_SKIP_LIMIT', 65),
     ('extract_llm_provider', '_NEXT_FMT', {'schema': 'plain', 'object': 'plain'}),
 ])
 def test_split_fixed_interpretation_and_bounds_remain_bound(monkeypatch, name, key, value):
     before = candidate._sources()
     monkeypatch.setattr(importlib.import_module(name), key, value)
     assert candidate._sources() != before
+
+
+def test_scan_limit_change_moves_candidate_identity(monkeypatch):
+    monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
+    before = candidate.candidate_fingerprint(CFG)
+    monkeypatch.setattr(importlib.import_module('patient_context_scan_limits'), 'CANDIDATE_LIMIT', 65)
+    monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
+    assert candidate.candidate_fingerprint(CFG) != before
 
 
 def test_scaffold_prompt_builder_is_a_candidate_source(monkeypatch):
