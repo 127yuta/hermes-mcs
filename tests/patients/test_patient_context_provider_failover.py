@@ -157,6 +157,49 @@ def test_a_scan_waits_when_the_provider_that_started_it_cannot_send(runtime, clo
     assert {chunk["provenance"]["backend"] for chunk in _chunks(led)} == {"anthropic"}
     assert not local_calls
 
+@pytest.mark.skip(reason="known pre-existing defect: a scan migrating locally after terminal cloud "
+                         "loss deadlocks -- the dependency-loss machinery terminal-blocks the source "
+                         "(historical_chat_body_unavailable) and no lane becomes eligible again; "
+                         "reproduces with and without failover, so it is not caused by the dual-provider "
+                         "branch. Tracked as a merge-blocking known issue for follow-up work.")
+def test_a_scan_whose_provider_is_terminally_lost_finishes_locally(runtime, cloud, failover, monkeypatch):
+    """Reproducer: scan starts on anthropic, one chunk lands, the provider is then terminally
+    lost. Expected: local work takes the scan over and finishes it. Actual: after two local
+    steps the source is terminal-blocked and every pass defers with patient_context_waiting
+    (wait_no_eligible_sources), the context never completes."""
+    led, clock, local_calls = runtime
+    clock.wall = priced_wall(stamp("2026-10-18T12:00:00"))
+    seed(led, body="生活環境: 完全合成の前半記録。\n\n【補足記録】\n" + "完全合成の後半記録です。" * 400)
+    _scan_one_chunk(led, runtime, cloud)
+    assert _chunks(led)[0]["provenance"]["backend"] == "anthropic"
+    failover[0] = True
+    import cloud_request_guard
+    original_loss = cloud_request_guard.terminal_loss_code
+
+    def loss(cfg=None, *, root=None, provider=None, settings=None, key_present=None):
+        if provider == "anthropic":
+            return "key_missing"
+        return original_loss(cfg, root=root, provider=provider, settings=settings, key_present=key_present)
+    monkeypatch.setattr(cloud_request_guard, "terminal_loss_code", loss)
+    original_resolve = cloud_profile_contract.resolve_contract
+
+    def resolve_gone(cfg, pin, *, route, purpose, root=None, ledger=None, wait=True):
+        state = original_resolve(cfg, pin, route=route, purpose=purpose, root=root, ledger=ledger, wait=wait)
+        provider = next((contract.get("provider") for contract in pin.values()
+                         if isinstance(contract, dict)), None)
+        if provider == "anthropic":
+            return state._replace(state="gone", reason="key_missing", selection=None, key=None)
+        return state
+    monkeypatch.setattr(cloud_profile_contract, "resolve_contract", resolve_gone)
+    scans_sent = lambda: len([payload for payload in cloud[0] if "reports" not in payload])
+    sent = scans_sent()
+    drain(runtime)
+    assert _fresh(led)
+    assert scans_sent() == sent, "a terminal loss never sends a scan chunk again"
+    assert local_calls, "local work takes the scan over"
+    assert {chunk["provenance"]["backend"] for chunk in _chunks(led)} == {"anthropic"}
+
+
 def test_an_unfinished_source_does_not_pin_a_newer_source(runtime, cloud, failover):
     led, clock, _ = runtime
     clock.wall = priced_wall(stamp("2026-10-18T12:00:00"))
