@@ -1,4 +1,5 @@
 """Tests for scripts/development/consolidate_local.py, on real temporary git repositories."""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +8,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "development"))
 import consolidate_local  # noqa: E402
+
+# the real function, captured before the autouse fixture swaps in the stub
+_REAL_PR_STATES = consolidate_local.pr_states
+
 
 
 def _git(repo, *args):
@@ -173,6 +178,18 @@ def test_unknown_pr_state_blocks_every_branch_deletion(repo, monkeypatch):
     report = consolidate_local.plan(str(repo))
     assert not report["branch_deletions"]
     assert any("PR の状態を確認できない" in line for line in report["kept"])
+
+
+def test_pr_list_at_cap_is_treated_as_unknown(repo, monkeypatch):
+    rows = [{"headRefName": f"br-{i}", "state": "CLOSED"} for i in range(consolidate_local.PR_LIST_LIMIT)]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) is None
+
+
+def test_pr_list_under_cap_is_used(repo, monkeypatch):
+    rows = [{"headRefName": "feature-x", "state": "OPEN"}]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) == {"feature-x": "OPEN"}
 
 
 def test_open_pr_branch_is_not_deleted_even_when_contained(repo, monkeypatch):

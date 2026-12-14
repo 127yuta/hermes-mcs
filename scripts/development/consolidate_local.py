@@ -126,6 +126,9 @@ def refs(repo, namespace):
     return {parts[0]: parts[1] for line in out.splitlines() if (parts := line.split())}
 
 
+PR_LIST_LIMIT = 1000
+
+
 def unique_subjects(repo, tip, base="origin/main", limit=5):
     return git(repo, "log", f"{base}..{tip}", "--format=%h %s").splitlines()[:limit]
 
@@ -136,15 +139,20 @@ def pr_states(repo):
     A missing or unauthenticated gh must not read as "no open PRs": the caller
     then skips every deletion the PR state protects.
     """
-    out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", "100",
+    out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIST_LIMIT),
                      "--json", "headRefName,state"])
     if not out.strip():
         return None
     states = {}
     try:
-        for pr in json.loads(out):
+        rows = json.loads(out)
+        for pr in rows:
             states.setdefault(pr["headRefName"], pr["state"])
     except (json.JSONDecodeError, TypeError):
+        return None
+    if type(rows) is list and len(rows) >= PR_LIST_LIMIT:
+        # hitting the cap means unlisted pull requests may exist; treat the
+        # inventory as unknown rather than as "no open PRs"
         return None
     return states
 
