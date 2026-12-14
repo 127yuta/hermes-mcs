@@ -15,7 +15,7 @@ import notify_flush
 import notify_sender
 import notify_periodic_summary as summary
 import summary_schedule
-from notify_testkit import _at, _llm_extract, _msg, _patient, led
+from notify_testkit import _at, _llm_extract, _msg, _patient, _signal_row, led
 from semantic_send_gate import DeferredSend, StaleSend
 
 __all__ = ["led"]
@@ -1118,6 +1118,24 @@ def test_morning_matrix_periodic_missing_target_falls_back_to_the_digest(led):
     assert summary.maybe_issue(led, cfg, now=at) == 1
     assert _events(led) == []                       # no dedicated target, so no proof of sendability
     assert notify_digest.maybe_enqueue(led, cfg, now=at) == 1
+
+
+def test_morning_matrix_an_empty_periodic_record_still_falls_back_to_the_digest(led):
+    import notify_digest
+    _patient(led, 1, name="合成 太郎")
+    _signal_row(led, "old-open", pid=1, stype="adherence_concern")
+    led.db.execute("UPDATE artifacts SET created_at=? WHERE kind='signal_v1' AND json_extract(meta,'$.key')=?",
+                   (MORNING - 4 * 86400, "old-open"))
+    led.db.commit()
+    cfg = _matrix_cfg({"enabled": True, "target": "discord:2"})
+    cfg["signals"] = {**cfg["signals"], "notify": True}
+    assert summary.maybe_issue(led, cfg, now=MORNING) == 1
+    [record] = _records(led)
+    assert record["total"] == 0 and record["morning_brief"]["stale_alerts"] == 1
+    assert _events(led) == []
+    assert notify_digest.maybe_enqueue(led, cfg, now=MORNING) == 1
+    row = _digest_rows(led)[0]
+    assert row["state"] == "pending" and "滞留アラート" in json.loads(row["payload"])["text"]
 
 
 def test_morning_matrix_periodic_failure_falls_back_to_the_digest(led, monkeypatch):
