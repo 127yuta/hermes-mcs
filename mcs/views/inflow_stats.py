@@ -235,6 +235,8 @@ def _st_inflow_impl(db, scope):
         pp = [scope["project_id"]] if scope["project_id"] is not None else []
         room_states = db.execute(f"SELECT project_id,COALESCE(fetch_state,'') FROM patients{pw}", pp).fetchall()
     except sqlite3.Error:
+        if scope.get("extended_counts"):
+            raise
         room_states = []
     incomplete_rooms = sum(1 for _, state in room_states if state != "complete")
     # zero only where the room is fully fetched and has no post at all in the window;
@@ -276,6 +278,8 @@ def _st_inflow_impl(db, scope):
         state_rows = db.execute("SELECT project_id,COALESCE(fetch_state,'') FROM patients").fetchall()
         complete_rooms = {pid for pid, state in state_rows if state == "complete"}
     except sqlite3.Error:
+        if scope.get("extended_counts"):
+            raise
         complete_rooms = {r["project_id"] for r in countable}
     metadata_unknown = set()
     metadata_confirmed = set()
@@ -336,6 +340,7 @@ def _st_inflow_impl(db, scope):
         "urgency": dict(urgency),
         "requests": _request_rows(db, [r["message_id"] for r in countable]),
         "confirmation": {
+            **({"cards_available": "rows" in cards} if scope.get("extended_counts") else {}),
             "cards": cards["cards"], "card_by_kind": cards["by_kind"],
             "card_confirmed": cards["confirmed"],
             "own_response_observation": response_state,
@@ -365,3 +370,96 @@ def st_inflow(db, scope):
         return _st_inflow_impl(db, scope)
     finally:
         db.row_factory = old_factory
+
+
+def st_chat_processing(db, scope):
+    """Measure capture and notification bookkeeping separately from human confirmation."""
+    from math import isfinite
+
+    start, end = _window(scope)
+    where, params = _scope_sql(scope, start, end)
+    # 削除済みの投稿は集計から外す。通知処理時間の母集団からは初回取り込みの履歴も外す
+    # （履歴は通知候補でないが、再通知防止の notified_at が入るため）。初回取得時間には履歴も含める。
+    rows = db.execute(
+        "SELECT m.posted_at_ts,m.first_seen,m.notified_at,m.notify_age_excluded,"
+        "json_extract(d.content,'$._initial_import.role') FROM messages m "
+        "LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture' "
+        "WHERE m.body_state IS NOT 'deleted'" + where, params)
+    capture, notification = [], []
+    excluded = total = 0
+    for posted, seen, notified, aged, role in rows:
+        total += 1
+        if aged:
+            excluded += 1
+        if not isinstance(seen, (float, int)) or not isfinite(seen) or not posted <= seen <= scope["as_of"]:
+            continue
+        capture.append(seen - posted)
+        if aged == 0 and role != "history" and isinstance(notified, (float, int)) and seen <= notified <= scope["as_of"]:
+            notification.append(notified - seen)
+    counts = {"chat_posts": total, "age_excluded": excluded}
+    for prefix, values in (("capture", capture), ("notification", notification)):
+        counts[prefix + "_measured"] = len(values)
+        counts[prefix + "_median"] = _percentile(values, .5)
+        counts[prefix + "_p90"] = _percentile(values, .9)
+    counts["capture_missing"] = total - len(capture)
+    counts["notification_missing"] = total - excluded - len(notification)
+    return stats_contract.stat_result("ok", scope, {"counts": counts, "period": [start, end]})
+
+
+def st_stamps(db, scope):
+    """Current captured reactions on posts in the window, not historical API attempts."""
+    from message_observations import decode_metadata
+    from stamp_contract import STAMP_TYPES, normalize_reactions
+
+    start, end = _window(scope)
+    where, params = _scope_sql(scope, start, end)
+    rows = db.execute(
+        "SELECT m.sender_id,d.message_id,d.content,d.checked_at,d.last_error FROM messages m "
+        "LEFT JOIN message_metadata d ON d.message_id=m.message_id AND d.source='capture' "
+        "WHERE m.body_state IS NOT 'deleted'" + where, params)
+    old_factory = db.row_factory
+    try:
+        db.row_factory = sqlite3.Row
+        identity = self_identity.self_sender_id(db)
+    finally:
+        db.row_factory = old_factory
+    incoming, outgoing = Counter(), Counter()
+    observed = missing = failed = reacted = sent = received = own = unknown = 0
+    for sender, mid, content, checked, error in rows:
+        meta = decode_metadata(None if mid is None else (content, checked, error))
+        if meta["last_error"] or meta["reactions_status"] == "invalid":
+            failed += 1
+            continue
+        if meta["reactions_status"] != "observed" or meta["reactions_observed_at"] > end:
+            missing += 1
+            continue
+        try:
+            reactions = normalize_reactions(meta["reactions"])
+        except ValueError:
+            failed += 1
+            continue
+        observed += 1
+        total = sum(r["count"] for r in reactions)
+        mine = sum(r["self_reacted"] for r in reactions)
+        reacted += total > 0
+        sent += mine
+        outgoing.update(r["type"] for r in reactions if r["self_reacted"])
+        if self_identity.normalize_sender_id(sender) is None:
+            unknown += 1
+        elif self_identity.is_self_message(db, sender, self_id=identity):
+            own += 1
+            received += total - mine
+            for r in reactions:
+                incoming[r["type"]] += r["count"] - r["self_reacted"]
+    counts = {"stamp_observed": observed, "stamp_missing": missing, "stamp_failed": failed,
+              "stamp_unknown_sender": unknown, "stamp_reacted": reacted, "stamp_zero": observed - reacted}
+    if observed:
+        counts["stamp_sent"] = sent
+        counts.update({f"sent_{key}": outgoing[key] for key in STAMP_TYPES})
+        if identity is not None:
+            counts["stamp_own_posts"] = own
+            if own:
+                counts["stamp_received"] = received
+                counts.update({f"received_{key}": incoming[key] for key in STAMP_TYPES})
+    return stats_contract.stat_result("partial" if missing or failed or unknown or identity is None else "ok",
+                                      scope, {"counts": counts, "period": [start, end]})
