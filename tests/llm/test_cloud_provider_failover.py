@@ -591,7 +591,7 @@ def test_only_proven_unsent_reservations_release_the_distributed_provider(world,
     db, _, _, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
     first = unit()
     assert first.selection["provider"] == "openai"
-    reservation = first.reserve(first.client.body("synthetic prompt", 100, None), 30)
+    reservation = first.reserve(first.client.body("synthetic prompt", first.selection["max_tokens"], None), 30)
     if settled:
         first.result(reservation, _result(reservation, "not_sent", None))
     _cap_only(monkeypatch, "openai", "provider_daily_cap")
