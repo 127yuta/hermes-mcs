@@ -185,6 +185,91 @@ def _save_result(save):
                 raise
 
 
+def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message_id, owner, raw_binding):
+    """The contract shape this unit's own reservation history was written under, or None.
+
+    A unit that already reached the cloud resumes the shape its paid work belongs to:
+    ``('pinned', pin)`` when the newest reproducible reservation was written by a
+    contract-pinned unit, ``('unpinned',)`` when an unpinned unit wrote it. Rows that
+    reproduce under no current shape belong to a rebound or superseded input -- the
+    guard judges their reuse as before -- so the unit is new work and None is returned.
+    Only the scope the row's own binding reproduces is used, so adoption keeps exactly
+    the validation the recovery path already performs."""
+    # Read reservations and their settlement proofs from one accounting snapshot.
+    # An older paid attempt still owns the unit after a later unsent reservation.
+    with cloud_policy._accounting_snapshot(ledger.db):
+        rows = ledger.db.execute(
+            "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
+            "WHERE kind=? AND project_id=? AND message_id IS ? "
+            "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route')=? AND "
+            "json_extract(meta,'$.unit_key')=? END ORDER BY artifact_id DESC",
+            (cloud_usage_record.KINDS[0], project_id, message_id, route, unit_key)).fetchall()
+        rows = [row for row in rows if not cloud_request_guard._proven_unsent(ledger, row)
+                and not cloud_request_guard._proven_unpaid_rejection(ledger, row)]
+    if not rows:
+        return None
+    scopes = {}
+
+    def unpinned_scope():
+        if None not in scopes:
+            settings = resolve_cloud_settings(cfg)
+            scopes[None] = cloud_policy.scope_generation({**cfg, "cloud_llm": settings}, None)
+        return scopes[None]
+
+    def pinned_shape(provider):
+        if provider not in scopes:
+            pin = cloud_profile_contract.route_contract(cfg, {"provider": provider},
+                                                        route=route, purpose=purpose, root=HOME)
+            if pin is None:
+                scopes[provider] = None
+            else:
+                state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose,
+                                                                root=HOME, wait=False)
+                if state.settings is None:
+                    scopes[provider] = None
+                else:
+                    scopes[provider] = (pin, cloud_policy.scope_generation(
+                        {**cfg, "cloud_llm": state.settings}, pin))
+        return scopes[provider]
+
+    source = None
+    source_read = False
+    for row in rows:
+        try:
+            meta = mcs_util.strict_json(row["meta"])
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        recorded = meta.get("input_binding")
+        if not isinstance(recorded, str):
+            continue
+        candidates = [(None, unpinned_scope(), None)]
+        provider = cloud_usage_accounting.model_provider(
+            meta.get("model") if isinstance(meta.get("model"), str) else row["model"])
+        if provider is not None:
+            shape = pinned_shape(provider)
+            if shape is not None:
+                candidates.append((provider, shape[1], shape[0]))
+        for _provider, scope, pin in candidates:
+            if mcs_util.payload_hash([raw_binding, scope]) == recorded:
+                return ("pinned", pin) if pin is not None else ("unpinned",)
+            if (route == 'reextract' and message_id is None and isinstance(owner, dict)
+                    and owner.get('source_type') == 'attachment_ocr'):
+                if not source_read:
+                    from attachment_cloud_identity import occurrence
+                    candidate = {'route': route, 'project_id': project_id, 'message_id': None,
+                                 'unit_key': unit_key, 'owner': owner}
+                    found = occurrence(ledger.db, candidate)
+                    source = found[0] if found is not None else False
+                    source_read = True
+                if source is not None and source is not False:
+                    from attachment_cloud_identity import compatible_receipt
+                    if compatible_receipt(ledger.db, meta, source, scope):
+                        return ("pinned", pin) if pin is not None else ("unpinned",)
+    return None
+
+
 class CloudInferenceUnit:
     """Bind one unit's guarded HTTP attempts to the ledger's owning thread."""
 
@@ -237,16 +322,39 @@ class CloudInferenceUnit:
             return cloud_profile_contract.answer_current(load_config(), contract, route=route,
                                                          purpose=purpose, root=HOME)
         self._answer_current = answer_current
+        history = None
+        if input_binding is not None and ledger is not None and (purpose != "quality_repair" or pin is None):
+            # Caller selections describe new work. A matching reservation takes precedence
+            # even when the caller has already distributed the unit -- and over a caller's
+            # pin: a pin says where new sends go, the reservation is the paid evidence of
+            # what this unit already is, and only matching its scope keeps its answers
+            # recoverable. A quality repair spawned with its parent's pin rides on the
+            # parent's contract continuity instead; one standing alone (no pin passed)
+            # owns its reservation history itself.
+            history = dispatch(lambda: _history_shape(
+                ledger, cfg, route=route, purpose=purpose, project_id=project_id,
+                unit_key=unit_key, message_id=message_id, owner=owner,
+                raw_binding=input_binding), result=True)
+        if history is not None and history[0] == "pinned":
+            pin = history[1]
+        elif history is not None:
+            pin = None   # paid unpinned work keeps the scope its answers are bound to
         if pin is None:
             settings = resolve_cloud_settings(cfg)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
-            if resolved is None:
+            if history is not None:
+                # Recreate the original scope without distribution *or* failover.
+                resolved, _ = cloud_profile_contract.profile_for_settings(
+                    cfg, settings, route=route, purpose=purpose)
+            elif resolved is None:
                 resolved, _ = cloud_profile_contract.resolve_profile(
-                    cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True)
-            if resolved is not None and resolved["provider"] != settings["provider"]:
-                # Another provider took over for a stopped one (resolve_profile): the unit sends
-                # under that provider's own contract, settings and key, as a pinned unit does.
+                    cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True,
+                    distribution_key=(route, project_id if route == "patient_context" else unit_key))
+            if pin is None and resolved is not None and history is None and resolved["provider"] != settings["provider"]:
+                # Another provider took over for a stopped one or leads this unit's
+                # distribution (resolve_profile): the unit sends under that provider's
+                # own contract, settings and key, as a pinned unit does.
                 pin = cloud_profile_contract.route_contract(raw_cfg, resolved, route=route, purpose=purpose, root=HOME)
                 if pin is None:
                     raise CloudFallback("cloud_profile_invalid")
@@ -415,13 +523,19 @@ class CloudInferenceUnit:
             self._effect_started = True   # a started repair is work, even before its child sends
             if route != "reextract" or purpose != "backlog":
                 raise CloudFallback("cloud_repair_invalid")
-            # A pinned unit's repair keeps the same contract (its repair profile), and its
-            # paid requests are recorded like the unit's own.
+            # Preserve the parent's scope, including legacy unpinned reservations.
+            repair = None
+            if pin is None:
+                repair, errors = cloud_profile_contract.profile_for_settings(
+                    raw_cfg, settings, route=route, purpose="quality_repair",
+                    provider=self.selection["provider"])
+                if errors or repair is None:
+                    raise CloudFallback("cloud_profile_invalid")
             child = CloudInferenceUnit(ledger, raw_cfg, route=route, project_id=project_id,
                 unit_key=unit_key, deadline=deadline, current=current, dispatch=dispatch,
                 message_id=message_id, owner=owner, discard_reason=discard_reason,
                 max_attempts=max_attempts, reserve_dispatch=reserve_dispatch, transport=transport,
-                purpose="quality_repair", cache_heads=self._cache_heads, input_binding=self.input_binding,
+                purpose="quality_repair", selection=repair, cache_heads=self._cache_heads, input_binding=self.input_binding,
                 dispatch_current=dispatch_current, pin=pin, on_reserved_tx=on_reserved_tx)
             self._children.append(child)
             return child
@@ -863,8 +977,12 @@ def _context_local_request(ledger, cfg, prompt, *, project_id, message_id, unit_
         settings = resolve_cloud_settings(cfg)
         selection, errors = cloud_profile_contract.resolve_profile(
             cfg, route='patient_context', purpose='patient_context', root=HOME,
-            ledger=ledger, ordered=True)
+            ledger=ledger, ordered=True, distribution_key=('patient_context', project_id))
         if selection is None:
+            raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
+        settings = cloud_profile_contract.selection_settings(
+            cfg, settings, selection, route='patient_context', purpose='patient_context', root=HOME)
+        if settings is None:
             raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
         tokens = cloud_policy.selection_max_tokens(selection)
         body = _client_class(selection).body(
@@ -916,8 +1034,13 @@ def guard_reextract_local(ledger, cfg, prompt, *, project_id, message_id, unit_k
             message_id=message_id, unit_key=unit_key)
         settings = resolve_cloud_settings(cfg)
         selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route='reextract', purpose='backlog', root=HOME, ledger=ledger, ordered=True)
+            cfg, route='reextract', purpose='backlog', root=HOME, ledger=ledger, ordered=True,
+            distribution_key=('reextract', unit_key))
         if selection is None:
+            raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
+        settings = cloud_profile_contract.selection_settings(
+            cfg, settings, selection, route='reextract', purpose='backlog', root=HOME)
+        if settings is None:
             raise cloud_client.CloudError('budget_exceeded', 'cloud_unit_unresolved')
         tokens = cloud_policy.selection_max_tokens(selection)
         from types import SimpleNamespace
