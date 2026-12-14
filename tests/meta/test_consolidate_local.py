@@ -70,8 +70,54 @@ def test_main_behind_is_a_fast_forward_action(repo):
     _commit(repo, "newer.txt", "x")
     _git(repo, "push", "-q", "origin", "main")
     _git(repo, "update-ref", "refs/heads/main", "origin/main~1")
+    _git(repo, "checkout", "-q", "--detach")
     report = consolidate_local.plan(str(repo))
     assert report["main"]["action"] == "fast-forward"
+
+
+def test_fast_forward_is_not_planned_while_main_is_checked_out(repo):
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "newer.txt", "x")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "update-ref", "refs/heads/main", "origin/main~1")
+    report = consolidate_local.plan(str(repo))
+    assert "action" not in report["main"]
+    assert "チェックアウト中" in report["main"]["kept"]
+
+
+def test_apply_skips_fast_forward_when_main_moved_after_plan(repo):
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "newer.txt", "x")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "update-ref", "refs/heads/main", "origin/main~1")
+    _git(repo, "checkout", "-q", "--detach")
+    report = consolidate_local.plan(str(repo))
+    _git(repo, "checkout", "-q", "-b", "side", "main")
+    _commit(repo, "side.txt", "x")
+    _git(repo, "branch", "-f", "main", "side")
+    _git(repo, "checkout", "-q", "--detach")
+    _git(repo, "branch", "-D", "side")
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("skipped" in line for line in done)
+    assert _git(repo, "rev-parse", "main") != _git(repo, "rev-parse", "origin/main")
+
+
+def test_apply_skips_remote_deletion_when_remote_moved(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"merged-pr": "MERGED"})
+    _git(repo, "checkout", "-q", "-b", "merged-pr")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "push", "-q", "origin", "merged-pr")
+    _git(repo, "branch", "-D", "merged-pr")
+    report = consolidate_local.plan(str(repo))
+    assert any(d["branch"] == "merged-pr" for d in report["remote_deletions"])
+    _git(repo, "checkout", "-q", "-b", "merged-pr", "origin/main")
+    _commit(repo, "late.txt", "x")
+    _git(repo, "push", "-q", "origin", "merged-pr")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "branch", "-D", "merged-pr")
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("skipped" in line for line in done)
+    assert _git(repo, "ls-remote", "--heads", "origin", "merged-pr")
 
 
 def test_main_ahead_reports_unique_commits(repo):
@@ -88,6 +134,7 @@ def test_fast_forward_apply_advances_only_the_ref(repo, tmp_path):
     _commit(repo, "newer.txt", "x")
     _git(repo, "push", "-q", "origin", "main")
     _git(repo, "update-ref", "refs/heads/main", "origin/main~1")
+    _git(repo, "checkout", "-q", "--detach")
     report = consolidate_local.plan(str(repo))
     consolidate_local.apply_plan(str(repo), report)
     assert _git(repo, "rev-parse", "main") == _git(repo, "rev-parse", "origin/main")

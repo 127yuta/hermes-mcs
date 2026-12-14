@@ -30,10 +30,18 @@ Safety rules, which --apply never overrides:
   merely closed — and its tip is contained in ``origin/main``. Without a
   usable `gh` CLI, remote branches are only reported.
 - The local ``main`` ref is advanced only when it is strictly behind
-  ``origin/main`` (a pure fast-forward of the ref; no checkout is touched).
-  A diverged or ahead ``main`` is reported with its unique commits and left
-  alone: unpushed local work is a finding, never something to reset away.
+  ``origin/main`` (a pure fast-forward of the ref; no checkout is touched)
+  and no worktree has ``main`` checked out — advancing the ref under a
+  checkout would leave its tree and index stale with diffs that reverse
+  the upstream changes. A diverged or ahead ``main`` is reported with its
+  unique commits and left alone: unpushed local work is a finding, never
+  something to reset away.
 - Nothing here checks out, switches, resets --hard, or force-pushes.
+- Planning and applying are separate, and another seat may push or commit
+  in between. ``--apply`` therefore re-verifies every invariant against the
+  repository as it is at that moment — containment, cleanliness, the exact
+  ``main`` tip, the exact remote tip after a fresh fetch — and skips any
+  action whose state moved, instead of acting on the stale plan.
 
 Branches with commits that are not contained in ``origin/main`` are reported
 as loose local work with their commit subjects, whether or not a worktree
@@ -136,7 +144,12 @@ def plan(repo):
         if main_covers_base and base_covers_main:
             report["main"] = {"state": "in-sync"}
         elif base_covers_main:
-            report["main"] = {"state": "behind", "action": "fast-forward"}
+            if "main" in on_worktree:
+                report["main"] = {"state": "behind",
+                                  "kept": "main をチェックアウト中の worktree があるため同期しない"}
+            else:
+                report["main"] = {"state": "behind", "action": "fast-forward",
+                                  "tip": branches["main"]}
         elif main_covers_base:
             report["main"] = {"state": "ahead", "unique": unique_subjects(repo, "main")}
         else:
@@ -180,24 +193,55 @@ def plan(repo):
 
 
 def apply_plan(repo, report):
-    """Perform only the actions the plan marked safe; return what happened."""
+    """Perform only the actions whose preconditions still hold; return what happened.
+
+    The plan is minutes old by the time it is applied, and another seat may have
+    pushed or committed meanwhile. Every action re-verifies its invariant against
+    the repository as it is now — never against the plan alone — and is skipped
+    when the state moved.
+    """
     done = []
+    base = "origin/main"
     for item in report["worktree_removals"]:
+        tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
+        dirty = bool(os.path.isdir(item["path"])
+                     and git(repo, "-C", item["path"], "status", "--porcelain").strip())
+        if not tip or not is_ancestor(repo, tip, base) or dirty:
+            done.append(f"worktree skipped (state moved): {item['path']}")
+            continue
         proc = subprocess.run(["git", "worktree", "remove", item["path"]], cwd=repo,
                               capture_output=True, text=True)
         done.append(f"worktree removed: {item['path']}" if proc.returncode == 0
                     else f"worktree removal refused: {item['path']} ({proc.stderr.strip()[:80]})")
     if report["main"].get("action") == "fast-forward":
-        proc = subprocess.run(["git", "update-ref", "refs/heads/main", "origin/main"],
-                              cwd=repo, capture_output=True, text=True)
-        if proc.returncode == 0:
-            done.append("main fast-forwarded to origin/main")
+        current = git(repo, "rev-parse", "--verify", "refs/heads/main").strip()
+        checked_out = any(t["branch"] == "main" for t in worktrees(repo))
+        if checked_out:
+            done.append("main skipped: チェックアウト中の worktree がある")
+        elif current != report["main"].get("tip"):
+            done.append("main skipped: 計画後に main が動いた（未 push の commit を外さない）")
+        elif not is_ancestor(repo, "main", base) or is_ancestor(repo, base, "main"):
+            done.append("main skipped: 純粋な fast-forward でなくなった")
+        else:
+            proc = subprocess.run(["git", "update-ref", "refs/heads/main", "origin/main"],
+                                  cwd=repo, capture_output=True, text=True)
+            if proc.returncode == 0:
+                done.append("main fast-forwarded to origin/main")
     for item in report["branch_deletions"]:
+        tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
+        if not tip or not is_ancestor(repo, tip, base):
+            done.append(f"branch skipped (state moved): {item['branch']}")
+            continue
         proc = subprocess.run(["git", "branch", "-d", item["branch"]], cwd=repo,
                               capture_output=True, text=True)
         done.append(f"branch deleted: {item['branch']}" if proc.returncode == 0
                     else f"branch kept (git refused): {item['branch']}")
     for item in report["remote_deletions"]:
+        git(repo, "fetch", "origin", f"+refs/heads/{item['branch']}:refs/remotes/origin/{item['branch']}")
+        tip = git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{item['branch']}").strip()
+        if not tip or not is_ancestor(repo, tip, base):
+            done.append(f"remote skipped (main にない commit あり): {item['branch']}")
+            continue
         proc = subprocess.run(["git", "push", "origin", "--delete", item["branch"]],
                               cwd=repo, capture_output=True, text=True)
         done.append(f"remote deleted: {item['branch']}" if proc.returncode == 0
@@ -208,6 +252,8 @@ def apply_plan(repo, report):
 def print_report(report, applied):
     main = report["main"]
     print(f"main: {main.get('state', '?')}")
+    if main.get("kept"):
+        print(f"  kept: {main['kept']}")
     for line in main.get("unique", []):
         print(f"  ローカルのみ: {line}")
     for item in report["worktree_removals"]:
