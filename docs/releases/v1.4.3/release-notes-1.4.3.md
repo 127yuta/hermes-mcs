@@ -81,7 +81,7 @@
   台帳が大きくなると、観測の extract_recent 節は全件の並べ替えに6秒以上、残り件数の判定はメッセージごとに抽出行を読む構造で12秒以上かかり、時間切れで未取得になっていました。抽出行だけを対象にした部分索引を追加し、判定に使う式をすべて索引に載せる広いカバリング索引と述語の形合わせで、残り判定の missing arm は実測10.1秒から0.22秒になりました。ただし件数の全件集計は thin/品質判定が本文を読む構造のため速くならず、観測では引き続き未取得と明示されます。
 
 - **更新の適用中に台帳の索引を先に作り、常駐処理の再開後に書き込みが止まらないようにした**
-  版の更新で additive な索引が増えるとき、これまでは常駐処理（drain・gateway）を再開したあとの検査段で初めて台帳が write-mode で開かれ、索引の構築（本番台帳で約39秒見込み）がそのまま書き込みのロックを持つため、再開直後の書き込みが待たされる構造でした。更新の適用では、常駐処理を再開する前に台帳を一度 write-mode で開き、構築をサービス停止中に済ませるようにしました。
+  版の更新で additive な索引が増えるとき、これまでは常駐処理（drain・gateway）を再開したあとの検査段で初めて台帳が write-mode で開かれ、索引の構築がそのまま書き込みのロックを持つため、再開直後の書き込みが待たされる構造でした。更新の適用では、常駐処理を再開する前に台帳を一度 write-mode で開き、構築をサービス停止中に済ませるようにしました。
 
 - **Discordで角括弧を含むURLが壊れる問題を修正**
   Discord向けの表示で、IPv6ホストや配列クエリを含むURLの角括弧を URL の一部として保持します。利用者が書いたマークアップは従来どおり表示専用の文字へ置き換え、リンクへ化けることを防ぎます。
@@ -299,7 +299,7 @@
 
 #### 更新の適用中に台帳の索引を先に作り、常駐処理の再開後に書き込みが止まらないようにした
 
-- post-merge の段の順序は services → ledger_prepare → restart → postcheck になりました。ledger_prepare 段は、台帳が存在する場合だけ postcheck と同じ stat ゲート（zero-byte でないこと・live 互換）を通してから write-mode で開き、失敗時は postcheck の失敗と同じ既存の復旧経路で中断し、サービスを再開しません。台帳がまだ無い新規導入や合成環境では、作る索引がないため何もせずファイルも作りません。台帳が無いことを失敗とするかは postcheck の判定に委ねます。段は journal に記録され、所要時間（秒）も applying に残ります。本番の初回は約39秒の見込みです（2.3GB の複製での実測。idx_artifacts_extract_probe の構築）。
+- post-merge の段の順序は services → ledger_prepare → restart → postcheck になりました。ledger_prepare 段は、台帳が存在する場合だけ postcheck と同じ stat ゲート（zero-byte でないこと・live 互換）を通してから write-mode で開き、失敗時は postcheck の失敗と同じ既存の復旧経路で中断し、サービスを再開しません。台帳がまだ無い新規導入や合成環境では、作る索引がないため何もせずファイルも作りません。台帳が無いことを失敗とするかは postcheck の判定に委ねます。段は journal に記録され、所要時間（秒）も applying に残ります。2.3GB の本番複製・コールドの計測では idx_artifacts_extract_recent が約35秒、idx_artifacts_extract_probe が約39秒でした。ledger_prepare は初回に両方の索引を作るため、39秒は idx_artifacts_extract_probe だけの値であり、ledger_prepare 全体の見込みとして使えません。2件を順に作る場合の目安は約74秒ですが、キャッシュやディスクの状態で変わります。実際の所要時間は applying の ledger_prepare_s に記録されます。
 - 中断後の再開では post-merge 子が最初から再実行されますが、スキーマ初期化は CREATE INDEX IF NOT EXISTS のため二重に走っても無害です。合成テストで、段の順序（open が restart より前）・ゲート不一致や open 失敗で restart に進まないこと・再実行の冪等性を固定しています。
 - write-mode の Ledger open は snapshot_readonly ゲートの関数単位 whitelist に、postcheck と同じ仕組みで登録しています。
 - 根拠: #898

@@ -22,9 +22,6 @@ class _Response:
                 yield chunk
         self.content = SimpleNamespace(iter_chunked=iter_chunked)
 
-    def raise_for_status(self):
-        pass
-
 
 def fake_aiohttp(chunks=(b'{"ok": true}',)):
     sessions = []

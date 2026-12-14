@@ -1,0 +1,203 @@
+"""統計（#905 系の画面）: 台帳が把握している数字を1面に集めた読取り。書込みは一切しない。
+
+集計は事実だけで、請求や算定の判断は人が行う。月末にまとめて苦しむ元（記録の未確定・メモの未記入・
+保険の未登録）を早く数で示すことが、この面の役目。
+"""
+import datetime
+
+import homecare_visits as visits
+
+
+def _table_exists(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def _week_start(day):
+    return (day - datetime.timedelta(days=day.weekday())).isoformat()
+
+
+def _month_bounds(day):
+    start = day.replace(day=1)
+    following = datetime.date(day.year + (day.month == 12), day.month % 12 + 1, 1)
+    return start.isoformat(), (following - datetime.timedelta(days=1)).isoformat()
+
+
+def _scalar(db, sql, params=()):
+    row = db.execute(sql, params).fetchone()
+    return row[0] if row else 0
+
+
+def _visit_stats(db, today):
+    """今日・今週・今月の訪問の数。状態別・種類別・緊急と取消しの分。"""
+    day = today.isoformat()
+    week_start = _week_start(today)
+    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
+    month_start, month_end = _month_bounds(today)
+    # 週は月をまたぎ得るので、月と週の和の範囲で読んでからそれぞれに分ける
+    rows = db.execute(
+        "SELECT status,kind,visit_date,start_time,staff_id FROM visits WHERE visit_date>=? AND visit_date<=?",
+        (min(month_start, week_start), max(month_end, week_end))).fetchall()
+    month_rows = [row for row in rows if month_start <= row["visit_date"] <= month_end]
+    today_rows = [row for row in rows if row["visit_date"] == day]
+    week_rows = [row for row in rows if week_start <= row["visit_date"] <= week_end]
+
+    def tally(subset):
+        out = {"planned": 0, "done": 0, "cancelled": 0, "total": len(subset)}
+        for row in subset:
+            out[row["status"]] += 1
+        return out
+
+    by_kind = {}
+    emergency = 0
+    for row in month_rows:
+        if row["status"] != "done":
+            continue
+        by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
+        if "emergency" in row["kind"]:
+            emergency += 1
+    done_month = sum(1 for row in month_rows if row["status"] == "done")
+    cancelled_month = sum(1 for row in month_rows if row["status"] == "cancelled")
+    return {
+        "today": {**tally(today_rows),
+                  "timeless": sum(1 for row in today_rows if row["status"] == "planned" and not row["start_time"]),
+                  "unassigned": sum(1 for row in today_rows if row["status"] == "planned" and row["staff_id"] is None)},
+        "week": tally(week_rows),
+        "month": {**tally(month_rows), "by_kind": by_kind, "emergency_done": emergency,
+                  "cancel_share": round(cancelled_month / (done_month + cancelled_month), 3) if done_month + cancelled_month else 0},
+    }
+
+
+def _staff_load(db, today):
+    """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
+
+    件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
+    """
+    week_start = _week_start(today)
+    week_end = (datetime.date.fromisoformat(week_start) + datetime.timedelta(days=6)).isoformat()
+    out = []
+    counts = {}
+    for row in db.execute("SELECT staff_id,COUNT(*) AS c FROM visits "
+                          "WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') GROUP BY staff_id",
+                          (week_start, week_end)):
+        counts[row["staff_id"]] = row["c"]
+    over_weekly = []
+    for staff in db.execute("SELECT staff_id,name FROM staff WHERE active=1 ORDER BY name"):
+        availability = db.execute("SELECT weekdays,daily_target FROM staff_availability WHERE staff_id=?",
+                                  (staff["staff_id"],)).fetchone()
+        weekdays = len([d for d in (availability["weekdays"] if availability else "0,1,2,3,4").split(",") if d != ""])
+        target_day = availability["daily_target"] if availability else 8
+        week_count = counts.get(staff["staff_id"], 0)
+        out.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count,
+                    "week_target": weekdays * target_day})
+        if week_count > 40:
+            over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": week_count})
+    return {"items": out, "over_weekly_guide": over_weekly,
+            "note": "週40回は目安の確認で、請求や算定の判断ではありません"}
+
+
+def _patient_stats(db, today):
+    """患者の数と、記録の穴（保険・位置・次の予定・担当・長期の空白）。"""
+    day = today.isoformat()
+    active = _scalar(db, "SELECT COUNT(*) FROM patients WHERE status='active'")
+    hospitalized = _scalar(
+        db, "SELECT COUNT(DISTINCT patient_id) FROM patient_absences WHERE started_on<=? "
+            "AND (ended_on IS NULL OR ended_on>=?) AND kind='hospital'", (day, day))
+    no_location = _scalar(
+        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM patient_locations pl WHERE pl.patient_id=p.patient_id)")
+    no_next = _scalar(
+        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "
+            "AND v.status='planned' AND v.visit_date>=?)", (day,))
+    no_team = _scalar(
+        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
+            "AND NOT EXISTS (SELECT 1 FROM care_team ct JOIN staff s USING(staff_id) "
+            "WHERE ct.patient_id=p.patient_id AND ct.ended_at IS NULL AND s.active=1)")
+    no_coverage = None
+    if _table_exists(db, "pharmacy_patient_coverages"):
+        no_coverage = _scalar(
+            db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' AND NOT EXISTS (SELECT 1 FROM "
+                "pharmacy_patient_coverages c WHERE c.patient_id=p.patient_id)")
+    stale = []
+    for row in db.execute(
+            "SELECT p.patient_id,p.name,MAX(v.visit_date) AS last_done FROM patients p "
+            "JOIN visits v ON v.patient_id=p.patient_id AND v.status='done' "
+            "WHERE p.status='active' GROUP BY p.patient_id"):
+        gap = (today - datetime.date.fromisoformat(row["last_done"])).days
+        if gap >= 14:
+            future = db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date>=? AND status='planned' LIMIT 1",
+                                (row["patient_id"], day)).fetchone()
+            stale.append({"patient_id": row["patient_id"], "name": row["name"], "days_since": gap,
+                          "has_planned": future is not None})
+    return {"active": active, "hospitalized": hospitalized, "no_location": no_location,
+            "no_coverage": no_coverage, "no_next": no_next, "no_team": no_team,
+            "stale": sorted(stale, key=lambda row: -row["days_since"])[:20]}
+
+
+def _record_stats(db, today):
+    """記録と文書の進み具合。未確定・未記入は月末の負担の元。"""
+    month_start, month_end = _month_bounds(today)
+    done_visits = db.execute(
+        "SELECT visit_id FROM visits WHERE visit_date>=? AND visit_date<=? AND status='done'",
+        (month_start, month_end)).fetchall()
+    done_count = len(done_visits)
+    memo_count = 0
+    if _table_exists(db, "visit_memos") and done_count:
+        marks = ",".join("?" for _ in done_visits)
+        memo_count = _scalar(
+            db, f"SELECT COUNT(DISTINCT visit_id) FROM visit_memos WHERE visit_id IN ({marks})",
+            [row["visit_id"] for row in done_visits])
+    out = {"month_done": done_count, "memo_written": memo_count,
+           "memo_missing": done_count - memo_count}
+    if _table_exists(db, "pharmacy_visit_records"):
+        out["rx_records_draft"] = _scalar(
+            db, "SELECT COUNT(*) FROM pharmacy_visit_records WHERE status='draft'")
+        out["rx_records_confirmed_month"] = _scalar(
+            db, "SELECT COUNT(*) FROM pharmacy_visit_records r JOIN visits v USING(visit_id) "
+                "WHERE r.status='confirmed' AND v.visit_date>=? AND v.visit_date<=?", (month_start, month_end))
+    if _table_exists(db, "pharmacy_reports"):
+        out["rx_reports_draft"] = _scalar(
+            db, "SELECT COUNT(*) FROM pharmacy_reports WHERE status='draft'")
+    if _table_exists(db, "pharmacy_care_plans"):
+        out["care_plans_draft"] = _scalar(
+            db, "SELECT COUNT(*) FROM pharmacy_care_plans WHERE status='draft'")
+    return out
+
+
+def _output_stats(db, today):
+    """出力と渡した記録の数。刷ったのに渡した記録がない相手は確認の負担。"""
+    out = {}
+    if not (_table_exists(db, "schedule_output_summaries") and _table_exists(db, "schedule_handovers")):
+        return out
+    month = today.strftime("%Y-%m")
+    issued = _scalar(db, "SELECT COUNT(*) FROM schedule_output_summaries WHERE month=?", (month,))
+    handed = _scalar(
+        db, "SELECT COUNT(*) FROM schedule_handovers h WHERE h.month=? AND h.reverses IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM schedule_handovers r WHERE r.reverses=h.handover_id)", (month,))
+    # 出したのに有効な渡した記録がない相手の数。月と相手の対で数える
+    rows = db.execute(
+        "SELECT s.recipient_type,s.recipient_id FROM schedule_output_summaries s WHERE s.month=? AND NOT EXISTS ("
+        "SELECT 1 FROM schedule_handovers h WHERE h.recipient_type=s.recipient_type "
+        "AND h.recipient_id=s.recipient_id AND h.month=s.month AND h.reverses IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM schedule_handovers r WHERE r.reverses=h.handover_id))", (month,)).fetchall()
+    return {"schedules_issued_month": issued, "handovers_month": handed, "issued_without_handover": len(rows)}
+
+
+def _notice_stats(db, registry, today):
+    """お知らせの未確認。見落としは確認の負担。お知らせは読取りのたびに計算される。"""
+    import homecare_notices
+    listing = homecare_notices.listing(db, registry, today.isoformat())
+    return {"open": len(listing["items"]), "high": listing["counts"]["high"],
+            "acked": listing["counts"]["acked"]}
+
+
+def overview(db, registry, today=None):
+    """台帳の数字を全部まとめた1枚。読取りだけで、画面から見えないものは計算しない。"""
+    day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or datetime.date.fromisoformat(visits.site_today()))
+    return {"date": day.isoformat(),
+            "visits": _visit_stats(db, day),
+            "staff_load": _staff_load(db, day),
+            "patients": _patient_stats(db, day),
+            "records": _record_stats(db, day),
+            "outputs": _output_stats(db, day),
+            "notices": _notice_stats(db, registry, day)}
