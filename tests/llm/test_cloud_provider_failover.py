@@ -555,6 +555,33 @@ def test_a_predistribution_answer_is_adopted_by_the_unit_its_key_now_assigns(wor
     assert len(anthropic_calls) == 1 and not openai_calls
 
 
+def test_an_unpinned_quality_repair_recovers_its_paid_history(world, monkeypatch):
+    """A quality repair no parent pinned stands alone: its own paid reservation is the only
+    continuity it has. Redistribution after the fact must not move it -- the answer it
+    already paid for is recovered, never bought twice on the alternate provider."""
+    import cloud_inference  # noqa: F401  (harness patches it)
+    db, cfg, key, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    state = {"distribute": False}
+    real = cloud_profile_contract.distributed_provider
+    monkeypatch.setattr(cloud_profile_contract, "distributed_provider",
+                        lambda cfg_, key_: real(cfg_, key_) if state["distribute"] else None)
+
+    def repair():
+        return cloud_inference.CloudInferenceUnit(db, cfg, route="reextract", project_id=1,
+            unit_key=key, deadline=time.monotonic() + 60, current=lambda: True,
+            dispatch=lambda fn, **_kw: fn(), input_binding="synthetic-input", purpose="quality_repair")
+    first = repair()
+    assert first.pin is None and first.selection["provider"] == "anthropic"
+    response = first("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert response["status"] == 200 and len(anthropic_calls) == 1
+    state["distribute"] = True
+    assert cloud_profile_contract.distributed_provider(cfg, ("reextract", key)) == "openai"
+    resumed = repair()
+    assert resumed.pin is None and resumed.selection["provider"] == "anthropic"
+    answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert answer["reused_response"] is True and len(anthropic_calls) == 1 and not openai_calls
+
+
 def test_an_unpaid_account_rejection_does_not_pin_the_unit(world, monkeypatch):
     """A reservation the provider refused before any work -- no charge, no answer now or
     later -- holds no continuity worth keeping: it must not anchor the unit to the stopped

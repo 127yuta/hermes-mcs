@@ -323,12 +323,14 @@ class CloudInferenceUnit:
                                                          purpose=purpose, root=HOME)
         self._answer_current = answer_current
         history = None
-        if input_binding is not None and ledger is not None and purpose != "quality_repair":
+        if input_binding is not None and ledger is not None and (purpose != "quality_repair" or pin is None):
             # Caller selections describe new work. A matching reservation takes precedence
             # even when the caller has already distributed the unit -- and over a caller's
             # pin: a pin says where new sends go, the reservation is the paid evidence of
             # what this unit already is, and only matching its scope keeps its answers
-            # recoverable.
+            # recoverable. A quality repair spawned with its parent's pin rides on the
+            # parent's contract continuity instead; one standing alone (no pin passed)
+            # owns its reservation history itself.
             history = dispatch(lambda: _history_shape(
                 ledger, cfg, route=route, purpose=purpose, project_id=project_id,
                 unit_key=unit_key, message_id=message_id, owner=owner,
