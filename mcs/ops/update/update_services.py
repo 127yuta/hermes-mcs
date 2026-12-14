@@ -302,17 +302,18 @@ UPDATE_NOTICE_HANDOFF_BUDGET_S = 60
 def _deliver_update_notices_before_restart(cfg: dict) -> None:
     """Send queued update notices while the pre-restart gateway is still up.
 
-    Only an update-driven restart hands off: the updater holds run.lock then,
-    so no collection tick can take one of these notices concurrently. A
-    restart after a settings save holds no lock — racing the periodic flush
-    would double-send — and does not need one: the tree is unchanged, the
-    gateway comes back healthy, and the post-restart tick sends what is
-    queued. A notice aimed at the independent LINE WORKS adapter never
-    travels the gateway, so the gateway restart does not threaten it either.
-    Delivery failures keep the existing outbox retry/unknown-hold receipts;
-    restart must still proceed."""
-    if not os.path.lexists(MARKER_PATH):
-        return             # not an update restart: the periodic flush owns the notice
+    The caller must hold run.lock (the updater does for its whole pipeline):
+    the periodic flush takes the same lock, so no collection tick can take
+    one of these notices concurrently. Callers without the lock — a restart
+    after a settings save — must not opt in: racing the periodic flush would
+    double-send, and they need no handoff anyway since the unchanged tree
+    comes back healthy and the post-restart tick sends what is queued. The
+    update marker is NOT the discriminator here: it tracks frozen resident
+    processes and is already removed mid-post-merge, before the completion
+    notice is even enqueued. A notice aimed at the independent LINE WORKS
+    adapter never travels the gateway, so the gateway restart does not
+    threaten it either. Delivery failures keep the existing outbox
+    retry/unknown-hold receipts; restart must still proceed."""
     import notify_sender
     if notify_sender.hermes_free(cfg, notify_sender.target(cfg, "update_notice")):
         return             # the independent sender does not go down with the gateway
@@ -329,7 +330,7 @@ def _deliver_update_notices_before_restart(cfg: dict) -> None:
         db.db.close()
 
 
-def restart_gateway(cfg: dict) -> None:
+def restart_gateway(cfg: dict, *, notice_handoff: bool = False) -> None:
     """Fire-and-forget — a cron-spawned updater is a gateway descendant;
     a synchronous `gateway restart` would wait on ourselves (S12)."""
     if cfg.get("runtime_mode") == "standalone":
@@ -339,10 +340,11 @@ def restart_gateway(cfg: dict) -> None:
         except (OSError, ValueError):
             _enqueue_notice("[MCS] 独立プロセスの再起動要求を確認できません。更新状態を確認し、常駐プロセスを再起動してください。", notice_code="standalone_restart_failed")
         return
-    try:
-        _deliver_update_notices_before_restart(cfg)
-    except Exception:
-        pass
+    if notice_handoff:
+        try:
+            _deliver_update_notices_before_restart(cfg)
+        except Exception:
+            pass
     if _request_gateway_restart is None \
             or not _request_gateway_restart(DATA, AGENTS_DIR, _uid()):
         _enqueue_notice("[MCS] gatewayの再起動要求を保存・起動できません。更新記録と稼働プロセスを確認してください。", notice_code="gateway_restart_failed")
@@ -371,10 +373,13 @@ def restart_lineworks(cfg: dict) -> None:
                         "更新記録と稼働プロセスを確認し、アダプターを再起動してください。", notice_code="lineworks_restart_failed")
 
 
-def restart_services(cfg: dict, plugin_changed) -> None:
-    """Every post-apply/rollback restart, after durable bookkeeping."""
+def restart_services(cfg: dict, plugin_changed, *, notice_handoff: bool = False) -> None:
+    """Every post-apply/rollback restart, after durable bookkeeping.
+
+    notice_handoff is the caller's assertion that it holds run.lock: only then
+    may queued update notices be delivered before the gateway restart."""
     if cfg.get("runtime_mode") == "standalone" or plugin_changed:
-        restart_gateway(cfg)
+        restart_gateway(cfg, notice_handoff=notice_handoff)
     restart_lineworks(cfg)
 
 

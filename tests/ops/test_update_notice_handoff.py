@@ -30,16 +30,12 @@ def _patch_sender(monkeypatch, result, calls):
     monkeypatch.setattr(notify_sender.subprocess, "run", run)
 
 
-def _restart(monkeypatch, tmp_path, cfg=None, marker=True):
+def _restart(monkeypatch, tmp_path, cfg=None, handoff=True):
     monkeypatch.setattr(update_services, "LEDGER", str(tmp_path / "ledger.db"))
-    marker_path = tmp_path / "update_in_progress.marker"
-    monkeypatch.setattr(update_services, "MARKER_PATH", str(marker_path))
-    if marker:
-        marker_path.write_text("test")
     restarts = []
     monkeypatch.setattr(update_services, "_request_gateway_restart",
                         lambda *args: restarts.append(args) or True)
-    update_services.restart_gateway(cfg or {})
+    update_services.restart_gateway(cfg or {}, notice_handoff=handoff)
     return restarts
 
 
@@ -96,12 +92,37 @@ def test_pre_send_failure_keeps_bounded_retry_receipt(tmp_path, monkeypatch):
     assert row["state"] == "failed" and row["attempts"] == 1 and row["next_try"] is not None
     assert progress["sending"] is None and progress["next"] == 0
     db.db.close()
-def test_restart_without_update_marker_does_not_hand_off(tmp_path, monkeypatch):
+def test_update_restart_hands_off_without_any_marker(tmp_path, monkeypatch):
+    """Production ordering: the marker is already gone mid-post-merge, so the
+    handoff must not depend on it — the restart stub must see the notice sent."""
+    eid = _notice_db(tmp_path)
+    calls = []
+    _patch_sender(monkeypatch, SimpleNamespace(returncode=0, stdout="", stderr=""), calls)
+    assert not (tmp_path / "update_in_progress.marker").exists()
+
+    monkeypatch.setattr(update_services, "LEDGER", str(tmp_path / "ledger.db"))
+    states_at_restart = []
+
+    def restart_request(*args):
+        db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+        row = db.db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+        states_at_restart.append(row["state"])
+        db.db.close()
+        return True
+
+    monkeypatch.setattr(update_services, "_request_gateway_restart", restart_request)
+    update_services.restart_gateway({}, notice_handoff=True)
+
+    assert len(calls) == 1
+    assert states_at_restart == ["accepted"]
+
+
+def test_settings_like_restart_does_not_hand_off(tmp_path, monkeypatch):
     eid = _notice_db(tmp_path)
     calls = []
     _patch_sender(monkeypatch, SimpleNamespace(returncode=0, stdout="", stderr=""), calls)
 
-    restarts = _restart(monkeypatch, tmp_path, marker=False)
+    restarts = _restart(monkeypatch, tmp_path, handoff=False)
 
     assert calls == [] and len(restarts) == 1
     db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
