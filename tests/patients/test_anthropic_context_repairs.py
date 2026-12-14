@@ -378,6 +378,17 @@ def test_source_repair_sealing_checkpoint_resumes_without_repeating_a_completed_
         pytest.fail('completed source range was not durably marked for seal')
     before = len(source_repair['sent'])
     monkeypatch.setattr(patient_context_quality_controller, '_source_repair_seal', original)
+    import cloud_profile_contract
+    resolve = cloud_profile_contract.resolve_runtime_profile
+
+    def no_redistribution(*args, **kwargs):
+        if kwargs.get("purpose") == "quality_repair" and kwargs.get("distribution_key") == ("patient_context", 1):
+            pytest.fail("sealing must use the saved repair provider")
+        return resolve(*args, **kwargs)
+
+    with monkeypatch.context() as sealing:
+        sealing.setattr(cloud_profile_contract, "resolve_runtime_profile", no_redistribution)
+        step(runtime)
     drain(runtime)
     assert len(source_repair['sent']) == before == 2
 
