@@ -283,6 +283,11 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
   起動に失敗した head は、次の実行で（このジョブの merge commit に CI が無いことを確かめて）起動し直します。人が付けた自動マージの予約は、所有者のものも含めて取り込みの前に外し、付け直しません（古い head への予約を新しい head に引き継がないためです）。自動マージの予約を使うときは、新しい head に人が付け直します。
   衝突、または `.github/workflows/` の変更（GITHUB_TOKEN では書けません）で取り込めない PR には、手で取り込む手順を1件だけコメントし、以降はそのコメントを書き換えます。
   fork の PR は対象外です。
+- **所有者のトークンでの取り込み（`SYNC_PUSH_TOKEN`）**: GitHub は 2026年6月11日から、GITHUB_TOKEN で作成・更新した PR の `pull_request` ワークフローを、すべて保守管理者の承認待ちで作ります。
+  リポジトリの設定（fork からの実行の承認）では外せません。environment `main-sync` に所有者の fine-grained PAT を `SYNC_PUSH_TOKEN` として置くと、Update branch だけをそのトークンで行います。
+  そのときは人の push と同じ扱いになり、PR のワークフローがすべて承認なしで動き、`merge-gate` も `workflow_run` で出ます。CI の `workflow_dispatch` はしません（同じ CI を二重に動かさないためです）。
+  `.github/workflows/` を変えた main も取り込めます。トークンが未設定の間は上の GITHUB_TOKEN の経路で動き、`ci.yml` と `release-notes.yml` 以外の PR ワークフローは承認待ちのまま残ります。
+  environment `main-sync` は main だけに使わせるので、PR が足したワークフローからはトークンを読めません。
 
 生成表の commit は、environment `main-docs` に置いた deploy key で push します。environment は main だけに使わせるので、
 PR が足したワークフローからは鍵を読めません。main-protect はこの deploy key だけを迂回させます。
@@ -443,6 +448,19 @@ gh variable set DOTS_ACTOR --body "<Dotsのログイン>" --repo $R
 Issue #121 には、Settings → Actions → Policies で `allow-pull-request-target-for-control-workflows` を作成した記録があります。
 対象は `agent-control.yml` と `labeler.yml` で、作成時の許可イベントは `pull_request_target`・`workflow_run`・`issues` です。現在の `agent-control.yml` には `workflow_dispatch` の許可も必要です。
 `pull_request_target` の許可がないと、PR 更新時の `merge-gate` の「実行待ち」表示と PR ラベルの自動付与が止まります。対象や起動イベントを変えたら、この設定も見直してください。
+
+`main-sync` の取り込みに使う `SYNC_PUSH_TOKEN` は次の手順で設定します。トークンは所有者が GitHub の Settings → Developer settings → Fine-grained tokens で作り、
+対象はこのリポジトリだけ、権限は Contents・Pull requests・Workflows の Read and write にします。期限が切れると GITHUB_TOKEN の経路に戻るので、期限前に作り直します。
+
+```bash
+R=yusuketakuma/hermes-mcs
+# environment main-sync: main からの実行だけがトークンを読める
+gh api -X PUT repos/$R/environments/main-sync --input - <<'JSON'
+{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+JSON
+gh api -X POST repos/$R/environments/main-sync/deployment-branch-policies -f name=main -f type=branch
+gh secret set SYNC_PUSH_TOKEN --env main-sync --repo $R   # 入力を求められたらトークンを貼る
+```
 
 `main-sync` の生成表 commit に使う deploy key は次の手順で設定します（鍵は手元で作り、秘密鍵は secret に入れたあと消します）。
 
