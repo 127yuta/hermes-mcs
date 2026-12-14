@@ -602,3 +602,12 @@ def test_subdirectory_of_a_repository_is_refused(repo, monkeypatch, tmp_path, ca
     monkeypatch.setattr(sys, "argv", ["consolidate_local.py", "--repo", str(sub)])
     assert consolidate_local.main() == 2
     assert "top-level" in capsys.readouterr().err
+
+
+def test_repository_root_ending_in_whitespace_is_accepted(repo, monkeypatch, capsys):
+    # 末尾に空白があるルートでも、空白はパスの一部として比較される
+    spaced = Path(repo).parent / "repo-with-space "
+    subprocess.run(["git", "clone", "-q", str(repo), str(spaced)], capture_output=True, check=True)
+    monkeypatch.setattr(sys, "argv", ["consolidate_local.py", "--repo", str(spaced)])
+    monkeypatch.setattr(consolidate_local, "fetch", lambda repo_: None)
+    assert consolidate_local.main() == 0

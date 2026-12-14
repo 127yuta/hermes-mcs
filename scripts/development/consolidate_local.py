@@ -529,7 +529,9 @@ def main():
     # Refuse paths inside another repository: with the child's ceiling
     # variables stripped, discovery walks upward as far as it can, and every
     # operation would then consolidate a repository nobody pointed at.
-    top = git(repo, "rev-parse", "--show-toplevel").strip()
+    # strip() would also eat a trailing whitespace that is part of the path
+    # itself; only the terminating newline is git's framing
+    top = git(repo, "rev-parse", "--show-toplevel").rstrip("\n")
     if not top or os.path.realpath(top) != os.path.realpath(repo):
         print("not the top-level of its repository", file=sys.stderr)
         return 2
