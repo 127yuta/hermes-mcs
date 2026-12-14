@@ -104,7 +104,7 @@ def _work_overview(u):
             ledger.db, pid, cfg, old_meta)
         if route_consistent:
             reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
-            if reuse_route is None:
+            if reuse_route is None and finished_overview:
                 # A finished overview whose input still binds is evidence, not work in
                 # progress: a settings-only model, profile or provider change never
                 # reprocesses it. Exact-contract reuse still governs incomplete units.
