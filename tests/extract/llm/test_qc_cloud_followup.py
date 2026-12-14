@@ -524,7 +524,8 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
     # even when the caller already distributed the unit...
     assert cloud_profile_contract.distributed_provider(cfg, ("reextract", "1")) == 'openai'
     fresh = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
-                                                   ledger=ledger, ordered=True)[0]
+                                                   ledger=ledger, ordered=True, distribution_key=("reextract", "1"))[0]
+    assert fresh['provider'] == 'openai'
     assert repair(None, fresh).selection['provider'] == 'anthropic'
     # ...the pinned one keeps its contract and reuses its paid answer.
     again = repair()
