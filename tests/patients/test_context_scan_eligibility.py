@@ -76,7 +76,7 @@ def test_selection_rotates_over_processable_patients(runtime):
     assert len(selected) == 3, f"the scan fixated on part of the processable patients: {selected}"
 
 
-def test_lane_satisfied_patients_do_not_block_a_processable_patient(runtime):
+def test_lane_satisfied_patients_do_not_block_a_processable_patient(runtime, monkeypatch):
     led, _, _ = runtime
     # Six patients brought to completion: their lanes are satisfied and nothing is due.
     for pid in range(1, 7):
@@ -86,6 +86,11 @@ def test_lane_satisfied_patients_do_not_block_a_processable_patient(runtime):
             break
     else:
         raise AssertionError('warmup did not finish')
+    # The default candidate limit of 64 exceeds the roster here, so every pass would
+    # reach the processable patient even if the satisfied lanes consumed the budget.
+    # A small limit makes starvation observable: consuming patients end the scan
+    # before it reaches the processable one.
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 2)
     seed(led, mid=7, pid=7, posted_at='2026-10-17T20:00:00+09:00')
     # Waiting on satisfied lanes never consumes the unit: the processable patient is
     # selected at once, wherever the rotation restarts after the completed cycle.
