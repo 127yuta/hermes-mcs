@@ -634,9 +634,9 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
 
 
 def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
-    folder = tmp_path / "pharmacy-0003"
+    folder = tmp_path / "pharmacy-0014"
     folder.mkdir()
-    for source in sorted(pharmacy_module.MODULE.migrations.glob("000*.sql"))[:3]:
+    for source in sorted(pharmacy_module.MODULE.migrations.glob("*.sql"))[:14]:
         shutil.copy(source, folder / source.name)
     path = tmp_path / "homecare.db"
     old_module = dataclasses.replace(pharmacy_module.MODULE, migrations=folder)
@@ -655,8 +655,8 @@ def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
     old.close()
     db = homecare_store.connect(path, REGISTRY.modules)
     try:
-        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=4").fetchone() is not None
-        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=6").fetchone() is not None
+        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=15").fetchone() is not None
+        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=17").fetchone() is not None
         enrollment = db.execute("SELECT * FROM pharmacy_cooperation_enrollments").fetchone()
         assert enrollment["status"] == "active" and enrollment["ended_on"] is None
         case = db.execute("SELECT * FROM pharmacy_cooperation_cases").fetchone()

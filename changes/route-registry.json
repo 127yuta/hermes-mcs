@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "在宅ケアのAPIの経路を宣言的な registry へ移した",
+  "summary": "在宅ケアの画面が使うAPIの内側の作りが変わり、経路ごとの要件（実行者・取引・冪等）が一覧で機械検査できるようになりました。画面から見た応答・エラー符号・挙動は変わりません。",
+  "upgrade": "操作は不要です。",
+  "details": ["#933。core・薬局の両方のAPIで同じ registry 契約を使い、経路の追加は registry 1項目と domain handler の追加で済む。関数内 import は循環回避が必要なものだけに絞った。payload の形と異常系の応答は contract test が固定する。"],
+  "refs": ["#933", "mcs/homecare/core/homecare_registry.py", "tests/homecare/test_homecare_route_registry.py"]
+}
