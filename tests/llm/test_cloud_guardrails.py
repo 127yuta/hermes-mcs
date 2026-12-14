@@ -502,13 +502,13 @@ def test_cloud_result_and_circuit_roll_back_together_on_interruption(tmp_path, n
     with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
         reservation = c.usage_reserver(ledger, _period(), route="patient_context", project_id=1, unit_key="atomic")(
             {"model": c.MODEL, "max_tokens": 100}, 2)
-        cloud_usage_record._circuit_result(ledger, c.AnthropicError("timeout", retryable=True))
+        cloud_usage_record._circuit_result(ledger, c.AnthropicError("timeout", retryable=True), provider="anthropic")
         before = [dict(row) for row in ledger.artifacts("cloud_circuit")]
         original = cloud_circuit._write_circuit_state
 
-        def fail_after_circuit_write(db, state, when, *, kind):
+        def fail_after_circuit_write(db, state, when, *, kind, provider=None):
             assert db.db.in_transaction and len(db.artifacts("cloud_usage_result")) == 1
-            original(db, state, when, kind=kind)
+            original(db, state, when, kind=kind, provider=provider)
             assert len(db.artifacts("cloud_circuit")) == len(before) + 1
             raise failure("synthetic interruption")
 
@@ -532,10 +532,10 @@ def test_replayed_cloud_result_does_not_increment_circuit_twice(tmp_path, now):
         metadata = {"model": c.MODEL, "request_fp": reservation["request_fp"], "usage": None,
                     "http_class": "timeout", "error_kind": "timeout"}
         cloud_usage_record.record_result(ledger, reservation, metadata)
-        first = cloud_circuit._circuit_state(ledger, kind="cloud_circuit")
+        first = cloud_circuit._circuit_state(ledger, kind="cloud_circuit", provider="anthropic")
         circuit_rows = [dict(row) for row in ledger.artifacts("cloud_circuit")]
         cloud_usage_record.record_result(ledger, reservation, metadata)
         assert first["consecutive_failures"] == 1 and first["failure_class"] == "timeout"
-        assert cloud_circuit._circuit_state(ledger, kind="cloud_circuit") == first
+        assert cloud_circuit._circuit_state(ledger, kind="cloud_circuit", provider="anthropic") == first
         assert [dict(row) for row in ledger.artifacts("cloud_circuit")] == circuit_rows
         assert len(ledger.artifacts("cloud_usage_result")) == 1
