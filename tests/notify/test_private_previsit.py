@@ -551,7 +551,7 @@ def test_invalid_note_meta_is_held_without_blocking_shared_delivery(ctx, monkeyp
     monkeypatch.setattr(private_previsit, "_instant", lambda now=None: current if now is None else now)
     sender = StubPrivateSender()
     monkeypatch.setattr(private_previsit, "_provider", lambda root: sender)
-    monkeypatch.setattr(notify_flush, "_config", lambda: {**CFG, "notify_target": "lineworks:synthetic"})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {**CFG, "notify_system_target": "lineworks:synthetic"})
     shared = []
     monkeypatch.setattr(notify_sender, "send", lambda argv, text, *args, **kwargs: shared.append(text))
     ctx.db.db.execute("UPDATE artifacts SET meta=? WHERE kind=?", (meta, private_previsit.NOTE_KIND))
