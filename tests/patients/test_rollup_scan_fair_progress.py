@@ -180,23 +180,78 @@ def test_two_slow_detail_checks_cannot_pin_expiry_rebuild_order(ledger, monkeypa
     assert attempted == [1, 2, 1, 2] and completed == [2, 2]
 
 
-def test_legacy_cursor_retains_first_order_and_candidates(ledger, scan_clock):
-    ledger.artifact_add("patient_walk_cursor_v1", '{"next":3,"stalled":[[1,2]]}',
-                        meta={"stage": "rollup"})
+def test_intermittent_detail_candidate_keeps_its_place_until_reconfirmed(ledger, monkeypatch):
+    with ledger.db:
+        ledger.db.execute("DELETE FROM patients WHERE project_id=4")
+    for pid in (1, 2, 3):
+        ledger.artifact_add(rollup_builder.KIND, "{}", project_id=pid, meta={
+            inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+            "valid_until": 10 if pid in (1, 3) else 20,
+        })
+    clock, attempts, completed = [0], [], []
+    monkeypatch.setattr(rollup_source_pages.time, "monotonic", lambda: clock[0])
+
+    def check(_db, pid, _now, *, deadline):
+        assert pid == 2
+        if tick % 2:
+            clock[0] = deadline
+        return True
+
+    def rebuild(_ledger, pid, *, cfg, deadline):
+        attempts.append(pid)
+        clock[0] = deadline
+        if pid != 2:
+            raise rollup_source_pages.RollupDeadlineExceeded()
+        completed.append(tick)
+
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", check)
+    monkeypatch.setattr(rollup, "rebuild", rebuild)
+    for tick in range(8):
+        clock[0] = 0
+        scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
+        if tick % 2:
+            assert scan.unknown == (2,) and 2 not in scan.dirty
+            if tick in (1, 5):
+                assert _stored_cursors(ledger)[0]["rebuild_waiting"][0] == 2
+        else:
+            assert set(scan.dirty) == {1, 2, 3}
+        rollup.rebuild_many(ledger, scan.dirty, deadline=2)
+    assert {1, 3} <= set(attempts)
+    assert completed == [2, 6]
+
+
+@pytest.mark.parametrize("rebuild_after", [None, 3])
+def test_legacy_cursor_retains_first_order_and_candidates(ledger, scan_clock, rebuild_after):
+    legacy = {"next": 3, "stalled": [[1, 2]]}
+    first_id, waiting_id = (4, 3) if rebuild_after is not None else (3, 4)
+    if rebuild_after is not None:
+        legacy["rebuild_after"] = rebuild_after
+    ledger.artifact_add("patient_walk_cursor_v1", json.dumps(legacy), meta={"stage": "rollup"})
     first = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1, commit_deadline=5)
     assert scan_clock.calls == [3, 4, 1]
-    assert first.dirty == (3, 4)
+    assert first.dirty == (first_id, waiting_id)
     assert first.unknown_deadline == (1, 2)
-    assert _stored_cursors(ledger) == [{"next": 2, "stalled": [[1, 3]], "rebuild_after": 3}]
+    assert _stored_cursors(ledger) == [{"next": 2, "stalled": [[1, 3]], "rebuild_waiting": [waiting_id]}]
 
     scan_clock.mono = 0
     scan_clock.slow = False
     scan_clock.calls.clear()
     second = rollup_scan.scan_fair_dirty_projects(ledger, deadline=1, commit_deadline=5)
     assert scan_clock.calls == [2, 3, 4, 1]
-    assert second.dirty == (4, 1, 2, 3)
+    assert second.dirty == (waiting_id, 2, first_id, 1)
     assert second.unknown == ()
-    assert _stored_cursors(ledger) == [{"next": 3, "stalled": [], "rebuild_after": 4}]
+    assert _stored_cursors(ledger) == [{"next": 3, "stalled": [], "rebuild_waiting": [2, first_id, 1]}]
+
+
+def test_waiting_order_drops_clean_and_removed_patients(ledger, monkeypatch):
+    with ledger.db:
+        ledger.db.execute("DELETE FROM patients WHERE project_id=4")
+    ledger.artifact_add("patient_walk_cursor_v1", '{"next":1,"rebuild_waiting":[2,3,4]}',
+                        meta={"stage": "rollup"})
+    monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", lambda db, pid, now: pid == 3)
+    scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10)
+    assert scan.dirty == (3,) and scan.unknown == ()
+    assert _stored_cursors(ledger) == [{"next": 2, "stalled": [], "rebuild_waiting": []}]
 
 
 def test_partial_expiry_pass_can_rotate_rebuilds_without_advancing_detail_cursor(ledger, monkeypatch):
@@ -215,7 +270,7 @@ def test_partial_expiry_pass_can_rotate_rebuilds_without_advancing_detail_cursor
         scan = rollup_scan.scan_fair_dirty_projects(ledger, now=10, deadline=1, commit_deadline=2)
         assert scan.dirty == order
         assert scan.next_project_id is None and scan.unknown_deadline == (3, 4)
-        assert _stored_cursors(ledger) == [{"next": None, "stalled": [], "rebuild_after": order[0]}]
+        assert _stored_cursors(ledger) == [{"next": None, "stalled": [], "rebuild_waiting": [order[1]]}]
 
 
 @pytest.mark.parametrize(("patient_count", "slow_pid", "previously_stalled"), [
