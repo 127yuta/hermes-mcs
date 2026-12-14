@@ -190,7 +190,7 @@ def _as_github(monkeypatch, owner="octo", repo="hermes-mcs"):
     monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
                         lambda repo_: (owner, repo))
     monkeypatch.setattr(consolidate_local, "canonical_remote_repo",
-                        lambda repo_, owner_, name_: (f"{owner}/{repo}", "upstream/hermes-mcs"))
+                        lambda repo_, owner_, name_: (f"{owner}/{repo}", "upstream/hermes-mcs", "upstream/hermes-mcs"))
 
 
 def test_pr_list_at_cap_is_treated_as_unknown(repo, monkeypatch):
@@ -466,7 +466,7 @@ def test_rename_keeps_open_protection(repo, monkeypatch):
     monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
                         lambda repo_: ("octo", "old-name"))
     monkeypatch.setattr(consolidate_local, "canonical_remote_repo",
-                        lambda repo_, owner_, name_: ("octo/new-name", None))
+                        lambda repo_, owner_, name_: ("octo/new-name", None, None))
     rows = [_pr_row("fix-feed", "OPEN", 1, owner="octo", repo="new-name")]
     monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "OPEN"}
@@ -575,3 +575,30 @@ def test_second_divergent_push_url_also_blocks_remote_deletion(repo, monkeypatch
     done = consolidate_local.apply_plan(str(repo), report)
     assert any("push 先" in line and "merged-pr" in line for line in done)
     assert _git(repo, "ls-remote", "--heads", "origin", "merged-pr")
+
+
+def test_network_root_inventory_protects_open_pull_request(repo, monkeypatch):
+    # フォークを重ねた構成で、直接の親ではなく起点に出した open PR も保護する
+    monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
+                        lambda repo_: ("alice", "hermes-mcs"))
+    monkeypatch.setattr(consolidate_local, "canonical_remote_repo",
+                        lambda repo_, owner_, name_: ("alice/hermes-mcs", "mid/hermes-mcs", "root/hermes-mcs"))
+    rows_by_repo = {"root/hermes-mcs": [_pr_row("fix-feed", "OPEN", 3, owner="alice")],
+                    "mid/hermes-mcs": [], "alice/hermes-mcs": []}
+
+    def fake_run(repo, argv):
+        for target, rows in rows_by_repo.items():
+            if target in argv:
+                return json.dumps(rows)
+        return "[]"
+
+    monkeypatch.setattr(consolidate_local, "run", fake_run)
+    assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "OPEN"}
+
+
+def test_subdirectory_of_a_repository_is_refused(repo, monkeypatch, tmp_path, capsys):
+    sub = Path(repo) / "sub"
+    sub.mkdir()
+    monkeypatch.setattr(sys, "argv", ["consolidate_local.py", "--repo", str(sub)])
+    assert consolidate_local.main() == 2
+    assert "top-level" in capsys.readouterr().err

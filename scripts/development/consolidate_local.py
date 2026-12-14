@@ -159,7 +159,11 @@ def gh_repo_coordinates(repo):
 
 
 def canonical_remote_repo(repo, owner, name):
-    """Current lowercase ``owner/name`` of a GitHub repository; ``None`` when unknown.
+    """(canonical, parent, source) of a GitHub repository, lowercased; ``(None, None, None)`` when unknown.
+
+    ``parent`` is the direct fork parent and ``source`` the root of the fork
+    network — pull requests can be opened from origin branches against any of
+    them, so the inventory needs both.
 
     Repositories can be renamed while the local remote keeps the old URL. The
     API follows the rename and answers with the current coordinates, so rows
@@ -168,12 +172,13 @@ def canonical_remote_repo(repo, owner, name):
     unavailable rather than as unprotected.
     """
     out = run(repo, ["gh", "api", f"repos/{owner}/{name}", "--jq",
-                     '.full_name + " " + (.parent.full_name // "")'])
+                     '.full_name + " " + (.parent.full_name // "") + " " + (.source.full_name // "")'])
     parts = out.strip().lower().split()
     if not parts or "/" not in parts[0]:
-        return None, None
-    parent = parts[1] if len(parts) > 1 and "/" in parts[1] else None
-    return parts[0], parent
+        return None, None, None
+    def _at(index):
+        return parts[index] if len(parts) > index and "/" in parts[index] else None
+    return parts[0], _at(1), _at(2)
 
 
 def _pr_rows(repo, extra_args):
@@ -229,7 +234,7 @@ def pr_states(repo):
     coords = gh_repo_coordinates(repo)
     if coords is None:
         return None
-    canonical, parent = canonical_remote_repo(repo, *coords)
+    canonical, parent, source = canonical_remote_repo(repo, *coords)
     if canonical is None:
         return None
     # The inventory does not depend on gh's default resolution at all: rows
@@ -237,7 +242,7 @@ def pr_states(repo):
     # the parent when origin is a fork (pull requests opened from origin
     # branches against the parent). Either one failing means pull requests
     # may exist that nothing counted — unknown.
-    repos_to_query = {canonical} | ({parent} if parent else set())
+    repos_to_query = {canonical} | {r for r in (parent, source) if r}
     rows = []
     for target in sorted(repos_to_query):
         found = _pr_rows(repo, ["--repo", target])
@@ -520,6 +525,13 @@ def main():
     repo = os.path.abspath(args.repo)
     if not git(repo, "rev-parse", "--git-dir"):
         print("not a git repository", file=sys.stderr)
+        return 2
+    # Refuse paths inside another repository: with the child's ceiling
+    # variables stripped, discovery walks upward as far as it can, and every
+    # operation would then consolidate a repository nobody pointed at.
+    top = git(repo, "rev-parse", "--show-toplevel").strip()
+    if not top or os.path.realpath(top) != os.path.realpath(repo):
+        print("not the top-level of its repository", file=sys.stderr)
         return 2
     report = plan(repo)
     if report is None:
