@@ -1,8 +1,10 @@
 """Update notices are handed off before a Hermes gateway restart."""
 import json
+import sys
 from types import SimpleNamespace
 
 import ledger as ledger_mod
+import mcs_util
 import notify_flush
 import notify_sender
 import update_services
@@ -19,6 +21,9 @@ def _notice_db(tmp_path):
 
 def _patch_sender(monkeypatch, result, calls):
     monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "slack:#ops"})
+    # flush gates text sends on the hermes executable existing; the send itself is
+    # stubbed, so point the probe at the running interpreter (CI has no hermes install)
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda *args, **kwargs: sys.executable)
     monkeypatch.setattr(notify_sender, "target", lambda *args: "slack:#ops")
     monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
     monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
@@ -78,6 +83,7 @@ def test_pre_send_failure_keeps_bounded_retry_receipt(tmp_path, monkeypatch):
         raise OSError("cannot start")
 
     monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "slack:#ops"})
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda *args, **kwargs: sys.executable)
     monkeypatch.setattr(notify_sender, "target", lambda *args: "slack:#ops")
     monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
     monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
