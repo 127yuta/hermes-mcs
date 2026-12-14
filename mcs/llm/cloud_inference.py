@@ -211,10 +211,11 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         return None
     scopes = {}
 
-    def unpinned_scope():
+    def unpinned_shape():
         if None not in scopes:
             settings = resolve_cloud_settings(cfg)
-            scopes[None] = cloud_policy.scope_generation({**cfg, "cloud_llm": settings}, None)
+            scopes[None] = (settings.get("provider"),
+                            cloud_policy.scope_generation({**cfg, "cloud_llm": settings}, None))
         return scopes[None]
 
     def pinned_shape(provider):
@@ -245,9 +246,18 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         recorded = meta.get("input_binding")
         if not isinstance(recorded, str):
             continue
-        candidates = [(None, unpinned_scope(), None)]
+        unpinned_provider, unpinned_gen = unpinned_shape()
+        candidates = [(None, unpinned_gen, None)]
         provider = cloud_usage_accounting.model_provider(
             meta.get("model") if isinstance(meta.get("model"), str) else row["model"])
+        recorded_selection = (
+            cloud_profile_contract.contract_selection(
+                {"provider": provider,
+                 "model": meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
+                 "effort": meta.get("effort"), "profile": meta.get("profile"),
+                 "max_tokens": meta.get("max_tokens")},
+                provider, purpose)
+            if route == "patient_context" and provider is not None and provider == unpinned_provider else None)
         stored = meta.get("pin")
         purposes = dict(cloud_profile_contract._ROUTE_PURPOSES).get(route, ())
         if (isinstance(stored, dict) and set(stored) == set(purposes)
@@ -273,7 +283,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         def match_candidate(scope, candidate_pin):
             nonlocal source, source_read
             if mcs_util.payload_hash([raw_binding, scope]) == recorded:
-                return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned",)
+                return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
             if (route == 'reextract' and message_id is None and isinstance(owner, dict)
                     and owner.get('source_type') == 'attachment_ocr'):
                 if not source_read:
@@ -286,7 +296,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
                 if source is not None and source is not False:
                     from attachment_cloud_identity import compatible_receipt
                     if compatible_receipt(ledger.db, meta, source, scope):
-                        return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned",)
+                        return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
             return None
 
         for _provider, scope, candidate_pin in candidates:
@@ -406,15 +416,21 @@ class CloudInferenceUnit:
                 ledger, cfg, route=route, purpose=purpose, project_id=project_id,
                 unit_key=unit_key, message_id=message_id, owner=owner,
                 raw_binding=input_binding), result=True)
+        history_selection = None
         if history is not None and history[0] == "pinned":
             pin = history[1]
         elif history is not None:
             pin = None   # paid unpinned work keeps the scope its answers are bound to
+            history_selection = history[1] if len(history) > 1 else None
         if pin is None:
             settings = resolve_cloud_settings(cfg)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
-            if history is not None:
+            if history_selection is not None:
+                # Reconstruct the pre-pin reservation's recorded model/effort/profile so
+                # saved answers remain recoverable even after default profiles change.
+                resolved = history_selection
+            elif history is not None:
                 # Recreate the original scope without distribution *or* failover.
                 resolved, _ = cloud_profile_contract.profile_for_settings(
                     cfg, settings, route=route, purpose=purpose)
@@ -556,7 +572,7 @@ class CloudInferenceUnit:
                             refuse('pre_send', self._blocked_code('scope', live))
                     except Exception:
                         pass   # naming the stop never changes the refusal
-                if (not denied and dict(chosen) != dict(self.selection)
+                if (not denied and history_selection is None and dict(chosen) != dict(self.selection)
                         and chosen["provider"] == self.selection["provider"]):
                     self.selection = chosen
                     self.model = chosen["model"]

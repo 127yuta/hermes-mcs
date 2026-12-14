@@ -1047,14 +1047,17 @@ def test_a_partial_cloud_scan_survives_a_provider_or_profile_change(runtime, rea
     assert not local_calls and not _dispositions(ledger)
 
 
+@pytest.mark.parametrize('binding_mode', ['unpinned', 'pinned'])
 @pytest.mark.parametrize('provider,old_profile,expected_model', [
     ('anthropic', 'sonnet-high', 'claude-sonnet-5-5'),
     ('openai', 'sol62-medium', 'gpt-6.2-sol'),
 ])
 def test_a_pre_pin_unsaved_answer_survives_default_profile_upgrade(
-        runtime, real_cloud, monkeypatch, provider, old_profile, expected_model):
-    """A pre-PR reservation (no stored pin) written under the old default profile stays
-    recoverable after upgrading to the cheaper default profiles without re-buying it."""
+        runtime, real_cloud, monkeypatch, binding_mode, provider, old_profile, expected_model):
+    """A pre-PR reservation (no stored pin, whether unpinned or pinned) written under the old
+    default profile stays recoverable after upgrading to the cheaper default profiles."""
+    import patient_context_refresh_unit
+
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
     settings = cfg['cloud_llm']
@@ -1065,7 +1068,11 @@ def test_a_pre_pin_unsaved_answer_survives_default_profile_upgrade(
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda name, root=None: 'synthetic-' + name)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
                         lambda c: cloud_policy.resolve_settings(c, cloud_inference.HOME)[0])
-    sent = _unsaved_answer(runtime, cfg, monkeypatch)
+    with monkeypatch.context() as pre_pr:
+        if binding_mode == 'unpinned':
+            pre_pr.setattr(patient_context_refresh_unit._Unit, '_scan_pin',
+                           lambda self: None)
+        sent = _unsaved_answer(runtime, cfg, monkeypatch)
     assert len(sent) == 1
     row, = ledger.artifacts('cloud_usage_reserve')
     legacy_meta = json.loads(row['meta'])
@@ -1083,6 +1090,52 @@ def test_a_pre_pin_unsaved_answer_survives_default_profile_upgrade(
     metas = [json.loads(r['meta']) for r in ledger.artifacts('cloud_usage_reserve')]
     assert len(metas) == 2 and all(meta['model'] == expected_model for meta in metas)
     assert not local_calls and not _dispositions(ledger)
+
+
+@pytest.mark.parametrize('stop_mode', ['not_enforce', 'paused', 'intake_held'])
+def test_semantic_stop_blocks_restoring_snapshotted_semantic_summary(runtime, monkeypatch, stop_mode):
+    """A snapshotted semantic_summary must not be restored or sent once semantic is stopped."""
+    import mcs_queries
+    import patient_context_artifacts
+    import semantic_policy
+    import semantic_send_gate
+
+    ledger, _, _ = runtime
+    seed(ledger, body=BODY)
+    summary_payload = {"summary": "合成のセマンティック要約"}
+    summary_id = ledger.artifact_add(
+        semantic_policy.KIND_SUMMARY, json.dumps(summary_payload, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-semantic",
+        meta={VERSION_KEY: CURRENT_VERSION})
+    cfg = {"semantic": {"mode": "enforce", "summary_mode": "enforce",
+                        "project_ids": [1], "threshold_mode": "calibrated", "calibration_version": "cal-1"}}
+    monkeypatch.setattr(semantic_send_gate, "current_summary",
+                        lambda db, pid, mid, bundle, fp: {"artifact_id": summary_id, "content": summary_payload})
+    monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: False)
+    source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=True)
+    assert any(entry["kind"] == "semantic_summary" and entry["artifact_id"] == summary_id
+               for entry in source["derived_summaries"])
+    occurrence = patient_context_artifacts.source_occurrence(ledger.db, 1, source)
+    snapshot = mcs_queries.scan_input_snapshot(source, occurrence)
+    ledger.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1,
+                        meta={"route": "patient_context", "unit_key": "scan:1",
+                              "scan_snapshot": snapshot})
+    # Even if live current_summary moves on, the birth snapshot stays pinned while semantic is allowed.
+    monkeypatch.setattr(semantic_send_gate, "current_summary", lambda *args, **kwargs: None)
+    pinned = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=True)
+    assert any(entry["kind"] == "semantic_summary" and entry["artifact_id"] == summary_id
+               for entry in pinned["derived_summaries"])
+    if stop_mode == 'not_enforce':
+        cfg = {"semantic": {"mode": "shadow", "summary_mode": "shadow"}}
+    elif stop_mode == 'paused':
+        monkeypatch.setattr(mcs_queries, "paused", lambda db, pid: True)
+    else:
+        monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: True)
+    stopped_hydrated = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=True)
+    stopped_shallow = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=False)
+    assert not any(entry["kind"] == "semantic_summary" for entry in stopped_hydrated["derived_summaries"])
+    assert stopped_hydrated["derived_summary_sig"] == stopped_shallow["derived_summary_sig"]
+    assert stopped_hydrated["derived_summary_sig"] != snapshot["summary_sig"]
 
 
 def test_capacity_mid_unit_keeps_the_received_answer_recoverable(runtime, real_cloud, monkeypatch):

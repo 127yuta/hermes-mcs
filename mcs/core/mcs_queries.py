@@ -1017,7 +1017,7 @@ def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
         record["items"] = items if hydrate else []
         if not hydrate:
             record.pop("body_text")
-        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate)
+        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
 
 
 def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
@@ -1137,26 +1137,37 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
         if not isinstance(text, str) or not text.strip():
             continue
         summaries.append({"kind": row[2], "artifact_id": row[1], "text": text})
-    if cfg is not None:
+    scfg = _semantic_summary_config(db, cfg, message["project_id"], message["parent_id"] or message["message_id"])
+    if scfg is not None:
         import semantic_policy
         import semantic_send_gate
         import semantic_store
         import semantic_transport
 
-        # An omitted mode must not resolve credentials during this borrowed read.
-        scfg, errors = semantic_policy.semantic_config(cfg)
         pid, mid = message["project_id"], message["message_id"]
         root = message["parent_id"] or mid
-        if (not errors and semantic_send_gate.enforce_block_reason(db, scfg, pid) is None
-                and not semantic_send_gate.intake_root_held(db, pid, root)):
-            with semantic_transport.config_model_scope(cfg):
-                summary = semantic_send_gate.current_summary(db, pid, mid,
-                    lambda: semantic_store.thread_bundle(db, pid, root, [mid]),
-                    semantic_policy.policy_fingerprint(scfg))
-            if summary is not None:
-                text = json.dumps(summary["content"], ensure_ascii=False, sort_keys=True)
-                summaries.append({"kind": "semantic_summary", "artifact_id": summary["artifact_id"], "text": text})
+        with semantic_transport.config_model_scope(cfg):
+            summary = semantic_send_gate.current_summary(db, pid, mid,
+                lambda: semantic_store.thread_bundle(db, pid, root, [mid]),
+                semantic_policy.policy_fingerprint(scfg))
+        if summary is not None:
+            text = json.dumps(summary["content"], ensure_ascii=False, sort_keys=True)
+            summaries.append({"kind": "semantic_summary", "artifact_id": summary["artifact_id"], "text": text})
     return summaries, derived_summaries_signature(summaries)
+
+
+def _semantic_summary_config(db, cfg, pid, root):
+    """The active semantic config when semantic summaries may be read for this root, else None."""
+    if cfg is None:
+        return None
+    import semantic_policy
+    import semantic_send_gate
+    # An omitted mode must not resolve credentials during this borrowed read.
+    scfg, errors = semantic_policy.semantic_config(cfg)
+    if (errors or semantic_send_gate.enforce_block_reason(db, scfg, pid) is not None
+            or semantic_send_gate.intake_root_held(db, pid, root)):
+        return None
+    return scfg
 
 
 def _scan_snapshot_binding(source, occurrence):
@@ -1235,6 +1246,7 @@ def _pinned_scan_snapshot(db, pid, source):
         "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? END "
+        "AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
         "AND CASE WHEN json_valid(content) THEN json_extract(content,'$.complete')=1 ELSE 0 END",
         (pid, key)).fetchall()
     complete_sigs = set()
@@ -1275,7 +1287,7 @@ def _pinned_scan_snapshot(db, pid, source):
     return None
 
 
-def _scan_snapshot_text(db, pid, source, entry):
+def _scan_snapshot_text(db, pid, source, entry, *, cfg=None):
     """Restore one snapshotted summary's exact text, or None when its evidence is incomplete."""
     row = db.execute("SELECT kind,project_id,message_id,content FROM artifacts WHERE artifact_id=?",
                      (entry["artifact_id"],)).fetchone()
@@ -1294,8 +1306,11 @@ def _scan_snapshot_text(db, pid, source, entry):
         text = content.get("summary")
     elif label == "semantic_summary":
         import semantic_policy
+        mid = source.get("message_id")
+        root = source.get("parent_id") or mid
         if (kind != semantic_policy.KIND_SUMMARY or project_id != pid
-                or message_id != source.get("message_id")):
+                or type(mid) is not int or message_id != mid
+                or _semantic_summary_config(db, cfg, pid, root) is None):
             return None
         text = json.dumps(content, ensure_ascii=False, sort_keys=True)
     elif label.startswith("attachment_extract_"):
@@ -1311,7 +1326,7 @@ def _scan_snapshot_text(db, pid, source, entry):
     return text if isinstance(text, str) and text.strip() else None
 
 
-def _pin_scan_summaries(db, pid, source, *, hydrate):
+def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
     """Apply a fully verified scan-input snapshot to one source read when its binding matches.
 
     Shallow and hydrated reads run the same reconstruction, so a missing or changed
@@ -1322,7 +1337,7 @@ def _pin_scan_summaries(db, pid, source, *, hydrate):
         return source
     summaries = []
     for entry in snapshot["summaries"]:
-        text = _scan_snapshot_text(db, pid, source, entry)
+        text = _scan_snapshot_text(db, pid, source, entry, cfg=cfg)
         if text is None:
             return source
         summaries.append({"kind": entry["kind"], "artifact_id": entry["artifact_id"], "text": text})
@@ -1418,7 +1433,7 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         record = {**message, "source": "chat", "items": items,
                   **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
                   "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
-        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate)
+        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
     if cfg is None or (isinstance(cfg.get("attachment_ocr"), dict) and cfg["attachment_ocr"].get("enabled") is True):
         yield from attachment_ocr_sources(db, pid, mid=mid, hydrate=hydrate, cfg=cfg)
     if mid not in (None, 0) and not (isinstance(mid, str) and mid.startswith("karte:")):

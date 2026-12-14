@@ -71,6 +71,7 @@ def snapshot_units_complete(db, pid, source_key, snapshot):
         snapshot = valid_snapshot(snapshot)
     except (TypeError, ValueError):
         return False
+    import patient_context_artifacts
     import patient_context_plan
     size = snapshot["body_chars"]
     if size <= 0:
@@ -106,28 +107,36 @@ def snapshot_units_complete(db, pid, source_key, snapshot):
         except (TypeError, ValueError, KeyError, RecursionError, OverflowError):
             continue
         unit_key = meta["unit_key"]
-        unit = units.setdefault(unit_key, {"contract": patient_context_plan.source_digest(meta["contract"]),
+        binding_sig = patient_context_plan.source_digest(patient_context_artifacts.backend_binding(meta))
+        unit = units.setdefault(unit_key, {"binding": binding_sig,
                                            "span": span, "parts": parts, "shards": set(), "duplicate": False})
-        if unit["span"] != span or unit["parts"] != parts or unit["contract"] != patient_context_plan.source_digest(meta["contract"]):
+        if unit["span"] != span or unit["parts"] != parts or unit["binding"] != binding_sig:
             unit["duplicate"] = True
         elif part in unit["shards"]:
             unit["duplicate"] = True
         else:
             unit["shards"].add(part)
-    spans_by_contract = {}
+    spans_by_binding = {}
     for unit in units.values():
         if not unit["duplicate"] and unit["shards"] == set(range(unit["parts"])):
-            spans_by_contract.setdefault(unit["contract"], []).append(unit["span"])
-    return any(patient_context_plan.ranges_complete(spans, size) for spans in spans_by_contract.values())
+            spans_by_binding.setdefault(unit["binding"], []).append(unit["span"])
+    return any(patient_context_plan.ranges_complete(spans, size) for spans in spans_by_binding.values())
 
 
 def reservation_may_hold_paid_work(db, row):
     """Whether a reservation is not proven to have left no paid work with the provider."""
     from types import SimpleNamespace
     import cloud_request_guard
+    import cloud_usage_record
     ledger = SimpleNamespace(db=db)
-    return not (cloud_request_guard._proven_unsent(ledger, row)
-                or cloud_request_guard._proven_unpaid_rejection(ledger, row))
+    if (cloud_request_guard._proven_unsent(ledger, row)
+            or cloud_request_guard._proven_unpaid_rejection(ledger, row)):
+        return False
+    try:
+        meta = strict_json(row["meta"])
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        return True
+    return not (isinstance(meta, dict) and cloud_usage_record._superseded_local_ended(db, meta, row))
 
 
 def active_summary_artifact_ids(db, pid, source_key):
@@ -149,6 +158,7 @@ def active_summary_artifact_ids(db, pid, source_key):
         "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? END "
+        "AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
         "AND CASE WHEN json_valid(content) THEN json_extract(content,'$.complete')=1 ELSE 0 END",
         (pid, source_key)).fetchall()
     complete_sigs = set()

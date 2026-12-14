@@ -216,11 +216,11 @@ def test_rule_version_reprocessing_replaces_current_old_rule_without_touching_le
 _SCAN_OCCURRENCE = {"synthetic": "occurrence"}
 
 
-def _scan_snapshot_reservation(led, row, artifact_id, source_sig, *, kind="extract_v1"):
+def _scan_snapshot_reservation(led, row, artifact_id, source_sig, *, kind="extract_v1", body_chars=1):
     snapshot = {"version": 1, "source_binding": "b" * 64, "source_sig": source_sig,
                 "occurrence_sig": patient_context_plan.source_digest(_SCAN_OCCURRENCE),
                 "summary_sig": "c" * 64, "summary_chars": 1,
-                "summaries": [{"kind": kind, "artifact_id": artifact_id}], "body_chars": 1}
+                "summaries": [{"kind": kind, "artifact_id": artifact_id}], "body_chars": body_chars}
     return led.artifact_add("cloud_usage_reserve", "{}", project_id=row["project_id"],
                             message_id=row["message_id"],
                             meta={"route": "patient_context", "unit_key": "scan:" + str(row["message_id"]),
@@ -291,6 +291,49 @@ def test_rule_replacement_deletes_a_snapshot_row_when_covering_units_outlive_the
                            "unit_key": unit_key, "provenance": {"model": "synthetic-local"}})
     _replace_rule_v1(led, row, writer, monkeypatch)
     assert not led.db.execute("SELECT 1 FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
+
+
+def test_mixed_provider_chunks_do_not_release_scan_snapshot_preservation(source, monkeypatch):
+    led, row = source
+    prior = add(led, row, kind=extract.KIND, version=inference.CURRENT_VERSION,
+                rule_version=extract.RULE_VERSION - 1, content={"summary": "合成の出生時要約"})
+    source_sig = "a" * 64
+    _scan_snapshot_reservation(led, row, prior, source_sig, body_chars=2)
+    contract = {"version": "patient-context-nightly/1", "chunks": 1, "facts": 1,
+                "scan_code": "d" * 64, "context": 1}
+    for span, provider, model in (
+        ([0, 1], {"backend": "anthropic", "model": "claude-haiku-5-5", "effort": "medium"}, "claude-haiku-5-5"),
+        ([1, 2], {"backend": "openai", "model": "gpt-6-luna", "effort": "medium"}, "gpt-6-luna"),
+    ):
+        unit_key = patient_context_plan.source_digest([
+            source_sig, span, contract, provider, None, _SCAN_OCCURRENCE])
+        led.artifact_add("patient_context_scan_chunk_v1",
+                         json.dumps({"chunk_span": span, "part": 0, "parts": 1, "facts": []}),
+                         project_id=row["project_id"], message_id=row["message_id"],
+                         meta={inference.VERSION_KEY: inference.CURRENT_VERSION,
+                               "source_key": row["message_id"], "source_sig": source_sig,
+                               "source_occurrence": _SCAN_OCCURRENCE, "contract": contract,
+                               "provider": provider, "unit_key": unit_key,
+                               "provenance": {"backend": provider["backend"], "model": model, "profile": None}})
+    _replace_rule_v1(led, row, "rules", monkeypatch)
+    stored = led.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
+    assert stored is not None and json.loads(stored[0])["invalidated"] is True
+
+
+def test_invalidated_complete_scan_does_not_release_scan_snapshot_preservation(source, monkeypatch):
+    led, row = source
+    prior = add(led, row, kind=extract.KIND, version=inference.CURRENT_VERSION,
+                rule_version=extract.RULE_VERSION - 1, content={"summary": "合成の出生時要約"})
+    source_sig = "a" * 64
+    _scan_snapshot_reservation(led, row, prior, source_sig)
+    led.artifact_add("patient_context_scan_v1", json.dumps({"complete": True}),
+                     project_id=row["project_id"], message_id=row["message_id"],
+                     meta={inference.VERSION_KEY: inference.CURRENT_VERSION,
+                           "source_key": row["message_id"], "source_sig": source_sig,
+                           "source_occurrence": _SCAN_OCCURRENCE, "invalidated": True})
+    _replace_rule_v1(led, row, "rules", monkeypatch)
+    stored = led.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
+    assert stored is not None and json.loads(stored[0])["invalidated"] is True
 
 
 def test_ensure_v1_captures_replaced_dependencies_and_invalidates_current_patient_cache(source, monkeypatch):
