@@ -26,6 +26,7 @@ def scan_clock(monkeypatch):
         return False
 
     monkeypatch.setattr(rollup_scan, "_dirty_project_snapshot", dirty)
+    monkeypatch.setattr(rollup_scan, "_expired_rollup_projects", lambda *args: set())
     return clock
 
 

@@ -112,6 +112,7 @@ def test_outbox_event_suppressed_after_archival(tmp_path, monkeypatch):
 
     sent = []
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda *a: "/bin/sh")
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
     monkeypatch.setattr(notify_sender, 'target', lambda cfg, kind: "chan")
     monkeypatch.setattr(notify_sender, 'send',
                         lambda *a, **k: sent.append(a) or None)

@@ -18,7 +18,7 @@ from notify_testkit import stored_attachment
 @pytest.mark.parametrize("outcome", ["delivered", "timeout", "partial_failure"])
 def test_lineworks_without_hermes_uses_json_sealed_attachments_and_no_ambiguous_retry(
         tmp_path, monkeypatch, outcome):
-    cfg = {"notify_target": "lineworks:room-synthetic"}
+    cfg = {"notify_system_target": "lineworks:room-synthetic"}
     monkeypatch.setattr(notify_flush, "CONF_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda _: "/nonexistent/hermes")
@@ -44,7 +44,7 @@ def test_lineworks_without_hermes_uses_json_sealed_attachments_and_no_ambiguous_
         assert len(calls) == 1
         argv, payload = calls[0]
         assert Path(argv[1]).parts[-2:] == ("lineworks_adapter", "__main__.py")
-        assert argv[2:] == ["send", "--root", str(tmp_path), "--to", cfg["notify_target"], "--quiet"]
+        assert argv[2:] == ["send", "--root", str(tmp_path), "--to", cfg["notify_system_target"], "--quiet"]
         assert payload == {"text": content, "files": [{"name": "fixture.txt", "path": str(attachment),
                            "bytes": 9, "sha256": hashlib.sha256(b"synthetic").hexdigest()}]}
         row = led.db.execute("SELECT state,next_try,progress FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
@@ -65,7 +65,7 @@ def test_lineworks_never_reseals_replaced_or_untracked_attachment(tmp_path, monk
     attachment = tmp_path / "data" / "attachments" / "fixture.txt"
     attachment.parent.mkdir(parents=True)
     attachment.write_bytes(b"synthetic")
-    cfg = {"notify_target": "lineworks:room-synthetic"}
+    cfg = {"notify_system_target": "lineworks:room-synthetic"}
     monkeypatch.setattr(notify_flush, "CONF_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda _: "/nonexistent/hermes")
@@ -106,7 +106,7 @@ ARGV = [sys.executable, "/synthetic/lineworks_adapter/__main__.py", "send"]
 
 @pytest.mark.parametrize("returncode", [75, 1])
 def test_lineworks_tempfail_is_retried_and_unknown_is_held(tmp_path, monkeypatch, returncode):
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "lineworks:synthetic"})
     monkeypatch.setattr(notify_sender, 'target', lambda *a: "lineworks:synthetic")
     monkeypatch.setattr(notify_sender, 'send_argv', lambda *a, kind=None: list(ARGV))
     monkeypatch.setattr(notify_flush, "_format_event", lambda *a: ("合成通知", []))
