@@ -81,7 +81,11 @@ def fetch(repo):
 
 
 def worktrees(repo):
-    """(path, branch) per worktree; branch is empty for a detached checkout."""
+    """(path, branch) per worktree; branch is empty for a detached checkout.
+
+    The first porcelain entry is the main checkout, which `git worktree remove`
+    can never remove; it is marked so it never becomes a removal candidate.
+    """
     entries, current = [], {}
     for line in git(repo, "worktree", "list", "--porcelain").splitlines() + [""]:
         if line.startswith("worktree "):
@@ -91,6 +95,8 @@ def worktrees(repo):
         elif not line.strip() and current:
             entries.append(current)
             current = {}
+    if entries:
+        entries[0]["main_checkout"] = True
     return entries
 
 
@@ -159,13 +165,20 @@ def plan(repo):
         branch, path = tree["branch"], tree["path"]
         if not branch or protected_branch(branch) or branch not in branches:
             continue
+        if tree.get("main_checkout"):
+            continue
         if "/.t3/" in path:
             report["kept"].append(f"{path}: セッション管理の worktree（T3 が片付ける）")
             continue
-        dirty = bool(os.path.isdir(path)
-                     and git(repo, "-C", path, "status", "--porcelain").strip())
+        if not os.path.isdir(path):
+            dirty, ignored = False, False
+        else:
+            dirty = bool(git(repo, "-C", path, "status", "--porcelain").strip())
+            ignored = bool(git(repo, "-C", path, "clean", "-ndX").strip())
         if dirty:
             report["kept"].append(f"{path}: 未コミットの変更あり")
+        elif ignored:
+            report["kept"].append(f"{path}: ignore 対象のファイルあり（中身を確認して手で片付ける）")
         elif prs.get(branch) == "OPEN":
             report["kept"].append(f"{path}: open PR のブランチ")
         elif is_ancestor(repo, branches[branch], base):
@@ -204,9 +217,12 @@ def apply_plan(repo, report):
     base = "origin/main"
     for item in report["worktree_removals"]:
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
-        dirty = bool(os.path.isdir(item["path"])
-                     and git(repo, "-C", item["path"], "status", "--porcelain").strip())
-        if not tip or not is_ancestor(repo, tip, base) or dirty:
+        if os.path.isdir(item["path"]):
+            dirty = bool(git(repo, "-C", item["path"], "status", "--porcelain").strip())
+            ignored = bool(git(repo, "-C", item["path"], "clean", "-ndX").strip())
+        else:
+            dirty = ignored = False
+        if not tip or not is_ancestor(repo, tip, base) or dirty or ignored:
             done.append(f"worktree skipped (state moved): {item['path']}")
             continue
         proc = subprocess.run(["git", "worktree", "remove", item["path"]], cwd=repo,
@@ -227,10 +243,21 @@ def apply_plan(repo, report):
                                   cwd=repo, capture_output=True, text=True)
             if proc.returncode == 0:
                 done.append("main fast-forwarded to origin/main")
-    for item in report["branch_deletions"]:
+    occupied = {t["branch"] for t in worktrees(repo) if t["branch"]}
+    candidates = list(report["branch_deletions"])
+    freed = {item["branch"] for item in report["worktree_removals"]}
+    for branch, tip in sorted(refs(repo, "heads").items()):
+        if (branch in freed and branch not in occupied and branch != "main"
+                and not protected_branch(branch) and is_ancestor(repo, tip, base)
+                and not any(c["branch"] == branch for c in candidates)):
+            candidates.append({"branch": branch, "tip": tip[:9]})
+    for item in candidates:
         tip = git(repo, "rev-parse", "--verify", f"refs/heads/{item['branch']}").strip()
         if not tip or not is_ancestor(repo, tip, base):
             done.append(f"branch skipped (state moved): {item['branch']}")
+            continue
+        if item["branch"] in occupied:
+            done.append(f"branch kept (worktree に残存): {item['branch']}")
             continue
         proc = subprocess.run(["git", "branch", "-d", item["branch"]], cwd=repo,
                               capture_output=True, text=True)

@@ -1,5 +1,5 @@
 {
-  "category": "improvement",
+  "category": "added",
   "title": "ローカルとリモートの定期統合の手順とスクリプトを追加",
   "summary": "マージ済みのまま残った worktree・ブランチの片付けと、ローカルの main とリモートの同期、ローカルだけに残った作業の洗い出しを、scripts/development/consolidate_local.py で行えるようにしました。製品の実行時の挙動は変わりません。",
   "upgrade": "追加操作は不要です。開発・運用の手順の追加で、稼働中の機能に影響はありません。",

@@ -21,13 +21,20 @@ def _commit(repo, name, content):
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"add {name}")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_gh(monkeypatch):
+    """pr_states is stubbed everywhere; tests that need values override it."""
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {})
+
+
 @pytest.fixture()
 def repo(tmp_path):
     """A clone of a bare origin, with main and a merged/unmerged branch layout."""
     origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], capture_output=True, check=True)
+    subprocess.run(["git", "init", "-q", "--bare", "--initial-branch=main", str(origin)],
+                   capture_output=True, check=True)
     seed = tmp_path / "seed"
-    subprocess.run(["git", "init", "-q", str(seed)], capture_output=True, check=True)
+    subprocess.run(["git", "init", "-q", "--initial-branch=main", str(seed)], capture_output=True, check=True)
     _git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "root")
     _git(seed, "branch", "-M", "main")
     _git(seed, "push", "-q", str(origin), "main")
@@ -167,7 +174,8 @@ def test_merged_pr_remote_branch_is_deleted(repo, monkeypatch):
     _git(repo, "branch", "-D", "merged-pr")
     report = consolidate_local.plan(str(repo))
     assert any(d["branch"] == "merged-pr" for d in report["remote_deletions"])
-    _git(repo, "checkout", "-q", "main")
+    consolidate_local.apply_plan(str(repo), report)
+    assert not _git(repo, "ls-remote", "--heads", "origin", "merged-pr")
 
 
 def test_session_worktrees_are_never_removed(repo):
@@ -187,6 +195,36 @@ def test_clean_merged_worktree_is_removed(repo):
     assert any(item["branch"] == "merged-wt" for item in report["worktree_removals"])
     consolidate_local.apply_plan(str(repo), consolidate_local.plan(str(repo)))
     assert not wt.exists() or not (wt / ".git").exists()
+
+
+def test_worktree_removal_frees_its_branch_in_the_same_run(repo):
+    wt = Path(repo).parent / "wt-freed"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "freed-wt")
+    consolidate_local.apply_plan(str(repo), consolidate_local.plan(str(repo)))
+    assert "freed-wt" not in consolidate_local.refs(str(repo), "heads")
+
+
+def test_worktree_with_ignored_files_is_kept(repo):
+    (Path(repo) / ".gitignore").write_text(".venv/\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "ignore venv")
+    _git(repo, "push", "-q", "origin", "main")
+    wt = Path(repo).parent / "wt-ignored"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "ignored-wt")
+    (wt / ".venv").mkdir()
+    (wt / ".venv" / "pyvenv.cfg").write_text("x")
+    report = consolidate_local.plan(str(repo))
+    assert not any(item["branch"] == "ignored-wt" for item in report["worktree_removals"])
+    assert any("ignore 対象" in line for line in report["kept"])
+
+
+def test_main_checkout_is_never_a_removal_candidate(repo):
+    _git(repo, "checkout", "-q", "-b", "merged-in-main")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--ff-only", "merged-in-main")
+    _git(repo, "checkout", "-q", "merged-in-main")
+    report = consolidate_local.plan(str(repo))
+    assert not report["worktree_removals"]
 
 
 def test_dirty_worktree_is_kept(repo):
