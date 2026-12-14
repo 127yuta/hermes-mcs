@@ -1,0 +1,152 @@
+"""Tests for scripts/development/consolidate_local.py, on real temporary git repositories."""
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "development"))
+import consolidate_local  # noqa: E402
+
+
+def _git(repo, *args):
+    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def _commit(repo, name, content):
+    (Path(repo) / name).write_text(content)
+    _git(repo, "add", name)
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", f"add {name}")
+
+
+@pytest.fixture()
+def repo(tmp_path):
+    """A clone of a bare origin, with main and a merged/unmerged branch layout."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], capture_output=True, check=True)
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "init", "-q", str(seed)], capture_output=True, check=True)
+    _git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "root")
+    _git(seed, "branch", "-M", "main")
+    _git(seed, "push", "-q", str(origin), "main")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], capture_output=True, check=True)
+    _git(clone, "config", "user.name", "t")
+    _git(clone, "config", "user.email", "t@t")
+    return clone
+
+
+def _branch(repo, name, with_unique_commit):
+    _git(repo, "branch", name)
+    if with_unique_commit:
+        _git(repo, "checkout", "-q", name)
+        _commit(repo, f"{name.replace('/', '_')}.txt", "x")
+        _git(repo, "checkout", "-q", "main")
+
+
+def test_merged_branch_is_a_deletion_candidate(repo):
+    _branch(repo, "done-work", with_unique_commit=False)
+    report = consolidate_local.plan(str(repo))
+    assert any(d["branch"] == "done-work" for d in report["branch_deletions"])
+
+
+def test_branch_with_unique_commits_is_loose_never_deleted(repo):
+    _branch(repo, "wip-work", with_unique_commit=True)
+    report = consolidate_local.plan(str(repo))
+    assert not any(d["branch"] == "wip-work" for d in report["branch_deletions"])
+    assert any(loose["branch"] == "wip-work" for loose in report["loose"])
+
+
+def test_release_and_group_prefixes_are_protected(repo):
+    _git(repo, "branch", "release/9.9")
+    report = consolidate_local.plan(str(repo))
+    assert not any(d["branch"] == "release/9.9" for d in report["branch_deletions"])
+
+
+def test_main_behind_is_a_fast_forward_action(repo):
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "newer.txt", "x")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "update-ref", "refs/heads/main", "origin/main~1")
+    report = consolidate_local.plan(str(repo))
+    assert report["main"]["action"] == "fast-forward"
+
+
+def test_main_ahead_reports_unique_commits(repo):
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "local-only.txt", "x")
+    report = consolidate_local.plan(str(repo))
+    assert report["main"]["state"] == "ahead"
+    assert any("local-only" in line or "add local-only.txt" in line for line in report["main"]["unique"])
+    assert "action" not in report["main"]
+
+
+def test_fast_forward_apply_advances_only_the_ref(repo, tmp_path):
+    _git(repo, "checkout", "-q", "main")
+    _commit(repo, "newer.txt", "x")
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "update-ref", "refs/heads/main", "origin/main~1")
+    report = consolidate_local.plan(str(repo))
+    consolidate_local.apply_plan(str(repo), report)
+    assert _git(repo, "rev-parse", "main") == _git(repo, "rev-parse", "origin/main")
+
+
+def test_apply_deletes_only_contained_branches(repo):
+    _branch(repo, "done-work", with_unique_commit=False)
+    _branch(repo, "wip-work", with_unique_commit=True)
+    report = consolidate_local.plan(str(repo))
+    consolidate_local.apply_plan(str(repo), report)
+    branches = consolidate_local.refs(str(repo), "heads")
+    assert "done-work" not in branches
+    assert "wip-work" in branches
+
+
+def test_remote_branches_are_report_only_without_gh(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {})
+    _git(repo, "checkout", "-q", "-b", "merged-pr")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "push", "-q", "origin", "merged-pr")
+    report = consolidate_local.plan(str(repo))
+    assert not report["remote_deletions"]
+
+
+def test_merged_pr_remote_branch_is_deleted(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"merged-pr": "MERGED"})
+    _git(repo, "checkout", "-q", "-b", "merged-pr")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "push", "-q", "origin", "merged-pr")
+    _git(repo, "branch", "-D", "merged-pr")
+    report = consolidate_local.plan(str(repo))
+    assert any(d["branch"] == "merged-pr" for d in report["remote_deletions"])
+    _git(repo, "checkout", "-q", "main")
+
+
+def test_session_worktrees_are_never_removed(repo):
+    wt = Path(repo).parent / ".t3" / "worktrees" / "x"
+    wt.parent.mkdir(parents=True)
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "t3/session")
+    _git(repo, "-C", str(wt), "checkout", "-q", "t3/session")
+    report = consolidate_local.plan(str(repo))
+    assert not any(item["path"] == str(wt) for item in report["worktree_removals"])
+    assert any("セッション管理" in line for line in report["kept"])
+
+
+def test_clean_merged_worktree_is_removed(repo):
+    wt = Path(repo).parent / "wt-merged"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "merged-wt")
+    report = consolidate_local.plan(str(repo))
+    assert any(item["branch"] == "merged-wt" for item in report["worktree_removals"])
+    consolidate_local.apply_plan(str(repo), consolidate_local.plan(str(repo)))
+    assert not wt.exists() or not (wt / ".git").exists()
+
+
+def test_dirty_worktree_is_kept(repo):
+    wt = Path(repo).parent / "wt-dirty"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "dirty-wt")
+    (wt / "dirty.txt").write_text("uncommitted")
+    report = consolidate_local.plan(str(repo))
+    assert not any(item["branch"] == "dirty-wt" for item in report["worktree_removals"])
+    assert any("未コミット" in line for line in report["kept"])
+

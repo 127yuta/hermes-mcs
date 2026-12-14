@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Consolidate a machine's local git state with the remote: report, sync, clean up.
+
+Agents and the owner create a worktree and a branch for every task, and the
+merged ones pile up: local branches whose content is already in main,
+worktrees of merged pull requests, remote branches nobody deleted, and a
+local ``main`` that drifts behind ``origin/main`` or silently collects
+unpushed work. This script is the machine-side half of the consolidation
+workflow in docs/development/GITHUB_WORKFLOW.md. It never merges pull
+requests and never changes what any checkout is on; it fetches, reads,
+fast-forwards the local ``main`` ref when that is a pure fast-forward, and
+removes worktrees and branches whose content is already contained in
+``origin/main``.
+
+Usage:
+    python3 scripts/development/consolidate_local.py              # report only (dry run)
+    python3 scripts/development/consolidate_local.py --apply      # perform the safe actions
+    python3 scripts/development/consolidate_local.py --repo PATH  # repository root (default: cwd)
+
+Safety rules, which --apply never overrides:
+
+- A worktree is removed only when it has no uncommitted changes, its branch
+  tip is contained in ``origin/main``, and no open pull request uses that
+  branch. ``git worktree remove`` itself also refuses a dirty worktree.
+- A local branch is deleted only with ``git branch -d`` (git's own merged
+  check) and only when its tip is contained in ``origin/main``. ``main``,
+  ``release/*`` and ``group/*`` are never candidates, and neither is any
+  branch a worktree is on (git refuses those as well).
+- A remote branch is deleted only when its pull request is merged — never
+  merely closed — and its tip is contained in ``origin/main``. Without a
+  usable `gh` CLI, remote branches are only reported.
+- The local ``main`` ref is advanced only when it is strictly behind
+  ``origin/main`` (a pure fast-forward of the ref; no checkout is touched).
+  A diverged or ahead ``main`` is reported with its unique commits and left
+  alone: unpushed local work is a finding, never something to reset away.
+- Nothing here checks out, switches, resets --hard, or force-pushes.
+
+Branches with commits that are not contained in ``origin/main`` are reported
+as loose local work with their commit subjects, whether or not a worktree
+holds them, so a seat can push them and open a pull request instead of
+leaving them invisible on one machine.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+PROTECTED_EXACT = {"main", "master"}
+PROTECTED_PREFIXES = ("release/", "group/")
+
+
+def run(repo, args):
+    """Command in the repository; stdout on success, empty string on any failure."""
+    proc = subprocess.run(args, cwd=repo, capture_output=True, text=True)
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def git(repo, *args):
+    return run(repo, ["git", *args])
+
+
+def is_ancestor(repo, tip, base):
+    """True when every commit of tip is already in base."""
+    return subprocess.run(["git", "merge-base", "--is-ancestor", tip, base],
+                          cwd=repo, capture_output=True).returncode == 0
+
+
+def fetch(repo):
+    git(repo, "fetch", "origin", "--prune")
+
+
+def worktrees(repo):
+    """(path, branch) per worktree; branch is empty for a detached checkout."""
+    entries, current = [], {}
+    for line in git(repo, "worktree", "list", "--porcelain").splitlines() + [""]:
+        if line.startswith("worktree "):
+            current = {"path": line[len("worktree "):], "branch": ""}
+        elif line.startswith("branch "):
+            current["branch"] = line[len("branch "):].removeprefix("refs/heads/")
+        elif not line.strip() and current:
+            entries.append(current)
+            current = {}
+    return entries
+
+
+def refs(repo, namespace):
+    """short name -> tip sha for each ref under refs/<namespace>."""
+    out = git(repo, "for-each-ref", "--format=%(refname:short) %(objectname)", f"refs/{namespace}/")
+    return {parts[0]: parts[1] for line in out.splitlines() if (parts := line.split())}
+
+
+def unique_subjects(repo, tip, base="origin/main", limit=5):
+    return git(repo, "log", f"{base}..{tip}", "--format=%h %s").splitlines()[:limit]
+
+
+def pr_states(repo):
+    """branch -> 'OPEN'/'MERGED'/'CLOSED' via gh; empty when gh is unusable."""
+    out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", "100",
+                     "--json", "headRefName,state"])
+    states = {}
+    try:
+        for pr in json.loads(out or "[]"):
+            states.setdefault(pr["headRefName"], pr["state"])
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return states
+
+
+def protected_branch(branch):
+    return branch in PROTECTED_EXACT or branch.startswith(PROTECTED_PREFIXES)
+
+
+def plan(repo):
+    """Inspect the repository; return findings and the actions that are safe."""
+    fetch(repo)
+    base = "origin/main"
+    if not git(repo, "rev-parse", "--verify", base):
+        return None
+    branches = refs(repo, "heads")
+    remotes = {name.removeprefix("origin/"): tip
+               for name, tip in refs(repo, "remotes").items()
+               if name.startswith("origin/") and name != "origin/HEAD"}
+    trees = worktrees(repo)
+    prs = pr_states(repo)
+    on_worktree = {t["branch"] for t in trees if t["branch"]}
+
+    report = {"main": {"state": "missing"}, "worktree_removals": [], "branch_deletions": [],
+              "remote_deletions": [], "loose": [], "kept": []}
+
+    if branches.get("main"):
+        main_covers_base = is_ancestor(repo, base, "main")
+        base_covers_main = is_ancestor(repo, "main", base)
+        if main_covers_base and base_covers_main:
+            report["main"] = {"state": "in-sync"}
+        elif base_covers_main:
+            report["main"] = {"state": "behind", "action": "fast-forward"}
+        elif main_covers_base:
+            report["main"] = {"state": "ahead", "unique": unique_subjects(repo, "main")}
+        else:
+            report["main"] = {"state": "diverged", "unique": unique_subjects(repo, "main")}
+
+    for tree in trees:
+        branch, path = tree["branch"], tree["path"]
+        if not branch or protected_branch(branch) or branch not in branches:
+            continue
+        if "/.t3/" in path:
+            report["kept"].append(f"{path}: セッション管理の worktree（T3 が片付ける）")
+            continue
+        dirty = bool(os.path.isdir(path)
+                     and git(repo, "-C", path, "status", "--porcelain").strip())
+        if dirty:
+            report["kept"].append(f"{path}: 未コミットの変更あり")
+        elif prs.get(branch) == "OPEN":
+            report["kept"].append(f"{path}: open PR のブランチ")
+        elif is_ancestor(repo, branches[branch], base):
+            report["worktree_removals"].append({"path": path, "branch": branch})
+
+    for branch, tip in sorted(branches.items()):
+        if protected_branch(branch):
+            continue
+        if is_ancestor(repo, tip, base):
+            if branch != "main" and branch not in on_worktree:
+                report["branch_deletions"].append({"branch": branch, "tip": tip[:9]})
+        else:
+            note = {"OPEN": "open PR あり", "MERGED": "PR はマージ済みだが差分あり"}.get(
+                prs.get(branch), "PR なし")
+            where = "worktree あり" if branch in on_worktree else "worktree なし"
+            report["loose"].append({"branch": branch, "note": f"{note}・{where}",
+                                    "commits": unique_subjects(repo, tip)})
+
+    for branch, tip in sorted(remotes.items()):
+        if protected_branch(branch) or branch == "main":
+            continue
+        if prs.get(branch) == "MERGED" and is_ancestor(repo, tip, base):
+            report["remote_deletions"].append({"branch": branch})
+    return report
+
+
+def apply_plan(repo, report):
+    """Perform only the actions the plan marked safe; return what happened."""
+    done = []
+    for item in report["worktree_removals"]:
+        proc = subprocess.run(["git", "worktree", "remove", item["path"]], cwd=repo,
+                              capture_output=True, text=True)
+        done.append(f"worktree removed: {item['path']}" if proc.returncode == 0
+                    else f"worktree removal refused: {item['path']} ({proc.stderr.strip()[:80]})")
+    if report["main"].get("action") == "fast-forward":
+        proc = subprocess.run(["git", "update-ref", "refs/heads/main", "origin/main"],
+                              cwd=repo, capture_output=True, text=True)
+        if proc.returncode == 0:
+            done.append("main fast-forwarded to origin/main")
+    for item in report["branch_deletions"]:
+        proc = subprocess.run(["git", "branch", "-d", item["branch"]], cwd=repo,
+                              capture_output=True, text=True)
+        done.append(f"branch deleted: {item['branch']}" if proc.returncode == 0
+                    else f"branch kept (git refused): {item['branch']}")
+    for item in report["remote_deletions"]:
+        proc = subprocess.run(["git", "push", "origin", "--delete", item["branch"]],
+                              cwd=repo, capture_output=True, text=True)
+        done.append(f"remote deleted: {item['branch']}" if proc.returncode == 0
+                    else f"remote kept (push refused): {item['branch']}")
+    return done
+
+
+def print_report(report, applied):
+    main = report["main"]
+    print(f"main: {main.get('state', '?')}")
+    for line in main.get("unique", []):
+        print(f"  ローカルのみ: {line}")
+    for item in report["worktree_removals"]:
+        print(f"remove worktree: {item['path']} ({item['branch']})")
+    for item in report["branch_deletions"]:
+        print(f"delete branch: {item['branch']} ({item['tip']})")
+    for item in report["remote_deletions"]:
+        print(f"delete remote: {item['branch']}")
+    for item in report["loose"]:
+        print(f"loose: {item['branch']} — {item['note']}")
+        for commit in item["commits"]:
+            print(f"  {commit}")
+    for line in report["kept"]:
+        print(f"kept: {line}")
+    for line in applied:
+        print(f"done: {line}")
+    pending = (report["worktree_removals"] or report["branch_deletions"]
+               or report["remote_deletions"] or main.get("action"))
+    if not applied and pending:
+        print("dry run: 実行は --apply")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--apply", action="store_true", help="perform the safe actions")
+    parser.add_argument("--repo", default=".", help="repository root")
+    args = parser.parse_args()
+    repo = os.path.abspath(args.repo)
+    if not git(repo, "rev-parse", "--git-dir"):
+        print("not a git repository", file=sys.stderr)
+        return 2
+    report = plan(repo)
+    if report is None:
+        print("origin/main is required", file=sys.stderr)
+        return 2
+    applied = apply_plan(repo, report) if args.apply else []
+    print_report(report, applied)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
