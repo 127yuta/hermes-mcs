@@ -1796,10 +1796,16 @@ async function checkLoopAdoptionCard() {
   const loop = {item_id: "c".repeat(32), kind: "loop", project_id: 1, message_id: 100,
                 patient_name: "合成 花子", reason: "合成の依頼候補があります", first_seen_at: 1793491200,
                 last_seen_at: 1793491200, opened_at: 1793491200};
-  sandbox.api = async kind => {
+  sandbox.api = async (kind, params) => {
     if (kind === "followups") return {items: [loop], next_cursor: null, not_counted: [], snapshot: {generated_at: 0}};
     if (kind === "item") return {item: {project_id: 1, message_id: 100,
-      loop_candidate: {artifact_id: 9, description: "合成の訪問確認", adoption_eligible: true}}};
+      loop_candidate: {artifact_id: 9, description: "合成の訪問確認", adoption_eligible: true},
+      evidence: [{kind: "loop_evidence", source: "Loop候補の引用", text: "木曜の訪問日を確認してください"}]}};
+    if (kind === "evidence") {
+      assert.equal(params.project, 1); assert.equal(params.message, 100);
+      return {message: {message_id: 100, sender_name: "合成 看護師", posted_at_ts: 1793491200,
+        body_text: "木曜の訪問日を確認してください", body_state: "full", body_complete: true}};
+    }
     if (kind === "hc/followup-marks" || kind === "ops/round.marks") return {items: []};
     if (kind === "ops/closing.carryover") return {count: 0, items: []};
     if (kind === "ops/closing.history") return {items: []};
@@ -1812,7 +1818,16 @@ async function checkLoopAdoptionCard() {
   await settle();
   const form = requestForm();
   assert.equal(form.title.value, "合成の訪問確認");
+  assert.match(content(form.form), /Loop候補の根拠/);
+  assert.match(content(form.form), /木曜の訪問日を確認してください/);
   assert.match(content(form.form), /候補と元の投稿が同じ依頼であることを確認しました/);
+  const source = find(form.form, child => child.className === "request-source");
+  assert.ok(source, "the adoption form can open the source post without leaving the form");
+  source.open = true;
+  await source.listeners.toggle();
+  await settle();
+  assert.match(content(source), /合成 看護師/);
+  assert.match(content(source), /木曜の訪問日を確認してください/);
   run('hc.resident = false; hc.user = null; hc.enabled = false');
 }
 

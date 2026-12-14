@@ -3270,7 +3270,8 @@ async function adoptLoopCandidate(item, button, status) {
     const detail = data.item || {}, candidate = detail.loop_candidate;
     if (!candidate?.adoption_eligible) throw new Error("採用できる現行のLoop候補は見つかっていません。");
     requestFormPanel({mode: "create", project: detail.project_id || item.project_id,
-                      sourceMessageId: detail.message_id || item.message_id, loop: candidate});
+                      sourceMessageId: detail.message_id || item.message_id, loop: candidate,
+                      evidence: detail.evidence});
   } catch (error) {
     button.disabled = false;
     status.textContent = error.message || "Loop候補を読み込めませんでした。";

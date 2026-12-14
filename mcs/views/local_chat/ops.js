@@ -207,7 +207,49 @@ async function openRequestsPanel(project, status = "open") {
   turn = state.mainRequest;
 }
 
-function requestFormPanel({mode, project, sourceMessageId = null, item = null, loop = null}) {
+function loopEvidenceSection(evidence) {
+  const entries = (evidence || []).filter(item => item && typeof item.text === "string" && item.text.trim());
+  if (!entries.length) return null;
+  const box = el("section", null, "request-loop-evidence");
+  box.append(el("h3", "Loop候補の根拠"));
+  for (const item of entries) {
+    if (item.source) box.append(el("p", item.source, "panel-head"));
+    box.append(el("blockquote", item.text.trim()));
+  }
+  return box;
+}
+function requestSourcePost(row) {
+  const article = el("article", null, "post request-source-post");
+  const content = el("div", null, "post-content"), heading = el("div", null, "post-heading");
+  const name = row.sender_name || "投稿者未取得";
+  heading.append(el("span", row.sender_self ? `${name}（自分）` : name, "sender"));
+  if (row.profession || row.organization) heading.append(el("span", [row.profession, row.organization].filter(Boolean).join(" · "), "post-role"));
+  heading.append(el("time", postTime(row.posted_at_ts), "timestamp"));
+  content.append(heading, postBody(row));
+  article.append(content);
+  return article;
+}
+function requestSourceDetails(project, messageId) {
+  if (!messageId) return null;
+  const box = el("details", null, "request-source"), body = el("div");
+  box.append(el("summary", "元の投稿を確認"), body);
+  let loading = false, loaded = false;
+  box.addEventListener("toggle", async () => {
+    if (!box.open || loading || loaded) return;
+    loading = true;
+    body.replaceChildren(el("p", "投稿を読込中…", "empty"));
+    try {
+      const data = await api("evidence", {project, message: messageId});
+      if (!box.isConnected) return;
+      body.replaceChildren(requestSourcePost(data.message));
+      loaded = true;
+    } catch {
+      if (box.isConnected) body.replaceChildren(el("p", "元の投稿を読み込めませんでした。閉じて開き直すと再読込できます。", "state-note"));
+    } finally {loading = false;}
+  });
+  return box;
+}
+function requestFormPanel({mode, project, sourceMessageId = null, item = null, loop = null, evidence = null}) {
   const form = el("form", null, "request-form");
   const title = el("textarea");
   title.required = true; title.maxLength = 1000; title.rows = 2;
@@ -233,6 +275,9 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   form.append(labeled("理由（必須・記録に残ります）", reason));
   let loopConfirmed = null;
   if (loop) {
+    const evidenceSection = loopEvidenceSection(evidence), source = requestSourceDetails(project, sourceMessageId);
+    if (evidenceSection) form.append(evidenceSection);
+    if (source) form.append(source);
     loopConfirmed = el("input");
     loopConfirmed.type = "checkbox"; loopConfirmed.required = true;
     const confirmation = el("label", null, "request-field request-loop-confirm");

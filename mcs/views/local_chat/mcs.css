@@ -186,6 +186,16 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .card .panel h3 { margin-top: 8px; }
 .panel-pager { display: flex; align-items: center; gap: 12px; margin-top: 10px; font-size: var(--fs-sm); }
 
+/* ---------- Request adoption evidence ---------- */
+.request-loop-evidence { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); }
+.request-loop-evidence h3 { margin: 0 0 4px; padding: 0; border: 0; font-size: var(--fs-xs); color: var(--muted); }
+.request-loop-evidence blockquote { margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--line-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
+.request-source { margin: 8px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.request-source summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); font-weight: 550; }
+.request-source-post { margin: 4px 0 0; padding: 6px 0; }
+.request-source-post:hover { background: none; }
+.request-source-post .post-body { font-size: var(--fs-sm); }
+
 /* ---------- Narrower screens ---------- */
 @media (max-width: 1199px) {
   /* The snapshot time takes two short lines so the heading's state chips keep their room. */
