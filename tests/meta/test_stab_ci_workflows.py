@@ -52,7 +52,7 @@ def test_ci_has_a_macos_lane_with_the_pinned_actions():
 
 def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
     jobs = _jobs((ROOT / ".github/workflows/ci.yml").read_text())
-    setup_uv = "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
+    setup_uv = "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
     for name in ("lint", "pytest-linux", "pytest-macos", "standalone-sdk", "hermes-integration"):
         assert setup_uv in jobs[name]
         assert 'version: "0.13.6"' in jobs[name]
@@ -178,6 +178,9 @@ def test_main_sync_keeps_its_push_key_on_main_and_never_runs_pr_code():
     assert "persist-credentials: false" in sync
     assert "if: ${{ !cancelled() }}" in sync
     assert "python3 ci/pr_branch_sync.py" in sync
+    assert "environment: main-sync" in sync  # the maintainer token is readable only from main
+    assert "SYNC_PUSH_TOKEN: ${{ secrets.SYNC_PUSH_TOKEN }}" in sync
+    assert "SYNC_PUSH_TOKEN" not in doc
 
 
 def test_test_matrices_finish_every_slice_with_their_own_artifacts():

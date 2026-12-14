@@ -53,7 +53,8 @@ def target(cfg: dict, kind: str) -> str | None:
     """Delivery target in `hermes send --to` syntax. Patient-content
     events ONLY go to the explicitly configured target — a missing
     config must never spill bodies into a fallback destination
-    (Oracle B15). Slack system alerts require a separate configured destination."""
+    (Oracle B15). System alerts also require an explicit target, with
+    verified separation when Slack carries patient content."""
     t = cfg.get("notify_target")
     summary = summary_schedule.target(cfg)
     if kind == "periodic_summary":
@@ -61,6 +62,8 @@ def target(cfg: dict, kind: str) -> str | None:
     if kind in SYSTEM_ALERT_KINDS:
         st = cfg.get("notify_system_target")
         st = st.strip() if isinstance(st, str) else ''
+        if not st or st == 'off':
+            return None
         patient = t.strip() if isinstance(t, str) else ''
         patients = [patient, summary or '']
         notify = cfg.get('notify')
@@ -77,8 +80,7 @@ def target(cfg: dict, kind: str) -> str | None:
                     and _channel_target(p, cfg) in (None, system)
                     for p in patients)):
                 return None
-        if st:
-            t = st
+        t = st
     if not isinstance(t, str) or not t.strip() or t.strip() == "off":
         return None
     return t.strip()

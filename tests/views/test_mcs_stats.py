@@ -735,3 +735,107 @@ def test_inflow_stamp_metadata_observed_after_period_end_is_uncounted(db):
     st = run(db, stat="inflow")["inflow"]
     assert st["confirmation"]["posts_without_confirmation"] == 0
     assert st["confirmation"]["uncountable_confirmation_posts"] == 1
+
+
+
+def test_daily_closing_counts_zero_unconfirmed_days(tmp_path):
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        with store.db:
+            rows = [
+                ("2026-12-08", 1, {"confirmed": 2, "assigned": 0, "deferred": 0, "external_done": 0, "unconfirmed": 1}, [100], []),
+                ("2026-12-09", 1, {"confirmed": 3, "assigned": 0, "deferred": 0, "external_done": 0, "unconfirmed": 0}, [], []),
+                ("2026-12-09", 2, {"confirmed": 3, "assigned": 1, "deferred": 0, "external_done": 0, "unconfirmed": 0}, [], [2]),
+            ]
+            for index, (day, version, counts, unconfirmed, uncounted) in enumerate(rows, 1):
+                store.db.execute(
+                    "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,unconfirmed_json,uncounted_json,at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (day, version, "homecare:1", f"cmd-{index}", "0" * 64,
+                     json.dumps(counts), json.dumps(unconfirmed), json.dumps(uncounted), index))
+        result = run_stats(store.db, SNAP_TS, {"stat": "daily_closing"})["stats"]["daily_closing"]
+        assert result["status"] == "ok"
+        assert result["close_days"] == 2
+        assert result["zero_unconfirmed_days"] == {"numerator": 1, "denominator": 2, "value": 0.5, "unit": "close_days", "reason": None}
+        assert result["category_totals"]["confirmed"] == 5
+        assert result["category_totals"]["assigned"] == 1
+        assert result["days_with_uncounted_rooms"] == 1
+        assert result["closing_rows"] == 3 and result["latest_versions"] == 2
+        with store.db:
+            # a closing older than the window ending at the newest close date is not read
+            store.db.execute(
+                "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,unconfirmed_json,uncounted_json,at) "
+                "VALUES('2025-01-01',5,'homecare:1','cmd-old',?,'{}','[]','[]',0)", ("0" * 64,))
+        result = run_stats(store.db, SNAP_TS, {"stat": "daily_closing"})["stats"]["daily_closing"]
+        assert result["close_days"] == 2 and result["closing_rows"] == 3 and result["latest_versions"] == 2
+    finally:
+        store.close()
+
+
+def test_office_counts_use_full_register_and_complete_weeks(db):
+    from local_chat_system import office_counts
+
+    db.row_factory = sqlite3.Row
+    db.execute("INSERT INTO patients VALUES(1,0,'complete',0,'synthetic')")
+    for mid, days in enumerate((0, 1, 7, 8, 14, 15, 31), 1):
+        _msg(db, mid, ts=SNAP_TS - days * 86400)
+    for rid, due in enumerate(("2026-09-21", "2026-09-20", "2026-09-13", None, "bad", "2026-09-22"), 1):
+        db.execute("INSERT INTO requests VALUES(?,1,'open',?,0,0,NULL)", (rid, due))
+    db.execute("PRAGMA query_only=ON")
+    stats = run(db, stats=mcs_stats.OFFICE_STATS, limit=1)
+    counts = office_counts(stats)
+    assert (counts["week"], counts["previous"], counts["posts"]) == (2, 2, 5)  # inflow excludes the exact snapshot instant
+    assert (counts["open"], counts["overdue"], counts["over_week"], counts["today"]) == (6, 2, 1, 1)
+    assert counts["invalid"] == counts["undated"] == 1
+    assert "days" not in counts and "cards" not in counts
+    assert all(value is None or type(value) in (int, float) for value in counts.values())
+    names = [name for name in mcs_stats.REGISTRY if name != "interaction_latency"]
+    assert set(run(db, stats=names)) == set(names)
+    assert "due_today" not in run(db, stat="open_loop_aging")["open_loop_aging"]
+
+
+def test_chat_processing_and_stamp_direction(db):
+    _inflow_schema(db)
+    base = int(SNAP_TS) - 3600
+    for mid, sender in enumerate((7, 8, 7, 9, 9), 1):
+        _msg(db, mid, sender=sender, ts=base)
+    for field in ("first_seen", "notified_at", "notify_age_excluded"):
+        db.execute(f"ALTER TABLE messages ADD COLUMN {field} INTEGER")
+    db.execute("UPDATE messages SET first_seen=?, notified_at=?, notify_age_excluded=0", (base + 10, base + 35))
+    db.execute("UPDATE messages SET notify_age_excluded=1 WHERE message_id=2")
+    db.execute("UPDATE messages SET first_seen=? WHERE message_id=3", (base - 1,))
+    db.execute("UPDATE messages SET notified_at=NULL WHERE message_id=4")
+    for mid, amount in ((1, 4), (2, 3), (3, 0), (4, 2)):
+        value = [{"type": "viewed", "count": amount, "self_reacted": True}]
+        content = json.dumps({"reactions": {"value": value, "observed_at": SNAP_TS + (1 if mid == 4 else -1)}})
+        db.execute("INSERT INTO message_metadata VALUES(?, 'capture', ?, ?, NULL)", (mid, content, base + 60))
+    stats = run(db, stats=mcs_stats.OFFICE_STATS)
+    stamps = stats["stamps"]["counts"]
+    assert stamps["stamp_sent"] == stamps["sent_viewed"] == 2
+    assert stamps["stamp_received"] == stamps["received_viewed"] == 3
+    assert (stamps["stamp_observed"], stamps["stamp_failed"], stamps["stamp_missing"]) == (2, 1, 2)
+    timing = stats["chat_processing"]["counts"]
+    assert (timing["capture_measured"], timing["capture_median"]) == (4, 10)
+    assert (timing["notification_measured"], timing["notification_p90"], timing["age_excluded"]) == (2, 25, 1)
+    db.execute("DELETE FROM artifacts WHERE kind='station_staff_v1'")
+    assert "stamp_received" not in run(db, stat="stamps")["stamps"]["counts"]
+    # Initial-import history keeps its capture timing but never enters notification timing:
+    # its notified_at is re-notification bookkeeping, not a dispatched notification.
+    db.execute("INSERT INTO message_metadata VALUES(5, 'capture', ?, NULL, NULL)",
+               (json.dumps({"_initial_import": {"role": "history"}}),))
+    timing = run(db, stat="chat_processing")["chat_processing"]["counts"]
+    assert timing["notification_measured"] == 1 and timing["capture_measured"] == 4
+    # Deleted posts leave the measurement population entirely.
+    db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,sender_type,profession,"
+               "organization,posted_at,posted_at_ts,body_text,body_state,content_hash,first_seen,notified_at,notify_age_excluded)"
+               " VALUES(6,1,NULL,7,'n6','staff','看護師','orgA','2026-09-20T10:00:00+09:00',?,'b','deleted','h6',?,?,0)",
+               (base, base + 10, base + 35))
+    timing = run(db, stat="chat_processing")["chat_processing"]["counts"]
+    assert timing["chat_posts"] == 5 and timing["capture_measured"] == 4 and timing["notification_measured"] == 1
+    # A deleted post is no acquisition gap and contributes no reactions to the stamp statistics.
+    before = run(db, stat="stamps")["stamps"]["counts"]
+    db.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,sender_type,profession,"
+               "organization,posted_at,posted_at_ts,body_text,body_state,content_hash)"
+               " VALUES(7,1,NULL,7,'n7','staff','看護師','orgA','2026-09-20T10:00:00+09:00',?,'b','deleted','h7')", (base,))
+    after = run(db, stat="stamps")["stamps"]["counts"]
+    assert after == before
