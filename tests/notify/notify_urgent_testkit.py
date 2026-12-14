@@ -42,9 +42,8 @@ def world(led, monkeypatch):
 
 
 def _base(store, *, mid=100, at=NOW - 1800, state="accepted", interactive=True):
-    with store.db:
-        event = store.outbox_add_tx("new_messages", 1, {"message_ids": [mid]},
-                                   route="interactive" if interactive else "text")
+    event = store.outbox_add("new_messages", 1, {"message_ids": [mid]},
+                             route="interactive" if interactive else "text")
     row = store.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event,)).fetchone()
     with store.db:
         notify_urgent.capture_initial(

@@ -14,7 +14,7 @@ LINEWORKS = [sys.executable, "/synthetic/lineworks_adapter/__main__.py", "send"]
 
 
 def _flush_once(tmp_path, monkeypatch, argv, stderr, attempts, returncode=75):
-    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "slack:C12345678"})
     monkeypatch.setattr(notify_sender, 'target', lambda *a: "slack:C1")
     monkeypatch.setattr(notify_sender, 'send_argv', lambda *a, kind=None: list(argv))
     monkeypatch.setattr(notify_flush, "_format_event", lambda *a: ("合成通知", []))
@@ -43,6 +43,16 @@ def test_sender_code_is_last_stderr_token(monkeypatch):
     assert notify_flush._transient_pre_send(caught.value)
     assert not notify_flush._transient_pre_send(notify_sender.SendFailed("attachment_unavailable"))
     assert not notify_flush._transient_pre_send(notify_sender.SendBudget("send_budget_insufficient"))
+
+
+def test_hermes_retryable_slack_transport_is_transient(monkeypatch):
+    payload = '{"error":"Slack send failed: synthetic transport","retryable":true}'
+    monkeypatch.setattr(notify_sender.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=payload, stderr=""))
+    with pytest.raises(notify_sender.SendFailed) as caught:
+        notify_sender.send(["hermes", "send"], "合成通知")
+    assert caught.value.code == "slack_transport_not_sent"
+    assert notify_flush._transient_pre_send(caught.value)
 
 
 def test_failing_for_is_a_lower_bound_of_the_backoff_schedule():

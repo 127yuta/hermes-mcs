@@ -29,7 +29,8 @@ def snapshot(tmp_path):
     try:
         with store.db:
             for pid, name in ((1, "合成 花子"), (2, "非対象 太郎")):
-                store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(?,?,'incomplete')", (pid, name))
+                station = "合成ステーション" if pid == 1 else "別ステーション"
+                store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,station_name) VALUES(?,?,'incomplete',?)", (pid, name, station))
             for mid in range(1, 124):
                 pid = 2 if mid == 123 else 1
                 parent = 1 if 61 <= mid <= 115 else None
@@ -45,6 +46,10 @@ def snapshot(tmp_path):
             store.db.execute("INSERT INTO attachments(message_id,name,state,url,local_path,error) VALUES"
                              "(1,'合成資料.pdf','failed','https://private.invalid/signed','/private/file','download_failed'),"
                              "(122,'削除済み資料.pdf','failed',NULL,NULL,'download_failed')")
+            for item_id, pid, mid in (("a" * 32, 1, 1), ("b" * 32, 2, 123)):
+                store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                                 "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                                 (item_id, "urgent:" + str(mid), "urgent", pid, mid, 3, 1.0, 1.0, 1.0))
             for mid, pid in ((1, 1), (122, 1), (123, 2)):
                 body = f"病名: 合成疾患{mid}\n合成記録 {mid} ﾛｷｿﾆﾝ <script>alert(1)</script>"
                 if mid == 1:
@@ -84,6 +89,139 @@ def test_patients_scope_and_fold(snapshot):
         view.close()
 
 
+def test_patients_filters_are_scoped_cursorable_and_do_not_treat_unknown_waiting_as_zero(snapshot):
+    view = mcs_view.View(snapshot)
+    try:
+        waiting = local_chat_view.patients(view, None, sort="waiting", filters=["waiting"])
+        assert waiting["items"] == []
+        missing = local_chat_view.patients(view, None, filters=["summary_missing"])
+        assert {row["project_id"] for row in missing["items"]} == {1, 2}
+        station = local_chat_view.patients(view, None, station="合成ステーション")
+        assert [row["project_id"] for row in station["items"]] == [1]
+        page = local_chat_view.patients(view, None, filters=["summary_missing"], sort="name")
+        if page["next_cursor"]:
+            assert local_chat_view.patients(view, None, filters=["summary_missing"], sort="name",
+                                            cursor=page["next_cursor"])["items"] is not None
+    finally:
+        view.close()
+
+
+def test_external_preview_payload_pins_the_current_signal_generation(tmp_path):
+    from types import SimpleNamespace
+    from ops.local_chat import local_chat_requests
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+            old_artifact_id = store.artifact_add_tx("signal_v1", '{"state":"open"}', project_id=1,
+                                                    meta={"key": "synthetic-signal"})
+            artifact_id = store.artifact_add_tx("signal_v1", '{"state":"open"}', project_id=1,
+                                                meta={"key": "synthetic-signal"})
+            store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,signal_key,priority,first_seen_at,last_seen_at) "
+                             "VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','signal:synthetic-signal','signal',1,'synthetic-signal',5,1,1)")
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    handler = SimpleNamespace(server=SimpleNamespace(allowed=None), user={"staff_id": 7})
+    view = mcs_view.View(snapshot_path)
+    try:
+        with pytest.raises(ValueError, match="signal_changed"):
+            local_chat_requests._external_payload(handler, view, {
+                "item": "a" * 32, "channel": "phone", "reason": "電話で確認",
+                "target_kind": "signal", "signal_key": "synthetic-signal",
+                "expected_signal_artifact_id": old_artifact_id})
+        payload = local_chat_requests._external_payload(handler, view, {
+            "item": "a" * 32, "channel": "phone", "reason": "電話で確認", "note": "合成メモ",
+            "target_kind": "signal", "signal_key": "synthetic-signal",
+            "expected_signal_artifact_id": artifact_id})
+        assert payload["cmd"] == "ops.handled_outside"
+        assert payload["expected_signal_artifact_id"] == artifact_id
+        assert payload["actor"] == "homecare:7"
+        assert local_chat_requests.verify_external_state(payload, view) is None
+    finally:
+        view.close()
+
+
+def test_external_preview_uses_the_displayed_task_revision(tmp_path):
+    from types import SimpleNamespace
+    from ops.local_chat import local_chat_requests
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+            cur = store.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,created_at,updated_at) "
+                                   "VALUES(1,1,'h','合成作業','open',2,1,1)")
+            request_id = cur.lastrowid
+            store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,last_seen_at) "
+                             "VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',?,'task',1,4,1,1)", (f"task:{request_id}",))
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    handler = SimpleNamespace(server=SimpleNamespace(allowed=None), user={"staff_id": 7})
+    view = mcs_view.View(snapshot_path)
+    try:
+        body = {"item": "a" * 32, "channel": "fax", "reason": "FAXで回答",
+                "target_kind": "task", "request_id": request_id, "expected_revision": 1}
+        with pytest.raises(ValueError, match="request_changed"):
+            local_chat_requests._external_payload(handler, view, body)
+        body["expected_revision"] = 2
+        payload = local_chat_requests._external_payload(handler, view, body)
+        assert payload["expected_revision"] == 2
+        assert local_chat_requests.verify_external_state(payload, view) is None
+    finally:
+        view.close()
+
+
+def test_external_preview_and_confirm_reject_an_inactive_loop_candidate(tmp_path):
+    from types import SimpleNamespace
+    from ops.local_chat import local_chat_requests
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+            loop_id = store.artifact_add_tx("loop_candidate", '{"state":"PROPOSED"}', project_id=1, meta={})
+            store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,last_seen_at) "
+                             "VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',?,'loop',1,8,1,1)", (f"loop:{loop_id}",))
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    handler = SimpleNamespace(server=SimpleNamespace(allowed=None), user={"staff_id": 7})
+    view = mcs_view.View(snapshot_path)
+    try:
+        body = {"item": "a" * 32, "channel": "phone", "reason": "電話で確認",
+                "target_kind": "loop", "loop_artifact_id": loop_id}
+        with pytest.raises(ValueError, match="loop_not_current"):
+            local_chat_requests._external_payload(handler, view, body)
+        payload = {"cmd": "ops.handled_outside", "project_id": 1, "target_kind": "loop", "loop_artifact_id": loop_id}
+        assert local_chat_requests.verify_external_state(payload, view) == "loop_not_current"
+    finally:
+        view.close()
+
+
+def test_summary_filters_distinguish_missing_from_stale_rollups(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES"
+                             "(1,'合成 花子','incomplete'),(2,'合成 太郎','incomplete')")
+            store.artifact_add_tx("patient_rollup", "{}", project_id=1, meta={})
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    view = mcs_view.View(snapshot_path)
+    try:
+        assert [row["project_id"] for row in local_chat_view.patients(
+            view, None, filters=["summary_missing"])["items"]] == [2]
+        assert [row["project_id"] for row in local_chat_view.patients(
+            view, None, filters=["summary_stale"])["items"]] == [1]
+    finally:
+        view.close()
+
+
 def test_patients_large_scope_is_readable(snapshot):
     view = mcs_view.View(snapshot)
     try:
@@ -97,6 +235,17 @@ def test_patients_large_scope_is_readable(snapshot):
 def test_every_detail_route_rejects_foreign_patient(snapshot, kind):
     with pytest.raises(ValueError, match="project_not_allowed"):
         chat.response(snapshot, {1}, kind, "project=2&message=123&q=合成")
+
+
+def test_item_route_resolves_followup_item_without_project_argument(snapshot):
+    got = chat.response(snapshot, {1}, "item", "item=" + "a" * 32)
+    assert got == {"snapshot": got["snapshot"], "project_id": 1, "message_id": 1, "item_id": "a" * 32}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        chat.response(snapshot, {1}, "item", "item=" + "b" * 32)
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "item", "project=1&item=" + "a" * 32)
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "item", "message=1")
 
 
 @pytest.mark.parametrize("kind", ["thread", "attachments", "evidence"])
@@ -212,7 +361,7 @@ def test_reads_write_nothing_to_the_snapshot(snapshot, monkeypatch):
 
 def handler(path, headers=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
-    obj.server = SimpleNamespace(server_port=8765, token="synthetic-capability", snapshot="unused", allowed={1}, tailnet_host=None)
+    obj.server = SimpleNamespace(server_port=8765, token="synthetic-capability", snapshot="unused", allowed={1}, tailnet_host=None, homecare=None)
     obj.path = path
     obj.headers = Message()
     for name, value in (headers if headers is not None else [("Host", "127.0.0.1:8765")]):
@@ -247,9 +396,95 @@ def test_assets_are_static_and_patient_text_is_not_html():
     assert b"synthetic" not in result[0][1]
 
 
+def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
+    seen = []
+    def fake_response(snapshot, allowed, route, query, **_ignored):
+        seen.append((route, allowed))
+        assert allowed == {-1} if not resolved["projects"] else allowed == {1}
+        if route == "followups":
+            return {"items": [{"project_id": 1}], "not_counted": [], "next_cursor": None}
+        return {"items": [{"id": 1, "total": 1, "sections": [
+            {"key": "pharmacy", "entries": [{"project_id": 1}]}]}], "next_cursor": None}
+    monkeypatch.setattr(chat, "response", fake_response)
+    resolved = {"projects": [1], "patients": [7]}
+    monkeypatch.setattr(chat.homecare_api, "read", lambda *args, **kwargs: resolved)
+    class FakeDb:
+        def close(self):
+            pass
+    monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: FakeDb())
+    for route in ("followups", "summaries"):
+        obj, result = handler(f"/synthetic-capability/api/{route}?scope=home")
+        obj.server.homecare = "synthetic-homecare.db"
+        obj.server.homecare_registry = object()
+        obj.do_GET()
+        assert result[0][0] == 200
+    assert seen == [("followups", {1}), ("summaries", {1})]
+    resolved["projects"] = []
+    obj, result = handler("/synthetic-capability/api/followups?scope=home")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    assert result[0][0] == 200 and seen[-1] == ("followups", {-1})
+
+
+def test_manual_actor_does_not_block_place_scopes_or_authorize_mine(monkeypatch):
+    def fake_response(snapshot, allowed, route, query, **_ignored):
+        return {"items": [], "not_counted": [], "next_cursor": None}
+    monkeypatch.setattr(chat, "response", fake_response)
+    seen = []
+    def fake_read(db, route, params, **kwargs):
+        seen.append(params)
+        return {"projects": [1], "patients": [7]}
+    monkeypatch.setattr(chat.homecare_api, "read", fake_read)
+    class FakeDb:
+        def close(self):
+            pass
+    monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: FakeDb())
+    obj, result = handler("/synthetic-capability/api/followups?scope=home&actor=3")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    assert result[0][0] == 200
+    assert seen == [{"scope": "home"}]
+    obj, result = handler("/synthetic-capability/api/followups?scope=mine&actor=3")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    assert result[0][0] == 400
+
+
+def test_generation_etag_matches_weak_and_listed_validators():
+    etag = '"generation"'
+    assert chat.etag_matches('W/"generation"', etag)
+    assert chat.etag_matches('"other", "generation"', etag)
+    assert chat.etag_matches("*", etag)
+    assert not chat.etag_matches('"other"', etag)
+    assert not chat.etag_matches(None, etag)
+
+
+def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
+    data = chat.response(snapshot, {1}, "generation", "")
+    assert sorted(data) == ["generated_at", "generation_id"]
+    assert isinstance(data["generation_id"], str) and isinstance(data["generated_at"], (int, float))
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "generation", "project=1")
+
+
+def test_generation_http_carries_etag_and_answers_not_modified(monkeypatch):
+    result_data = {"generation_id": "synthetic-generation", "generated_at": 1793491200}
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: result_data)
+    obj, result = handler("/synthetic-capability/api/generation")
+    obj.do_GET()
+    assert result == [(200, json.dumps(result_data).encode(), "application/json", (("ETag", '"synthetic-generation"'),))]
+    obj, result = handler("/synthetic-capability/api/generation", [("Host", "127.0.0.1:8765"), ("If-None-Match", '"synthetic-generation"')])
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: result_data)
+    obj.do_GET()
+    assert result == [(304, b"", "text/plain; charset=utf-8", (("ETag", '"synthetic-generation"'),))]
+
+
 def test_http_errors_do_not_echo_paths_queries_or_exception(monkeypatch):
     obj, result = handler("/synthetic-capability/api/patients?q=private")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(ValueError("private")))
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("private")))
     obj.do_GET()
     assert result == [(400, b'{"error": "bad_request"}', "application/json")]
 
@@ -257,7 +492,7 @@ def test_http_errors_do_not_echo_paths_queries_or_exception(monkeypatch):
 @pytest.mark.parametrize("code", ["search_query_empty", "bad_search_filter", "search_cursor_invalid"])
 def test_http_passes_fixed_search_codes(monkeypatch, code):
     obj, result = handler("/synthetic-capability/api/sources?project=1&q=")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(ValueError(code)))
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError(code)))
     obj.do_GET()
     assert result == [(400, json.dumps({"error": code}).encode(), "application/json")]
 
@@ -265,7 +500,7 @@ def test_http_passes_fixed_search_codes(monkeypatch, code):
 def test_http_unreadable_settings_are_unavailable_not_defaults(monkeypatch):
     import mcs_util
     obj, result = handler("/synthetic-capability/api/registered?project=1")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(
         mcs_util.ProviderSettingsUnreadable("provider_settings_unreadable")))
     obj.do_GET()
     assert result == [(503, b'{"error": "config_unreadable"}', "application/json")]
@@ -670,3 +905,10 @@ def test_summary_screen_follows_the_configured_switch(monkeypatch):
     assert periodic_summary_view.enabled() is True
     monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({}, "missing"))
     assert periodic_summary_view.enabled() is False
+
+
+def test_local_chat_css_custom_properties_are_defined():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    defined = set(re.findall(r"(?m)^\s*(--[A-Za-z0-9-]+)\s*:", css))
+    used = set(re.findall(r"var\((--[A-Za-z0-9-]+)", css))
+    assert not (used - defined)

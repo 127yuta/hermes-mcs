@@ -186,7 +186,9 @@ from mcs_util import load_config, loads_dict
 from inference_version import (is_current)
 import semantic_jev as jev
 import semantic_local_jev as local_judge_module
+import semantic_patient_gate
 import semantic_runtime as runtime
+
 import semantic_publication as v4
 from semantic_policy import (BACKLOG_BUDGET_RESERVE, JOB_KIND, KIND_POLICY, KIND_USAGE,
                              QC_JOB_KIND, drain_kinds, primary_verdicts_consumed, policy_fingerprint, runtime_config,
@@ -196,6 +198,9 @@ from semantic_store import jev_usage_today
 from semantic_jev_window import JEV_WAIT_SKIPS, jev_preflight_skip
 
 import semantic_qc
+
+# paused first, then rollout scope — the drain loop's long-standing priority
+_GATE_ORDER = ("paused", "scope")
 
 KIND_LOOP_COMPLETION = semantic_store.KIND_LOOP_COMPLETION
 
@@ -838,7 +843,10 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     break
                 job_skip = "circuit_open"
             from mcs_queries import paused
-            if paused(ledger.db, job["project_id"]):
+            # the pause judgment stays here, before the per-job config re-read;
+            # scope joins it at its own later point — one shared priority order
+            if semantic_patient_gate.patient_gate(
+                    _GATE_ORDER, paused=paused(ledger.db, job["project_id"])) == "paused":
                 runtime.transition(ledger, token, "defer", retry_in=300)
                 _defer_note(out, "paused")
                 continue
@@ -895,8 +903,11 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     _defer_note(out, "deadline")
                     break
                 continue
-            if scfg["project_ids"] is not None \
-                    and job["project_id"] not in scfg["project_ids"]:
+            if semantic_patient_gate.patient_gate(
+                    _GATE_ORDER,
+                    # already cleared above: a pause starting mid-job is next pass's fact
+                    in_scope=(scfg["project_ids"] is None
+                              or job["project_id"] in scfg["project_ids"])) == "scope":
                 # outside the rollout scope — defer instead of leaving it
                 # due-now, so a backlog of out-of-scope rows cannot fill
                 # the whole max_jobs window and starve in-scope work. The
@@ -1044,6 +1055,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if job_skip is not None:
                 diagnostics["jev_skip_reason"] = job_skip
             job_run_deadline = runtime.job_deadline(scfg, deadline)
+            llm_failure_seq0 = semantic_transport.llm_failure_state()[0]
             try:
                 if job["kind"] == QC_JOB_KIND:
                     qc_jev_transport = None
@@ -1199,13 +1211,25 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                         result["errors"].append(note)
             # Only a hold known to wait on an input change takes the hourly
             # wait; a multi-target one needs every target's own cause.
+            # Congestion evidence is the job's own last model failure: the
+            # failure-write generation must have moved inside this job (a
+            # stale note from an earlier job never exempts), the failure must
+            # be a transport one whose /slots observation saw another slot
+            # mid-work. Latest-wins per call: a job whose last call succeeded
+            # carries no failure note at all, so a quiet failure after a
+            # congested one can only under-exempt, never over-exempt.
+            seq1, fail_code, fail_detail = semantic_transport.llm_failure_state()
+            congested = (seq1 != llm_failure_seq0 and fail_code == "transport"
+                         and isinstance(fail_detail, dict)
+                         and fail_detail.get("congested") is True)
             if _apply_job_status(ledger, token, limit, status, budget_short, out,
                                  free_hold=input_wait,
                                  worker_wait=diagnostics.get("unsent_worker_wait") is True,
                                  parked=diagnostics.get("unsent_parked") is True,
                                  arrival=bool(runtime.parse_payload(job).get("eligible")),
                                  runtime_off=diagnostics.get("runtime_off") is True,
-                                 reason_code=runtime.failure_reason_code(diagnostics["code"])):
+                                 reason_code=runtime.failure_reason_code(diagnostics["code"]),
+                                 congestion=congested):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,

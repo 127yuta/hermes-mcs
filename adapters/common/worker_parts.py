@@ -15,7 +15,12 @@ from . import spec as spec_mod
 
 def _journal_key(row, order):
     """Causal sort key across per-worker journal files: timestamp, then scan order."""
-    return (row.get("ts", 0), order)
+    return journal._phase_key(row, order)
+
+
+def _has_invalid_timestamp(rows) -> bool:
+    """Whether any journal row is unorderable, making part causality unknown."""
+    return any(not journal.valid_timestamp(row.get("ts", 0)) for row in rows)
 
 
 def _latest_result_entry(rows):
@@ -25,7 +30,7 @@ def _latest_result_entry(rows):
     not causal order once a delivery is resumed by another worker.
     """
     results = [(order, row) for order, row in enumerate(rows)
-               if row.get("phase") == "result"]
+               if row.get("phase") == "result" and journal.valid_timestamp(row.get("ts", 0))]
     if not results:
         return None
     return max(results, key=lambda item: _journal_key(item[1], item[0]))
@@ -175,6 +180,10 @@ class PartsMixin:
             aid = envelopes.part_attempt_id(spec["delivery_id"],
                                             part["part_id"])
             rows = records.get(aid, [])
+            if _has_invalid_timestamp(rows):
+                # A corrupt timestamp makes the send's causal order unknowable;
+                # hold it as unknown rather than resending or treating it as final.
+                continue
             phases = {r["phase"] for r in rows if r.get("phase") in journal.PHASES}
             latest_entry = _latest_result_entry(rows)
             latest = latest_entry[1] if latest_entry is not None else None
@@ -245,6 +254,8 @@ class PartsMixin:
                 continue
             rows = records.get(envelopes.part_attempt_id(
                 spec["delivery_id"], part["part_id"]), ())
+            if _has_invalid_timestamp(rows):
+                return True
             latest = _latest_result(rows)
             return latest is not None and latest.get("result") != "delivered" \
                 and not self._part_result_deferred(latest)
@@ -270,8 +281,11 @@ class PartsMixin:
 
         def journaled(part):
             rows = result_rows(part)
-            if not thread_failed and any(r.get("phase") == "result" and self._part_result_deferred(r)
-                                         for r in rows):
+            # Only the latest result row defers finality: once a retried hold
+            # is delivered, its stale deferred row must not rescan the group
+            # every tick forever.
+            latest = _latest_result(rows)
+            if not thread_failed and latest is not None and self._part_result_deferred(latest):
                 return False
             return bool({r.get("phase") for r in rows} & final)
 
@@ -338,13 +352,15 @@ class PartsMixin:
                 "attachment_id": part["attachment_id"],
                 "sha256": part["sha256"], "bytes": part["bytes"],
                 "thread_id": ctx.get("thread_id")}
+        preflight = ({"preflight_reason": outcome["preflight_reason"]}
+                     if isinstance(outcome.get("preflight_reason"), str) else {})
         self._journal("result", attempt_id=aid,
                       delivery_id=spec["delivery_id"],
                       part_id=part["part_id"], kind=part["kind"],
                       result=outcome["result"],
                       remote_id=outcome.get("remote_id"),
                       error_code=outcome.get("error_code"),
-                      receipt_envelope=env, **origin)
+                      receipt_envelope=env, **preflight, **origin)
         await asyncio.to_thread(
             envelopes.publish_command, self._dirs["cmd_int"], env)
         self._journal("receipt", attempt_id=aid,

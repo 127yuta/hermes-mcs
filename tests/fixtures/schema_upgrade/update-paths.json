@@ -3,12 +3,12 @@
  "synthetic": true,
  "origins": "origins.json",
  "target": {
-  "version": "v1.4.2",
+  "version": "v1.4.3",
   "code": "current workspace updater",
   "schema": "ledger.SCHEMA_VERSION"
  },
  "provenance": {
-  "record": "docs/dev-records/release-1.0.12-20261004.md:70-75",
+  "record": "docs/releases/v1.0.12/ACCEPTANCE_1.0.12.md:20,30",
   "reported_count": 26,
   "original_runner": "upgrade_routes.py",
   "original_log": "upgrade-routes-2.log",
@@ -234,6 +234,11 @@
   },
   {
    "release": "v1.4.1",
+   "updater": true,
+   "standalone": true
+  },
+  {
+   "release": "v1.4.2",
    "updater": true,
    "standalone": true
   }
@@ -861,6 +866,18 @@
   },
   {
    "source": "v1.4.1",
+   "runtime": "standalone",
+   "entry": "host",
+   "external_plan": "standalone_external_apply"
+  },
+  {
+   "source": "v1.4.2",
+   "runtime": "hermes",
+   "entry": "target_bootstrap",
+   "external_plan": null
+  },
+  {
+   "source": "v1.4.2",
    "runtime": "standalone",
    "entry": "host",
    "external_plan": "standalone_external_apply"

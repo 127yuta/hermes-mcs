@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: F401
@@ -43,20 +44,54 @@ def _drain(led, tmp_path, monkeypatch, reqs):
     notify_spool.ensure_dirs(str(root))
     for i, req in enumerate(reqs):
         (root / "cmd_int" / f"{i}.json").write_text(json.dumps(req))
-    calls = []
-    monkeypatch.setattr(notify_card_maintenance, "sweep",
-                        lambda *a, **k: calls.append(1))
-    n = notify_cmds.drain_int_commands(led, {"errors": []}, CFG, str(root))
+    def sweep(_ledger, _cfg, *, observation):
+        observation.update(writer_wait_s=0.125, writer_hold_s=0.25)
+
+    monkeypatch.setattr(notify_card_maintenance, "sweep", sweep)
+    result = {"errors": []}
+    n = notify_cmds.drain_int_commands(led, result, CFG, str(root))
     assert n == len(reqs)
     assert led.db.execute(
         "SELECT state,message_id FROM notification_delivery_attempts WHERE attempt_id=?",
         (f"{7:016x}",)).fetchone()[:] == ("delivered", "m-7")
-    return calls
+    assert not result["errors"]
+    return result
 
 
 def test_transport_only_drain_skips_sweep(led, tmp_path, monkeypatch):
-    assert _drain(led, tmp_path, monkeypatch, [_ready_receipt(led)]) == []
+    result = _drain(led, tmp_path, monkeypatch, [_ready_receipt(led)])
+    assert "command_card_sweeps" not in result
 
 
 def test_drain_with_notification_sweeps(led, tmp_path, monkeypatch):
-    assert _drain(led, tmp_path, monkeypatch, [_ready_receipt(led), _NOTIF]) == [1]
+    result = _drain(led, tmp_path, monkeypatch, [_ready_receipt(led), _NOTIF])
+    assert result["command_card_sweeps"] == [
+        {"stage": "cmd_int_sweep", "writer_wait_s": 0.125, "writer_hold_s": 0.25}]
+
+
+def test_sweep_separates_writer_hold_from_wait_and_publication(led, monkeypatch):
+    clock = SimpleNamespace(now=1.0, time=lambda: 1_000, perf_counter=lambda: clock.now)
+    monkeypatch.setattr(notify_card_maintenance, "time", clock)
+
+    def trace(sql):
+        if sql == "BEGIN IMMEDIATE":
+            clock.now += 0.125
+        elif sql == "COMMIT":
+            clock.now += 0.25
+
+    def fail_publication(db, _dirs, _specs, _now):
+        assert not db.in_transaction
+        clock.now += 1.0
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(notify_spool, "publish_specs", fail_publication)
+    led.db.set_trace_callback(trace)
+    result = {"errors": []}
+    try:
+        notify_card_maintenance.sweep_after_commands(led, CFG, result, stage="cmd_sweep")
+    finally:
+        led.db.set_trace_callback(None)
+    assert result == {
+        "errors": ["cmd_sweep:OSError"],
+        "command_card_sweeps": [{"stage": "cmd_sweep", "writer_wait_s": 0.125, "writer_hold_s": 0.25}],
+    }

@@ -74,6 +74,7 @@ SIGNAL_TYPES = (
     "request_overdue", "request_aging", "med_change_no_followup",
     "comm_concentration", "rx_period_expiry", "rx_period_lapsed",
     "transition_reconciliation", "pharmacist_request_unanswered",
+    "posting_silence",
     "rx_request_visibility", "adherence_concern", "discharge_notice",
     "symptom_after_med_change", "pharmacist_inquiry_unanswered")
 STAT_PRESETS = ("operational", "pharmacy", "extraction_audit")
@@ -117,6 +118,14 @@ _STATS = {
     "transition_reconciliation": {
         "cooccurrences": _items({**_counts("project_id", "discharge_message_id"),
                                   "med_change_message_ids": [_integer]})},
+    "daily_closing": {
+        **_counts("close_days", "closing_rows", "latest_versions",
+                  "days_with_uncounted_rooms", "malformed_rows"),
+        "zero_unconfirmed_days": {"numerator": _integer, "denominator": _integer,
+                                  "unit": _enum("close_days"), "value": finite_number,
+                                  "reason": _enum("denominator_zero")},
+        "category_totals": _counts("confirmed", "assigned", "deferred",
+                                    "external_done", "unconfirmed")},
     "meds": {"action_totals": _counts("start", "stop", "change", "increase",
                                        "decrease", "none", "other"),
              "distinct_names": _integer},

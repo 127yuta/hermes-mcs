@@ -50,6 +50,20 @@ def test_normal_gate_requires_source_target_revision_and_pass_summary(
     db.close()
 
 
+def test_paired_summary_requires_explicit_metadata_values(tmp_path):
+    db = _delivery_db(tmp_path, [_message()])
+    try:
+        payload = json.loads(_semantic_event(db)["payload"])
+        args = (db.db, 1, 1, payload["fingerprint"], payload["policy_fingerprint"])
+        revision = payload["target_revision"]
+
+        assert semantic_send_gate._paired_summary(*args, revision, "enforce", "PASS") is not None
+        assert semantic_send_gate._paired_summary(*args, None, "enforce", "PASS") is None
+        assert semantic_send_gate._paired_summary(*args, revision, "enforce", None) is None
+    finally:
+        db.close()
+
+
 def _raw_notice_with_claims(db, claims):
     from mcs_util import payload_hash
 
@@ -393,6 +407,7 @@ def test_degraded_producer_keeps_live_reply_from_mixed_history_origin(tmp_path, 
         scfg = semantic_policy.semantic_config(cfg)[0]
         # Existing bootstrap intents would otherwise produce another notice.
         db.db.execute("UPDATE notify_outbox SET state='suppressed'")
+        db.db.commit()
         source = db.outbox_add("new_messages", 1, {"message_ids": [1,2]})
         db.db.execute("UPDATE notify_outbox SET created_at=0 WHERE event_id=?", (source,))
         db.db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) VALUES(1,'capture',?,0) "

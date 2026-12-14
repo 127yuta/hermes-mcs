@@ -1,6 +1,6 @@
 # 責務別の構成と再利用の境界
 
-実行コードの依存方向、共有状態と副作用の所有者を示します。利用手順は[文書索引](../README.md)、生成したモジュール・CLI一覧と検証の入口は[開発リファレンス](DEVELOPMENT.md)、配置変更時の互換性の根拠は[責務分離の記録](RESPONSIBILITY_SPLIT.md)を参照してください。
+実行コードの依存方向、共有状態と副作用の所有者を示します。利用手順は[文書索引](../README.md)、生成したモジュール・CLI一覧と検証の入口は[開発リファレンス](DEVELOPMENT.md)を参照してください。
 
 ## 設定や記録をどこから読むか
 
@@ -27,7 +27,7 @@
 | `mcs/core/snapshots.py` | snapshotのコピー・候補検証・atomic publish | 一時接続・一時ファイル・検証用子プロセスを生成し、成功/失敗時の終了と破棄を所有 |
 | `mcs/core/snapshot_evidence.py` | 静止snapshotファイルのhashと公開generationの読取証拠 | ファイル・借用connectionを読むだけで、公開・復元・修復の実行は持たない |
 | `mcs/core/history_walk.py` | 初回履歴walkのscope・page証拠の形式検証 | 通信・保存・job状態を持たない純粋なhash検証。coreの初期取込状態がingest統括へ戻らないように置く |
-| `mcs/core/notify_outbox_contract.py` | 永続化する通知intentの配送route分類 | kind集合だけを所有し、配送設定・scope判定・送信はnotify側に残す |
+| `mcs/core/notify_outbox_contract.py` | 永続化する通知intentの配送route分類とINSERT契約 | outboxへのINSERTを1か所で所有し、active transactionのない登録を拒否する。配送設定・scope判定・送信はnotify側に残す |
 | `mcs/core/ledger/snapshot_access.py` | 借用snapshotの世代・時刻とtable存在確認 | 呼出元の同一connectionを借用し、open/close/commitしない |
 | `mcs/core/runtime/worker_process.py` | 通信workerの終了後のpipe排出・FD閉鎖・wait | workerを生成・停止する呼出元から終了対象を受け取る。プロセスグループのTERM/KILL・停止判断は移さない |
 | `mcs/ingest/` | `mcs_adapter`の取得統括と`mcs_authentication`の認証Mixin、`mcs_worker`の子process統括、`mcs_cdp`のWebSocket、`mcs_download`の添付stream、`mcs_payload`の応答正規化、`mcs_read_api`の読取りAPI（GETのみ）の正規化と`mcs_reaction_actors`のスタンプ押下者の読切り | session/retry/全体deadline/最終ファイル置換はadapter。wireとpartialは子process側。`collection_stages`が取得・再ログイン・walk cursorのstageを実行し、`run_check`が順序・全体締切・run lockを所有 |
@@ -48,8 +48,8 @@
 | `mcs/semantic/semantic_assembly.py` | fact・根拠・依頼属性・進捗の組立て | 入力のコピーと返値を所有し、DB・推論・時刻・保存状態を持たない。`semantic_extraction`がlive/cache/repairの実行と借用connectionの読取を所有 |
 | `mcs/notify/` | 対象選定、spec/part計画、描画、送信許可、journal照合、receipt | `notify_parts`がpart計画（`notify_part_chunks`・`notify_part_order`・`notify_part_receipts`が分割・並び順・配送受領）、`notify_scope`がscope、`notify_spool`が保存先と公開、`notify_sender`がDBを持たないCLI送信を所有。`notify_actions`と`notify_transport`（試行結果の決着は`notify_transport_settle`）が同一transactionの適用/配送事実を確定し、公開はcommit後に行う |
 | `mcs/stamps/` | `stamp_contract`は種別・設定・集計検証、`stamp_read`は押下者の読取、`stamp_format`は表示、`stamp_write`は人承認操作 | 読取は同一connectionを借用する。承認と待ち行列はreceiptと同一TX、送信はcommit後のrun lock内。`MCSAdapter`が通信を所有し、DB復元で巻き戻さない試行記録で二重送信を防ぐ |
-| `mcs/homecare/` | MCS 訪問薬剤管理。現時点では利用を推奨していない。`core/` は職種に共通の機能（`homecare_store` の専用DB `homecare.db`・モジュール別の番号付き前進専用migration・監査・transaction、`homecare_modules` のモジュール宣言と登録、`homecare_records` の職員と資格・患者台帳、`homecare_team` のケアチーム、`homecare_links` のMCSの部屋との人が確定する対応付け（患者の部屋は1対1、施設のグループ部屋は複数の入居者）、`homecare_api` のJSON経路）。`pharmacy/` などの職種別モジュールは資格・役割・表・画面を宣言し、`homecare_catalog` が出荷するモジュールの固定一覧を持つ | モジュールはコアだけをimportし、モジュール同士・コアからモジュールへのimportはしない（`homecare_catalog`だけが両者をつなぐ）。表と種類のコードはモジュール名で始める。ledgerと別のDBで、MCSの原本・スナップショットへ書き込まない。更新は版の一致が必要で、対応付けと監査は追記のみ。画面の配信・認証・振り分けは`mcs_local_chat`、在宅記録APIと職員セッションは`local_chat_homecare`、依頼操作は`local_chat_requests`、スタンプ操作は`local_chat_stamps`が所有 |
-| `mcs/views/` | snapshot読取・scope/projection・統計/詳細/CLI | `registered_data`は登録情報、`clinical_display`は臨床値、`stats_contract`は集計範囲/結果形式、`followup_queue`は対応待ちの読取り行、`message_metadata`はメンション・固定表示。保存済み観測の検証は`core/ledger/message_observations`。呼出元のDBを再openしない |
+| `mcs/homecare/` | 在宅ケアの記録（職種共通コア）。現時点では利用を推奨していない。`core/` は職種に共通の機能（`homecare_store` の専用DB `homecare.db`・モジュール別の番号付き前進専用migration・監査・transaction、`homecare_modules` のモジュール宣言と登録、`homecare_records` の職員と資格・患者台帳、`homecare_team` のケアチーム、`homecare_links` のMCSの部屋との人が確定する対応付け（患者の部屋は1対1、施設のグループ部屋は複数の入居者）、`homecare_api` のJSON経路）。`pharmacy/` などの職種別モジュールは資格・役割・表・画面を宣言し、`homecare_catalog` が出荷するモジュールの固定一覧を持つ | モジュールはコアだけをimportし、モジュール同士・コアからモジュールへのimportはしない（`homecare_catalog`だけが両者をつなぐ）。表と種類のコードはモジュール名で始める。ledgerと別のDBで、MCSの原本・スナップショットへ書き込まない。更新は版の一致が必要で、対応付けと監査は追記のみ。画面の配信・認証・振り分けは`mcs_local_chat`、在宅記録APIと職員セッションは`local_chat_homecare`、依頼操作は`local_chat_requests`、スタンプ操作は`local_chat_stamps`が所有 |
+| `mcs/views/` | snapshot読取・scope/projection・統計/詳細/CLI | `registered_data`は登録情報、`clinical_display`は臨床値、`stats_contract`は集計範囲/結果形式、`followup_queue`は対応待ちの読取り行、`confirmation_view`は投稿ごとの確認記録の共通読取、`message_metadata`はメンション・固定表示。保存済み観測の検証は`core/ledger/message_observations`。呼出元のDBを再openしない |
 | `mcs/signals/` | 原文と抽出に基づく候補評価・根拠 | 候補artifact/通知状態の更新を持つ。表示や単なる未記録と臨床判断を混同しない |
 | `mcs/export/` | C1 schema・レコード選択、`export_contract`の承認/envelope/receipt検証、`export_delivery`のjournal/配送/撤回/health | 純粋な検証と専用保存先への配送を区別。`ext_contract`は操作CLI・参照受信入口に限定。viewは呼出元の同一snapshotを借用し、搬出処理のために再openしない |
 | `mcs/ops/` | 設定対話・診断・導入・更新・backup/restore・repair・CLI | `setup_wizard`は対話、`lifecycle_io`は秘密値/安全I/O、`runtime_inspection`は読取観測、`service_contract`は管理対象・実行環境選択・cron計画、`service_management`は実際の照合・適用・管理記録、`update_policy`は判断、`update_journal`は更新記録。`owned_process`は所有する子プロセスの停止/回収、`update_discovery`は期限付きGit実行と版探索、`update_launch`はwrapper起動を所有 |

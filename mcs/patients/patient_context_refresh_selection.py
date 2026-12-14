@@ -121,10 +121,24 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
     else:
         facts, _ = patient_context_refresh_sources._all_facts(db, pid, hydrated, workday_id, cfg=cfg)
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    overview_bound = patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, hydrated)
     same = (bool(old) and old.get('facts_sig') == patient_context_refresh_state._facts_sig(facts)
-        and meta.get('source_sig') == snapshot['source_sig']
-        and patient_context_refresh_state.route_accepts(snapshot['route'], meta))
-    quality = patient_context_quality_receipts._summary_quality_required(db, pid, hydrated, quality_input_key)
+        and overview_bound
+        and patient_context_refresh_readiness._overview_route_consistent(db, pid, cfg, meta)
+        and patient_context_refresh_readiness._snapshot_reuse_route(cfg, meta, hydrated) is not None)
+    quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, meta, hydrated, same)
+    if quality_snapshot is not hydrated:
+        if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
+            owns_read = not db.in_transaction
+            if owns_read:
+                db.execute('BEGIN')
+            try:
+                _, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
+                    db, pid, cfg, quality_snapshot, workday_id)
+            finally:
+                if owns_read:
+                    db.rollback()
+    quality = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
     key = _generation_input(snapshot, facts)
     prior_coverage = meta.get('source_coverage')
     if prior_coverage is not None and not isinstance(prior_coverage, dict):
@@ -167,7 +181,10 @@ _WAIT_COUNTER_KEYS = (
 )
 # Patients of the other worker role, and patients passed over while their unit waits for a
 # context child or are paced after a paid-history conflict, do not use the pass's candidate budget, up to this many.
-_ROLE_SKIP_LIMIT = 64
+_ROLE_SKIP_LIMIT = context_schedule.ROLE_SKIP_LIMIT
+# Waiting patients dominate a backlog pass. The scan may look past enough of them
+# to reach a progressable patient, while the read deadline remains the hard stop.
+_CANDIDATE_LIMIT = context_schedule.CANDIDATE_LIMIT
 _SCAN_COUNTER_KEYS = _WAIT_COUNTER_KEYS + ('skip_patient_invalid',)
 _DENIAL_KEYS = ('generation_reason', 'unverified_records')
 _GENERATION_UNVERIFIED = 'patient_context_generation_unverified'
@@ -319,10 +336,10 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
 
 
 def _scan_candidates(sel):
-    """Reserve and evaluate up to eight candidates, each reserved under the selection lock,
+    """Reserve and evaluate a bounded set of candidates, each reserved under the selection lock,
     until one is selected or the scan covers every patient."""
     candidates = 0
-    while candidates < 8 and not sel.covered and sel.role_skips < _ROLE_SKIP_LIMIT:
+    while candidates < _CANDIDATE_LIMIT and not sel.covered and sel.role_skips < _ROLE_SKIP_LIMIT:
         fd, reason = _wait_selection_lock(sel.ledger.db, sel.deadline)
         if fd is None:
             if not candidates and not sel.role_skips:
@@ -337,12 +354,12 @@ def _scan_candidates(sel):
                 patient_context_refresh_sources._scan_check(reader.db)
                 skipped_before = sel.role_skips
                 preferred = sel.prefer is not None
-                pid = _reserve_candidate(sel, reader)
+                pid, spent = _reserve_candidate(sel, reader, _CANDIDATE_LIMIT - candidates)
             finally:
                 os.close(fd)
-            if pid is None and sel.role_skips > skipped_before:
+            candidates += spent
+            if pid is None and spent == 0 and sel.role_skips > skipped_before:
                 continue   # a batch of other-role skips uses no candidate
-            candidates += 1
             if pid is not None and pid not in sel.seen:
                 outcome = _consider_patient(sel, reader, pid)
                 if outcome == 'selected':
@@ -368,14 +385,16 @@ def _scan_candidates(sel):
             sel.selecting_rescan = False
 
 
-def _reserve_candidate(sel, reader):
+def _reserve_candidate(sel, reader, candidate_budget):
     """Reserve the next candidate from the live bookmark before reading its evidence."""
     sel.rotation = patient_context_refresh_state._latest(reader.db, patient_context_refresh_state.PROGRESS, 0)
     if sel.prefer is not None:
         pid, sel.prefer = sel.prefer, None
-        return pid
+        return pid, 1
     bookmark = sel.rotation[0].get(sel.scan_key)
     yield_after = patient_context_refresh_state.time.monotonic() + 1.0
+    entry_role_skips = sel.role_skips
+    spent = 0
     while True:
         patient_context_refresh_sources._scan_check(reader.db)
         # Expensive activity ordering must not consume the fair turn's chance.
@@ -393,19 +412,26 @@ def _reserve_candidate(sel, reader):
         finally:
             reader.db.scan_until = sel.deadline - patient_context_refresh_state.COMMIT_MARGIN
         bookmark, pid = plan['next'], plan['project_id']
-        if pid is None or pid in sel.seen or not sel.passed(pid):
+        if pid is not None and pid in sel.seen:
+            spent += 1
+            if spent >= candidate_budget or patient_context_refresh_state.time.monotonic() >= yield_after:
+                sel.persist(bookmark)
+                return None, spent
+            continue
+        if pid is None or not sel.passed(pid):
             sel.persist(bookmark)
-            return pid
+            terminal_cost = 1 if pid is not None or sel.role_skips == entry_role_skips else 0
+            return pid, spent + terminal_cost
         # Fold consecutive other-role patients into one bookmark write.
         sel.seen.add(pid)
         sel.role_skips += 1
         if sel.role_skips >= _ROLE_SKIP_LIMIT or _scan_covered(reader.db, sel.seen):
             sel.covered = sel.role_skips < _ROLE_SKIP_LIMIT
             sel.persist(bookmark)
-            return None
+            return None, spent
         if patient_context_refresh_state.time.monotonic() >= yield_after:
             sel.persist(bookmark)
-            return None
+            return None, spent
 
 
 def _consider_patient(sel, reader, pid):

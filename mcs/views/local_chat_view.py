@@ -69,11 +69,14 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None, sort="activity"):
+def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station=""):
     """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     if sort not in ("activity", "waiting", "name"):
+        raise ValueError("bad_arguments")
+    filters = set(filters or ())
+    if not filters <= {"waiting", "mine", "unlinked", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
     settings = _settings()
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
@@ -91,12 +94,15 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     if "reply-stats-table" not in store:
         store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
     stats_joins = ""
+    summary_seen_sql = "0"
+    summary_current_sql = "0"
     # A count is known only from a row the patient's own heading counts would also read (``_replies``
     # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
     reply_sources = []
     now = time.time()
-    scope_ids = _waiting_candidate_ids(view, allowed, query) if sort == "waiting" else []
-    if sort == "waiting" and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
+    needs_waiting = sort == "waiting" or "waiting" in filters
+    scope_ids = _waiting_candidate_ids(view, allowed, query) if needs_waiting else []
+    if needs_waiting and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
         stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
         reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
     if settings[0] is not None and store["reply-stats-table"]:
@@ -113,14 +119,19 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
           AND proof.project_id=p.project_id AND {proof}"""
         reply_sources.append("WHEN proof.artifact_id IS NOT NULL THEN ls.not_found+ls.unknown")
-    if sort == "waiting" and _reply_counts_expire(view):
+        summary_current_sql = "CASE WHEN proof.artifact_id IS NOT NULL THEN 1 ELSE 0 END"
+    if needs_waiting and _reply_counts_expire(view):
         params.append(now)
         stats_joins += """
         LEFT JOIN patient_reply_counts rc ON rc.project_id=p.project_id AND rc.valid_until>?"""
         reply_sources.append("WHEN rc.project_id IS NOT NULL THEN rc.not_found+rc.unknown")
     reply_waiting = f"CASE {' '.join(reply_sources)} END" if reply_sources else "NULL"
+    # A stats row is deleted when new posts arrive, but that means the saved rollup is stale,
+    # not absent.  Existence of any rollup artifact distinguishes the two filters.
+    summary_seen_sql = ("EXISTS(SELECT 1 FROM artifacts summary_any "
+                        "WHERE summary_any.project_id=p.project_id AND summary_any.kind='patient_rollup')")
     signal_count = "NULL"
-    if sort == "waiting" and settings[0] is not None and table_exists(view.db, "patient_signal_stats"):
+    if needs_waiting and settings[0] is not None and table_exists(view.db, "patient_signal_stats"):
         import signal_list_stats
         import mcs_signals
         try:
@@ -142,6 +153,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         {count_sql} AS message_count,
         {latest_sql} AS latest_at,
         {waiting_sql} AS _waiting,
+        {summary_seen_sql} AS _summary_seen,
+        {summary_current_sql} AS _summary_current,
         COALESCE(mcs_fold(p.patient_name),'') AS _name_key
         FROM patients p{message_join}{stats_joins}
         WHERE 1=1"""
@@ -156,6 +169,15 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
+    if "waiting" in filters:
+        sql += " AND _waiting_known=1 AND _waiting>0"
+    if "summary_missing" in filters:
+        sql += " AND _summary_seen=0"
+    if "summary_stale" in filters:
+        sql += " AND _summary_seen=1 AND _summary_current=0"
+    if station:
+        sql += " AND instr(COALESCE(station_name,''),?)>0"
+        params.append(station)
     if sort == "name":
         columns, key_fields, ascending = ["_name_key", "_key"], ("_name_key", "_key"), True
     elif sort == "waiting":
@@ -163,7 +185,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         key_fields, ascending = ("_waiting_known", "_waiting", "_activity", "_key"), False
     else:
         columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
-    page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query],
+    page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query, sorted(filters), station],
                       60, cursor, key_fields=key_fields, ascending=ascending)
     ids = [row["project_id"] for row in page["items"]]
     if not has_message_stats:
@@ -265,7 +287,8 @@ def followups(view, allowed, *, cursor=None, kinds=None):
         for row in followup_items.not_counted(view, allowed):
             label = _fetch_reason(row.pop("fetch_reason"))[1]  # the stored spelling itself is not returned
             uncounted.append({**row, "fetch_reason_label": label})
-    return {"snapshot": view.meta, **page, "not_counted": uncounted}
+    return {"snapshot": view.meta, **page, "counts": followup_items.counts(view, allowed),
+            "not_counted": uncounted}
 
 
 def _patient(view, row, signals, settings):
@@ -389,7 +412,7 @@ def _open_signals(signals, project):
 
 def patient_names(view, allowed):
     """Every MCS room in the launch scope by name, for suggesting links to pharmacy patients."""
-    rows = view.db.execute("SELECT project_id,patient_name,project_type FROM patients ORDER BY project_id")
+    rows = view.db.execute("SELECT project_id,patient_name,project_type,fetch_state FROM patients ORDER BY project_id")
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 
@@ -500,10 +523,12 @@ class _PageReads:
             "AND posted_at_ts IS NULL", [project, *roots])} if roots else set()
         self.revisions = (observed_revisions(db, project, message_ids=ids)
                           if ids and table_exists(db, "message_revisions") else {})
-        # who pressed each stamp on the posts the view did not already read (it reads one's own posts)
-        self.actors = reaction_actor_summaries(db, [row["message_id"] for row in rows
-                                                    if not row.get("reaction_actors")],
-                                               now=view.meta["generated_at"])
+        # The same batched actor read supplies both the stamp display and confirmation evidence.
+        self.actors = reaction_actor_summaries(db, ids, now=view.meta["generated_at"])
+        import confirmation_view
+        self.confirmations = confirmation_view.confirmation_states(
+            db, ids, as_of=view.meta["generated_at"],
+            stamp_states={mid: self.actors[mid]["state"] for mid in ids})
         self.files = {}
         for r in db.execute(f"SELECT attachment_id,message_id FROM attachments WHERE message_id IN ({marks}) "
                             "ORDER BY attachment_id", ids):
@@ -579,6 +604,9 @@ def _message(view, row, reads):
     result["stamps"] = _stamps(metadata, actors)
     result["flags"] = flags(metadata, view._identity()[0])
     result["summary_state"] = "done" if result["summary_lines"] else _summary_state(db, mid, reads)
+    confirmation_state = reads.confirmations.get(mid, {})
+    result["confirmations"] = confirmation_state.get("confirmations", [])
+    result["confirmation_indeterminate"] = confirmation_state.get("indeterminate", False)
     result["urgency"] = _urgency(urgency)
     result["last_reply"] = None if row.get("parent_id") else _last_reply(view, row, reads)
     result["attachments_ocr"] = _attachments_ocr(db, row["project_id"], [] if deleted else reads.files.get(mid, []),

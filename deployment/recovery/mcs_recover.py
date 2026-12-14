@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'abbddd513727eab14aa37e0719e9d39c25baabb31db8926c50d748b18dfbfe59', 'mcs_recovery_core.py': 'c021719e79cd04f45499a773999cea6cdc247f5277e6a939916432294e124b2a', 'mcs_recovery_services.py': 'f189231dab82640cc2263937867d96045f8830b0d195f206f5e968e59aaf0d13', 'mcs_recovery_database.py': '24649d5c034b17411e1b4d4806719f457e9f1f23cbed9529851ede176947abcd'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'abbddd513727eab14aa37e0719e9d39c25baabb31db8926c50d748b18dfbfe59', 'mcs_recovery_core.py': 'c021719e79cd04f45499a773999cea6cdc247f5277e6a939916432294e124b2a', 'mcs_recovery_services.py': '59f8e829566c77663a5ed0ce94243f3867c7e01e37ab874c12272da9058e193d', 'mcs_recovery_database.py': '24649d5c034b17411e1b4d4806719f457e9f1f23cbed9529851ede176947abcd'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -1132,7 +1132,10 @@ def _recover_legacy(if_stale=False):
                 if applied else None
             if cid:
                 state.setdefault("executed", {})[cid] = {
-                    "result": "applied", "at": time.time()}
+                    "result": "applied", "at": time.time(),
+                    # verified later by the main tree's daily check (the
+                    # recovery tool itself stays verification-free on purpose)
+                    "postcheck": "pending"}
             state["stages"] = []
             mcs_recovery_core._save_state(state)
             mcs_recovery_core._remove_marker()

@@ -73,12 +73,13 @@ def _flush(tmp_path, monkeypatch, cfg, returncode):
 
 
 def test_standalone_sends_without_hermes_using_sealed_json(tmp_path, monkeypatch):
-    cfg = {"runtime_mode": "standalone", "notify_target": "discord:1000000000000000001"}
+    cfg = {"runtime_mode": "standalone", "notify_target": "discord:1000000000000000001",
+           "notify_system_target": "discord:1000000000000000002"}
     calls, result, row, attachment = _flush(tmp_path, monkeypatch, cfg, 0)
     assert result["sent"] == 1 and row["state"] == "accepted"
     (argv, body), = calls
     assert Path(argv[1]).parts[-2:] == ("mcs_standalone", "__main__.py")
-    assert argv[2:] == ["send", "--root", str(tmp_path), "--to", cfg["notify_target"], "--quiet"]
+    assert argv[2:] == ["send", "--root", str(tmp_path), "--to", cfg["notify_system_target"], "--quiet"]
     # untrusted text is data, never an attachment directive
     assert json.loads(body) == {"text": "合成通知 MEDIA:/etc/passwd", "files": [{
         "name": "fixture.txt", "path": str(attachment), "bytes": 9,
@@ -92,10 +93,9 @@ def test_standalone_never_reseals_replaced_or_untracked_attachment(
     attachment = tmp_path / "data" / "attachments" / "fixture.txt"
     attachment.parent.mkdir(parents=True)
     attachment.write_bytes(b"synthetic")
-    cfg = {"runtime_mode": "standalone", "notify_target": target}
-    if target.startswith("slack:"):
-        cfg["notify_system_target"] = "slack:C0SYSTEM99"
-    assert notify_sender.target(cfg, "run_failed") == cfg.get("notify_system_target", target)
+    system = "slack:C0SYSTEM99" if target.startswith("slack:") else "discord:1000000000000000002"
+    cfg = {"runtime_mode": "standalone", "notify_target": target, "notify_system_target": system}
+    assert notify_sender.target(cfg, "run_failed") == system
     monkeypatch.setattr(notify_flush, "CONF_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda _: "/nonexistent/hermes")
@@ -196,7 +196,7 @@ def test_hermes_mode_is_unchanged(tmp_path, monkeypatch):
     cfg = {"notify_target": "discord:1000000000000000001", "hermes_bin": "/opt/hermes"}
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
     assert notify_sender.send_argv(cfg, cfg["notify_target"], notify_flush.CONF_PATH) == [
-        "/opt/hermes", "send", "--to", cfg["notify_target"], "--quiet"]
+        "/opt/hermes", "send", "--to", cfg["notify_target"], "--quiet", "--json"]
 
 
 @pytest.mark.parametrize("sender", ["mcs_standalone", "lineworks_adapter"])

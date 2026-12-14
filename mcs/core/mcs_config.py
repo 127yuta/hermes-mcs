@@ -8,6 +8,7 @@ import re
 from backup_config import validate_backup_config as _backup_config
 import bounded_http
 import chat_destination
+import health_heartbeat
 import install_options_contract
 from mcs_util import REPO
 from stats_math import finite_number
@@ -195,7 +196,7 @@ def _urgency_escalation(v):
     import notify_urgent
     if notify_urgent.settings({"urgency_escalation": v}) is None:
         return ("通知条件が不足しています。sourceは\"llm\"とし、room_cooldown_minを"
-                "指定してください。after_min/repeat_min/room_cooldown_minは"
+                "指定してください。after_min/repeat_min/request_after_min/room_cooldown_minは"
                 "正の数、max_repeats/max_per_dayは0以上の整数で指定してください")
     return None
 
@@ -341,6 +342,8 @@ def validate_notify(ntf: dict) -> list[str]:
         errors.append("notify.card_thread: true（有効）かfalse（無効）を指定してください")
     if "reply_cards" in ntf and type(ntf["reply_cards"]) is not bool:
         errors.append("notify.reply_cards: true（有効）かfalse（無効）を指定してください")
+    if "card_local_link" in ntf and type(ntf["card_local_link"]) is not bool:
+        errors.append("notify.card_local_link: true（有効）かfalse（無効）を指定してください")
     if "preview_privacy" in ntf and ntf["preview_privacy"] not in ("full", "initial", "minimal"):
         errors.append('notify.preview_privacy: "full"（氏名を表示・既定）、'
                       '"initial"（氏名の1文字目だけ）、"minimal"（患者情報なし）から選んでください')
@@ -544,7 +547,8 @@ def _validate_health(h: dict) -> list[str]:
     """Subkey checks for the health block consumed by health_watch:
     tick_interval_s is the producer's check cadence, max_missed_runs
     the missed-tick grace window before staleness is declared (the
-    schedule settings require an int in [0,100])."""
+    schedule settings require an int in [0,100]). heartbeat_url is
+    validated here but never copied into the error text."""
     errors = []
     if "tick_interval_s" in h:
         v = h["tick_interval_s"]
@@ -560,6 +564,15 @@ def _validate_health(h: dict) -> list[str]:
         err = _int_range(1, 3650)(h["attachment_ocr_retained_warn_days"])
         if err:
             errors.append(f"health.attachment_ocr_retained_warn_days: {err}")
+    if "heartbeat_url" in h and h["heartbeat_url"] is not None:
+        problem = health_heartbeat.heartbeat_url_problem(h["heartbeat_url"])
+        if problem:
+            errors.append(
+                "health.heartbeat_url: 2048バイト以内のASCIIのhttps URLを指定してください"
+                "（127.0.0.1・localhost・::1へのhttpのみ例外的に可）。"
+                "前後の空白・URL埋込みの認証情報・#以降は使えません。"
+                "省略またはnullなら送信しません"
+                f"（問題: {problem}）")
     return errors
 
 
@@ -674,6 +687,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                 errors.append(f"daily_digest.hour_jst: {err}")
         if "include_names" in dd and type(dd["include_names"]) is not bool:
             errors.append("daily_digest.include_names: true（有効）かfalse（無効）を指定してください")
+        if "homecare_notices" in dd and type(dd["homecare_notices"]) is not bool:
+            errors.append("daily_digest.homecare_notices: true（有効）かfalse（無効）を指定してください")
         if "scope" in dd:
             import notify_digest
             flt = (notify_digest.parse_scope(dd["scope"])

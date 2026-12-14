@@ -126,15 +126,20 @@ LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。カード
 ### 患者情報と運用通知の送り先
 
 患者情報のテキスト通知は`notify_target`へ、通知カードは有効な接続先の`notify.<transport>.channel_id`へ送ります。
-患者情報の本文・カードにSlackを使う場合、運用通知の`notify_system_target`には各送り先と
+患者情報の本文・カード・まとめ配信にSlackを使う場合、運用通知の`notify_system_target`には各送り先と
 分離を確認できる明示先が必要です。SlackはC/Gで始まる確定済みチャンネルID、Discordは数字の
 チャンネルIDを使い、別の接続先も選べます。同じ接続先の名前・スレッド指定や空欄は、
 別チャンネルの証拠として扱いません。未設定・同一チャンネル・分離を確認できない場合は保留します。
-患者情報にSlackを使わなければ、運用通知先が空欄のときは従来どおり`notify_target`を使います。
+接続先にかかわらず、運用通知先が空欄の場合、通常の運用通知と独立モードの復旧用コピーは送信しません。
+患者情報の送り先に代わりに送ることはありません。
+いずれの接続先でも、運用通知先が未設定または患者情報・まとめ配信・カードの送り先と同じ場合は、
+`mcs_setup.py check`が分離を促します。繰り返し通知の分類は[USER_GUIDE.md](USER_GUIDE.md)の
+「運用通知の分類と重複整理」を参照してください。
 
-明示の`local`は端末内の出力先として扱います。通常送信のLINE WORKSは既存の
-`notify.lineworks.channel_id`と一致する通知先だけを使います。独立モードの復旧用コピーは
-LINE WORKSへ送信しません。Hermesモードの復旧用コピーは従来どおり`local`へ送ります。
+独立モードの運用通知にはSlack・Discord・LINE WORKSの通知先を指定します。`local`には
+送信できません。通常送信のLINE WORKSは既存の`notify.lineworks.channel_id`と一致する
+通知先だけを使います。独立モードの復旧用コピーはSlack・Discordのみです。
+Hermesモードの復旧用コピーは従来どおり`local`へ送ります。
 Hermes連携の通常送信・稼働監視も同じ条件で送り先を選びます。
 複数経路は `notify.routes` で設定し、standaloneのconnectorが同じBotアプリに属する経路集合を読みます。追加・変更後はstandaloneを再起動し、旧版へのrollback前に追加経路向けの未配送分を処理または破棄して単一経路設定へ戻してください。
 

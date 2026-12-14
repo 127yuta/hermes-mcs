@@ -3,7 +3,7 @@ import drug_map
 from medications_testkit import _dictionary, _seed, store as store
 
 
-def test_unchanged_rewalk_writes_only_progress_bookends(store, tmp_path):
+def test_unchanged_rewalk_does_not_write_progress_bookends(store, tmp_path):
     for mid in range(1, 41):
         _seed(store, mid=mid)
     dictionary = _dictionary(tmp_path)
@@ -11,9 +11,7 @@ def test_unchanged_rewalk_writes_only_progress_bookends(store, tmp_path):
     before = store.db.total_changes
     result = drug_map.derive(store, dictionary)
     assert result == {"status": "ok", "done": 0, "pids": []}
-    # The synthetic unchanged rewalk writes only its start/end progress bookends;
-    # it must not add one durable progress write for every unchanged message.
-    assert store.db.total_changes - before <= 2
+    assert store.db.total_changes == before
 
 
 def test_cut_walk_still_persists_its_resume_cursor(store, tmp_path, monkeypatch):

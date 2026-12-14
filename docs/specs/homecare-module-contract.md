@@ -21,6 +21,7 @@
 | `qualifications` | 職員の資格 |
 | `roles` | 患者ごとの担当の役割 |
 | `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格 |
+| `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す |
 | `notices` | お知らせの規則の符号 |
 | `schedule_checks` | 予定チェックの規則の符号 |
 | `importers` | 外のシステムのファイルを読む取込の符号 |
@@ -30,9 +31,9 @@
 | `unavailable_events` | `event_kinds` のうち、その時間は訪問に出られない予定として警告に使う種類 |
 | `system_actors` | 定期ジョブや取込など、人でない実行者の符号と `SystemActor`（表示名と、書いてよい監査の種類。`.` で終わる符号はその下の種類すべて） |
 
-`api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write`・`sheet` を実装する。見込み日を返す `outlook(db, patient_ids, today)` は将来の宣言で、core はまだ呼ばない。
+`api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
 
-`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors` の8つは宣言の枠で、core は名前空間の検査と画面への一覧（`describe`）だけを行う。お知らせ・予定チェック・取込・候補・下書き・帳票を実際に動かす読取りはまだなく、各 issue が実装する（`event_kinds` と `unavailable_events` は職員の予定で使う）。
+`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors` の9つは宣言の枠で、core は名前空間の検査と画面への一覧（`describe`）だけを行う。見込み日・お知らせ・予定チェック・取込・候補・下書き・帳票を実際に動かす読取りはまだなく、各 issue が実装する（`event_kinds` と `unavailable_events` は職員の予定で使う）。
 
 ## 人でない実行者
 
@@ -49,8 +50,20 @@
 
 - 外側は従来どおり `with homecare_store.transaction(db)` を開き、内側を呼ぶ。画面からの呼び方と戻り値は変えない。
 - 内側は名前の末尾を `_tx` とし、`db.in_transaction` を確認してから、入力検査・実行者確認・`expected_version`・書込み・監査までを行う。外側は内側を呼ぶだけで、入力検査を外側にだけ置かない。
-- 現時点でこの形を満たすのは職員・患者（`homecare_records`）、ケアチーム（`homecare_team`）、処方（`pharmacy_prescriptions`）、対応付け（`homecare_links`）、一括の訪問（`homecare_visit_batches`）の内側である。訪問（`homecare_visits`）・職員の予定（`homecare_schedule`）・施設（`homecare_facilities`）の内側は、値がJSONオブジェクトかなど入力検査の一部をまだ外側に残している。
+- 公開の `_tx` はすべて `db.in_transaction` を確認し、トランザクションの外では書く前に失敗する。入力検査は型の簡易検査も含めて内側に置き、外側は内側を呼ぶだけである。施設（`homecare_facilities`）の更新系のように内側を持たない書込みは、外側の `with transaction(db)` の中に検査と書込みを同居させる従来の形で、束ねる使い方はしない。
+- `transaction()` は既存のトランザクションへ暗黙に join する明示設計である。commit・rollback は最外側だけが行い、内側の失敗は全体を巻き戻す。呼び出し側からは、自分が開いた `with transaction(db)` のブロックが巻き戻しの境界である。この仕様は `tests/homecare/test_homecare_transaction_join.py` が直接固定する。
 - 束ねる側は通信・ファイル解析・長い計算をトランザクションの外で済ませ、中では書込みだけを行う。入れ子の SAVEPOINT は使わず、1件ごとに分けるべき処理は束ねる側がトランザクションを分ける。
+- ロックを持つ時間の目安: トランザクションの中は台帳への書込みとその検査だけなので1件あたりミリ秒の級であり、通信・ファイル解析・OCR・長い計算を入れてはいけない。1回に束ねる件数の目安は200件までとし、それを超える処理は入院・休止の予定の取消しと同じく200件ごとの塊に分けて、塊の途中で失敗したときは全体を書かずに止まる形にする。
+
+## route registry（#933）
+
+core（`homecare_api`）と職種モジュール（`pharmacy_api`）の経路は、宣言的な registry に集める。契約は `homecare_registry` が正本である。
+
+- 1経路は1項目で、`{handler, actor, transactional, idempotent, kind}` を持つ。read の handler は `(db, params, ctx)`、write の handler は `(db, body, op, ctx)` を受け取る。`ctx` は registry・scope・snapshot の協力オブジェクトを運ぶ。
+- 経路を足すときは registry 1項目と handler の追加で済ませ、dispatcher 本体は編集しない。dispatcher は body の形の検査・スナップショット・モジュールへの委譲・未登録の `bad_request` だけを持つ。
+- `transactional`・`actor`・`idempotent` は現行の形を写す記録であり、新しい権限モデルではない（権限モデルは v1.12.0 の #940）。dispatcher はトランザクションを開かず、通信やファイル出力を内側に入れない現在の境界を保つ。`actor` は `none`・`required`・`first_optional`（最初の職員だけ実行者なしで作れる）のいずれか。`transactional` は1回の呼出しが単一のトランザクションに収まるときだけ真で、行ごとに確定する一括処理は偽。`idempotent` は同じ入力の再送が再利用や無書込みで済むとき真。
+- 経路の一覧は `homecare_registry.describe` で機械検査できる。対象は JSON の read/write 経路で、患者ファイルの閲覧（`file`）は対象外: バイナリ応答で、閲覧の監査書込みが済まない限り実体を返さない安全ゲートなので、常にロールバックする read_snapshot の内側には置けず、dispatcher の専用分岐のままにする。payload の形・未登録経路・actorなし・版不一致の応答は `tests/homecare/test_homecare_route_registry.py` が固定する。
+- 関数内 import は循環回避が必要なものだけ残す（`pharmacy_module` はモジュール宣言が api を読むので関数内のまま）。
 
 ## 検証
 

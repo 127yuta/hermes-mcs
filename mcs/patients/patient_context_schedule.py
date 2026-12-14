@@ -5,6 +5,8 @@ import patient_priority
 
 _MAX_ID = 2**63 - 1
 _VERSION = 1
+CANDIDATE_LIMIT = 64
+ROLE_SKIP_LIMIT = 64
 
 
 def _integer(value, *, minimum=0, maximum=_MAX_ID):
@@ -80,7 +82,7 @@ def plan(db, patient_scan):
                      f'OR ({latest} IS ? AND p.project_id>?))))')
             params = (archived, archived, timestamp, timestamp, timestamp, pid)
         row = db.execute(f'SELECT p.project_id,{archive},{latest} FROM patients p '
-                         f'WHERE p.project_id>0{where} ORDER BY {archive}, '
+                         f'WHERE p.project_id>0 AND COALESCE(p.is_archived,0)=0{where} ORDER BY {archive}, '
                          + patient_priority.activity_order_sql('p.project_id') + ' LIMIT 1', params).fetchone()
         if row is None:
             state['activity_after'] = None

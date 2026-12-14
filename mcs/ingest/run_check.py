@@ -79,6 +79,7 @@ from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME, RunLockLost, acquire_run_l
 import job_ops
 import collection_diagnostics
 import collection_stages
+import health_heartbeat
 import health_report
 import local_backup
 import maintenance
@@ -91,7 +92,8 @@ import run_check_housekeeping
 import run_snapshot_gate
 import session_recovery
 from run_stage_budget import (
-    RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _require_closed_transaction, _run_stage)
+    RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _require_closed_transaction,
+    _run_stage, _stage_timer)
 
 # canonical run-lock path lives in writer_lock; the local alias keeps the
 # module attribute names (monkeypatch surface for tests) unchanged
@@ -102,6 +104,7 @@ ARRIVAL_NOTIFY_BUDGET_S = 60  # leave time for collection even when a text sende
 # only when they fit before it, less this margin for the tail stages
 _WATCHDOG_EXIT_AT: float | None = None
 HARD_DEADLINE_MARGIN_S = 10
+BACKUP_VALIDATION_RETURN_S = 10.0
 HEALTH_PUBLISH_RESERVE_S = 5.0
 
 
@@ -114,6 +117,17 @@ def _config() -> dict:
 # SUBSYSTEMS did. Monitors must read this file — a partial run exits 0
 # by design (work happened), so exit-status-only monitoring hides it.
 
+def _unread_collection_succeeded(result: dict, status: str) -> bool:
+    """Whether this tick actually completed its unread snapshot pass."""
+    snapshot_ts = result.get("snapshot_ts")
+    return (status not in ("failed", "session_expired")
+            and not result.get("jobs_only")
+            and not result.get("collection_skipped")
+            and isinstance(snapshot_ts, (int, float))
+            and not isinstance(snapshot_ts, bool)
+            and math.isfinite(snapshot_ts))
+
+
 def _write_health(ledger, result: dict, status: str,
                   run_id: int | None = None, *, cfg: dict | None = None) -> None:
     """Atomic health.json — monitoring consumes this file. A write
@@ -121,6 +135,11 @@ def _write_health(ledger, result: dict, status: str,
     must not be silent either: a durable 'health_write_failed' incident
     is queued so the gap is itself visible (GAP-1)."""
     try:
+        if "heartbeat" not in result and _unread_collection_succeeded(result, status):
+            heartbeat = health_heartbeat.send_configured_heartbeat(
+                cfg, deadline=_hard_deadline())
+            if heartbeat is not None:
+                result["heartbeat"] = heartbeat
         health = health_report.build_health(
             ledger.db, result, status, run_id=run_id, cfg=cfg,
             deadline=_hard_deadline())
@@ -720,6 +739,72 @@ def _overdue_housekeeping(result) -> None:
         run_housekeeping=_housekeeping, rotate_logs=_rotate_logs)
 
 
+def _backup_followup_needed(result) -> bool:
+    return (result.get("backup_staged") is True
+            or result.get("backup_skipped") == "deadline")
+
+
+def _backup_followup_deadline(deadline: float | None) -> float | None:
+    """Use the ordinary run budget, less the margin a bounded copy/check needs
+    to return before the stage itself can count as overshoot."""
+    snapshot_deadline = _snapshot_deadline()
+    if deadline is None:
+        limit = snapshot_deadline
+    elif snapshot_deadline is None:
+        limit = deadline
+    else:
+        limit = min(deadline, snapshot_deadline)
+    return None if limit is None else limit - BACKUP_VALIDATION_RETURN_S
+
+
+def _note_backup_followup(result, skipped) -> None:
+    if skipped == "staged":
+        result["backup_staged"] = True
+        result["backup_skipped"] = "deadline"
+        return
+    result.pop("backup_staged", None)
+    if skipped in ("skipped_disk_low", "skipped_deadline"):
+        result["backup_skipped"] = skipped.removeprefix("skipped_")
+    elif skipped is None:
+        result.pop("backup_skipped", None)
+
+
+def _finish_backup_validation(ledger, result, run_id, status: str, deadline: float | None) -> str:
+    """Finish a staged daily backup after the snapshot, when the copy could fit
+    housekeeping but its verification could not."""
+    if not _backup_followup_needed(result):
+        return status
+    backup_deadline = _backup_followup_deadline(deadline)
+    error = None
+    try:
+        if deadline is None:
+            started = time.monotonic()
+            try:
+                skipped = local_backup.daily_backup(DB, deadline=backup_deadline)
+            finally:
+                durations = result.setdefault("stage_elapsed_s", {})
+                durations["backup_validation"] = round(max(0, time.monotonic() - started), 3)
+        else:
+            with _stage_timer(result, "backup_validation", deadline):
+                skipped = local_backup.daily_backup(DB, deadline=backup_deadline)
+    except maintenance.MaintenanceError as e:
+        error = f"backup: {e}"
+    except Exception as e:
+        error = f"backup: {type(e).__name__}"
+    else:
+        _note_backup_followup(result, skipped)
+    if error is None:
+        return status
+    if local_backup.ledger_staged_backup_present() is False:
+        result.pop("backup_staged", None)
+    result["errors"].append(error)
+    try:
+        ledger.finish_run(run_id, "partial", "; ".join(result["errors"][:8]))
+    except Exception as record_error:
+        result["errors"].append(f"run_record_failed: {type(record_error).__name__}")
+    return "partial"
+
+
 def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
                 db_baseline=None) -> str:
     """Tail drain, run record and snapshot publish — returns the final
@@ -1050,6 +1135,9 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
         _drain_human_commands(adapter, ledger, cfg, result, deadline)
         return
     ack_exclusions = set()
+    # Human commands are local writes and validate against the live ledger. Apply them
+    # before the network collection so a queued confirmation does not wait for the tick.
+    _drain_tick_commands(ledger, cfg, result, deadline)
     _run_stage(result, "fetch", deadline, _stage_fetch,
                adapter, ledger, args, cfg, result, deadline,
                run_id, seed_on, notify_max_age_s, ack_exclusions)
@@ -1064,16 +1152,22 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                      lock_fd, db_baseline):
     """Stage ORDER of one tick after its run row exists: collection,
     jobs, derive, delivery, summaries, semantic, metadata, housekeeping,
-    finish and the health write."""
+    finish, post-finish backup validation and the health write."""
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
     jobs_input_fingerprint = None
+    jobs_input_written = False
     if args.jobs_only:
         import derive_inputs
         jobs_input_fingerprint = derive_inputs.fingerprint(ledger.db)
-    _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
-                      seed_on, notify_max_age_s)
+        with derive_inputs.input_write_probe(ledger.db) as probe:
+            _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                              seed_on, notify_max_age_s)
+            jobs_input_written = probe.wrote_input()
+    else:
+        _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                          seed_on, notify_max_age_s)
 
     # -- derived data ----------------------------------------------
     # jobs-only runs give the realtime LLM slice no budget: the
@@ -1083,7 +1177,8 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
         jobs_data_unchanged = False
         if args.jobs_only:
             import derive_inputs
-            jobs_data_unchanged = jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db)
+            jobs_data_unchanged = (jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db)
+                                   or not jobs_input_written)
         if jobs_data_unchanged:
             result["derive"] = {"skipped": "jobs_data_unchanged"}
             _run_stage(result, "derive", deadline, lambda: result["derive"])
@@ -1132,6 +1227,7 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                         run_lock_fd=lock_fd, db_baseline=db_baseline,
                         required=True)
     assert isinstance(status, str)
+    status = _finish_backup_validation(ledger, result, run_id, status, deadline)
     _require_closed_transaction(ledger, result)
     _write_health(ledger, result, status, run_id=run_id, cfg=cfg)
     _require_closed_transaction(ledger, result)
@@ -1234,6 +1330,8 @@ def _main() -> int:
         if not e.held and e.updated and evidence is not None:
             # only this process's private evidence file, never the DB
             evidence.mark_update_preempted()
+        if not e.held and not e.updated and evidence is not None:
+            evidence.mark_lock_lost()
         if _report_open_transaction(ledger, result):
             return 1
         # The lock could not be safely retaken after LLM transport. Held:

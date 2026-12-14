@@ -54,10 +54,21 @@ def _format_event(ledger, ev) -> tuple[str, list[tuple[str, str]]]:
     return format_event(ledger, ev, _config)
 
 
-def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
-    """Suppress a まとめ配信 turned off before any of it was sent, in either runtime and whether or
-    not the Hermes command exists — dropped like the formatter's StaleSend, never sent late."""
-    if ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg):
+def _drop_turned_off_notice(ledger, ev, cfg, res) -> bool:
+    """Suppress intentionally disabled notices without losing evidence of a possible send."""
+    if ev["kind"] == "periodic_summary":
+        disabled = summary_schedule.turned_off(cfg) and not _has_sent_progress(ev)
+    elif (ev["kind"] in notify_sender.SYSTEM_ALERT_KINDS
+          and _route(ev) == "text" and not isinstance(cfg, mcs_util.UnreadableConfig)):
+        system = cfg.get("notify_system_target")
+        disabled = (system is None or isinstance(system, str) and system.strip() in ("", "off"))
+        if not disabled or not _send_never_began(ev):
+            return False
+        import notify_spool
+        disabled = notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
+    else:
+        disabled = False
+    if not disabled:
         return False
     ledger.outbox_suppress(ev["event_id"])
     res["suppressed"] += 1
@@ -65,7 +76,7 @@ def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
 
 
 def hold_event(ledger, ev, cfg, proven_undelivered=False,
-                reason="delivery_held", rescue=True):
+                reason="delivery_held", rescue=True, detail_code=None):
     """Quarantine an event; for an unsent digest payload, first move
     its still-open member keys into a fresh scheduled digest — a held
     intent stops covering its keys but nothing else would ever
@@ -74,6 +85,8 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
     only when non-delivery is provable: an empty/no-send receipt, or a
     send path that refused before posting (proven_undelivered).
     Borrows ledger without closing it; existing hold/rescue commit boundaries apply."""
+    if detail_code is not None and not (0 < len(detail_code) <= 64 and all(c in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in detail_code)):
+        detail_code = None
     # flush's row predates this attempt. Its current receipt may now
     # contain accepted chunks or an unresolved in-flight send.
     ev = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
@@ -103,6 +116,7 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
                 # would leave both the old intent and the rescue live,
                 # sending the same members twice
                 with ledger.db:
+                    ledger.db.execute("BEGIN IMMEDIATE")
                     if ev["kind"] == "new_messages":
                         # a held new_messages intent strands its ids the
                         # same way — notified_at was already consumed, so
@@ -124,8 +138,12 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
                         "UPDATE notify_outbox SET state='failed',next_try=NULL,"
                         f"{HOLD_PROGRESS_SET},updated_at=? WHERE event_id=?",
                         (reason, time.time(), ev["event_id"]))
+                    if detail_code:
+                        ledger.db.execute(
+                            "UPDATE notify_outbox SET progress=json_set(progress,'$.hold_detail',?) "
+                            "WHERE event_id=?", (detail_code, ev["event_id"]))
                 return
-    ledger.outbox_hold(ev["event_id"], reason)
+    ledger.outbox_hold(ev["event_id"], reason, detail_code=detail_code)
 
 
 class _IntakeSnapshotChanged(Exception):
@@ -680,7 +698,8 @@ def _fail_event(ledger, ev, cfg, res, exc):
         hold_event(ledger, ev, cfg, proven_undelivered=True, reason="send_usage")
         res["failed"] += 1
     elif isinstance(exc, notify_sender.SendUncertain):
-        hold_event(ledger, ev, cfg, reason="send_outcome_unknown", rescue=False)
+        hold_event(ledger, ev, cfg, reason="send_outcome_unknown", rescue=False,
+                   detail_code=getattr(exc, "code", ""))
         res["uncertain"] = res.get("uncertain", 0) + 1
         res["failed"] += 1
     elif isinstance(exc, ValueError):
@@ -698,7 +717,8 @@ def _fail_event(ledger, ev, cfg, res, exc):
         else:
             exhausted = ev["attempts"] >= PRE_SEND_MAX_ATTEMPTS
         if exhausted:
-            hold_event(ledger, ev, cfg, reason="pre_send_failure")
+            hold_event(ledger, ev, cfg, reason="pre_send_failure",
+                       detail_code=getattr(exc, "code", ""))
         else:
             ledger.outbox_mark(ev["event_id"], "failed",
                                retry_in=_retry_backoff(ev["attempts"]))
@@ -771,10 +791,16 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     cfg = _config()
     res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0, "batched": 0,
            "parked": 0}
+    import backup_receipt_notice
+    import notify_spool
+    backup_receipt_notice.enqueue_receipt_handoffs(ledger, notify_spool.data_root(ledger))
     import notify_batch
-    released = 0 if kinds is not None else notify_batch.release_immediate(ledger, cfg, time.time())
+    batch_scan = {}
+    released = 0 if kinds is not None else notify_batch.release_immediate(ledger, cfg, time.time(), telemetry=batch_scan)
     if released:
         res["batch_released"] = released
+    if batch_scan.get("scan_pages"):
+        res["batch_scan_pages"] = batch_scan["scan_pages"]
     if kinds is None and arrivals_after is None and (deadline is None or time.monotonic() < deadline):
         from private_previsit import dispatch_due, prepare_night
         prepare_night(ledger, cfg)
@@ -850,8 +876,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             else:
                 _record_dispatch_outcome(ledger, event, res, outcome)
 
-    # a summary turned off before it was sent is dropped here too, even while nothing else can send
-    due = [e for e in due if not _drop_turned_off_summary(ledger, e, cfg, res)]
+    due = [e for e in due if not _drop_turned_off_notice(ledger, e, cfg, res)]
     if not exe_ok and not any(
             card_route(e)
             or notify_sender.hermes_free(cfg, notify_sender.target(cfg, e["kind"])) for e in due):
@@ -931,7 +956,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             res["failed"] += 1
             continue
         try:
-            aggregate_action, aggregate_event, aggregated_count = notify_ops_aggregation.prepare_update_notice(ledger, ev)
+            aggregate_action, aggregate_event, aggregated_count = notify_ops_aggregation.prepare_operational_notice(ledger, ev)
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc).lower():
                 raise

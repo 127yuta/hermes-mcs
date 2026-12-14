@@ -374,6 +374,42 @@ class _Unit:
         about its own source."""
         return self.scan_input if self.lane == "B" else self.snapshot["source_sig"]
 
+    def _scan_pin(self):
+        """Only the selected source's unfinished checkpoint owns the remaining chunks."""
+        import cloud_profile_contract
+        import extract_llm
+
+        saved = self.saved or {}
+        if saved.get("complete"):
+            return None
+        if saved.get("_provider_contract"):
+            meta = saved["_source_meta"]
+            provider = (meta.get("sent_provider") or saved["_provider_contract"])["backend"]
+        elif "cursor" not in saved and self.mode == "on" and self.cloud_selection is not None:
+            # A fresh scan has no stored row to pin from. Pin it at birth to the provider
+            # this pass selected, so every chunk of the scan shares one scope: a scan that
+            # began unpinned and pinned down once its checkpoint existed could not adopt a
+            # paid answer of its first pass, whose reservation the unpinned scope binds.
+            # A checkpoint that already exists (started before pinning, or locally) keeps
+            # the unpinned scope its paid history is bound to instead. A shadow comparison
+            # is not part of the scan's chunk sequence and is never pinned.
+            provider = self.cloud_selection["provider"]
+        else:
+            return None
+        pin = cloud_profile_contract.route_contract(
+            self.cfg, {"provider": provider}, route="patient_context",
+            purpose="patient_context", root=extract_llm.HOME)
+        if pin is None:
+            raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
+        # The send guard classifies terminal loss for local replacement. Only a
+        # temporary contract wait can be decided before constructing the unit.
+        state = cloud_profile_contract.resolve_contract(
+            self.cfg, pin, route="patient_context", purpose="patient_context", root=extract_llm.HOME)
+        if state.state == "waiting":
+            raise patient_context_refresh_state.Deferred(
+                "patient_context_cloud_deferred:" + (state.reason or state.state))
+        return pin
+
     def cloud_for(self, unit_key, mid=None, *, after_commit=False):
         """A cloud inference unit for ``unit_key`` that sends only while this pass is current."""
         import cloud_inference
@@ -395,7 +431,8 @@ class _Unit:
             message_id=mid, unit_key=unit_key, deadline=self.deadline,
             current=provider_current,
             dispatch=lambda fn, **kw: fn(), owner={"workday_id": self.workday_id, "source_sig": self.unit_sig()},
-            selection=self.cloud_selection, input_binding=self.scan_input if self.lane == "B" else self.cloud_input)
+            selection=self.cloud_selection, input_binding=self.scan_input if self.lane == "B" else self.cloud_input,
+            pin=self._scan_pin() if self.lane == "B" else None)
 
     def guard_provider(self, unit):
         """Run the cloud unit's commit guard; the readiness state is not checked by it."""
@@ -432,11 +469,17 @@ class _Unit:
         An answer from another provider standing in for a stopped one is recorded under the
         route's provider, with the provider that answered beside it, so a switch never makes
         the patient's context stale."""
+        # Keep the original route/producer pair in every part of a resumed scan.
+        if self.lane == "B" and self.saved and not self.saved.get("complete"):
+            meta = self.saved.get("_source_meta", {})
+            if meta.get("sent_provider") == unit.contract and unit.contract is not None:
+                self.saved_route(meta)
+                return
         route_provider = self.snapshot["route"]["provider"]
         stood_in = (isinstance(route_provider, dict)
                     and route_provider.get("backend") != unit.contract.get("backend"))
         patient_context_refresh_state._record_backend(self.meta, patient_context_refresh_state._cloud_provenance(
-            unit.contract, unit.model, self.cloud_selection),
+            unit.contract, unit.model, getattr(unit, "selection", None) or self.cloud_selection),
             provider=route_provider if stood_in else unit.contract,
             sent_provider=unit.contract if stood_in else None)
 
@@ -739,7 +782,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
             return None, {"status": "source_changed", "done": 0, **stats}
         snapshot = hydrated
     frozen_scan_sig = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
-    meta = {"source_sig": snapshot["source_sig"], "workday_id": workday_id}
+    meta = {"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "workday_id": workday_id}
     patient_context_refresh_state._record_backend(meta, patient_context_refresh_state._local_provenance(cfg))
     meta["contract"] = snapshot["contract"]
     if lane == 'A' and source_keys is not None:
@@ -764,7 +807,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     if cloud_settings is not None:
         cloud_selection, errors = cloud_profile_contract.resolve_runtime_profile(
             cfg, route="patient_context", purpose="patient_context",
-            root=extract_llm.HOME, ledger=ledger)
+            root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
         if errors or cloud_selection is None:
             return None, {"status": "deferred", "done": 0,
                           "reason": "patient_context_cloud_deferred:profile_invalid", **stats}

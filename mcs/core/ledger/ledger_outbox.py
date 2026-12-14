@@ -3,28 +3,14 @@ import json
 import time
 
 from mcs_util import loads_dict
-from notify_outbox_contract import INTERACTIVE_KINDS
+from notify_outbox_contract import insert_intent_tx
 
 
 class LedgerOutboxMixin:
     def _outbox_insert(self, kind, project_id, payload, next_try=None,
                        route=None):
-        """In-transaction outbox insert — caller must hold `with self.db`.
-        next_try delays when the drain first picks the event up
-        (scheduled digests); default is immediately."""
-        now = time.time()
-        # eligible kinds are marked 'interactive' at insert; the
-        # interactive flag itself is evaluated at delivery time, so a
-        # kill switch never strands a sealed card pipeline
-        if route not in ("interactive", "text"):
-            route = "interactive" if kind in INTERACTIVE_KINDS else "text"
-        cur = self.db.execute("""
-          INSERT INTO notify_outbox(kind,project_id,payload,state,next_try,
-            route,created_at,updated_at)
-          VALUES(?,?,?,'pending',?,?,?,?)
-        """, (kind, project_id, json.dumps(payload, ensure_ascii=False),
-              next_try if next_try is not None else now, route, now, now))
-        return cur.lastrowid
+        """In-transaction outbox insert — the caller must already hold a write transaction."""
+        return insert_intent_tx(self.db, kind, project_id, payload, next_try, route)
 
     def pending_notify_message_ids(self) -> list[int]:
         """message_ids referenced by unsent notify events — their
@@ -47,18 +33,21 @@ class LedgerOutboxMixin:
     def outbox_add_tx(self, kind: str, project_id: int | None,
                       payload: dict, next_try: float | None = None,
                       route: str | None = None) -> int:
-        """outbox_add's INSERT without the commit — callers holding
-        `with self.db` can land a notification intent in the same
-        transaction as the artifacts that justify it (spec §18.3).
-        next_try delays first pickup (scheduled digests)."""
+        """outbox_add's INSERT without the commit — the caller must already hold
+        an active write transaction so the intent commits or rolls back with the
+        artifacts that justify it (spec §18.3). next_try delays first pickup
+        (scheduled digests)."""
         return self._outbox_insert(kind, project_id, payload, next_try,
                                    route)
 
     def outbox_add(self, kind: str, project_id: int | None, payload: dict,
-                   next_try: float | None = None) -> int:
-        rid = self.outbox_add_tx(kind, project_id, payload, next_try)
-        self.db.commit()
-        return rid
+                   next_try: float | None = None, route: str | None = None) -> int:
+        """Insert a standalone intent as its own transaction, never committing outer work."""
+        if self.db.in_transaction:
+            raise ValueError("outbox_transaction_active")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            return self._outbox_insert(kind, project_id, payload, next_try, route)
 
     def outbox_due(self, limit: int = 20, *, history_fair: bool = False,
                    arrivals_after: int | None = None, interactive_arrivals_only: bool = False) -> list:
@@ -107,10 +96,14 @@ class LedgerOutboxMixin:
                         (payload, time.time(), event_id))
         self.db.commit()
 
-    def outbox_hold(self, event_id: int, reason: str | None = None):
+    def outbox_hold(self, event_id: int, reason: str | None = None,
+                    detail_code: str | None = None):
         """Quarantine an event whose partial-send receipt is unsafe;
-        `reason` is a stable code recorded as progress.hold_reason."""
+        `reason` is a stable code recorded as progress.hold_reason.
+        `detail_code` is a second fixed machine code, never message text."""
         from mcs_queries import HOLD_PROGRESS_SET
+        if detail_code is not None and not (0 < len(detail_code) <= 64 and all(c in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in detail_code)):
+            detail_code = None
         if reason is None:
             self.db.execute(
                 "UPDATE notify_outbox SET state='failed',next_try=NULL,"
@@ -120,6 +113,10 @@ class LedgerOutboxMixin:
                 "UPDATE notify_outbox SET state='failed',next_try=NULL,"
                 f"{HOLD_PROGRESS_SET},updated_at=? WHERE event_id=?",
                 (reason, time.time(), event_id))
+            if detail_code:
+                self.db.execute(
+                    "UPDATE notify_outbox SET progress=json_set(progress,'$.hold_detail',?) "
+                    "WHERE event_id=?", (detail_code, event_id))
         self.db.commit()
 
     def outbox_defer(self, event_id: int, delay: float, commit: bool = True):

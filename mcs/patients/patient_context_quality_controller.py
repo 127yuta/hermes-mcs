@@ -36,7 +36,7 @@ _REPAIR_STOPS = {"held": "repair_evidence_held", "unknown": "repair_slot_unknown
 
 def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim, current,
                               deadline, admit, facts, assessment, threshold, quality_state, *, cloud_mode,
-                              source_keys=None):
+                              quality_route=None, source_keys=None):
     """Stage one repaired selection; the owner must re-audit it before publication.
 
     The caller owns a live patient claim and source-bound quality identity. A
@@ -142,7 +142,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
         ledger.db.execute("BEGIN")
         try:
             captured = patient_context_refresh_sources._quality_capture(ledger.db, pid, extract_llm.load_config(), workday_id,
-                                        repaired, assessment, display_projection, source_keys=source_keys)
+                                        repaired, assessment, display_projection, route=quality_route, source_keys=source_keys)
         except (TypeError, ValueError, KeyError):
             return "held", None
         finally:
@@ -175,7 +175,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             try:
                 captured = patient_context_refresh_sources._quality_capture(
                     ledger.db, pid, extract_llm.load_config(), workday_id, repaired, assessment,
-                    display_projection, source_keys=source_keys)
+                    display_projection, route=quality_route, source_keys=source_keys)
             except (TypeError, ValueError, KeyError):
                 return "held", None
             finally:
@@ -210,7 +210,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
                      "messages": [{"content": prompt}]}
     selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route="patient_context", purpose="quality_repair",
-        root=extract_llm.HOME, ledger=ledger)
+        root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
     if errors or selection is None:
         _note("repair_profile")
         return "deferred", None
@@ -271,7 +271,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     ledger.db.execute("BEGIN")
     try:
         captured = patient_context_refresh_sources._quality_capture(ledger.db, pid, extract_llm.load_config(), workday_id,
-                                    repaired, assessment, display_projection, source_keys=source_keys)
+                                    repaired, assessment, display_projection, route=quality_route, source_keys=source_keys)
     except (TypeError, ValueError, KeyError):
         return "held", None
     finally:
@@ -444,7 +444,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             origin['source_question_format'] = semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
         elif 'source_question_format' in header['meta']:
             origin['source_question_format'] = header['meta']['source_question_format']
-    if header is not None and cloud_mode != 'on':
+    if header is not None and (cloud_mode != 'on' or header['phase'] != 'scanning'):
         # Only the cloud continues a repair it began. A sealing or ready one has no answer left
         # to ask for: it keeps the provider its answers came from, which the parts' reservations
         # prove, and no profile is read.
@@ -457,9 +457,24 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             bind_answers(header['meta']['repair_provider'])
         return _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
                                       claim, current, deadline)
-    selection, errors = cloud_profile_contract.resolve_runtime_profile(
-        cfg, route='patient_context', purpose='quality_repair',
-        root=extract_llm.HOME, ledger=ledger)
+    if header is not None:
+        # Continue the provider that produced the paid parts. Legacy headers
+        # identify it by the original scan contract.
+        producer = header['meta'].get('repair_provider') or header['meta'].get('provider')
+        if not isinstance(producer, dict):
+            return 'held', None
+        pin = cloud_profile_contract.route_contract(
+            cfg, {'provider': producer.get('backend')}, route='patient_context',
+            purpose='quality_repair', root=extract_llm.HOME)
+        state = cloud_profile_contract.resolve_contract(
+            cfg, pin, route='patient_context', purpose='quality_repair', root=extract_llm.HOME)
+        if state.state != 'usable':
+            return 'deferred', None
+        selection, errors = state.selection, []
+    else:
+        selection, errors = cloud_profile_contract.resolve_runtime_profile(
+            cfg, route='patient_context', purpose='quality_repair',
+            root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
     if errors or selection is None:
         _note('repair_profile')
         return 'deferred', None
@@ -927,7 +942,7 @@ def _supersede_unresolved_source_requests(ledger, deadline):
 class _QualityStep:
     """One quality step's inputs, what its stages decide and the live checks they share."""
 
-    def __init__(self, ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc, base_meta, source,
+    def __init__(self, ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc, base_meta, quality_route, source,
                  source_candidate_ref, local_repair=None, local_admit=None, source_rescan_key=None):
         self.ledger = ledger
         self.pid = pid
@@ -941,6 +956,7 @@ class _QualityStep:
         self.local_admit = local_admit
         self.base_doc = base_doc
         self.base_meta = base_meta
+        self.quality_route = quality_route
         self.source = source
         self.source_candidate_ref = source_candidate_ref
         self.source_rescan_key = source_rescan_key
@@ -1073,7 +1089,7 @@ class _QualityStep:
                      if source is not None else
                      patient_context_refresh_sources._quality_capture(
                         reader.db, pid, live, self.workday_id, self.summary, self.assessment, self.display_projection,
-                        source_keys=self.source_keys))
+                        route=self.quality_route, source_keys=self.source_keys))
         if refreshed["identity"] != self.identity:
             return self.refused("identity_changed")
         if source is not None and refreshed["chunks_sig"] != self.initial["chunks_sig"]:
@@ -1221,7 +1237,7 @@ def _quality_scope(st):
     st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
     st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
     st.judge_local = semantic_policy.local_judge(st.scfg)
-    route = patient_context_refresh_state._route(cfg, pid)
+    route = st.quality_route or patient_context_refresh_state._route(cfg, pid)
     # A locally produced artifact (a local fallback or a local route) has optional quality checks.
     local_quality = bool(isinstance(base_meta, dict) and not base_meta.get('provider')
                          and (base_meta.get('route_provider') or not route['provider']))
@@ -1330,7 +1346,7 @@ def _quality_capture(st):
                       if source is not None else
                       patient_context_refresh_sources._quality_capture(
                           ledger.db, pid, cfg, st.workday_id, st.summary, st.assessment, st.display_projection,
-                          source_keys=st.source_keys))
+                          route=st.quality_route, source_keys=st.source_keys))
         if not patient_context_quality_receipts._quality_scope_allowed(ledger.db, pid, cfg, st.initial["sources"]):
             _note("scope_excluded")
             return "deferred", None
@@ -1370,7 +1386,7 @@ def _quality_settled(st):
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
     if st.skip_reason is not None:
-        if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
+        if (patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source') if purpose == 'source' else patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, pid, identity.get('input_key'))):
             return st.skip_blocked_status(), identity
         if purpose == "source":
             # A question still without its answer is not skipped: the source stays out until it is answered.
@@ -1490,7 +1506,7 @@ def _quality_not_evaluated(st, outcome, page_key):
     current = st.current
     reason = semantic_audit.jev_skip_reason(getattr(st.client, "last_error", None))
     if reason is not None:
-        if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
+        if (patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source') if purpose == 'source' else patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, pid, identity.get('input_key'))):
             return st.skip_blocked_status(), identity
         st.skip_reason = reason
         try:
@@ -1533,7 +1549,7 @@ def _quality_outcome(st):
         repair_status, candidate = _quality_repair_candidate(
             ledger, pid, cfg, st.workday_id, st.doc, identity, claim, current, deadline, admit,
             initial["facts"], st.assessment, scfg["match_threshold"], initial["state"],
-            cloud_mode=st.cloud_mode, source_keys=st.source_keys)
+            cloud_mode=st.cloud_mode, quality_route=st.quality_route, source_keys=st.source_keys)
         if repair_status == "candidate":
             return "candidate", {**candidate, "facts": initial["facts"], "state": initial["state"]}
         if repair_status in _REPAIR_STOPS:
@@ -1548,7 +1564,7 @@ def _quality_outcome(st):
 
 
 def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc=None, base_meta=None,
-                  source=None, source_candidate_ref=None, local_repair=None, local_admit=None, source_rescan_key=None):
+                  quality_route=None, source=None, source_candidate_ref=None, local_repair=None, local_admit=None, source_rescan_key=None):
     """Audit one bounded page of the current candidate outside DB and run locks.
 
     ``cloud_mode`` is the cloud mode the caller's unit runs under; a cloud repair is sent only
@@ -1557,7 +1573,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     ``cloud_off``. The stages run in order and the first that returns a result ends the step;
     from the claim on, the claim is released however the step ends."""
     st = _QualityStep(ledger, pid, cfg, workday_id, doc, deadline, admit, cloud_mode=cloud_mode, base_doc=base_doc,
-                      base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref,
+                      base_meta=base_meta, quality_route=quality_route, source=source, source_candidate_ref=source_candidate_ref,
                       local_repair=local_repair, local_admit=local_admit, source_rescan_key=source_rescan_key)
     for stage in (_quality_scope, _quality_skip, _quality_capture):
         stopped = stage(st)

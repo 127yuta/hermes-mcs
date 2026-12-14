@@ -88,7 +88,7 @@ def _local_sources_ready_scoped(db, pid, cfg):
         if semantic_policy.primary_verdicts_consumed(policy) and (db.execute(
                 "SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=? AND message_id=? AND state!='done' LIMIT 1",
                 (semantic_policy.JOB_KIND, pid, root)).fetchone() or semantic_store.reprocess_target_state(
-                    SimpleNamespace(db=db), row, policy, cfg=cfg, deadline=db.scan_until, observe_paused=True) not in ('current', 'current_skipped')):
+                    SimpleNamespace(db=db), row, policy, cfg=cfg, deadline=db.scan_until, observe_paused=True) not in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped')):
             return False
     return (policy['mode'] == 'off' or policy['extract_qc'] != 'annotate'
             or readiness._extraction_qc_ready(db, pid, policy, deadline=db.scan_until + state.COMMIT_MARGIN))
@@ -124,7 +124,9 @@ def _read(db, pid, cfg):
         return observation(stage='inactive', source_sig=signature)
     progress, _ = state._latest(db, state.PROGRESS, pid)
     control_held = paused(db, pid)
-    same_progress = progress.get('source_sig') == signature
+    same_progress = readiness._bound_signature_matches(
+        db, pid, cfg, progress, snapshot,
+        {sources._source_scope(snapshot.get('source_scope')): snapshot})
     held = bool(control_held or same_progress and (progress.get('held') or progress.get('failure')
                 or progress.get('quality_state') == 'held'))
 

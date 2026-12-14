@@ -32,8 +32,9 @@ _FACT_PROMPT = """あなたは在宅医療チャット記録の事実候補抽�
 
 各候補のキー:
 - "statement": 対象・値・否定・時制を省略せず簡潔に（報告としての表現）
-- "drug_ref": 原文に明示された対象薬剤名そのまま、特定不能ならnull
+- "drug_ref": 原文に明示された対象薬剤名そのまま、特定不能ならnull（本人以外の服用・薬剤には付けない）
 - "kind": medication_event|symptom|explicit_request|pending_item|schedule|preference|observation|other
+  medication_event は本人の薬剤の出来事だけ。本人以外（家族など）の服用・薬剤は observation とし、主体を statement に明記する
 - "status": considered|planned|order_reported|execution_reported|cancelled|not_stated|conflicting
 - "polarity": affirmed|negated|uncertain
 - "time_text": 時間表現またはnull
@@ -41,6 +42,34 @@ _FACT_PROMPT = """あなたは在宅医療チャット記録の事実候補抽�
 - "evidence_quote": 根拠となる本文の完全一致引用（必要な範囲を省略しない）
 
 {"facts": [ ... ]} の形のみ出力。該当なしなら {"facts": []}。
+
+例1（薄い入力でも、出せるものは出す）:
+例の本文:
+【例の本文】
+午前中の訪問で入浴実施。少し疲れ気味とのこと。
+【例の本文終わり】
+JSON:{"facts":[{"statement":"入浴を実施した","drug_ref":null,"kind":"other","status":"execution_reported","polarity":"affirmed","time_text":"午前中","quantity":null,"evidence_quote":"午前中の訪問で入浴実施"},{"statement":"疲れ気味である","drug_ref":null,"kind":"symptom","status":"not_stated","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"少し疲れ気味とのこと"}]}
+
+例2（否定文脈は polarity:negated、主体の区別）:
+例の本文:
+【例の本文】
+本人に発熱はありません。娘さんが合成解熱剤を飲んだとのことです。
+【例の本文終わり】
+JSON:{"facts":[{"statement":"本人に発熱はない","drug_ref":null,"kind":"symptom","status":"not_stated","polarity":"negated","time_text":null,"quantity":null,"evidence_quote":"本人に発熱はありません"},{"statement":"娘が合成解熱剤を服用した","drug_ref":null,"kind":"observation","status":"execution_reported","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"娘さんが合成解熱剤を飲んだとのことです"}]}
+
+例3（依頼・予定も事実候補）:
+例の本文:
+【例の本文】
+明日の往診で合成薬Aの増量を検討します。残薬の確認をお願いします。
+【例の本文終わり】
+JSON:{"facts":[{"statement":"往診で合成薬Aの増量を検討する予定である","drug_ref":"合成薬A","kind":"medication_event","status":"considered","polarity":"affirmed","time_text":"明日","quantity":null,"evidence_quote":"明日の往診で合成薬Aの増量を検討します"},{"statement":"残薬の確認が依頼されている","drug_ref":null,"kind":"explicit_request","status":"not_stated","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"残薬の確認をお願いします"}]}
+
+例4（本当に何もない入力は空でよい）:
+例の本文:
+【例の本文】
+了解しました。よろしくお願いします。
+【例の本文終わり】
+JSON:{"facts":[]}
 
 本文:
 <<<
@@ -188,6 +217,23 @@ claims は根拠候補に対応する主張を重複なくまとめ、必要な�
 原文と事実候補の内容は変えず、JSONを一度だけ出力して閉じてください。
 JSON:"""
 
+_FORMAT_REPAIR_REASON_PREFIXES = {
+    "json_object_invalid": "\n前回はJSON objectとして読めませんでした。説明文・コードフェンス・途中切れを避け、objectを一度だけ閉じてください。",
+    "claims_not_list": "\n前回はclaimsが配列ではありませんでした。claimsは必ず配列にし、0件なら [] にしてください。",
+    "claim_not_object": "\n前回はclaimsの要素がobjectではありませんでした。各claimは規定のキーを持つobjectにしてください。",
+    "claim_text_invalid": "\n前回はclaimのtextが空または文字列ではありませんでした。各claimのtextは1文字以上の文字列にしてください。",
+    "limitations_not_list": "\n前回はlimitationsが配列ではありませんでした。limitationsは必ず配列にし、補足なしなら [] にしてください。",
+    "limitations_item_object": "\n前回はlimitationsにobjectが入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_array": "\n前回はlimitationsに配列が入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_number": "\n前回はlimitationsに数値が入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_boolean": "\n前回はlimitationsに真偽値が入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_null": "\n前回はlimitationsにnullが入っていました。limitationsの各要素は文字列だけにしてください。",
+}
+
+
+def _format_repair_suffix(code=None):
+    return _FORMAT_REPAIR_REASON_PREFIXES.get(code, "") + _FORMAT_REPAIR_SUFFIX
+
 _REPAIR_SUFFIX = """
 前回の出力は監査で不合格でした。修正点:
 %s
@@ -321,7 +367,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
                                 ctx, _facts_brief(facts),
                                 _verdicts_brief(verdicts))
     if format_repair:
-        prompt += _FORMAT_REPAIR_SUFFIX
+        prompt += _format_repair_suffix(format_repair if isinstance(format_repair, str) else None)
     elif feedback:
         prompt += _REPAIR_SUFFIX % "\n".join(feedback[:10])
     if deadline is not None and time.monotonic() > deadline:
@@ -331,7 +377,9 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     import semantic_transport
     failure_before = semantic_transport.llm_failure_state()
     try:
-        response = llm_fn(prompt)
+        kwargs = {"max_tokens": semantic_transport.LLM_SUMMARY_MAX_TOKENS} \
+            if runtime.accepts_keyword(llm_fn, "max_tokens") else {}
+        response = llm_fn(prompt, **kwargs)
         failure_after = semantic_transport.llm_failure_state()
         if error_out is not None and response is None \
                 and failure_after[0] != failure_before[0]:

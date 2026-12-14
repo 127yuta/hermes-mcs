@@ -7,21 +7,41 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 import cloud_policy
-from cloud_circuit import ACCOUNT_STOPS
 import provider_registry
 from cloud_usage_accounting import PROVIDERS, PURPOSE_MAX_TOKENS, _price_definition, price_info
 
 
-def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=False):
+def distributed_provider(cfg, key):
+    """The provider ``key`` assigns new work to under ``provider: auto``, or None.
+
+    The assignment is a pure function of the validated ``provider_order`` and the key:
+    keys, stops, caps and circuits decide only whether the assigned provider can serve,
+    never who is assigned, so adding a key or a stop never reassigns anyone."""
+    if key is None:
+        return None
+    configured = cloud_policy.cloud_config(cfg)[0]
+    order = configured["provider_order"]
+    if configured["provider"] != "auto" or len(order) < 2:
+        return None
+    from mcs_util import payload_hash
+    digest = payload_hash(["cloud-provider-distribution/1", key])
+    return order[int(digest[:16], 16) % len(order)]
+
+
+def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=False, distribution_key=None):
     """Resolve one explicit use to a bounded, immutable provider selection.
 
     Ordered selection keeps an unpinned request on its selected provider.
     Its selection remains available for history matching while sends are
     blocked. Already pinned QC requests use resolve_contract independently.
     Under ``provider: auto`` a provider stopped for its account or key
-    (:data:`cloud_circuit.ACCOUNT_STOPS`) yields to the next provider in
+    (:data:`cloud_circuit.ACCOUNT_STOPS`), cooling down its own circuit
+    (:data:`cloud_policy.PROVIDER_CIRCUIT_STOPS`) or over its own spending cap
+    (:data:`cloud_policy.PROVIDER_CAP_STOPS`) yields to the next provider in
     ``provider_order`` whose own contract is usable now; that selection is
-    sent under its provider's pinned contract (:func:`route_contract`)."""
+    sent under its provider's pinned contract (:func:`route_contract`).
+    With ``distribution_key`` the assigned provider (:func:`distributed_provider`)
+    leads the same scan, so different keys spread new work across the providers."""
     settings, errors = cloud_policy.resolve_settings(cfg, root)
     if errors:
         return None, errors
@@ -30,11 +50,19 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     selection, errors = profile_for_settings(cfg, settings, route=route, purpose=purpose)
     if errors or selection is None or ledger is None:
         return selection, errors
+    assigned = distributed_provider(cfg, distribution_key)
+    if assigned is not None and assigned != settings["provider"]:
+        pin = route_contract(cfg, {"provider": assigned}, route=route, purpose=purpose, root=root)
+        if pin is not None:
+            state = resolve_contract(cfg, pin, route=route, purpose=purpose, root=root,
+                                     ledger=ledger, wait=False)
+            if state.state == "usable":
+                return state.selection, []
     reason = (cloud_policy.global_block_reason(ledger, model=selection["model"])
               or cloud_policy.budget_block_reason(
                   ledger, settings, max_tokens=cloud_policy.selection_max_tokens(selection),
                   selection=selection))
-    if reason in ACCOUNT_STOPS:
+    if reason in cloud_policy.FAILOVER_STOPS:
         alternate = _failover_selection(cfg, selection["provider"], route=route, purpose=purpose,
                                         root=root, ledger=ledger)
         if alternate is not None:
@@ -42,7 +70,8 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     return selection, [reason] if reason else []
 
 
-def resolve_runtime_profile(cfg, *, route, purpose, root=None, ledger=None, fallback_on_ordered_block=False):
+def resolve_runtime_profile(cfg, *, route, purpose, root=None, ledger=None, fallback_on_ordered_block=False,
+                            distribution_key=None):
     """Resolve a running unit's profile with the ordered read's plain fallback.
 
     The ordered read keeps new work on one provider and may fail over an
@@ -54,7 +83,7 @@ def resolve_runtime_profile(cfg, *, route, purpose, root=None, ledger=None, fall
     selection reports no errors: its block reason is a waiting state the
     existing callers judge in the send path, not a profile failure."""
     selection, errors = resolve_profile(cfg, route=route, purpose=purpose, root=root,
-                                        ledger=ledger, ordered=True)
+                                        ledger=ledger, ordered=True, distribution_key=distribution_key)
     if selection is not None and not fallback_on_ordered_block:
         return selection, []
     if selection is not None and not errors:
@@ -65,9 +94,9 @@ def resolve_runtime_profile(cfg, *, route, purpose, root=None, ledger=None, fall
     return None, fallback_errors or errors
 
 
-# Only a provider's own account or key stop (ACCOUNT_STOPS), latched or suspected for a while,
-# moves new work to another provider: caps, cooldowns, prices and the owner's stop switch hold
-# every provider alike.
+# Only a provider's own account or key stop (ACCOUNT_STOPS) or its own spending cap
+# (PROVIDER_CAP_STOPS) moves new work to another provider: the shared caps, cooldowns, prices and
+# the owner's stop switch hold every provider alike.
 
 
 def failover_available(cfg, stopped, *, route, purpose, root, ledger) -> bool:
@@ -141,35 +170,6 @@ CONTRACT_FIELDS = ("provider", "model", "effort", "profile", "max_tokens")
 def selection_contract(selection):
     """The contract fields of one selection."""
     return {key: selection[key] for key in CONTRACT_FIELDS}
-
-
-def configured_contract(cfg, *, route):
-    """What the configuration sends ``route`` -> [[provider, {purpose: contract}], ...], or None.
-
-    Every provider the configuration may send to, in preference order, with each
-    purpose's contract (:func:`selection_contract`). Read from the configuration
-    alone: the mode, the keys and the facility review decide whether and to which
-    listed provider a unit sends, never what it sends. None while the cloud block
-    is invalid or the route is unknown."""
-    purposes = dict(_ROUTE_PURPOSES).get(route)
-    settings, errors = cloud_policy.cloud_config(cfg)
-    if purposes is None or errors:
-        return None
-    block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
-    providers = settings["provider_order"] if settings["provider"] == "auto" else [settings["provider"]]
-    if isinstance(block, dict) and "model" in block:
-        # An explicit model is sent only by its own provider (cloud_policy.select_settings).
-        providers = [name for name in providers if name == cloud_policy.model_provider(settings["model"])]
-    contract = []
-    for provider in providers:
-        pin = {}
-        for purpose in purposes:
-            selection, errors = profile_for_settings(cfg, settings, route=route, purpose=purpose, provider=provider)
-            if errors or selection is None:
-                return None
-            pin[purpose] = selection_contract(selection)
-        contract.append([provider, pin])
-    return contract
 
 
 def _contract_config(cfg, provider, root=None, *, wait=True):

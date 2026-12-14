@@ -34,7 +34,7 @@ from bisect import bisect_left
 from collections.abc import Mapping
 from itertools import islice
 
-from .paths import atomic_write, fsync_dir
+from .paths import atomic_write, fsync_dir, fsync_file
 
 PHASES = ("claimed", "begin", "granted", "denied",
           "started", "result", "receipt")
@@ -61,6 +61,11 @@ def card_message_id(records: dict, delivery_id: str) -> str | None:
     return message_ids.get(delivery_id)
 
 
+def valid_timestamp(ts) -> bool:
+    """Whether a journal timestamp can participate in causal ordering."""
+    return type(ts) in (int, float) and (type(ts) is not float or math.isfinite(ts))
+
+
 def primary_results(records: Mapping) -> tuple[dict[str, str | None], set[str]]:
     """Return primary message IDs and deliveries with invalid timestamps.
 
@@ -77,7 +82,7 @@ def primary_results(records: Mapping) -> tuple[dict[str, str | None], set[str]]:
                 or not isinstance(did, str)):
             continue
         ts = row.get("ts", 0)
-        if type(ts) not in (int, float) or (type(ts) is float and not math.isfinite(ts)):
+        if not valid_timestamp(ts):
             invalid.add(did)  # never attach parts to an unorderable outcome
             continue
         key = (ts, order.get(row.get("attempt_id"), 0))
@@ -125,7 +130,7 @@ def append(state_dir: str, worker_id: str, record: dict, *,
             data = b"\n" + data
         handle.write(data)
         handle.flush()
-        os.fsync(handle.fileno())
+        fsync_file(handle.fileno())
     if created:
         # A file fsync alone does not make its new directory entry durable.
         # Losing the journal name must not turn a sent attempt into not_sent.
@@ -393,7 +398,7 @@ class ScanCache:
 def _phase_key(row, order):
     """Causal order of one journal row: its timestamp, scan order only for ties/legacy rows."""
     ts = row.get("ts", 0)
-    if type(ts) not in (int, float) or (type(ts) is float and not math.isfinite(ts)):
+    if not valid_timestamp(ts):
         ts = 0
     return ts, order
 

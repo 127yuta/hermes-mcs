@@ -27,11 +27,16 @@ from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
 import local_chat_homecare as hc
+import local_chat_files
 import local_chat_requests
+import local_chat_closing
+import local_chat_rounds
 import local_chat_stamps
+import local_chat_system
 import local_chat_view
 import local_chat_vocabulary
 import periodic_summary_view
+import homecare_api
 import homecare_catalog
 import homecare_route
 import homecare_store
@@ -79,9 +84,15 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
 # The views of one patient's room; local_chat_view serves the last six through read().
 # Only these fixed, non-clinical MCS read refusals reach the browser; every other one is bad_request.
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
-                        "search_cursor_invalid", "search_query_empty"})
+                        "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
-               "api/ops/request.confirm": local_chat_requests.confirm}
+               "api/ops/request.confirm": local_chat_requests.confirm,
+               "api/ops/round.preview": local_chat_rounds.preview,
+               "api/ops/round.confirm": local_chat_rounds.confirm,
+               "api/ops/closing.preview": local_chat_closing.preview,
+               "api/ops/closing.confirm": local_chat_closing.confirm,
+               "api/ops/external.preview": local_chat_requests.external_preview,
+               "api/ops/external.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
@@ -124,7 +135,7 @@ def _prepare_unix_socket(path):
     path.unlink()
 
 
-def response(snapshot, allowed, route, query):
+def response(snapshot, allowed, route, query, *, homecare_path=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
     text = hc.one_param(params, "q", "")
@@ -132,24 +143,50 @@ def response(snapshot, allowed, route, query):
         raise ValueError("bad_query")
     project = hc.one_param(params, "project")
     message = hc.one_param(params, "message")
+    item = hc.one_param(params, "item")
     section = hc.one_param(params, "section")
     page = int(hc.one_param(params, "page", "0"))
     role = hc.one_param(params, "role", "")
     since = hc.one_param(params, "since")
     sort = hc.one_param(params, "sort", "activity")
     kinds = hc.one_param(params, "kinds")
+    filter_value = hc.one_param(params, "filter", "")
+    station = hc.one_param(params, "station", "")
+    item_id = hc.one_param(params, "id")
+    scope = hc.one_param(params, "scope", "all")
+    actor = hc.one_param(params, "actor", "")
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
+    if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all"             or item_id is not None and route != "item":
+        raise ValueError("bad_arguments")
     since = None if since is None else int(since)
-    if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
+    filters = [part for part in filter_value.split(",") if part]
+    if item is not None and route != "item":
+        raise ValueError("bad_arguments")
+    if route != "patients" and sort != "activity" or kinds is not None and route != "followups" \
+            or (filter_value or station) and route != "patients":
         raise ValueError("bad_arguments")
     if route in ("sections", "drugs"):
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
-    if route in ("summaries", "followups"):
+    if route == "generation":
+        if project is not None or message is not None or cursor or text:
+            raise ValueError("bad_arguments")
+        view = View(snapshot)
+        try:
+            return dict(view.meta)
+        finally:
+            view.close()
+    if route in ("summaries", "followups", "board"):
         if project is not None or message is not None or text:
+            raise ValueError("bad_arguments")
+    elif route == "item":
+        if project is not None or message is not None or text or cursor:
+            raise ValueError("bad_arguments")
+    elif route == "people":
+        if project is not None or message is not None:
             raise ValueError("bad_arguments")
     elif route != "patients":
         if route not in ROOM_ROUTES:
@@ -162,12 +199,46 @@ def response(snapshot, allowed, route, query):
     view = View(snapshot)
     try:
         if route == "patients":
-            return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort)
+            return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
+                                             filters=filters, station=station)
         if route == "followups":
             return local_chat_view.followups(view, allowed, cursor=cursor,
                                              kinds=None if kinds is None else kinds.split(","))
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
+        if route == "board":
+            import patient_board
+            db = homecare_store.connect_readonly(homecare_path) if homecare_path is not None else None
+            try:
+                return patient_board.board(view, allowed, homecare_db=db)
+            finally:
+                if db is not None:
+                    db.close()
+        if route == "item" and item_id is not None:
+            if cursor:
+                raise ValueError("bad_arguments")
+            import followup_items
+            return followup_items.detail(view, allowed, item_id)
+        if route == "item":
+            if not (item and item.isascii() and len(item) == 32
+                    and all(char in "0123456789abcdef" for char in item)):
+                raise ValueError("bad_arguments")
+            row = view.db.execute(
+                "SELECT project_id,message_id FROM followup_items WHERE item_id=?", (item,)).fetchone()
+            if row is None or row["message_id"] is None:
+                raise ValueError("bad_request")
+            local_chat_view.require_project(row["project_id"], allowed)
+            return {"snapshot": view.meta, "project_id": row["project_id"],
+                    "message_id": row["message_id"], "item_id": item}
+        if route == "people":
+            if homecare_path is None:
+                raise ValueError("bad_request")
+            db = homecare_store.connect_readonly(homecare_path)
+            try:
+                import patient_directory
+                return patient_directory.people(view, allowed, db, query=text)
+            finally:
+                db.close()
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -200,10 +271,13 @@ def read_subject(route, query, result=None):
         return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
-    if route == "followups":
+    if route in ("followups", "board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
         return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
+    if route == "item":
+        project = (result or {}).get("project_id") or (result or {}).get("item", {}).get("project_id")
+        return project, [] if project is None else [project], searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
     return project, [] if project is None else [project], searched
@@ -308,6 +382,13 @@ class ChatServer(ThreadingHTTPServer):
         pass
 
 
+def etag_matches(header, etag):
+    """Whether one If-None-Match header matches this strong tag under GET semantics."""
+    if not header:
+        return False
+    return any(part.strip() in ("*", etag, "W/" + etag) for part in header.split(","))
+
+
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
@@ -330,14 +411,20 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' '" + ENROLL_CSP_HASH + "'; "
                          "style-src 'self'; connect-src 'self'; img-src 'self'; "
-                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                         + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self, status, data):
-        self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json")
+    def _json(self, status, data, headers=()):
+        body = json.dumps(data, ensure_ascii=False).encode()
+        if headers:
+            self._send(status, body, "application/json", headers)
+        else:
+            self._send(status, body, "application/json")
 
     def _error(self, status, code):
         """A JSON error carrying one fixed code."""
@@ -462,8 +549,28 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":
             local_chat_requests.receipt(self, query)
+        elif route == "api/ops/round.marks":
+            local_chat_rounds.marks(self, query)
+        elif route == "api/ops/closing.history":
+            local_chat_closing.history(self, query)
+        elif route == "api/ops/closing.carryover":
+            local_chat_closing.carryover(self, query)
+        elif route == "api/ops/statistics.period":
+            local_chat_system.statistics(self, query, period=True)
+        elif route == "api/ops/statistics":
+            local_chat_system.statistics(self, query)
+        elif route == "api/ops/system.status":
+            local_chat_system.status(self, query)
         elif route == "api/requests":
             local_chat_requests.read(self, query)
+        elif route == "api/hc/file":
+            # files have no existence outside the resident mode: a normal launch cannot even probe them
+            if not self.server.tailnet_host:
+                self._send(404)
+            elif self.user is None:
+                self._send(403)
+            else:
+                hc.handle(self, "GET", route[7:], query)
         elif route.startswith("api/hc/"):
             hc.handle(self, "GET", route[7:], query)
         elif route.startswith("api/"):
@@ -482,9 +589,67 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
 
+    def _scoped_allowed(self, route, query, allowed):
+        """The launch scope narrowed to a ledger scope and patient-list assignment filters."""
+        values = parse_qs(query, max_num_fields=10)
+        scope = values.get("scope", ["all"])[0]
+        filter_values = {part for part in values.get("filter", [""])[0].split(",") if part}
+        needs_ledger = scope != "all" or filter_values & {"mine", "unlinked"}
+        if not needs_ledger or route not in ("patients", "followups", "summaries"):
+            return allowed
+        if self.server.homecare is None:
+            raise ValueError("bad_scope")
+        actor_values = values.get("actor", [])
+        actor = self.user and self.user.get("staff_id")
+        assignment_scope = scope == "mine" or "mine" in filter_values
+        if assignment_scope:
+            if actor is None and actor_values and actor_values[0]:
+                # A query parameter never supplies assignment authority. 担当の絞り込みは
+                # 職員セッション本人だけが使える。
+                raise ValueError("bad_scope")
+            if actor_values and actor_values[0] and str(actor) != actor_values[0]:
+                raise ValueError("bad_scope")
+        # ``actor`` is meaningless for home/facility/unit scopes. ローカル画面が選択中の
+        # 操作者IDを添えても、担当者に関係しない範囲の読み取りを拒否しない。
+        projects = None
+        db = homecare_store.connect_readonly(self.server.homecare)
+        try:
+            if scope != "all":
+                params = {"scope": scope}
+                if scope == "mine" and actor is not None:
+                    params["actor"] = str(actor)
+                resolved = homecare_api.read(
+                    db, "scope", params, registry=self.server.homecare_registry,
+                    mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
+                projects = set(resolved["projects"])
+            if "mine" in filter_values:
+                if type(actor) is not int:
+                    raise ValueError("actor_required")
+                resolved = homecare_api.read(
+                    db, "scope", {"scope": "mine", "actor": str(actor)},
+                    registry=self.server.homecare_registry,
+                    mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
+                mine = set(resolved["projects"])
+                projects = mine if projects is None else projects & mine
+            if "unlinked" in filter_values:
+                import homecare_links
+                candidates = {row["project_id"] for row in hc.mcs_patients(self.server.snapshot, allowed)}
+                unlinked = candidates - set(homecare_links.current(db).values())
+                projects = unlinked if projects is None else projects & unlinked
+        finally:
+            db.close()
+        if projects is None:
+            return allowed
+        if allowed is not None:
+            projects &= set(allowed)
+        # Positive ids only: one impossible id keeps the shared SQL scope valid when the ledger scope is empty.
+        return projects or {-1}
+
     def _mcs(self, route, query):
         try:
-            result = response(self.server.snapshot, self.server.allowed, route, query)
+            allowed = self._scoped_allowed(route, query, self.server.allowed)
+            result = response(self.server.snapshot, allowed, route, query,
+                              homecare_path=self.server.homecare)
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:
@@ -505,9 +670,16 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._error(503, "snapshot_unavailable")
         else:
-            # The catalogue routes carry no patient record.
-            if route in ("sections", "drugs") or self._recorded(route, query, result):
-                self._json(200, result)
+            # The catalogue routes and the generation probe carry no patient record.
+            if route in ("sections", "drugs", "generation") or self._recorded(route, query, result):
+                if route == "generation":
+                    etag = '"' + result["generation_id"] + '"'
+                    if etag_matches(self.headers.get("If-None-Match"), etag):
+                        self._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
+                    else:
+                        self._json(200, result, headers=(("ETag", etag),))
+                else:
+                    self._json(200, result)
             else:
                 self._error(503, "access_log_unavailable")
 
@@ -533,6 +705,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         route, _query = found
         if route not in REQUEST_OPS and not route.startswith("api/hc/"):
             self._send(404)
+            return
+        if route == "api/hc/file.upload":
+            local_chat_files.upload(self, _query)
             return
         body = self._read_json()
         if body is _NO_BODY:
