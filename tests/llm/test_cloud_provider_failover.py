@@ -16,7 +16,7 @@ from ledger import Ledger
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
-    now = datetime(2026, 11, 25, 12, tzinfo=cloud_policy.JST).timestamp()
+    now = datetime(2026, 12, 15, 12, tzinfo=cloud_policy.JST).timestamp()
     monkeypatch.setattr(cloud_policy.time, "time", lambda: now)
     for name in ("MCS_ANTHROPIC_API_KEY", "MCS_OPENAI_API_KEY"):
         monkeypatch.delenv(name, raising=False)

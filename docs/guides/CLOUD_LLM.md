@@ -36,11 +36,11 @@ Jevキーの追加は `summary_mode`、`loop_mode`、`extract_qc`、canonicalへ
 
 `mcs setup api-keys` の「1」でキーを非表示入力し、「5」で利用先・優先順位・API別予算を設定できます。
 新規導入・更新後のキー設定でもOpenAIを登録できます。キーは既存の認証情報と同じMCS専用 `.env` に保存します。
-OpenAIの用途別モデル設定は背景抽出・意味解析に `gpt-6-luna`（推論 `medium`）、患者コンテキストに `gpt-6.1-sol`（`medium`）、正式な品質確認で必要になった有限の修復に `gpt-6.1-sol`（`high`）です。個別投稿の抽出と意味解析は既定ではローカルで処理し、終了日時を指定して再開した過去分だけクラウドへ送ります。添付OCRの新規クラウド送信は再開しません。過去のクラウド記録の読み取り・回復も維持します。
+OpenAIの用途別モデル設定は背景抽出・意味解析に `gpt-6-luna`（推論 `medium`）、患者コンテキストに `gpt-6.2-sol`（`medium`）、正式な品質確認で必要になった有限の修復に `gpt-6.2-sol`（`high`）です。以前の既定の `gpt-6.1-sol` は profile `sol-medium`・`sol-high` で選べます。個別投稿の抽出と意味解析は既定ではローカルで処理し、終了日時を指定して再開した過去分だけクラウドへ送ります。添付OCRの新規クラウド送信は再開しません。過去のクラウド記録の読み取り・回復も維持します。
 用途別の最大出力は順に8192・16384・32768トークンで、推論トークンも含みます。既存の明示モデルは保持し、用途別の指定があればその設定を優先します。Anthropicでも用途別profileは常に使われ、profileを設定していない用途は既定値（再抽出・意味解析がHaiku 5.5 medium、患者コンテキスト・品質修復がSonnet 5.5 high）になります。
 OpenAIの用途別設定は施設の `config.json` の `provider_settings.openai`に保持します。`mcs setup api-keys` の利用先設定画面で実効モデルを確認できます。利用先と予算を保存した後、同じ画面でキーの設定を続けられます。別の操作で設定が変わった場合は、画面を開き直してください。
 
-用途別のprofileはCLIでも変更できます。たとえば `cloud-llm providers --patient-context-profile sol-high` はOpenAIの患者コンテキスト用profileを変更します。OpenAIには `--backlog-profile`・`--patient-context-profile`・`--quality-repair-profile` を使い、`--openai-` から始まる同名の引数も使えます。Anthropicには `--anthropic-backlog-profile`・`--anthropic-patient-context-profile`・`--anthropic-quality-repair-profile` を使います。値は各提供元で定義されたprofile名に限ります。
+用途別のprofileはCLIでも変更できます。たとえば `cloud-llm providers --patient-context-profile sol62-high` はOpenAIの患者コンテキスト用profileを変更します。OpenAIには `--backlog-profile`・`--patient-context-profile`・`--quality-repair-profile` を使い、`--openai-` から始まる同名の引数も使えます。Anthropicには `--anthropic-backlog-profile`・`--anthropic-patient-context-profile`・`--anthropic-quality-repair-profile` を使います。値は各提供元で定義されたprofile名に限ります。
 指定しなかった用途・提供元・利用先の選択・予算・キーは保持します。設定画面またはCLIで保存してください。Anthropicの用途別profileは設定がなくても既定値で有効です。profileを設定した場合は指定した用途だけが置き換わり、省略した用途は既存の設定を保ち、設定がない用途だけ既定値を使います。
 患者コンテキストのprofileを変えると、以前クラウドで作成した患者scanは現在の契約と一致しなくなります。対象患者のscanを新しいprofileでやり直すため、その処理に費用がかかります。既存の記録は削除せず、新しい処理にも日額・月額などの費用上限を適用します。
 
@@ -62,7 +62,7 @@ API別の上限と合計上限を同時に適用します。API別上限の合�
 `providers` の出力にも、`budget` と同じ `last_limit_change`・`limits_match_record` を表示します（「件数・費用・対象を制限する」の「上限の変更記録」）。
 OpenAIはResponses APIの標準サービスを使い、応答の保存を `store=false`、プロンプトキャッシュを30分に指定します。
 これは保存契約やデータ保持条件を保証する設定ではありません。利用先の条件を確認してください。
-OpenAIの料金はモデルごとの版を記録し、LunaとSolの使用額を同じOpenAI予算と合計上限に算入します。価格の確認日と再確認期限は各モデルの料金定義で管理します。出典は[Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)と[Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol)の公式資料です。
+OpenAIの料金はモデルごとの版を記録し、Luna・Sol 6.1・Sol 6.2の使用額を同じOpenAI予算と合計上限に算入します。価格の確認日と再確認期限は各モデルの料金定義で管理します。出典は[Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)と[Sol 6.1](https://developers.openai.com/api/docs/models/gpt-6.1-sol)・[Sol 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-sol)の公式資料です。
 入力・キャッシュ読取り・キャッシュ書込み・出力を数え、料金や使用量を検証できない応答は最大予約額を保持して送信を止めます。
 料金表の再確認期限を過ぎたモデルでは、新しいクラウド送信を止めます。患者コンテキストの作成・更新などの処理はローカルで継続します。公式料金を確認した更新版を適用するだけで送信を再開します。
 
@@ -267,7 +267,7 @@ HTTPの応答があった試行は、エラーでも予約額のまま計上し�
 `cloud-llm plan`・`estimate` の試算はプロンプトキャッシュの割引を考慮しない上限側の値です。
 このため表示額は実際の請求額と一致するとは限りません。月額上限に近い場合は保守的な予約によって送信が先に止まります。
 予約時は月単位の集計を保持し、新たに追加された利用記録を読み取って更新します。月額上限を設定していない場合も同じ方式です。集計済みの記録の変化を検知した場合は、集計を作り直します。
-料金表は2026-11-24に公式料金で再確認し、次の確認期限は2026-12-24です（`claude-haiku-5-5`・`claude-sonnet-5-5`・`gpt-6-luna`・`gpt-6.1-sol`）。期限までに公式料金を再確認し、検証済みの料金表へ更新する必要があります。期限切れ・未知の料金条件では送信を止めます。期限の7日前から、キーを登録して利用中の提供元について `mcs_setup.py doctor` が再確認期限を予告します（用途ごとの設定で使うモデルのうち、最も早く期限を迎えるもの）。
+料金表は2026-11-24に公式料金で再確認し、次の確認期限は2026-12-24です（`claude-haiku-5-5`・`claude-sonnet-5-5`・`gpt-6-luna`・`gpt-6.1-sol`。`gpt-6.2-sol` は2026-12-14に確認し、期限は2027-01-13です）。期限までに公式料金を再確認し、検証済みの料金表へ更新する必要があります。期限切れ・未知の料金条件では送信を止めます。期限の7日前から、キーを登録して利用中の提供元について `mcs_setup.py doctor` が再確認期限を予告します（用途ごとの設定で使うモデルのうち、最も早く期限を迎えるもの）。
 AnthropicとOpenAIの利用記録は62日、Jevの利用記録は7日保持します。修復・添付OCR・現行の患者コンテキストが参照している利用記録は、参照が残る間は62日を超えても残します。
 `cloud-llm plan`・`estimate` の `source_repair_evidence_holds` には、原典修復の保留に関わる記録の件数が出ます。IDは出しません。
 `unattributable_accounting_rows` が1以上なら、利用記録の構造が壊れているため、すべての患者で原典修復の結果を採用しません。

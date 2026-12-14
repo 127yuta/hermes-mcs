@@ -136,7 +136,7 @@ def test_qc_proof_replays_after_atomic_replacement(routed, monkeypatch, tmp_path
     assert isinstance(result, dict)
     assert states == ["pending", "started", "completed"]
     assert [(model, effort) for model, effort, _ in sends] == [
-        ("gpt-6-luna", "medium"), ("gpt-6.1-sol", "high")]
+        ("gpt-6-luna", "medium"), ("gpt-6.2-sol", "high")]
     assert "頭痛" in sends[0][2] and "裏付けがありません" in sends[0][2]
     for _, _, prompt in sends:
         assert ("薬剤抽出の確認:" in prompt) == (contract_kind == "medication")
