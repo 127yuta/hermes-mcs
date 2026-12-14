@@ -460,9 +460,9 @@ def apply_plan(repo, report):
     # Verification happened against refs fetched from origin's fetch URL,
     # but ``git push origin`` uses the push URL — a divergent pushurl would
     # delete branches in a repository nothing verified.
-    push_url = git(repo, "remote", "get-url", "--push", "origin").strip()
+    push_urls = git(repo, "remote", "get-url", "--push", "--all", "origin").splitlines()
     fetch_url = git(repo, "remote", "get-url", "origin").strip()
-    push_matches_fetch = bool(push_url) and push_url == fetch_url
+    push_matches_fetch = bool(fetch_url) and push_urls == [fetch_url]
     for item in report["remote_deletions"]:
         if not push_matches_fetch:
             done.append(f"remote skipped (push 先が fetch 先と違う): {item['branch']}")

@@ -558,3 +558,20 @@ def test_divergent_push_url_blocks_remote_deletion(repo, monkeypatch):
     done = consolidate_local.apply_plan(str(repo), report)
     assert any("push 先" in line and "merged-pr" in line for line in done)
     assert _git(repo, "ls-remote", "--heads", "origin", "merged-pr")
+
+
+def test_second_divergent_push_url_also_blocks_remote_deletion(repo, monkeypatch):
+    # 最初の push 先が一致していても、2番目が分岐していれば削除しない
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"merged-pr": "MERGED"})
+    _git(repo, "checkout", "-q", "-b", "merged-pr")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "push", "-q", "origin", "merged-pr")
+    _git(repo, "branch", "-D", "merged-pr")
+    report = consolidate_local.plan(str(repo))
+    assert any(d["branch"] == "merged-pr" for d in report["remote_deletions"])
+    fetch = _git(repo, "remote", "get-url", "origin")
+    _git(repo, "remote", "set-url", "--push", "origin", fetch)
+    _git(repo, "remote", "set-url", "--add", "--push", "origin", "git@github.com:someone-else/other.git")
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("push 先" in line and "merged-pr" in line for line in done)
+    assert _git(repo, "ls-remote", "--heads", "origin", "merged-pr")
