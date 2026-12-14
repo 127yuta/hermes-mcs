@@ -70,7 +70,9 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     monkeypatch.setattr(updater, "_postcheck", lambda *a: [])
     monkeypatch.setattr(update_recovery, '_postcheck', updater._postcheck)
     monkeypatch.setattr(update_runtime_migration, '_postcheck', updater._postcheck)
-    monkeypatch.setattr(updater, "_enqueue_notice", lambda *a, **k: True)
+    events = []
+    monkeypatch.setattr(updater, "_enqueue_notice",
+                        lambda *a, **k: events.append(("notice", k.get("notice_code"))) or True)
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_cli, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_recovery, '_enqueue_notice', updater._enqueue_notice)
@@ -83,12 +85,13 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     state["stages"] = []
     restarts, memberships = [], []
 
-    def restart(cfg):
+    def restart(cfg, **_):
         # The decision survives popping the entry, and durable bookkeeping
         # must precede a restart that could terminate this caller.
         persisted = updater.journal_store.load_state(updater.STATE_PATH)
         assert persisted["applied"] == []
         assert persisted["executed"]["rollback-id"]["result"] == "rolled_back"
+        events.append(("restart", None))
         restarts.append(True)
 
     monkeypatch.setattr(updater, "restart_gateway", restart)
@@ -111,6 +114,12 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     assert updater.journal_store.load_state(updater.STATE_PATH)["applied"] == []
     assert restarts == [True]
     assert memberships == [desired]
+    # the completion notice must be queued before the restart's handoff
+    # flush, or it misses the pre-restart delivery it was meant to ride
+    expected = "recovery_completed" if interrupted else "rolled_back"
+    notice_at = next(i for i, (kind, code) in enumerate(events) if code == expected)
+    restart_at = next(i for i, (kind, _) in enumerate(events) if kind == "restart")
+    assert notice_at < restart_at
 
 
 @pytest.mark.parametrize(("script", "evidence", "removed"), [

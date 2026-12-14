@@ -1195,9 +1195,9 @@ def rollback(command_id: str | None = None) -> int:
             journal_store.save_state(STATE_PATH, state)
             journal_open = False
             # gateway restart AFTER the durable save (self-deadlock)
-            restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
             _enqueue_notice(f"[MCS] ロールバックしました: "
                             f"{entry.get('tag')} → {prev[:12]}", notice_code="rolled_back")
+            restart_services(mcs_util.load_config(), entry.get("plugin_changed"), notice_handoff=True)
             return 0
         except Exception as e:
             if consent_hold:
