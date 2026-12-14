@@ -180,14 +180,26 @@ def test_unknown_pr_state_blocks_every_branch_deletion(repo, monkeypatch):
     assert any("PR の状態を確認できない" in line for line in report["kept"])
 
 
+def _pr_row(branch, state, number, owner="octo", repo="hermes-mcs"):
+    return {"headRefName": branch, "state": state, "number": number,
+            "headRepository": {"name": repo}, "headRepositoryOwner": {"login": owner}}
+
+
+def _as_github(monkeypatch, owner="octo", repo="hermes-mcs"):
+    monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
+                        lambda repo_: (owner, repo))
+
+
 def test_pr_list_at_cap_is_treated_as_unknown(repo, monkeypatch):
-    rows = [{"headRefName": f"br-{i}", "state": "CLOSED"} for i in range(consolidate_local.PR_LIST_LIMIT)]
+    _as_github(monkeypatch)
+    rows = [_pr_row(f"br-{i}", "CLOSED", i) for i in range(consolidate_local.PR_LIST_LIMIT)]
     monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) is None
 
 
 def test_pr_list_under_cap_is_used(repo, monkeypatch):
-    rows = [{"headRefName": "feature-x", "state": "OPEN"}]
+    _as_github(monkeypatch)
+    rows = [_pr_row("feature-x", "OPEN", 1)]
     monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) == {"feature-x": "OPEN"}
 
@@ -353,18 +365,34 @@ def test_dirty_worktree_is_kept(repo):
 
 
 
-def test_cross_repository_rows_are_dropped(repo, monkeypatch):
-    rows = [{"headRefName": "feature-x", "state": "OPEN", "isCrossRepository": True}]
+def test_rows_from_other_repositories_are_dropped(repo, monkeypatch):
+    _as_github(monkeypatch)
+    rows = [_pr_row("feature-x", "OPEN", 1, owner="someone-else")]
     monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) == {}
 
 
+def test_fork_pr_headed_in_origin_still_protects(repo, monkeypatch):
+    # gh の既定先が upstream、origin が自分の fork でも、送り元が origin の
+    # open PR は保護しなければならない（isCrossRepository は関係ない）
+    _as_github(monkeypatch, owner="alice", repo="hermes-mcs")
+    rows = [_pr_row("fix-feed", "OPEN", 1, owner="alice", repo="hermes-mcs")]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "OPEN"}
+
+
+def test_unidentifiable_origin_reads_as_unknown(repo, monkeypatch):
+    # テスト fixture の origin はローカルパスで GitHub リモートに見えない
+    rows = [_pr_row("feature-x", "OPEN", 1)]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) is None
+
+
 def test_open_state_wins_over_merged_regardless_of_order(repo, monkeypatch):
+    _as_github(monkeypatch)
     for rows in (
-        [{"headRefName": "br", "state": "MERGED", "isCrossRepository": False},
-         {"headRefName": "br", "state": "OPEN", "isCrossRepository": False}],
-        [{"headRefName": "br", "state": "OPEN", "isCrossRepository": False},
-         {"headRefName": "br", "state": "MERGED", "isCrossRepository": False}],
+        [_pr_row("br", "MERGED", 1), _pr_row("br", "OPEN", 2)],
+        [_pr_row("br", "OPEN", 2), _pr_row("br", "MERGED", 1)],
     ):
         monkeypatch.setattr(consolidate_local, "run", lambda repo, argv, rows=rows: json.dumps(rows))
         assert _REAL_PR_STATES(str(repo)) == {"br": "OPEN"}
@@ -393,3 +421,31 @@ def test_apply_skips_every_deletion_when_gh_cannot_answer(repo, monkeypatch):
     done = consolidate_local.apply_plan(str(repo), report)
     assert any("skipped" in line and "doomed" in line for line in done)
     assert "doomed" in consolidate_local.refs(str(repo), "heads")
+
+
+def test_newer_closed_beats_older_merged(repo, monkeypatch):
+    _as_github(monkeypatch)
+    for rows in (
+        [_pr_row("br", "MERGED", 100), _pr_row("br", "CLOSED", 120)],
+        [_pr_row("br", "CLOSED", 120), _pr_row("br", "MERGED", 100)],
+    ):
+        monkeypatch.setattr(consolidate_local, "run", lambda repo, argv, rows=rows: json.dumps(rows))
+        assert _REAL_PR_STATES(str(repo)) == {"br": "CLOSED"}
+
+
+def test_closed_unmerged_reuse_does_not_license_remote_deletion(repo, monkeypatch):
+    # マージ済み PR #100 のあと同じ名前を再利用し、PR #120 を未マージで閉じた
+    # ブランチは、先端が main に含まれていてもリモート削除の対象にしない
+    monkeypatch.setattr(consolidate_local, "pr_states",
+                        lambda repo: {"fix-feed": "CLOSED"})
+    _git(repo, "push", "-q", "origin", "main:refs/heads/fix-feed")
+    report = consolidate_local.plan(str(repo))
+    assert not any(d["branch"] == "fix-feed" for d in report["remote_deletions"])
+
+
+def test_open_wins_even_when_older(repo, monkeypatch):
+    # open は番号に関係なく常に保護する（古い open + 新しい merged でも）
+    _as_github(monkeypatch)
+    rows = [_pr_row("br", "OPEN", 100), _pr_row("br", "MERGED", 120)]
+    monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
+    assert _REAL_PR_STATES(str(repo)) == {"br": "OPEN"}

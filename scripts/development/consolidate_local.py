@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -133,40 +134,74 @@ def unique_subjects(repo, tip, base="origin/main", limit=5):
     return git(repo, "log", f"{base}..{tip}", "--format=%h %s").splitlines()[:limit]
 
 
-# Lower rank wins when several pull requests share one head branch name:
-# an open pull request must never be masked by a merged or closed sibling.
-_PR_STATE_RANK = {"OPEN": 0, "MERGED": 1, "CLOSED": 2}
+def gh_repo_coordinates(repo):
+    """Lowercased (owner, name) of the origin remote; ``None`` when it is not a GitHub remote."""
+    url = git(repo, "remote", "get-url", "origin").strip()
+    m = re.match(r"(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)([^/]+)/([^/]+?)(?:\.git)?/?$", url)
+    if not m:
+        return None
+    return m.group(1).lower(), m.group(2).lower()
 
 
 def pr_states(repo):
     """branch -> 'OPEN'/'MERGED'/'CLOSED' via gh; ``None`` when gh cannot answer.
 
     A missing or unauthenticated gh must not read as "no open PRs": the caller
-    then skips every deletion the PR state protects. Cross-repository rows are
-    dropped: a fork's head branch is not a ref of this repository, so its pull
-    request neither protects nor unprotects anything here. When several pull
-    requests share a branch name, the most protective state (OPEN) wins
-    regardless of listing order.
+    then skips every deletion the PR state protects. Deletions target branches
+    that live in ``origin``, so only pull requests whose head repository *is*
+    origin count either way: an internal pull request of the upstream gh
+    resolves to, or a pull request from somebody else's fork, says nothing
+    about origin's same-named branches — but a pull request opened *from*
+    origin (the fork workflow, where gh defaults to the upstream) must still
+    protect. When origin cannot be identified as a GitHub remote the
+    attribution is impossible, and the whole inventory reads as unknown.
+    Rows whose head repository was deleted cannot protect anything either.
+
+    An open pull request always protects its branch. Otherwise the newest
+    pull request decides: reusing a branch name after a merge must not let
+    the old MERGED row license deletion when the latest pull request was
+    closed unmerged.
     """
     out = run(repo, ["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIST_LIMIT),
-                     "--json", "headRefName,state,isCrossRepository"])
+                     "--json", "headRefName,state,number,headRepository,headRepositoryOwner"])
     if not out.strip():
         return None
-    states = {}
     try:
         rows = json.loads(out)
-        for pr in rows:
-            if pr.get("isCrossRepository"):
-                continue
-            branch, state = pr["headRefName"], pr["state"]
-            if _PR_STATE_RANK.get(state, 9) < _PR_STATE_RANK.get(states.get(branch), 9):
-                states[branch] = state
-    except (json.JSONDecodeError, TypeError, AttributeError):
+        if type(rows) is not list:
+            return None
+        required = ("headRefName", "state", "number", "headRepository", "headRepositoryOwner")
+        if rows and any(type(pr) is not dict or any(key not in pr for key in required)
+                        or type(pr["headRepository"]) not in (dict, type(None))
+                        or type(pr["headRepositoryOwner"]) not in (dict, type(None)) for pr in rows):
+            # a shape gh did not document cannot be attributed safely
+            return None
+    except (json.JSONDecodeError, TypeError):
         return None
-    if type(rows) is list and len(rows) >= PR_LIST_LIMIT:
+    if len(rows) >= PR_LIST_LIMIT:
         # hitting the cap means unlisted pull requests may exist; treat the
         # inventory as unknown rather than as "no open PRs"
         return None
+    if not rows:
+        return {}
+    origin_repo = gh_repo_coordinates(repo)
+    if origin_repo is None:
+        return None
+    per_branch = {}
+    for pr in rows:
+        head_repo, head_owner = pr.get("headRepository"), pr.get("headRepositoryOwner")
+        if head_repo is None or head_owner is None:
+            continue
+        coords = (head_owner.get("login", "").lower(), head_repo.get("name", "").lower())
+        if coords != origin_repo:
+            continue
+        per_branch.setdefault(pr["headRefName"], []).append(pr)
+    states = {}
+    for branch, prs in per_branch.items():
+        if any(pr["state"] == "OPEN" for pr in prs):
+            states[branch] = "OPEN"
+        else:
+            states[branch] = max(prs, key=lambda pr: pr.get("number") or 0)["state"]
     return states
 
 
