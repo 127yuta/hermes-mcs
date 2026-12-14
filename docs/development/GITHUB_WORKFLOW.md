@@ -80,6 +80,16 @@ main に1本入るたびに、開いているすべての PR へ main が取り�
 [pydevtools: Parallel AI coding agents](https://pydevtools.com/handbook/how-to/how-to-run-parallel-ai-coding-agents-on-a-python-project/)（エージェントごとに worktree とブランチを分け、マージ後に片付ける）。2026-11-17確認。
 グループは統合を遅らせる仕組みなので、期間と規模の上限と、main の自動取り込みで衝突を早めに小さく見つけることを前提にしています。
 
+## ローカルとリモートの定期統合（consolidation）
+
+作業ごとに作った worktree とブランチは、マージ後に残ると台帳として機能しなくなります。どのブランチが生きているか分からなくなり、ローカルだけに存在する修正（未 push・未 PR）が一台の Mac に埋もれます。そこで、次の統合を定期的に行います。
+
+1. **マージ可能な PR を main へ集約する**: 開いている PR の `merge-gate` とレビューの状態を見て、マージできるものを head を固定してマージします。マージの作法（`merge-ready` の確認・`--match-head-commit`・迂回しない）は `AUTOMATION.md` のとおりで、この統合はその確認を省略する理由にしません。1件マージすると main-sync がほかの PR へ main を取り込んで CI がやり直しになるため、連続して進めるときは直列になることを前提にします。
+2. **不要になった worktree とブランチを削除する**: `python3 scripts/development/consolidate_local.py` で、マージ済みで残っている worktree・ローカルブランチ・リモートブランチの候補を洗い、必要なら `--apply` で片付けます。スクリプトは既定で dry run で、削除は「内容が `origin/main` にすべて入っている」ものだけに限り、未コミットの変更・open PR のブランチ・`release/`・`group/`・セッション管理（`.t3/`）の worktree は触りません。
+3. **ローカルとリモートを同期する**: 同じスクリプトが、ローカルの `main` が `origin/main` に純粋に遅れているときだけ fast-forward し、進んでいる（未 push の commit がある）ときはその commit を報告します。未 push の作業は報告を受けて push し PR を開き、reset で消すことはしません。
+
+ローカルだけに残っている作業を見つけたら、そのままにせず push して PR にします。意図的に保留したものか分からないときは、PR の本文にその旨を書いて所有者が close できる形にします。
+
 ## 補助PR・検証結果の管理
 
 - 上流PRのbranchをbaseにする補助PRは、上流番号、基準head、取り込み順を記載します。上流PRには `Related: #番号` を使い、誤って閉じるおそれのある `Closes/Fixes #PR番号` は使いません。
