@@ -5,7 +5,7 @@
   "upgrade": "追加操作は不要です。",
   "details": [
     "merge-gate の skip 判定は ci/ci_scope.py の is_doc_path と同じ文書集合（ルートの *.md と LICENSE*、docs/** の .md・.png・.svg・.jpg・.jpeg、changes/**、.github/ISSUE_TEMPLATE/**）を使う。文書の削除・改名は従来どおり full CI を要求する。",
-    "自動マージの条件は狭いまま変えない。docs/specs・changes/・エージェント指示文・画像だけのPRは、skip が証拠として認められても人がマージする。",
+    "自動マージの条件は狭いまま変えず、文書だけのPRがその基準を外れるときは「要人間承認」として merge-ready を成功にしない。docs/specs・changes/・LICENSE・jpg 画像だけのPRは、skip が証拠として認められても Dots の承認だけではマージされず、人が確かめてマージする。コードと混ざったPRは従来どおりの経路。",
     "full-ci ラベルを付けたPRでは、以前の docs scope run の skip を証拠にしない従来の動作を維持する。"
   ],
   "refs": [

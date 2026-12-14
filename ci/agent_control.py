@@ -526,6 +526,13 @@ def decide_gate(pr, check_runs, files, behind_by, automation_enabled, ci_conclus
     if pr.get("draft") and state == "success":
         state, notes = "pending", ["下書きのため判定保留"]
     reasons = human_reasons(files)
+    # A pull request made only of CI-scope documents that misses the narrow auto-merge
+    # bar (specs, change records, images, LICENSE) passes the gate on legitimately
+    # skipped lanes, but a person verifies and merges it: otherwise the merge-ready
+    # sweep would take Dots' approval alone. Mixed pull requests are unaffected -
+    # their code or data files already keep them out of both document sets.
+    if docs_set_only(files) and not docs_only(files):
+        reasons.append("仕様・変更記録などの文書だけの変更")
     pin_bump = actions_pin_bump(files, author)
     if pin_bump:
         reasons = [r for r in reasons if not r.startswith("保護対象の変更")]

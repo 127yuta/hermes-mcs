@@ -81,6 +81,7 @@ push・ブランチ・PR・ラベルの変更はしません。使うトーク�
 - `.github/`・`ci/`・`scripts/`・`Makefile`・`pyproject.toml`・`conftest.py`・`CLAUDE.md`・`AGENTS.md`・`SECURITY.md`
 - `hermes_plugin/`・`adapters/`・`lineworks_adapter/`・`mcs_standalone/`・`deployment/`
 - テストファイルの削除・改名、skip・xfail の追加、テスト関数の純減
+- docs 集合だけの変更のうち、自動マージの基準を満たさないもの（`docs/specs/`・`changes/`・`LICENSE`・jpg・jpeg の画像だけのPR）。merge-gate は省略された lane の skip を証拠に合格になりますが、`merge-ready` は成功せず、Dots の承認だけではマージされません。生成物の根拠や仕様は人が確かめるためです
 
 PR に足されたワークフローは、GitHub Actions 名義で `merge-gate` を書けます。そのため `merge-gate` が緑でも、`.github/` を含む PR は差分を見て判断してください。
 

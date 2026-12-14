@@ -142,9 +142,32 @@ def test_data_files_under_docs_do_not_count_skips():
 ])
 def test_ci_docs_set_files_beyond_plain_documents_merge_by_a_person(path):
     runs = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
-    plan = ac.decide_gate(_pr(), runs, [_file(path)], 0, True)
+    pr = _pr()
+    plan = ac.decide_gate(pr, runs, [_file(path)], 0, True)
+    # the gate passes on the legitimately skipped lanes, but a person merges:
+    # the merge-ready sweep must not take Dots' approval alone for these
     assert plan["state"] == "success"
+    assert plan["human_reasons"]
+    assert "要人間承認" in plan["description"]
     assert not plan["auto_merge_eligible"]
+    approved = {"passed": True, "state": "APPROVED", "source": "dots"}
+    assert ac.merge_ready(pr, plan, 0, approved)[0] == "failure"
+
+
+def test_plain_documents_stay_merge_ready_with_approval():
+    runs = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    pr = _pr()
+    plan = ac.decide_gate(pr, runs, DOC, 0, True)
+    assert plan["state"] == "success" and not plan["human_reasons"]
+    approved = {"passed": True, "state": "APPROVED", "source": "dots"}
+    assert ac.merge_ready(pr, plan, 0, approved)[0] == "success"
+
+
+def test_specs_riding_along_code_keep_the_normal_automation_path():
+    pr = _pr()
+    files = [_file("docs/specs/patient-context.md"), _file("mcs/core/ledger.py")]
+    plan = ac.decide_gate(pr, _green(), files, 0, True)
+    assert plan["state"] == "success" and not plan["human_reasons"]
 
 
 def test_full_ci_matrix_legs_replace_a_stale_bare_macos_skip():
