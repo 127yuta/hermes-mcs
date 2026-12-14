@@ -555,6 +555,53 @@ def test_a_predistribution_answer_is_adopted_by_the_unit_its_key_now_assigns(wor
     assert len(anthropic_calls) == 1 and not openai_calls
 
 
+def test_pinned_history_outranks_an_explicit_caller_pin(world, monkeypatch):
+    """A caller pin says where new sends go; the paid reservation is what the unit already
+    is. A unit constructed with a pin that names another provider adopts the pin its paid
+    work was written under instead -- its answer stays recoverable, no second bill."""
+    import cloud_inference  # noqa: F401  (harness patches it)
+    db, cfg, key, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    first = unit()
+    assert first.pin is not None and first.selection["provider"] == "openai"
+    response = first("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert response["status"] == 200 and len(openai_calls) == 1
+    wrong_pin = cloud_profile_contract.route_contract(
+        cfg, {"provider": "anthropic"}, route="reextract", purpose="backlog",
+        root=cloud_inference.HOME)
+    assert wrong_pin is not None
+    resumed = cloud_inference.CloudInferenceUnit(db, cfg, route="reextract", project_id=1,
+        unit_key=key, deadline=time.monotonic() + 60, current=lambda: True,
+        dispatch=lambda fn, **_kw: fn(), input_binding="synthetic-input", pin=wrong_pin)
+    assert resumed.pin is not None and resumed.selection["provider"] == "openai"
+    answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert answer["reused_response"] is True and len(openai_calls) == 1 and not anthropic_calls
+
+
+def test_unpinned_history_drops_an_explicit_caller_pin(world, monkeypatch):
+    """Paid work written under the unpinned scope keeps that scope even when the caller
+    pins the unit: pinning it now would rebind the input and close the answer's recovery."""
+    import cloud_inference  # noqa: F401  (harness patches it)
+    db, cfg, key, unit, anthropic_calls, openai_calls = _cloud_harness(world, monkeypatch)
+    state = {"distribute": False}
+    real = cloud_profile_contract.distributed_provider
+    monkeypatch.setattr(cloud_profile_contract, "distributed_provider",
+                        lambda cfg_, key_: real(cfg_, key_) if state["distribute"] else None)
+    first = unit()
+    assert first.pin is None and first.selection["provider"] == "anthropic"
+    response = first("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert response["status"] == 200 and len(anthropic_calls) == 1
+    caller_pin = cloud_profile_contract.route_contract(
+        cfg, {"provider": "anthropic"}, route="reextract", purpose="backlog",
+        root=cloud_inference.HOME)
+    assert caller_pin is not None
+    resumed = cloud_inference.CloudInferenceUnit(db, cfg, route="reextract", project_id=1,
+        unit_key=key, deadline=time.monotonic() + 60, current=lambda: True,
+        dispatch=lambda fn, **_kw: fn(), input_binding="synthetic-input", pin=caller_pin)
+    assert resumed.pin is None
+    answer = resumed("synthetic prompt", deadline=time.monotonic() + 60, max_tokens=100)
+    assert answer["reused_response"] is True and len(anthropic_calls) == 1 and not openai_calls
+
+
 def test_a_distributed_answer_is_adopted_while_its_provider_is_stopped(world, monkeypatch):
     """A unit whose provider answered before a transient stop resumes the contract its paid
     work belongs to: it still adopts the answer instead of failing over or re-buying."""

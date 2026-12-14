@@ -321,21 +321,26 @@ class CloudInferenceUnit:
             return cloud_profile_contract.answer_current(load_config(), contract, route=route,
                                                          purpose=purpose, root=HOME)
         self._answer_current = answer_current
+        history = None
+        if input_binding is not None and ledger is not None and purpose != "quality_repair":
+            # Caller selections describe new work. A matching reservation takes precedence
+            # even when the caller has already distributed the unit -- and over a caller's
+            # pin: a pin says where new sends go, the reservation is the paid evidence of
+            # what this unit already is, and only matching its scope keeps its answers
+            # recoverable.
+            history = dispatch(lambda: _history_shape(
+                ledger, cfg, route=route, purpose=purpose, project_id=project_id,
+                unit_key=unit_key, message_id=message_id, owner=owner,
+                raw_binding=input_binding), result=True)
+        if history is not None and history[0] == "pinned":
+            pin = history[1]
+        elif history is not None:
+            pin = None   # paid unpinned work keeps the scope its answers are bound to
         if pin is None:
             settings = resolve_cloud_settings(cfg)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
-            history = None
-            if input_binding is not None and ledger is not None and purpose != "quality_repair":
-                # Caller selections describe new work. A matching reservation takes
-                # precedence even when the caller has already distributed the unit.
-                history = dispatch(lambda: _history_shape(
-                    ledger, cfg, route=route, purpose=purpose, project_id=project_id,
-                    unit_key=unit_key, message_id=message_id, owner=owner,
-                    raw_binding=input_binding), result=True)
-            if history is not None and history[0] == "pinned":
-                pin = history[1]
-            elif history is not None:
+            if history is not None:
                 # Recreate the original scope without distribution *or* failover.
                 resolved, _ = cloud_profile_contract.profile_for_settings(
                     cfg, settings, route=route, purpose=purpose)
@@ -343,7 +348,7 @@ class CloudInferenceUnit:
                 resolved, _ = cloud_profile_contract.resolve_profile(
                     cfg, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True,
                     distribution_key=(route, project_id if route == "patient_context" else unit_key))
-            if pin is None and resolved is not None and resolved["provider"] != settings["provider"]:
+            if pin is None and resolved is not None and history is None and resolved["provider"] != settings["provider"]:
                 # Another provider took over for a stopped one or leads this unit's
                 # distribution (resolve_profile): the unit sends under that provider's
                 # own contract, settings and key, as a pinned unit does.
