@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "文書だけのPRがmerge-gateで止まる問題を修正",
+  "summary": "CI は変更記録（changes/）・仕様書（docs/specs/）・エージェント指示文など文書の集合だけを変更したPRでは重いジョブを省略しますが、merge-gate の文書判定がその集合より狭く、省略されたジョブを不合格として扱っていました。このため文書だけのPRが `full-ci` ラベルを付けないと進めませんでした。merge-gate が CI scope と同じ文書集合を使うように修正し、設計どおり省略されたジョブを証拠として認めます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "merge-gate の skip 判定は ci/ci_scope.py の is_doc_path と同じ文書集合（ルートの *.md と LICENSE*、docs/** の .md・.png・.svg・.jpg・.jpeg、changes/**、.github/ISSUE_TEMPLATE/**）を使う。文書の削除・改名は従来どおり full CI を要求する。",
+    "自動マージの条件は狭いまま変えない。docs/specs・changes/・エージェント指示文・画像だけのPRは、skip が証拠として認められても人がマージする。",
+    "full-ci ラベルを付けたPRでは、以前の docs scope run の skip を証拠にしない従来の動作を維持する。"
+  ],
+  "refs": [
+    "ci/agent_control.py",
+    "tests/meta/test_agent_control.py",
+    "docs/development/AUTOMATION.md"
+  ]
+}

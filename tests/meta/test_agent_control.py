@@ -1,16 +1,14 @@
 """ci/agent_control.py: the merge gate refuses skipped or stale evidence, keeps
 protected changes for a person, and bounds automated attempts."""
-import importlib.util
 import json
 import re
 from pathlib import Path
 
 import pytest
 
+from ci import agent_control as ac
+
 ROOT = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location("agent_control", ROOT / "ci/agent_control.py")
-ac = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(ac)
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -93,6 +91,60 @@ def test_scope_skipped_sdk_lanes_count_only_for_docs_only_changes(name):
     assert ac.decide_gate(_pr(), skipped, DOC, 0, True)["state"] == "success"
     assert ac.decide_gate(_pr(), skipped, CODE, 0, True)["state"] == "failure"
     assert ac.decide_gate(_pr(labels=("full-ci",)), skipped, DOC, 0, True)["state"] == "failure"
+
+
+# ci/ci_scope.py's docs set is wider than the auto-merge bar: scope skips
+# standalone-sdk, hermes-integration and pytest-macos for exactly these files,
+# so the merge gate must accept those skips for the same set or a docs-mode
+# pull request can never pass.
+@pytest.mark.parametrize("path", [
+    "changes/fix-something.json",
+    "changes/archive/1.4.3/898-update-ledger-prepare.json",
+    "docs/specs/patient-context.md",
+    "docs/a/photo.jpg",
+    "docs/a/photo.jpeg",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "SECURITY.md",
+    "LICENSE",
+    "LICENSE.txt",
+    ".github/ISSUE_TEMPLATE/bug.md",
+])
+def test_scope_skipped_lanes_count_for_every_ci_docs_set_file(path):
+    skipped_mac = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    assert ac.decide_gate(_pr(), skipped_mac, [_file(path)], 0, True)["state"] == "success"
+    skipped_sdk = _green() + [_run("pytest-linux"), _run("standalone-sdk", "skipped"),
+                              _run("hermes-integration", "skipped")]
+    assert ac.decide_gate(_pr(), skipped_sdk, [_file(path)], 0, True)["state"] == "success"
+
+
+def test_removed_or_renamed_docs_set_files_do_not_count_skips():
+    skipped = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    removed = [_file("changes/fix.json", status="removed", patch=None)]
+    assert ac.decide_gate(_pr(), skipped, removed, 0, True)["state"] == "failure"
+    renamed = [_file("docs/guides/x.md", status="renamed")]
+    assert ac.decide_gate(_pr(), skipped, renamed, 0, True)["state"] == "failure"
+
+
+def test_data_files_under_docs_do_not_count_skips():
+    skipped = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    for path in ("docs/development/readme-review.json", "docs/tools/helper.py",
+                 "adapters/sdc/contracts/mcs-auto/v3/contracts/FIELD_CATALOG.md",
+                 "mcs/extract/v2/README.md", "deployment/README.md"):
+        assert ac.decide_gate(_pr(), skipped, [_file(path)], 0, True)["state"] == "failure", path
+
+
+@pytest.mark.parametrize("path", [
+    "changes/fix-something.json",
+    "docs/specs/patient-context.md",
+    "docs/a/photo.jpg",
+    "LICENSE",
+])
+def test_ci_docs_set_files_beyond_plain_documents_merge_by_a_person(path):
+    runs = _green() + [_run("pytest-linux"), _run("pytest-macos", "skipped")]
+    plan = ac.decide_gate(_pr(), runs, [_file(path)], 0, True)
+    assert plan["state"] == "success"
+    assert not plan["auto_merge_eligible"]
 
 
 def test_full_ci_matrix_legs_replace_a_stale_bare_macos_skip():
