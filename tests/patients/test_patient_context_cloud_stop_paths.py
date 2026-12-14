@@ -212,6 +212,18 @@ def test_adopted_partial_scan_then_503_rebuilds_locally(runtime, real_cloud, mon
     assert len(retired) == adopted + 1 and all(row_meta['invalidated'] is True for row_meta in retired)
 
 
+def test_every_chunk_of_a_scan_shares_one_scope(runtime, real_cloud, monkeypatch):
+    """A scan is pinned at birth: its first chunk's reservation carries the same input
+    binding as later chunks, so a paid answer of the first pass stays recoverable once
+    the checkpoint pins the scan down."""
+    ledger, _, _ = runtime
+    cfg, _ = real_cloud
+    _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2)
+    bindings = [json.loads(row['meta'])['input_binding'] for row in ledger.artifacts('cloud_usage_reserve')
+                if json.loads(row['meta'])['unit_key'] == 'scan:1']
+    assert len(bindings) == 2 and len(set(bindings)) == 1
+
+
 def test_terminal_loss_mid_scan_finishes_locally(runtime, real_cloud, monkeypatch):
     """A key deleted mid-scan is terminal: the scan never sends again, each paid chunk is
     recorded as replaced exactly once, and local work rebuilds the scan to completion."""

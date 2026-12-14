@@ -380,12 +380,24 @@ class _Unit:
         import extract_llm
 
         saved = self.saved or {}
-        if saved.get("complete") or not saved.get("_provider_contract"):
+        if saved.get("complete"):
             return None
-        meta = saved["_source_meta"]
-        provider = meta.get("sent_provider") or saved["_provider_contract"]
+        if saved.get("_provider_contract"):
+            meta = saved["_source_meta"]
+            provider = (meta.get("sent_provider") or saved["_provider_contract"])["backend"]
+        elif "cursor" not in saved and self.mode == "on" and self.cloud_selection is not None:
+            # A fresh scan has no stored row to pin from. Pin it at birth to the provider
+            # this pass selected, so every chunk of the scan shares one scope: a scan that
+            # began unpinned and pinned down once its checkpoint existed could not adopt a
+            # paid answer of its first pass, whose reservation the unpinned scope binds.
+            # A checkpoint that already exists (started before pinning, or locally) keeps
+            # the unpinned scope its paid history is bound to instead. A shadow comparison
+            # is not part of the scan's chunk sequence and is never pinned.
+            provider = self.cloud_selection["provider"]
+        else:
+            return None
         pin = cloud_profile_contract.route_contract(
-            self.cfg, {"provider": provider["backend"]}, route="patient_context",
+            self.cfg, {"provider": provider}, route="patient_context",
             purpose="patient_context", root=extract_llm.HOME)
         if pin is None:
             raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
