@@ -212,6 +212,34 @@ def test_adopted_partial_scan_then_503_rebuilds_locally(runtime, real_cloud, mon
     assert len(retired) == adopted + 1 and all(row_meta['invalidated'] is True for row_meta in retired)
 
 
+def test_terminal_loss_mid_scan_finishes_locally(runtime, real_cloud, monkeypatch):
+    """A key deleted mid-scan is terminal: the scan never sends again, each paid chunk is
+    recorded as replaced exactly once, and local work rebuilds the scan to completion."""
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2)
+    kept = _reservations(ledger, 'scan:1')
+    # The key file disappears: the real key observation now proves the loss terminal.
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: None)
+    monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, **kw: 'key_missing')
+    outcomes = _drain(runtime, cfg)
+    assert all(outcome['status'] != 'failed' for outcome in outcomes)
+    assert readiness.inference_coverage(ledger.db, 1, cfg)['complete']
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
+    # A terminal loss never sends again: only the two pre-loss sends reached the wire.
+    assert len(sent) == 2
+    spans = [tuple(payload['source_identity']['span']) for payload in _local_sources(local_calls)]
+    assert len(spans) == len(set(spans)) and ''.join(
+        payload['source'] for payload in _local_sources(local_calls)) == LONG
+    assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in kept)
+    content, meta = _scan_rows(ledger)[-1]
+    assert meta['local_fallback'] is True and content['complete']
+    retired = [row_meta for kind in (state.SCAN, state.CHUNK) for row_meta in (
+        json.loads(row['meta']) for row in ledger.artifacts(kind)) if row_meta.get('provider')]
+    assert len(retired) == 3 and all(row_meta['invalidated'] is True for row_meta in retired)
+
+
 def test_local_continuation_never_redoes_a_unit_whose_checkpoint_was_lost(runtime, real_cloud, monkeypatch):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
