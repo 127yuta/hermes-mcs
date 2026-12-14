@@ -260,3 +260,37 @@ def test_only_the_workflow_whose_dispatch_was_lost_is_started_again():
     assert _run(fake) == 0
     assert fake.writes == [("POST", f"repos/{REPO}/actions/workflows/release-notes.yml/dispatches",
                             ("-f", "ref=feature-7", "-f", "inputs[action]=pr_check"))]
+
+
+def test_maintainer_token_makes_only_the_merge_and_lets_pull_request_ci_run():
+    fake, pushes = FakeGitHub([_pr()]), []
+
+    def push_api(*args):
+        pushes.append(args)
+        return fake(*args)
+
+    outcome = sync.Sync(REPO, "main", api=fake, sleep=lambda s: None, push_api=push_api).sync_one(_pr(), MAIN)
+    assert outcome == f"merged {MAIN[:7]} -> {NEW[:7]} (token push; pull_request CI runs)"
+    assert [a[2] for a in pushes] == [f"repos/{REPO}/pulls/7/update-branch"]
+    assert ("-f", f"expected_head_sha={OLD}") == pushes[0][3:]
+    assert not any("/dispatches" in p or p.endswith("/cancel") for _, p, _ in fake.writes)
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_no_maintainer_token_keeps_the_github_token_path(value):
+    assert sync.token_api(value) is None
+
+
+def test_maintainer_token_is_passed_only_to_that_gh_call(monkeypatch):
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append((cmd, kwargs.get("env")))
+        return sync.subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(sync.subprocess, "run", fake_run)
+    monkeypatch.setenv("GH_TOKEN", "workflow")
+    sync.token_api("maintainer")("repos/x")
+    sync.gh_api("repos/y")
+    assert seen[0][1]["GH_TOKEN"] == "maintainer"
+    assert seen[1][1] is None  # inherits the workflow token
