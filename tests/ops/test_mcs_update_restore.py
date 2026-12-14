@@ -767,7 +767,7 @@ def test_apply_bail_consent_hold_keeps_writers_stopped(updater, tmp_path,
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c: None)
+    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
 
     def post_merge(_state, *, run_lock_fd):
@@ -879,7 +879,7 @@ def test_apply_consent_hold_survives_a_failing_quiesce(updater, tmp_path,
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c: None)
+    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
 
     def post_merge(_s, *, run_lock_fd):
