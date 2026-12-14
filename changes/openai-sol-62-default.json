@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "OpenAIの患者コンテキスト・品質修復の既定モデルを GPT-6.2 Sol に変更",
+  "summary": "OpenAIで患者コンテキストを作る処理（medium）と品質確認で必要になった修復（high）の既定モデルを gpt-6.1-sol から gpt-6.2-sol に変えます。料金は同じ（入力 $2・出力 $10 / 100万トークン、272K超は入力2倍・出力1.5倍）で、公式の GPT-6.2 Sol ページで2026-12-14に確認しました。再抽出・意味解析の gpt-6-luna、Anthropicのモデルは変わりません。費用上限（合計・提供元別）も変えません。",
+  "upgrade": "追加操作は不要です。モデルやprofileを明示している設定はそのまま保持します。以前の gpt-6.1-sol には profile sol-medium・sol-high（`cloud-llm providers --patient-context-profile sol-high` など）で戻せます。患者コンテキストの契約（モデル）が変わるため、保存済みの患者コンテキストは次の更新で新しいモデルの契約として作り直される場合があります。意味解析の候補指紋の対象ファイル（openai_client）を変えるため、候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "openai_client に gpt-6.2-sol と profile sol62-medium・sol62-high、料金定義 openai-gpt-6.2-sol-2026-12-14（確認日2026-12-14、期限2027-01-13）を追加した。",
+    "gpt-6.1-sol の料金定義と profile は、保存済みの記録と明示設定のために残した。",
+    "OpenAIの既定の用途別 profile は、患者コンテキストが sol62-medium、品質修復が sol62-high、バックログが luna-medium。"
+  ],
+  "refs": ["mcs/llm/providers/openai_client.py", "docs/guides/CLOUD_LLM.md"]
+}

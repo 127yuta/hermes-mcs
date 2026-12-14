@@ -455,15 +455,15 @@ def test_high_repair_final_proof_survives_checkpoint_cleanup(routed, monkeypatch
         result = worker.run_pending(led, limit=1, workers=1, budget_s=600, cloud_only=True)
     assert result['done'] == 1, (result, states, sends)
     assert 'pending' in states and 'started' in states and 'completed' in states
-    assert any(model == 'gpt-6.1-sol' and effort == 'high' for model, effort, _ in sends)
+    assert any(model == 'gpt-6.2-sol' and effort == 'high' for model, effort, _ in sends)
     assert all(model == 'gpt-6-luna' for model, effort, _ in sends if effort != 'high')
     if split == 'repair':
         full_high = [index for index, (model, effort, piece) in enumerate(sends)
-                     if model == 'gpt-6.1-sol' and effort == 'high' and piece == body]
+                     if model == 'gpt-6.2-sol' and effort == 'high' and piece == body]
         assert len(full_high) == 1
         assert any(piece != body for _, _, piece in sends[full_high[0] + 1:])
         results = [json.loads(row['meta']) for row in led.artifacts('cloud_usage_result', project_id=1, message_id=1)]
-        assert any(row.get('model') == 'gpt-6.1-sol' and row.get('answer_finish_reason_v1') == 'length'
+        assert any(row.get('model') == 'gpt-6.2-sol' and row.get('answer_finish_reason_v1') == 'length'
                    for row in results)
     assert not led.artifacts('extract_llm_chunk', message_id=1)
     [final] = _current_artifacts(led)
@@ -535,7 +535,7 @@ def test_high_repair_final_proof_survives_checkpoint_cleanup(routed, monkeypatch
             rows = led.artifacts('cloud_usage_result', project_id=1, message_id=1)
             assert rows
             if split == 'repair':
-                rows = [row for row in rows if json.loads(row['meta']).get('model') == 'gpt-6.1-sol'
+                rows = [row for row in rows if json.loads(row['meta']).get('model') == 'gpt-6.2-sol'
                         and json.loads(row['meta']).get('answer_finish_reason_v1') == 'length']
                 assert len(rows) == 1
             led.db.execute('DELETE FROM artifacts WHERE artifact_id=?', (rows[-1]['artifact_id'],))
