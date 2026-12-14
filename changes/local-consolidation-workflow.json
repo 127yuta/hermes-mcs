@@ -1,0 +1,14 @@
+{
+  "category": "added",
+  "title": "ローカルとリモートの定期統合の手順とスクリプトを追加",
+  "summary": "マージ済みのまま残った worktree・ブランチの片付けと、ローカルの main とリモートの同期、ローカルだけに残った作業の洗い出しを、scripts/development/consolidate_local.py で行えるようにしました。製品の実行時の挙動は変わりません。",
+  "upgrade": "追加操作は不要です。開発・運用の手順の追加で、稼働中の機能に影響はありません。",
+  "details": [
+    "スクリプトは既定で dry run で、削除は内容が origin/main にすべて入っているものだけに限ります。未コミットの変更・open PR のブランチ・release/・group/・セッション管理の worktree は対象外です。",
+    "ローカルの main が純粋に遅れているときだけ fast-forward し、未 push の commit があるときは報告にとどめます。"
+  ],
+  "refs": [
+    "scripts/development/consolidate_local.py",
+    "docs/development/GITHUB_WORKFLOW.md"
+  ]
+}

@@ -15,7 +15,7 @@ import notify_flush
 import notify_sender
 import notify_periodic_summary as summary
 import summary_schedule
-from notify_testkit import _at, _llm_extract, _msg, _patient, led
+from notify_testkit import _at, _llm_extract, _msg, _patient, _signal_row, led
 from semantic_send_gate import DeferredSend, StaleSend
 
 __all__ = ["led"]
@@ -166,9 +166,18 @@ def test_once_per_slot_into_the_dedicated_channel_only(led):
     [record] = _records(led)
     assert record["slot"] == "2026-10-01T12:00:00+09:00"
     assert (record["since"], record["until"]) == (T - 3600, T)
+    assert record["total"] == 0 and _events(led) == []
+    assert notify_sender.target(ON, "periodic_summary") == "discord:2"
+    assert notify_sender.target(ON, "new_messages") == "discord:1"
+
+
+def test_a_slot_with_a_post_is_queued_to_the_dedicated_channel_only(led):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
+    assert summary.maybe_issue(led, ON, now=T) == 1
     [ev] = _events(led)
     assert ev["route"] == "text" and ev["project_id"] is None
-    assert "記録された新しい投稿はありません。" in _text(led)
+    assert "新着 1件" in _text(led) and "残薬の確認" in _text(led)
     assert "12:03以降は次回（13:00）" in _text(led)
     assert notify_sender.target(ON, "periodic_summary") == "discord:2"
     assert notify_sender.target(ON, "new_messages") == "discord:1"
@@ -335,18 +344,21 @@ def test_a_queued_summary_drops_only_the_archived_patients_entries(led, monkeypa
     _patient(led, 1)
     _patient(led, 2, name="合成 花子")
     _patient(led, 3, name="合成 次郎")
+    _post(led, 99, T - 1200, pid=1)
     _post(led, 100, T - 600, pid=1, facts={"summary": "合成薬Aの残薬確認", "meds": [{"name": "合成薬A"}]})
     _post(led, 101, T - 500, pid=2, facts={"summary": "世間話"})            # counted only: not named in the text
     _post(led, 102, T - 400, pid=3, facts={"summary": "合成薬Bの処方確認", "meds": [{"name": "合成薬B"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     [ev] = _events(led)
     assert json.loads(ev["payload"])["project_ids"] == [1, 2, 3]       # counted rooms too
+    assert "⏳ **患者A** 11:43" in json.loads(ev["payload"])["text"]
     monkeypatch.setattr(notify_flush, "_config", lambda: ON)
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
     text = notify_flush._format_event(led, ev)[0]
     assert "合成薬Aの残薬確認" not in text and "患者A" not in text
     assert "合成薬Bの処方確認" in text and "合成 次郎" in text
-    assert "新着 2件" in text and "その他 1" in text and "アーカイブした患者の1件は省きました" in text
+    assert "要約待ち" not in text
+    assert "新着 2件" in text and "その他 1" in text and "アーカイブした患者の2件は省きました" in text
     # the rest of a partly sent summary is not sent: its remaining chunks were cut from the full text
     started = {**dict(ev), "progress": json.dumps({"next": 1, "sent": ["1"]})}
     with pytest.raises(StaleSend, match="periodic_summary_archived"):
@@ -488,38 +500,105 @@ def test_a_long_gap_is_limited_to_a_day_and_counts_what_it_skips(led):
     later = _at("2026-10-04", 9, 0)
     _post(led, 100, later - 2 * 86400, facts={"summary": "二日前の投稿"})
     _post(led, 101, later - 2 * 86400 + 60, facts={"summary": "二日前の投稿"})
+    _post(led, 102, later - 600, facts={"summary": "当日の投稿", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=later) == 1
     record = _records(led)[-1]
     assert (record["since"], record["skipped"]) == (later - 86400, 2)
-    assert "24時間より前の2件は対象外" in _text(led) and "二日前の投稿" not in _text(led)
+    text = _text(led)
+    assert "24時間より前の2件は対象外" in text and "当日の投稿" in text and "二日前の投稿" not in text
 
 
-def test_a_post_waiting_for_extraction_moves_to_the_next_summary(led):
+def test_a_post_waiting_for_extraction_is_carried_until_it_can_be_summarized(led):
     _patient(led)
     _post(led, 100, T - 1200, facts={"summary": "要約済み", "meds": [{"name": "合成薬A"}]})
     _post(led, 101, T - 300)                               # extraction still running
     _post(led, 102, T - 200, facts={"summary": "後の投稿", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
-    assert _records(led)[0]["until"] == T - 300
+    first_record = _records(led)[0]
+    assert first_record["until"] == T and first_record["deferred"] == [101]
     first = _text(led)
-    assert "新着 1件" in first and "後の投稿" not in first
-    assert "11:58以降は次回（13:00）" in first
+    assert "新着 2件" in first and "要約済み" in first and "後の投稿" in first
+    assert "⏳ **患者A** 11:58" not in first
+
     assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
+    assert _records(led)[-1]["deferred"] == [101]
     text = _text(led)
-    assert "新着 2件" in text and "後の投稿" in text
-    assert "⏳ 要約待ち 1" in text and "⏳ **患者A** 11:58" in text         # waited past the grace period
+    assert "新着 1件" in text and "⏳ 要約待ち 1" in text and "⏳ **患者A** 11:58" in text
+
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 14, 1)) == 1
+    assert _records(led)[-1]["deferred"] == [101]
+    assert "⏳ 要約待ち 1" in _text(led) and "⏳ **患者A** 11:58" in _text(led)
+
+    _llm_extract(led, 101, {"summary": "遅れた要約", "meds": [{"name": "合成薬A"}]})
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 15, 1)) == 1
+    assert _records(led)[-1]["deferred"] == []
+    text = _text(led)
+    assert "遅れた要約" in text and "💊 **患者A** 11:58" in text
+    assert "⏳ 要約待ち" not in text
 
 
-def test_only_waiting_posts_delay_the_slot_instead_of_reporting_zero(led):
+def test_only_waiting_posts_are_recorded_without_an_empty_delivery(led):
     _patient(led)
     _post(led, 100, T - 300)
-    assert summary.maybe_issue(led, ON, now=T) == 0
-    assert summary.maybe_issue(led, ON, now=T + summary.GRACE_S) == 1
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    [record] = _records(led)
+    assert record["total"] == 0 and record["deferred"] == [100]
+    assert _events(led) == []
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
+    assert _records(led)[-1]["deferred"] == [100]
     assert "⏳ 要約待ち 1\n⏳ **患者A** 11:58\n" in _text(led)
+
+
+def test_a_grace_period_post_survives_a_quiet_morning_record(led):
+    _patient(led)
+    _post(led, 100, _at(DAY, 7, 58))
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 8, 3)) == 1
+    [record] = _records(led)
+    assert record["total"] == 0 and record["deferred"] == [100]
+    assert _events(led) == []
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 9, 3)) == 1
+    assert _records(led)[-1]["deferred"] == [100]
+    assert "⏳ **患者A** 07:58" in _text(led)
+
+
+def test_unsummarized_entries_from_legacy_records_are_carried_after_upgrade(led):
+    _patient(led)
+    _post(led, 99, T - 2400, facts={"summary": "繰り越し後の要約", "meds": [{"name": "合成薬A"}]})
+    _post(led, 100, T - 1200)
+
+    def legacy(slot, until, mid, posted):
+        return {"slot": slot, "since": until - 3600, "until": until,
+                "total": 1, "other": 0, "attachment_only": 0, "unfetched": 0,
+                "entries": [{"section": "unsummarized", "project_id": 1, "message_id": mid,
+                             "posted_at": posted, "summary": None}]}
+
+    led.artifact_add("periodic_summary", json.dumps(
+        legacy("2026-10-01T10:00:00+09:00", T - 1800, 99, T - 2400), ensure_ascii=False))
+    led.artifact_add("periodic_summary", json.dumps(
+        legacy("2026-10-01T11:00:00+09:00", T - 600, 100, T - 1200), ensure_ascii=False))
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    assert _records(led)[-1]["deferred"] == [100]
+    text = _text(led)
+    assert "繰り越し後の要約" in text and "💊 **患者A** 11:23" in text
+    assert "⏳ **患者A** 11:43" in text
+
+
+def test_an_archived_patients_deferred_post_leaves_the_carryover(led):
+    _patient(led)
+    _post(led, 100, T - 1200)
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    assert _records(led)[-1]["deferred"] == [100]
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    led.db.commit()
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
+    assert _records(led)[-1]["deferred"] == [] and _records(led)[-1]["total"] == 0
+    assert len(_events(led)) == 1
 
 
 def test_tick_hook_and_text_relay(led, monkeypatch):
     import run_check
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
     monkeypatch.setattr(summary.time, "time", lambda: T)
     monkeypatch.setattr(notify_flush, "flush", lambda *a, **k: None)
     result = {"errors": []}
@@ -529,7 +608,7 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
     [ev] = _events(led)
     monkeypatch.setattr(notify_flush, "_config", lambda: ON)
     text, files = notify_flush._format_event(led, ev)
-    assert text.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n記録された新しい投稿はありません。") and files == []
+    assert text.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n新着 1件") and files == []
     # an older summary is still sent after a newer one was issued: each covers different posts
     led.outbox_add("periodic_summary", None, {"text": "newer", "slot": "x", "project_ids": []})
     assert notify_flush._format_event(led, ev)[0] == text
@@ -549,6 +628,8 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
 
 @pytest.mark.parametrize("hermes", [True, False])
 def test_a_queued_summary_is_dropped_when_the_summary_is_turned_off(led, monkeypatch, tmp_path, hermes):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     exe = tmp_path / "hermes"                 # absent: a standalone install without Hermes
     if hermes:
@@ -581,6 +662,8 @@ def test_a_card_line_too_long_for_the_chat_is_not_cut(led, monkeypatch):
 
 
 def test_a_mistyped_destination_keeps_the_queued_summary_for_a_retry(led, monkeypatch, tmp_path):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     typo = {**ON, "runtime_mode": "standalone", "periodic_summary": {"enabled": True, "target": "discord:2 "}}
     monkeypatch.setattr(notify_flush, "_config", lambda: typo)
@@ -591,6 +674,8 @@ def test_a_mistyped_destination_keeps_the_queued_summary_for_a_retry(led, monkey
 
 
 def test_a_mistyped_enabled_keeps_a_queued_summary(led, monkeypatch, tmp_path):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     typo = {**ON, "runtime_mode": "standalone", "periodic_summary": {**ON["periodic_summary"], "enabled": "true"}}
     assert not summary_schedule.turned_off(typo)
@@ -600,6 +685,8 @@ def test_a_mistyped_enabled_keeps_a_queued_summary(led, monkeypatch, tmp_path):
 
 
 def test_a_turned_off_summary_is_dropped_even_when_hermes_is_missing(led, monkeypatch, tmp_path):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     off = {**ON, "periodic_summary": {**ON["periodic_summary"], "enabled": False}}
     monkeypatch.setattr(notify_flush, "_config", lambda: off)
@@ -623,6 +710,8 @@ def test_unverified_or_unfetched_posts_are_not_reported_as_what_they_are_not(led
 
 
 def test_an_unreadable_config_holds_a_queued_summary_instead_of_dropping_it(led, monkeypatch, tmp_path):
+    _patient(led)
+    _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     monkeypatch.setattr(notify_flush, "_config", notify_flush.mcs_util.UnreadableConfig)
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(tmp_path / "absent"))
@@ -996,6 +1085,13 @@ def test_a_completely_quiet_morning_issues_no_periodic_summary(led):
     assert _records(led) == [] and _events(led) == []
 
 
+def test_a_waiting_post_past_the_grace_is_still_sent_on_a_quiet_morning(led):
+    _patient(led)
+    _post(led, 100, _at(DAY, 7, 40))
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 8, 3)) == 1
+    assert "⏳ **患者A** 07:40" in _text(led)
+
+
 def test_a_morning_new_post_commits_the_brief_and_suppresses_the_digest(led):
     import notify_digest
     _patient(led, 1, name="合成 太郎")
@@ -1022,6 +1118,24 @@ def test_morning_matrix_periodic_missing_target_falls_back_to_the_digest(led):
     assert summary.maybe_issue(led, cfg, now=at) == 1
     assert _events(led) == []                       # no dedicated target, so no proof of sendability
     assert notify_digest.maybe_enqueue(led, cfg, now=at) == 1
+
+
+def test_morning_matrix_an_empty_periodic_record_still_falls_back_to_the_digest(led):
+    import notify_digest
+    _patient(led, 1, name="合成 太郎")
+    _signal_row(led, "old-open", pid=1, stype="adherence_concern")
+    led.db.execute("UPDATE artifacts SET created_at=? WHERE kind='signal_v1' AND json_extract(meta,'$.key')=?",
+                   (MORNING - 4 * 86400, "old-open"))
+    led.db.commit()
+    cfg = _matrix_cfg({"enabled": True, "target": "discord:2"})
+    cfg["signals"] = {**cfg["signals"], "notify": True}
+    assert summary.maybe_issue(led, cfg, now=MORNING) == 1
+    [record] = _records(led)
+    assert record["total"] == 0 and record["morning_brief"]["stale_alerts"] == 1
+    assert _events(led) == []
+    assert notify_digest.maybe_enqueue(led, cfg, now=MORNING) == 1
+    row = _digest_rows(led)[0]
+    assert row["state"] == "pending" and "滞留アラート" in json.loads(row["payload"])["text"]
 
 
 def test_morning_matrix_periodic_failure_falls_back_to_the_digest(led, monkeypatch):
