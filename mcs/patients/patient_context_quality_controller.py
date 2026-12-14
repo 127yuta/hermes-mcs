@@ -210,7 +210,7 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
                      "messages": [{"content": prompt}]}
     selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route="patient_context", purpose="quality_repair",
-        root=extract_llm.HOME, ledger=ledger)
+        root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
     if errors or selection is None:
         _note("repair_profile")
         return "deferred", None
@@ -444,7 +444,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             origin['source_question_format'] = semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
         elif 'source_question_format' in header['meta']:
             origin['source_question_format'] = header['meta']['source_question_format']
-    if header is not None and cloud_mode != 'on':
+    if header is not None and (cloud_mode != 'on' or header['phase'] != 'scanning'):
         # Only the cloud continues a repair it began. A sealing or ready one has no answer left
         # to ask for: it keeps the provider its answers came from, which the parts' reservations
         # prove, and no profile is read.
@@ -457,9 +457,24 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             bind_answers(header['meta']['repair_provider'])
         return _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
                                       claim, current, deadline)
-    selection, errors = cloud_profile_contract.resolve_runtime_profile(
-        cfg, route='patient_context', purpose='quality_repair',
-        root=extract_llm.HOME, ledger=ledger)
+    if header is not None:
+        # Continue the provider that produced the paid parts. Legacy headers
+        # identify it by the original scan contract.
+        producer = header['meta'].get('repair_provider') or header['meta'].get('provider')
+        if not isinstance(producer, dict):
+            return 'held', None
+        pin = cloud_profile_contract.route_contract(
+            cfg, {'provider': producer.get('backend')}, route='patient_context',
+            purpose='quality_repair', root=extract_llm.HOME)
+        state = cloud_profile_contract.resolve_contract(
+            cfg, pin, route='patient_context', purpose='quality_repair', root=extract_llm.HOME)
+        if state.state != 'usable':
+            return 'deferred', None
+        selection, errors = state.selection, []
+    else:
+        selection, errors = cloud_profile_contract.resolve_runtime_profile(
+            cfg, route='patient_context', purpose='quality_repair',
+            root=extract_llm.HOME, ledger=ledger, distribution_key=("patient_context", pid))
     if errors or selection is None:
         _note('repair_profile')
         return 'deferred', None

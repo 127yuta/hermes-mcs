@@ -235,8 +235,12 @@ def _scan_row_accepts(route, doc, meta):
     contract, so the current route may read it without sending anything to that producer again."""
     if context_artifacts.route_accepts(route, meta):
         return True
-    return bool(isinstance(route, dict) and doc.get("complete") and meta.get("contract") == route.get("contract")
-                and context_artifacts.provenance(meta) is not None)
+    if not isinstance(route, dict) or context_artifacts.provenance(meta) is None:
+        return False
+    # The stand-in may become the route provider when an unused key is removed.
+    return (meta["contract"] == route.get("contract") and
+            bool(doc.get("complete") or (meta.get("sent_provider") is not None
+                                         and meta["sent_provider"] == route.get("provider"))))
 
 
 def _scan_piece_accepts(route, meta):
