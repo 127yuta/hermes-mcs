@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "通知の保留理由を集計する時間枠の説明を訂正",
+  "summary": "保留理由の集計には、健全性の観測全体の残り時間から最大1秒を使うと明記しました。観測や通知の挙動は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [],
+  "refs": ["mcs/ingest/health_report.py", "#848"]
+}
