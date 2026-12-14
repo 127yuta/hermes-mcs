@@ -61,10 +61,25 @@ PROTECTED_EXACT = {"main", "master"}
 PROTECTED_PREFIXES = ("release/", "group/")
 
 
+# Repo-selecting variables must never leak into child git processes: an
+# inherited GIT_DIR or GIT_WORK_TREE silently re-points every invocation at
+# a different repository regardless of the cwd we pass.
+_GIT_ENV_STRIP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                  "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES")
+
+
+def clean_env():
+    env = dict(os.environ)
+    for key in _GIT_ENV_STRIP:
+        env.pop(key, None)
+    return env
+
+
 def run(repo, args):
     """Command in the repository; stdout on success, empty string on any failure."""
     try:
-        proc = subprocess.run(args, cwd=repo, capture_output=True, text=True)
+        proc = subprocess.run(args, cwd=repo, capture_output=True, text=True, env=clean_env())
     except OSError:
         return ""
     return proc.stdout if proc.returncode == 0 else ""
@@ -76,7 +91,7 @@ def git(repo, *args):
 
 def probe(repo, *args):
     """stdout on success, None on any failure — for checks that must fail closed."""
-    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    proc = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, env=clean_env())
     return proc.stdout if proc.returncode == 0 else None
 
 
@@ -93,7 +108,7 @@ def worktree_state(repo, path):
 
 def is_ancestor(repo, tip, base):
     """True when every commit of tip is already in base."""
-    return subprocess.run(["git", "merge-base", "--is-ancestor", tip, base],
+    return subprocess.run(["git", "merge-base", "--is-ancestor", tip, base], env=clean_env(),
                           cwd=repo, capture_output=True).returncode == 0
 
 
@@ -152,9 +167,13 @@ def canonical_remote_repo(repo, owner, name):
     attribution is then impossible and the caller treats the inventory as
     unavailable rather than as unprotected.
     """
-    out = run(repo, ["gh", "api", f"repos/{owner}/{name}", "--jq", ".full_name"])
-    out = out.strip().lower()
-    return out if "/" in out else None
+    out = run(repo, ["gh", "api", f"repos/{owner}/{name}", "--jq",
+                     '.full_name + " " + (.parent.full_name // "")'])
+    parts = out.strip().lower().split()
+    if not parts or "/" not in parts[0]:
+        return None, None
+    parent = parts[1] if len(parts) > 1 and "/" in parts[1] else None
+    return parts[0], parent
 
 
 def _pr_rows(repo, extra_args):
@@ -195,11 +214,12 @@ def pr_states(repo):
     must not silently drop open protection. Rows gh cannot shape at all
     make the whole inventory unknown rather than unprotected.
 
-    The inventory is the union of two listings: gh's default resolution
-    (upstream in a fork workflow, covering pull requests opened *from* origin)
-    and origin's own repository (covering pull requests opened *inside* the
-    fork). Neither alone is complete in the fork workflow, and a failure of
-    either means pull requests may exist that nothing counted — unknown.
+    The inventory never relies on gh's default resolution (which ``gh repo
+    set-default`` can point at the fork itself, hiding the parent's listings):
+    rows come explicitly from origin's own repository — covering pull
+    requests filed inside it — plus the fork's parent when one exists,
+    covering pull requests opened from origin branches against it. A failure
+    of either means pull requests may exist that nothing counted — unknown.
 
     An open pull request always protects its branch. Otherwise the newest
     pull request decides: reusing a branch name after a merge must not let
@@ -209,14 +229,21 @@ def pr_states(repo):
     coords = gh_repo_coordinates(repo)
     if coords is None:
         return None
-    canonical = canonical_remote_repo(repo, *coords)
+    canonical, parent = canonical_remote_repo(repo, *coords)
     if canonical is None:
         return None
-    rows_a = _pr_rows(repo, [])
-    rows_b = _pr_rows(repo, ["--repo", canonical])
-    if rows_a is None or rows_b is None:
-        return None
-    rows = rows_a + rows_b
+    # The inventory does not depend on gh's default resolution at all: rows
+    # come from origin's own repository (pull requests filed inside it) plus
+    # the parent when origin is a fork (pull requests opened from origin
+    # branches against the parent). Either one failing means pull requests
+    # may exist that nothing counted — unknown.
+    repos_to_query = {canonical} | ({parent} if parent else set())
+    rows = []
+    for target in sorted(repos_to_query):
+        found = _pr_rows(repo, ["--repo", target])
+        if found is None:
+            return None
+        rows += found
     if not rows:
         return {}
     per_branch = {}
@@ -393,7 +420,7 @@ def apply_plan(repo, report):
             done.append(f"worktree skipped (state moved or unknown): {item['path']}")
             continue
         proc = subprocess.run(["git", "worktree", "remove", item["path"]], cwd=repo,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=clean_env())
         done.append(f"worktree removed: {item['path']}" if proc.returncode == 0
                     else f"worktree removal refused: {item['path']} ({proc.stderr.strip()[:80]})")
     if report["main"].get("action") == "fast-forward":
@@ -407,7 +434,7 @@ def apply_plan(repo, report):
             done.append("main skipped: 純粋な fast-forward でなくなった")
         else:
             proc = subprocess.run(["git", "update-ref", "refs/heads/main", "origin/main", current],
-                                  cwd=repo, capture_output=True, text=True)
+                                  cwd=repo, capture_output=True, text=True, env=clean_env())
             if proc.returncode == 0:
                 done.append("main fast-forwarded to origin/main")
             else:
@@ -427,10 +454,19 @@ def apply_plan(repo, report):
             done.append(f"branch kept (worktree に残存): {item['branch']}")
             continue
         proc = subprocess.run(["git", "branch", "-d", item["branch"]], cwd=repo,
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, env=clean_env())
         done.append(f"branch deleted: {item['branch']}" if proc.returncode == 0
                     else f"branch kept (git refused): {item['branch']}")
+    # Verification happened against refs fetched from origin's fetch URL,
+    # but ``git push origin`` uses the push URL — a divergent pushurl would
+    # delete branches in a repository nothing verified.
+    push_url = git(repo, "remote", "get-url", "--push", "origin").strip()
+    fetch_url = git(repo, "remote", "get-url", "origin").strip()
+    push_matches_fetch = bool(push_url) and push_url == fetch_url
     for item in report["remote_deletions"]:
+        if not push_matches_fetch:
+            done.append(f"remote skipped (push 先が fetch 先と違う): {item['branch']}")
+            continue
         guard = pr_guard(item["branch"])
         if guard:
             done.append(f"remote skipped ({guard}): {item['branch']}")
@@ -442,7 +478,7 @@ def apply_plan(repo, report):
             continue
         lease = f"--force-with-lease=refs/heads/{item['branch']}:{tip}"
         proc = subprocess.run(["git", "push", "origin", "--delete", item["branch"], lease],
-                              cwd=repo, capture_output=True, text=True)
+                              cwd=repo, capture_output=True, text=True, env=clean_env())
         done.append(f"remote deleted: {item['branch']}" if proc.returncode == 0
                     else f"remote kept (push refused): {item['branch']}")
     return done

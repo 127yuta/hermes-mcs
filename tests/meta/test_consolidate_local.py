@@ -190,7 +190,7 @@ def _as_github(monkeypatch, owner="octo", repo="hermes-mcs"):
     monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
                         lambda repo_: (owner, repo))
     monkeypatch.setattr(consolidate_local, "canonical_remote_repo",
-                        lambda repo_, owner_, name_: f"{owner}/{repo}")
+                        lambda repo_, owner_, name_: (f"{owner}/{repo}", "upstream/hermes-mcs"))
 
 
 def test_pr_list_at_cap_is_treated_as_unknown(repo, monkeypatch):
@@ -466,7 +466,7 @@ def test_rename_keeps_open_protection(repo, monkeypatch):
     monkeypatch.setattr(consolidate_local, "gh_repo_coordinates",
                         lambda repo_: ("octo", "old-name"))
     monkeypatch.setattr(consolidate_local, "canonical_remote_repo",
-                        lambda repo_, owner_, name_: "octo/new-name")
+                        lambda repo_, owner_, name_: ("octo/new-name", None))
     rows = [_pr_row("fix-feed", "OPEN", 1, owner="octo", repo="new-name")]
     monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "OPEN"}
@@ -480,9 +480,9 @@ def test_fork_internal_pull_requests_are_inventoried(repo, monkeypatch):
     origin_rows = [_pr_row("fix-feed", "CLOSED", 5, created="2026-02-01T00:00:00Z")]
 
     def fake_run(repo, argv):
-        if "--repo" in argv:
-            return json.dumps(origin_rows)
-        return json.dumps(upstream_rows)
+        if "upstream/hermes-mcs" in argv:
+            return json.dumps(upstream_rows)
+        return json.dumps(origin_rows)
 
     monkeypatch.setattr(consolidate_local, "run", fake_run)
     assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "CLOSED"}
@@ -493,7 +493,7 @@ def test_failed_origin_listing_reads_as_unknown(repo, monkeypatch):
     _as_github(monkeypatch)
 
     def fake_run(repo, argv):
-        if "--repo" in argv:
+        if "octo/hermes-mcs" in argv:
             return ""
         return json.dumps([_pr_row("fix-feed", "CLOSED", 1)])
 
@@ -520,3 +520,41 @@ def test_unshapeable_rows_read_as_unknown(repo, monkeypatch):
              "headRepository": {}, "headRepositoryOwner": None}]
     monkeypatch.setattr(consolidate_local, "run", lambda repo, argv: json.dumps(rows))
     assert _REAL_PR_STATES(str(repo)) is None
+
+
+def test_inherited_git_dir_does_not_leak_into_git_calls(repo, monkeypatch):
+    # GIT_DIR を継いだ環境で起動されても、子の git は対象 repo を正しく見る
+    monkeypatch.setenv("GIT_DIR", "/nonexistent-bogus-git-dir")
+    monkeypatch.setenv("GIT_WORK_TREE", "/nonexistent-bogus-tree")
+    assert consolidate_local.git(str(repo), "rev-parse", "--verify", "refs/heads/main").strip()
+    assert "GIT_DIR" not in consolidate_local.clean_env()
+    assert "GIT_WORK_TREE" not in consolidate_local.clean_env()
+
+
+def test_parent_inventory_protects_open_pull_request(repo, monkeypatch):
+    # fork 内部の一覧には出ず、親への PR としてだけ存在する open PR も保護する
+    _as_github(monkeypatch)
+    parent_rows = [_pr_row("fix-feed", "OPEN", 7)]
+    origin_rows = []
+
+    def fake_run(repo, argv):
+        if "upstream/hermes-mcs" in argv:
+            return json.dumps(parent_rows)
+        return json.dumps(origin_rows)
+
+    monkeypatch.setattr(consolidate_local, "run", fake_run)
+    assert _REAL_PR_STATES(str(repo)) == {"fix-feed": "OPEN"}
+
+
+def test_divergent_push_url_blocks_remote_deletion(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"merged-pr": "MERGED"})
+    _git(repo, "checkout", "-q", "-b", "merged-pr")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "push", "-q", "origin", "merged-pr")
+    _git(repo, "branch", "-D", "merged-pr")
+    report = consolidate_local.plan(str(repo))
+    assert any(d["branch"] == "merged-pr" for d in report["remote_deletions"])
+    _git(repo, "remote", "set-url", "--push", "origin", "git@github.com:someone-else/other.git")
+    done = consolidate_local.apply_plan(str(repo), report)
+    assert any("push 先" in line and "merged-pr" in line for line in done)
+    assert _git(repo, "ls-remote", "--heads", "origin", "merged-pr")
