@@ -185,6 +185,31 @@ def test_open_pr_branch_is_not_deleted_even_when_contained(repo, monkeypatch):
     assert "open-pr" in consolidate_local.refs(str(repo), "heads")
 
 
+def test_open_pr_branch_with_unique_commits_is_inventoried_not_deleted(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: {"open-pr": "OPEN"})
+    _git(repo, "checkout", "-q", "-b", "open-pr")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t",
+         "commit", "-q", "--allow-empty", "-m", "review feedback")
+    _git(repo, "checkout", "-q", "main")
+    report = consolidate_local.plan(str(repo))
+    assert not any(d["branch"] == "open-pr" for d in report["branch_deletions"])
+    loose = [item for item in report["loose"] if item["branch"] == "open-pr"]
+    assert loose and "open PR あり" in loose[0]["note"]
+    assert any("review feedback" in c for c in loose[0]["commits"])
+
+
+def test_unknown_pr_state_still_inventories_unmerged_work(repo, monkeypatch):
+    monkeypatch.setattr(consolidate_local, "pr_states", lambda repo: None)
+    _git(repo, "checkout", "-q", "-b", "wip-x")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t",
+         "commit", "-q", "--allow-empty", "-m", "half done")
+    _git(repo, "checkout", "-q", "main")
+    report = consolidate_local.plan(str(repo))
+    assert not report["branch_deletions"]
+    loose = [item for item in report["loose"] if item["branch"] == "wip-x"]
+    assert loose and "確認に失敗" in loose[0]["note"]
+
+
 def test_worktree_removal_is_skipped_when_its_head_moved(repo):
     wt = Path(repo).parent / "wt-moved"
     _git(repo, "worktree", "add", "-q", str(wt), "-b", "moved-wt")

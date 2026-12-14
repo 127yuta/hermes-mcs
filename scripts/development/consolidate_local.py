@@ -215,14 +215,18 @@ def plan(repo):
             report["worktree_removals"].append({"path": path, "branch": branch})
 
     for branch, tip in sorted(branches.items()):
-        if protected_branch(branch) or prs_unknown or prs.get(branch) == "OPEN":
+        if protected_branch(branch):
             continue
+        deletion_safe = not prs_unknown and prs.get(branch) != "OPEN"
         if is_ancestor(repo, tip, base):
-            if branch != "main" and branch not in on_worktree:
+            if deletion_safe and branch != "main" and branch not in on_worktree:
                 report["branch_deletions"].append({"branch": branch, "tip": tip[:9]})
         else:
-            note = {"OPEN": "open PR あり", "MERGED": "PR はマージ済みだが差分あり"}.get(
-                prs.get(branch), "PR なし")
+            if prs_unknown:
+                note = "PR 状態の確認に失敗"
+            else:
+                note = {"OPEN": "open PR あり", "MERGED": "PR はマージ済みだが差分あり"}.get(
+                    prs.get(branch), "PR なし")
             where = "worktree あり" if branch in on_worktree else "worktree なし"
             report["loose"].append({"branch": branch, "note": f"{note}・{where}",
                                     "commits": unique_subjects(repo, tip)})
