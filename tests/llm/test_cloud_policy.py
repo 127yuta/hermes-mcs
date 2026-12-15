@@ -367,6 +367,30 @@ def test_cloud_result_across_midnight_stays_bound_to_reservation_period(tmp_path
         assert len(db.artifacts('cloud_usage_result')) == 1
 
 
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_reservation_cannot_move_to_an_unchecked_day(tmp_path, monkeypatch, direction):
+    midnight = datetime(2026, 11, 1, tzinfo=c.JST).timestamp()
+    clock = [midnight + direction]
+    monkeypatch.setattr(c.time, "time", lambda: clock[0])
+    cfg = _cfg(daily_request_budget=1)
+    with closing(Ledger(str(tmp_path / "l.db"))) as db:
+        _reserve(db, cfg, unit="full")
+        clock[0] = midnight - direction
+        insert = db.artifact_add_tx
+
+        def crossing(*args, **kwargs):
+            clock[0] = midnight + direction
+            return insert(*args, **kwargs)
+
+        monkeypatch.setattr(db, "artifact_add_tx", crossing)
+        with pytest.raises(AnthropicError) as refused:
+            _reserve(db, cfg, unit="crossing", on_reserved_tx=lambda *_: pytest.fail("must roll back first"))
+        assert refused.value.detail == "reservation_day_changed"
+        assert not db.db.in_transaction
+        assert cloud_usage_tally.usage_report(db)["daily_requests"] == 1
+        assert len(db.artifacts("cloud_usage_reserve")) == 1
+
+
 def test_cache_prices_and_long_threshold():
     assert c.usage_cost({"input_tokens": 100000, "output_tokens": 10}) == Decimal("0.010005")
     assert c.usage_cost({"input_tokens": 100001, "output_tokens": 10}) == Decimal("0.0500255")
