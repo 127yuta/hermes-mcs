@@ -170,6 +170,17 @@ def require_actor(db, actor, *, admin=False):
         raise ValueError("admin_required")
 
 
+def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
+    """Check the person shown for review inside an authorized writer's transaction."""
+    if not active and expected_version is None:
+        return
+    row = db.execute("SELECT version,active FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
+    if row is None or active and not row["active"]:
+        raise ValueError("not_found")
+    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
+        raise Conflict("version_conflict")
+
+
 def staff_for_login(db, login):
     """The active staff member a Tailscale login belongs to: ``{"staff_id", "name", "admin"}``, or None."""
     if not isinstance(login, str) or not login.strip():

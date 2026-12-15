@@ -107,6 +107,33 @@ function preserveEditors(box, reload, name) {
   box.prepend(keep);
   return true;
 }
+// Directory lookups ignore case, width, kana type and spacing, matching the register search.
+const directoryKey = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
+  .replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
+
+// One selected task for this record. Switching with an unsaved editor uses the same guard as leaving the page.
+function recordTasks(content, owner, kind, panels, initial, reload) {
+  const nav = el("div", null, `record-subnav ${kind}-nav`, {role: "group", "aria-label": `${owner}の操作`});
+  const panel = el("section", null, `${kind}-panel`);
+  let active = "";
+  const buttons = new Map();
+  const show = key => {
+    if (active === key) return;
+    active = key;
+    for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === key));
+    const [name, make] = panels.get(key);
+    panel.setAttribute("aria-label", `${owner}の${name}`);
+    panel.replaceChildren(make(() => reload(key)));
+  };
+  for (const [key, [label]] of panels) {
+    const button = el("button", label, "button", {type: "button",
+      onclick: () => active !== key && leaveEditors(panel, () => show(key)).catch(fail)});
+    nav.append(button); buttons.set(key, button);
+  }
+  content.append(nav, panel);
+  show(panels.has(initial) ? initial : panels.keys().next().value);
+}
+
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
   absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};

@@ -1,6 +1,5 @@
 "use strict";
 // A directory is cheap to open. Only the selected facility and task get controls or start requests.
-const facilityKey = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "");
 const facilityRef = facility => ["施設", `${facility.name}（施設ID ${facility.facility_id}）`];
 
 function availableFacility(facility) {
@@ -60,11 +59,11 @@ async function showFacilities(selected = null, section = "") {
       const current = selected === facility.facility_id || (selected == null && facilities.length === 1);
       const card = facilityCard(facility, patients, current ? section || "people" : "");
       list.append(card);
-      const key = facilityKey([facility.name, facility.address, facility.facility_id, ...facility.units.map(row => row.name)].join(" "));
+      const key = directoryKey([facility.name, facility.address, facility.facility_id, ...facility.units.map(row => row.name)].join(" "));
       return {card, key, active: facility.active};
     });
     const filter = () => {
-      const key = facilityKey(search.value);
+      const key = directoryKey(search.value);
       let shown = 0;
       for (const {key: name, card} of rows) {
         card.hidden = !name.includes(key) && !hasEditors(card);
@@ -102,8 +101,6 @@ function facilityCard(facility, patients, initial = "people") {
   box.append(head, content);
   function mount() {
     if (content.firstChild) return;
-    const nav = el("div", null, "facility-nav", {role: "group", "aria-label": `${facility.name}の操作`});
-    const panel = el("section", null, "facility-panel");
     const names = residentNamer(facility.residencies);
     const facilitiesOnly = hc.scope === "all" || hc.scope === `facility:${facility.facility_id}`;
     const panels = new Map();
@@ -118,23 +115,7 @@ function facilityCard(facility, patients, initial = "people") {
       if (hc.scope === "all") panels.set("units", ["ユニット", reload => unitList(facility, reload)]);
     }
     panels.set("info", ["施設情報", reload => facilityInfo(facility, reload)]);
-    let active = "";
-    const buttons = new Map();
-    const show = key => {
-      if (active === key) return;
-      active = key;
-      for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === key));
-      const [name, make] = panels.get(key);
-      panel.setAttribute("aria-label", `${facility.name}の${name}`);
-      panel.replaceChildren(make(() => showFacilities(facility.facility_id, key)));
-    };
-    for (const [key, [label]] of panels) {
-      const button = el("button", label, "button", {type: "button",
-        onclick: () => active !== key && leaveEditors(panel, () => show(key)).catch(fail)});
-      nav.append(button); buttons.set(key, button);
-    }
-    content.append(nav, panel);
-    show(panels.has(initial) ? initial : panels.keys().next().value);
+    recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
   }
   box.ontoggle = () => {if (box.open) mount();};
   if (initial) {box.open = true; mount();}

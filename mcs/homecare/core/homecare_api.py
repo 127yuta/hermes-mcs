@@ -1195,24 +1195,28 @@ def _write_identity_create(db, body, op, ctx):
     actor = body.get("actor")
     values = body.get("values") if isinstance(body.get("values"), dict) else body
     return {"record": homecare_identities.create(db, _id(values.get("staff_id")), values.get("kind"),
-                                                 values.get("external_id"), actor=actor)}
+                                                 values.get("external_id"), actor=actor,
+                                                 expected_version=body.get("expected_version"))}
 
 
 def _write_identity_end(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_identities.end(db, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_identities.end(db, _id(body.get("id")), actor=actor,
+                                             expected_version=body.get("expected_version"))}
 
 
 def _write_duty_create(db, body, op, ctx):
     actor = body.get("actor")
     values = body.get("values") if isinstance(body.get("values"), dict) else body
     return {"record": homecare_duties.create(db, _id(values.get("staff_id")), values.get("start_min"),
-                                             values.get("end_min"), actor=actor)}
+                                             values.get("end_min"), actor=actor,
+                                             expected_version=body.get("expected_version"))}
 
 
 def _write_duty_end(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_duties.end(db, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_duties.end(db, _id(body.get("id")), actor=actor,
+                                         expected_version=body.get("expected_version"))}
 
 
 def _write_session_signout(db, body, op, ctx):
@@ -1235,6 +1239,7 @@ def _write_session_revoke_staff(db, body, op, ctx):
     target = _id(body.get("staff_id"))
     with transaction(db):
         records.require_actor(db, actor, admin=True)
+        records.require_reviewed_staff(db, target, body.get("expected_version"))
         count = homecare_sessions.revoke_staff(db, target)
         homecare_store.audit(db, actor, "session.revoke_staff", target, None, {"revoked": count})
     return {"revoked": count}

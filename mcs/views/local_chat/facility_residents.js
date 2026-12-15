@@ -115,10 +115,10 @@ function residentsPanel(facility, patients, reload) {
       leave.button.className = "text-button"; actions.append(leave.button); item.append(leave.area);
     }
     list.append(item);
-    return {item, key: facilityKey(`${names(stay)} ${where} ${stay.patient_id}`)};
+    return {item, key: directoryKey(`${names(stay)} ${where} ${stay.patient_id}`)};
   });
   const filter = () => {
-    const key = facilityKey(query.value);
+    const key = directoryKey(query.value);
     let count = 0;
     for (const row of rows) {
       row.item.hidden = !row.key.includes(key) && !hasEditors(row.item);

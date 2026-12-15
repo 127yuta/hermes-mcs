@@ -23,15 +23,13 @@ def _external(kind, external_id):
     return external
 
 
-def create(db, staff_id, kind, external_id, *, actor):
+def create(db, staff_id, kind, external_id, *, actor, expected_version=None):
     """Register one verified external identity for active staff, as an administrator."""
     external = _external(kind, external_id)
     now = time.time()
     with homecare_store.transaction(db):
         records.require_actor(db, actor, admin=True)
-        staff = db.execute("SELECT staff_id FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
-        if staff is None:
-            raise ValueError("not_found")
+        records.require_reviewed_staff(db, staff_id, expected_version, active=True)
         try:
             cur = db.execute(
                 "INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
@@ -44,7 +42,7 @@ def create(db, staff_id, kind, external_id, *, actor):
         return dict(row)
 
 
-def end(db, identity_id, *, actor):
+def end(db, identity_id, *, actor, expected_version=None):
     """End one active identity as an administrator; ended rows never resolve again."""
     with homecare_store.transaction(db):
         records.require_actor(db, actor, admin=True)
@@ -52,6 +50,7 @@ def end(db, identity_id, *, actor):
                             (identity_id,)).fetchone()
         if before is None:
             raise ValueError("not_found")
+        records.require_reviewed_staff(db, before["staff_id"], expected_version)
         now = time.time()
         db.execute("UPDATE staff_identities SET ended_at=?,ended_by=? WHERE identity_id=? AND ended_at IS NULL",
                    (now, actor, identity_id))

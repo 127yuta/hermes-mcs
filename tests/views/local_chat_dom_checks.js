@@ -1068,6 +1068,14 @@ async function checkScreenRegistryAndHash() {
   run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.startupHash = ""');
   await run("initHomecare()");
   assert.equal(run("hc.mode"), "office", "a project hash written after startup must not cancel first-run staff setup");
+  const firstStaff = byId("panel-view").querySelector(".staff-form");
+  assert.ok(content(firstStaff).includes("最初の職員は在籍中の管理者"));
+  assert.equal(firstStaff.querySelector('[name="admin"]'), null, "administration is compulsory on first registration");
+  assert.equal(firstStaff.querySelector('[name="active"]'), null);
+  assert.equal(run('directoryKey("ごうせい　Ａ")'), run('directoryKey("ゴウセイa")'));
+  assert.equal(run('assignmentText("duty",{start_min: 1260, end_min: 480})'), "毎日 21:00〜翌日 08:00");
+  assert.equal(run('assignmentText("duty",{start_min: 360, end_min: 900})'), "毎日 06:00〜15:00");
+  assert.equal(run('staffCanManage()'), false);
   run('hc.mode = "patients"; hc.patientView = "mcs"; hc.staff = []; hc.enabled = false; state.startupHash = ""');
   sandbox.location.hash = "";
   await run("initHomecare()");
