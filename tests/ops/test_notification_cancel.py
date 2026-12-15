@@ -34,6 +34,13 @@ PAYLOAD_CANARY = "SYNTHETIC-PRIVATE-PAYLOAD"
 FAKE_PID = 1_073_741_823
 
 
+@pytest.mark.parametrize("action", ["cancel", "retire_operational_alert"])
+@pytest.mark.parametrize("ids", [[{}], [[]], [True], [0], [-1], [2**63], [1, 1], list(range(1, 22))])
+def test_invalid_event_ids_are_rejected_before_any_query(action, ids):
+    with pytest.raises(ValueError, match="^bad_event_ids$"):
+        cancel.build_plan(None, ids, action=action)
+
+
 def _snapshot(db):
     return {table: [tuple(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
             for table in TABLES}
