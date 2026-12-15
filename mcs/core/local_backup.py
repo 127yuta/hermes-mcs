@@ -40,6 +40,15 @@ BACKUP_OVERDUE_S = 2 * 86400
 # an apply publishes its preupdate backup, then waits up to 20min for the
 # run lock before recording backup_path in state; prune must not race it
 PREUPDATE_GRACE_S = 86400
+# the recording race above closes 20min after publication at the latest, so
+# an unreferenced copy older than this window can never become referenced;
+# 3x the documented wait. The count rotation may drop such copies, while
+# the age-based grace alone governs younger ones
+PREUPDATE_RECORD_WINDOW_S = 3600
+# rotation floor for unreferenced preupdate copies: a burst of same-day
+# updates otherwise piles up one full ledger copy per attempt until the
+# age grace expires. Referenced copies never count toward the cap
+PREUPDATE_KEEP = 3
 # M7: a backup is a copy + quick_check of the whole ledger. It starts only
 # when the time left before the caller's hard deadline covers the file at
 # these bounded rates plus margins; otherwise it is skipped with a
@@ -997,7 +1006,10 @@ def prune_preupdate_backups(state_path: str | None = None) -> int:
     the in-flight `applying` journal, a pending `restore_consent` hold,
     and every schema_bump `applied` entry, so successive rollbacks retain
     the DB copy for each schema boundary. Ordinary applied updates do not
-    retain a separate copy."""
+    retain a separate copy. Unreferenced copies rotate at PREUPDATE_KEEP:
+    once the recording window has passed, only the newest ones are kept
+    until the age grace, so a same-day update burst cannot pile up one
+    full ledger copy per attempt."""
     state_path = state_path or os.path.join(
         HOME, "data", "update_state.json")
     referenced: set[str] = set()
@@ -1022,14 +1034,25 @@ def prune_preupdate_backups(state_path: str | None = None) -> int:
         # unreadable state => keep EVERYTHING (fail-safe, S17)
         return 0
     removed = 0
+    now = time.time()
+    candidates = []
     for path in glob.glob(os.path.join(BACKUP_DIR, "preupdate-*.db")):
         if os.path.abspath(path) in referenced:
             continue
         with suppress(OSError):
-            # fresh and not yet recorded: an apply may still be waiting
-            # for the run lock before it writes backup_path to state
-            if time.time() - os.path.getmtime(path) < PREUPDATE_GRACE_S:
-                continue
+            candidates.append((os.path.getmtime(path), path))
+    # newest first: the cap drops older unreferenced copies once the newest
+    # PREUPDATE_KEEP are safe, so a same-day update burst cannot pile up one
+    # full ledger copy per attempt; the newest copies stay until the grace
+    candidates.sort(reverse=True)
+    for rank, (mtime, path) in enumerate(candidates):
+        age = now - mtime
+        if age < PREUPDATE_GRACE_S and (
+                rank < PREUPDATE_KEEP or age < PREUPDATE_RECORD_WINDOW_S):
+            # within the rotation floor, or fresh enough that an apply may
+            # still be waiting for the run lock before it writes
+            # backup_path to state
+            continue
         with suppress(OSError):
             os.unlink(path)
             removed += 1

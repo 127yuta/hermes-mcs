@@ -229,6 +229,8 @@ def test_housekeeping_does_not_start_attachment_prune_after_the_deadline(monkeyp
                         lambda *_a, **_k: None)
     monkeypatch.setattr(run_check_housekeeping.local_backup, "prune_operation_backups",
                         lambda *_a, **_k: 0)
+    monkeypatch.setattr(run_check_housekeeping.local_backup, "prune_preupdate_backups",
+                        lambda *_a, **_k: 0)
     monkeypatch.setattr(run_check_housekeeping.maintenance, "prune_leftovers", lambda: 0)
     calls = []
     monkeypatch.setattr(run_check_housekeeping.maintenance, "prune_attachments",

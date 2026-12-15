@@ -93,6 +93,14 @@ def housekeeping(result, *, db, deadline):
     except Exception as e:
         result["errors"].append(f"operation_backup_prune: {type(e).__name__}")
     try:
+        # same decoupling: a low disk also stops the update preflight and the
+        # apply, so the rotation must not wait for either to recover the room
+        pruned = local_backup.prune_preupdate_backups()
+        if pruned:
+            result["preupdate_backups_pruned"] = pruned
+    except Exception as e:
+        result["errors"].append(f"preupdate_backup_prune: {type(e).__name__}")
+    try:
         maintenance.prune_leftovers()
     except Exception as e:
         result["errors"].append(f"prune_leftovers: {type(e).__name__}")

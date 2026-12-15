@@ -718,9 +718,13 @@ class _ApplyRun:
     def _record_success(self) -> int:
         self.state = _apply_record_success(self.tag, self.command_id)
         self.terminal = True
+        import local_backup
         if self.homecare_copy is not None:
-            import local_backup
             local_backup.rotate_homecare_preupdate()
+        try:
+            local_backup.prune_preupdate_backups()
+        except (OSError, ValueError, TypeError):
+            pass  # rotation is best-effort; the daily backup prunes regardless
         self.quiesced = False
         # gateway restart is fire-and-forget AFTER applied is durable —
         # a synchronous restart would deadlock when this updater is a
