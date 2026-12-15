@@ -295,7 +295,7 @@ def test_public_drug_lookup_names_only_the_gateway_that_exists(monkeypatch, caps
 
 def test_open_backlog_window_is_named_instead_of_saying_no_post_is_sent(monkeypatch, capsys):
     block = {"mode": "on", "project_ids": [1], "provider": "anthropic",
-             "reextract_backlog_until": "2999-01-01T00:00:00+09:00",
+             "reextract_backlog_until": "2999-01-01T00:00:00+09:00", "semantic_backlog_until": None,
              "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
@@ -305,6 +305,39 @@ def test_open_backlog_window_is_named_instead_of_saying_no_post_is_sent(monkeypa
     assert "保存済み投稿の再抽出 2999-01-01T00:00:00+09:00 まで" in output
     assert "意味解析の滞留分" not in output and "個別の投稿・添付OCR・意味解析の新規送信は行いません" not in output
 
+
+def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(monkeypatch, capsys):
+    block = {"mode": "on", "project_ids": [1], "provider": "anthropic",
+             "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+             "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+    cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    output = capsys.readouterr().out
+    assert "保存済み投稿の再抽出（期限なし）" in output and "意味解析の滞留分（期限なし）" in output
+    assert "個別の投稿・添付OCR・意味解析の新規送信は行いません" not in output
+
+
+@pytest.mark.parametrize("change,reextract,semantic", [
+    ("mode_off", False, False), ("no_key", False, False), ("local_judge", True, False),
+    ("context_route_only", False, False), ("no_projects", False, False)])
+def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, change, reextract, semantic):
+    block = {"mode": "off" if change == "mode_off" else "on", "project_ids": [1], "provider": "anthropic",
+             "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+             "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+    cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
+    if change == "local_judge":
+        cfg["semantic"] = {"judge": "local"}
+    if change == "context_route_only":
+        block["routes"] = ["patient_context"]
+    if change == "no_projects":
+        block["project_ids"] = []
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": change != "no_key"})
+    output = capsys.readouterr().out
+    assert ("保存済み投稿の再抽出（期限なし）" in output) is reextract
+    assert ("意味解析の滞留分（期限なし）" in output) is semantic
+    assert ("個別の投稿・添付OCR・意味解析の新規送信は行いません" in output) is not reextract
 
 def test_closed_backlog_window_keeps_the_no_new_post_sends_statement(monkeypatch, capsys):
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}}

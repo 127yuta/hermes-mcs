@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
     ("rollup", ("HOME", "DB")),
     ("extract", ("HOME", "DB")),
     ("semantic_observe", ("HOME", "DB")),
+    ("cloud_compare_label_queue", ("HOME",)),
     ("semantic_bench", ("DB",)),
     ("brain_export", ("HOME", "SNAPSHOT", "OUT_DIR")),
 ])

@@ -119,13 +119,15 @@ def test_canonical_attention_does_not_estimate_a_fresh_dispatch_or_publish_compl
 
 
 @pytest.mark.parametrize('local_raw', [True, False], ids=['local-complete', 'rawless'])
-@pytest.mark.parametrize('boundary', ['unreceipted', 'excluded'])
+@pytest.mark.parametrize('boundary', ['outside_fixed_scope', 'excluded'])
 def test_canonical_presence_never_grants_history_permission_or_project_scope(
         local_then_cloud, monkeypatch, tmp_path, local_raw, boundary):
     ledger, cfg, calls, projection, saved = _canonical_source(local_then_cloud, monkeypatch, tmp_path, local_raw=local_raw)
-    if boundary == 'unreceipted':
+    if boundary == 'outside_fixed_scope':
+        # No record at all is the continuous default; a recorded fixed scope without the post still excludes it.
         with ledger.db:
             ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_history_scope'")
+            ledger.artifact_add_tx('cloud_history_scope', '{"version":1,"sources":{}}')
     else:
         cfg['cloud_llm']['exclude_project_ids'] = [1]
         approved = approved_config(cfg)  # Keep this a valid canonical config after its scope change.

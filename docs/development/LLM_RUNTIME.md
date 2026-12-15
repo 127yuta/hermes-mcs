@@ -74,7 +74,7 @@ schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)で�
 ### 監査後の再抽出
 
 - `semantic.extract_qc="annotate"`は抽出結果へ注記し、裏付け不足等の1回目の再抽出をローカルで1回行います。再監査でも指摘が残る投稿は、処理先に関係ない共通の段で2回目を行い、`meta.qc_fix.attempt`へ`2`を記録します（記録のない既存の`qc_fix`は1回目として扱います）。ローカルの2回目が失敗した場合も`attempt:2`・`applied:false`を記録して確定します。
-- 2回目をクラウドへ送れるのは、保存済み投稿の再抽出の再開期間中に、既存の`reextract`経路の送信条件（費用上限・停止・施設の確認・scope・履歴範囲・`held_prior`・QCの60日範囲）を満たす場合だけです。上限はAPI要求ではなく本文（`content_hash`）1つにつき1回で、chunkと修正要求も含みます。通常の再抽出でクラウドへ送った本文はローカルで行います。現在の世代で`qc_fix`を持つ投稿は通常の再抽出として送りません（人の報告と世代更新の再抽出は対象外）。投稿者名等だけのsource更新は本文を変えないので再送しません。
+- 2回目をクラウドへ送れるのは、保存済み投稿の再抽出をクラウドへ送れる間（`reextract_backlog_until` と費用上限の条件）に、既存の`reextract`経路の送信条件（費用上限・停止・施設の確認・scope・履歴範囲・`held_prior`・QCの60日範囲）を満たす場合だけです。上限はAPI要求ではなく本文（`content_hash`）1つにつき1回で、chunkと修正要求も含みます。通常の再抽出でクラウドへ送った本文はローカルで行います。現在の世代で`qc_fix`を持つ投稿は通常の再抽出として送りません（人の報告と世代更新の再抽出は対象外）。投稿者名等だけのsource更新は本文を変えないので再送しません。
 - 有料の要求ごとに、送信予約と同じtransactionで`extract_cloud_attempt_v1`を記録し、条件・本文hash・QCの60日範囲・契約のどれかが合わなければ予約ごと取り消します。記録は監査の指摘内容のdigestも束縛し、指摘内容が変わった回は送らずに閉じて確認候補にします。採用・保留は抽出の書込みと同じtransactionで閉じ、記録は会計の保存期間と無関係に残します。送信済み・結果不明の要求は再送せず、修正要求の二重払いもしません。
 - クラウドの2回目が送信後に失敗した場合はローカルで再実行せず、`mcs view qc`の確認候補に出します。
 - 送信先とprofileの契約は`cloud_profile_contract.route_contract`、再開・送信の可否は`cloud_profile_contract.resolve_contract`だけが決めます。`waiting`は送らずに待ち、`gone`（設定・確認記録・鍵が契約を提供しなくなった）は回を閉じて確認候補にします。
@@ -116,3 +116,4 @@ hashを固定して通す方法や、単なる再exportで変更検知から外�
 項目は`ts`・`route`（呼出し元の固定名）・`seconds`・`status`・`prompt_n`・`cache_n`・`predicted_n`・`prompt_ms`・`predicted_ms`・`finish_reason`と、失敗時の`error`だけで、本文・プロンプト・モデル出力は含みません。
 `error`は`not_sent`（期限切れで送っていない）・`unreachable`（接続の拒否）・`invalid`（送る前の検証で拒否）・`transport`（それ以外の通信の失敗）を区別し、失敗した呼出しのtoken数と`prompt_ms`・`predicted_ms`はnullです。
 `/slots`・`/models`の確認は生成ではないので記録しません。
+保存済みのログは`python3 mcs/ops/llm_call_report.py <ログ> [--json]`で集計できます。routeごとの件数・分位点・`cache_hit_ratio`と、抽出passの修復率を数値と固定コードだけで出し、固定名以外のrouteは`other`にまとめます。

@@ -83,6 +83,12 @@ def _cloud_state(cfg, root):
     fields = {key: _sourced(("all" if value is None else len(value)) if key in _PATIENT_SCOPES else value,
                             _config_source(block, key))
               for key, value in settings.items()}
+    # An omitted backlog end is absent from normalized settings; show its default, which
+    # sends only under spending caps.
+    # The caps are judged on the configured provider choice, as the sending path does.
+    capped = cloud_policy.backlog_spending_capped(cloud_policy.cloud_config(cfg)[0])
+    fields.update({key: {**_sourced(cloud_policy.BACKLOG_DEFAULT, "default"), "spending_capped": capped}
+                   for key in cloud_policy.BACKLOG_KEYS if key not in block})
     return {**fields, "decision": {"mode": mode, "stops": stops}, "config_errors": sorted(set(errors))}
 
 
@@ -205,9 +211,14 @@ _STOP_TEXT = {None: "なし", "paused": "手動で停止中（cloud-llm resume �
 
 
 def _shown(item, key=None):
+    import cloud_policy
     value = item["value"]
     if key in _PATIENT_SCOPES:
         text = "全患者" if value == "all" else f"{value}件"
+    elif key in cloud_policy.BACKLOG_KEYS and value == cloud_policy.BACKLOG_DEFAULT:
+        text = "期限なし（費用上限あり）" if item.get("spending_capped") else "送信しない（費用上限なし）"
+    elif key in cloud_policy.BACKLOG_KEYS and value is None:
+        text = "停止中"
     elif value is None:
         text = "なし"
     elif isinstance(value, bool):
@@ -345,9 +356,12 @@ def _current(cfg, dotted, default=_MISSING):
 
 
 def _put(changes, cfg, dotted, value, default=_MISSING):
-    """Record ``dotted`` only when it differs from the saved value; ``None`` means removal."""
+    """Record ``dotted`` only when it differs from the saved value; ``None`` means removal,
+    except for a setting whose explicit null is kept (cloud_policy.NULL_KEPT_SETTINGS)."""
+    import cloud_policy
     current = _current(cfg, dotted, default)
-    if (current is _MISSING and value is None) or current == value:
+    removal = value is None and dotted not in cloud_policy.NULL_KEPT_SETTINGS
+    if (current is _MISSING and removal) or current == value:
         return False
     changes[dotted] = value
     return True

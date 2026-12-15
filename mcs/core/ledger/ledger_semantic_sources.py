@@ -559,6 +559,14 @@ class LedgerSemanticSourcesMixin:
                     # invalidated the prior worker.
                     pl.pop("manual_attempt_limit", None)
                     pl.pop("retry_command_id", None)
+                    if source_changed or not is_current(old_pl):
+                        # revive_failed caps automatic revivals per source
+                        # input: a new source (or payload version) starts a
+                        # fresh count. A reprocess re-bind to a new execution
+                        # generation keeps it, so a capped job gets only the
+                        # one revival per generation change revive_failed grants.
+                        pl.pop("auto_retry", None)
+                        pl.pop("auto_retry_execution", None)
                     state = "pending"
                 else:
                     from semantic_runtime import attempt_limit

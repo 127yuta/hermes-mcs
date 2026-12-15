@@ -65,6 +65,20 @@ def test_nested_budget_edit_rejects_a_changed_base(conf):
     assert json.loads(conf.read_text()) == changed
 
 
+@pytest.mark.parametrize("split", [False, True])
+def test_a_backlog_end_set_to_null_is_saved_as_a_stop(request, split):
+    conf = request.getfixturevalue("split_conf")[0] if split else request.getfixturevalue("conf")
+    changes = {"cloud_llm." + key: None for key in cloud_policy.BACKLOG_KEYS}
+    saved, errors = config_edit.apply(changes, expected=config_edit.read_strict())
+    assert not errors
+    for key in cloud_policy.BACKLOG_KEYS:
+        assert key in saved["cloud_llm"] and saved["cloud_llm"][key] is None
+        assert config_edit.read_strict()["cloud_llm"][key] is None
+    if split:
+        assert all(_split_state(conf)["common"]["cloud_llm"][key] is None for key in cloud_policy.BACKLOG_KEYS)
+    else:
+        assert all(json.loads(conf.read_text())["cloud_llm"][key] is None for key in cloud_policy.BACKLOG_KEYS)
+
 @pytest.fixture
 def split_conf(conf, monkeypatch):
     common = json.loads(conf.read_text())

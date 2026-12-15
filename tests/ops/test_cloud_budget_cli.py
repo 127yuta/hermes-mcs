@@ -284,8 +284,12 @@ def test_the_reextract_reopening_needs_a_period_budget_and_can_be_ended(conf, ca
     assert run(period_usd="none") == 1                              # the cap cannot go while the reopening stays
     assert json.loads(conf.read_text())["cloud_llm"]["window_budget_usd"] == 60.0
     assert run(reextract_backlog_until="none") == 0
-    assert "reextract_backlog_until" not in json.loads(conf.read_text())["cloud_llm"]
+    # Saved as an explicit null: removing the key would reopen the default window under the period budget.
+    assert json.loads(conf.read_text())["cloud_llm"]["reextract_backlog_until"] is None
     assert not cloud_policy.reextract_backlog_window(json.loads(conf.read_text()))
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["reextract_backlog_until"] is None
+    assert run(period_usd="70") == 0                               # a later edit keeps the stop
+    assert json.loads(conf.read_text())["cloud_llm"]["reextract_backlog_until"] is None
 
 
 def test_daily_monthly_caps_allow_both_windows_after_explicit_period_removal(conf, capsys):
@@ -327,12 +331,36 @@ def test_backlog_setting_blockers_do_not_claim_live_key_or_accounting_status(mon
         key: "2999-01-01T00:00:00+09:00"}}
     monkeypatch.setattr(cloud_policy, "provider_key", lambda *a: pytest.fail("not a key observation"))
     settings = cloud_policy.cloud_config(cfg)[0]
-    assert cloud_budget_cli._backlog_setting_blockers(settings, route) == []
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route, cfg) == []
     settings.update(mode="off", routes=[], project_ids=[])
-    assert cloud_budget_cli._backlog_setting_blockers(settings, route) == [
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route, cfg) == [
         "cloud_mode_not_on", "route_missing", "project_scope_empty"]
     settings[key] = "2000-01-01T00:00:00+09:00"
-    assert "window_ended" in cloud_budget_cli._backlog_setting_blockers(settings, route)
+    assert "window_ended" in cloud_budget_cli._backlog_setting_blockers(settings, route, cfg)
+
+
+@pytest.mark.parametrize("route", ["reextract", "semantic_backlog"])
+def test_an_omitted_backlog_end_names_missing_spending_caps_and_an_explicit_stop_names_nothing(route):
+    key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
+    block = {"mode": "on", "project_ids": [1], "provider": "anthropic"}
+    cfg = {"cloud_llm": block}
+    settings = cloud_policy.cloud_config(cfg)[0]
+    assert key not in settings and cloud_policy.backlog_until(settings, key) == cloud_policy.BACKLOG_DEFAULT
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route, cfg) == ["spending_caps_missing"]
+    capped = {**block, "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+              "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+    capped_cfg = {"cloud_llm": capped}
+    assert cloud_budget_cli._backlog_setting_blockers(cloud_policy.cloud_config(capped_cfg)[0], route, capped_cfg) == []
+    stopped_cfg = {"cloud_llm": {**capped, key: None}}
+    stopped = cloud_policy.cloud_config(stopped_cfg)[0]
+    assert stopped[key] is None and cloud_budget_cli._backlog_setting_blockers(stopped, route, stopped_cfg) == []
+
+
+def test_budget_show_reports_an_omitted_backlog_end_as_the_default(conf, capsys):
+    assert _run() == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["reextract_backlog_until"] == shown["semantic_backlog_until"] == cloud_policy.BACKLOG_DEFAULT
+    assert shown["reextract_backlog_blockers"] == shown["semantic_backlog_blockers"] == ["spending_caps_missing"]
 
 
 def test_profile_cli_preserves_legacy_alias_and_other_purposes(conf, capsys):

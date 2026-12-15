@@ -9,6 +9,8 @@ without touching the ledger.
   extract_bench.py run --cases evaluation/extract_cases.json --tag v2 \
       --out bench_v2.json
   extract_bench.py report bench_v1.json bench_v2.json
+  extract_bench.py report bench_v1.json bench_v2.json \
+      --thresholds evaluation/<thresholds>.json   # exit 1 below a floor or drop
   extract_bench.py run --mock-ok   # offline sanity: validation only
   extract_bench.py score --cases evaluation/extract_cases_safety_history.json \
       --outputs evaluation/extract_baseline_gen11_safety_history.json \
@@ -113,6 +115,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
 import _mcs_path  # noqa: F401
 import extract_bench_assertions as assertions
+import extract_bench_gate as bench_gate
 import extract_bench_stored as stored_outputs
 import extract_validation
 import extract_validation_vocab
@@ -916,11 +919,34 @@ def cmd_score(args) -> int:
 
 
 def cmd_report(args) -> int:
-    reps = [json.loads(Path(p).read_text()) for p in args.files]
+    try:
+        reps = [json.loads(Path(p).read_bytes()) for p in args.files]
+    except (OSError, ValueError):
+        # a parser message may quote the file
+        print("report_unreadable", file=sys.stderr)
+        return 2
+    if not all(map(bench_gate.report_valid, reps)):
+        print("report_shape_invalid", file=sys.stderr)
+        return 2
     fingerprints = {r.get("corpus_sha256") for r in reps}
     if len(fingerprints) != 1 or None in fingerprints:
         print("Cannot compare: reports must identify the same frozen corpus.")
         return 2
+    thresholds = None
+    # `is not None`: an empty path (an unset shell variable) is refused, not ungated
+    if getattr(args, "thresholds", None) is not None:
+        try:
+            thresholds = bench_gate.load(args.thresholds)
+            if thresholds["corpus_sha256"] not in fingerprints:
+                raise ValueError("thresholds_corpus_mismatch")
+            if "max_drop" in thresholds and len(reps) < 2:
+                raise ValueError("thresholds_baseline_required")
+            problem = bench_gate.scope_problem(thresholds, reps)
+            if problem:
+                raise ValueError(problem)
+        except ValueError as error:
+            print(str(error), file=sys.stderr)
+            return 2
     fields = sorted({f for r in reps for f in r["fields"]})
     print(f"{'field':10s}" + "".join(f"{r['tag']:>24s}" for r in reps))
     for field in fields:
@@ -947,7 +973,16 @@ def cmd_report(args) -> int:
             print(f"{r['tag']} extraction errors: {r['errors']}")
         if r.get("reply_confusion"):
             print(f"{r['tag']} reply_confusion: {r['reply_confusion']}")
-    return 0
+    if thresholds is None:
+        return 0
+    failures, skipped = bench_gate.check(thresholds, reps[0], reps[-1])
+    print(f"gate {args.thresholds} -> {reps[-1]['tag']}: "
+          + (f"{len(failures)} 件が閾値を下回った" if failures else "閾値を満たした"))
+    for line in failures:
+        print(f"  {line}")
+    for line in skipped:
+        print(f"  判定対象外: {line}")
+    return 1 if failures else 0
 
 
 def main() -> int:
@@ -973,6 +1008,8 @@ def main() -> int:
     sc.set_defaults(fn=cmd_score)
     p = sub.add_parser("report")
     p.add_argument("files", nargs="+")
+    p.add_argument("--thresholds",
+                   help="exit 1 when the last report misses a floor or drops from the first")
     p.set_defaults(fn=cmd_report)
     args = ap.parse_args()
     if args.cmd == "run" and not args.mock_ok and not args.out:

@@ -160,7 +160,8 @@ def _qc_seed(ledger, now: float, limit: int = 32, *, skip_mode: bool = False) ->
     QC artifact for the same content hash and extractor generation.
     Re-extraction (hash change) or an extractor version bump re-pends
     the row; a pending/failed row for the SAME hash+version is left
-    alone (failed inputs stay failed until an explicit retry).
+    alone (failed rows return only through the bounded auto-revive in
+    semantic_drain.revive_failed).
     Pending and exhausted jobs for the same extraction cannot consume
     the seed window. A changed extraction replaces their generation."""
     import extract_llm
@@ -230,8 +231,22 @@ _VITAL_JP = {"bt": "体温", "hr": "脈拍・心拍数", "rr": "呼吸数",
              "spo2": "SpO2(酸素飽和度)", "bs": "血糖値"}
 
 
+# Medication changes, negated findings and severe symptoms are audited first
+# when a section has more items than its share of QC_MAX_ITEMS.
+_QC_IMPORTANT_ACTIONS = frozenset({"stop", "decrease", "increase", "change", "start"})
+
+
+def _qc_important(section: str, item) -> bool:
+    """Whether an extracted item is preferred within its section's share."""
+    if not isinstance(item, dict):
+        return False
+    return (item.get("negated") is True
+            or (section == "meds" and item.get("action") in _QC_IMPORTANT_ACTIONS)
+            or (section == "symptoms" and item.get("severity") == "severe"))
+
+
 def _qc_candidates(ex: dict):
-    """Select a bounded round-robin audit while retaining original item indices."""
+    """Select a bounded round-robin audit, important items first, retaining original item indices."""
     pools = {}
     for section in _QC_SECTIONS:
         value = ex.get(section) or ([] if section != "vitals" else {})
@@ -244,6 +259,20 @@ def _qc_candidates(ex: dict):
                 continue
             seen.add(identity)
             pools[section].append((index, item))
+    # Each section's share of the cap depends only on the pool sizes; within
+    # a section the important items take that share, kept in original order,
+    # so an uncapped extraction's questions are exactly as before.
+    share, sizes, n = dict.fromkeys(pools, 0), {s: len(p) for s, p in pools.items()}, QC_MAX_ITEMS
+    while n > 0 and any(sizes.values()):
+        for section in pools:
+            if not sizes[section] or n <= 0:
+                continue
+            sizes[section] -= 1
+            share[section] += 1
+            n -= 1
+    for section, pool in pools.items():
+        ranked = sorted(range(len(pool)), key=lambda k: (not _qc_important(section, pool[k][1]), k))
+        pools[section] = deque(pool[k] for k in sorted(ranked[:share[section]]))
     n = QC_MAX_ITEMS
     while n > 0 and any(pools.values()):
         for section, pool in pools.items():

@@ -121,7 +121,7 @@ def backlog_admits(root, cfg, settings, ledger):
     if settings["mode"] != "on":
         return False
     extract_open = cloud_policy.reextract_planned(settings)
-    semantic_open = ("semantic_backlog" in settings["routes"]
+    semantic_open = ("semantic_backlog" in settings["routes"] and not cloud_policy.semantic_kept_local(cfg)
                      and cloud_policy.semantic_backlog_window(settings))
     if not (extract_open or semantic_open) or not cloud_policy.selected_key(root):
         # Existing workers settle paid carry before retiring.
