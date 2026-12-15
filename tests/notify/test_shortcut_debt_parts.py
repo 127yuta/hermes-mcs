@@ -43,3 +43,27 @@ def test_representable_blank_run_still_avoids_empty_posts():
     chunks = notify_part_chunks.split_body_chunks(text, limit=4)
     assert "".join(chunks) == text
     assert all(chunk.strip() for chunk in chunks)
+
+
+@pytest.mark.parametrize("limit", [2, 4, notify_part_chunks.THREAD_PART_LIMIT])
+def test_trailing_spaces_can_require_moving_an_earlier_boundary(limit):
+    text = "a" * limit + " b" + " " * (limit - 1)
+    chunks = notify_part_chunks.split_body_chunks(text, limit)
+    assert "".join(chunks) == text
+    assert len(chunks) == 3 and all(chunk.strip() and len(chunk) <= limit for chunk in chunks)
+
+
+def test_blank_rebalancing_obeys_encoded_size_too():
+    text = "aaaa あ   "
+    def size(value):
+        return len(value.encode("utf-8"))
+
+    chunks = notify_part_chunks.split_body_chunks(text, limit=8, wire_limit=6, wire_size=size)
+    assert "".join(chunks) == text
+    assert all(chunk.strip() and len(chunk) <= 8 and size(chunk) <= 6 for chunk in chunks)
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_invalid_character_limit_is_rejected_before_splitting(limit):
+    with pytest.raises(ValueError, match="chunk_limit_must_be_positive"):
+        notify_part_chunks.split_body_chunks("abc", limit)
