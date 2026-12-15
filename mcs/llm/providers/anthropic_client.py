@@ -258,6 +258,11 @@ class AnthropicClient(CloudClient):
         if not isinstance(obj, dict) or obj.get("model") != self.model:
             raise AnthropicError("model_mismatch")
         meta["usage"] = validate_usage(obj.get("usage"))
+        stop = obj.get("stop_reason")
+        if stop == "refusal":
+            # A 200 refusal may be billed: its validated usage is already in meta.
+            # Keep the refusal even if its optional content cannot be parsed.
+            raise AnthropicError("contract_error", "refusal")
         content = obj.get("content")
         if not isinstance(content, list) or any(not isinstance(b, dict) for b in content):
             raise AnthropicError("protocol_error", "content_invalid")
@@ -274,11 +279,6 @@ class AnthropicClient(CloudClient):
                 pass
             else:
                 raise AnthropicError("protocol_error", "content_invalid")
-        stop = obj.get("stop_reason")
-        if stop == "refusal":
-            # A 200 refusal may be billed: its validated usage is already in meta.
-            # It is never an answer and is not retried or sent elsewhere.
-            raise AnthropicError("contract_error", "refusal")
         answer = "".join(text)
         if (stop not in ("end_turn", "max_tokens") or not content
                 or stop == "end_turn" and not answer.strip()):
