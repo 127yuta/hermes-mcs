@@ -237,8 +237,12 @@ def create_tx(db, kind, values, *, actor, registry):
         if keypersons is not None:
             if any(not isinstance(entry, dict) for entry in keypersons):
                 raise InvalidFields(["keypersons"])
-            for entry in keypersons:
-                homecare_keypersons.create_tx(db, created_id, entry, actor=actor)
+            for index, entry in enumerate(keypersons, start=1):
+                try:
+                    homecare_keypersons.create_tx(db, created_id, entry, actor=actor)
+                except InvalidFields as error:
+                    error.batch_index = index
+                    raise
         if row["preferred_contact"] == "keyperson" \
                 and not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, created_id)):
             raise InvalidFields(["preferred_contact"])

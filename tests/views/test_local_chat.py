@@ -597,7 +597,8 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
     assert "<title>MCS 訪問薬剤管理</title>" in page and "利用を推奨" not in page
 
 
-_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "schedule.js", "homecare.js", "pharmacy.js", "summary.js")
+_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
+                 "record_forms.js", "schedule.js", "homecare.js", "pharmacy.js", "summary.js")
 
 
 def test_page_loads_scripts_in_dependency_order():

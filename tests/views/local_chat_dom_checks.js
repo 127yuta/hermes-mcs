@@ -2589,13 +2589,64 @@ async function checkKeypersonContacts() {
   const form = document.createElement("form");
   form.append(editor.node);
   const values = {};
+  // Real HTMLCollection instances are iterable but have no Array.map method.
+  const grid = editor.node.querySelector("div");
+  grid.children.map = undefined;
   editor.collect(form, values);
   assert.equal(values.keypersons, undefined, "empty rows are not sent");
+  editor.node.querySelector("button").onclick();
   editor.node.querySelectorAll('[name="kp-name"]')[0].value = "合成 一夫";
   editor.node.querySelectorAll('[name="kp-phone"]')[0].value = "111";
   editor.collect(form, values);
   assert.deepEqual(values.keypersons.length, 1);
   assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
+}
+
+async function checkRecordProblems() {
+  const run = code => vm.runInContext(code, sandbox), before = sandbox.fetch;
+  try {
+    const form = run('recordForm("patient", PATIENT_FORM, null, () => {}, {groups: PATIENT_GROUPS, keypersons: keypersonsEditor()})');
+    const post = () => form.onsubmit({preventDefault() {}});
+    const field = key => form.querySelector(`[name="${key}"]`);
+    field("preferred_contact").value = "keyperson"; field("preferred_contact").listeners.change();
+    assert.equal(field("kp-phone").getAttribute("aria-required"), "true");
+    assert.equal(field("phone").getAttribute("aria-required"), "false");
+    field("name").value = "合成 患者";
+    field("kp-name").value = "合成 太郎"; field("kp-phone").value = "000";
+    form.querySelector(".hc-keyperson-editor").querySelectorAll("button").at(-1).onclick();
+    const second = key => form.querySelectorAll(`[name="kp-${key}"]`)[1];
+    second("note").value = "合成 メモ";
+    let writes = 0;
+    sandbox.fetch = async (route, options) => {
+      writes += 1;
+      assert.equal(JSON.parse(options.body).values.keypersons[1].note, "合成 メモ");
+      return reply({error: "invalid_fields", batch_index: 2, fields: ["phone"]}, false);
+    };
+    const summary = form.querySelector(".form-problems");
+    await post();
+    assert.equal(writes, 0, "a note-only row cannot disappear from a successful creation");
+    assert.equal(document.activeElement, summary);
+    assert.equal(second("name").getAttribute("aria-invalid"), "true");
+    second("name").value = "合成 次郎"; second("phone").value = "abc";
+    await post();
+    assert.equal(writes, 1);
+    assert.equal(second("name").getAttribute("aria-invalid"), null);
+    assert.equal(field("phone").getAttribute("aria-invalid"), null);
+    assert.equal(second("phone").getAttribute("aria-invalid"), "true");
+    assert.ok(second("phone").getAttribute("aria-describedby"));
+    assert.match(content(summary), /キーパーソン2番/);
+    summary.querySelector("button").click();
+    assert.equal(document.activeElement, second("phone"));
+    second("phone").value = "111"; form.listeners.input({target: second("phone")});
+    assert.equal(summary.hidden, true);
+    assert.equal(second("phone").getAttribute("aria-describedby"), null);
+    let release;
+    sandbox.fetch = () => {writes += 1; return new Promise((_, reject) => {release = reject;});};
+    const sending = post();
+    await post(); release(new Error("lost answer")); await sending; await post();
+    assert.equal(writes, 2, "busy and unknown registration cannot be resubmitted");
+    assert.match(content(form), /二重に登録しない/);
+  } finally {sandbox.fetch = before;}
 }
 
 async function checkConditionAllergyDisplay() {
@@ -2919,7 +2970,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}

@@ -115,9 +115,10 @@ def test_a_keyperson_preferred_patient_is_created_with_rows_in_one_transaction(d
     assert error.value.fields == ["preferred_contact"]
     assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 0
     # a bad row fails the whole creation: no patient, no key person
-    with pytest.raises(records.InvalidFields):
+    with pytest.raises(records.InvalidFields) as error:
         _patient(db, actor, preferred_contact="keyperson",
                  keypersons=[{"name": "合成 一夫", "phone": "111"}, {"relation": "名前なし"}])
+    assert homecare_api.error_body(error.value) == {"error": "invalid_fields", "fields": ["name"], "batch_index": 2}
     assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM patient_keypersons").fetchone()[0] == 0
     patient = _patient(db, actor, preferred_contact="keyperson",

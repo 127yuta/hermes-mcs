@@ -76,7 +76,12 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
 async function hcPost(op, body, {quiet = false} = {}) {
   const {ok, unknown, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
   if (unknown) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
-  if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
+  if (!ok) {
+    const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");
+    error.fields = Array.isArray(data.fields) ? data.fields : [];
+    error.batchIndex = data.batch_index; error.code = data.error;
+    throw error;
+  }
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.
   if (!quiet) showNotice(warningText(data.record, data.warnings || []));
   if (op !== "session.signout") navBadgesStale();
@@ -150,101 +155,6 @@ function withPhone(text, phone) {
 }
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
 
-// ---------- Forms ----------
-function field([key, label, type, option], value, form) {
-  if (type === "keyperson-roles") {
-    const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
-    set.name = key; set.append(el("legend", label));
-    for (const [code, text] of Object.entries(KEYPERSON_ROLES)) {
-      const item = el("label"), box = el("input"); box.type = "checkbox"; box.name = "keyperson-role"; box.value = code; box.checked = held.includes(code);
-      item.append(box, el("span", text)); set.append(item);
-    }
-    return set;
-  }
-  if (type === "qualifications") {
-    const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
-    set.name = key; set.append(el("legend", label));
-    for (const code of [...new Set([...Object.keys(hc.meta.qualifications), ...held])]) {
-      const item = el("label"), box = el("input"); box.type = "checkbox"; box.name = "qualification"; box.value = code; box.checked = held.includes(code);
-      item.append(box, el("span", qualificationLabel(code))); set.append(item);
-    }
-    return set;
-  }
-  const wrap = el("label", null, "hc-field"), id = `hc-${form}-${key}`;
-  wrap.append(el("span", label));
-  let input;
-  if (type === "staff") {
-    input = el("select"); input.append(el("option", "未定")); input.firstChild.value = "";
-    for (const person of hc.staff.filter(s => s.active || s.staff_id === value)) {
-      input.append(el("option", person.active ? person.name : `${person.name}（非稼働）`, "", {value: String(person.staff_id)}));
-    }
-    if (value != null && !hc.staff.some(person => person.staff_id === value)) {
-      input.append(el("option", `職員 ${value}（現在の担当）`, "", {value: String(value)}));
-    }
-    input.value = value == null ? "" : String(value);
-  } else if (type === "select") {
-    input = el("select");
-    for (const [choice, text] of Object.entries(option)) {const node = el("option", text); node.value = choice; input.append(node);}
-    if (value != null) input.value = String(value);
-  } else if (type === "textarea") {input = el("textarea"); input.value = value || "";}
-  else if (type === "checkbox") {input = el("input"); input.type = "checkbox"; input.checked = value == null ? option : Boolean(value); wrap.classList.add("hc-check");}
-  else {input = el("input"); input.type = type || "text"; input.value = value || ""; input.autocomplete = "off";}
-  input.id = id; input.name = key; wrap.append(input);
-  return wrap;
-}
-function formValues(form, spec) {
-  const values = {};
-  for (const [key, , type] of spec) {
-    if (type === "qualifications") {values[key] = [...form.querySelectorAll('[name="qualification"]')].filter(box => box.checked).map(box => box.value); continue;}
-    if (type === "keyperson-roles") {values[key] = [...form.querySelectorAll('[name="keyperson-role"]')].filter(box => box.checked).map(box => box.value); continue;}
-    const input = form.querySelector(`[name="${key}"]`);
-    values[key] = type === "checkbox" ? input.checked : type === "staff" ? (input.value ? Number(input.value) : null) : input.value;
-  }
-  return values;
-}
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, extra = null, collect = null} = {}) {
-  const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form"), message = el("p", null, "state-note");
-  if (groups) for (const [title, fields] of groups) {
-    const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
-    grid.append(...fields.map(item => field(item, record?.[item[0]], kind))); set.append(el("legend", title), grid);
-    form.append(set);
-  }
-  else for (const item of spec) form.append(field(item, record?.[item[0]], kind));
-  if (extra) form.append(extra);
-  const save = el("button", record ? "保存" : "登録", "button button-primary");
-  form.append(save, message);
-  let current = record;
-  form.onsubmit = async event => {
-    event.preventDefault(); save.disabled = true; message.textContent = "";
-    for (const node of form.querySelectorAll(".invalid")) node.classList.remove("invalid");
-    let data;
-    try {
-      const values = {...formValues(form, spec), ...(current ? {} : fixed)};
-      if (collect) collect(form, values);
-      data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
-                     : await hcPost(`${kind}.create`, {values});
-    } catch (error) {
-      saveFailed(error, save, message, !current);
-      for (const name of error.fields || []) form.querySelector(`[name="${name}"]`)?.closest(".hc-field")?.classList.add("invalid");
-      return;
-    }
-    current = data.record;
-    await afterSave(save, message, () => onSaved(data.record));
-  };
-  return form;
-}
-// A create whose answer was lost may be stored: saving again could register it twice, so 登録 waits for a re-read.
-// An update carries its version, so a second try is refused rather than applied twice.
-function saveFailed(error, save, message, creating) {
-  const unsure = creating && error.code === "outcome_unknown";
-  message.textContent = unsure ? "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。" : error.message;
-  save.disabled = unsure;
-}
-async function afterSave(save, message, refresh) {
-  // From here the form edits the stored record, so a retry after a failed refresh never creates it twice.
-  save.textContent = "保存"; save.disabled = false;
-  try {await refresh();} catch {message.textContent = "保存しました。画面を読み直せませんでした。もう一度保存しても二重には登録されません。";}
-}
 async function refreshAfterWrite(reload, saved = true) {
   // A change that was saved stays saved; a failed re-read says so instead of looking like a failed change.
   try {await reload();} catch (error) {fail(saved ? {message: "保存しました。画面を読み直せませんでした。更新して確認してください。"} : error);}
@@ -1298,6 +1208,7 @@ function openNewHcPatient() {
 // A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
 function showHcPatient(patientId, tab = "sheet") {
   const current = hcScreen();
+  if (patientId == null || patientId !== hc.patient) hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     hc.patient = null; closeDetail(); markPatient(null);
     shell.heading("患者を確認できません");
@@ -1386,9 +1297,18 @@ function newPatient(current) {
   const keypersons = keypersonsEditor();
   hcMain(card("患者の登録", [recordForm("patient", PATIENT_FORM, null, async saved => {
     if (!current()) return;
-    hc.patient = saved.patient_id; writeScreenHash(); await loadHcPatients();
-    if (current()) await drawPatient(saved.patient_id, "edit", current);
-  }, {groups: PATIENT_GROUPS, extra: keypersons.node, collect: keypersons.collect})], {wide: true}));
+    hc.patient = scopeAllowsPatient(saved.patient_id) ? saved.patient_id : null;
+    writeScreenHash(); await loadHcPatients();
+    if (!current()) return;
+    if (hc.patient == null) {
+      shell.heading("患者を登録しました", "患者台帳");
+      hcMain(el("p", "登録した患者は現在の範囲に含まれません。患者の範囲を「全体」に切り替えると、一覧から確認できます。", "hc-note"));
+    } else await drawPatient(saved.patient_id, "edit", current);
+    if (current()) {
+      scroller().scrollTop = 0;
+      $("patient-name").focus({preventScroll: true});
+    }
+  }, {groups: PATIENT_GROUPS, keypersons})], {wide: true}));
 }
 
 // ---------- キーパーソン ----------
@@ -1420,37 +1340,65 @@ function keypersonContact(patient) {
 // Inputs are prefixed so they never collide with the patient's own fields.
 function keypersonsEditor() {
   const box = el("fieldset", null, "hc-group hc-keyperson-editor"), grid = el("div");
-  box.append(el("legend", "キーパーソン（連絡の順に並べてください）"), grid);
-  const addRow = () => {
-    const line = el("div", null, "hc-keyperson-row");
+  const add = el("button", "＋ キーパーソンを追加", "button", {type: "button"});
+  const hint = el("p", null, "hc-quiet", {role: "status"});
+  box.append(el("legend", "キーパーソン"), hint, grid, add);
+  let preferred = false, submitted = [];
+  function renumber() {
+    const rows = [...grid.children];
+    rows.forEach((line, index) => {
+      line.firstChild.textContent = `連絡順　${index + 1}番`;
+      const drop = line.querySelector("button"), first = preferred && index === 0;
+      drop.setAttribute("aria-label", `キーパーソン${index + 1}番を外す`);
+      drop.disabled = first && rows.length === 1;
+      requiredField(line.querySelector('[name="kp-phone"]'), first);
+    });
+    add.disabled = rows.length >= 10;
+    hint.textContent = (preferred ? "1番の人の氏名と電話番号が必要です。" : "必要な場合は連絡する順に追加してください。")
+      + (add.disabled ? "登録できるのは10人までです。" : "");
+  }
+  function addRow(focus) {
+    if (add.disabled) return;
+    const line = el("fieldset", null, "hc-keyperson-row hc-group-fields", el("legend"));
     for (const item of KEYPERSON_FORM) {
       const node = field(item, null, "keyperson");
-      const input = node.querySelector("input") || node.querySelector("textarea");
-      if (input && item[3] !== "keyperson-roles" && item[2] !== "keyperson-roles") input.name = `kp-${item[0]}`;
+      if (item[2] !== "keyperson-roles") node.querySelector("input").name = `kp-${item[0]}`;
       line.append(node);
     }
-    const drop = el("button", "この行を外す", "text-button"); drop.type = "button";
-    drop.onclick = () => line.remove();
-    line.append(drop);
-    grid.append(line);
-  };
-  const add = el("button", "＋ キーパーソンの行を足す", "button"); add.type = "button";
-  add.onclick = addRow;
-  box.append(el("p", "優先連絡先にキーパーソンを選ぶときは、1番の人に電話番号が要ります。", "hc-quiet"), add);
-  addRow();
-  const collect = (form, values) => {
-    const entries = grid.children.map(line => {
-      const entry = {};
-      for (const [key, , type] of KEYPERSON_FORM) {
-        entry[key] = type === "keyperson-roles"
-          ? [...line.querySelectorAll('[name="keyperson-role"]')].filter(node => node.checked).map(node => node.value)
-          : line.querySelector(`[name="kp-${key}"]`)?.value || "";
+    const drop = el("button", "この人を外す", "text-button", {type: "button"});
+    drop.onclick = () => {
+      const next = line.nextElementSibling;
+      line.remove(); renumber();
+      box.dispatchEvent(new Event("change", {bubbles: true}));
+      (next?.querySelector('[name="kp-name"]') || add).focus();
+    };
+    line.append(drop); grid.append(line); renumber();
+    if (focus) line.querySelector('[name="kp-name"]').focus();
+  }
+  add.onclick = () => addRow(true);
+  function prefer(enabled) {
+    preferred = enabled;
+    if (preferred && !grid.firstChild) addRow(false);
+    else renumber();
+  }
+  function collect(form, values) {
+    const issues = [], entries = [];
+    submitted = [];
+    for (const line of grid.children) {
+      const entry = formValues(line, KEYPERSON_FORM, "kp-");
+      const hasValue = Object.values(entry).some(value => Array.isArray(value) ? value.length : value.trim());
+      if (!hasValue && !preferred && grid.children.length === 1) continue;
+      entries.push(entry); submitted.push(line);
+      const prefix = `キーパーソン${entries.length}番　`;
+      if (!entry.name.trim()) issues.push({prefix, input: line.querySelector('[name="kp-name"]'), text: "氏名を入力してください。"});
+      if (preferred && entries.length === 1 && !entry.phone.trim()) {
+        issues.push({prefix, input: line.querySelector('[name="kp-phone"]'), text: "優先連絡先の電話番号を入力してください。"});
       }
-      return entry;
-    }).filter(entry => entry.name || entry.relation || entry.phone);
+    }
     if (entries.length) values.keypersons = entries;
-  };
-  return {node: box, collect};
+    return issues;
+  }
+  return {node: box, collect, prefer, row: index => submitted[index - 1]};
 }
 // One patient's key persons on the ledger tab: add rows, edit, reorder by one step, deactivate. No row is deleted.
 function keypersonSection(patientId, keypersons, reload) {

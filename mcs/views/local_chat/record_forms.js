@@ -1,0 +1,244 @@
+"use strict";
+// Shared ledger fields and forms. The server owns validation, permissions and record versions.
+let recordControlId = 0;
+
+function requiredField(input, required) {
+  if (!input) return;
+  const label = input.closest(".hc-field")?.firstChild;
+  if (!label) return;
+  label.textContent = label.textContent.replace(/（必須）$/, "") + (required ? "（必須）" : "");
+  input.setAttribute("aria-required", String(Boolean(required)));
+}
+
+function setFormRequirements(form, kind, keypersons) {
+  const input = key => form.querySelector(`[name="${key}"]`);
+  if (kind === "patient") {
+    const contact = input("preferred_contact");
+    if (!contact) return;
+    const sync = () => {
+      requiredField(input("phone"), contact.value === "patient");
+      requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
+      keypersons?.prefer(contact.value === "keyperson");
+    };
+    contact.addEventListener("change", sync); sync();
+  } else if (kind === "visit") {
+    const status = input("status");
+    if (!status) return;
+    const sync = () => requiredField(input("staff_id"), status.value === "done");
+    status.addEventListener("change", sync); sync();
+  }
+}
+
+// Use the field definitions for labels and links. Server field names never become selectors.
+function recordIssueText(error, key, input, label) {
+  if (error.code === "event_crosses_midnight") return error.message;
+  if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
+  if (key === "preferred_contact") return HC_ERRORS.keyperson_required;
+  if (key === "phone" || key === "contact_phone") {
+    if (!input.value?.trim()) return `${label}を入力してください。`;
+    return `${label}は半角数字を含む20文字以内で入力してください。記号は + - ( ) と空白が使えます。`;
+  }
+  if (key === "postal_code") return "郵便番号は7桁の数字で入力してください。ハイフンも使えます。";
+  if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
+  if (key === "staff_id") return "担当する職員を選んでください。";
+  if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
+  if (input.type === "time") return `${label}の時刻と、開始・終了の順を確かめてください。`;
+  if (input.tagName.toLowerCase() === "select") return `${label}を選んでください。`;
+  return !input.value?.trim() ? `${label}を入力してください。` : `${label}の長さと内容を確かめてください。`;
+}
+
+function formProblems(form) {
+  const summary = el("div", null, "form-problems", {tabIndex: -1, role: "group"});
+  summary.hidden = true;
+  const heading = el("strong"), list = el("ul");
+  summary.append(heading, list);
+  const marked = new Map();
+  function count() {
+    summary.hidden = !marked.size;
+    heading.textContent = `入力を確認してください（${marked.size}か所）`;
+    summary.setAttribute("aria-label", heading.textContent);
+  }
+  function unmark(input) {
+    if (!marked.has(input)) return;
+    const {box, item, message, original} = marked.get(input);
+    box.classList.remove("invalid"); input.removeAttribute("aria-invalid");
+    if (original) input.setAttribute("aria-describedby", original);
+    else input.removeAttribute("aria-describedby");
+    item.remove(); message.remove(); marked.delete(input); count();
+  }
+  function clear() {
+    for (const input of marked.keys()) unmark(input);
+  }
+  form.addEventListener("input", event => {
+    unmark(event.target);
+    // Changing the preferred contact or choosing an all-day event can remove other requirements.
+    if (event.target.name === "preferred_contact" || event.target.name === "all_day") {
+      for (const input of marked.keys()) {
+        if (["phone", "contact_phone", "kp-phone", "start_time", "end_time"].includes(input.name) && !input.value) unmark(input);
+      }
+    }
+  });
+  function show(problems) {
+    clear();
+    if (!problems.length) return false;
+    for (const {input, text, prefix = ""} of problems) {
+      const box = input.closest(".hc-field") || input.parentNode;
+      const message = el("span", text, "field-problem"), original = input.getAttribute("aria-describedby");
+      const id = `hc-issue-${++recordControlId}`;
+      message.id = id;
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
+      box.classList.add("invalid"); box.append(message);
+      const link = el("button", prefix + text, "text-button", {type: "button"});
+      link.onclick = () => {input.focus({preventScroll: true}); input.scrollIntoView({block: "center"});};
+      const item = el("li", null, "", link);
+      list.append(item); marked.set(input, {box, item, message, original});
+    }
+    count();
+    summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
+    return true;
+  }
+  return {summary, clear, show};
+}
+
+function recordProblems(form, spec, error, keypersons) {
+  const row = keypersons?.row(error.batchIndex);
+  if (error.batchIndex && !row) return [];
+  const problems = [];
+  for (const [key, title] of (row ? KEYPERSON_FORM : spec)) {
+    if (!error.fields?.includes(key)) continue;
+    const field = (row || form).querySelector(`[name="${row ? "kp-" : ""}${key}"]`);
+    const input = field?.tagName.toLowerCase() === "fieldset" ? field.querySelector("input") : field;
+    if (!input || input.disabled) continue;
+    const label = title.replace(/（必須）$/, "");
+    const text = recordIssueText(error, key, input, label);
+    problems.push({input, text, prefix: row ? `キーパーソン${error.batchIndex}番　` : ""});
+  }
+  return problems;
+}
+
+function field([key, label, type, option], value, form) {
+  if (type === "keyperson-roles") {
+    const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
+    set.name = key; set.append(el("legend", label));
+    for (const [code, text] of Object.entries(KEYPERSON_ROLES)) {
+      const item = el("label"), box = el("input"); box.type = "checkbox"; box.name = "keyperson-role"; box.value = code; box.checked = held.includes(code);
+      item.append(box, el("span", text)); set.append(item);
+    }
+    return set;
+  }
+  if (type === "qualifications") {
+    const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
+    set.name = key; set.append(el("legend", label));
+    for (const code of [...new Set([...Object.keys(hc.meta.qualifications), ...held])]) {
+      const item = el("label"), box = el("input"); box.type = "checkbox"; box.name = "qualification"; box.value = code; box.checked = held.includes(code);
+      item.append(box, el("span", qualificationLabel(code))); set.append(item);
+    }
+    return set;
+  }
+  const wrap = el("label", null, "hc-field"), id = `hc-${form}-${key}-${++recordControlId}`;
+  wrap.append(el("span", label, "", {id: `${id}-label`}));
+  let input;
+  if (type === "staff") {
+    input = el("select"); input.append(el("option", "未定")); input.firstChild.value = "";
+    for (const person of hc.staff.filter(s => s.active || s.staff_id === value)) {
+      input.append(el("option", person.active ? person.name : `${person.name}（非稼働）`, "", {value: String(person.staff_id)}));
+    }
+    if (value != null && !hc.staff.some(person => person.staff_id === value)) {
+      input.append(el("option", `職員 ${value}（現在の担当）`, "", {value: String(value)}));
+    }
+    input.value = value == null ? "" : String(value);
+  } else if (type === "select") {
+    input = el("select");
+    for (const [choice, text] of Object.entries(option)) {const node = el("option", text); node.value = choice; input.append(node);}
+    if (value != null) input.value = String(value);
+  } else if (type === "textarea") {input = el("textarea"); input.value = value || "";}
+  else if (type === "checkbox") {input = el("input"); input.type = "checkbox"; input.checked = value == null ? option : Boolean(value); wrap.classList.add("hc-check");}
+  else {input = el("input"); input.type = type || "text"; input.value = value || ""; input.autocomplete = "off";}
+  input.id = id; input.name = key; input.setAttribute("aria-labelledby", `${id}-label`);
+  if (label.endsWith("（必須）")) input.setAttribute("aria-required", "true");
+  wrap.append(input);
+  return wrap;
+}
+function formValues(form, spec, prefix = "") {
+  const values = {};
+  for (const [key, , type] of spec) {
+    if (type === "qualifications") {values[key] = [...form.querySelectorAll('[name="qualification"]')].filter(box => box.checked).map(box => box.value); continue;}
+    if (type === "keyperson-roles") {values[key] = [...form.querySelectorAll('[name="keyperson-role"]')].filter(box => box.checked).map(box => box.value); continue;}
+    const input = form.querySelector(`[name="${prefix}${key}"]`);
+    values[key] = type === "checkbox" ? input.checked : type === "staff" ? (input.value ? Number(input.value) : null) : input.value;
+  }
+  return values;
+}
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null} = {}) {
+  const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
+  const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
+  const problems = formProblems(form);
+  form.append(problems.summary);
+  if (groups) for (const [title, fields] of groups) {
+    const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
+    grid.append(...fields.map(item => field(item, record?.[item[0]], kind))); set.append(el("legend", title), grid);
+    form.append(set);
+  }
+  else for (const item of spec) form.append(field(item, record?.[item[0]], kind));
+  if (keypersons) form.append(keypersons.node);
+  setFormRequirements(form, kind, keypersons);
+  const save = el("button", record ? "保存" : "登録", "button button-primary", {type: "submit"});
+  form.append(save, message);
+  let current = record;
+  form.addEventListener("change", event => {
+    if (event.target === keypersons?.node) problems.clear();
+    if (message.dataset.tone === "done") message.textContent = "";
+  });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    problems.clear(); message.textContent = ""; message.dataset.tone = "";
+    let data;
+    const creating = !current;
+    const values = {...formValues(form, spec), ...(creating ? fixed : {})};
+    if (keypersons && creating) {
+      const issues = keypersons.collect(form, values);
+      if (problems.show(issues)) return;
+    }
+    const fields = [...form.children].filter(node => node !== save && node !== message && node !== problems.summary);
+    const lock = busy => {
+      form.setAttribute("aria-busy", String(busy));
+      for (const node of fields) node.inert = busy;
+    };
+    save.disabled = true; save.textContent = "保存中…"; lock(true);
+    try {
+      data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
+                     : await hcPost(`${kind}.create`, {values});
+    } catch (error) {
+      lock(false); save.textContent = creating ? "登録" : "保存";
+      saveFailed(error, save, message, creating);
+      if (problems.show(recordProblems(form, spec, error, keypersons))) message.textContent = "";
+      else message.focus();
+      return;
+    }
+    current = data.record;
+    if (keypersons && creating) keypersons.node.remove();
+    if (!data.warnings?.length && form.isConnected) showNotice(creating ? "登録しました。" : "保存しました。", "done");
+    await afterSave(save, message, () => onSaved(data.record));
+    lock(false);
+  };
+  return form;
+}
+// A create whose answer was lost may be stored: saving again could register it twice, so 登録 waits for a re-read.
+// An update carries its version, so a second try is refused rather than applied twice.
+function saveFailed(error, save, message, creating) {
+  const unsure = creating && error.code === "outcome_unknown";
+  message.textContent = unsure ? "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。" : error.message;
+  save.disabled = unsure;
+}
+async function afterSave(save, message, refresh) {
+  // From here the form edits the stored record, so a retry after a failed refresh never creates it twice.
+  save.textContent = "保存";
+  try {
+    await refresh();
+    message.dataset.tone = "done"; message.textContent = "保存しました。";
+  } catch {
+    message.dataset.tone = "warn"; message.textContent = "保存しました。画面を読み直せませんでした。更新して記録を確かめてください。";
+  } finally {save.disabled = false;}
+}

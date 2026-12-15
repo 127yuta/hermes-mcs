@@ -335,9 +335,9 @@ function roundAdder(round, send) {
 
 function staffEventForm(date, record, saved) {
   const kinds = hc.meta.event_kinds || {};
-  const spec = [["staff_id", "職員", "staff"], ["kind", "種類", "select", kinds], ["event_date", "日付", "date"],
+  const spec = [["staff_id", "職員（必須）", "staff"], ["kind", "種類（必須）", "select", kinds], ["event_date", "日付（必須）", "date"],
                 ["all_day", "終日", "checkbox"], ["start_time", "開始", "time"], ["end_time", "終了", "time"],
-                ["title", "題", "text"], ["note", "メモ", "textarea"]];
+                ["title", "予定名（必須）", "text"], ["note", "メモ", "textarea"]];
   const form = recordForm("staff-event", spec, record, saved, {idField: "event_id"});
   if (!record) form.querySelector('[name="event_date"]').value = date;
   // A kind whose module is switched off stays on its row, shown and kept, so the rest of the row can still be saved.
@@ -347,9 +347,14 @@ function staffEventForm(date, record, saved) {
   }
   // 終日 has no times: the time inputs are cleared and locked while it is checked.
   const allDay = form.querySelector('[name="all_day"]'), times = ["start_time", "end_time"].map(name => form.querySelector(`[name="${name}"]`));
-  const sync = () => {for (const input of times) {input.disabled = allDay.checked; if (allDay.checked) input.value = "";}};
+  const sync = () => {
+    for (const input of times) {
+      input.disabled = allDay.checked; requiredField(input, !allDay.checked);
+      if (allDay.checked) input.value = "";
+    }
+  };
   allDay.onchange = sync; sync();
-  form.append(el("p", "患者に結ばない予定です。題とメモには患者の名前や個人情報を書かないでください。", "hc-quiet"));
+  form.append(el("p", "職員だけの予定です。予定名とメモに患者の氏名や個人情報を入れないでください。", "hc-quiet"));
   return form;
 }
 function eventCard(event, date) {
