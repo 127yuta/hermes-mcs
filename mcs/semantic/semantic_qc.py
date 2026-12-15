@@ -160,7 +160,8 @@ def _qc_seed(ledger, now: float, limit: int = 32, *, skip_mode: bool = False) ->
     QC artifact for the same content hash and extractor generation.
     Re-extraction (hash change) or an extractor version bump re-pends
     the row; a pending/failed row for the SAME hash+version is left
-    alone (failed inputs stay failed until an explicit retry).
+    alone (failed rows return only through the bounded auto-revive in
+    semantic_drain.revive_failed).
     Pending and exhausted jobs for the same extraction cannot consume
     the seed window. A changed extraction replaces their generation."""
     import extract_llm
