@@ -2,7 +2,7 @@
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-FORBIDDEN = ("未対応", "見ていない", "放置")
+FORBIDDEN = ("未対応", "見ていない", "放置", "対応待ち")
 
 
 def test_screen_and_notification_sources_avoid_forbidden_followup_terms():
@@ -52,6 +52,6 @@ def test_spec_vocabulary_tables_match_python_constants():
     """
     from local_chat_vocabulary import ACQUISITION_STATES, FOLLOWUP_KINDS, FOLLOWUP_STATES
 
-    assert _spec_pairs("対応待ちの種類") == FOLLOWUP_KINDS
+    assert _spec_pairs("確認項目の種類") == FOLLOWUP_KINDS
     assert _spec_pairs("人の確認状態") == FOLLOWUP_STATES
     assert _spec_pairs("取得・判定の状態") == ACQUISITION_STATES

@@ -1784,8 +1784,7 @@ async function checkFacilityRounds() {
 }
 
 function checkPostSummaryFrame() {
-  // The summary is a collapsible block between body and footer; the fixed
-  // surrounding frame carries sender, original text, stamps, and state chips.
+  // The same summary leads both timelines. Missing text, stamps and state chips are never folded.
   const row = {message_id: 10, sender_name: "合成 看護師", profession: "看護師", organization: "合成事業所", posted_at_ts: 1759270800, body_text: "合成本文", body_state: "full", body_complete: true, summary_lines: ["合成要約A", "合成要約B"], summary_state: "done", summary_state_label: "要約済", stamp_line: "スタンプ 👍1"};
   const node = vm.runInContext("post", sandbox)(row, false);
   const contentBox = find(node, child => child.className === "post-content");
@@ -1793,16 +1792,40 @@ function checkPostSummaryFrame() {
   const footer = find(contentBox, child => child.className === "post-footer");
   assert.equal(contentBox.children[0].className, "post-heading");
   assert.match(content(contentBox.children[0]), /合成 看護師/);
-  assert.equal(content(contentBox.children[1]), "合成本文");
-  assert.equal(summary.tagName, "details");
-  assert.deepEqual(summary.children.map(child => [child.tagName, child.textContent]), [["summary", "記録の要約"], ["p", "合成要約A"], ["p", "合成要約B"]]);
-  assert.ok(contentBox.children.indexOf(summary) > 0);
-  assert.ok(contentBox.children.indexOf(summary) < contentBox.children.indexOf(footer));
+  assert.equal(contentBox.children[1], summary);
+  assert.equal(summary.tagName, "div");
+  assert.deepEqual(summary.children.map(child => [child.tagName, child.textContent]), [["div", "記録の要約"], ["p", "合成要約A"], ["p", "合成要約B"]]);
+  const original = contentBox.children[2];
+  assert.equal(original.tagName, "details");
+  assert.equal(original.open, false);
+  assert.equal(original.children[0].textContent, "原文（4字）");
+  assert.equal(content(original.children[1]), "合成本文");
+  assert.ok(contentBox.children.indexOf(original) < contentBox.children.indexOf(footer));
+  const render = vm.runInContext("post", sandbox);
+  assert.equal(render(row, false, {project_id: 1}).querySelector(".post-original").open, false);
+  assert.equal(render(row, false, null, {expandOriginal: true}).querySelector(".post-original").open, true);
+  assert.equal(render(row, true).querySelector(".post-original").open, true);
+  assert.match(content(render({...row, body_text: "🙂合成"})), /原文（3字）/);
+  for (const status of ["pending", "failed", "attention", "unknown"]) {
+    const pending = render({...row, summary_state: status, summary_lines: []});
+    assert.ok(!pending.querySelector(".post-original"));
+    assert.match(content(pending), /合成本文/);
+  }
+  const absent = render({...row, body_text: null, body_state: "unknown", body_complete: false});
+  assert.ok(!absent.querySelector(".post-original"));
+  assert.match(content(absent), /本文未取得/);
+  const partial = render({...row, body_complete: false, body_state: "partial"});
+  assert.match(content(partial.querySelector(".post-footer")), /一部未取得/);
+  assert.doesNotMatch(content(partial.querySelector(".post-original")), /一部未取得/);
+  assert.match(content(render({...row, body_text: ""})), /本文なし/);
+  const removed = render({...row, body_state: "deleted"});
+  assert.match(content(removed), /削除された投稿/);
+  assert.doesNotMatch(content(removed), /合成本文|合成要約/);
   assert.match(content(footer), /要約済/);
   assert.match(content(footer), /スタンプ 👍1/);
 }
 function checkPostSummaryZones() {
-  // With zones the closed heading counts each zone, and an item that quotes the post marks those words in the body.
+  // A quoted item opens just its own post and highlights the repeated UTF-16 span.
   const text = "🙂合成本文。咳がある。体温は37.1℃。";
   const at = quote => [text.indexOf(quote), text.indexOf(quote) + quote.length];
   const row = {message_id: 11, sender_name: "合成 看護師", posted_at_ts: 1759270800, body_text: text, body_state: "full", body_complete: true,
@@ -1812,11 +1835,10 @@ function checkPostSummaryZones() {
       {key: "others", label: "👪 ご家族・ほかの方", more: 2, items: [{text: "咳", inline: true, spans: [at("咳がある")]}]},
       {key: "unverified", label: "🔎 本文で確認が必要", more: 0, total: 3,
        items: [{text: "ほか: 介護・受診/検査・訪問の記載 3件", inline: false, spans: []}]}]};
-  const node = vm.runInContext("post", sandbox)(row, true);
-  const contentBox = find(node, child => child.className === "post-content");
-  const summary = find(contentBox, child => child.className === "post-summary"), body = contentBox.children[1];
-  assert.equal(summary.open, true);                       // the detail opens the summary; the timeline keeps it closed
-  assert.equal(vm.runInContext("post", sandbox)(row, false).querySelector(".post-summary").open, false);
+  const node = vm.runInContext("post", sandbox)(row, false);
+  const summary = node.querySelector(".post-summary"), original = node.querySelector(".post-original");
+  const body = original.querySelector(".post-body");
+  assert.equal(original.open, false);
   assert.deepEqual(summary.querySelectorAll(".zone-count").map(child => [child.textContent, child.className]),
     [["🌡 1", "zone-count zone-change"], ["👪 3", "zone-count zone-aside"], ["🔎 3", "zone-count zone-aside"]]);
   assert.deepEqual(summary.querySelectorAll(".zone").map(child => child.className),
@@ -1826,9 +1848,16 @@ function checkPostSummaryZones() {
   assert.equal(summary.querySelectorAll(".zone-source").length, 2);   // the headline quotes nothing, so it is not a button
   const [reading, cough] = summary.querySelectorAll(".zone-source");
   reading.onclick();
+  assert.equal(original.open, true);
   assert.deepEqual(body.children.map(child => [child.tagName, child.textContent]), [["#text", "🙂合成本文。咳がある。体温は"], ["mark", "37.1℃"], ["#text", "。"]]);
   cough.onclick();
   assert.deepEqual(body.querySelectorAll("mark").map(child => child.textContent), ["咳がある"]);
+  original.open = false;
+  original.ontoggle();
+  assert.equal(body.querySelectorAll("mark").length, 0);
+  cough.onclick();
+  assert.equal(original.open, true);
+  assert.equal(body.querySelectorAll("mark").length, 1);
   cough.onclick();                                       // pressing the marked item again clears the marks
   assert.deepEqual(body.children.map(child => [child.tagName, child.textContent]), [["#text", text]]);
 }
@@ -2521,12 +2550,12 @@ async function checkTodayScreen() {
   assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
-  assert.match(content(byId("panel-view")), /対応待ちの記録は見つかりませんでした。/);
+  assert.match(content(byId("panel-view")), /この条件に合う確認項目は見つかりませんでした。/);
   assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
   // A snapshot from before the follow-up table existed says the follow-ups are not computed yet, not "none".
   sandbox.api = async () => ({items: [], next_cursor: null, computed: false, not_counted: []});
   await run("showToday()");
-  assert.match(content(byId("panel-view")), /対応待ちはまだ集計されていません。/);
+  assert.match(content(byId("panel-view")), /確認項目はまだ集計されていません。/);
   assert.doesNotMatch(content(byId("panel-view")), /見つかりませんでした/);
   // Without a resident staff session the write buttons do not appear, even when the ledger is on.
   run("hc.enabled = true");
@@ -3224,8 +3253,8 @@ async function checkNavBadgesAndPatientView() {
   run("renderScreenNav()");
   await run("refreshNavBadges()");
   const today = () => document.getElementById("hc-modes").children.find(node => node.screenKey === "today");
-  assert.match(content(today()), /今日[\s\S]*対応待ち 3/, "the badge counts open follow-ups from the response's counts");
-  assert.doesNotMatch(content(today()), /未確認/);
+  assert.match(content(today()), /今日[\s\S]*確認項目 3件/, "the badge counts open follow-ups from the response's counts");
+  assert.doesNotMatch(content(today()), /未確認|対応待ち|未対応/);
   const visits = () => document.getElementById("hc-modes").children.find(node => node.screenKey === "visits");
   assert.match(content(visits()), /本日 2件/);
   assert.match(visits().querySelector(".nav-badge").title, /予定と実施の合計 2件（中止を除く）/);
@@ -3244,7 +3273,7 @@ async function checkNavBadgesAndPatientView() {
   counts = undefined;
   await run("refreshNavBadges()");
   assert.equal(run("hc.navCounts.today"), null);
-  assert.doesNotMatch(content(today()), /対応待ち/);
+  assert.doesNotMatch(content(today()), /確認項目|対応待ち/);
   // The unified list's selected patient survives a reload, and its ledger rows serve the heading and the picker.
   run('hc.mode = "patients"; hc.patientView = "unified"; hc.patient = 7; hc.scope = "all"; hc.patients = []; hc.people = [{patient_id: null, name: "合成 MCSのみ"}, {patient_id: 7, name: "合成 台帳あり"}]');
   assert.equal(run('currentScreenHash().get("patient")'), "7");

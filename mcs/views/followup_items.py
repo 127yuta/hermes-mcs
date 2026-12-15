@@ -1,4 +1,4 @@
-"""受信箱に出す対応待ち項目を派生表へ同期する。"""
+"""受信箱に出す確認項目を派生表へ同期する。"""
 import json
 import secrets
 import sqlite3

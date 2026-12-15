@@ -1197,7 +1197,7 @@ function hashScreenRequest() {
 function navBadge(key) {
   const count = hc.navCounts[key];
   if (!count) return null;
-  const label = key === "today" ? `対応待ち ${count}` : `本日 ${count}件`;
+  const label = key === "today" ? `確認項目 ${count}件` : `本日 ${count}件`;
   const badge = el("span", ` ${label}`, "nav-badge");
   badge.dataset.count = String(count);
   badge.title = key === "today" ? label : `本日の訪問予定と実施の合計 ${count}件（中止を除く）`;
@@ -1720,7 +1720,7 @@ async function showPatientBoard() {
     if (note) cell.append(el("span", note));
     header.append(cell);
   };
-  column("患者", "対応待ち・次回訪問");
+  column("患者", "確認項目・次回訪問");
   for (const date of data.days) {
     const day = dayOf(date);
     column(`${day.getUTCMonth() + 1}/${day.getUTCDate()}`, `${WEEKDAYS[day.getUTCDay()]}曜`);

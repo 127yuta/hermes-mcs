@@ -316,7 +316,9 @@ def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
 
 
 def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(snapshot):
-    tiered = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
+    row = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
+    assert row["body_text"].endswith("体温は37.1℃。看護師へ連絡。")
+    tiered = row["summary_lines"]
     assert tiered == ["自由文概要", "📌 看護師へ連絡", "🌡 測定: 体温 37.1℃"]
     zones = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_zones"]
     assert [(zone["key"], [item["text"] for item in zone["items"]]) for zone in zones] == [
