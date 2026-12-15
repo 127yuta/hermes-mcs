@@ -533,8 +533,8 @@ function openNewHcPatient() {
 function defaultPatientTab() {
   return modulePatientTabs().find(([key]) => key === hc.mode)?.[0] || "sheet";
 }
-function showHcPatient(patientId, tab = defaultPatientTab()) {
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab));
+function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section));
   const current = hcScreen();
   if (patientId == null || patientId !== hc.patient) hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
@@ -552,7 +552,7 @@ function showHcPatient(patientId, tab = defaultPatientTab()) {
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
   const name = ledgerPatients().find(row => row.patient_id === patientId)?.name || "患者";
   shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
-  return drawPatient(patientId, tab, current).catch(() => {
+  return drawPatient(patientId, tab, current, section).catch(() => {
     if (!current()) return;
     shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
     hcMain(el("p", tab === "sheet" ? "患者シートを読み込めませんでした。「更新」で読み直してください。" : "患者の情報を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
@@ -607,7 +607,7 @@ async function timelineTabView(link, current) {
   return box;
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
-async function drawPatient(patientId, tab, current) {
+async function drawPatient(patientId, tab, current, section = "") {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
   if (!current()) return;
   const projectId = data.mcs?.project_id ?? null;
@@ -618,7 +618,9 @@ async function drawPatient(patientId, tab, current) {
        : tab === "sheet" ? sheetView(data, current)
        : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
-  if (current()) hcMain(content);
+  if (!current()) return;
+  hcMain(content);
+  if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
 function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
@@ -825,7 +827,7 @@ function visitItem(visit, big = false) {
   head.append(el("span", big ? longDay(visit.visit_date) : dayLabel(visit.visit_date), "sheet-visit-date"));
   if (visit.start_time) head.append(el("span", visit.start_time, "sheet-visit-time"));
   head.append(visitChip(visit));
-  item.append(head, el("p", [kindLabel(visit.kind), visit.staff_name || "職員未定"].join(" · "), "hc-quiet"));
+  item.append(head, el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
   if (visit.note) item.append(el("p", visit.note, "hc-note"));
   return item;
 }
@@ -903,19 +905,33 @@ function sheetView(data, current) {
     if (allergyLines) lines.push(allergyLines);
     grid.append(card("アレルギー・主な病名", lines, {wide: true, tone: "warn"}));
   }
+  const overview = el("div", null, "sheet-overview");
+  const go = (section, label) => el("button", label, "text-button",
+    {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
-  grid.append(card("連絡と訪問先", [contact.some(([, value]) => value) ? kv(contact) : el("p", "連絡先・訪問先は台帳に登録されていません。", "hc-quiet")]));
+  overview.append(card("連絡と訪問先", [
+    contact.some(([, value]) => value) ? kv(contact) : el("p", "連絡先・訪問先は台帳に登録されていません。", "hc-quiet"),
+  ], {actions: [go("basic", "基本情報を開く")]}));
   const visits = [el("h4", "次の予定")];
   data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
   if (!data.next_visits.length) visits.push(el("p", "登録されている予定はありません。", "hc-quiet"));
   visits.push(el("h4", "最近の実施"));
   for (const visit of data.recent_visits) visits.push(visitItem(visit));
   if (!data.recent_visits.length) visits.push(el("p", "実施の記録はまだありません。", "hc-quiet"));
-  grid.append(card("訪問", visits));
-  grid.append(card("ケアチーム", [data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)])) : el("p", "担当者はまだ登録されていません。", "hc-quiet")]));
-  grid.append(filesCard(data.patient, data.files, data.file_rules, current));
-  grid.append(historyCard(data.patient.patient_id, current));
-  for (const [name, part] of Object.entries(data.modules)) if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part));
+  overview.append(card("訪問", visits));
+  const assigned = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
+    : el("p", "事業所の担当は未登録です。訪問担当は訪問ごとに表示します。", "hc-quiet");
+  overview.append(card("担当と連携", [
+    el("div", null, "sheet-people",
+      el("div", null, "", el("h4", "この事業所のケアチーム"), assigned, go("team", "担当職員を確認")),
+      el("div", null, "", el("h4", "主治医・訪問看護・ケアマネなど"), go("organizations", "関係機関を開く"))),
+  ]));
+  grid.append(overview);
+  for (const [name, part] of Object.entries(data.modules)) {
+    if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part, go));
+  }
+  grid.append(filesCard(patient, data.files, data.file_rules, current));
+  grid.append(historyCard(patient.patient_id, current));
   grid.append(mcsCard(data.mcs, current));
   return grid;
 }
@@ -951,6 +967,29 @@ async function sheetBrief(box, link, current) {
 
 // ---------- 台帳を編集 ----------
 // Keep every section mounted. Moving through the index must not discard a draft or request new data.
+function focusRegisterSection(section) {
+  const target = section?.querySelector("h3");
+  if (!target) return;
+  target.tabIndex = -1;
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: "start"});
+  // Sections above this one finish reading independently. Keep the chosen
+  // heading in view only until the reader interacts or leaves the register.
+  if (!globalThis.ResizeObserver) return;
+  const register = target.closest(".hc-register");
+  if (!register) return;
+  const top = target.getBoundingClientRect().top;
+  const changes = new AbortController();
+  const stop = () => {observer.disconnect(); changes.abort();};
+  const observer = new ResizeObserver(() => {
+    if (!target.isConnected || document.activeElement !== target) return stop();
+    if (Math.abs(target.getBoundingClientRect().top - top) > 1) target.scrollIntoView({block: "start"});
+  });
+  const options = {signal: changes.signal, capture: true, passive: true};
+  for (const event of ["pointerdown", "touchstart", "wheel", "keydown"]) document.addEventListener(event, stop, options);
+  target.addEventListener("blur", stop, options);
+  observer.observe(register);
+}
 function registerIndex(groups) {
   const page = el("div", null, "hc-register");
   const menu = el("details", null, "ledger-index");
@@ -958,11 +997,6 @@ function registerIndex(groups) {
   const toggle = el("summary", null, "", icon("list"), el("span", "台帳の目次"));
   menu.append(toggle, rows); page.append(menu);
   let size = 0;
-  const jump = target => {
-    target.tabIndex = -1;
-    target.focus({preventScroll: true});
-    target.scrollIntoView({block: "start"});
-  };
   const returnToIndex = () => {
     menu.open = true;
     toggle.focus({preventScroll: true});
@@ -984,7 +1018,7 @@ function registerIndex(groups) {
       const button = el("button", label, "ledger-link", {type: "button"});
       button.onclick = () => {
         menu.open = false;
-        jump(section.querySelector("h3"));
+        focusRegisterSection(section);
       };
       links.append(button);
       const back = el("button", null, "ledger-back text-button", {type: "button", "aria-label": `${label}から目次に戻る`},
@@ -1031,6 +1065,9 @@ function registerView(patientId, data, current) {
     .map(module => [module.label, hc.modules[module.name].patient(patientId, current)]);
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
+  basic.dataset.registerSection = "basic";
+  team.dataset.registerSection = "team";
+  organizations.dataset.registerSection = "organizations";
   return registerIndex([
     ["本人・連携", [basic, keypersonBody, team, organizations, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],

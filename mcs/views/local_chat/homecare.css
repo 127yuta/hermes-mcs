@@ -434,10 +434,17 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 }
 
 /* ---------- 訪問時の情報 ---------- */
-/* Cards flow down balanced columns so short cards do not leave gaps; wide cards span every column. */
-.hc-sheet { display: block; columns: 3 300px; column-gap: 12px; }
-.hc-sheet > .card { break-inside: avoid; margin-bottom: 12px; }
-.hc-sheet > .card-wide { column-span: all; }
+.hc-sheet { grid-template-columns: minmax(0, 1fr); }
+.sheet-overview {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 288px), 1fr));
+  gap: 12px; align-items: start; container: sheet-overview / inline-size;
+}
+.sheet-people { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+@container sheet-overview (min-width: 588px) and (max-width: 887px) {
+  .sheet-overview > .card:last-child { grid-column: 1 / -1; }
+  .sheet-people { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.sheet-overview .text-button { min-height: 44px; }
 .hc-caution { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); font-weight: 550; color: var(--ink); }
 .sheet-visit { padding: 6px 0; border-top: 1px solid var(--line); }
 .card h4 + .sheet-visit, .card h4 + .hc-quiet { border-top: 0; }
@@ -446,7 +453,6 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .sheet-visit-date { font-weight: 650; }
 .sheet-visit-next .sheet-visit-date { font-size: var(--fs-xl); }
 .sheet-visit-next .sheet-visit-time { font-size: var(--fs-lg); font-weight: 650; }
-.sheet-visit .hc-note { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .sheet-brief > .hc-quiet { margin-top: 0; }
 .brief-grid { display: grid; align-items: start; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 6px; }
 .brief-item { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); }
