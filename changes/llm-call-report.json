@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "ローカルLLMの呼出しを用途ごとに数値だけで集計する道具を追加",
+  "summary": "保存済みのログからローカルLLMの呼出しを用途ごとに集計する llm_call_report.py を追加しました。手で実行したときだけ動く読取り専用の道具で、収集・解析・通知・既読化・承認条件・既定値は変わりません。出力は件数・時間・比率と固定コードだけで、本文・患者ID・プロンプトは含みません。",
+  "upgrade": "設定変更・DB移行・追加操作は不要です。使うときは python3 mcs/ops/llm_call_report.py にログファイルを指定して手で実行します。",
+  "details": [
+    "llm_call_report.py は指定したログファイルだけを読み、event=local_llm_call の行を route ごとに、件数・失敗と終了理由のコード・prompt_ms/predicted_ms/seconds の分位点・LLM時間に占める prompt_ms の比率・cache_hit_ratio に集計する。合計と cache_hit_ratio は既存の _llm_call_stats を使う。常駐抽出の pass 行からは lane ごとに初回・修復の呼出し数、修復率、修復理由の固定キーの件数を出す。固定名以外の route は other にまとめ、pass 行の pids などほかの項目は読まない。"
+  ],
+  "refs": [
+    "mcs/ops/llm_call_report.py"
+  ]
+}

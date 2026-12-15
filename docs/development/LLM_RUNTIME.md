@@ -116,3 +116,4 @@ hashを固定して通す方法や、単なる再exportで変更検知から外�
 項目は`ts`・`route`（呼出し元の固定名）・`seconds`・`status`・`prompt_n`・`cache_n`・`predicted_n`・`prompt_ms`・`predicted_ms`・`finish_reason`と、失敗時の`error`だけで、本文・プロンプト・モデル出力は含みません。
 `error`は`not_sent`（期限切れで送っていない）・`unreachable`（接続の拒否）・`invalid`（送る前の検証で拒否）・`transport`（それ以外の通信の失敗）を区別し、失敗した呼出しのtoken数と`prompt_ms`・`predicted_ms`はnullです。
 `/slots`・`/models`の確認は生成ではないので記録しません。
+保存済みのログは`python3 mcs/ops/llm_call_report.py <ログ> [--json]`で集計できます。routeごとの件数・分位点・`cache_hit_ratio`と、抽出passの修復率を数値と固定コードだけで出し、固定名以外のrouteは`other`にまとめます。
