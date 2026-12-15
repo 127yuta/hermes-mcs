@@ -483,6 +483,16 @@ def test_confirmed_idle_breaks_the_failure_streak(tmp_path, monkeypatch):
     assert 1 in schedule._cooling(tmp_path)
 
 
+def test_invalid_streak_does_not_break_the_next_failure_record(tmp_path):
+    path = schedule._health_path(tmp_path, 1)
+    for raw in ('{"streak":' + '9' * 4300 + '}', '[' * 1500 + ']' * 1500):
+        path.write_text(raw)
+        assert 1 not in schedule._cooling(tmp_path)
+        schedule.mark_stuck(tmp_path, 1)
+        assert _health_streak(tmp_path, 1) == 1
+        assert 1 not in schedule._cooling(tmp_path)
+
+
 def test_cooling_rejects_out_of_range_health_state(tmp_path, monkeypatch):
     # a valid record excludes the slot only until now+COOL_S; corrupt or
     # out-of-range values must leave the slot selectable
