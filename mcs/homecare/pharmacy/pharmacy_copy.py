@@ -107,9 +107,19 @@ def _comparison(db, rx):
     return prescriptions.prescription(db, query["prescription_id"]) if query else None
 
 
+def _reference(rx):
+    return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department")} if rx else None
+
+
+def comparison(db, rx):
+    """Use the same two prescription identities for the displayed dates and the actual comparison."""
+    previous = _comparison(db, rx)
+    return {"prescription_diff": _diff_text(rx, previous), "prescription": _reference(rx), "previous": _reference(previous)}
+
+
 def diff_text(db, rx):
     """The difference from the previous effective prescription of the same source (or patient) as copyable text."""
-    return _diff_text(rx, _comparison(db, rx))
+    return comparison(db, rx)["prescription_diff"]
 
 
 def _diff_text(rx, previous):
@@ -146,7 +156,7 @@ def _selection(db, prescription_id, fmt, position):
 def review(db, prescription_id, fmt, position=None):
     """Only identity and comparison metadata. Generating the actual text requires a recorded output."""
     rx, patient, previous, digest = _selection(db, prescription_id, fmt, position)
-    prior = {key: previous[key] for key in ("prescription_id", "issued_on", "institution", "department")} if previous else None
+    prior = _reference(previous)
     return {"prescription_id": prescription_id, "version": rx["version"], "patient": patient,
             "previous": prior, "digest": digest}
 

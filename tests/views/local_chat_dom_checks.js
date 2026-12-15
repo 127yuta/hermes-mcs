@@ -3197,6 +3197,13 @@ async function checkElementAttributes() {
         {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: "合成の照合値"}]]);
       assert.match(printed[0], /下書き[\s\S]*<合成>/);
     } finally {Object.assign(sandbox, overrides);}
+    const changes = run(`planDiff({consent_on: "2026-10-10", guidance: "同じ値", management: "元の方法"},
+      {guidance: "同じ値", management: "新 <b> & 注記"}, "第2版", "第3版")`);
+    assert.match(content(changes), /第2版[\s\S]*元の方法[\s\S]*第3版[\s\S]*新 <b> & 注記/);
+    assert.match(content(changes), /同意日[\s\S]*未入力/);
+    assert.doesNotMatch(content(changes), /同じ値/);
+    assert.match(content(run('planInfo({instruction_note: "医師の内容", consent_note: "同意の記録", emergency_doc_on: "2028-02-29"})')),
+      /医師の内容[\s\S]*同意の記録[\s\S]*2028-02-29/);
     const record = run("pharmacyRecordContents({patient_specific: '見本の確認', leftover_none: 1, leftover: '見本の補足'})");
     assert.match(content(record), /見本の確認/);
     assert.match(content(record), /残薬なし/);

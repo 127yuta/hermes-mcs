@@ -497,6 +497,10 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .visit-choice-results select { width: 100%; min-width: 0; }
 .note-confirm .pharmacy-record-text { margin-bottom: 12px; }
 .note-revisions .hc-note { margin-bottom: 12px; }
+.plan-history, .plan-compare, .plan-change { display: grid; min-width: 0; gap: 8px; }
+.plan-compare h4, .plan-change b { margin: 6px 0 0; font-size: 1rem; }
+.plan-compare .hc-note, .plan-change dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-form .note-group textarea { min-height: 4.5rem; }
 @media (max-width: 1100px) {
   .pharmacy-entry-head { grid-template-columns: minmax(0, 1fr) auto 14px; }
   .pharmacy-entry-head > strong { grid-area: 1 / 2; }

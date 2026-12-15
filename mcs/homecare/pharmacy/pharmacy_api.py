@@ -149,26 +149,31 @@ def _read_care_plans(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    pid = int(patient_id)
+    pid = _id(patient_id)
     return {"plans": care_plans.of_patient(db, pid), "current": care_plans.current(db, pid),
+            "limits": care_plans.TEXT_LIMITS,
             "review": care_plans.review_status(db, pid)}
 
 
 def _read_care_plan_revisions(db, params, ctx):
-    return {"revisions": care_plans.revisions(db, int(params.get("id") or 0))}
+    plan_id = _id(params.get("id"))
+    if "version" in params or "patient_id" in params or "revision_id" in params:
+        care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
+    if "revision_id" in params:
+        return {"revision": care_plans.revision(db, plan_id, _id(params.get("revision_id")))}
+    return {"revisions": care_plans.revisions(db, plan_id)}
 
 
 def _read_care_plan_review(db, params, ctx):
-    # 見直しの横並びの読取り（#795）: 前の版・処方の違い・前の版の後に入った訪問の記録。書込みはしない。
-    plan_id = int(params.get("id") or 0)
-    base = None
-    for candidate in db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchall():
-        base = dict(candidate)
-    if base is None:
-        raise ValueError("not_found")
+    # 比較元は選択した計画。処方の比較と、その計画の更新後に新規作成した訪問記録を分けて返す。
+    plan_id = _id(params.get("id"))
+    if "version" in params or "patient_id" in params:
+        base = care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
+    else:
+        base = care_plans.get(db, plan_id)
     patient_id = base["patient_id"]
-    meds = prescriptions.effective_for_patient(db, patient_id, limit=2)
-    diff = copying.diff_text(db, meds[0]) if meds else "処方は未登録です。"
+    meds = prescriptions.effective_for_patient(db, patient_id, limit=1)
+    diff = copying.comparison(db, meds[0]) if meds else {"prescription_diff": "処方は未登録です。"}
     since = base["updated_at"]
     highlights = []
     for row in records_reports.of_patient(db, patient_id):
@@ -177,9 +182,12 @@ def _read_care_plan_review(db, params, ctx):
         bits = [f"{label}: {row[field]}" for field, label in
                 (("adherence", "服薬"), ("condition_change", "体調"), ("leftover", "残薬"), ("guidance", "指導"))
                 if row[field]]
+        if row["leftover_none"]:
+            bits.append("残薬なしを確認")
         highlights.append({"record_id": row["record_id"], "visit_id": row["visit_id"],
-                           "status": row["status"], "summary": "。".join(bits) or "記入なし"})
-    return {"base": base, "prescription_diff": diff, "record_highlights": highlights}
+                           "status": row["status"], "visit_date": row["visit_date"], "start_time": row["start_time"],
+                           "created_at": row["created_at"], "summary": "。".join(bits) or "記入なし"})
+    return {"base": base, **diff, "record_highlights": highlights}
 
 
 def _read_staff_week_counts(db, params, ctx):

@@ -35,12 +35,10 @@ def draft_materials(db, registry, patient_id):
 def _select_plan(db, patient_id, use_draft, plan_id, version, materials):
     if plan_id is None:
         return (materials["draft"] or materials["plan"]) if use_draft else materials["plan"]
-    row = db.execute("SELECT * FROM pharmacy_care_plans WHERE patient_id=? AND plan_id=?", (patient_id, plan_id)).fetchone()
-    if not row:
-        raise ValueError("not_found")
-    if type(version) is not int or version != row["version"] or (row["status"] == "draft") != use_draft:
+    row = care_plans.versioned(db, plan_id, version, patient_id=patient_id)
+    if (row["status"] == "draft") != use_draft:
         raise Conflict("version_conflict")
-    return dict(row)
+    return row
 
 
 def render_html(db, registry, patient_id, *, use_draft=False, plan_id=None, expected_version=None):
