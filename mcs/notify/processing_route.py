@@ -139,7 +139,6 @@ def _extract_jev_state(db, project_id, message_id, source_id, source_hash, versi
                       (project_id, message_id)).fetchall()
     if len(rows) > 1024:
         return "unknown"
-    questions, layout, _ = semantic_qc._qc_questions(content)
     for row in rows:
         meta, data = strict_json(row["meta"]), strict_json(row["content"])
         if not isinstance(meta, dict) or not isinstance(data, dict) or not is_current(meta):
@@ -150,6 +149,7 @@ def _extract_jev_state(db, project_id, message_id, source_id, source_hash, versi
             continue
         if type(meta.get("extract_version")) is not int or meta["extract_version"] != version:
             return "unknown"
+        questions, layout, _ = semantic_qc.recorded_questions(content, data)
         if row["kind"] == "extract_qc":
             coverage, items = data.get("coverage"), data.get("items")
             if (meta.get("qc") != "done" or data.get("qc") != "done"
