@@ -2602,6 +2602,23 @@ async function checkKeypersonContacts() {
   assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
 }
 
+function checkRegisterNavigation() {
+  const run = code => vm.runInContext(code, sandbox);
+  const page = run('registerIndex([["本人", [card("基本情報", []), card("キーパーソン", [])]], ["その他", []]])');
+  const summary = page.querySelector("summary"), menu = page.querySelector("details");
+  const links = page.querySelectorAll(".ledger-link");
+  assert.equal(links.length, 2);
+  menu.open = true;
+  links[1].click();
+  assert.equal(menu.open, false);
+  assert.equal(document.activeElement.textContent, "キーパーソン");
+  page.querySelector(".ledger-back").click();
+  assert.equal(menu.open, true);
+  assert.equal(document.activeElement, summary);
+  menu.onkeydown({key: "Escape", preventDefault() {}, stopPropagation() {}});
+  assert.equal(menu.open, false);
+}
+
 async function checkRecordProblems() {
   const run = code => vm.runInContext(code, sandbox), before = sandbox.fetch;
   try {
@@ -2970,7 +2987,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkConditionAllergyDisplay();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}

@@ -257,15 +257,15 @@ function adder(label, makeForm, open = false) {
   return {button, area, close};
 }
 // A register section: a wide card whose list redraws itself after a write; "＋ …" opens a new-record form above the list.
-// fill(body, reload) draws the history; reload re-reads it after an existing record is saved and leaves the add form
+// fill(body, reload, initial) can reuse data from the initial read; reload re-reads it after an existing record is saved and leaves the add form
 // (and any draft in it) alone. add.form(added) builds the new-record form; `added` re-reads and then discards that form.
 function registerSection(title, fill, add = null) {
   const body = el("div", null, "hc-section-body");
   let addForm = null;
-  const reload = () => fill(body, reload);
+  const reload = () => fill(body, reload, false);
   const added = async () => {await reload(); addForm.close();};
   if (add) addForm = adder(add.label, () => add.form(added));
-  fill(body, reload);
+  fill(body, reload, true);
   return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
 }
 function historyPages(list, first, render, fetchPage, label, current) {
@@ -1981,7 +1981,7 @@ async function patientExternalVisits(box, patientId, reload, current) {
     row.append(end);
     rows.push(row);
   }
-  if (!rows.length) rows.push(el("p", "他の事業所の訪問の予定はまだありません。", "state-note"));
+  if (!rows.length) rows.push(el("p", "他の事業所の訪問の予定はまだありません。", "hc-quiet"));
   box.replaceChildren(...rows);
 }
 
@@ -2095,12 +2095,12 @@ async function patientMeetings(box, patientId, reload, current) {
     entry.append(row, note);
     rows.push(entry);
   }
-  if (!rows.length) rows.push(el("p", "会議の記録はまだありません。", "state-note"));
+  if (!rows.length) rows.push(el("p", "会議の記録はまだありません。", "hc-quiet"));
   box.replaceChildren(...rows);
 }
 
-async function patientAbsences(box, patientId, reload, current) {
-  const data = await api("hc/patient", {patient: patientId}).catch(() => null);
+async function patientAbsences(box, patientId, reload, current, initial = null) {
+  const data = initial || await api("hc/patient", {patient: patientId}).catch(() => null);
   if (!current()) return;
   if (!data) {box.replaceChildren(el("p", "入院・休止の記録を読み込めませんでした。", "state-note")); return;}
   const absences = data.absences || [];
@@ -2152,6 +2152,54 @@ async function patientAbsences(box, patientId, reload, current) {
   box.replaceChildren(...(rows.length ? rows : [el("p", "入院・外泊・休止の記録はありません。", "hc-quiet")]));
 }
 // ---------- 台帳を編集 ----------
+// Keep every section mounted. Moving through the index must not discard a draft or request new data.
+function registerIndex(groups) {
+  const page = el("div", null, "hc-register");
+  const menu = el("details", null, "ledger-index");
+  const rows = el("nav", null, "ledger-links", {"aria-label": "台帳の目次"});
+  const toggle = el("summary", null, "", icon("list"), el("span", "台帳の目次"));
+  menu.append(toggle, rows); page.append(menu);
+  let size = 0;
+  const jump = target => {
+    target.tabIndex = -1;
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block: "start"});
+  };
+  const returnToIndex = () => {
+    menu.open = true;
+    toggle.focus({preventScroll: true});
+    toggle.scrollIntoView({block: "start"});
+  };
+  menu.ontoggle = () => {
+    if (menu.open) toggle.scrollIntoView({block: "start"});
+  };
+  menu.onkeydown = event => {
+    if (event.key === "Escape" && menu.open) {
+      event.preventDefault(); event.stopPropagation(); menu.open = false; toggle.focus();
+    }
+  };
+  for (const [title, entries] of groups) {
+    if (!entries.length) continue;
+    const links = el("div", null, "ledger-group", el("strong", title));
+    for (const section of entries) {
+      const label = section.querySelector("h3").textContent.replace(/（.*）$/, "");
+      const button = el("button", label, "ledger-link", {type: "button"});
+      button.onclick = () => {
+        menu.open = false;
+        jump(section.querySelector("h3"));
+      };
+      links.append(button);
+      const back = el("button", null, "ledger-back text-button", {type: "button", "aria-label": `${label}から目次に戻る`},
+        icon("list"), el("span", "目次"));
+      back.onclick = returnToIndex;
+      const entry = el("div", null, "ledger-section", section, size ? back : null);
+      page.append(entry); size++;
+    }
+    rows.append(links);
+  }
+  toggle.append(el("span", `${size}項目`, "ledger-size"), icon("chevron"));
+  return page;
+}
 function registerView(patientId, data, current) {
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
@@ -2174,7 +2222,7 @@ function registerView(patientId, data, current) {
   const withList = reload => async () => {await reload(); if (current()) await loadHcPatients();};
   // An absence write can cancel or restore visits, so it re-reads the visit section (and through it the list) as well.
   let reloadVisits = null;
-  const absences = registerSection("入院・休止", (box, reload) => patientAbsences(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
+  const absences = registerSection("入院・休止", (box, reload, initial) => patientAbsences(box, patientId, async () => {await reload(); await reloadVisits?.();}, current, initial ? data : null),
     {label: "＋ 入院・休止を登録する", form: added => absenceForm(patientId, added)});
   const preferences = registerSection("患者の都合", (box, reload) => patientPreferences(box, patientId, reload, current));
   const externalVisits = registerSection("他の事業所の訪問", (box, reload) => patientExternalVisits(box, patientId, reload, current),
@@ -2185,8 +2233,8 @@ function registerView(patientId, data, current) {
     {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(patientId, async () => {await added(); await reloadVisits?.();})});
-  const enabled = name => hc.meta.modules.some(module => module.name === name);
-  const parts = Object.entries(hc.modules).filter(([name, view]) => view.patient && enabled(name)).flatMap(([, view]) => view.patient(patientId, current));
+  const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient)
+    .map(module => [module.label, hc.modules[module.name].patient(patientId, current)]);
   const keypersonBody = el("div");
   const drawKeypersons = async () => {
     const fresh = await api("hc/patient", {patient: patientId});
@@ -2208,15 +2256,14 @@ function registerView(patientId, data, current) {
     allergyBody.replaceChildren(allergySection(patientId, fresh.patient.allergies || {items: [], none: {}}, drawAllergies));
   };
   allergyBody.append(allergySection(patientId, data.patient.allergies || {items: [], none: {}}, drawAllergies));
-  const sections = [basic, keypersonBody, conditionBody, allergyBody, card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, preferences, meetings, externalVisits, visits, seriesSec, ...parts, card("MCS の患者", [linkBody], {wide: true})];
-  const jumps = el("nav", null, "hc-jumps"); jumps.setAttribute("aria-label", "台帳の節");
-  for (const section of sections) {
-    const go = el("button", section.querySelector("h3").textContent.replace(/（.*）$/, ""), "chip"); go.type = "button";
-    go.onclick = () => section.scrollIntoView({block: "start", behavior: "smooth"});
-    jumps.append(go);
-  }
-  const page = el("div", null, "hc-register"); page.append(jumps, ...sections);
-  return page;
+  const team = card("ケアチーム（この事業所の担当）", [teamBody], {wide: true});
+  const link = card("MCS の患者", [linkBody], {wide: true});
+  return registerIndex([
+    ["本人・連携", [basic, keypersonBody, team, link]],
+    ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
+    ["訪問・会議", [visits, seriesSec, externalVisits, meetings]],
+    ...parts,
+  ]);
 }
 // One beforeunload guard for every memo editor: the page asks before leaving while any editor still on screen holds unsaved text.
 const dirtyMemos = new Set();

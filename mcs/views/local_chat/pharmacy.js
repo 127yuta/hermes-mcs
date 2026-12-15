@@ -714,8 +714,11 @@ hc.modules.pharmacy = {
     const RECORD_LABELS = {adherence: "服用の状況", storage: "保管の状況", leftover: "残薬", concurrent: "併用している薬・食品",
       condition_change: "体調の変化", interactions: "相互作用の確かめ", support: "服用の支援", guidance: "指導の内容",
       consultation: "相談・連絡", points: "留意点", patient_specific: "患者個別の確認結果（確定に必須）"};
-    const visitRecords = registerSection("訪問の記録", async (box, reload) => {
-      const data = await api("hc/pharmacy/visit-records", {patient_id: patientId}).catch(() => null);
+    // Both sections need the same initial snapshot. A re-read after a write always gets fresh records.
+    const readRecords = () => api("hc/pharmacy/visit-records", {patient_id: patientId}).catch(() => null);
+    const initialRecords = readRecords();
+    const visitRecords = registerSection("訪問の記録", async (box, reload, initial) => {
+      const data = await (initial ? initialRecords : readRecords());
       if (!current()) return;
       if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
       const rows = [];
@@ -753,10 +756,10 @@ hc.modules.pharmacy = {
       if (!rows.length) rows.push(el("p", "訪問の記録はまだありません。確定は薬剤師だけができ、確定した記録は訂正でしか変わりません。", "state-note"));
       box.replaceChildren(...rows);
     }, {label: "＋ 訪問の記録を書く", form: added => visitRecordForm(patientId, null, added)});
-    const reports = registerSection("医師・ケアマネジャーへの報告", async (box, reload) => {
+    const reports = registerSection("医師・ケアマネジャーへの報告", async (box, reload, initial) => {
       const [data, recordsData] = await Promise.all([
         api("hc/pharmacy/reports", {patient_id: patientId}).catch(() => null),
-        api("hc/pharmacy/visit-records", {patient_id: patientId}).catch(() => null)]);
+        initial ? initialRecords : readRecords()]);
       if (!current()) return;
       if (!data) {box.replaceChildren(el("p", "報告の記録を読み込めませんでした。", "state-note")); return;}
       const METHOD_LABELS = {hand: "手渡し", fax: "FAX", mail: "郵送", electronic: "電磁的方法", other: "その他"};

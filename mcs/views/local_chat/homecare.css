@@ -172,10 +172,38 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .rx-table td:last-child { white-space: nowrap; }
 
 /* ---------- 台帳を編集 ---------- */
-.hc-register { display: grid; gap: 12px; }
-.hc-register > .card { scroll-margin-top: 8px; }
-.hc-jumps { display: flex; flex-wrap: wrap; gap: 6px; }
-.hc-jumps .chip { padding: 2px 12px; font-size: var(--fs-sm); }
+.hc-register { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.ledger-index {
+  position: sticky; top: -20px; z-index: 3;
+  border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--bg);
+}
+.ledger-index[open] { position: static; }
+.ledger-index > summary {
+  display: flex; align-items: center; gap: 9px; list-style: none; min-height: 44px; padding: 6px 12px;
+  font-size: var(--fs-sm); color: var(--accent-ink); font-weight: 650; cursor: pointer;
+}
+.ledger-index > summary::-webkit-details-marker { display: none; }
+.ledger-index > summary:focus-visible { outline-offset: -3px; }
+.ledger-index[open] > summary .icon:last-child { transform: rotate(180deg); }
+.ledger-size { margin-left: auto; color: var(--muted); font-weight: 500; }
+.ledger-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 16px; padding: 6px 14px 14px; }
+.ledger-group { display: grid; align-content: start; }
+.ledger-group strong { font-size: var(--fs-sm); padding: 6px 8px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.ledger-link { min-width: 0; min-height: var(--control); text-align: left; padding: 6px 8px; font-size: var(--fs-sm); color: var(--accent-ink); border-radius: 6px; }
+.ledger-link:hover, .ledger-index > summary:hover { background: var(--bg-hover); }
+.ledger-section { position: relative; min-width: 0; }
+.ledger-section :is(h3, button, summary, input, select, textarea, a, [tabindex]) { scroll-margin-block-start: 86px; }
+.ledger-section h3:focus { outline-offset: 4px; }
+.ledger-back { display: none; }
+@media (max-width: 699px), (max-height: 600px) {
+  .ledger-index { position: static; max-height: none; overflow: visible; }
+  .ledger-index, .ledger-section :is(h3, button, summary, input, select, textarea, a, [tabindex]) { scroll-margin-block-start: 8rem; }
+  .ledger-links { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 6px 8px 12px; }
+  .ledger-section:has(> .ledger-back) > .card > .card-head, .ledger-section > div > .card > .card-head { padding-right: 68px; min-height: 44px; }
+  .ledger-back { position: absolute; right: 8px; top: 12px; display: inline-flex; min-height: 44px; font-size: var(--fs-sm); }
+  .ledger-back .icon { width: 16px; height: 16px; }
+  .ledger-link { min-height: 44px; }
+}
 .hc-adder > .text-button { margin-top: 6px; }
 .hc-adder { margin-bottom: 12px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .hc-more .load-more { margin: 10px 0 0; }
