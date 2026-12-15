@@ -44,6 +44,15 @@ def _room(led, pid, name, station):
     led.db.commit()
 
 
+def test_japanese_ledger_selectors_and_full_station_name():
+    assert notify_digest.parse_scope("ユニットＩＤ：４") == notify_digest.parse_scope("unit:4")
+    assert notify_digest.parse_scope("施設ID:7") == notify_digest.parse_scope("facility:7")
+    assert notify_digest.parse_scope("施設:7")["stations"] == ["7"]
+    assert isinstance(notify_digest.parse_scope("施設ID:7 個人宅"), str)
+    station = "合" * 60 + "南"
+    assert notify_digest.parse_scope("施設:" + station)["stations"] == [station]
+
+
 def test_scopes_narrow_and_caller_scope_always_applies(led):
     _room(led, 1, "患者A", "みどり訪問看護")
     _room(led, 2, "患者B", "あおば薬局")

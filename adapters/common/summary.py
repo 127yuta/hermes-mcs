@@ -8,6 +8,7 @@ its static project scope as ``allowed``. No SDK, no network.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -17,6 +18,9 @@ from . import mcs_api
 _CFG_KEYS = ("notify_max_age_h", "signals", "metadata_refresh_publish")
 SNAPSHOT_MISSING = "サマリーの元データ（スナップショット）がまだありません。しばらく待ってから再度お試しください。"
 STALE_S = 6 * 3600
+MAX_INPUT = 300
+MAX_SCOPE = 200
+MAX_NAME = 120
 
 
 def split_name(text: str) -> tuple[str, str]:
@@ -24,11 +28,12 @@ def split_name(text: str) -> tuple[str, str]:
     ``mine`` names the person on entries that know no display name."""
     scope, name = [], ""
     for tok in str(text or "").split():
-        if tok.startswith(("name:", "名前:")):
-            name = tok.split(":", 1)[1][:120]
+        prefix = re.match(r"(?:name|名前)[:：]", tok)
+        if prefix:
+            name = tok[prefix.end():]
         else:
             scope.append(tok)
-    return " ".join(scope)[:200], name
+    return " ".join(scope), name
 
 
 def _modules():
@@ -59,7 +64,14 @@ def answer(snapshot, text: str, *, name: str = "", allowed=None,
         return {"error": "プロジェクト範囲が設定されていないため表示できません。"}
     if not path.is_file():
         return {"error": SNAPSHOT_MISSING}
+    # Prefixes can lose a patient constraint or accidentally match a different staff member.
+    if len(text) > MAX_INPUT:
+        return {"error": f"名前を含めて{MAX_INPUT}文字以内にしてください。集計は行っていません。"}
     scope, typed = split_name(text)
+    if len(scope) > MAX_SCOPE:
+        return {"error": f"絞り込み条件を{MAX_SCOPE}文字以内にしてください。集計は行っていません。"}
+    if len(typed) > MAX_NAME:
+        return {"error": f"名前は{MAX_NAME}文字以内で指定してください。集計は行っていません。"}
     notify_digest, notify_render = _modules()
     now = time.time() if now is None else now
     try:
@@ -79,9 +91,10 @@ def answer(snapshot, text: str, *, name: str = "", allowed=None,
         return got
     parts = got["parts"]
     age = now - snapshot_mtime
-    if age > STALE_S:
-        parts["footer"].insert(0, {"type": "text", "text":
-                                   f"※ 元データは約{int(age // 3600)}時間前のものです。"})
+    if age >= STALE_S:
+        # Show the age before the figures, including in the first message of a long reply.
+        parts["containers"].insert(1, {"type": "text", "text":
+                                      f"※ 元データは約{int(age // 3600)}時間前のものです。"})
     return {"text": notify_render.parts_text(parts, dialect), "parts": parts,
             "project_ids": got.get("project_ids", [])}
 

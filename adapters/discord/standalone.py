@@ -281,12 +281,12 @@ class _Commands:
         try:
             identity = _native_context(interaction, self.settings, slash=True)
             await interaction.response.defer(ephemeral=True, thinking=True)
-            raw = str(raw or "")[:300]
+            raw = str(raw or "")
             if identity is None:
                 answer = '{"ok":false,"error":"native_context_rejected"}'
             else:
                 name = ""
-                if {"mine", "担当"} & set(raw.lower().split()):
+                if len(raw) <= summary.MAX_INPUT and {"mine", "担当"} & set(raw.lower().split()):
                     name = str(getattr(interaction.user, "display_name", "") or "")
                 got = await native_commands.run_native(
                     summary.answer_recorded, self.settings, raw, transport="discord",
@@ -295,7 +295,9 @@ class _Commands:
                     admission=self.native_admission)
                 answer = (got.get("text") or got["error"]) if self.scope.current() \
                     else "接続状態が変更されました。再起動・再接続後にもう一度操作してください。"
-            for chunk in display_text.split_body(answer, max_chunks=None):
+            for index, chunk in enumerate(display_text.digest_messages(answer)):
+                if index and not self.scope.current():
+                    break
                 await interaction.followup.send(
                     chunk, ephemeral=True, allowed_mentions=cards.no_pings())
         except native_commands.NativeAdmissionClosed:

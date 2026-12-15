@@ -219,6 +219,11 @@ def _answer_chunks(value: str, notice: str = LONG_NOTICE) -> list:
     return chunks
 
 
+def digest_messages(value: str) -> list:
+    """The same budget and recovery hint for command and button summaries."""
+    return _answer_chunks(value, DIGEST_LONG_NOTICE)
+
+
 def _literal(value: str, plain: bool) -> str:
     """Source text in the Discord dialect (``plain`` false) as literal
     text — no masked link, heading or spoiler. ``escape_md`` keeps the
@@ -345,8 +350,7 @@ def view_answer(result: dict | None, allowed,
     if action == "digest" and isinstance(result.get("text"), str):
         # rendered by the runner from the shared display model in this
         # card's transport dialect (notify_render.parts_text)
-        return [(m, None) for m in _answer_chunks(result["text"],
-                                                  DIGEST_LONG_NOTICE)]
+        return [(m, None) for m in digest_messages(result["text"])]
     if action in ("body", "summary") and result.get("body"):
         return [(m, None) for m in body_messages(result, plain=plain)]
     if action == "tasks":

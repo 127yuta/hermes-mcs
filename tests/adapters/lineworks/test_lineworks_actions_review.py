@@ -310,6 +310,24 @@ def test_dm_summary_word_answers_privately_from_the_snapshot(tmp_path, monkeypat
     assert (entry["actor"], entry["op"]) == ("lineworks:40029600:operator", "summary")
 
 
+def test_long_summary_keeps_the_filter_and_explains_a_bounded_answer(tmp_path, monkeypatch):
+    from adapters.common import summary, text
+    w = world(tmp_path, action="summary")
+    w.settings["snapshot"] = "/synthetic/ledger-snapshot.db"
+    raw = "全体 " * 100 + "患者:1"
+    seen = []
+
+    def answer(_settings, query, **kwargs):
+        seen.append(query)
+        return {"text": "合" * (text.BODY_CHUNK * 5)}
+
+    monkeypatch.setattr(summary, "answer_recorded", answer)
+    asyncio.run(w.actions.handle(event(text="サマリー " + raw, channel=None)))
+    assert seen == [raw] and len(w.client.calls) == text.BODY_MAX_CHUNKS
+    assert all(target == {"user_id": "operator", "channel_id": None} for _, _, target in w.client.calls)
+    assert w.client.calls[-1][1]["text"].endswith(text.DIGEST_LONG_NOTICE)
+
+
 @pytest.mark.parametrize("text", ["", "   ", "　　"])
 def test_dm_without_words_is_ignored(tmp_path, text):
     """Regression: an empty or blank DM (image, sticker, spaces) raised

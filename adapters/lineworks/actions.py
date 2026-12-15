@@ -226,10 +226,10 @@ class Actions:
             await self._say(user, "サマリーの元データが設定されていません。")
             return
         got = await asyncio.to_thread(
-            summary.answer_recorded, self.settings, rest[:300], transport="lineworks",
+            summary.answer_recorded, self.settings, rest, transport="lineworks",
             user=user, scope_id=self.settings.get("team_id"),
             name=self._own_name(user), dialect="plain")
-        for chunk in text.split_body(got.get("text") or got["error"]):
+        for chunk in text.digest_messages(got.get("text") or got["error"]):
             await self._say(user, chunk)
 
     async def _prompt(self, user, session, retry=""):

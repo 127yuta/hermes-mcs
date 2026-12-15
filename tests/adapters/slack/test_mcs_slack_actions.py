@@ -1026,6 +1026,31 @@ def test_summary_slash_command_answers_ephemerally(tmp_path, monkeypatch):
         f"slack:{SCOPE['team_id']}:U_OPERATOR", "C_SYNTHETIC", "summary")
 
 
+def test_summary_over_the_block_limit_keeps_the_last_section_for_the_caller(tmp_path, monkeypatch):
+    from adapters.common import summary
+    lines = [f"合成の項目{i}" + "あ" * 60 for i in range(53)] + ["末尾の取得状況"]
+    parts = {"containers": [{"type": "text", "text": line} for line in lines], "footer": []}
+    seen = []
+
+    def answer(_settings, raw, **kwargs):
+        seen.append(raw)
+        return {"text": "\n".join(lines), "parts": parts}
+
+    monkeypatch.setattr(summary, "answer_recorded", answer)
+    actions, app, reg, dirs = fixture(tmp_path)
+    actions._settings.update(snapshot="/synthetic/snap.db", route_epoch=7)
+    Path(dirs["flags"], "notify.json").write_text(json.dumps({
+        "interactive": True, "transport": "slack", "route_epoch": 7}))
+    raw = "全体 " * 100 + "患者:1"
+    body = {"team_id": SCOPE["team_id"], "api_app_id": "A_SYNTHETIC",
+            "user_id": "U_OPERATOR", "channel_id": "C_SYNTHETIC", "text": raw}
+    asyncio.run(actions._summary(ack, body))
+    messages = app.client.messages
+    assert seen == [raw] and len(messages) > 1
+    assert all(m["user"] == "U_OPERATOR" and m["channel"] == "C_SYNTHETIC" for m in messages)
+    assert "\n".join(m["text"] for m in messages).splitlines() == lines
+
+
 def test_dismiss_modal_sends_reason_code(tmp_path):
     async def scenario():
         actions, app, reg, dirs = fixture(tmp_path, kind="dismiss")

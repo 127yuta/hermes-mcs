@@ -17,7 +17,7 @@ from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query, valid_due)
 from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING,
-                                 ja, preview_text, followup_waiting, split_body,
+                                 digest_messages, ja, preview_text, followup_waiting, split_body,
                                  tasks_more, tasks_more_text, view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
 from .presentation import BLOCK_MAX, escape_mrkdwn, text_sections, context_list_blocks, render_parts
@@ -376,15 +376,16 @@ class Actions:
                 await self._say(channel, user, "サマリーの元データが設定されていません。",
                                 authorized=current)
                 return
+            from adapters.common import summary
+            raw = str(body.get("text") or "")
             name = ""
-            if {"mine", "担当"} & set(str(body.get("text") or "").lower().split()):
+            if len(raw) <= summary.MAX_INPUT and {"mine", "担当"} & set(raw.lower().split()):
                 name = await self._clicker_name({"id": body["user_id"],
                                                  "name": body.get("user_name")})
-            from adapters.common import summary
             if not await current():
                 return
             got = await self._offload(
-                summary.answer_recorded, self._settings, str(body.get("text") or "")[:300],
+                summary.answer_recorded, self._settings, raw,
                 transport="slack", user=user, channel=channel,
                 scope_id=self._settings.get("team_id"), name=name, dialect="slack")
             if not await current():
@@ -393,8 +394,11 @@ class Actions:
                 await self._say(channel, user, got["error"], authorized=current)
                 return
             blocks = _parts_blocks({"action": "digest", "parts": got["parts"]})
-            await self._say(channel, user, got["text"][:3000], blocks=blocks,
-                            authorized=current)
+            # If the model exceeds 50 blocks, send each page of plain text to the same caller.
+            messages = [got["text"]] if blocks else digest_messages(got["text"])
+            for message in messages:
+                if not await self._say(channel, user, message, blocks=blocks, authorized=current):
+                    break
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
 
