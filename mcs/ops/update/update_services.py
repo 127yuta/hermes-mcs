@@ -319,8 +319,8 @@ def _deliver_update_notices_before_restart(cfg: dict) -> None:
         return             # the independent sender does not go down with the gateway
     stored = restore_evidence.database_version(LEDGER)
     loaded = getattr(ledger, "SCHEMA_VERSION", None)
-    if stored is not None and loaded is not None and stored != loaded:
-        return             # schema-crossing update: the post-restart tick owns the notice
+    if stored is None or loaded is None or stored != loaded:
+        return             # unknown or schema-crossing: the post-restart tick owns the notice
     db = ledger.Ledger(LEDGER)
     try:
         notify_flush.flush(db, limit=20,

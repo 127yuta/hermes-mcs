@@ -25,7 +25,7 @@ STANDALONE = ROOT / "mcs_standalone"
 # the ledger read-write is a regression of the snapshot/read-only contract.
 LEDGER_WRITERS = {
     "extract.py", "extract_llm.py", "init_data.py", "rollup.py",
-    "run_check.py", "semantic.py", "semantic_drain.py", "mcs_update.py", "update_services.py",
+    "run_check.py", "semantic.py", "semantic_drain.py", "mcs_update.py",
     "project_metadata.py",
     "cross_lists.py", "cloud_backlog.py", "locked_command.py", "mcs_ocr.py",
 }
@@ -369,6 +369,7 @@ _SPLIT_LEDGER_WRITERS = {
     # are still quiesced, so the build never stalls restarted writers (#898).
     "ops/update/update_runtime_migration.py": {"_ledger_prepare_write_open"},
     "ops/update/update_lifecycle_context.py": {"_enqueue_notice", "_NOTICE_CHILD"},
+    "ops/update/update_services.py": {"_deliver_update_notices_before_restart"},
     "ops/update/update_restore.py": {"_reconcile_restored"},
     # run_check's consent-only, commands-only and snapshot-only modes open the writer Ledger.
     "ingest/run_command_modes.py": {"_consent_store", "_commands_only", "_snapshot_only"},

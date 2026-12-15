@@ -98,6 +98,8 @@ def test_pre_send_failure_keeps_bounded_retry_receipt(tmp_path, monkeypatch):
     assert row["state"] == "failed" and row["attempts"] == 1 and row["next_try"] is not None
     assert progress["sending"] is None and progress["next"] == 0
     db.db.close()
+
+
 def test_update_restart_hands_off_without_any_marker(tmp_path, monkeypatch):
     """Production ordering: the marker is already gone mid-post-merge, so the
     handoff must not depend on it — the restart stub must see the notice sent."""
@@ -177,4 +179,24 @@ def test_completion_notice_is_not_crowded_out_by_a_stale_backlog(tmp_path, monke
     remaining = db.db.execute(
         "SELECT COUNT(*) AS n FROM notify_outbox WHERE state IN ('pending','failed')").fetchone()["n"]
     assert remaining > 0  # the backlog drains post-restart, never blocking the restart
+    db.db.close()
+
+
+def test_unreadable_schema_version_is_not_handed_off(tmp_path, monkeypatch):
+    # database_version は sqlite3.Error で None を返す。版が読めない DB を
+    # 書き込みで開けば旧 schema のまま移行しかねないので、引き継ぎは行わず
+    # 再起動後の tick に任せる（restart 自体は止めない）
+    import restore_evidence
+    eid = _notice_db(tmp_path)
+    calls = []
+    _patch_sender(monkeypatch, SimpleNamespace(returncode=0, stdout="", stderr=""), calls)
+    monkeypatch.setattr(restore_evidence, "database_version", lambda *args: None)
+
+    restarts = _restart(monkeypatch, tmp_path)
+
+    assert not calls, "schema 版が読めない DB では引き継ぎ送信をしない"
+    assert len(restarts) == 1, "restart は行われる"
+    db = ledger_mod.Ledger(str(tmp_path / "ledger.db"))
+    row = db.db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    assert row["state"] == "pending"
     db.db.close()
