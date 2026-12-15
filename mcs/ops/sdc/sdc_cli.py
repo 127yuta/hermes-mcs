@@ -197,6 +197,26 @@ def facts():
     return {'mode': mode, 'python_version': platform.python_version(), 'macos_version': platform.mac_ver()[0] or None, 'mcs_commit': commit, 'mcs_process': process, 'loaded_commit': None}
 
 
+def llm_telemetry_probe():
+    """Fixed point-in-time gauges of the configured loopback LLM endpoint for telemetry.
+
+    Injected only into the telemetry collector's facts — never into heartbeat or inventory —
+    and limited to machine codes and counts; an unreachable or malformed endpoint is unknown."""
+    try:
+        import local_llm
+        endpoint, _model = local_llm.resolve(mcs_util.load_config())
+        probed = local_llm.probe_status(endpoint)
+    except Exception:
+        return {}
+    out = {}
+    if isinstance(probed.get('health'), str):
+        out['llm_health'] = probed['health']
+    for key in ('slots_total', 'slots_busy'):
+        if type(probed.get(key)) is int and probed[key] >= 0:
+            out['llm_' + key] = probed[key]
+    return out
+
+
 def _deadline(_signum, _frame):
     raise TimeoutError('SDC_TICK_DEADLINE')
 
@@ -301,7 +321,7 @@ def tick(root=None):
                     if observed.get('mode') != mcs_runtime.mode(cfg) or os.path.realpath(os.path.dirname(mcs_runtime.python_executable(cfg))) != os.path.realpath(os.path.dirname(sys.executable)):
                         print('SDC_TELEMETRY_RUNTIME_UNKNOWN', file=sys.stderr)
                         return 0
-                    telemetry_sender.TelemetrySender(store, transport, data_dir=os.path.join(mcs_util.HOME, 'data')).tick(observed)
+                    telemetry_sender.TelemetrySender(store, transport, data_dir=os.path.join(mcs_util.HOME, 'data')).tick({**observed, **llm_telemetry_probe()})
             except TimeoutError:
                 if tick_alarm_fired or time.monotonic() >= end:
                     raise

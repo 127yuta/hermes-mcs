@@ -28,6 +28,9 @@ _SECTION_TEXT = {
     'performance': 'ディスク空き・ledger・snapshotの固定容量カウンタ',
     'jobs': 'job queueの件数と最古滞留秒数（job ID・payloadは送りません）',
     'release': '実行モード・配備commit・Python/macOS版',
+    'host': 'CPUコア数・load平均・メモリ空き%・swap使用量（数値のみ）',
+    'llm': 'ローカルLLMの状態code・slot数・停止経過秒数',
+    'extraction': '抽出世代カバレッジの件数カウンタ（本文・IDは送りません）',
 }
 
 

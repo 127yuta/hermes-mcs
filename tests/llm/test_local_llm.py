@@ -922,3 +922,48 @@ def test_bounded_request_survives_a_failing_metric_sink(monkeypatch):
     with pytest.raises(ConnectionRefusedError) as caught:
         local_llm.bounded_request(local_llm.ENDPOINT, "POST", _CHAT_BODY, 5)
     assert caught.value is refused
+def _probe_router(health=None, slots=None, health_status=200, slots_status=200):
+    def send(endpoint, method, body, timeout, deadline=None):
+        if endpoint.endswith('/health'):
+            return health_status, {}, json.dumps(health).encode() if health is not None else b'not json'
+        if endpoint.endswith('/slots'):
+            return slots_status, {}, json.dumps(slots).encode() if slots is not None else b'not json'
+        raise AssertionError('unexpected probe target: ' + endpoint)
+    return send
+
+
+def test_probe_status_returns_fixed_gauges_only():
+    slots = [{'is_processing': True}, {'is_processing': False}, {'is_processing': False}]
+    out = local_llm.probe_status('http://127.0.0.1:8080/v1/chat/completions',
+                                 request=_probe_router(health={'status': 'ok'}, slots=slots))
+    assert out == {'health': 'ok', 'slots_total': 3, 'slots_busy': 1}
+
+
+def test_probe_status_never_probes_non_loopback():
+    def fail(endpoint, *args, **kwargs):
+        raise AssertionError('must not probe a non-loopback endpoint')
+    assert local_llm.probe_status('http://192.0.2.1:8080/v1/chat/completions', request=fail) == {}
+    assert local_llm.probe_status('http://user:pw@127.0.0.1:8080/v1/chat/completions', request=fail) == {}
+
+
+def test_probe_status_drops_malformed_and_inconsistent_answers():
+    slots = [{'is_processing': 'yes'}, {'is_processing': False}]
+    out = local_llm.probe_status('http://127.0.0.1:8080/v1/chat/completions',
+                                 request=_probe_router(health={'status': 'ok'}, slots=slots))
+    assert 'slots_total' not in out and 'slots_busy' not in out
+    assert out['health'] == 'ok'
+    out = local_llm.probe_status('http://127.0.0.1:8080/v1/chat/completions',
+                                 request=_probe_router(health={'status': 'loading model'}, slots=[{'is_processing': False}]))
+    assert 'health' not in out
+    out = local_llm.probe_status('http://127.0.0.1:8080/v1/chat/completions',
+                                 request=_probe_router(health=None, slots=None))
+    assert out == {}
+    out = local_llm.probe_status('http://127.0.0.1:8080/v1/chat/completions',
+                                 request=_probe_router(health={'status': 'ok'}, slots=[{'is_processing': True}], health_status=503))
+    assert 'health' not in out and out['slots_total'] == 1
+
+
+def test_probe_status_survives_transport_errors():
+    def boom(endpoint, method, body, timeout, deadline=None):
+        raise OSError('synthetic transport failure')
+    assert local_llm.probe_status('http://127.0.0.1:8080/v1/chat/completions', request=boom) == {}

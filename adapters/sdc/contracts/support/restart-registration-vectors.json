@@ -4,7 +4,7 @@
   "now": 1792663200000,
   "source_sha256": {
     "approval.schema.json": "dda3d76c5c75203739b4e0dce0cb3f2231280eb37b1d00627632c02a46b4c0fb",
-    "artifact-manifest.schema.json": "fcfec4654a1da0caa212194c77a638de4210499a773952123bd1508346eff73f",
+    "artifact-manifest.schema.json": "5f29174790ee81bd16141bc8bdfeac75f80548ec45d47f6911a3ebed52e4234c",
     "consent-preview-vectors.json": "429f265eeab795c8b014b49162944540dd3b55dfe1ef7fb41956ef82f5de11ff",
     "consent-preview.schema.json": "6ce35be89be56954465073c8c9a12f9dc8522d84ca42621d70d71da15b2447b1",
     "control-vectors.json": "f441b4a0653cab01785ba1d1cd99d724b6bca8244f3d0147effc43e83b561a4d",
