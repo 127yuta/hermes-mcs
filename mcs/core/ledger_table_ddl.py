@@ -39,6 +39,24 @@ CREATE TABLE IF NOT EXISTS patient_list_stats(
 """
 
 
+MESSAGE_ACQUISITION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS message_acquisition(
+  seq INTEGER PRIMARY KEY,
+  message_id INTEGER NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS message_acquisition_state(
+  state_id INTEGER PRIMARY KEY CHECK(state_id=1),
+  boundary_message_id INTEGER NOT NULL);
+"""
+
+
+MESSAGE_ACQUISITION_TRIGGER = """
+CREATE TRIGGER message_acquisition_insert
+AFTER INSERT ON messages BEGIN
+  INSERT INTO message_acquisition(message_id) VALUES(NEW.message_id);
+END
+"""
+
+
 PATIENT_SIGNAL_STATS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS patient_signal_stats(
   project_id INTEGER PRIMARY KEY,
@@ -257,6 +275,9 @@ CREATE TABLE IF NOT EXISTS notification_intent_cards(
 CREATE TABLE IF NOT EXISTS notification_outbox_idempotency(
   dedupe_key TEXT PRIMARY KEY,
   event_id INTEGER NOT NULL REFERENCES notify_outbox(event_id));
+CREATE TABLE IF NOT EXISTS notification_outbox_idempotency_scan(
+  scan_id INTEGER PRIMARY KEY CHECK(scan_id=1),
+  last_event_id INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_nooutbox_idem_event
   ON notification_outbox_idempotency(event_id);
 CREATE INDEX IF NOT EXISTS idx_nic_card

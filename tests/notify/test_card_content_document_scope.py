@@ -1,10 +1,12 @@
 """Card-local document sharing preserves the complete display and paging model."""
 from collections import Counter
 from contextlib import nullcontext
+import json
 
 import mcs_queries
 import notify_card_footer
 import notify_render
+from inference_version import CURRENT_VERSION, VERSION_KEY
 from notify_testkit import CFG, NOW, _card, _dispatch, _intent, _msg, _patient, led
 
 __all__ = ["led"]
@@ -14,6 +16,9 @@ def test_card_content_resolves_each_document_once_and_matches_uncached_oracle(le
     _patient(led)
     _msg(led, 100, body="合成の診療連絡。")
     _msg(led, 101, parent=100, body="合成の返信。")
+    for mid in (100, 101):
+        led.artifact_add("extract_v1", json.dumps({"urgency": "routine"}), project_id=1,
+                         message_id=mid, meta={VERSION_KEY: CURRENT_VERSION, "hash": f"{mid:064x}"})
     _dispatch(led, _intent(led))
     card = _card(led)
     monkeypatch.setattr(notify_card_footer.time, "time", lambda: NOW)

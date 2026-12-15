@@ -94,7 +94,7 @@ def render_text(parts: dict, head: str = "【{}】", lit=str,
         kind = item["type"]
         if kind == "meta":
             continue
-        if parts.get("processing_display_version") in (1, 2, 3, 4) and item.get("provider_scope") == "header":
+        if parts.get("processing_display_version") in (1, 2, 3, 4, 5) and item.get("provider_scope") == "header":
             import processing_route
             item = {**item, "text": processing_route.compact_header(item, processing_route.quiet_header(parts), parts.get("processing_display_version"))}
             if not item["text"]:

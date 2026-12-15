@@ -1,7 +1,7 @@
 {
   "category": "changed",
-  "title": "期限付きの患者集約の走査を改善し、派生処理と通知の計時を追加",
-  "summary": "失効済み・未作成の患者集約は先に見つけるため、別の患者の詳しい走査が時間切れになっても再構築の候補に残ります。薬剤照合は再開位置に変更がなければ書き込みません。派生処理の準備、通知の自動修復、未完了部品の集計、コマンド後の見回りにかかった時間を確認できます。集約の失効時刻、通知・修復・コマンドの判定や実行条件は変わりません。",
+  "title": "期限付きの患者集約と通知カードの走査を改善し、派生処理と通知の計時を追加",
+  "summary": "失効済み・未作成の患者集約は先に見つけるため、別の患者の詳しい走査が時間切れになっても再構築の候補に残ります。薬剤照合は再開位置に変更がなければ書き込みません。派生処理の準備、通知の自動修復、未完了部品の集計、コマンド後の見回りにかかった時間を確認できます。集約の失効時刻、通知・修復・コマンドの判定や実行条件は変わりません。通知カードの見回りでは、同じ見回りの中で外部解析鍵の有無を繰り返し確認せず、抽出結果がまだない投稿で重複する確認を省きます。",
   "upgrade": "設定の変更は不要です。通常の更新が適用された後の実行から記録します。",
   "details": [
     "患者集約の詳細走査で未確認となった対象と、同時に別の接続が書き込んだ場合の再検査の扱いは維持します。",
@@ -9,7 +9,9 @@
     "実行結果の stage_elapsed_s に derive_work_deadline、derive_rule_scope、derive_input_fingerprint、derive_medication_setup、derive_rollup_selection を記録します。",
     "data/health_watch_status.json の auto_repair.drain_elapsed_s は、自動修復の処理を開始した回にだけ記録します。自動修復の再開位置を管理するファイルの形式は変わりません。",
     "data/health.json の notify.incomplete_parts.observation.elapsed_s は集計が正常に終わった回にも記録します。",
-    "実行ログのコマンド処理結果には、カード見回りの書込みトランザクションが確定した回ごとに command_card_sweeps を記録します。保持時間に後続のファイル公開は含みません。"
+    "実行ログのコマンド処理結果には、カード見回りの書込みトランザクションが確定した回ごとに command_card_sweeps を記録します。保持時間に後続のファイル公開は含みません。",
+    "通知カードの見回りで表示対象の外部解析鍵の有無は1回だけ確認します。添付のない投稿では添付解析用の設定を読みません。",
+    "抽出結果や事実がまだ artifact として保存されていない投稿では、同じ読取り範囲内で抽出・事実 artifact の不在が確かめられた種類の再確認を省きます。抽出結果のない投稿だけの範囲では、薬剤注釈の状態確認を省きます。"
   ],
   "refs": [
     "mcs/patients/rollup_scan.py",
@@ -19,6 +21,11 @@
     "mcs/ingest/health_report.py",
     "mcs/notify/notify_card_maintenance.py",
     "mcs/notify/notify_cmds.py",
-    "mcs/ingest/run_command_modes.py"
+    "mcs/ingest/run_command_modes.py",
+    "mcs/core/extraction_predicates.py",
+    "mcs/core/mcs_queries.py",
+    "mcs/notify/notify_card_renders.py",
+    "mcs/notify/notify_render_ocr.py",
+    "mcs/views/structured_view.py"
   ]
 }

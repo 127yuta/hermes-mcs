@@ -26,7 +26,7 @@ from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, r
                                valid_meta_pred)
 from patient_context import merged_context
 from semantic_projection import PROJECTION_VERSION
-from extraction_predicates import (EXTRACT_FEEDBACK_KIND, FACT_KINDS_SQL, _newer_marked_extract,
+from extraction_predicates import (EXTRACT_FEEDBACK_KIND, FACT_KINDS, FACT_KINDS_SQL, _newer_marked_extract,
                                    current_extract_pred, current_fact_pred, current_v4_id, json_or_null)
 from karte_summary_queries import karte_source_record, karte_summary_bound
 from medication_queries import item_unverified
@@ -52,6 +52,8 @@ _INTERNAL_LEAF_CLAIMS = '__mcs_leaf_claims_v1'
 _message_reads = ContextVar('mcs_current_message_reads', default=None)
 _MESSAGE_CACHE_ENTRIES = 128
 _MESSAGE_CACHE_BYTES = 256 * 1024
+_EXTRACTION_DOCUMENT_KINDS = frozenset(("extract_v1", *FACT_KINDS))
+_EXTRACTION_DOCUMENT_KINDS_SQL = "'extract_v1'," + FACT_KINDS_SQL
 
 
 def _message_read_stamp(db):
@@ -69,12 +71,14 @@ class _MessageReads:
         self.db = db
         self.stamp = _message_read_stamp(db)
         self.cache = {}
+        self.empty_extraction_messages = set()
         self.bytes = 0
 
     def clear(self):
         self.db = None
         self.stamp = None
         self.cache.clear()
+        self.empty_extraction_messages.clear()
         self.bytes = 0
 
     def current(self):
@@ -841,6 +845,22 @@ def current_message_extract_version(db, kind: str, mid: int) -> int | None:
     return meta.get('extract_version') if isinstance(meta, dict) and type(meta.get('extract_version')) is int else None
 
 
+def _message_has_extraction_artifacts(db, mid, scope=None):
+    """Whether any extraction/fact artifact names this message; negative answers are memoized in one read scope."""
+    if type(mid) is not int or mid <= 0:
+        return True
+    if scope is not None and mid in scope.empty_extraction_messages:
+        return False
+    row = db.execute(
+        f"SELECT 1 FROM artifacts WHERE kind IN ({_EXTRACTION_DOCUMENT_KINDS_SQL}) "
+        "AND message_id=? LIMIT 1", (mid,)).fetchone()
+    if row is None:
+        if scope is not None and len(scope.empty_extraction_messages) < _MESSAGE_CACHE_ENTRIES:
+            scope.empty_extraction_messages.add(mid)
+        return False
+    return True
+
+
 def current_message_extract(db, kind: str, mid: int) -> dict | None:
     """Read one current message extraction document, distinct from global latest IDs."""
     return _current_message_document(db, (kind, mid), facts=False)
@@ -857,6 +877,9 @@ def _current_message_document(db, params, *, facts):
         try:
             if key in scope.cache:
                 return _message_document(scope.cache[key])
+            if (facts or params[0] in _EXTRACTION_DOCUMENT_KINDS) and not (
+                    _message_has_extraction_artifacts(db, params[-1], scope)):
+                return None
             raw = _current_message_content(db, params, facts=facts)
             document = _message_document(raw)
             if scope.current():

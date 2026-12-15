@@ -29,7 +29,7 @@ def test_processing_complete_attention_updates_both_face_and_body(led, monkeypat
     assert original["containers"][1]["processing_status"] == "unknown"
     processing = notify_render.card_content(led.db, card, cfg={})
     [header] = [c for c in processing["containers"] if c.get("provider_scope") == "header"]
-    assert header["processing_status"] == "processing" and "解析中" in header["text"]
+    assert header["processing_status"] == "processing" and "💬 33%" in header["text"]
     post_indices = [i for i, c in enumerate(processing["containers"]) if c.get("rule")]
     assert len(post_indices) == len(processing["shown"]) == 2
     for index in post_indices:
@@ -44,13 +44,13 @@ def test_processing_complete_attention_updates_both_face_and_body(led, monkeypat
     complete = notify_render.card_content(led.db, card, cfg={})
     assert "解析中" not in notify_render.display_text(complete)
     assert complete["containers"][1]["processing_status"] == "complete"
-    assert "解析完了" in complete["containers"][1]["text"]
+    assert "💬 100%" in complete["containers"][1]["text"]
     assert notify_render.content_fingerprint(complete) != notify_render.content_fingerprint(processing)
     progress.update(state="attention", completed=1)
     attention = notify_render.card_content(led.db, card, cfg={})
     [header] = [c for c in attention["containers"] if c.get("provider_scope") == "header"]
     assert header["processing_status"] == "attention"
-    assert "解析未完了・要確認" in header["text"]
+    assert "💬 33% ⚠" in header["text"]
     for index in [i for i, c in enumerate(attention["containers"]) if c.get("rule")]:
         assert "解析要確認" not in attention["containers"][index + 1]["text"]
     assert "解析中" not in notify_render.display_text(attention)
@@ -135,7 +135,7 @@ def test_card_reads_each_current_message_once_and_reuses_even_unknown_progress(l
     content = notify_render.card_content(led.db, card, cfg={})
     assert calls == [100, 101]
     [header] = [c for c in content["containers"] if c.get("provider_scope") == "header"]
-    assert header["processing_status"] == "unknown" and "状況不明" in header["text"]
+    assert header["processing_status"] == "unknown" and "💬 —" in header["text"]
     assert "解析更新中" not in notify_render.display_text(content)
     assert content["progress_fp"] == notify_render.payload_hash([
         (100, {"state": "processing", "completed": 1, "total": 3}), (101, None)])
@@ -169,7 +169,7 @@ def test_thread_body_includes_summary_and_attachment_caption_keeps_source(led, t
     face = notify_render.display_text(spec["parts"])
     assert "GENERATED-SUMMARY-CANARY" in face
     [header] = [c for c in spec["parts"]["containers"] if c.get("provider_scope") == "header"]
-    assert header["processing_status"] == "processing" and "解析中" in header["text"]
+    assert header["processing_status"] == "processing" and "💬 33%" in header["text"]
     assert "解析更新中" not in face
     body = "".join(spec["parts"]["thread_body_parts"])
     caption = next(part["caption"] for part in spec["parts"]["manifest"] if part["kind"] == "attachment_part")
@@ -201,6 +201,12 @@ def test_thread_body_includes_summary_and_attachment_caption_keeps_source(led, t
     ([None], "unknown"),
     ([{"state": "complete", "completed": 1, "total": 1}], "complete"),
     ([{"state": "processing", "completed": 0, "total": 0}], "processing"),
+    ([{"state": "pending", "completed": 0, "total": 0}], "pending"),
+    ([{"state": "attention", "completed": 0, "total": 1,
+       "attention_reason": "completeness_unconfirmed"}], "attention"),
+    ([{"state": "attention", "completed": 0, "total": 1,
+       "attention_reason": "completeness_unconfirmed"},
+      {"state": "attention", "completed": 0, "total": 1}], "attention"),
     ([{"state": "processing", "completed": 0, "total": 1}], "processing"),
     ([{"state": "processing", "completed": 1, "total": 1}], "preparing"),
     ([{"state": "attention", "completed": 1, "total": 1}], "attention"),
@@ -216,6 +222,14 @@ def test_thread_body_includes_summary_and_attachment_caption_keeps_source(led, t
 ])
 def test_page_processing_status_never_promotes_unfinished_or_unknown(values, expected):
     assert notify_render._page_processing_status(values) == expected
+
+
+def test_possible_omission_empty_summary_has_its_own_label(led, monkeypatch):
+    monkeypatch.setattr(notify_render, "extraction_failed", lambda *_args: False)
+    state = {"state": "attention", "completed": 0, "total": 1,
+             "attention_reason": "completeness_unconfirmed"}
+    assert notify_render.summary_empty_state(led.db, 100, state) == "completeness"
+    assert notify_render.SUMMARY_EMPTY_LABELS["completeness"] == "抽出漏れの可能性"
 
 
 @pytest.mark.parametrize("layout", [1, 2, 3])
@@ -243,7 +257,8 @@ def test_header_status_uses_only_visible_nondeleted_posts(led, monkeypatch, layo
         assert content["shown"] == ids
         assert header["processing_status"] == expected
         assert header["provider_sequence"] is None
-        assert notify_render.PROCESSING_STATUS_LABELS[expected] in header["text"]
+        extraction = {0: "💬 100%", 1: "💬 50% ⚠", 2: "💬 —"}[page]
+        assert extraction in header["text"]
         assert "解析更新中" not in notify_render.display_text(content)
         if page < 2 and layout >= 3:
             assert "合成の臨床要約" in notify_render.display_text(content)

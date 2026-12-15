@@ -8,18 +8,27 @@ from mcs_util import valid_hash
 from semantic_policy import runtime_config, policy_fingerprint
 
 LATEST_POSTS = 20
+_PROGRESS_STATES = ("pending", "processing", "complete", "attention")
+_ATTENTION_REASONS = {"completeness_unconfirmed", "extraction_pending"}
 
 
 def _progress_counts(progress):
     """The validated count fields of one progress decision, or None for an unreadable decision."""
     if (not isinstance(progress, dict)
-            or progress.get("state") not in ("processing", "complete", "attention")
+            or progress.get("state") not in _PROGRESS_STATES
             or type(progress.get("completed")) is not int
             or type(progress.get("total")) is not int
             or not 0 <= progress["completed"] <= progress["total"]
             or (progress["state"] == "complete" and progress["completed"] != progress["total"])):
         return None
-    return {key: progress[key] for key in ("state", "completed", "total")}
+    out = {key: progress[key] for key in ("state", "completed", "total")}
+    reason = progress.get("attention_reason")
+    if progress["state"] == "attention" and reason in _ATTENTION_REASONS:
+        if reason == "extraction_pending":
+            out["state"] = "pending"
+        else:
+            out["attention_reason"] = reason
+    return out
 
 
 def message_progress(db, row, *, cfg=None):
@@ -103,7 +112,7 @@ def message_progresses(db, rows, *, cfg=None):
 def compact_label(progress):
     """Describe verified progress without inferring running, waiting or terminal failure."""
     if (not isinstance(progress, dict)
-            or progress.get("state") not in ("processing", "complete", "attention")
+            or progress.get("state") not in _PROGRESS_STATES
             or type(progress.get("completed")) is not int
             or type(progress.get("total")) is not int
             or not 0 <= progress["completed"] <= progress["total"]
@@ -113,7 +122,10 @@ def compact_label(progress):
     if state == "complete":
         return "✓ 完了"
     if state == "attention":
-        return "⚠ 要確認"
+        return ("⚠ 抽出漏れの可能性" if progress.get("attention_reason") == "completeness_unconfirmed"
+                else "⚠ 要確認")
+    if state == "pending":
+        return "⏳ 処理待ち"
     if 0 < done < total:
         return f"◐ 一部 {done}/{total}"
     return "◐ 未完了"
@@ -124,7 +136,8 @@ def patient_progress(db, project_id, *, cfg=None):
     rows = db.execute("SELECT * FROM messages WHERE project_id=? AND body_state IS NOT 'deleted' "
                       "ORDER BY posted_at_ts DESC,message_id DESC LIMIT ?",
                       (project_id, LATEST_POSTS + 1)).fetchall()
-    result = {"processing": 0, "complete": 0, "attention": 0, "unknown": 0,
+    result = {"pending": 0, "processing": 0, "complete": 0, "attention": 0, "unknown": 0,
+              "completeness_attention": 0,
               "completed": 0, "total": 0, "posts": min(len(rows), LATEST_POSTS),
               "limited": len(rows) > LATEST_POSTS}
     for raw in rows[:LATEST_POSTS]:
@@ -134,6 +147,8 @@ def patient_progress(db, project_id, *, cfg=None):
             result["unknown"] += 1
             continue
         result[progress["state"]] += 1
+        if progress["state"] == "attention" and progress.get("attention_reason") == "completeness_unconfirmed":
+            result["completeness_attention"] += 1
         result["completed"] += progress["completed"]
         result["total"] += progress["total"]
     return result
@@ -145,8 +160,10 @@ def summary_lines(db, project_id, *, cfg=None):
     if not progress["posts"]:
         return ["抽出の処理状況: 取得済みの投稿はありません"]
     scope = f"最新{progress['posts']}投稿"
-    line = (f"抽出の処理状況（{scope}）: 未完了{progress['processing']}・"
-            f"完了{progress['complete']}・要確認{progress['attention']}")
+    line = (f"抽出の処理状況（{scope}）: 処理待ち{progress['pending']}・未完了{progress['processing']}・"
+            f"完了{progress['complete']}・要確認{progress['attention'] - progress['completeness_attention']}")
+    if progress["completeness_attention"]:
+        line += f"・抽出漏れの可能性{progress['completeness_attention']}"
     if progress["unknown"]:
         line += f"・状況未取得{progress['unknown']}"
     notes = []

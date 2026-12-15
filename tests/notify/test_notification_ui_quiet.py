@@ -61,6 +61,17 @@ def test_header_shows_processing_only_when_something_needs_attention(header, exp
                                   notify_render.PROCESSING_STATUS_LABELS[header["processing_status"]]][0]))
 
 
+def test_v5_quiet_header_keeps_the_sealed_completion_indicators():
+    progress = _progress()
+    extraction = {"proof_version": 1, "percent": 100, "total": 1, "attention": 0}
+    header = _header("complete", progress=progress)
+    header["extraction_progress"] = extraction
+    header["text"] = " · ".join(("09-24〜 · 2投稿", "💬 100%", "👤 73%",
+                                 processing_route.provider_text(DONE, ["jev", "local"])))
+    assert processing_route.compact_header(header, quiet=True, display_version=5) == (
+        "09-24〜 · 2投稿 · 💬 100% · 👤 73% · Jev ✓  💻 ✓")
+
+
 def test_a_quiet_header_without_prefix_leaves_no_empty_line_on_any_transport():
     header = _header("complete", prefix="")
     assert processing_route.compact_header(header, quiet=True) == ""

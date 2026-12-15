@@ -140,6 +140,7 @@ def test_lineworks_writer_rebuilds_card_when_registered_keys_change(led, monkeyp
                 item.pop("visible_providers", None)
                 item.pop("processing_status", None)
                 item.pop("provider_sequence", None)
+                item.pop("extraction_progress", None)
             return content
 
         monkeypatch.setattr(notify_card_renders, "card_content", legacy_content)
@@ -161,7 +162,7 @@ def test_lineworks_writer_rebuilds_card_when_registered_keys_change(led, monkeyp
     assert current["parts"]["provider_states_version"] == 4
     header = next(item for item in current["parts"]["containers"]
                   if item.get("provider_scope") == "header")
-    assert current["parts"]["processing_display_version"] == 4
+    assert current["parts"]["processing_display_version"] == 5
     assert header["visible_providers"] == ["jev", "local"]
     assert "Anthropic" not in header["text"] and "OpenAI" not in header["text"]
     assert "👤 0%" in header["text"] and "☁" not in header["text"]

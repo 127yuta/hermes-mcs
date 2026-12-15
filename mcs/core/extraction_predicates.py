@@ -125,8 +125,8 @@ CANONICAL_PROJECTION_KIND = "canonical_projection"
 V4_PROJECTION_KIND = "semantic_facts_v4"
 # human ⚠ report on one extraction (card button -> ops.extract_feedback)
 EXTRACT_FEEDBACK_KIND = "extract_feedback_v1"
-FACT_KINDS_SQL = ("'extract_llm','canonical_projection',"
-                  "'semantic_facts_v4'")
+FACT_KINDS = ("extract_llm", CANONICAL_PROJECTION_KIND, V4_PROJECTION_KIND)
+FACT_KINDS_SQL = ",".join(f"'{kind}'" for kind in FACT_KINDS)
 
 
 def qc_source_id(msg: str = "m", *, version: int) -> str:

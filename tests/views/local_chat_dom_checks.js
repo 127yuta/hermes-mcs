@@ -1789,6 +1789,48 @@ async function checkTodayScreen() {
   assert.equal(document.body.querySelector(".round-screen"), null);
   run('hc.resident = false; hc.user = null; hc.enabled = false');
 }
+async function checkLoopAdoptionCard() {
+  const run = code => vm.runInContext(code, sandbox);
+  residentSession();
+  run('hc.enabled = true; hc.todayKind = ""');
+  const loop = {item_id: "c".repeat(32), kind: "loop", project_id: 1, message_id: 100,
+                patient_name: "合成 花子", reason: "合成の依頼候補があります", first_seen_at: 1793491200,
+                last_seen_at: 1793491200, opened_at: 1793491200};
+  sandbox.api = async (kind, params) => {
+    if (kind === "followups") return {items: [loop], next_cursor: null, not_counted: [], snapshot: {generated_at: 0}};
+    if (kind === "item") return {item: {project_id: 1, message_id: 100,
+      loop_candidate: {artifact_id: 9, description: "合成の訪問確認", adoption_eligible: true},
+      evidence: [{kind: "loop_evidence", source: "Loop候補の引用", text: "木曜の訪問日を確認してください"}]}};
+    if (kind === "evidence") {
+      assert.equal(params.project, 1); assert.equal(params.message, 100);
+      return {message: {message_id: 100, sender_name: "合成 看護師", posted_at_ts: 1793491200,
+        body_text: "木曜の訪問日を確認してください", body_state: "full", body_complete: true}};
+    }
+    if (kind === "hc/followup-marks" || kind === "ops/round.marks") return {items: []};
+    if (kind === "ops/closing.carryover") return {count: 0, items: []};
+    if (kind === "ops/closing.history") return {items: []};
+    return {items: []};
+  };
+  await run("showToday()");
+  const adopt = button(document.getElementById("panel-view"), "Loop候補を依頼に採用");
+  assert.ok(adopt, "loop cards expose the local adoption action");
+  adopt.onclick({stopPropagation() {}});
+  await settle();
+  const form = requestForm();
+  assert.equal(form.title.value, "合成の訪問確認");
+  assert.match(content(form.form), /Loop候補の根拠/);
+  assert.match(content(form.form), /木曜の訪問日を確認してください/);
+  assert.match(content(form.form), /候補と元の投稿が同じ依頼であることを確認しました/);
+  const source = find(form.form, child => child.className === "request-source");
+  assert.ok(source, "the adoption form can open the source post without leaving the form");
+  source.open = true;
+  await source.listeners.toggle();
+  await settle();
+  assert.match(content(source), /合成 看護師/);
+  assert.match(content(source), /木曜の訪問日を確認してください/);
+  run('hc.resident = false; hc.user = null; hc.enabled = false');
+}
+
 function checkResidencyDisplay() {
   const run = code => vm.runInContext(code, sandbox);
   const rows = run(`contactPairs({postal_code:"1234567",address:"合成市1-2-3",residence:"旧入力 101",current_residency:{label:"合成施設 / 北棟 / 101"}}).slice(0,2).map(row => row[0] + "=" + row[1]).join("|")`);
@@ -2211,7 +2253,7 @@ function checkNotificationOperationsScreen() {
 
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen(); await checkLoopAdoptionCard();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures();

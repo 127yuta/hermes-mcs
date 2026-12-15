@@ -8,6 +8,7 @@ import pytest
 
 import attachment_followups
 import ledger
+import notify_outbox_contract
 from common_testkit import ledger_fixture
 from notify_outbox_contract import (backfill_intent_keys_tx, insert_intent_once_tx, insert_intent_tx, new_messages_key,
                                     update_notice_key)
@@ -121,6 +122,34 @@ def test_pre_upgrade_rows_gain_idempotency_keys_on_reopen(tmp_path):
         assert db.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0] == 2
     finally:
         db.close()
+
+
+def test_intent_key_backfill_scans_only_rows_after_the_highwater(tmp_path, monkeypatch):
+    path = str(tmp_path / "ledger.db")
+    calls = []
+    original = notify_outbox_contract._stored_intent_key
+
+    def spy(row):
+        calls.append(row[0])
+        return original(row)
+
+    monkeypatch.setattr(notify_outbox_contract, "_stored_intent_key", spy)
+    db = ledger.Ledger(path)
+    first = db.outbox_add("new_messages", 1, {"message_ids": [1]})
+    db.close()
+    ledger.Ledger(path).close()
+    assert calls == [first]
+
+    calls.clear()
+    ledger.Ledger(path).close()
+    assert calls == []
+
+    db = ledger.Ledger(path)
+    second = db.outbox_add("new_messages", 1, {"message_ids": [2]})
+    db.close()
+    calls.clear()
+    ledger.Ledger(path).close()
+    assert calls == [second]
 
 
 def test_outbox_add_once_concurrent_replays_commit_one_intent(tmp_path):

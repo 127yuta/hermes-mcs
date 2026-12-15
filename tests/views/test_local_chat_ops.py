@@ -840,7 +840,7 @@ def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):
     assert result["coop_labels"]["enrollment"] and result["coop_labels"]["unavailable"]
     assert result["counts"]["chat_posts"] == 0
     assert result["counts"]["stamp_observed"] == 0
-    assert "coop_total" not in result["counts"]
+    assert result["counts"]["coop_total"] == 0
     assert result["counts"]["open"] == 1
     assert all(v is None or type(v) in (int, float) for v in result["counts"].values())
     assert "合成 花子" not in raw.decode() and "合成記録" not in raw.decode()

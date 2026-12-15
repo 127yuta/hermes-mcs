@@ -3,7 +3,8 @@
 import re
 import time
 
-from ledger_table_ddl import (NOTIFICATION_SCHEMA, PATIENT_LIST_STATS_SCHEMA,
+from ledger_table_ddl import (MESSAGE_ACQUISITION_SCHEMA, MESSAGE_ACQUISITION_TRIGGER,
+                              NOTIFICATION_SCHEMA, PATIENT_LIST_STATS_SCHEMA,
                               PATIENT_LIST_STATS_TRIGGERS, PATIENT_SIGNAL_STATS_SCHEMA,
                               PATIENT_SIGNAL_STATS_TRIGGERS, FOLLOWUP_ITEMS_SCHEMA, REQUEST_SCHEMA)
 from mcs_queries import posted_epoch
@@ -376,8 +377,25 @@ def _migrate_body(db, cols, old_version: int):
             "ALTER TABLE notification_acknowledgements "
                 "ADD COLUMN withdrawn_at REAL")
     _install_stats_triggers(db)
+    _install_message_acquisition(db)
 
     return rebuilt_cards
+
+
+def _install_message_acquisition(db):
+    """Install acquisition-order bookkeeping and mark pre-existing rows as legacy."""
+    _script(db, MESSAGE_ACQUISITION_SCHEMA)
+    installed = db.execute(
+        "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND lower(name)='message_acquisition_insert'"
+    ).fetchone()
+    ddl = MESSAGE_ACQUISITION_TRIGGER.strip()
+    changed = installed is None or installed[0] != ddl
+    if changed:
+        db.execute("DROP TRIGGER IF EXISTS main.message_acquisition_insert")
+        db.execute(ddl)
+    db.execute(
+        "INSERT OR IGNORE INTO message_acquisition_state(state_id,boundary_message_id) "
+        "VALUES(1,(SELECT COALESCE(MAX(message_id),0) FROM messages))")
 
 
 def _install_stats_triggers(db):

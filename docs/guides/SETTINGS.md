@@ -91,6 +91,8 @@ mcs settings plan --morning-brief-suppress-digest off  # 朝のまとめ配信�
 
 ```bash
 mcs settings plan --set notify_max_age_h=24 --set notify.card_thread=false
+mcs settings plan --set 'periodic_summary.sections=["pharmacy"]'
+mcs settings plan --set periodic_summary.first_window_h=3 --set periodic_summary.max_late_min=45
 ```
 
 ## installerが担当するもの

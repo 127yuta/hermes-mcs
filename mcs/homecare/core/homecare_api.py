@@ -28,6 +28,7 @@ import homecare_notices
 import homecare_files
 import homecare_settings
 import homecare_history
+import homecare_participation
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot, transaction
@@ -75,14 +76,16 @@ def _no_items(_ids):
     return ()
 
 
-def _empty_list():
+def _empty_list(*_args, **_kwargs):
     return []
 
 
 
-def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list, followup_items=_no_items):
-    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope
-    and ``followup_items(ids)`` the follow-up item ids inside it."""
+def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list,
+         followup_items=_no_items, mcs_activity=_empty_list):
+    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
+    ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
+    ``followup_items(ids)`` the follow-up item ids inside it."""
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
@@ -94,11 +97,13 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
         spec = READS.get(route)
         if spec is not None:
             ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients,
-                                            identity_candidates=identity_candidates, followup_items=followup_items)
+                                            identity_candidates=identity_candidates, followup_items=followup_items,
+                                            mcs_activity=mcs_activity)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
-            return registry.module(module).api.read(db, sub_route, params, registry=registry)
+            return registry.module(module).api.read(db, sub_route, params, registry=registry,
+                                                    mcs_patients=mcs_patients)
         raise ValueError("bad_request")
 
 
@@ -478,6 +483,11 @@ def _read_link_candidates(db, params, ctx):
     return {"patients": patients, "rooms": rooms}
 
 
+def _read_participation(db, params, ctx):
+    projects = homecare_participation.measured_project_ids(db)
+    return homecare_participation.participation(db, ctx.mcs_activity(project_ids=projects), today=visits.site_today())
+
+
 READS = {
     "stats": homecare_registry.read(_read_stats),
     "settings": homecare_registry.read(_read_settings),
@@ -522,6 +532,7 @@ READS = {
     "scope": homecare_registry.read(_read_scope),
     "mcs-context": homecare_registry.read(_read_mcs_context),
     "followup-marks": homecare_registry.read(_read_followup_marks),
+    "participation": homecare_registry.read(_read_participation),
     "files": homecare_registry.read(_read_files),
     "notices": homecare_registry.read(_read_notices),
     "patients": homecare_registry.read(_read_patients),

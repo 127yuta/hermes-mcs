@@ -343,11 +343,21 @@ def test_unresolved_or_unknown_optional_dispatch_never_reports_complete_and_retr
         meta = json.loads(latest["meta"])
         assert meta["thin_retried"] is True
         assert {entry["state"] for entry in meta["integrity"]["completeness"].values()} == {"unresolved"}
-        assert extract_llm.progress_for_message(db.db, source, model=extract_llm.MODEL)["state"] == "attention"
+        spent_progress = extract_llm.progress_for_message(db.db, source, model=extract_llm.MODEL)
+        assert spent_progress["state"] == "attention"
+        assert spent_progress["attention_reason"] == "completeness_unconfirmed"
         # Still unresolved, but the retry is spent: never selected a second time.
         assert extract_llm.run_pending(db, budget_s=300)["selected"] == 0 and len(calls) == spent
     finally:
         db.close()
+
+
+def test_only_post_repair_unresolved_hints_are_called_possible_omissions():
+    for state, expected in (("unresolved", 2), ("dispatch_unknown", 0), ("skipped_budget", 0),
+                            ("hint_gaps_resolved", 0)):
+        meta = {"integrity": {"completeness_chunks": 1,
+                              "completeness": {"0": {"state": state, "remaining_hint_candidates": 2}}}}
+        assert extract_quality.completeness_hint_candidates(meta) == expected
 
 
 def test_execution_history_with_resolved_content_is_a_legitimate_terminal():

@@ -1,15 +1,15 @@
 {
   "01-overview": {
-    "svg": "7310261c7847dd88fb4ff8fdc3ac0ad66bddac8ade471ddd59ff18d41d974dba",
-    "png": "ce0b1e1f2cc670c9dc36a308aabc13e6a33357a4087cdd6d0bf9d11a6992f079"
+    "svg": "13ceba65fe7dc6a21dfd3783d329e1c25affe6fd72fc21027c62a57264eb5357",
+    "png": "79c59165b8eadc2cd576047717380989721703fe86e1516d0f07de9537e62a1f"
   },
   "02-notification": {
-    "svg": "77b2ec57daaf53ebe00d5fb0ab69c4f57f535738021b16cefe275f17a94fb0d3",
-    "png": "4eb99407de45a5b5620a33f0f1b9a6b88b140234fd848e195d07acf50b4f9c5a"
+    "svg": "abd6ef27a3a7bac6203cd196998eca0e2fac9464274f347e0d2005fb8f3e04ea",
+    "png": "cd8d0a13dc6c27a8829d6c94706f0d989db4f8ab86b2e6d5a71aec6a23a56282"
   },
   "03-actions": {
-    "svg": "1ee2d2f7ae4ba5c3c9fa22f852359d9d65730611d6359325d22dd3e400ea1f6f",
-    "png": "dd353515ef0eeb189d6574f0e85f9198b9180a7a41f53d1ec2cf25883ac06ec5"
+    "svg": "b2c45988a86ba5869ada7403d9a99e110f48de6a3aa30244d346dffc2a12ef62",
+    "png": "563ae50220f0a1a7e3e4ba968878a07986543735eb615dd74b8198051d674f4d"
   },
   "04-task-form": {
     "svg": "0cf9d0d6876f4b3ab1e696a2be50e3db75bb9903f3286ee44479646ae6299bdc",

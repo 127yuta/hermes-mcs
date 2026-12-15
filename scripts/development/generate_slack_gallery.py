@@ -52,7 +52,7 @@ BODY = "次回訪問時に残薬を確認してください。服薬カレンダ
 class Screen:
     def __init__(self, number, title, subtitle, height=800):
         self.height = height
-        self.processing = {1: ("complete", "preparing"), 2: ("processing", "unknown"),
+        self.processing = {1: ("complete", "processing"), 2: ("processing", "unknown"),
                            3: ("attention", "unknown")}.get(number, ("unknown", "unknown"))
         self.parts = [
             f'<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="{height}" '
@@ -204,22 +204,15 @@ class Screen:
         return y + 194
 
     def provider_row(self, x, y, post, width):
-        """Keep per-post processing separate from the frozen, fictional context percent.
-
-        Owner decision 2026-11-16 (processing_route.compact_header_parts):
-        without a problem the row is omitted, or shows ◐ alone while processing."""
-        labels = {"processing": "◐ 未完了", "preparing": "◐ 未完了", "complete": "✓ 完了",
-                  "attention": "⚠ 要確認", "unknown": "? 状況未取得"}
+        """Show extraction and patient-context completion as separate frozen display values."""
+        extraction = {"processing": "💬 40%", "complete": "💬 100%",
+                      "attention": "💬 100% ⚠", "unknown": "💬 —"}
         status = self.processing[post]
-        if status == "complete":
-            return y + 5
-        self.text(x, y + 18, labels[status], 15, MUTED)
-        if status in ("processing", "preparing"):
-            return y + 48
-        self.text(x + 110, y + 18, "👤 " + ("73%" if post == 0 else "5%"), 15, MUTED)
+        self.text(x, y + 18, extraction[status], 15, MUTED)
+        self.text(x + 125, y + 18, "👤 " + ("73%" if post == 0 else "5%"), 15, MUTED)
         providers = ("jev", "local") if status == "attention" else ()
         for index, provider in enumerate(providers):
-            left = x + 210 + index * 75
+            left = x + 235 + index * 75
             if provider == "local":
                 self.text(left, y + 18, "💻", 20)
             else:

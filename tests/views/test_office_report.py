@@ -168,8 +168,7 @@ def test_build_counts_the_synthetic_scene(scene):
     result = build(scene)
     selected, previous, current = result["selected"], result["previous"], result["current"]
     assert result["favorites"] == ["訪問日別の実績"]
-    # The cooperation tables only exist once the v1.5.0 register merges; their absence is reported, not fatal.
-    assert selected["missing"] == ["協力薬局"]
+    assert selected["missing"] == []
     visits = rows_of(selected, "訪問日別の実績")
     assert visits["登録訪問（中止を含む）"] == (5,)
     assert visits["実施"] == (4,)
@@ -250,11 +249,11 @@ def test_build_survives_an_empty_register(tmp_path, monkeypatch):
     finally:
         view.close()
     assert result["selected"]["sections"] and result["favorites"] == []
-    assert "協力薬局" in result["selected"]["missing"]
+    assert result["selected"]["missing"] == ["自局の識別", "本人のスタンプ"]
 
 
-def test_cooperation_reads_stubbed_v150_tables():
-    """The cooperation ledger arrives with v1.5.0; stub its shape the way the committed statistics tests do."""
+def test_cooperation_reads_stubbed_tables():
+    """The aggregate reader accepts the minimal committed cooperation table shape."""
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.executescript("""

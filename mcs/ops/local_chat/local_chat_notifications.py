@@ -36,6 +36,11 @@ def _root(server):
     return path.parent.parent
 
 
+def _restore_delivery_held(db):
+    return db.execute(
+        "SELECT 1 FROM notification_restore_holds WHERE released_at IS NULL LIMIT 1").fetchone() is not None
+
+
 def _retirement_rows(db, limit=20):
     kinds = sorted(notification_cancel.SYSTEM_ALERT_KINDS)
     marks = ",".join("?" * len(kinds))
@@ -47,6 +52,7 @@ def _retirement_rows(db, limit=20):
         "IN ('send_outcome_unknown','restore_text_unverified') "
         "ORDER BY created_at DESC,event_id DESC LIMIT ?",
         (*kinds, limit + 1)).fetchall()
+    restore_held = _restore_delivery_held(db)
     answer = []
     for row in rows[:limit]:
         try:
@@ -56,6 +62,11 @@ def _retirement_rows(db, limit=20):
         item = {"event_id": row["event_id"], "kind": row["kind"], "created_at": row["created_at"],
                 "updated_at": row["updated_at"], "attempts": row["attempts"],
                 "hold_reason": progress.get("hold_reason") if isinstance(progress, dict) else None}
+        if restore_held:
+            item["retirable"] = False
+            item["error"] = "restore_delivery_held"
+            answer.append(item)
+            continue
         try:
             notification_cancel.build_plan(db, [row["event_id"]], action="retire_operational_alert")
         except ValueError as exc:
@@ -104,6 +115,10 @@ def preview(handler, body):
         handler._error(404, "result_unavailable")
         return
     try:
+        if _restore_delivery_held(db):
+            db.close()
+            handler._error(409, "restore_delivery_held")
+            return
         plan = notification_cancel.build_plan(db, [body["event_id"]], action="retire_operational_alert")
     except ValueError as exc:
         db.close()

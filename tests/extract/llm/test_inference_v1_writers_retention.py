@@ -662,3 +662,80 @@ def test_gc_scan_is_bounded_by_artifact_rowid(source):
         "WHERE a.artifact_id>? AND a.artifact_id<=?", (0, 64)).fetchall()
     artifact_steps = [row['detail'] for row in plan if row['detail'].startswith('SEARCH a ')]
     assert artifact_steps and any('INTEGER PRIMARY KEY' in detail for detail in artifact_steps)
+
+
+def _scan_snapshot(artifact_id, occurrence_sig="c" * 64, kind="extract_llm"):
+    return {
+        "version": 1,
+        "source_binding": "a" * 64,
+        "source_sig": "b" * 64,
+        "occurrence_sig": occurrence_sig,
+        "summary_sig": "d" * 64,
+        "summary_chars": 10,
+        "summaries": [{"kind": kind, "artifact_id": artifact_id}],
+        "body_chars": 100,
+    }
+
+
+def _scan_reservation(led, mid, snapshot):
+    return led.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=mid,
+                            meta={"route": "patient_context", "unit_key": f"scan:{mid}",
+                                  "scan_snapshot": snapshot})
+
+
+def _complete_scan(led, mid, source_sig, occurrence):
+    return led.artifact_add("patient_context_scan_v1", json.dumps({"complete": 1}), project_id=1,
+                            meta={"inference_engine_version": inference.CURRENT_VERSION,
+                                  "source_key": mid, "source_sig": source_sig,
+                                  "source_occurrence": occurrence})
+
+
+def test_stale_gc_invalidates_scan_snapshot_reference_instead_of_deleting(source, monkeypatch):
+    from contextlib import nullcontext
+    led, row = source
+    stale = add(led, row, version=inference.CURRENT_VERSION, hash='synthetic-stale')
+    snapshot = _scan_snapshot(stale)
+    _scan_reservation(led, row['message_id'], snapshot)
+    monkeypatch.setattr(llm, '_stale_gc_at', 0)
+    monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', llm._stale_gc_at)
+    llm._gc_stale_artifacts(led, lambda *_args, **_kwargs: nullcontext(True), False)
+    stored = led.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?', (stale,)).fetchone()
+    assert stored is not None
+    meta = json.loads(stored[0])
+    assert meta['invalidated'] is True and meta['invalidated_reason'] == 'scan_snapshot_hold'
+
+    from patient_context_plan import source_digest
+    occurrence = {"synthetic": "completion"}
+    occurrence_sig = source_digest(occurrence)
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.scan_snapshot.occurrence_sig',?) "
+                       "WHERE kind='cloud_usage_reserve'", (occurrence_sig,))
+    _complete_scan(led, row['message_id'], snapshot['source_sig'], occurrence)
+    monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', 0)
+    llm._gc_stale_artifacts(led, lambda *_args, **_kwargs: nullcontext(True), False)
+    assert not led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (stale,)).fetchone()
+
+
+def test_stale_rules_cleanup_invalidates_scan_snapshot_reference_instead_of_deleting(source):
+    led, row = source
+    stale = add(led, row, kind=extract.KIND, version=inference.CURRENT_VERSION,
+                rule_version=extract.RULE_VERSION - 1)
+    snapshot = _scan_snapshot(stale, kind="extract_v1")
+    _scan_reservation(led, row['message_id'], snapshot)
+    with led.db:
+        led.db.execute("UPDATE messages SET body_state='snippet' WHERE message_id=?", (row['message_id'],))
+    extract._delete_stale(led)
+    stored = led.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?', (stale,)).fetchone()
+    assert stored is not None
+    meta = json.loads(stored[0])
+    assert meta['invalidated'] is True and meta['invalidated_reason'] == 'scan_snapshot_hold'
+
+    from patient_context_plan import source_digest
+    occurrence = {"synthetic": "completion"}
+    occurrence_sig = source_digest(occurrence)
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.scan_snapshot.occurrence_sig',?) "
+                       "WHERE kind='cloud_usage_reserve'", (occurrence_sig,))
+    _complete_scan(led, row['message_id'], snapshot['source_sig'], occurrence)
+    extract._delete_stale(led)
+    assert not led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (stale,)).fetchone()

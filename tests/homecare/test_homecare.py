@@ -139,7 +139,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
         ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15), ("core", 16), ("core", 17), ("core", 18), ("core", 19), ("core", 20), ("core", 21), ("core", 22), ("core", 23), ("core", 24), ("core", 25), ("core", 26), ("core", 27), ("core", 28), ("core", 29), ("core", 30), ("core", 31), ("core", 32), ("core", 33), ("core", 34), ("core", 35),
-        ("pharmacy", 1), ("pharmacy", 2), ("pharmacy", 3), ("pharmacy", 4), ("pharmacy", 5), ("pharmacy", 6), ("pharmacy", 7), ("pharmacy", 8), ("pharmacy", 9), ("pharmacy", 10), ("pharmacy", 11), ("pharmacy", 12), ("pharmacy", 13)]
+        ("pharmacy", 1), ("pharmacy", 2), ("pharmacy", 3), ("pharmacy", 4), ("pharmacy", 5), ("pharmacy", 6), ("pharmacy", 7), ("pharmacy", 8), ("pharmacy", 9), ("pharmacy", 10), ("pharmacy", 11), ("pharmacy", 12), ("pharmacy", 13), ("pharmacy", 14), ("pharmacy", 15), ("pharmacy", 16), ("pharmacy", 17)]
     again.close()
 
 
@@ -484,6 +484,12 @@ def test_mcs_context_audit_subject_reads_the_returned_project_keys():
     import local_chat_homecare as hc
     result = {"projects": {"11": {"kind": "patient_room"}, 12: {"kind": "facility_group"}, "bad": {}}}
     assert hc.mcs_subject("GET", "mcs-context", None, None, result) == (None, [11, 12])
+
+
+def test_unlinked_cooperation_events_audit_subject_reads_the_scoped_project_keys():
+    import local_chat_homecare as hc
+    result = {"items": [{"project_id": 11}, {"project_id": "12"}, {"project_id": 11}]}
+    assert hc.mcs_subject("GET", "pharmacy/cooperation/events/unlinked", None, None, result) == (None, [11, 12])
 
 
 def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server, tmp_path, monkeypatch):

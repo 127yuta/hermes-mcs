@@ -215,6 +215,7 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None, *, observation=None) 
     specs = []
     withdrawn = []
     scanned = updated = deferred = 0
+    visible_providers = None
     with db:
         if observation is not None:
             waiting = time.perf_counter()
@@ -271,7 +272,11 @@ def sweep(ledger, cfg, limit=100, now=None, deadline=None, *, observation=None) 
                 history_due = card["kind"] == "patient_history" and notify_history.refresh_needed(db, card, now)
                 history_deferred = history_due and history_renders >= 2
                 if card["kind"] != "patient_history" or history_due and not history_deferred:
-                    issue_render(db, card["card_id"], cfg, now, specs)
+                    if card["kind"] == "thread" and visible_providers is None:
+                        import processing_route
+                        visible_providers = processing_route.visible_providers()
+                    issue_render(db, card["card_id"], cfg, now, specs,
+                                 _visible_providers=visible_providers)
                     history_renders += card["kind"] == "patient_history"
                 after = notify_scope.card_row(db, card["card_id"])
                 if (after["source_generation"], after["presentation_generation"],

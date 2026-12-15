@@ -29,15 +29,15 @@ CONTEXT_REASON_ICONS = {"paused": STATUS_ICONS["paused"], "cloud": STATUS_ICONS[
 COMPACT_STATUS_LABELS = {"解析未完了・要確認": "⚠ 要確認", "状況不明": "? 状況未取得",
                          "解析中": "◐ 未完了", "結果を準備中": "◐ 未完了", "解析完了": "✓ 完了"}
 LEGACY_COMPACT_STATUS_LABELS = {**COMPACT_STATUS_LABELS, "解析未完了・要確認": "! 要確認"}
-PROCESSING_DISPLAY_VERSION = 4
+PROCESSING_DISPLAY_VERSION = 5
 
 
 def compact_marks(display_version=PROCESSING_DISPLAY_VERSION):
-    return COMPACT_MARKS if display_version in (None, PROCESSING_DISPLAY_VERSION) else LEGACY_COMPACT_MARKS
+    return COMPACT_MARKS if display_version in (None, 4, 5) else LEGACY_COMPACT_MARKS
 
 
 def compact_status_labels(display_version=PROCESSING_DISPLAY_VERSION):
-    return COMPACT_STATUS_LABELS if display_version in (None, PROCESSING_DISPLAY_VERSION) else LEGACY_COMPACT_STATUS_LABELS
+    return COMPACT_STATUS_LABELS if display_version in (None, 4, 5) else LEGACY_COMPACT_STATUS_LABELS
 
 
 STATE_LABELS = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
@@ -408,7 +408,7 @@ def quiet_header(parts) -> bool:
 
 
 def header_problem(header):
-    """True when a sealed v4 header reports something the reader must see:
+    """True when a sealed provider-state header reports something the reader must see:
     an attention, unknown or missing status, a failed or unconfirmed
     provider, or a held or unknown patient context (未取得・失敗は必ず表示)."""
     progress = header.get("context_progress")
@@ -423,8 +423,10 @@ def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY
 
     Owner decision 2026-11-16 (``quiet``, a spec's processing_header_quiet):
     without a problem the header keeps only its own prefix (time and count),
-    plus ◐ while posts are still processed. A spec sealed before that keeps
-    its full compact header, so its stored LINE WORKS overflow split holds."""
+    plus ◐ while posts are still processed. Version 5 extraction/context
+    percentages are sealed measurements rather than processing prose, so quiet
+    does not remove them. A spec sealed before the quiet decision keeps its
+    full compact header, so its stored LINE WORKS overflow split holds."""
     states = header["provider_states"]
     visible = header["visible_providers"]
     sequence = header.get("provider_sequence")
@@ -435,6 +437,8 @@ def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY
     else:
         text = text.partition(" · 採用結果の処理順: ")[0]
         ordered = display_provider_order(visible, sequence)
+    if display_version == 5 and 'extraction_progress' in header:
+        return text, ordered
     for label, short in compact_status_labels(display_version).items():
         base, found, rest = text.rpartition(label)
         if found and (not base or base.endswith(" · ")) and (not rest or rest.startswith(" · ")):
@@ -495,6 +499,26 @@ def context_progress_text(value):
     if reason is None and value['held']:
         reason = STATUS_ICONS['paused']
     return '👤 ' + percent + (' ' + reason if reason else '')
+
+
+def valid_extraction_progress(value):
+    """Validate the sealed per-card extraction completion display."""
+    return (isinstance(value, dict)
+            and set(value) == {'proof_version', 'percent', 'total', 'attention'}
+            and type(value['proof_version']) is int and value['proof_version'] == 1
+            and type(value['total']) is int and value['total'] >= 0
+            and type(value['attention']) is int and 0 <= value['attention'] <= value['total']
+            and (value['percent'] is None
+                 or (type(value['percent']) is int and 0 <= value['percent'] <= 100))
+            and (value['total'] > 0
+                 or (value['percent'] is None and value['attention'] == 0)))
+
+
+def extraction_progress_text(value):
+    if not valid_extraction_progress(value):
+        raise ValueError('extraction_progress_invalid')
+    percent = '—' if value['percent'] is None else str(value['percent']) + '%'
+    return '💬 ' + percent + (' ⚠' if value['attention'] else '')
 
 
 def context_progress_texts(value, display_version=PROCESSING_DISPLAY_VERSION):

@@ -97,6 +97,9 @@ class ReleaseNotesTest(unittest.TestCase):
                 notes.validate(self.item() | change)
         with self.assertRaises(ValueError):
             notes.validate(self.item() | {"unexpected": True})
+        notes.validate(self.item() | {"meaning_contract": "unchanged"})
+        with self.assertRaises(ValueError):
+            notes.validate(self.item() | {"meaning_contract": "changed"})
 
     def test_deterministic_render_and_upgrade_deduplication(self):
         items = [self.item(), self.item() | {"title": "別の修正"}]

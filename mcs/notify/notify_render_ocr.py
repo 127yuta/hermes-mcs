@@ -17,12 +17,15 @@ def attachment_ocr_records(db, mid):
     import attachment_ocr
     import attachment_extraction
     from mcs_util import load_config
+    rows = db.execute(
+        "SELECT a.attachment_id,a.name,m.project_id FROM attachments a "
+        "JOIN messages m ON m.message_id=a.message_id "
+        "WHERE a.message_id=? AND m.body_state IS NOT 'deleted' ORDER BY a.attachment_id", (mid,)).fetchall()
+    if not rows:
+        return []
     cfg = load_config()
     records = []
-    for row in db.execute(
-            "SELECT a.attachment_id,a.name,m.project_id FROM attachments a "
-            "JOIN messages m ON m.message_id=a.message_id "
-            "WHERE a.message_id=? AND m.body_state IS NOT 'deleted' ORDER BY a.attachment_id", (mid,)):
+    for row in rows:
         doc = attachment_ocr.current(db, row["attachment_id"], project_id=row["project_id"])
         status = (doc if doc else attachment_ocr.view(
             db, row["attachment_id"], project_id=row["project_id"], cfg=cfg))

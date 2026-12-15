@@ -69,7 +69,14 @@ def _delete_stale(ledger) -> set:
                 footprint = dependency_loss.capture_tx(ledger.db, row['project_id'], row['message_id'],
                                                       artifact_ids=[row['artifact_id']])
                 added = dependency_loss.record_tx(ledger.db, footprint)
-                ledger.db.execute('DELETE FROM artifacts WHERE artifact_id=?', (row['artifact_id'],))
+                import patient_context_scan_snapshot
+                preserved = patient_context_scan_snapshot.preserved_artifact_ids(
+                    ledger.db, row['project_id'], row['message_id'], [row['artifact_id']])
+                if preserved:
+                    patient_context_scan_snapshot.invalidate_preserved_tx(
+                        ledger.db, KIND, row['project_id'], row['message_id'], preserved)
+                else:
+                    ledger.db.execute('DELETE FROM artifacts WHERE artifact_id=?', (row['artifact_id'],))
                 if added:
                     ledger.bump_inference_analysis_epoch_tx(row['project_id'])
     return {r['message_id'] for r in rows if r['ok']}

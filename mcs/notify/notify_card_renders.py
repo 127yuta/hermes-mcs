@@ -440,7 +440,6 @@ def _frozen_context_progress(db, card, cfg, now, *, refresh=False):
 
 def _context_progress_header(db, card, containers, cfg, now, *, refresh=False):
     import processing_route
-    from notify_render import PROCESSING_STATUS_LABELS
 
     headers = [item for item in containers if item.get('provider_scope') == 'header']
     if len(headers) != 1 or 'processing_status' not in headers[0]:
@@ -451,10 +450,8 @@ def _context_progress_header(db, card, containers, cfg, now, *, refresh=False):
                                          header.get('provider_sequence'))
     prefix = header['text'][:-len(old)].removesuffix(' · ')
     prefix = prefix.partition(' · 採用結果の処理順: ')[0]
-    label = PROCESSING_STATUS_LABELS[header['processing_status']]
-    prefix = prefix[:-len(label)].removesuffix(' · ') if prefix.endswith(label) else prefix
     visible = [key for key in processing_route.PROVIDERS if key in ('jev', 'local')]
-    text = ' · '.join(part for part in (prefix, label, processing_route.context_progress_text(progress),
+    text = ' · '.join(part for part in (prefix, processing_route.context_progress_text(progress),
         processing_route.provider_text(header['provider_states'], visible)) if part)
     updated = {**header, 'text': text, 'visible_providers': visible, 'provider_sequence': None,
                'context_progress': progress}
@@ -542,9 +539,9 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
         or card["thread_state"] not in ("failed", "deleted"))
     containers, footer = present.face(content["containers"],
                                       content["footer"], op, cfg)
-    if card['kind'] == 'thread' and op != 'revoke':
+    if card['kind'] == 'thread':
         containers = _context_progress_header(db, card, containers,
-            cfg if progress_cfg is None else progress_cfg, now, refresh=True)
+            cfg if progress_cfg is None else progress_cfg, now, refresh=op != 'revoke')
     # per-post 💊 buttons outrank the optional list buttons: reserve
     # their component slots (section + accessory) before row 4 fills up
     # Discord answers a card-face click in the channel, so where the
@@ -797,7 +794,8 @@ def _manual_attachment_hold_ready(db, card, latest, content, gens, cfg, now, wai
     return hold is None
 
 
-def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candidate=False):
+def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candidate=False,
+                 _visible_providers=None):
     """Issue and append a spec inside the caller-owned transaction, returning its ID.
 
     Never open/close db or publish files; the caller publishes specs after commit.
@@ -865,7 +863,8 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     content_options = {}
     if card["kind"] == "thread":
         import processing_route
-        content_options["visible_providers"] = processing_route.visible_providers()
+        content_options["visible_providers"] = (_visible_providers if _visible_providers is not None
+                                                else processing_route.visible_providers())
         if isinstance(cfg, dict):
             # one ledger read per render: every display built below shares it
             import notify_assignment

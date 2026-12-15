@@ -207,9 +207,28 @@ def progress_state(db, mid, cfg):
 
 
 PROCESSING_STATUS_LABELS = {
-    "attention": "解析未完了・要確認", "unknown": "状況不明", "processing": "解析中",
-    "preparing": "結果を準備中", "complete": "解析完了",
+    "attention": "解析未完了・要確認", "unknown": "状況不明", "pending": "解析待ち",
+    "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
 }
+
+
+def _extraction_completion(progresses):
+    """Average completion of the shown posts' extraction work, with quality warnings kept separate."""
+    valid = [progress for progress in progresses if progress]
+    total = len(progresses)
+    if not total:
+        return {'proof_version': 1, 'percent': None, 'total': 0, 'attention': 0}
+    attention = sum(bool(progress and progress['state'] == 'attention') for progress in progresses)
+    if len(valid) != total:
+        return {'proof_version': 1, 'percent': None, 'total': total, 'attention': attention}
+    completed = 0.0
+    for progress in valid:
+        if progress['state'] == 'complete':
+            completed += 1
+        elif progress['total'] > 0:
+            completed += progress['completed'] / progress['total']
+    return {'proof_version': 1, 'percent': round(100 * completed / total),
+            'total': total, 'attention': attention}
 
 
 def _page_processing_status(progresses):
@@ -218,7 +237,7 @@ def _page_processing_status(progresses):
     valid = []
     for progress in progresses:
         if (not isinstance(progress, dict)
-                or progress.get("state") not in ("processing", "complete", "attention")
+                or progress.get("state") not in ("pending", "processing", "complete", "attention")
                 or type(progress.get("completed")) is not int
                 or type(progress.get("total")) is not int
                 or not 0 <= progress["completed"] <= progress["total"]
@@ -230,20 +249,28 @@ def _page_processing_status(progresses):
         return "attention"
     if any(progress is None for progress in valid):
         return "unknown"
-    pending = [progress for progress in valid if progress["state"] == "processing"]
-    if any(progress["total"] == 0 or progress["completed"] < progress["total"] for progress in pending):
+    active = [progress for progress in valid if progress["state"] == "processing"]
+    if any(progress["total"] == 0 or progress["completed"] < progress["total"] for progress in active):
         return "processing"
-    return "preparing" if pending else "complete"
+    if any(progress["state"] == "pending" for progress in valid):
+        return "pending"
+    return "preparing" if active else "complete"
 
 
-SUMMARY_EMPTY_LABELS = {"failed": "作成失敗", "attention": "要確認", "pending": "処理待ち"}
+SUMMARY_EMPTY_LABELS = {"failed": "作成失敗", "attention": "要確認", "pending": "処理待ち",
+                        "completeness": "抽出漏れの可能性"}
 
 
 def summary_empty_state(db, mid, progress) -> str:
     """Why a post has no usable summary: ``failed`` (retries exhausted on the current body),
-    ``attention`` (verified progress needs review) or ``pending``; SUMMARY_EMPTY_LABELS words it."""
-    return ("failed" if extraction_failed(db, mid) else
-            "attention" if progress and progress["state"] == "attention" else "pending")
+    ``attention``/``completeness`` (verified progress or quality evidence needs review)
+    or ``pending``; SUMMARY_EMPTY_LABELS words it."""
+    if extraction_failed(db, mid):
+        return "failed"
+    if progress and progress["state"] == "attention":
+        return ("completeness" if progress.get("attention_reason") == "completeness_unconfirmed"
+                else "attention")
+    return "pending"
 
 
 def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
@@ -268,7 +295,8 @@ def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
             from extraction_progress import compact_label
             progress = compact_label(state)
         else:
-            progress = "解析更新中" if state["state"] == "processing" else "解析要確認"
+            progress = ("解析更新中" if state["state"] == "processing" else
+                        "解析処理待ち" if state["state"] == "pending" else "解析要確認")
             if state["total"]:
                 progress += f"（{state['total']}区間中{state['completed']}区間完了）"
         block["text"] += "\n" + progress
@@ -691,7 +719,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                 meta.append(context)
             if _provider_version == 1 or (layout == 2 and _provider_version == 0):
                 states = [p["state"] for p in (progress_by_mid or {}).values() if p]
-                for state, label in (("processing", "解析中"), ("attention", "解析要確認")):
+                for state, label in (("processing", "解析中"), ("pending", "解析待ち"),
+                                     ("attention", "解析要確認")):
                     if count := states.count(state):
                         meta.append(f"{label} {count}")
             if meta:
@@ -772,7 +801,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                 groups.append((pid, []))
             groups[gidx[pid]][1].append(k)
         rendered = [_signal_compact(
-            db, pid, [sigs[k]["content"] for k in ks], plain=layout >= 2)
+            db, pid, [sigs[k]["content"] for k in ks], plain=layout >= 2,
+            signal_keys=ks, artifact_ids=[sigs[k]["artifact_id"] for k in ks])
             for pid, ks in groups]
         sig_cfg = cfg.get("signals") if isinstance(cfg, dict) else None
         urgent = any(_signal_tier(sig_cfg, sigs[k]["content"].get("type")) == "immediate"
@@ -895,8 +925,11 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             header["provider_sequence"] = sequence
         order = " → ".join(processing_route.PROVIDER_NAMES[key] for key in sequence) if sequence else "不明"
         if _provider_version == 4:
-            header["text"] = ((prefix + " · " if prefix else "") + PROCESSING_STATUS_LABELS[status]
-                              + " · 採用結果の処理順: " + order + " · "
+            extraction = _extraction_completion(shown_progress)
+            header["extraction_progress"] = extraction
+            header["text"] = ((prefix + " · " if prefix else "")
+                              + processing_route.extraction_progress_text(extraction) + " · "
+                              + "採用結果の処理順: " + order + " · "
                               + processing_route.provider_text(states, visible_providers, sequence))
         else:
             header["text"] = (prefix + " · " if prefix else "") + processing_route.provider_text(states)
