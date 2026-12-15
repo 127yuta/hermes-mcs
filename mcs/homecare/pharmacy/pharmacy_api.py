@@ -121,14 +121,20 @@ def _read_visit_record_revisions(db, params, ctx):
 
 
 def _read_reports(db, params, ctx):
-    patient_id = params.get("patient_id")
-    if not patient_id:
-        raise ValueError("bad_request")
-    return {"reports": records_reports.reports_of_patient(db, int(patient_id))}
+    patient_id = _id(params.get("patient_id"))
+    summary = params.get("summary") == "1"
+    data = {"reports": records_reports.reports_of_patient(db, patient_id, summary=summary)}
+    if summary:
+        data.update(methods=records_reports.METHODS, kinds=records_reports.RECIPIENTS,
+                    note_limit=records_reports.PROVIDED_NOTE_LIMIT, recipient_limit=records_reports.RECIPIENT_LIMIT)
+    return data
 
 
 def _read_report_document(db, params, ctx):
-    return {"document": records_reports.render_report_html(db, int(params.get("id") or 0))}
+    selected = "patient_id" in params or "version" in params
+    return {"document": records_reports.render_report_html(
+        db, _id(params.get("id")), patient_id=_id(params.get("patient_id")) if selected else None,
+        expected_version=_id(params.get("version")) if selected else None)}
 
 
 def _read_care_plan_document(db, params, ctx):
@@ -374,16 +380,18 @@ def _write_visit_record_correct(db, body, op, ctx):
 def _write_report_draft(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.draft_report_tx(db, ctx.registry, _id(body.get("record_id")),
-                                                          body.get("recipient_kind") or "",
-                                                          recipient=body.get("recipient") or "", actor=actor)}
+        return {"record": records_reports.draft_report_tx(
+            db, ctx.registry, _id(body.get("record_id")), body.get("recipient_kind"),
+            recipient=body.get("recipient", ""), actor=actor, patient_id=body.get("patient_id"),
+            expected_record_version=body.get("expected_record_version"),
+            expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_report_confirm(db, body, op, ctx):
-    actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.confirm_report_tx(db, ctx.registry, _id(body.get("id")),
-                                                            expected_version=body.get("expected_version"), actor=actor)}
+        return {"record": records_reports.confirm_report_tx(
+            db, ctx.registry, _id(body.get("id")), expected_version=body.get("expected_version"), actor=ctx.actor,
+            expected_record_version=body.get("expected_record_version"))}
 
 
 def _write_report_provided(db, body, op, ctx):

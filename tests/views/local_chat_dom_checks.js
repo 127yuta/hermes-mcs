@@ -3197,6 +3197,23 @@ async function checkElementAttributes() {
         {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: "合成の照合値"}]]);
       assert.match(printed[0], /下書き[\s\S]*<合成>/);
     } finally {Object.assign(sandbox, overrides);}
+    const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "confirmed", provided_on: ""};
+    assert.match(sandbox.reportState(report), /提供の記録なし/);
+    assert.match(sandbox.reportState({...report, provided_on: "2026-11-15"}), /記録済み/);
+    try {
+      const doc = {...report, fields: [["宛先", "合成"]], source_version: 2, watermark: ""};
+      sandbox.api = async (path, query) => {
+        assert.equal(path, "hc/pharmacy/report-document");
+        assert.deepEqual(JSON.parse(JSON.stringify(query)), {id: 3, patient_id: 1, version: 2});
+        return {document: doc};
+      };
+      assert.equal(await sandbox.readReportDocument(report), doc);
+      for (const patch of [{report_id: 5}, {record_id: 2}, {patient_id: 2}, {version: 3},
+        {status: "draft"}, {watermark: "下書き"}, {source_version: null}]) {
+        sandbox.api = async () => ({document: {...doc, ...patch}});
+        await assert.rejects(() => sandbox.readReportDocument(report), /対象の報告/);
+      }
+    } finally {Object.assign(sandbox, overrides);}
     const changes = run(`planDiff({consent_on: "2026-10-10", guidance: "同じ値", management: "元の方法"},
       {guidance: "同じ値", management: "新 <b> & 注記"}, "第2版", "第3版")`);
     assert.match(content(changes), /第2版[\s\S]*元の方法[\s\S]*第3版[\s\S]*新 <b> & 注記/);
