@@ -68,6 +68,8 @@ def test_text_mixed_into_input_never_reaches_output(capsys, tmp_path):
                     "llm_calls": {"calls": 1, MARK: 3, "repair_issues": {MARK: 9, "ev": 1}}},
                    ensure_ascii=False).encode(),
         json.dumps({"lane": MARK, "llm_calls": {"calls": 1}}).encode(),
+        b'{"event":"local_llm_call","route":"extract","prompt_ms":1' + b"0" * 400 + b"}",
+        b'{"event":"local_llm_call","route":"extract","prompt_ms":' + b"9" * 5000 + b"}",
     ]
     log.write_bytes(b"\n".join(lines) + b"\n")
     for flag in ([], ["--json"]):
@@ -80,7 +82,27 @@ def test_text_mixed_into_input_never_reaches_output(capsys, tmp_path):
     assert report["local_llm_call"]["extract"]["errors"]["other"] == 1
     assert report["local_llm_call"]["extract"]["finish_reason"]["none"] == 1
     assert set(report["extract_passes"]) == {"lane1", "other"}
-    assert report["input"]["unreadable"] == 1
+    assert report["input"]["unreadable"] == 2   # the non-JSON line and the over-long integer
+    assert report["local_llm_call"]["extract"]["calls"] == 2
+    assert report["local_llm_call"]["extract"]["prompt_ms"]["n"] == 1   # 1e400 is out of range
+
+
+def test_reads_lines_written_by_the_wire_recorder(monkeypatch):
+    import local_llm
+    written = []
+    monkeypatch.setattr(local_llm, "_emit_call_record",
+                        lambda record: written.append(json.dumps(record, sort_keys=True)))
+    raw = json.dumps({"choices": [{"finish_reason": "length", "message": {"content": MARK}}],
+                      "timings": {"prompt_n": 30, "cache_n": 10, "predicted_n": 4,
+                                  "prompt_ms": 40.0, "predicted_ms": 60.0}}).encode()
+    with local_llm.call_route("extract.repair"):
+        local_llm._record_wire_call(0.0, {"messages": [{"role": "user", "content": MARK}]},
+                                    status=200, raw=raw)
+    report = llm_call_report.summarize(written)
+    repair = report["local_llm_call"]["extract.repair"]
+    assert repair["calls"] == 1 and repair["finish_reason"]["length"] == 1
+    assert repair["cache_hit_ratio"] == 0.25 and repair["prompt_share"] == 0.4
+    assert MARK not in json.dumps(report)
 
 
 def test_time_window_and_unreadable_file(capsys, tmp_path):

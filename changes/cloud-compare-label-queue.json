@@ -4,7 +4,7 @@
   "summary": "クラウド比較の記録を、ローカルとクラウドの食い違いが大きい順に並べる cloud_compare_label_queue.py を追加しました。手で実行したときだけ動く読取り専用の道具で、収集・解析・通知・既読化・承認条件・既定値は変わりません。出力は記録の識別子と件数だけで、本文・氏名は含みません。",
   "upgrade": "設定変更・DB移行・追加操作は不要です。使うときは python3 mcs/ops/cloud_compare_label_queue.py を手で実行します。",
   "details": [
-    "cloud_compare_label_queue.py は台帳を mode=ro で開き、短い待ち時間と文の期限を付けて指定期間の cloud_compare_v1 だけを読む。片側だけにある事実の数（local_only + cloud_only）の大きい順に artifact_id・project_id・route と件数を並べる。保留中・片側が未計測・件数が矛盾する記録は件数だけを数える。期限切れや読取り行数の上限では一覧を出さず、未取得として返す。",
+    "cloud_compare_label_queue.py は台帳を mode=ro で開き、短い待ち時間と文の期限を付けて指定期間の cloud_compare_v1 だけを読む。片側だけにある事実の数（local_only + cloud_only）の大きい順に artifact_id・project_id・route と件数を並べる。保留中・片側が未計測・件数が矛盾する記録は件数だけを数える。版のない旧形式の記録と、1単位でない記録も件数だけを数える。--route を指定したときは、除外の件数もその route に絞る。期限切れや読取り行数の上限では一覧を出さず、未取得として返す。",
     "cloud_compare_v1 の記録には投稿IDがないため、出せる識別子は artifact_id・project_id・route まで。project_id は患者単位の識別子なので、出力は私有データとして扱う。"
   ],
   "refs": [

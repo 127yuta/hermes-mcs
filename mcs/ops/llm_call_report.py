@@ -40,7 +40,7 @@ ROUTES = frozenset({
     "patient_context.scan", "patient_context.summary",
     "semantic.facts", "semantic.summary", "semantic.backlog",
     "semantic.quality_repair", "unscoped"})
-LANES = (1, 2, 3, 4)
+LANES = (1, 2, 3)   # extract_llm_resident --lane
 ERRORS = ("not_sent", "unreachable", "invalid", "transport")
 FINISH = ("stop", "length", "tool_calls", "function_call", "content_filter")
 TIMINGS = ("prompt_n", "cache_n", "predicted_n", "prompt_ms", "predicted_ms")
@@ -52,8 +52,8 @@ PASS_COUNTS = ("calls", "first_calls", "repair_calls", "repair_wins", "length_st
 
 def _number(value):
     """A finite non-negative int/float (never bool), else None."""
-    if type(value) not in (int, float) or not math.isfinite(value) \
-            or not 0 <= value <= sys.float_info.max:
+    if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max \
+            or not math.isfinite(value):
         return None
     return value
 
@@ -80,7 +80,7 @@ def _records(lines):
                 continue
             try:
                 record = json.loads(raw)
-            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            except (ValueError, RecursionError):   # JSONDecodeError, bad UTF-8, huge ints
                 stats["unreadable"] += 1
                 continue
             if isinstance(record, dict):

@@ -7,9 +7,10 @@ bounded window. Each listed row carries identifiers (artifact_id,
 project_id, route) and counts only — no message text, names or unit keys.
 
 Rows are ranked by ``mismatch = local_only + cloud_only`` (facts found by
-only one side), larger first, ties by artifact_id. Rows still pending, with
-an unmeasured side or with inconsistent counts are only counted. A deadline
-or row-budget stop reports the list as not obtained, never a partial list.
+only one side), larger first, ties by artifact_id. Rows still pending,
+legacy (unversioned, no unit denominator), with an unmeasured side or with
+inconsistent counts are only counted. A deadline or row-budget stop
+reports the list as not obtained, never a partial list.
 
     python3 cloud_compare_label_queue.py [--db PATH] [--days 30] [--limit 50] [--json]
 """
@@ -41,22 +42,30 @@ def _count(value):
     return value if type(value) is int and 0 <= value <= 2**53 else None
 
 
+def _route(meta):
+    route = meta.get("route") if isinstance(meta, dict) else None
+    return route if isinstance(route, str) and route in ROUTES else "other"
+
+
 def _row(artifact_id, project_id, created_at, meta):
     """Project one artifact to identifiers and counts, or an exclusion code."""
     if not isinstance(meta, dict):
         return None, "invalid"
     if meta.get("uncompared") == "pending":
         return None, "pending"
+    if meta.get("version") != 2:
+        return None, "legacy"   # no unit denominator (cloud_cli._comparison_report)
+    if meta.get("units") != 1:
+        return None, "invalid"
     counts = {key: _count(meta.get(key)) for key in COUNTS}
     local, cloud, matched = counts["local_facts"], counts["cloud_facts"], counts["matched"]
     if local is None or cloud is None or matched is None:
         return None, "unmeasured"
     if matched > min(local, cloud):
         return None, "invalid"
-    route = meta.get("route")
     return {"artifact_id": artifact_id,
             "project_id": project_id if type(project_id) is int else None,
-            "route": route if isinstance(route, str) and route in ROUTES else "other",
+            "route": _route(meta),
             "created_at": int(created_at) if type(created_at) in (int, float) else None,
             **counts,
             "local_only": local - matched, "cloud_only": cloud - matched,
@@ -67,7 +76,7 @@ def queue(db_path, *, days=30.0, limit=50, route=None, now=None,
           read_seconds=READ_SECONDS, read_rows=READ_ROWS) -> dict:
     """Return the ranked queue, or ``{"unknown": code}`` when it was not fully read."""
     now = time.time() if now is None else now
-    excluded = {"pending": 0, "unmeasured": 0, "invalid": 0}
+    excluded = {"pending": 0, "legacy": 0, "unmeasured": 0, "invalid": 0}
     rows = []
     deadline = time.monotonic() + read_seconds
     try:
@@ -83,10 +92,13 @@ def queue(db_path, *, days=30.0, limit=50, route=None, now=None,
                     return {"unknown": "deadline"}
                 if n > read_rows:
                     return {"unknown": "row_budget_exceeded"}
-                row, reason = _row(artifact_id, project_id, created_at, loads_dict(meta))
+                meta = loads_dict(meta)
+                if route is not None and _route(meta) != route:
+                    continue
+                row, reason = _row(artifact_id, project_id, created_at, meta)
                 if reason is not None:
                     excluded[reason] += 1
-                elif route is None or row["route"] == route:
+                else:
                     rows.append(row)
     except sqlite3.Error as error:
         code = getattr(error, "sqlite_errorcode", None)

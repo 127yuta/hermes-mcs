@@ -34,6 +34,8 @@ def test_ranks_by_disagreement_and_counts_exclusions(tmp_path):
               "matched": None, "unit": "ab" * 16, "uncompared": "pending"}),
         (16, _measured(3, None, None)),
         (17, _measured(1, 1, 2)),                                   # matched > min: invalid
+        (18, {"route": "reextract", "local_facts": 9, "cloud_facts": 0, "matched": 0}),  # legacy
+        (19, _measured(9, 0, 0, units=2)),                          # not one unit: invalid
     ])
     report = queue_cli.queue(str(path), days=1, limit=3)
     assert [r["project_id"] for r in report["rows"]] == [13, 12, 14]
@@ -43,9 +45,25 @@ def test_ranks_by_disagreement_and_counts_exclusions(tmp_path):
                    "matched": 1, "rejected": 0, "held": 0, "repairs": 1,
                    "local_only": 1, "cloud_only": 5, "mismatch": 6}
     assert report["ranked"] == 4
-    assert report["excluded"] == {"pending": 1, "unmeasured": 1, "invalid": 1}
+    assert report["excluded"] == {"pending": 1, "legacy": 1, "unmeasured": 1, "invalid": 2}
     only = queue_cli.queue(str(path), days=1, route="patient_context")
     assert [r["project_id"] for r in only["rows"]] == [13]
+    assert only["ranked"] == 1
+    assert only["excluded"] == {"pending": 0, "legacy": 0, "unmeasured": 0, "invalid": 0}
+
+
+def test_reads_rows_written_by_the_comparison_writer(tmp_path):
+    import extract_llm
+    with closing(make_ledger(tmp_path)) as led:
+        extract_llm._cloud_compare(led, route="reextract", project_id=51,
+                                   local_facts={"a", "b", "c"}, cloud_facts={"c", "d"},
+                                   rejected=1, held=0, repairs=0)
+        extract_llm._cloud_compare(led, route="reextract", project_id=52, local_facts={"a"},
+                                   unit="ef" * 16, pending=True)
+    report = queue_cli.queue(str(tmp_path / "ledger.db"))
+    row, = report["rows"]
+    assert (row["project_id"], row["local_only"], row["cloud_only"], row["mismatch"]) == (51, 2, 1, 3)
+    assert row["rejected"] == 1 and report["excluded"]["pending"] == 1
 
 
 def test_output_has_no_text_names_or_unit_keys(tmp_path, capsys):
