@@ -215,6 +215,37 @@ def test_tasks_list_and_status_transition_reach_original_user(tmp_path):
     asyncio.run(scenario())
 
 
+def test_private_handling_form_posts_one_record_after_the_same_operator_confirms(tmp_path):
+    async def scenario():
+        actions, app, _, dirs = fixture(tmp_path, kind="handled_outside")
+        body, _ = click()
+        await actions._action(ack, body, {"action_id": "mcs:menu", "type": "static_select",
+                                          "selected_option": {"value": TOKEN}})
+        env = command(dirs)
+        modal = app.client.views[0]["view"]
+        assert [b["block_id"] for b in modal["blocks"] if b["type"] == "input"] == ["channel", "reason", "note"]
+        view_body, view = submitted(modal["private_metadata"], reason="合成の電話連絡", note="合成メモ")
+        view["state"]["values"]["channel"] = {"channel": {"selected_option": {"value": "phone"}}}
+        await actions._modal(ack, view_body, view)
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="applied", modal=True,
+               params={"target_kind": "signal", "signal_key": "synthetic-key"})
+        await actions.sweep_followups()
+        preview = app.client.messages[-1]
+        assert preview["user"] == "U_OPERATOR" and "電話" in preview["text"] and "合成メモ" in preview["text"]
+        confirm_action = preview["blocks"][-1]["elements"][0]
+        await actions._confirm(ack, click(user="U_FOREIGN")[0], confirm_action)
+        assert command(dirs) == env  # no human command yet
+        await actions._confirm(ack, body, confirm_action)
+        await actions._confirm(ack, body, confirm_action)
+        commands = [json.loads(p.read_text()) for p in Path(dirs["cmd_int"]).glob("*.json")]
+        assert len(commands) == 2
+        human = next(cmd for cmd in commands if cmd.get("cmd") == "ops.handled_outside")
+        assert human["human_confirmed"] is True and human["expected_signal_artifact_id"] == 17
+        assert human["channel"] == "phone" and human["reason"] == "合成の電話連絡"
+        assert validate_int(human) is None and validate_human(human) is None
+    asyncio.run(scenario())
+
+
 def test_dismiss_cancel_never_writes_human_command(tmp_path):
     async def scenario():
         actions, app, _, dirs = fixture(tmp_path, kind="dismiss")

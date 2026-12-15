@@ -95,6 +95,10 @@ def _applied_text(result: dict) -> str:
         return STAMP_STATE_TEXT.get(result.get("stamp_state"), STAMP_STATE_TEXT["queued"])
     if result.get("field"):
         return "誤りの報告を記録しました。"
+    # A handling record can also carry a signal key. Only a dismissal dismisses it.
+    if result.get("external_handling_artifact_id"):
+        channel = dict(forms.HANDLED_OUTSIDE_CHANNELS).get(result.get("channel"))
+        return f"{channel}での対応を記録しました。" if channel and result["channel"] != "other" else "MCSの外での対応を記録しました。"
     if result.get("signal_key"):
         return "候補を却下しました。"
     if type(rid) is int:     # notification receipts carry a uuid request_id

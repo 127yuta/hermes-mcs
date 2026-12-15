@@ -50,10 +50,9 @@ _LEGACY_FIELDS = {"request": ("title", "reason", "assignee", "due_date"),
                   "dismiss": ("reason",)}
 # "defer" (保留) is retired but still routed: the runner answers
 # action_retired and refreshes the posted card
-_KINDS = ("ack", "assign", "defer", "body", "prev", "next", "request",
-          "dismiss", "tasks", "task_status", "summary", "report",
-          "mytasks", "unacked", "search", "digest", "meds", "drugsearch",
-          "stamp", "stamp_press")
+_KINDS = ("ack", "assign", "defer", "body", "prev", "next", "tasks",
+          "task_status", "summary", "mytasks", "unacked", "meds",
+          "stamp_press", *MODAL_ACTIONS)
 SUMMARY_COMMAND = "/mcs-summary"
 MCS_COMMAND = "/mcs"
 RESULT_POLL_S = 0.25
