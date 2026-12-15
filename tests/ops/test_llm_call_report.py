@@ -82,7 +82,8 @@ def test_text_mixed_into_input_never_reaches_output(capsys, tmp_path):
     assert set(report["local_llm_call"]) == {"other", "extract"}
     assert report["local_llm_call"]["other"]["calls"] == 2
     assert report["local_llm_call"]["extract"]["errors"]["other"] == 1
-    assert report["local_llm_call"]["extract"]["finish_reason"]["none"] == 1
+    # the unrecognized finish reason and the timing-only record without one
+    assert report["local_llm_call"]["extract"]["finish_reason"]["none"] == 2
     assert set(report["extract_passes"]) == {"lane1", "other"}
     assert report["input"]["unreadable"] == 2   # the non-JSON line and the over-long integer
     assert report["local_llm_call"]["extract"]["calls"] == 2
