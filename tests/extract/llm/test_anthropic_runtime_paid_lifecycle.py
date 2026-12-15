@@ -599,7 +599,7 @@ def test_lane_two_updated_exits_without_reusing_stale_carry(tmp_path, monkeypatc
     monkeypatch.setattr(extract_llm_runner, '_release', worker._release)
     monkeypatch.setattr(worker, "run_pending", run)
     monkeypatch.setattr(extract_llm_resident, 'run_pending', worker.run_pending)
-    monkeypatch.setattr(worker, "_background_semantic", lambda *args: events.append("semantic") or {"done": 0})
+    monkeypatch.setattr(worker, "_background_semantic", lambda *args, **_kw: events.append("semantic") or {"done": 0})
     monkeypatch.setattr(extract_llm_resident, '_background_semantic', worker._background_semantic)
     monkeypatch.setattr(worker.time, "sleep", lambda seconds: sleeps.append(seconds))
     monkeypatch.setenv("MCS_LLM_SLOT", "synthetic")

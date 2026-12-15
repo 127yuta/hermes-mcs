@@ -161,7 +161,7 @@ def _resident_loop(monkeypatch, cfg, events, *, carry=False):
         return {"done": 1, "failed": 0, "left": 1, "selected": 1,
                 **({"carry": ["synthetic-carry"]} if carry else {})}
 
-    def background(*a):
+    def background(*a, **_kw):
         events.append("semantic")
         if events.count("semantic") > 1:
             raise KeyboardInterrupt("synthetic stop")

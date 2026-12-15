@@ -165,7 +165,7 @@ def test_resident_exits_only_when_an_updater_ran(monkeypatch, lost, passes):
     results = [{"run_lock_lost": lost, "errors": []},
                KeyboardInterrupt("synthetic stop after the second pass")]
 
-    def background(*a):
+    def background(*a, **_kw):
         result = results.pop(0)
         if isinstance(result, BaseException):
             raise result
@@ -561,7 +561,7 @@ def _admitted_per_pass(monkeypatch, passes, base=None):
     admitted = []
     passes = [*passes, KeyboardInterrupt("synthetic stop")]
 
-    def background(*a):
+    def background(*a, **_kw):
         clock[0] += extract_llm.SEMANTIC_FIRST_S / 2 + 1
         result = passes.pop(0)
         if isinstance(result, BaseException):
@@ -645,7 +645,7 @@ def test_continuous_semantic_fair_turn_keeps_admission_and_budget(
     semantic_passes = []
     monkeypatch.setattr(extract_llm.time, "monotonic", lambda: clock[0])
 
-    def background(*_args):
+    def background(*_args, **_kw):
         if len(semantic_passes) == 9:
             raise KeyboardInterrupt("synthetic stop")
         semantic_passes.append(1)
@@ -729,7 +729,7 @@ def test_semantic_fairness_starts_only_after_work_and_survives_waits(
     statuses = [first] + ["deferred_backoff"] * 8
     monkeypatch.setattr(extract_llm.time, "monotonic", lambda: clock[0])
 
-    def background(*_args):
+    def background(*_args, **_kw):
         if not statuses:
             raise KeyboardInterrupt("synthetic stop")
         status = statuses.pop(0)
@@ -781,7 +781,7 @@ def test_a_semantic_pass_does_not_idle_on_an_empty_extraction(monkeypatch):
     passes = [{"job_metrics": [{"kind": "semantic", "status": "retry"}]},
               KeyboardInterrupt("stop")]
 
-    def background(*a):
+    def background(*a, **_kw):
         result = passes.pop(0)
         if isinstance(result, BaseException):
             raise result
@@ -867,7 +867,7 @@ def test_continuous_semantic_work_preserves_bounded_legacy_progress(
 
         monkeypatch.setattr(extract_llm.time, "monotonic", lambda: clock[0])
 
-        def background(*_args):
+        def background(*_args, **_kw):
             if pass_count[0] == 10:
                 raise KeyboardInterrupt("synthetic stop")
             mid = 100 + pass_count[0]
@@ -1021,7 +1021,7 @@ def test_resident_mixed_turns_advance_each_kind_with_fresh_counting(tmp_path, mo
             monkeypatch.setattr(mod, '_writer_current', extract_llm._writer_current)
         monkeypatch.setattr(extract_llm.time, "monotonic", lambda: clock[0])
 
-        def background(*_args):
+        def background(*_args, **_kw):
             if pass_count[0] == 9:
                 raise KeyboardInterrupt("synthetic stop")
             if pass_count[0] == 3:
@@ -1159,7 +1159,7 @@ def test_scheduled_approved_turn_keeps_the_arrival_window(tmp_path, monkeypatch)
             db.db.execute("UPDATE messages SET notified_at=? WHERE message_id=80",
                           (time.time(),))
 
-        def background(*_args):
+        def background(*_args, **_kw):
             if pass_count[0] == 6:
                 raise KeyboardInterrupt("synthetic stop")
             pass_count[0] += 1

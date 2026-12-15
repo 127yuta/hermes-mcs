@@ -223,7 +223,7 @@ def test_resident_waits_for_save_before_context_or_semantic(tmp_path, monkeypatc
     monkeypatch.setattr(worker, '_background_context_refresh', context)
     monkeypatch.setattr(extract_llm_resident, '_background_context_refresh', worker._background_context_refresh)
     monkeypatch.setattr(worker, '_background_semantic',
-                        lambda *args: pytest.fail('save wait must not admit semantic inference'))
+                        lambda *args, **_kw: pytest.fail('save wait must not admit semantic inference'))
     monkeypatch.setattr(extract_llm_resident, '_background_semantic', worker._background_semantic)
     assert worker.main() == 0
     assert calls[0] is False and all(calls[1:]) and closed == [True]

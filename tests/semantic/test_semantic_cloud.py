@@ -1102,7 +1102,7 @@ def test_resident_history_turn_selects_cloud_batch_without_expanding_realtime(mo
     monkeypatch.setattr(extract_llm, "_settle_carry", lambda *a, **kw: None)
     monkeypatch.setattr(extract_llm_resident, '_settle_carry', extract_llm._settle_carry)
     monkeypatch.setattr(extract_llm_runner, '_settle_carry', extract_llm._settle_carry)
-    monkeypatch.setattr(extract_llm, "_background_semantic", lambda *a: {
+    monkeypatch.setattr(extract_llm, "_background_semantic", lambda *a, **_kw: {
         "job_metrics": [{"kind": "semantic", "status": "done"}]})
     monkeypatch.setattr(extract_llm_resident, '_background_semantic', extract_llm._background_semantic)
     monkeypatch.setattr(extract_llm.sys, "argv", [

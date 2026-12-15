@@ -457,7 +457,7 @@ def _resident_jev_harness(monkeypatch, events, now, settle):
     monkeypatch.delenv("MCS_LLM_SLOT", raising=False)
     monkeypatch.delenv(extract_llm.local_llm.TURN_LOCK_ENV, raising=False)
 
-    def semantic(led, stop=None, wait_s=None):
+    def semantic(led, stop=None, wait_s=None, **_kw):
         events.append(("semantic",))
         now[0] += 1300   # a long drain: an unrenewed 1230s carry lease lapses inside it
         return {"job_metrics": []}
@@ -735,7 +735,7 @@ def test_update_stop_does_not_commit_old_carried_result(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_llm, "run_pending", run)
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
 
-    def updated(*args):
+    def updated(*args, **_kw):
         pytest.fail("a completed result waiting for its save must not start semantic work")
     monkeypatch.setattr(extract_llm, "_background_semantic", updated)
     monkeypatch.setattr(extract_llm_resident, '_background_semantic', extract_llm._background_semantic)
