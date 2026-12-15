@@ -132,7 +132,7 @@ def test_immediate_notice_shows_stage_cause_and_step_without_raw_detail():
     assert "止まった処理: 未読投稿の取得" in session
     assert "次の操作: " + notify_system_text._SYSTEM_TEXT["session_expired"][2] in session
     legacy = notify_system_text._system_event_text("run_failed", {"stop": {"stage": PRIVATE}})
-    assert "止まった処理" not in legacy and "mcs_setup.py check" in legacy
+    assert "止まった処理" not in legacy and "~/.local/bin/mcs setup check" in legacy
 
 
 def test_doctor_reports_the_last_stop(tmp_path, monkeypatch, capsys):

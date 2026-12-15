@@ -1,4 +1,4 @@
-"""常駐画面で開く1件へのリンクを、対応待ちの識別子から作る。"""
+"""常駐画面で開く1件へのリンクを、確認項目の識別子から作る。"""
 import mcs_config
 from snapshot_access import table_exists
 

@@ -1,74 +1,73 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1100" viewBox="0 0 1100 1100" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">
-<title>同じトークルームで、要約・原文・添付を確認。 — 架空のLINE WORKS表示例</title>
+<title>カードの要約と原文を読み比べる — 架空のLINE WORKS表示例</title>
 <desc>独自アダプターの連続投稿と本人との1:1入力・確認に基づく説明図。実画面のキャプチャではなく、実患者・実投稿・匿名化データは使用していません。</desc>
 <rect x="0" y="0" width="1100" height="1100" rx="0" fill="#f6f4ef"/>
 <text x="28" y="34" font-size="14" fill="#087f5b" font-weight="bold">HERMES-MCS  /  LINE WORKS  /  01</text>
-<text x="28" y="78" font-size="31" fill="#202124" font-weight="bold">同じトークルームで、要約・原文・添付を確認。</text>
-<text x="28" y="112" font-size="17" fill="#66716f">新規カードは要約・スタンプと原文を分けて投稿。更新は変わった区画だけ。</text>
+<text x="28" y="78" font-size="31" fill="#202124" font-weight="bold">カードの要約と原文を読み比べる</text>
+<text x="28" y="112" font-size="17" fill="#66716f">短い原文は要約の下に、添付やカードに収まらない本文は同じトークの続きに届きます。</text>
 <text x="28" y="1000" font-size="19" fill="#087f5b" font-weight="bold">抽出は候補。原文を確認し、人が判断・確定します。</text>
 <text x="28" y="1038" font-size="16" fill="#66716f">架空の名前・投稿を使った説明図 / 実画面のキャプチャではありません</text>
 <text x="28" y="1070" font-size="15" fill="#66716f">実データ不使用 / 画像内のボタンは操作できません</text>
 <rect x="24" y="146" width="508" height="804" rx="12" fill="#edf3f5" stroke="#d1dce1"/>
 <rect x="24" y="146" width="508" height="78" rx="12" fill="#fff"/>
-<text x="44" y="177" font-size="21" fill="#202124" font-weight="bold">① 共有トークルーム</text>
-<text x="44" y="206" font-size="15" fill="#66716f">MCS Botからの新着通知カード</text>
+<text x="44" y="177" font-size="21" fill="#202124" font-weight="bold">① トークに届くカード</text>
+<text x="44" y="206" font-size="15" fill="#66716f">確認済みの例。日時と送信者で投稿を見分けます。</text>
 <path d="M24 225 L532 225" stroke="#d1dce1" fill="none"/>
 <rect x="568" y="146" width="508" height="804" rx="12" fill="#edf3f5" stroke="#d1dce1"/>
 <rect x="568" y="146" width="508" height="78" rx="12" fill="#fff"/>
-<text x="588" y="177" font-size="21" fill="#202124" font-weight="bold">② 同じトークルームの続き</text>
-<text x="588" y="206" font-size="15" fill="#66716f">新しい表示形式 / 要約は抜粋</text>
+<text x="588" y="177" font-size="21" fill="#202124" font-weight="bold">② 同じトークの続き</text>
+<text x="588" y="206" font-size="15" fill="#66716f">この例では、次に添付が1件届きます。</text>
 <path d="M568 225 L1076 225" stroke="#d1dce1" fill="none"/>
 <rect x="44" y="245" width="30" height="30" rx="8" fill="#087f5b"/>
 <text x="51" y="267" font-size="18" fill="#fff" font-weight="bold">M</text>
 <text x="86" y="266" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
-<rect x="66" y="286" width="422" height="231.20000000000005" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="82" y="316" font-size="19" fill="#202124" font-weight="bold">💬 山田 花子（あおぞら）</text>
-<text x="82" y="346.4" font-size="15" fill="#66716f">10-01〜 · 1投稿 · 📎 1 · @自分宛て</text>
+<rect x="66" y="286" width="422" height="320.79999999999995" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="82" y="316" font-size="19" fill="#202124" font-weight="bold">✅ 山田 花子（あおぞら）</text>
+<text x="82" y="346.4" font-size="15" fill="#202124">10-01〜 · 1投稿 · 📎 1 · @自分宛て</text>
 <path d="M82 360.4 L472 360.4" stroke="#d5e1e5" fill="none"/>
-<text x="82" y="378.4" font-size="13" fill="#66716f">10-01 09:40 佐藤さん（訪問看護・あおぞら）</text>
-<text x="82" y="399.2" font-size="15" fill="#202124">残薬の確認を依頼。服薬カレンダーの写真を共有</text>
-<text x="82" y="423.2" font-size="15" fill="#202124">📌 次回訪問時に残薬を確認(期限:次回訪問時)</text>
-<text x="82" y="447.2" font-size="15" fill="#202124">🔎 要確認 1件: 受診/検査</text>
-<path d="M82 461.2 L472 461.2" stroke="#d5e1e5" fill="none"/>
-<text x="82" y="479.2" font-size="15" fill="#202124">👤 担当: 田中 · ✅ 確認: 田中</text>
-<text x="82" y="503.2" font-size="15" fill="#202124">📝 タスク 1件</text>
-<rect x="76" y="519.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="540.2" font-size="16" fill="#176cc2" text-anchor="middle">確認する</text>
-<rect x="76" y="552.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="573.2" font-size="16" fill="#176cc2" text-anchor="middle">担当する</text>
-<rect x="76" y="585.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="606.2" font-size="16" fill="#176cc2" text-anchor="middle">操作を選ぶ…</text>
-<rect x="76" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="115" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">👀</text>
-<rect x="157" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="196" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">🙆 ✓</text>
-<rect x="238" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">🙏</text>
-<rect x="320" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="358" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">👍</text>
-<rect x="401" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="439" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">✅</text>
-<rect x="76" y="651.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="672.2" font-size="16" fill="#176cc2" text-anchor="middle">別の投稿</text>
-<rect x="76" y="684.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="705.2" font-size="16" fill="#176cc2" text-anchor="middle">MCSで開く</text>
+<text x="82" y="378.4" font-size="14" fill="#202124">10-01 09:40 佐藤さん（訪問看護・あおぞら）</text>
+<text x="82" y="400.79999999999995" font-size="15" fill="#202124">残薬の確認を依頼。服薬カレンダーの写真を共有</text>
+<text x="82" y="424.79999999999995" font-size="15" fill="#202124">📌 次回訪問時に残薬を確認(期限:次回訪問時)</text>
+<text x="82" y="448.79999999999995" font-size="15" fill="#202124">🔎 要確認 1件: 受診/検査</text>
+<text x="82" y="472.79999999999995" font-size="15" fill="#202124">スタンプ 👀2 🙆1 · 10-01 09:56時点</text>
+<text x="82" y="496.79999999999995" font-size="15" fill="#202124">📄 原文</text>
+<text x="82" y="520.8" font-size="15" fill="#202124">次回訪問時に残薬を確認してください。服薬カレンダーの</text>
+<text x="82" y="544.8" font-size="15" fill="#202124">写真を共有します。受診の話もありました。</text>
+<text x="82" y="568.8" font-size="15" fill="#202124">👤 担当: 田中 · ✅ 確認: 田中</text>
+<text x="82" y="592.8" font-size="15" fill="#202124">📝 タスク 1件</text>
+<rect x="76" y="608.8" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="629.8" font-size="16" fill="#176cc2" text-anchor="middle">確認する</text>
+<rect x="76" y="641.8" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="662.8" font-size="16" fill="#176cc2" text-anchor="middle">担当する</text>
+<rect x="76" y="674.8" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="695.8" font-size="16" fill="#176cc2" text-anchor="middle">操作を選ぶ…</text>
+<rect x="76" y="707.8" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="115" y="728.8" font-size="16" fill="#176cc2" text-anchor="middle">👀</text>
+<rect x="157" y="707.8" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="196" y="728.8" font-size="16" fill="#176cc2" text-anchor="middle">🙆 ✓</text>
+<rect x="238" y="707.8" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="728.8" font-size="16" fill="#176cc2" text-anchor="middle">🙏</text>
+<rect x="320" y="707.8" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="358" y="728.8" font-size="16" fill="#176cc2" text-anchor="middle">👍</text>
+<rect x="401" y="707.8" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="439" y="728.8" font-size="16" fill="#176cc2" text-anchor="middle">✅</text>
+<rect x="76" y="740.8" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="761.8" font-size="16" fill="#176cc2" text-anchor="middle">別の投稿</text>
+<rect x="76" y="773.8" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="794.8" font-size="16" fill="#176cc2" text-anchor="middle">MCSで開く</text>
 <rect x="588" y="245" width="30" height="30" rx="8" fill="#087f5b"/>
 <text x="595" y="267" font-size="18" fill="#fff" font-weight="bold">M</text>
 <text x="630" y="266" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
-<rect x="610" y="286" width="422" height="124.0" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="626" y="316" font-size="15" fill="#202124" font-weight="bold">↳ 山田 花子 · 10-01 09:40 佐藤さん（訪問看護・</text>
-<text x="626" y="340.0" font-size="15" fill="#202124" font-weight="bold">あおぞら）</text>
-<text x="626" y="364.0" font-size="15" fill="#202124">📌 次回訪問時に残薬を確認(期限:次回訪問時)</text>
-<text x="626" y="388.0" font-size="15" fill="#66716f">スタンプ 👀2 🙆1 · 投稿時点</text>
-<path d="M626 402.0 L1016 402.0" stroke="#d5e1e5" fill="none"/>
-<rect x="610" y="424.0" width="422" height="68.0" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="626" y="454.0" font-size="15" fill="#202124">次回訪問時に残薬を確認してください。服薬カレンダーの</text>
-<text x="626" y="478.0" font-size="15" fill="#202124">写真を共有します。受診の話もありました。</text>
-<rect x="610" y="506.0" width="422" height="74" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="626" y="535.0" font-size="17" fill="#202124" font-weight="bold">添付ファイル</text>
-<text x="626" y="562.0" font-size="16" fill="#66716f">服薬カレンダー.jpg</text>
-<text x="588" y="617.0" font-size="16" fill="#087f5b" font-weight="bold">③ 後からスタンプだけが変わったとき</text>
-<text x="588" y="652.0" font-size="15" fill="#202124">スタンプだけの変化では再投稿しません。要約・返信などの更新でそ</text>
-<text x="588" y="676.0" font-size="15" fill="#202124">の投稿を出し直すときに、最新のスタンプを反映します。</text>
-<text x="588" y="710.0" font-size="15" fill="#087f5b">スタンプの取得に失敗したときは再投稿して表示します。</text>
+<rect x="610" y="286" width="422" height="74" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="626" y="315" font-size="17" fill="#202124" font-weight="bold">添付ファイル</text>
+<text x="626" y="342" font-size="16" fill="#66716f">服薬カレンダー.jpg</text>
+<text x="588" y="421" font-size="18" fill="#087f5b" font-weight="bold">原文が長いとき</text>
+<text x="588" y="457" font-size="16" fill="#202124">カードに入りきらない原文は、続きの投稿で確認します。長い</text>
+<text x="588" y="482.6" font-size="16" fill="#202124">ときは複数に分かれます。</text>
+<text x="588" y="575" font-size="18" fill="#087f5b" font-weight="bold">要約が更新されたとき</text>
+<text x="588" y="611" font-size="16" fill="#202124">新しい投稿を開いてください。以前の要約もトークに残ります。</text>
+<text x="588" y="724" font-size="18" fill="#087f5b" font-weight="bold">スタンプが変わったとき</text>
+<text x="588" y="760" font-size="16" fill="#202124">スタンプの増減だけでは通知しません。次に要約や返信を知ら</text>
+<text x="588" y="785.6" font-size="16" fill="#202124">せるときに、最新のスタンプも表示します。</text>
+<text x="588" y="826.2" font-size="16" fill="#202124">取得に失敗した場合は、追加の投稿で知らせます。</text>
 </svg>

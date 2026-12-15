@@ -444,7 +444,7 @@ def cmd_accounts(args) -> int:
     """Guide the MCS / administrator / staff account setup branches."""
     cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
-        print("アカウント初期設定: config.json を読み取れないため進めません。mcs_setup.py check で確認してください")
+        print("アカウント初期設定: config.json を読み取れないため進めません。mcs setup check で確認してください")
         return 1
     import remote_access_setup
 
@@ -634,7 +634,7 @@ def cmd_check(args) -> int:
 def cmd_features(args) -> int:
     """Choose whether optional setup guidance follows the release default (CSDC: off now)."""
     if _config_problem():
-        print("任意機能: config.json を読み取れないため変更しません。mcs_setup.py check で確認してください")
+        print("任意機能: config.json を読み取れないため変更しません。mcs setup check で確認してください")
         return 1
     import config_edit
     import safe_io
@@ -652,7 +652,7 @@ def cmd_features(args) -> int:
             if mcs_util._provider_config_active(CONF_PATH):
                 raise config_edit.ConfigConflict('config_changed')
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        print("任意機能: config.json を読み取れないため変更しません。mcs_setup.py check で確認してください")
+        print("任意機能: config.json を読み取れないため変更しません。mcs setup check で確認してください")
         return 1
     before = json.dumps(cfg.get("optional_features"), sort_keys=True)
     if not sys.stdin.isatty():
@@ -728,6 +728,8 @@ def cmd_backup(args) -> int:
         return 1
     try:
         plan = backup_setup.collect_backup_plan()
+        if plan is None:
+            return 1
         candidate = deepcopy(cfg)
         candidate["backup"] = plan.config
         errors, _ = validate_config(candidate)
@@ -804,20 +806,49 @@ class _SetupParser(JapaneseArgumentParser):
         super().__init__(*args, add_help=False, **kwargs)
         self._positionals.title = "コマンド・必須の指定"
         self._optionals.title = "オプション"
-        self.add_argument("-h", "--help", action="help", help="使い方を表示して終了します（変更しません）")
+        self.add_argument("-h", "--help", action="help", help="使い方を表示（変更しません）")
 
-    def error(self, message):
-        self.print_usage(sys.stderr)
-        self.exit(2, f"指定内容に誤りがあります。--helpでコマンドと入力形式を確認してください。詳細: {message}\n")
+    error_title = "指定内容に誤りがあります。"
+
+
+_INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
+パスワードをコマンドへ直接書かず、下の read で非表示入力してEnterを押します。
+ログインIDと通知先は自分の環境に合わせてください。
+
+  read -r -s MCS_SETUP_PASSWORD
+  export MCS_SETUP_PASSWORD
+  mcs setup init --yes \
+    --login-id you@example.com \
+    --notify-target slack:C0CHANNELID \
+    --set self_posts=true
+  unset MCS_SETUP_PASSWORD
+
+--set の値はJSONです。実行後は unset でパスワードを環境変数から削除します。
+
+設定ファイルが壊れているとき
+通常は処理を止めます。
+--yes では元のファイルを config.json.corrupt-<日時> にコピーします。
+1 MiB超・読取不能・FIFO・複数ハードリンクのときは退避せず停止します。
+コピーや保存に失敗した場合は、案内に従って状態を確認してください。
+親フォルダーは本人が所有し、modeで本人以外の書き込みを許可しません。
+シンボリックリンクではmodeで本人以外のアクセスも許可しません。
+ACLは別途確認してください。"""
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = _SetupParser(description=__doc__.splitlines()[0])
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = _SetupParser(
+        prog="mcs setup", usage="mcs setup [操作] [オプション]",
+        description="操作を省くと初期設定の質問に進みます。\n詳しい例は mcs setup init --help へ。\n\n"
+                    "よく使う操作\n"
+                    "  mcs setup check           設定と動作条件を確認\n"
+                    "  mcs setup browser         MCSにログインし直す\n"
+                    "  mcs setup remote --url    設定済みの固定URLを確認\n"
+                    "  mcs setup remote-enroll --help  端末の追加方法を確認")
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="操作")
     p = sub.add_parser(
-        "init", help='質問に答えて初期設定を保存します（推奨 / 詳細、パスワードは非表示入力）',
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog='質問なしでの実行例（bash/zshの端末で実行）:\n  read -r -s MCS_SETUP_PASSWORD\n  export MCS_SETUP_PASSWORD\n  python3 mcs/ops/mcs_setup.py init --yes --login-id you@example.com --notify-target slack:C0CHANNELID --set self_posts=true\n  unset MCS_SETUP_PASSWORD\n最初のreadコマンドでMCSパスワードを非表示入力し、Enterを押してください。パスワードをコマンドへ直接書かず、環境変数MCS_SETUP_PASSWORDで渡します。実行後はunsetで削除します。\n--setの値はJSONです。壊れたconfig.jsonは通常停止します。--yesでは元のファイルをconfig.json.corrupt-<日時>へコピーします。1 MiB超・読取不能・FIFO・複数ハードリンクがある通常ファイルは退避せず停止します。コピーや保存に失敗した場合は表示された案内に従って状態を確認してください。親フォルダーは本人所有で、modeで本人以外の書き込みが許可されない必要があります。シンボリックリンクではmodeで本人以外のアクセスも許可しません。ACLは別途確認してください。')
+        "init", help="質問に答えて初期設定を保存します",
+        description="案内に沿って初期設定を保存します。mcs setup と同じ操作です。",
+        epilog=_INIT_GUIDE)
     p.add_argument("--login-id", help="MCSのログインID")
     p.add_argument("--runtime-mode", choices=("hermes", "standalone"),
                    help='実行方法を指定します（省略すると現在の設定を保持）')
@@ -913,7 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_slack_channels, yes=True)
     p = sub.add_parser("features", help='任意機能のセットアップ案内を表示するかを選びます（CSDCは現在既定で省略）')
     p.set_defaults(fn=cmd_features, yes=False)
-    p = sub.add_parser("backup", help='暗号化外部バックアップのpolicyと定期実行設定を対話で作ります（クラウド併用可）')
+    p = sub.add_parser("backup", help='暗号化外部バックアップの条件と実行日時を設定します')
     p.set_defaults(fn=cmd_backup, yes=False)
     p = sub.add_parser("browser", help='専用Chromeを開き、本人がMCSへログインしたことを確認します')
     p.set_defaults(fn=cmd_browser, yes=True)
@@ -939,7 +970,7 @@ def build_parser() -> argparse.ArgumentParser:
         return postinstall_watch.run(home=HOME, repo=REPO_ROOT, duration=args.duration,
                                      interval=args.interval, stable=args.stable, once=args.once)
     p.set_defaults(fn=postinstall, yes=True)
-    p = sub.add_parser("doctor", help='状態を読取り専用で診断します。未確認は正常扱いしません。設定の修正方法はcheckで確認')
+    p = sub.add_parser("doctor", prog="mcs doctor", help='状態を読取り専用で診断します。未確認は正常扱いしません。設定の修正方法はcheckで確認')
     p.add_argument("--json", action="store_true", help='診断結果を機械処理用のJSONで表示します')
     p.add_argument("--share", action="store_true", help='設定値・患者件数を除いた共有用JSONを表示します。送信はしません')
     p.add_argument("--probe", action="append", choices=("llm", "services", "data"),

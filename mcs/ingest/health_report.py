@@ -1273,11 +1273,17 @@ def build_health(db, result: dict, status: str,
         or missing_overdue))
     heartbeat = _heartbeat_evidence(result.get("heartbeat"))
     heartbeat_bad = heartbeat is not None and heartbeat["state"] == "failed"
+    # A postcheck failure is independent of the collection result. Use the
+    # same observation for the watcher's verdict, last healthy time and code.
+    recovery_bad = False
+    with suppress(Exception):
+        import recovery_postcheck
+        recovery_bad = recovery_postcheck.last_failed() is not None
     overall = _overall(status, real_errors=real_errors, collection_ok=coll["collection"] == "ok",
                        notify_state=notify["state"], stalls=stalls,
                        degraded=bool(run_overdue or guard_violations or backup_bad or ocr_bad
                                      or backup_deferred or backup_local_overdue or access_bad
-                                     or heartbeat_bad))
+                                     or heartbeat_bad or recovery_bad))
     last_ok_at = _last_ok_at(overall, now)
     state_reasons = _state_reasons(
         status, errors, real_errors, coll, notify, ocr, stalls, run_overdue=run_overdue,
@@ -1285,12 +1291,8 @@ def build_health(db, result: dict, status: str,
         disk_low=disk_low, backup_deferred=backup_deferred,
         backup_local_overdue=backup_local_overdue, access_bad=access_bad,
         heartbeat_bad=heartbeat_bad)
-    try:
-        import recovery_postcheck
-        if recovery_postcheck.last_failed() is not None:
-            state_reasons = list(state_reasons) + ["recovery_postcheck_failed"]
-    except Exception:
-        pass
+    if recovery_bad:
+        state_reasons.append("recovery_postcheck_failed")
     report = {
         "overall": overall, "run_status": status,
         "last_ok_at": last_ok_at,

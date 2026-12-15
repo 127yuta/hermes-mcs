@@ -18,6 +18,8 @@ EDIT_FIELDS = tuple(TEXT_LIMITS) + DATE_FIELDS
 
 
 def _clean(values):
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = []
     row = {}
     for field, limit in TEXT_LIMITS.items():
@@ -27,11 +29,8 @@ def _clean(values):
         row[field] = value if isinstance(value, str) else ""
     for field in DATE_FIELDS:
         value = values.get(field) or ""
-        if value:
-            try:
-                datetime.date.fromisoformat(value)
-            except ValueError:
-                bad.append(field)
+        if value and not records.calendar_date(value):
+            bad.append(field)
         row[field] = value
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
@@ -50,6 +49,35 @@ def current(db, patient_id):
     return dict(row) if row else None
 
 
+def get(db, plan_id):
+    row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    return dict(row)
+
+
+def versioned(db, plan_id, expected_version, *, patient_id=None):
+    """Require the selected version and, for history and print requests, the open patient."""
+    row = get(db, plan_id)
+    if patient_id is not None and row["patient_id"] != patient_id:
+        raise ValueError("not_found")
+    if type(expected_version) is not int or row["version"] != expected_version:
+        raise Conflict("version_conflict")
+    return row
+
+
+def revision(db, plan_id, revision_id):
+    """One immutable confirmation from the selected plan. Listing revisions returns metadata only."""
+    row = db.execute("SELECT revision_id,version,actor,created_at,snapshot_json FROM pharmacy_care_plan_revisions "
+                     "WHERE plan_id=? AND revision_id=?", (plan_id, revision_id)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    data = dict(row)
+    stored = json.loads(data.pop("snapshot_json"))
+    data["fields"] = {field: stored.get(field, "") for field in EDIT_FIELDS}
+    return data
+
+
 def revisions(db, plan_id):
     return [dict(row) for row in db.execute(
             "SELECT revision_id,version,actor,created_at FROM pharmacy_care_plan_revisions WHERE plan_id=? ORDER BY version",
@@ -60,7 +88,7 @@ def create_tx(db, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("care plan write outside transaction")
     records.require_actor(db, actor)
-    patient_id = values.get("patient_id")
+    patient_id = values.get("patient_id") if isinstance(values, dict) else None
     if type(patient_id) is not int:
         raise records.InvalidFields(["patient_id"])
     row = _clean(values)
@@ -76,23 +104,29 @@ def create_tx(db, values, *, actor):
     return {"plan_id": cursor.lastrowid, "patient_id": patient_id, "status": "draft", "version": 1, **row}
 
 
-def update_tx(db, plan_id, values, *, expected_version, actor):
-    """Edit a draft's fields. Confirmed plans are revised with revise_tx so the confirmed text never drifts."""
+def _save_draft(db, plan_id, values, expected_version, actor, *, revising):
     if not db.in_transaction:
         raise RuntimeError("care plan write outside transaction")
-    row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    if row["status"] != "draft":
+    records.require_actor(db, actor)
+    row = versioned(db, plan_id, expected_version)
+    if revising and row["status"] != "confirmed":
+        raise Conflict("not_confirmed")
+    if not revising and row["status"] != "draft":
         raise Conflict("already_confirmed")
     cleaned = _clean(values)
     assignments = ",".join(f"{field}=?" for field in EDIT_FIELDS)
-    db.execute(f"UPDATE pharmacy_care_plans SET {assignments},version=version+1,updated_at=? WHERE plan_id=?",
-               (*[cleaned[field] for field in EDIT_FIELDS], time.time(), plan_id))
-    audit(db, actor, "care_plan.update", plan_id, None, cleaned)
-    return dict(db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone())
+    db.execute(f"UPDATE pharmacy_care_plans SET {assignments},status='draft',version=version+1,updated_at=? "
+               "WHERE plan_id=?", (*[cleaned[field] for field in EDIT_FIELDS], time.time(), plan_id))
+    if revising:
+        audit(db, actor, "care_plan.revise", plan_id, {"status": row["status"]}, {"status": "draft"})
+    else:
+        audit(db, actor, "care_plan.update", plan_id, None, cleaned)
+    return get(db, plan_id)
+
+
+def update_tx(db, plan_id, values, *, expected_version, actor):
+    """Edit only a draft's fields."""
+    return _save_draft(db, plan_id, values, expected_version, actor, revising=False)
 
 
 def confirm_tx(db, registry, plan_id, *, expected_version, actor):
@@ -100,15 +134,13 @@ def confirm_tx(db, registry, plan_id, *, expected_version, actor):
     if not db.in_transaction:
         raise RuntimeError("care plan write outside transaction")
     require_pharmacist(db, actor, registry)
-    row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
+    row = versioned(db, plan_id, expected_version)
+    if row["status"] != "draft":
+        raise Conflict("already_confirmed")
     now = time.time()
     db.execute("UPDATE pharmacy_care_plans SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE plan_id=?", (actor, now, now, plan_id))
-    updated = dict(db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone())
+    updated = get(db, plan_id)
     db.execute("INSERT INTO pharmacy_care_plan_revisions(plan_id,version,snapshot_json,actor,created_at) VALUES(?,?,?,?,?)",
                (plan_id, updated["version"], json.dumps({key: updated[key] for key in EDIT_FIELDS}, ensure_ascii=False,
                                                         sort_keys=True), actor, now))
@@ -117,22 +149,8 @@ def confirm_tx(db, registry, plan_id, *, expected_version, actor):
 
 
 def revise_tx(db, plan_id, values, *, expected_version, actor):
-    """Start a revision of a confirmed plan: fields change and the plan goes back to draft until confirmed.
-
-    Draft input is open to clerical staff; only the confirm is pharmacist-only."""
-    if not db.in_transaction:
-        raise RuntimeError("care plan write outside transaction")
-    row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
-    cleaned = _clean(values)
-    assignments = ",".join(f"{field}=?" for field in EDIT_FIELDS)
-    db.execute(f"UPDATE pharmacy_care_plans SET {assignments},status='draft',version=version+1,updated_at=? "
-               "WHERE plan_id=?", (*[cleaned[field] for field in EDIT_FIELDS], time.time(), plan_id))
-    audit(db, actor, "care_plan.revise", plan_id, {"status": row["status"]}, {"status": "draft"})
-    return dict(db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone())
+    """Start from a confirmation. The revised text stays a draft until a pharmacist confirms it."""
+    return _save_draft(db, plan_id, values, expected_version, actor, revising=True)
 
 
 def review_status(db, patient_id):

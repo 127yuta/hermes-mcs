@@ -31,6 +31,13 @@ def test_crash_is_one_fixed_sentence_that_claims_nothing_about_the_change():
     assert "反映しました" not in a and "反映していません" not in a
 
 
+@pytest.mark.parametrize("result", [None, {"error": "future"}, {"error": "crash:synthetic"}])
+def test_unconfirmed_result_points_to_state_without_repeating(result):
+    notice = text.ja(result)
+    assert "続けて押さず" in notice and "最新のカード" in notice
+    assert "やり直し" not in notice and "もう一度" not in notice and "反映しました" not in notice
+
+
 def test_dismiss_preview_drops_the_internal_key_and_states_the_effect():
     out = text.preview_text("dismiss", {
         "signal_key": "med_change:42:9001:合成薬", "reason": "対応済み",
@@ -44,6 +51,10 @@ def test_task_preview_states_the_effect():
     out = text.preview_text("request", {"title": "残薬確認", "reason": "理由"},
                             markdown=False)
     assert "名前と理由を記録" in out
+    assert "担当: 指定なし\n期限: 指定なし" in out
+    assigned = text.preview_text("request", {"title": "合成の連絡", "assignee": "係1",
+                                             "due_date": "2028-02-29", "reason": "合成"}, markdown=True)
+    assert "指定なし" not in assigned and "担当: 係1\n期限: 2028-02-29" in assigned
 
 
 def test_list_overflow_says_what_was_kept_and_names_hidden_groups():

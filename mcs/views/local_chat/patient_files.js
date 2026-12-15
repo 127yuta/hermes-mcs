@@ -1,7 +1,7 @@
 "use strict";
 // Only a signed-in writable site can serve the contents. Never fetch a photo until the user requests it.
 function fileViewer(patient, row) {
-  const url = `api/hc/file?id=${row.file_id}`;
+  const url = workspaceRequest(`api/hc/file?id=${row.file_id}`);
   if (row.format === "pdf") return el("a", "PDFを別タブで開く", "button", {
     href: url, target: "_blank", rel: "noopener noreferrer", "aria-label": `「${row.title}」のPDFを別タブで開く`});
   const open = el("button", "写真を見る", "button", {type: "button", "aria-label": `「${row.title}」の写真を見る`});

@@ -20,7 +20,7 @@
 
 | 利用場面 | 最初に見たいもの | そこからの操作 |
 |---|---|---|
-| 勤務の開始 | 今日の対応待ち。確認できなかった範囲と台帳のお知らせは別に表示 | 種類で絞る、根拠を開く、担当を決める、巡回・締めの結果を確かめる |
+| 勤務の開始 | 今日の確認項目。確認できなかった範囲と台帳のお知らせは別に表示 | 種類で絞る、根拠を開く、担当を決める、巡回・締めの結果を確かめる |
 | 患者を探す | 名前、識別情報、施設、台帳との対応関係 | 一覧を絞る、患者を選ぶ。同じ患者の中で画面を切り替える操作と区別する |
 | 投稿を読む | 記録の時点、取得状態、アレルギー、投稿の流れ | 本文・添付の文字・投稿者を検索し、該当する投稿と前後の記録を確かめる |
 | 訪問と施設巡回 | 日付、時間、患者、場所、担当、予定と実施の別 | シートで連絡先と注意事項を確認し、移動や記録の対象を選ぶ。まとめ操作の対象外を示す |
@@ -63,7 +63,7 @@
 |---|---|---|
 | 存在しないMCS IDへのリンク | 一覧先頭の患者が開いた | 別人の本文を表示・取得しない。見つからなかったIDと選び直す入口を示す |
 | セッションの取得に時間がかかる | 初期表示が通信の順序で変わり、「今日」へのリンクでも別の患者の投稿を読んだ | 入口を決めた後に該当の記録だけを開く。切替中の古い応答も試す |
-| 台帳のお知らせが多数ある | 対応待ちが画面の下に押し出された | 同じ面で対応待ちの状況を先に確かめられる。お知らせに戻れる |
+| 台帳のお知らせが多数ある | 確認項目が画面の下に押し出された | 同じ面で確認項目の状況を先に確かめられる。お知らせに戻れる |
 | 台帳の患者シートを幅320pxで開く | ページが右へ64pxはみ出し、生年月日の欄が切れた | 入力、修正、送信結果まで確認できる。横向きと拡大表示でも試す |
 | 幅768pxで詳細を開く | Shift＋Tabで背後へ移動した。表示タブの左右キーも効かなかった | ダイアログを開き、操作を終えて元に戻るまでマウスを使わずに進める |
 
@@ -79,6 +79,7 @@
 - W3Cの[タブ](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)、[開閉式ナビゲーション](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/)、[モーダルダイアログ](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)を参考に、各部品のキー操作とフォーカスの戻し先を決めた。
 - [入力欄の説明](https://design.digital.go.jp/dads/components/input-text/accessibility/)、[入力結果の通知](https://www.w3.org/WAI/tutorials/forms/notifications/)、[NHSのエラー要約](https://service-manual.nhs.uk/design-system/components/error-summary)、[GOV.UKのエラー一覧](https://design-system.service.gov.uk/components/error-summary/)と[入力確認](https://design-system.service.gov.uk/patterns/check-answers/)を修正・確定の導線に、[表の指針](https://design.digital.go.jp/dads/components/table/accessibility/)と[文書のアクセシビリティ](https://www.gov.uk/guidance/publishing-accessible-documents)を集計と帳票に用いた。
 - 訪問予定は、[デジタル庁の日付選択の指針](https://design.digital.go.jp/dads/components/date-picker/usage/)を参考に、近い日は曜日を見ながら選び、離れた日は日付で指定できるようにした。[W3Cの入力ミス防止の解説](https://www.w3.org/WAI/WCAG22/Understanding/error-prevention-legal-financial-data.html)に沿い、確定前に対象と変更前後の値を並べ、戻って修正できるようにする。
+- 投稿は要約を先に、原文は[HTMLの開閉要素](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details)に置く。[W3Cの開閉操作](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)を参考に、キーボードでも開閉できる見出しを使う。要約がない投稿は原文を出し、未取得の印はどの状態でも残す。印刷は[ブラウザが余白に載せる内容](https://developer.chrome.com/blog/print-margins)を考慮し、プレビューに入った時点で一時URLの秘密部分と患者の指定をアドレスから外す。
 - [Slack Block Kit](https://docs.slack.dev/block-kit/)と[ボタンの仕様](https://docs.slack.dev/reference/block-kit/block-elements/button-element/)、[Discordの部品](https://docs.discord.com/developers/components/reference)と[メッセージ](https://docs.discord.com/developers/resources/message)、LINE WORKSの[クイックリプライ](https://developers.worksmobile.com/jp/docs/bot-quickreply)と[ボタン](https://developers.worksmobile.com/jp/docs/bot-send-button)に合わせて、読み上げ、操作数、長さを媒体ごとに確かめる。
 - [Command Line Interface Guidelines](https://clig.dev/)と[Microsoftのコマンドライン設計指針](https://learn.microsoft.com/en-us/dotnet/standard/commandline/design-guidance)を目的別ヘルプと例示の参考にした。
 - [NIST IR 7804](https://nvlpubs.nist.gov/nistpubs/ir/2012/NIST.IR.7804.pdf)と[デジタル庁の利用者視点導入ガイドブック](https://www.digital.go.jp/assets/contents/node/basic_page/field_ref_resources/7244b8b0-b9de-4870-83c0-5af2f06a3904/9881cc7d/20250401_user_centered_approach_guidebook.pdf)を参考に、検査で再現できる問題と、職員との評価で確かめることを分けた。

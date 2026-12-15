@@ -1067,6 +1067,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["series.js"][0] == "series.js"
     assert chat.FILES["absences.js"][0] == "absences.js"
     assert chat.FILES["coordination.js"][0] == "coordination.js"
+    assert chat.FILES["organizations.js"][0] == "organizations.js"
     assert chat.FILES["relationships.js"][0] == "relationships.js"
     assert chat.FILES["patient_files.js"][0] == "patient_files.js"
     assert chat.FILES["patient_visits.js"][0] == "patient_visits.js"
@@ -1084,16 +1085,19 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
     assert '"X-MCS-CSRF"' in kit and 'credentials: "same-origin"' in kit and 'credentials: "omit"' not in kit + js
     assert "csrfPost(" in js
-    # the binary upload is the one place raw fetch is allowed, and it must carry the same two protections
-    assert js.count("fetch(") == 1 and "X-MCS-CSRF" in js and 'credentials: "same-origin"' in js
+    # Binary uploads also use the shared protected POST. Only that helper may issue a request.
+    assert "fetch(" not in js and 'const upload = op === "file.upload"' in js and "{binary: upload}" in js
+    assert kit.count("fetch(") == 1 and "fetch(workspaceRequest(route)" in kit
+    assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
+    assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy.js")
+    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy.js")
     for name in pharmacy_scripts:
         assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
         module_js = (chat.ASSETS / name).read_text()

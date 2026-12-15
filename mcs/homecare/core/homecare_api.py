@@ -212,13 +212,20 @@ def _read_urgent_staffing(db, params, ctx):
 
 
 def _read_organizations(db, params, ctx):
-    return {"items": homecare_organizations.list_all(db)}
+    result = {"items": homecare_organizations.list_all(db)}
+    if params.get("picker") == "1":
+        result.update(kinds=homecare_organizations.KINDS, relations=homecare_organizations.RELATIONS,
+                      facilities=homecare_organizations.available_facilities(db))
+    return result
 
 
 def _read_organization(db, params, ctx):
     org_id = _id(params.get("id"))
-    return {"contacts": homecare_organizations.contacts_of(db, org_id),
-            "patients": homecare_organizations.patients_of(db, org_id)}
+    result = {"contacts": homecare_organizations.contacts_of(db, org_id)}
+    # The patient register needs a contact picker, never the organization's other patients.
+    if params.get("contacts_only") != "1":
+        result["patients"] = homecare_organizations.patients_of(db, org_id)
+    return result
 
 
 def _read_patient_organizations(db, params, ctx):
@@ -345,7 +352,9 @@ def _read_history_visit(db, params, ctx):
 
 
 def _read_history_patient(db, params, ctx):
-    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0))
+    through = _id(params.get("through")) if "through" in params else None
+    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0),
+                                       through=through)
 
 
 def _read_history_day(db, params, ctx):

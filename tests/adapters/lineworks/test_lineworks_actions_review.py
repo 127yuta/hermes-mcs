@@ -272,7 +272,7 @@ def test_human_receipt_is_tracked_before_publication_can_lose_its_ack(tmp_path, 
     monkeypatch.setattr(w.actions, "_publish", interrupted)
     with pytest.raises(OSError):
         asyncio.run(w.actions._confirm(confirm_id, False, "operator", actor))
-    assert w.client.calls[-1][1]["text"] == "受付結果を確認できませんでした。結果の通知をお待ちください。"
+    assert w.client.calls[-1][1]["text"] == "受付結果を確認できませんでした。もう一度押さず、結果の通知や最新のカードを確認してください。"
     assert command_files(w) == [payload]
     assert w.reg.followup(payload["command_id"]) is not None
     asyncio.run(w.actions._confirm(confirm_id, False, "operator", actor))
@@ -308,6 +308,24 @@ def test_dm_summary_word_answers_privately_from_the_snapshot(tmp_path, monkeypat
     assert seen[0][2]["allowed"] == [1] and seen[0][2]["dialect"] == "plain"
     entry, = access_log.read(w.data)
     assert (entry["actor"], entry["op"]) == ("lineworks:40029600:operator", "summary")
+
+
+def test_long_summary_keeps_the_filter_and_explains_a_bounded_answer(tmp_path, monkeypatch):
+    from adapters.common import summary, text
+    w = world(tmp_path, action="summary")
+    w.settings["snapshot"] = "/synthetic/ledger-snapshot.db"
+    raw = "全体 " * 100 + "患者:1"
+    seen = []
+
+    def answer(_settings, query, **kwargs):
+        seen.append(query)
+        return {"text": "合" * (text.BODY_CHUNK * 5)}
+
+    monkeypatch.setattr(summary, "answer_recorded", answer)
+    asyncio.run(w.actions.handle(event(text="サマリー " + raw, channel=None)))
+    assert seen == [raw] and len(w.client.calls) == text.BODY_MAX_CHUNKS
+    assert all(target == {"user_id": "operator", "channel_id": None} for _, _, target in w.client.calls)
+    assert w.client.calls[-1][1]["text"].endswith(text.DIGEST_LONG_NOTICE)
 
 
 @pytest.mark.parametrize("text", ["", "   ", "　　"])
@@ -453,6 +471,36 @@ def test_malformed_token_scope_is_denied(tmp_path, project_id, signals):
     w.reg.put_tokens({TOKEN: context})
     asyncio.run(w.actions.handle(event(postback="mcs:a:" + TOKEN)))
     assert command_files(w) == []
+
+
+def test_only_form_owner_can_revise_the_previous_answers_in_a_private_chat(tmp_path):
+    w = world(tmp_path, action="request")
+    actor = "lineworks:40029600:operator"
+    modal_id = "lw-form-" + envelopes.actor_hash(actor)
+    initial = {"actor": actor, "user": "operator", "action": "request", "token": TOKEN,
+               "origin": {**SCOPE, "message_id": "lw:" + "c" * 32}, "fields": {}, "index": 0,
+               "definitions": forms.modal_fields("request", {"staff": ["合成1", "合成2"]})}
+    w.reg.put_modal(modal_id, initial)
+
+    def send(value, **options):
+        asyncio.run(w.actions.handle(event(text=value, channel=None, **options)))
+
+    send("合成の連絡")
+    send("０２")
+    assert w.reg.modal(modal_id)["fields"]["assignee_pick"] == "合成2"
+    send("なし")
+    assert "4/5" in w.client.calls[-1][1]["text"] and "1つ戻る" in w.client.calls[-1][1]["text"]
+    asyncio.run(w.actions.handle(event(text="1つ戻る")))
+    send("1つ戻る", user="other")
+    assert w.reg.modal(modal_id)["index"] == 3
+    send("1つ戻る")
+    send("１つ戻る")
+    assert w.reg.modal(modal_id)["index"] == 1
+    assert w.reg.modal(modal_id)["fields"] == {"task": "合成の連絡"}
+    send("１")
+    assert w.reg.modal(modal_id)["fields"]["assignee_pick"] == "合成1"
+    send("取消")
+    assert not w.reg.modal(modal_id) and command_files(w) == []
 
 
 def test_bad_due_date_reprompts_with_the_reason_and_keeps_the_dialogue(tmp_path):

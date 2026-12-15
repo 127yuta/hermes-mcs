@@ -862,7 +862,9 @@ def _add_change_args(p):
 
 
 def main(argv=None):
-    ap = JapaneseArgumentParser(prog="mcs settings", description=__doc__.splitlines()[0])
+    ap = JapaneseArgumentParser(
+        prog="mcs settings", description="運用設定を確認・変更します。現在の設定は mcs settings list で確認できます。\n"
+                                         "変更前に plan で内容を確認してください。対話形式で進めるには edit を使います。")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list", help="現在の設定を表示します")
     p.add_argument("--json", action="store_true")

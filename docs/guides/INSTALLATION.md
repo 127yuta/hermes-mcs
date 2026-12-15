@@ -574,7 +574,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.operator` | str | なし | 運用者の Discord ユーザーID |
 | `notify.card_thread` | bool | `true`（ウィザード既定。キー未設定のconfigではオフ） | 患者スレッドごとにカードのコンパニオンスレッドを立て本文・添付を配送。Slackの投稿カードはこの設定にかかわらず元投稿のスレッドを使用 |
 | `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
-| `notify.card_local_link` | bool | `false` | 1件だけを示すカードに、tailnet公開した常駐画面で開くリンクを付ける。リンクは対応待ちの識別子だけを持ち、患者名・患者ID・部屋ID・投稿IDを含まない |
+| `notify.card_local_link` | bool | `false` | 1件だけを示すカードに、tailnet公開した常駐画面で開くリンクを付ける。リンクは確認項目の識別子だけを持ち、患者名・患者ID・部屋ID・投稿IDを含まない |
 | `notify.card_thread_archive_min` | int | `10080` | 設定キーのみ（自動アーカイブは未実装） |
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | ロック画面などの通知プレビューに出す患者情報。`initial` は氏名を伏せ字にして発信者を省き、`minimal` は「MCS: 新しい投稿」だけ。Discordのスレッド名・LINE WORKSの通知文も同じ扱い（`minimal` のスレッド名は見分けのため `💬 project <番号> — 月-日` を残す）。患者ごとのカード本文は変わらない。まとめ配信の文面はこの設定に従い、`initial` は氏名を1文字目だけにして居室番号を省き、`minimal` は氏名・施設の情報・要約を出さない |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
@@ -591,7 +591,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `periodic_summary.target` | str | なし | まとめ配信の専用の送り先（`slack:<チャンネルID>`・`discord:<チャンネルID>`・`lineworks:<トークルームID>`）。Slack は `slack:new` で非公開チャンネル `mcs-matome` を自動作成して、そのIDに置き換える。Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作って指定する。未設定ならチャットへは送らず、記録だけ残す。患者ごとの通知先・運用通知先・カードのチャンネル（LINE WORKS のトークルームを含む）・`notify.routes` の経路と同じチャンネル（スレッド指定や書き方の違いを含む）は設定エラーになり、送信時も送らない |
 | `periodic_summary.schedule` | list | 毎日 8:00〜20:00 に60分おき | まとめを出す時刻のルール。各ルールは `days`（`all`・`weekday`＝月〜金で `holidays` 以外・`holiday`＝土日と `holidays`、既定 `all`）と、`times`（例 `["07:30"]`）か `start`・`end`・`interval_min`（10〜720分）のどちらか。JST。書き方は [USER_GUIDE](USER_GUIDE.md) の「まとめ配信」 |
 | `periodic_summary.holidays` | list | `[]` | 土日と同じ扱いにする日付（例 `["2027-01-01"]`）。祝日は自動では判定しない |
-| `followup_items.retention_days` | int | 180 | 「今日」の対応待ちで、対象が解消して閉じた項目を残す日数（1以上の整数）。過ぎた項目は次の派生処理で削除する。開いている項目は消さない |
+| `followup_items.retention_days` | int | 180 | 「今日」の確認項目で、対象が解消して閉じた項目を残す日数（1以上の整数）。過ぎた項目は次の派生処理で削除する。開いている項目は消さない |
 | `self_posts` | bool | `false` | 自分の投稿も取り込んで通知（latest probe 経由） |
 | `metadata_shadow` | bool | `false` | 監視対象のスタンプを保存のみ再取得。未読保持の実証と監視集合・予算の運用合意後に限り有効化する。shadowの反応値はカード・digest・CLIの反応表示に出さず、CLIでは取得状態・日時・理由のみ参照できる |
 | `metadata_refresh_publish` | bool | `false` | `metadata_shadow`の再取得が成功した値をカード・digest・CLIの反応表示へ反映する。失敗時と保存済みのshadow値は反映しない。未読保持の実証と`mcs/views/metadata_report.py`での照合後に限り有効化する |

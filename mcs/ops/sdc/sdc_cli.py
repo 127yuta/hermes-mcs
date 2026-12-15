@@ -1,6 +1,7 @@
 """自社・顧客Macの状態監視を登録・確認・停止・鍵交換します。"""
 from __future__ import annotations
 
+import argparse
 import getpass
 from contextlib import contextmanager
 import fcntl
@@ -389,20 +390,46 @@ def _config_failure(error, *, stopping=False):
     return 1
 
 
+_GUIDES = {
+    "connect": "このMacをCSDCの状態監視に登録します。\n"
+               "登録コードは非表示の入力欄で入力し、コマンドには書かないでください。\n"
+               "接続の確認は mcs connection、送信の停止は mcs disconnect です。",
+    "connection": "このMacの監視状態をJSONで表示します。\n"
+                  "指定なしなら中央には問い合わせません。\n"
+                  "配布状況を中央に照会する場合は、\n"
+                  "--state-root と --provision-status を指定します。\n"
+                  "受領の送信には --provision-ack と本人確認が必要です。",
+    "disconnect": "このMacの監視送信を停止してから、中央で停止できたかを確認します。\n"
+                  "その後に認証情報を削除するかを選びます（既定は保持）。業務データは残ります。\n"
+                  "遠隔支援だけを停止する場合は mcs support stop を使います。",
+    "rotate-key": "監視に使う接続鍵を交換します。先に mcs connection で状態を確認してください。",
+}
+
+
 def main(argv=None):
-    ap = JapaneseArgumentParser(description=__doc__)
-    ap.add_argument('command', choices=('connect', 'connection', 'disconnect', 'rotate-key'))
-    ap.add_argument('--state-root', type=Path, help='導入時に承認した専用私有ディレクトリ')
-    ap.add_argument('--customer', action='store_true', help='新しい私有領域とKeychainで顧客の状態監視を登録する')
-    ap.add_argument('--reconcile-credential', action='store_true',
-                    help='記録された資格情報の操作を現在の値と一度だけ照合して完了し、他の操作はしない')
+    values = list(sys.argv[1:] if argv is None else argv)
+    # mcs passes the command first. Keep one parser and the same validation
+    # even for options irrelevant to the current operation and hidden in help.
+    name = values[0] if values and values[0] in _GUIDES else None
+    prog = f"mcs {name}" if name else "mcs"
+    ap = JapaneseArgumentParser(
+        prog=prog, usage=prog + " [オプション]" if name else None,
+        description=_GUIDES.get(name, __doc__))
+    ap.add_argument("command", choices=tuple(_GUIDES), help=argparse.SUPPRESS if name else "CSDCの操作")
+    ap.add_argument("--state-root", type=Path, help="導入時に承認した監視専用の保存先")
+    ap.add_argument("--customer", action="store_true",
+                    help="新しい保存先とキーチェーンで顧客の状態監視を登録する"
+                    if name in (None, "connect") else argparse.SUPPRESS)
+    ap.add_argument("--reconcile-credential", action="store_true",
+                    help="未完了の認証情報の操作を一度だけ照合し、ほかの処理を行わず終了する"
+                    if name != "connection" else argparse.SUPPRESS)
     import sdc_provision_cli
-    sdc_provision_cli.add_arguments(ap)
-    args = ap.parse_args(argv)
+    sdc_provision_cli.add_arguments(ap, operation=name)
+    args = ap.parse_args(values)
     sdc_provision_cli.validate_arguments(ap, args)
     if args.reconcile_credential and (args.command not in ('connect', 'rotate-key', 'disconnect') or not args.confirm_human
                                       or args.customer or sdc_provision_cli.requested(args)):
-        ap.error('--reconcile-credential は connect / rotate-key / disconnect と --confirm-human・--reason だけに指定してください')
+        ap.guidance_error('--reconcile-credential は connect / rotate-key / disconnect と --confirm-human・--reason だけに指定してください')
     if sdc_provision_cli.requested(args):
         def connect(store):
             try:
@@ -411,7 +438,7 @@ def main(argv=None):
                 return _config_failure(error)
         return sdc_provision_cli.run(args, connect=connect)
     if args.customer and args.command != 'connect':
-        ap.error('--customer は connect だけに指定できます')
+        ap.guidance_error('--customer は connect だけに指定できます')
     try:
         root = args.state_root
         if args.customer:

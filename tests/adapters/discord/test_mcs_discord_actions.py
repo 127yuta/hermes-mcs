@@ -864,14 +864,15 @@ def test_task_modal_roster_prefill_confirm_and_footer(world):
     modal = ix.response.modal
     assert modal.title == "タスク作成"
     task, pick, typed, due, reason = modal.children
-    assert (reason.custom_id, reason.required) == ("reason", False)
-    assert (task.custom_id, task.default, task.required) == (
+    assert "空欄" in reason.description and "手入力" in typed.description
+    assert (reason.component.custom_id, reason.component.required) == ("reason", False)
+    assert (task.component.custom_id, task.component.default, task.component.required) == (
         "task", "残薬を確認", True)
     assert pick.text == "担当者（一覧から）"
     assert [(o.value, o.default) for o in pick.component.options] == [
         ("山田 花子（みどり薬局）", False), ("佐藤 一郎（みどり薬局）", True)]
     assert pick.component.min_values == 0
-    assert (typed.custom_id, due.custom_id) == ("assignee", "due_date")
+    assert (typed.component.custom_id, due.component.custom_id) == ("assignee", "due_date")
 
     modal_id = modal.custom_id[len("mcs:m:"):]
 
@@ -882,8 +883,7 @@ def test_task_modal_roster_prefill_confirm_and_footer(world):
                 {"component": {"custom_id": "assignee_pick",
                                "values": ["山田 花子（みどり薬局）"]}},
                 {"components": [{"custom_id": "assignee", "value": ""}]},
-                {"components": [{"custom_id": "due_date",
-                                 "value": due_value}]}])
+                {"component": {"custom_id": "due_date", "value": due_value}}])
         asyncio.run(world.interact(act, s))
         return s.followup.sent[-1]
 

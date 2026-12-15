@@ -35,12 +35,18 @@ _SECTION_TEXT = {
 
 
 def main(argv=None):
-    ap = JapaneseArgumentParser(prog='mcs telemetry', description=__doc__)
+    ap = JapaneseArgumentParser(
+        prog="mcs telemetry",
+        description="このMacの稼働情報をCSDCへ送るかを選びます。\n"
+                    "status   このMacの許可状態と直近の結果を表示\n"
+                    "enable   指定項目を確認して許可。--section の省略時は全項目が対象\n"
+                    "disable  新しい採取と送信を停止し、未送信分を消去（通常の状態監視は継続）",
+        epilog="選べる項目\n" + "\n".join(f"  {key:12} {_SECTION_TEXT[key]}" for key in SECTIONS))
     ap.add_argument('command', choices=('enable', 'status', 'disable'))
     ap.add_argument('--section', action='append', default=[], choices=SECTIONS, help='送信を許可する項目（複数指定可。省略時は全項目）')
     args = ap.parse_args(argv)
     if args.command != 'enable' and args.section:
-        ap.error('--sectionはenableでのみ使えます')
+        ap.guidance_error('--section を指定できるのは mcs telemetry enable のときだけです。')
     try:
         cfg = mcs_util.load_config()
         selected_mode = mcs_runtime.mode(cfg) if args.command == 'enable' else None

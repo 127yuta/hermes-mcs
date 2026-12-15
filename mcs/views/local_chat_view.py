@@ -14,6 +14,7 @@ from mcs_util import search_fold
 from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
                            project_identity, summary_empty_state)
+from notify_render_ocr import original_post_text
 from self_identity import is_self_message
 from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
@@ -591,7 +592,9 @@ def _message(view, row, reads):
     result["patient_context"] = [_context_item(item, item["category"])
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
-    result["body_text"] = None if deleted else row.get("body_text")
+    # Preserve the raw missing/empty states and the offsets of quoted words. Do not request OCR text here.
+    body = None if deleted else row.get("body_text")
+    result["body_text"] = original_post_text(db, mid, row, include_attachments=False) if body else body
     summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False, clarity=True)
     result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "SlackでMCSの外での対応を記録でき、結果を却下と区別できます",
+  "summary": "Slackの通知から「MCSの外で対応済み」を選ぶと、対応手段・理由・メモの入力と本人の確認に進めます。Slack・Discord・LINE WORKSで、電話などでの対応を記録した際の返信が誤って「候補を却下しました」となる問題も直しました。",
+  "upgrade": "更新後に通知を扱うゲートウェイまたは単独アダプターを再起動してください。",
+  "details": [
+    "同じ候補を対象にした操作でも、対応記録と却下を保存結果で区別します。候補の判定、配信先、承認手順は変わりません。"
+  ],
+  "refs": [
+    "adapters/slack/actions.py",
+    "adapters/common/text.py",
+    "tests/adapters/slack/test_mcs_slack_actions.py",
+    "tests/adapters/common/test_applied_receipt_text.py"
+  ]
+}

@@ -17,7 +17,7 @@ import os
 import time
 import uuid
 
-from . import forms
+from . import forms, paths
 from .paths import atomic_write, safe_name
 
 MAX_COMMAND_BYTES = 16384
@@ -36,6 +36,10 @@ def actor_hash(actor: str) -> str:
     return hashlib.sha256(actor.encode("utf-8")).hexdigest()[:16]
 
 
+class CommandPublished(OSError):
+    """The runner could take the command, but the directory sync failed."""
+
+
 def publish_command(cmd_int_dir: str, envelope: dict) -> str:
     """Atomically publish one cmd_int command. Returns the path."""
     raw = canonical(envelope)
@@ -44,8 +48,14 @@ def publish_command(cmd_int_dir: str, envelope: dict) -> str:
     name = safe_name(envelope["command_id"]) + ".json"
     # deterministic name — a crash-and-retry lands on the same file
     # with identical content, which the runner treats idempotently
-    return atomic_write(os.path.join(cmd_int_dir, name), raw,
-                        tmp_prefix=".int-")
+    # Record which side of the rename failed. The runner can remove the
+    # command before the adapter checks the directory after a sync error.
+    path = atomic_write(os.path.join(cmd_int_dir, name), raw, tmp_prefix=".int-", dir_fsync=False)
+    try:
+        paths.fsync_dir(cmd_int_dir)
+    except OSError as exc:
+        raise CommandPublished(*exc.args) from exc
+    return path
 
 
 def command_queued(cmd_int_dir: str, command_id: str) -> bool:

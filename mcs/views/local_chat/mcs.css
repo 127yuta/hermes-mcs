@@ -95,10 +95,20 @@ body[data-view="mcs"] main { background: var(--bg); }
 .post-body-missing { color: var(--muted); }
 .snapshot-note { max-width: 920px; margin: 12px 0 0; font-size: var(--fs-xs); color: var(--muted); }
 .snapshot-note:empty { display: none; }
-.post-summary summary { cursor: pointer; font-size: var(--fs-xs); color: var(--accent); }
-.post-summary p { font-size: var(--fs-sm); }
-/* the summary's zones: the legend counts them on the closed heading, the rows list their items */
-.zone-legend { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 8px; vertical-align: middle; }
+.post-summary { margin: 6px 0 0; overflow-wrap: anywhere; }
+.post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
+.post-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
+.post-original { margin: 2px 0; }
+.post-original > summary { padding-block: 7px; font-size: var(--fs-sm); color: var(--accent); font-weight: 600; min-height: 36px; width: fit-content; }
+.post-original > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.post-original .post-body { margin: 0 0 8px; padding: 10px 12px; background: var(--bg-soft); border-radius: var(--radius-sm); }
+.post-original .source-mark { scroll-margin-block: 18px; }
+@media (pointer: coarse) {
+  .post-original > summary { min-height: 44px; padding-block: 11px; }
+  .zone .zone-source { min-height: 44px; }
+}
+/* A quoted item reveals and highlights only the original text of its own post. */
+.zone-legend { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
 .zone-count { padding: 0 7px; border-radius: 999px; line-height: 1.6; color: var(--ink-2); background: var(--muted-bg); }
 .zone-count.zone-act { color: var(--accent-ink); background: var(--accent-soft); }
 .zone-count.zone-aside { background: none; box-shadow: inset 0 0 0 1px var(--muted-line); color: var(--muted-ink); }
@@ -106,8 +116,8 @@ body[data-view="mcs"] main { background: var(--bg); }
 .zone-label { flex: 0 0 11.5em; color: var(--ink-2); font-weight: 550; }
 .zone-items { display: flex; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
 .zone-item { padding: 0 6px; border-radius: var(--radius-sm); overflow-wrap: anywhere; text-align: left; }
-.zone-head .zone-item, .zone-urgent .zone-item { padding-left: 0; font-weight: 600; }
-.zone-source { font-size: var(--fs-sm); background: var(--bg-soft); box-shadow: inset 0 0 0 1px var(--line); }
+.zone-head .zone-item, .zone-urgent .zone-item { padding-left: 0; font-size: var(--fs); font-weight: 600; }
+.zone-source { min-height: 32px; padding-block: 4px; font-size: var(--fs-sm); background: var(--bg-soft); box-shadow: inset 0 0 0 1px var(--line); }
 .zone-source:hover { background: var(--bg-hover); }
 .zone-act .zone-source { background: var(--info-bg); box-shadow: inset 0 0 0 1px var(--info-line); }
 .zone-source[aria-pressed="true"], .source-mark { background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-line); color: inherit; }

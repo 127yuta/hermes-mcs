@@ -1103,6 +1103,19 @@ def test_japanese_help_is_read_only(tmp_path):
     assert _calls(stub_root) == []
 
 
+@pytest.mark.parametrize("options", [
+    ["--invalid=synthetic-private"],
+    ["--mode", "synthetic-private"],
+])
+def test_install_invalid_input_is_not_echoed(tmp_path, options):
+    home, _, stub_root, env = _world(tmp_path)
+    result = _run(env, None, *options)
+    assert result.returncode == 2
+    assert "synthetic-private" not in result.stdout + result.stderr
+    assert result.stderr and not list(home.iterdir())
+    assert _calls(stub_root) == []
+
+
 def test_standalone_records_implicit_plugin_skip(tmp_path):
     home, _, _stub, env = _world(tmp_path)
     result = _run(env, None, '--mode', 'standalone', '--no-brew', '--no-llm', '--no-services', '--no-recovery')

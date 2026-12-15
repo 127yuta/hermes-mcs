@@ -61,9 +61,10 @@ def _valid_action(action):
     return False
 
 
-# the emphasis adapters/lineworks/cards.py draws (heading, sender line, band)
-_TEXT_STYLES = {"weight": {"bold"}, "size": {"xs", "lg"}, "color": {"#888888", "#FFFFFF"}}
-_HEADER_BANDS = {"#ED4245"}
+# New sender lines inherit the text color. Also recognize cards drawn with
+# the previous xs grey sender line and red band during an adapter upgrade.
+_TEXT_STYLES = {"weight": {"bold"}, "size": {"xs", "sm", "lg"}, "color": {"#888888", "#FFFFFF"}}
+_HEADER_BANDS = {"#ED4245", "#A32D29"}
 
 
 def _valid_text_node(child):

@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from adapters.common import confirm, registry
+from adapters.common import confirm, envelopes, paths, registry
 
 
 def _taken(tmp_path):
@@ -50,6 +50,38 @@ def test_unqueued_failure_releases_for_retry(tmp_path):
 def test_possibly_queued_stays_in_flight(tmp_path):
     reg, cid = _taken(tmp_path)
     assert _run(reg, cid, fail=True, queued=True) == (False, ["queued"])
+    assert reg.take_confirm(cid, False) == "busy"
+
+
+def test_handoff_proof_survives_a_fast_consumer_before_directory_sync(tmp_path, monkeypatch):
+    reg, cid = _taken(tmp_path)
+    inbox = tmp_path / "cmd"
+    inbox.mkdir()
+    command = {"command_id": "synthetic-one"}
+    replies = []
+
+    def taken_before_sync(folder):
+        assert folder == str(inbox)
+        path, = inbox.glob("*.json")
+        assert path.read_bytes() == envelopes.canonical(command)
+        path.unlink()
+        raise OSError("simulated directory sync error")
+
+    async def publish():
+        envelopes.publish_command(str(inbox), command)
+
+    async def queued():
+        return envelopes.command_queued(str(inbox), command["command_id"])
+
+    async def note(message):
+        replies.append(message)
+
+    with monkeypatch.context() as m:
+        m.setattr(paths, "fsync_dir", taken_before_sync)
+        ok = asyncio.run(confirm.publish_confirmed(
+            reg, cid, publish, queued,
+            on_queued=lambda: note("wait"), on_failed=lambda: note("retry")))
+    assert not ok and replies == ["wait"] and not asyncio.run(queued())
     assert reg.take_confirm(cid, False) == "busy"
 
 

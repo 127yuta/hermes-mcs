@@ -143,6 +143,7 @@ function recordTasks(content, owner, kind, panels, initial, reload) {
 }
 
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
+  organization: "関係機関", "organization-contact": "機関の担当者",
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
   absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
 
@@ -215,6 +216,7 @@ function recordIssueText(error, key, input, label) {
   if (key === "postal_code") return "郵便番号は7桁の数字で入力してください。ハイフンも使えます。";
   if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
   if (key === "staff_id") return "担当する職員を選んでください。";
+  if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
   if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;

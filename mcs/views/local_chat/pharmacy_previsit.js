@@ -1,7 +1,7 @@
 "use strict";
 // The one-page review compares the two most recent effective prescriptions, irrespective of source.
 // The copy command instead prioritizes the same prescriber. Show the comparison dates in both places.
-function previsitEvidence(label, read, refresh) {
+function pharmacyEvidence(label, read, refresh) {
   const details = el("details", null, "review-evidence", el("summary", label));
   const body = el("div", null, "pharmacy-evidence");
   details.append(body);
@@ -13,7 +13,7 @@ function previsitEvidence(label, read, refresh) {
     try {
       const value = await read();
       if (turn !== now || !details.isConnected) return;
-      body.replaceChildren(value || readProblem("表示後に記録が変わりました。1枚を読み直してください。", null, refresh));
+      body.replaceChildren(value || readProblem("表示後に記録が変わりました。最新の記録を読み直してください。", null, refresh));
     } catch (error) {
       if (turn === now && details.isConnected) body.replaceChildren(readProblem("元の記録を読み込めませんでした。", error, load));
     }
@@ -39,7 +39,7 @@ function previsitReview(patientId, current) {
     diff.evidence.forEach((source, index) => {
       const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department,
         `処方ID ${source.prescription_id}`].filter(Boolean).join(" ・ ");
-      change.append(previsitEvidence(label, async () => {
+      change.append(pharmacyEvidence(label, async () => {
         const {items} = await api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id});
         const rx = items?.[0];
         return rx?.patient_id === patientId && rx.prescription_id === source.prescription_id &&
@@ -56,7 +56,7 @@ function previsitReview(patientId, current) {
       if (carry.items.length) follow.append(kv(carry.items.map(item =>
         [item.field === "patient_specific" ? "患者個別の確認結果" : item.label, item.text])));
       else follow.append(el("p", "持ち越し項目の記入はありません。", "hc-quiet"));
-      follow.append(previsitEvidence(`元の訪問記録を見る（記録ID ${source.record_id}）`, async () => {
+      follow.append(pharmacyEvidence(`元の訪問記録を見る（記録ID ${source.record_id}）`, async () => {
         const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId});
         const record = records.find(row => row.record_id === source.record_id && row.patient_id === patientId);
         return record && source.version === record.version && source.visit_version === record.visit_version ? pharmacyRecordContents(record) : null;

@@ -1,7 +1,7 @@
 """Shared human-confirmation publish step and followup sweep window for every transport."""
 from __future__ import annotations
 
-from . import registry
+from . import envelopes, registry
 
 # The two preview buttons, in display order: (label, action-id suffix).
 CHOICES = (("確定する", ""), ("取消", ":cancel"))
@@ -30,8 +30,8 @@ async def publish_confirmed(reg, confirm_id, publish, queued, *,
     """
     try:
         await publish()
-    except (OSError, ValueError):
-        if await queued():
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, envelopes.CommandPublished) or await queued():
             # possibly applied: keep the confirm in flight and the followup
             await on_queued()
             if reraise_queued:

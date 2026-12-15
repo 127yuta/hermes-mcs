@@ -137,9 +137,9 @@ def test_backup_receipt_rendering_has_exact_operational_content(tmp_path):
     text = notify_system_text._system_event_text("backup_receipt", payload)
 
     assert text == "\n".join([
-        "[MCSLOG] ✅ 外部backupのSHA控え",
-        "影響: 復元用bundleを照合するための控えの写しです。",
-        "次の操作: この通知への対応は不要です。正式な独立保管先と認めるかはオーナーの決定に従ってください。",
+        "[MCSLOG] ✅ 外部バックアップの照合用控え",
+        "影響: 復元時にファイルを照合するためのSHA-256を記載しています。",
+        "次の操作: 対応は不要です。この通知を独立した保管先として使うかは、オーナーの決定に従ってください。",
         "対象: " + BUNDLE,
         "SHA-256: " + SHA256,
         "作成: 2026-10-03T13:00:00+09:00",

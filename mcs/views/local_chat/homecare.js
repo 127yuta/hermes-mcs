@@ -204,7 +204,8 @@ function recordActions(label, reload) {
         if (!box.isConnected || actor !== hc.actor) return;
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
-          "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided"].includes(error.code) ||
+          "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided",
+          "already_confirmed", "not_confirmed", "already_provided"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
@@ -303,7 +304,15 @@ function historyPages(list, first, render, fetchPage, label, current) {
   // Older entries load a page at a time below the ones shown; the place they go is kept apart from the form below.
   const more = el("div", null, "hc-more"); let shown = 0;
   const append = page => {
+    const firstAdded = list.childElementCount;
     for (const item of page.items) list.append(render(item));
+    if (firstAdded && page.items.length && (more.contains(document.activeElement) || document.activeElement === document.body)) {
+      const target = list.children[firstAdded];
+      const next = target.querySelector("summary, button:not(:disabled)") || target;
+      if (next === target) next.tabIndex = -1;
+      next.focus({preventScroll: true});
+      next.scrollIntoView({block: "nearest"});
+    }
     shown += page.items.length; more.replaceChildren();
     if (!page.more) return;
     const button = el("button", label, "load-more"); button.type = "button";
@@ -315,7 +324,7 @@ function historyPages(list, first, render, fetchPage, label, current) {
       if (next) {append(next); return;}
       // A repeated failure replaces the note rather than stacking another one.
       button.disabled = false; more.querySelector(".state-note")?.remove();
-      more.append(el("p", "以前の記録を読み込めませんでした。", "state-note")); fail(failed);
+      more.append(el("p", "以前の記録を読み込めませんでした。", "state-note", {role: "alert"})); fail(failed);
     };
     more.append(button);
   };
@@ -415,7 +424,8 @@ function patientChoice(person, unified) {
   if (person.link_kind === "facility_group") notes.append(chip("施設グループ", "info"));
   if (person.next_visit) notes.append(chip(`次回 ${dayLabel(person.next_visit.visit_date)}`, "planned"));
   if (person.status && person.status !== "active" && PATIENT_STATUS[person.status]) notes.append(chip(PATIENT_STATUS[person.status], "muted"));
-  const action = el("span", id == null ? "MCSを開く" : "患者シート", "patient-go", icon("chevron"));
+  const action = el("span", id == null ? "MCSを開く" : hc.mode.includes(".") ? hcScreens.definition(hc.mode)?.label : "患者シート",
+    "patient-go", icon("chevron"));
   button.append(label, numbers, notes, action);
   button.onclick = () => {
     const opening = id == null ? openMcs(person.project_id)
@@ -519,8 +529,11 @@ function openNewHcPatient() {
   if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) return showHcPatient(null);
   return setScreen("patients", {view: "register", newPatient: true});
 }
-// A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
-function showHcPatient(patientId, tab = "sheet") {
+// Module screens can open their own chart tab. The patient directory still opens the sheet.
+function defaultPatientTab() {
+  return modulePatientTabs().find(([key]) => key === hc.mode)?.[0] || "sheet";
+}
+function showHcPatient(patientId, tab = defaultPatientTab()) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab));
   const current = hcScreen();
   if (patientId == null || patientId !== hc.patient) hc.notice = null;
@@ -533,6 +546,7 @@ function showHcPatient(patientId, tab = "sheet") {
     return;
   }
   hc.patient = patientId; hc.patientSection = null; closeDetail(); markPatient(patientId);
+  scroller().scrollTop = 0;
   if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
@@ -541,7 +555,7 @@ function showHcPatient(patientId, tab = "sheet") {
   return drawPatient(patientId, tab, current).catch(() => {
     if (!current()) return;
     shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
-    hcMain(el("p", tab === "sheet" ? "訪問時の情報を読み込めませんでした。「更新」で読み直してください。" : "台帳を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
+    hcMain(el("p", tab === "sheet" ? "患者シートを読み込めませんでした。「更新」で読み直してください。" : "患者の情報を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
   });
 }
 function modulePatientTabs() {
@@ -551,11 +565,21 @@ function modulePatientTabs() {
     .map(([, view]) => [view.patientTab.key, view.patientTab.label, view.patientTab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 }
-const patientTabs = (patientId, tab, projectId = null) => tabs([
-  ...(projectId ? [["timeline", "タイムライン"]] : []),
-  ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
-  ...modulePatientTabs().map(([key, label]) => [key, label])], tab, key => {if (key !== tab) showHcPatient(patientId, key);},
-  {label: "患者情報の切り替え"});
+function patientTabs(patientId, tab, projectId = null) {
+  const modules = modulePatientTabs().map(([key, label]) => [key, label]);
+  return tabs([
+    ...modules.filter(([key]) => key === hc.mode),
+    ...(projectId ? [["timeline", "タイムライン"]] : []),
+    ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
+    ...modules.filter(([key]) => key !== hc.mode),
+  ], tab, async key => {
+    if (key === tab) return;
+    await showHcPatient(patientId, key);
+    if (hc.patient === patientId && document.activeElement === document.body) {
+      $("heading-actions").querySelector(".tab[aria-selected=true]")?.focus({preventScroll: true});
+    }
+  }, {label: "患者情報の切り替え"});
+}
 function patientHeading(patient, tab, projectId = null) {
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
@@ -587,7 +611,7 @@ async function drawPatient(patientId, tab, current) {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
   if (!current()) return;
   const projectId = data.mcs?.project_id ?? null;
-  if (tab === "timeline" && !projectId) tab = "sheet";
+  if (tab === "timeline" && !projectId) return drawPatient(patientId, "sheet", current);
   patientHeading(data.patient, tab, projectId);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "timeline" ? await timelineTabView(data.mcs, current)
@@ -806,49 +830,67 @@ function visitItem(visit, big = false) {
   return item;
 }
 
-// 変更の履歴 (#696): 読むだけで台帳には何も書かない。束で動いた予定には束の種類を添える。
-function historyLines(items) {
-  return items.map(item => {
-    const head = el("div", null, "hc-inline");
-    const when = item.at ? new Date(item.at * 1000).toLocaleString("ja-JP", {month: "numeric", day: "numeric", hour: "numeric", minute: "numeric"}) : "";
-    head.append(el("span", `${when} ${item.kind_label} — ${item.actor}`));
-    const box = el("div");
-    box.append(head);
-    const details = item.fields.map(field => {
-      if (field.changed) return el("p", `${field.field}が変わりました`, "hc-quiet");
-      return el("p", `${field.field}: ${field.before ?? "（なし）"} → ${field.after ?? "（なし）"}`, "hc-quiet");
-    });
-    for (const line of details) box.append(line);
-    for (const batch of item.batches || []) {
-      const link = el("button", `${batch.kind_label}のまとめての操作を見る`, "text-button"); link.type = "button";
-      link.onclick = async () => {
-        try {
-          const data = await api("hc/history/batch", {id: batch.batch_id});
-          alert(`${batch.kind_label}: 訪問${data.visits.length}件のまとめての操作です`);
-        } catch (error) { fail(error); }
-      };
-      box.append(link);
+// Only show what the visit audit captured. In particular, notes never appear in this history.
+function visitChangeValue(label, value) {
+  if (value == null || value === "") return "登録なし";
+  if (label === "種類") return kindLabel(value);
+  if (label === "状態") return VISIT_STATUS[value] || value;
+  if (label === "担当") return `職員ID ${value}`;
+  if (label === "患者") return `台帳ID ${value}`;
+  if (label === "巡回") return `巡回番号 ${value}`;
+  return String(value);
+}
+function visitHistoryEntry(item) {
+  const when = item.visit_date ? visitWhen(item) : null;
+  const row = el("details", null, "visit-change");
+  const head = el("summary", null, "",
+    el("b", item.kind_label),
+    el("span", [when, `訪問番号 ${item.entity_id}`].filter(Boolean).join(" ・ ")),
+    el("span", [postTime(item.at), item.actor].filter(Boolean).join(" ・ "), "hc-quiet"));
+  row.append(head);
+  row.ontoggle = () => {
+    if (!row.open || row.childElementCount > 1) return;
+    const changes = [];
+    const names = {series_id: "繰り返し番号", staff_name: "担当者名"};
+    for (const part of item.fields) {
+      if (["created_at", "visit_id"].includes(part.field)) continue;
+      if (item.kind === "visit.create" && !part.changed && (part.after == null || part.after === "")) continue;
+      const title = names[part.field] || part.field;
+      const value = visitChangeValue(part.field, part.after);
+      const before = visitChangeValue(part.field, part.before);
+      changes.push([title, part.changed ? (item.kind === "visit.create" ? "記入あり" : "変更あり") :
+        item.kind === "visit.create" ? value : `${before} → ${value}`]);
     }
-    return box;
-  });
-}
-
-function historyCard(patientId, current) {
-  const box = el("div");
-  const more = el("button", "変更の履歴を読む", "text-button"); more.type = "button";
-  more.onclick = async () => {
-    more.disabled = true;
-    try {
-      const data = await api("hc/history/patient", {patient: patientId});
-      if (!current()) return;
-      const lines = historyLines(data.items);
-      more.replaceWith(...(lines.length ? lines : [el("p", "変更の履歴はまだありません。", "hc-quiet")]));
-    } catch (error) { fail(error); more.disabled = false; }
+    for (const batch of item.batches || []) changes.push(["まとめ操作", `${batch.kind_label}（操作番号 ${batch.batch_id}）`]);
+    row.append(changes.length ? kv(changes) : el("p", "変更項目の記録はありません。", "hc-quiet"));
   };
-  box.append(el("h4", "予定の変更の履歴"), more);
-  return card("変更の履歴", [box]);
+  return row;
 }
-
+function historyCard(patientId, current) {
+  const title = "訪問予定の変更履歴";
+  const box = el("div");
+  const show = async () => {
+    box.replaceChildren(el("p", "変更履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const first = await api("hc/history/patient", {patient: patientId});
+      if (!current() || !box.isConnected) return;
+      const list = el("div", null, "visit-changes");
+      if (!first.items.length) {
+        box.replaceChildren(el("p", "訪問予定の変更履歴はまだありません。", "hc-quiet", {role: "status"}));
+        return;
+      }
+      const pages = historyPages(list, first, visitHistoryEntry,
+        offset => api("hc/history/patient", {patient: patientId, offset, through: first.through}),
+        "以前の変更を表示", current);
+      box.replaceChildren(list, pages);
+      if (document.activeElement === document.body) list.querySelector("summary").focus({preventScroll: true});
+    } catch (error) {
+      if (current() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
+    }
+  };
+  box.append(el("button", "変更の履歴を読む", "text-button", {type: "button", onclick: show}));
+  return card(title, [box]);
+}
 
 function sheetView(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
@@ -969,6 +1011,7 @@ function registerView(patientId, data, current) {
     }
   }, {groups: PATIENT_GROUPS})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
+  const organizations = organizationSection(data.patient, current);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
   const visits = patientVisitSection(data.patient, current, "訪問");
   const reloadVisits = visits.reload;
@@ -989,7 +1032,7 @@ function registerView(patientId, data, current) {
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   return registerIndex([
-    ["本人・連携", [basic, keypersonBody, team, link]],
+    ["本人・連携", [basic, keypersonBody, team, organizations, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
     ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,
@@ -1017,8 +1060,13 @@ function showPrintSheet(label, trigger, ...parts) {
 }
 function showPrintPreview(label, trigger, ...parts) {
   if (hc.printSheet) return;
+  if (!concealPrintAddress()) {
+    showNotice("アドレスを隠せなかったため印刷を中止しました。発行記録は取り消されません。");
+    return;
+  }
   const sheet = el("section", null, "print-sheet"), tools = el("div", null, "hc-inline print-tools");
   sheet.setAttribute("aria-label", label);
+  sheet.dataset.keepSnapshot = "1";
   const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "button");
   again.type = close.type = "button"; again.onclick = () => window.print();
   const restore = () => close.focus();
@@ -1029,6 +1077,7 @@ function showPrintPreview(label, trigger, ...parts) {
   close.onclick = () => {
     document.removeEventListener("keydown", escape);
     window.removeEventListener?.("afterprint", restore);
+    restorePrintAddress();
     setModal(sheet, false);
     sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");
     if (trigger?.isConnected) trigger.focus();
@@ -1171,6 +1220,12 @@ function hashScreenRequest() {
   if (/^\d+$/.test(patient || "")) options.patient = Number(patient);
   const id = params.get("id");
   if (/^\d+$/.test(id || "")) options.id = Number(id);
+  const moduleScreen = raw?.includes(".");
+  if (moduleScreen && params.has("id") && !options.id ||
+      moduleScreen && options.patient && options.id && options.patient !== options.id ||
+      params.has("patient") && !options.patient && (moduleScreen || options.view === "register" || options.view === "unified")) {
+    options.invalidTarget = true;
+  }
   if (params.has("project")) {
     options.project = rememberedId();
     if (!options.project) options.invalidTarget = true;
@@ -1191,7 +1246,7 @@ function hashScreenRequest() {
 function navBadge(key) {
   const count = hc.navCounts[key];
   if (!count) return null;
-  const label = key === "today" ? `対応待ち ${count}` : `本日 ${count}件`;
+  const label = key === "today" ? `確認項目 ${count}件` : `本日 ${count}件`;
   const badge = el("span", ` ${label}`, "nav-badge");
   badge.dataset.count = String(count);
   badge.title = key === "today" ? label : `本日の訪問予定と実施の合計 ${count}件（中止を除く）`;
@@ -1714,7 +1769,7 @@ async function showPatientBoard() {
     if (note) cell.append(el("span", note));
     header.append(cell);
   };
-  column("患者", "対応待ち・次回訪問");
+  column("患者", "確認項目・次回訪問");
   for (const date of data.days) {
     const day = dayOf(date);
     column(`${day.getUTCMonth() + 1}/${day.getUTCDate()}`, `${WEEKDAYS[day.getUTCDay()]}曜`);
@@ -1738,6 +1793,10 @@ async function showPatientBoard() {
 }
 
 async function showPatientsScreen(options = {}) {
+  if (options.invalidTarget && hc.patientView !== "mcs") {
+    hc.patient = null;
+    return patientUnavailable("リンクを確認してください", "患者の指定を読み取れません。一覧から選び直してください。");
+  }
   if (hc.patientView === "unified") return options.patient == null ? showDirectory() : showHcPatient(options.patient);
   if (hc.patientView === "mcs") {
     if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
@@ -1781,7 +1840,7 @@ function setScreen(key, options = {}) {
       if (unlinked) unlinked.hidden = !hc.enabled;
     }
   }
-  if (key.includes(".") && options.id != null) hc.patient = options.id;
+  if (key.includes(".")) hc.patient = options.invalidTarget ? null : options.patient ?? options.id ?? hc.patient;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();
   if (key === "office") hc.officeSection = officeSection(options.section);
   ++state.patientRequest; ++hc.request; hcScreen(); state.project = null; closeDetail();

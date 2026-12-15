@@ -305,11 +305,34 @@ async function csrfPost(route, body, csrf, options) {
   const unknown = reply.ok ? data === null : !data?.error && reply.status >= 500;
   return {ok: reply.ok && !unknown, unknown, status: reply.status, data: data || {}};
 }
+// Browsers may include the address in a print footer. Keep the original route in memory only
+// while a document is open. Relative background requests still need the actual workspace.
+let printReturn = null;
+function workspaceRequest(path) {
+  return printReturn ? new URL(path, printReturn).href : path;
+}
+function concealPrintAddress() {
+  if (!globalThis.location?.href) return true;
+  try {
+    const original = new URL(location.href);
+    history.replaceState(null, "", "/");
+    printReturn = original;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function restorePrintAddress() {
+  if (!printReturn) return;
+  history.replaceState(null, "", printReturn.href);
+  printReturn = null;
+}
+
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.
 async function csrfPostRaw(route, body, csrf, {binary = false} = {}) {
   let reply;
   try {
-    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", redirect: "error",
+    reply = await fetch(workspaceRequest(route), {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", redirect: "error",
       headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf},
       body: binary ? body : JSON.stringify(body)});
   } catch {

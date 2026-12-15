@@ -167,12 +167,12 @@ def render(spec):
 
 
 # Flex emphasis: the patient heading bold and large, a post's time/sender
-# line small and grey, section rules as separators, and an urgent card's
+# line one size down in the client's text color, section rules, and an urgent card's
 # heading on a red band. client._valid_face_body allows exactly these.
 HEADING_STYLE = {"weight": "bold", "size": "lg"}
-META_STYLE = {"size": "xs", "color": "#888888"}
+META_STYLE = {"size": "sm"}
 BAND_STYLE = {"weight": "bold", "size": "lg", "color": "#FFFFFF"}
-URGENT_BAND = "#ED4245"
+URGENT_BAND = "#A32D29"
 SEPARATOR = {"type": "separator"}
 
 
@@ -185,7 +185,7 @@ BOLD_STYLE = {"weight": "bold"}
 
 def summary_flex(text):
     """One まとめ配信 message as Flex: the title large and bold, the counts, every post as its icon
-    and patient line in bold over the summary, the notes small and grey."""
+    and patient line in bold over the summary, and notes at body size."""
     import summary_markup
     nodes = []
     for row in summary_markup.parse(text):
@@ -197,7 +197,7 @@ def summary_flex(text):
             if row[4]:
                 nodes.append(_text_node(row[4]))
         else:
-            nodes.append(_text_node(row[1], META_STYLE if kind == "note" else None))
+            nodes.append(_text_node(row[1]))
     alt = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", summary_markup.plain(text)).split()) or "MCS"
     return {"type": "flex", "altText": alt[:399] + "…" if len(alt) > 400 else alt, "contents": {
         "type": "bubble", "body": {"type": "box", "layout": "vertical", "contents": nodes}}}

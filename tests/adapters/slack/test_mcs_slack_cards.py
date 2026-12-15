@@ -23,6 +23,7 @@ def test_render_keeps_body_private_and_preserves_buttons():
     # 確認 is a button; the other ordinary actions share one select,
     # all with the same durable tokens.
     ack, menu = actions[0]["elements"]
+    assert "自分の確認" in ack["accessibility_label"] and len(ack["accessibility_label"]) <= 75
     assert (ack["type"], ack["action_id"], ack["value"]) == ("button", "mcs:a:" + "c" * 32, "c" * 32)
     assert menu["type"] == "static_select"
     assert menu["action_id"] == "mcs:menu"

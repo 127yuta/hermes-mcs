@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import backlog_health
 import cloud_backlog_codes
+from cli_args import JapaneseArgumentParser
 import cloud_send_admission
 import mcs_queries
 import mcs_util
@@ -506,9 +507,10 @@ def _window(value):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = JapaneseArgumentParser(
         prog="mcs doctor pipelines",
-        description="4つの処理が直近の窓で進んでいるかを読取り専用で診断します（上限10秒、本番の処理を止めません）")
+        description="外部AI・ローカルAI・Jev・患者コンテキストの処理状況を診断します。"
+                    "読取り専用で、本番処理を止めずに最長10秒で確認します。")
     parser.add_argument("--window-min", type=_window, default=60.0,
                         help=f"診断する直近の分数（{WINDOW_MIN[0]}〜{WINDOW_MIN[1]}、既定60）")
     parser.add_argument("--json", action="store_true", help="結果を機械処理用のJSONで表示します")

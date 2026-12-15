@@ -51,7 +51,8 @@ NOTICE_BUDGET = 1900     # relayed text notice (one chat message)
 # candidate count's (design #13: 期限・予定・依頼は含めない)
 EXCLUDED_SIGNALS = frozenset({"request_overdue", "request_aging",
                               "rx_period_expiry", "rx_period_lapsed"})
-SCOPE_HELP = "全体 / 担当 / 職員:ID / 施設:名前 / facility:ID / unit:ID / home / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
+SCOPE_HELP = ("空白で条件を区切ります。例　担当 日数:3\n"
+              "全体、担当、職員:ID、患者:ID,ID、施設:名前、個人宅、施設ID:番号、ユニットID:番号、日数:1〜7")
 
 
 def settings(cfg) -> dict | None:
@@ -75,6 +76,9 @@ def settings(cfg) -> dict | None:
 _FULLWIDTH_NUM = str.maketrans("０１２３４５６７８９，", "0123456789,")
 
 
+_LEDGER_KEYS = {"施設id": "facility", "ユニットid": "unit"}
+
+
 def _scope_token(tok):
     cut = min((i for i in (tok.find(":"), tok.find("：")) if i >= 0), default=len(tok))
     # Normalize the key only; station names after the first colon stay as typed.
@@ -87,6 +91,7 @@ def parse_scope(text) -> dict | str:
     out = {"mine": False, "stations": [], "projects": [], "days": 1, "homecare": []}
     for tok in str(text or "").split():
         key, val = _scope_token(tok)
+        key = _LEDGER_KEYS.get(key, key)
         # only full-width digits and comma: NFKC would also turn ² into 2
         num = val.translate(_FULLWIDTH_NUM)
         if key in ("all", "全体") and not val:
@@ -94,7 +99,8 @@ def parse_scope(text) -> dict | str:
         if key in ("mine", "担当") and not val:
             out["mine"] = True
         elif key in ("station", "施設") and val:
-            out["stations"].append(val[:60])
+            # Station filters are substring matches. Cutting the name broadens the result.
+            out["stations"].append(val)
         elif key in ("home", "個人宅") and not val:
             out["homecare"].append("home")
         elif (key in ("facility", "unit") and num.isascii() and num.isdigit()
@@ -122,7 +128,7 @@ def parse_scope(text) -> dict | str:
         else:
             return f"絞込み不明: {tok[:40]}（{SCOPE_HELP}）"
     if len(out["homecare"]) > 1:
-        return "facility・unit・homeは1つだけ。"
+        return "施設ID、ユニットID、個人宅のうち、条件を1つだけ指定してください。"
     return out
 
 
@@ -134,7 +140,7 @@ def _scope_label(flt, name, meta=None) -> str:
     if flt.get("staff"):
         parts.append(f"職員ID {flt['staff']}の受け持ち")
     if flt["stations"]:
-        parts.append("施設 " + "・".join(plain_notice(s, 30)
+        parts.append("施設 " + "・".join(plain_notice(s, 30) + ("…" if len(s) > 30 else "")
                                          for s in flt["stations"]))
     if flt.get("homecare"):
         scope = flt["homecare"][0]
@@ -488,9 +494,10 @@ def build(db, cfg, since: float, until: float, flt=None, *,
         counts = bridge.get("counts") or {}
         summary += "\nまとめ配信: " + "・".join(
             f"{labels[key]} {counts[key]}" for key in labels if counts.get(key)) + "（詳細はまとめ配信）"
+    scope_note = "（閲覧範囲内）" if private and allowed is not None else ""
     containers = [
         {"type": "heading", "text": title},
-        {"type": "text", "text": f"対象: {_scope_label(flt, name, scope_meta)} {patients}人・{span}"
+        {"type": "text", "text": f"対象: {_scope_label(flt, name, scope_meta)} {patients}人{scope_note}・{span}"
                                  f"\n{summary}"}]
 
     line_projects = {}
@@ -849,7 +856,7 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     staff = _staff_details_for_actor(actor) if flt["mine"] else None
     effective_name = " ".join(str(name or "").split()) or (staff[1] if staff else "")
     if flt["mine"] and not effective_name:
-        return {"error": "担当絞込みには名前が必要。"}
+        return {"error": "担当で絞り込むには、担当者の名前を指定してください。"}
     now = time.time() if now is None else now
     shown: set = set()
     since, window_note = now - flt["days"] * DAY_S, None
@@ -954,11 +961,12 @@ def main(argv=None) -> int:
     from pathlib import Path
 
     from mcs_util import DB, load_config
-    ap = argparse.ArgumentParser(description="MCS summary (#31)")
-    ap.add_argument("--print", action="store_true", required=True)
-    ap.add_argument("--names", action="store_true")
-    ap.add_argument("--name", help="担当照合に使う名前（mine）")
-    ap.add_argument("scope", nargs="*")
+    ap = argparse.ArgumentParser(description="対象と期間を指定し、新着やタスクの集計を表示します。",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=SCOPE_HELP)
+    ap.add_argument("--print", action="store_true", required=True, help="保存済みの記録を読み取って集計する")
+    ap.add_argument("--names", action="store_true", help="結果に患者名を含める（通常は表示しません）")
+    ap.add_argument("--name", metavar="氏名", help="担当で絞り込むときに照合する名前")
+    ap.add_argument("scope", nargs="*", metavar="条件", help="省略すると全患者の直近24時間")
     args = ap.parse_args(argv)
     flt = parse_scope(" ".join(args.scope))
     if isinstance(flt, str):

@@ -3,6 +3,9 @@
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
 // Occupation-specific error wording lives here, not in the core screen.
 Object.assign(HC_ERRORS, {
+  already_provided: "提供の記録があります。提供日と方法を読み直してください。",
+  already_confirmed: "すでに確定済みです。最新の記録を確認してください。",
+  not_confirmed: "まだ確定していません。最新の記録を確認してください。",
   already_ended: "この期間はすでに終わっています。",
   pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
@@ -10,72 +13,29 @@ Object.assign(HC_ERRORS, {
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
-function carePlanForm(patientId, record, onSaved, revise = false) {
-  const form = el("form", null, "hc-form");
-  // 見直しの横並び（#795）: 前の版の内容と、処方の違い・前の版の後に入った訪問の記録の要点を隣に出す
-  if (revise && record) {
-    const panel = el("div", null, "hc-quiet careplan-review");
-    api("hc/pharmacy/care-plan-review", {id: record.plan_id}).then(data => {
-      if (!data) return;
-      const bits = [];
-      const diff = (data.prescription_diff || "").trim();
-      const diffHead = el("p"); diffHead.append(el("b", "処方の違い")); bits.push(diffHead);
-      for (const line of diff.split("\n").filter(Boolean)) bits.push(el("p", line));
-      const notes = (data.record_highlights || []);
-      const recHead = el("p"); recHead.append(el("b", "前の版の後に入った訪問の記録")); bits.push(recHead);
-      if (!notes.length) bits.push(el("p", "まだありません。"));
-      for (const note of notes) bits.push(el("p", `${note.summary}${note.status === "draft" ? "（下書き）" : ""}`));
-      panel.replaceChildren(...bits);
-    }).catch(() => {});
-    const wrap = el("details", null, "card");
-    wrap.append(el("summary", "前の版との違い"), panel);
-    form.append(wrap);
-  }
-  const FIELDS = [["disease", "病名", 200], ["policy", "薬学的管理の方針", 500], ["instructed_by", "指示した医師", 100],
-    ["instructed_on", "指示の日", "date"], ["instruction_note", "指示の内容", 500], ["consent_on", "同意の日", "date"],
-    ["consent_note", "同意の記録", 200], ["first_explanation_on", "最初の説明の日", "date"],
-    ["emergency_doc_on", "緊急時の文書の日", "date"], ["management", "管理の内容", 500], ["guidance", "指導の内容", 1000],
-    ["frequency", "頻度", 100], ["valid_from", "有効な期間の始まり", "date"]];
-  const inputs = {};
-  for (const [key, label, kind] of FIELDS) {
-    const wrap = el("label", null, "hc-field");
-    wrap.append(el("span", label));
-    let input;
-    if (kind === "date") {input = el("input"); input.type = "date";}
-    else {input = el("textarea"); input.rows = 2; input.maxLength = kind;}
-    if (record && record[key]) input.value = record[key];
-    inputs[key] = input;
-    wrap.append(input);
-    form.append(wrap);
-  }
-  const save = el("button", revise ? "見直しの版として保存する" : "保存する", "btn primary"); save.type = "button";
-  const state = el("span", "", "hc-quiet");
-  save.onclick = async () => {
-    const values = Object.fromEntries(FIELDS.map(([key]) => [key, inputs[key].value || ""]));
-    try {
-      if (revise) {
-        await hcPost("pharmacy/care-plan.revise", {id: record.plan_id, values, expected_version: record.version});
-      } else if (record) {
-        await hcPost("pharmacy/care-plan.update", {id: record.plan_id, values, expected_version: record.version});
-      } else {
-        await hcPost("pharmacy/care-plan.create", {values: {...values, patient_id: patientId}});
-      }
-      await onSaved();
-    } catch (error) {state.textContent = error.message;}
-  };
-  form.append(el("div", null, "hc-actions", save, state));
-  return form;
+function pharmacyFollowup(patientId, current, changed) {
+  const readRecords = () => api("hc/pharmacy/visit-records", {patient_id: patientId});
+  const reports = pharmacyReports(patientId, current, readRecords);
+  const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
+    changed?.();
+    reports.refresh();
+  });
+  return [visitRecords, reports.node];
 }
-
-hcScreens.register("pharmacy.episode", {
-  label: "訪問記録", order: 45, nav: true, available: () => hc.enabled,
+const EPISODE_TAB = {
+  key: "pharmacy.episode", label: "訪問記録",
+  render: (patientId, current) => el("div", null, "cards hc-episode", pharmacyFollowup(patientId, current)),
+};
+hcScreens.register(EPISODE_TAB.key, {
+  label: EPISODE_TAB.label, order: 45, nav: true, available: () => hc.enabled,
   listKind: "hc", usesPatientSheet: true,
   show(options) {
+    if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者の指定を読み取れません。一覧から選び直してください。");
     const patientId = options.patient ?? options.id ?? hc.patient;
-    if (patientId != null) return showHcPatient(patientId, "sheet");
+    if (patientId != null) return showHcPatient(patientId);
     shell.heading("訪問記録", "患者を選んでください");
     const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
-    const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open);
+    const hint = el("div", null, "hc-start"); hint.append(el("p", "患者を選ぶと、訪問の記録と医師・ケアマネジャーへの報告を開けます。", "hc-quiet"), open);
     hcMain(hint);
   }
 });
@@ -108,6 +68,7 @@ function pharmacyPart(title, current, read, render) {
 }
 
 hc.modules.pharmacy = {
+  get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
@@ -115,150 +76,9 @@ hc.modules.pharmacy = {
     const prescriptions = rxHistory(patientId, current, previsit.refresh);
     const requirements = pharmacyRequirements(patientId, current);
     const coverage = coveragePeriods(patientId, current, requirements.refresh);
-    const readRecords = () => api("hc/pharmacy/visit-records", {patient_id: patientId});
-    const initialRecords = readRecords();
-    let firstRead = true, refreshReports;
-    const visitRecords = pharmacyVisitRecords(patientId, current, () => {
-      if (!firstRead) return readRecords();
-      firstRead = false;
-      return initialRecords;
-    }, () => {previsit.refresh(); refreshReports?.();});
-    const reports = registerSection("医師・ケアマネジャーへの報告", async (box, reload, initial) => {
-      refreshReports = reload;
-      const [data, recordsData] = await Promise.all([
-        api("hc/pharmacy/reports", {patient_id: patientId}).catch(() => null),
-        (initial ? initialRecords : readRecords()).catch(() => null)]);
-      if (!current()) return;
-      if (!data) {box.replaceChildren(el("p", "報告の記録を読み込めませんでした。", "state-note")); return;}
-      const METHOD_LABELS = {hand: "手渡し", fax: "FAX", mail: "郵送", electronic: "電磁的方法", other: "その他"};
-      const rows = [];
-      const confirmedRecords = (recordsData?.records || []).filter(record => record.status === "confirmed");
-      for (const report of data.reports) {
-        const entry = el("div", null, "hc-absence"), head = el("div", null, "hc-inline");
-        head.append(el("span", `${report.recipient_kind === "physician" ? "医師" : "ケアマネジャー"}${report.recipient ? `: ${report.recipient}` : ""}`),
-                    el("span", report.provided_on ? `${dayLabel(report.provided_on)}に提供（${METHOD_LABELS[report.provided_method] || report.provided_method}）`
-                      : report.status === "confirmed" ? "確定・未提供" : "下書き", "hc-quiet"));
-        entry.append(head);
-        const actions = el("div", null, "hc-actions"), state = el("span", "", "hc-quiet");
-        if (report.status === "draft") {
-          const confirmButton = el("button", "確定する（薬剤師）", "btn"); confirmButton.type = "button";
-          confirmButton.onclick = async () => {
-            try {
-              await hcPost("pharmacy/report.confirm", {id: report.report_id, expected_version: report.version});
-              await reload();
-            } catch (error) {state.textContent = error.message;}
-          };
-          actions.append(confirmButton);
-        } else if (!report.provided_on) {
-          const print = el("button", "書面を開く", "text-button"); print.type = "button";
-          print.onclick = async () => {
-            const doc = await api("hc/pharmacy/report-document", {id: report.report_id}).catch(() => null);
-            if (!doc) {state.textContent = "書面を読み込めませんでした。"; return;}
-            const win = window.open("", "_blank");
-            if (win) {win.document.write(doc.document.html || doc.document); win.document.close();}
-          };
-          const provided = el("button", "提供したことを記録", "text-button"); provided.type = "button";
-          provided.onclick = async () => {
-            const method = prompt("方法を選んでください（1: 手渡し、2: FAX、3: 郵送、4: 電磁的方法、5: その他）", "2");
-            const methods = {1: "hand", 2: "fax", 3: "mail", 4: "electronic", 5: "other"};
-            if (!methods[method]) return;
-            const day = prompt("提供した日（YYYY-MM-DD）", siteToday());
-            if (!day) return;
-            try {
-              await hcPost("pharmacy/report.provided", {id: report.report_id, expected_version: report.version,
-                values: {provided_method: methods[method], provided_on: day}});
-              await reload();
-            } catch (error) {state.textContent = error.message;}
-          };
-          actions.append(print, provided);
-        }
-        entry.append(actions, state);
-        rows.push(entry);
-      }
-      if (confirmedRecords.length) {
-        const draftRow = el("div", null, "hc-inline");
-        const recordPicker = el("select");
-        recordPicker.append(el("option", "どの記録から作るか選ぶ", null, {value: ""}));
-        for (const record of confirmedRecords) {
-          const node = el("option", `記録 ${record.record_id}（${dayLabel((record.visit_date || "").slice(0, 10)) || ""}）`);
-          node.value = String(record.record_id); recordPicker.append(node);
-        }
-        const kindPicker = el("select");
-        kindPicker.append(el("option", "医師", null, {value: "physician"}), el("option", "ケアマネジャー", null, {value: "caremanager"}));
-        const recipientInput = el("input"); recipientInput.placeholder = "相手の名前・施設（100字まで）"; recipientInput.maxLength = 100;
-        const draftButton = el("button", "報告の下書きを作る", "btn"); draftButton.type = "button";
-        const state = el("span", "", "hc-quiet");
-        draftButton.onclick = async () => {
-          if (!recordPicker.value) {state.textContent = "記録を選んでください。"; return;}
-          try {
-            await hcPost("pharmacy/report.draft", {record_id: parseInt(recordPicker.value, 10), recipient_kind: kindPicker.value,
-              recipient: recipientInput.value});
-            await reload();
-          } catch (error) {state.textContent = error.message;}
-        };
-        draftRow.append(recordPicker, kindPicker, recipientInput, draftButton, state);
-        rows.push(el("h4", "新しい報告"), draftRow);
-      }
-      if (!rows.length) rows.push(el("p", "確定した訪問の記録から報告を作れます。提供の事実だけを記録し、送信は人が行います。", "state-note"));
-      box.replaceChildren(...rows);
-    });
-    const carePlans = registerSection("薬学的管理指導計画", async (box, reload) => {
-      const data = await api("hc/pharmacy/care-plans", {patient_id: patientId}).catch(() => null);
-      if (!current()) return;
-      if (!data) {box.replaceChildren(el("p", "計画の記録を読み込めませんでした。", "state-note")); return;}
-      const rows = [];
-      const materials = await api("hc/pharmacy/care-plan-materials", {patient: patientId}).catch(() => null);
-      if (materials && materials.materials) {
-        const bits = [];
-        if (!materials.materials.conditions.length) bits.push("病名: 未登録");
-        if (!materials.materials.prescriptions.length) bits.push("処方: 未登録");
-        if (!materials.materials.coverage) bits.push("保険: 未登録");
-        if (!materials.materials.pharmacists.length) bits.push("担当の薬剤師: 未登録");
-        if (bits.length) rows.push(el("p", `台帳にない材料があります（${bits.join("・")}）。空のままにし、推測では埋めません。`, "hc-quiet"));
-      }
-      for (const plan of data.plans || []) {
-        const entry = el("div", null, "hc-absence"), head = el("div", null, "hc-inline");
-        head.append(el("span", `${plan.valid_from ? dayLabel(plan.valid_from) : "期間の始まり 未入力"}から`),
-                    el("span", plan.status === "confirmed" ? "確定" : "下書き", plan.status === "confirmed" ? "hc-quiet" : "hc-caution"));
-        if (plan.disease) head.append(el("span", plan.disease, "hc-quiet"));
-        entry.append(head);
-        const bits = [["policy", "方針"], ["management", "管理"], ["guidance", "指導"], ["frequency", "頻度"]]
-          .filter(([key]) => plan[key]).map(([key, label]) => `${label}: ${plan[key]}`);
-        if (bits.length) entry.append(el("p", bits.join("。"), "hc-quiet"));
-        const actions = el("div", null, "hc-actions"), state = el("span", "", "hc-quiet");
-        if (plan.status === "draft") {
-          const editButton = el("button", "直す", "text-button"); editButton.type = "button";
-          editButton.onclick = () => entry.append(carePlanForm(patientId, plan, reload));
-          const confirmButton = el("button", "確定する（薬剤師）", "btn"); confirmButton.type = "button";
-          confirmButton.onclick = async () => {
-            if (!confirm("この計画を確定します。確定した版だけが書類として出せます。よろしいですか？")) return;
-            try {
-              await hcPost("pharmacy/care-plan.confirm", {id: plan.plan_id, expected_version: plan.version});
-              await reload();
-            } catch (error) {state.textContent = error.message;}
-          };
-          actions.append(editButton, confirmButton);
-        } else {
-          const reviseButton = el("button", "見直す", "text-button"); reviseButton.type = "button";
-          reviseButton.onclick = () => entry.append(carePlanForm(patientId, plan, reload, true));
-          actions.append(reviseButton);
-        }
-        const print = el("button", plan.status === "confirmed" ? "書面を出す" : "下書きの書面を出す", "text-button"); print.type = "button";
-        print.onclick = async () => {
-          try {
-            const doc = await hcPost("pharmacy/care-plan-document.issue", {patient: patientId, draft: plan.status !== "confirmed"});
-            const win = window.open("", "_blank");
-            if (win) {win.document.write(doc.document.html || doc.document); win.document.close();}
-          } catch (error) {state.textContent = error.message;}
-        };
-        actions.append(print);
-        entry.append(actions, state);
-        rows.push(entry);
-      }
-      if (!data.plans || !data.plans.length) rows.push(el("p", "計画はまだありません。確定は薬剤師だけができます。", "state-note"));
-      box.replaceChildren(...rows);
-    }, {label: "＋ 計画を作る", form: added => carePlanForm(patientId, null, added)});
-    return [previsit.node, prescriptions, coverage, requirements.node, visitRecords, reports, carePlans];
+    const notes = pharmacyFollowup(patientId, current, previsit.refresh);
+    const carePlans = pharmacyPlans(patientId, current);
+    return [previsit.node, prescriptions, coverage, requirements.node, ...notes, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {

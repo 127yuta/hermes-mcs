@@ -1088,14 +1088,20 @@ def command(args):
 
 
 def add_parsers(sub):
-    p = sub.add_parser("cloud-llm", help="外部AIの件数・費用を送信せずに試算、照会します")
-    actions = p.add_subparsers(dest="cloud_action", required=True)
-    for action in ("plan", "estimate", "log", "compare"):
-        q = actions.add_parser(action)
-        q.add_argument("--days", type=int, default=14)
-        q.add_argument("--since", help="日本時間の日付 YYYY-MM-DD")
+    p = sub.add_parser(
+        "cloud-llm", prog="mcs cloud-llm", help="外部AIの利用量・予算を確認し、費用を試算します",
+        description="外部AIの利用状況と費用を確認します。試算で外部AIへの送信は行いません。\n"
+                    "予算の確認と設定は mcs cloud-llm budget --help を参照してください。")
+    actions = p.add_subparsers(dest="cloud_action", required=True, metavar="操作")
+    for action, label in (("plan", "保存済みの情報から件数と費用を試算する"),
+                          ("estimate", "件数と費用を試算する（plan と同じ結果）"),
+                          ("log", "利用履歴を表示する"),
+                          ("compare", "ローカルAIと外部AIの比較結果を集計する")):
+        q = actions.add_parser(action, help=label, description=label)
+        q.add_argument("--days", type=int, default=14, help="集計する日数（既定14日）")
+        q.add_argument("--since", help="集計の開始日（日本時間の YYYY-MM-DD）")
         if action == "log":
-            q.add_argument("--project", type=int)
+            q.add_argument("--project", type=int, help="対象を絞り込むMCSプロジェクトID")
         q.set_defaults(fn=command)
     q = actions.add_parser("outstanding", help="未精算の外部AI利用記録を確認（送信しない）")
     q.add_argument("--full", action="store_true",
@@ -1134,10 +1140,15 @@ def add_parsers(sub):
                    help=f"上限の変更記録を新しい順にN件（1〜{cloud_budget_cli._LIMIT_HISTORY_MAX}）表示。記録はこの版以降の分割形式の保存だけ")
     q.set_defaults(fn=cloud_budget_cli.budget_command, cloud_action="budget")
     for action in ("stop", "resume"):
-        q = actions.add_parser(action, help="人の確認と記録を伴うクラウド処理の" + ("停止" if action == "stop" else "再開"))
-        q.add_argument("--confirm-human", action="store_true")
-        q.add_argument("--reason", required=True)
-        q.add_argument("--actor", default="local-human")
+        title = "外部AIへの送信を" + ("停止" if action == "stop" else "再開")
+        notice = "停止の操作には本人の確認と理由の記録が必要です。" if action == "stop" else (
+            "再開後は送信と費用が発生する場合があります。\n"
+            "DB復元後は同じ内容を再送する可能性があります。先に提供元の利用明細を確認してください。")
+        q = actions.add_parser(action, help=title + "（本人の確認と記録が必要）",
+                               description=title + "します。\n" + notice)
+        q.add_argument("--confirm-human", action="store_true", help="内容を確認した本人が実行時に指定します（必須）")
+        q.add_argument("--reason", required=True, help="実際に確認した理由。患者情報や認証情報は含めないでください")
+        q.add_argument("--actor", default="local-human", help="確認者の識別子（既定 local-human）")
         q.add_argument("--command-id", help="同じ操作を再試行する場合の承認記録UUID")
         q.set_defaults(fn=command, cloud_action=action)
     q = actions.add_parser("local-rebuild-plan", help="支払い済みで回答が保存されていない再抽出のうち、ローカルで作り直せる束を確認（送信・変更しない）")

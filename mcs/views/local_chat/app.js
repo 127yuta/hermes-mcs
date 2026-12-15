@@ -72,7 +72,7 @@ async function api(kind, values = {}) {
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await fetch(`api/${kind}?${params}`, {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
+  try {reply = await fetch(workspaceRequest(`api/${kind}?${params}`), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
   catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
@@ -117,7 +117,7 @@ async function generationProbe() {
   const headers = {};
   if (state.generation) headers["If-None-Match"] = `"${state.generation}"`;
   let reply;
-  try {reply = await fetch("api/generation", {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", headers});}
+  try {reply = await fetch(workspaceRequest("api/generation"), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", headers});}
   catch {throw new Error("generation_unavailable");}
   if (reply.status === 304) return null;
   const data = await reply.json().catch(() => null);
@@ -149,7 +149,7 @@ function snapshotEditing() {
 // decision. The small generation check can still run without requesting any rows.
 function readingSnapshot() {
   if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
-  if (document.querySelector?.(".round-screen, .context-records[open], .stamp-picker details[open], [data-keep-snapshot]")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .post-original[open], .stamp-picker details[open], [data-keep-snapshot]")) return true;
   if (globalThis.getSelection?.()?.isCollapsed === false) return true;
   const active = document.activeElement;
   if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
@@ -277,9 +277,10 @@ function patientList() {
   $("more-patients").hidden = !state.patientPage.cursor;
 }
 // The open patient survives 「更新」 (a page reload) through the address hash, not browser storage.
-function hashParams() {return new URLSearchParams((globalThis.location?.hash || "").replace(/^#/, ""));}
+function hashParams() {return new URLSearchParams((printReturn?.hash ?? globalThis.location?.hash ?? "").replace(/^#/, ""));}
 function writeHashParams(params) {
   const text = params.toString(), hash = text ? `#${text}` : "";
+  if (printReturn) {printReturn.hash = hash; return;}
   if (globalThis.history?.replaceState) {
     const base = `${globalThis.location?.pathname || ""}${globalThis.location?.search || ""}`;
     globalThis.history.replaceState(null, "", hash || base || "./");
@@ -314,7 +315,10 @@ async function rememberedPatient(id = rememberedId(), current = () => true) {
   return null;
 }
 function patientUnavailable(title, message, project = null) {
+  ++state.mainRequest; ++state.contextRequest;
   shell.heading(title, project == null ? "" : `ID ${project}`);
+  $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
+  $("timeline").replaceChildren(); $("panel-view").replaceChildren();
   $("panel-view").hidden = true;
   $("timeline-status").textContent = message;
   $("timeline-status").hidden = false;
@@ -590,7 +594,7 @@ function karteCard(karte) {
     : karte.comment || karte.state === "empty" ? "前回取得した内容を表示しています。" : ""), "state-note"));
   return box;
 }
-function post(row, detailed = false, room = null) {
+function post(row, detailed = false, room = null, {expandOriginal = detailed} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -604,12 +608,18 @@ function post(row, detailed = false, room = null) {
   if (reasons) {reasons.hidden = true; reasons.append(...urgencyDetail(row.urgency));}
   const marks = [...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency, reasons)];
   if (marks.length) {const box = el("span", null, "post-marks"); box.append(...marks); heading.append(box);}
-  const body = postBody(row);
   content.append(heading);
   if (reasons) content.append(reasons);
-  content.append(body);
+  const body = postBody(row);
+  const summarized = row.body_state !== "deleted" && (!row.summary_state || row.summary_state === "done") &&
+    row.summary_lines?.some(line => line.trim());
+  // Never hide an unsummarized post or the reasons its text is missing.
+  const original = summarized && row.body_text ?
+    el("details", null, "post-original", el("summary", `原文（${Array.from(row.body_text).length}字）`), body) : null;
+  if (original) original.open = expandOriginal;
+  if (summarized) content.append(postSummary(row, body, original));
+  content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
-  if (row.summary_lines?.length) content.append(postSummary(row, body, detailed));
   // One footer row: the actions on the post, then its record states as chips (shown in the detail too).
   const footer = el("div", null, "post-footer");
   if (!detailed) {
@@ -635,7 +645,7 @@ function post(row, detailed = false, room = null) {
   for (const item of confirmationChips(row)) footer.append(item);
   if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
-  if (!row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
+  if (row.body_text && !row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
   if (row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
@@ -744,16 +754,23 @@ const stampIncomplete = {test: line => new RegExp(`^スタンプ ${acquisitionLa
 const ZONE_TONE = {urgent: "urgent", headline: "head", action: "act", conditional: "act", hearsay: "aside", others: "aside", unverified: "aside"};
 // The two request zones are a bare mark in the chat card's lines; the screen has room to name them.
 const ZONE_NAME = {action: "依頼", conditional: "条件つき"};
-// The collapsible summary of one post. With zones, its heading counts each zone's items (so a closed summary still says
-// what the post holds) and an item that quotes the post is a button that marks those words in the post's own text.
-function postSummary(row, body, open) {
-  const box = el("details", null, "post-summary"), head = el("summary", "記録の要約");
-  box.open = open;
+// The same summary leads the room, the linked patient timeline, and the post detail.
+function postSummary(row, body, original) {
+  const box = el("div", null, "post-summary"), head = el("div", "記録の要約", "post-summary-head");
   box.append(head);
   const zones = row.summary_zones || [];
-  if (!zones.length) {for (const line of row.summary_lines) box.append(el("p", line)); return box;}
+  if (!zones.some(zone => zone.items?.some(item => item.text?.trim()))) {
+    for (const line of row.summary_lines) box.append(el("p", line));
+    return box;
+  }
   const legend = el("span", null, "zone-legend");
   let picked = null;
+  if (original) original.ontoggle = () => {
+    if (original.open || !picked) return;
+    picked.setAttribute("aria-pressed", "false");
+    picked = null;
+    markBody(body, row.body_text, []);
+  };
   for (const zone of zones) {
     if (zone.key === "unverified" && box.children.length > 1) box.append(el("hr", null, "summary-rule"));
     const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
@@ -762,14 +779,18 @@ function postSummary(row, body, open) {
       line.append(el("span", ZONE_NAME[zone.key] ? `${zone.label} ${ZONE_NAME[zone.key]}` : zone.label, "zone-label"));
     }
     for (const item of zone.items) {
-      if (!item.spans.length) {items.append(el("span", item.text, "zone-item")); continue;}
+      if (!original || !item.spans?.length) {items.append(el("span", item.text, "zone-item")); continue;}
       const button = el("button", item.text, "zone-item zone-source");
       button.type = "button";
       button.setAttribute("aria-pressed", "false");
+      button.title = "原文の該当箇所を表示";
+      button.setAttribute("aria-label", `${item.text}（原文の該当箇所を表示）`);
       button.onclick = () => {
+        const wasOpen = original.open;
+        original.open = true;
         // one item at a time; pressing the marked item again clears the marks
         if (picked) picked.setAttribute("aria-pressed", "false");
-        picked = picked === button ? null : button;
+        picked = wasOpen && picked === button ? null : button;
         if (picked) picked.setAttribute("aria-pressed", "true");
         markBody(body, row.body_text, picked ? item.spans : []);
       };
@@ -779,7 +800,7 @@ function postSummary(row, body, open) {
     line.append(items);
     box.append(line);
   }
-  head.append(legend);
+  if (legend.children.length) head.append(legend);
   return box;
 }
 // Redraws the post's text with the given [start, end) ranges marked; the text itself never changes.

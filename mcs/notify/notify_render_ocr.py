@@ -75,10 +75,13 @@ def _ocr_analysis_label(record, *, legacy=False):
     return f'🖥 {local_label}'
 
 
-def original_post_text(db, mid, message, *, concise=False):
+def original_post_text(db, mid, message, *, concise=False, include_attachments=True):
     """Keep the chat body intact and append separately labelled attachment text."""
     body = message["body_text"] or ("（本文なし）" if message["body_state"] in (None, "full")
                                     else "（本文未取得）")
+    # The patient timeline shows attachment OCR separately on demand, after its own access check.
+    if not include_attachments:
+        return body
     records = attachment_ocr_records(db, mid)
     if not records:
         return body

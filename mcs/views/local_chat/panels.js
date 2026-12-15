@@ -320,7 +320,7 @@ async function senderMatches(project, query) {
   let cursor = null;
   const page = async () => {
     const data = await api("senders", {project, q: query, cursor});
-    list.append(...data.items.map(row => post(row)));
+    list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));
     cursor = data.next_cursor; more.hidden = !cursor;
     return data.items.length;
   };

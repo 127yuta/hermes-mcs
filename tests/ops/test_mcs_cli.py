@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 
 import pytest
 
@@ -125,11 +126,22 @@ def test_every_setup_subcommand_is_routable(pinned, monkeypatch, name):
     ["update", "apply", "--install-arg=--no-services"],
     ["update", "plan", "--to", "HEAD;echo unsafe"],
     ["update", "rollback", "--to", "v1.2.0"],
+    ["update", "status", "--to", "v1.2.0"],
+    ["update", "status", "--reinstall"],
+    ["update", "status", "--no-fetch"],
 ])
 def test_invalid_arguments_exit_two(pinned, argv):
     with pytest.raises(SystemExit) as result:
         mcs_cli.main(argv)
     assert result.value.code == 2
+
+
+def test_update_status_reads_existing_journal_without_planning_or_applying(pinned, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mcs_cli, "load_config", lambda: pytest.fail("must not plan or fetch"))
+    monkeypatch.setattr(mcs_cli.os, "execv", lambda exe, argv: calls.append((exe, argv)))
+    mcs_cli.main(["update", "status"])
+    assert calls == [(sys.executable, [sys.executable, str(ROOT / "mcs/ops/mcs_update.py"), "status"])]
 
 
 @pytest.mark.parametrize("phase", ["apply", "rollback"])
@@ -311,6 +323,7 @@ def test_drug_subcommand_routes_literal_arguments_without_setup_or_db(pinned, mo
 @pytest.mark.parametrize("arguments", [
     ["drug", "search", "架空名;$(touch NEVER)", "--limit", "1", "--json"],
     # The shell launcher forwards these commands literally; only the fake interpreter runs.
+    ["cloud-llm", "budget", "--help"],
     ["diagnostics", "status", "--state-root", "/synthetic/private;$(touch NEVER)"],
     ["telemetry", "status", "--state-root", "/synthetic/private;$(touch NEVER)"],
 ])
@@ -352,6 +365,66 @@ def test_bootstrap_missing_python_keeps_established_runtime_for_recovery(tmp_pat
     assert "実行に必要なPythonが見つかりません" in output
     assert "担当者に復旧を依頼" in output
     assert "venv.broken" not in output and "退避手順" not in output
+
+
+def _help(capsys, *arguments):
+    with pytest.raises(SystemExit) as result:
+        mcs_cli.main([*arguments, "--help"])
+    assert result.value.code == 0
+    captured = capsys.readouterr()
+    assert not captured.err
+    assert captured.out.startswith("使い方: mcs ")
+    assert "mcs_cli.py" not in captured.out
+    return captured.out
+
+
+@pytest.mark.parametrize("columns", [40, 80])
+def test_help_fits_japanese_terminals_and_keeps_registration_examples(pinned, monkeypatch, capsys, columns):
+    monkeypatch.setenv("COLUMNS", str(columns))
+    pages = {cmd: _help(capsys, *cmd.split()) for cmd in (
+        "", "setup", "setup init", "setup remote-enroll", "doctor pipelines", "drug",
+        "cloud-llm providers", "settings", "support", "inventory", "telemetry", "diagnostics")}
+    for output in pages.values():
+        for line in output.splitlines():
+            assert sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in line) <= columns, line
+    assert all(name in pages["setup"] for name in mcs_setup.subcommands())
+    assert "mcs setup remote --url" in pages["setup"]
+    assert "mcs setup remote-enroll --me --qr" in pages["setup remote-enroll"]
+    assert "export MCS_SETUP_PASSWORD" in pages["setup init"]
+    assert "export MCS_SETUP_PASSWORD" not in pages["setup"]
+
+
+def test_connection_help_separates_local_status_from_central_queries(pinned, capsys):
+    for cmd in ("connect", "connection", "disconnect", "rotate-key"):
+        output = _help(capsys, cmd)
+        assert output.startswith(f"使い方: mcs {cmd} ")
+        assert ("--provision-status" in output) == (cmd == "connection")
+        assert ("--customer" in output) == (cmd == "connect")
+        assert ("--import-provision" in output) == (cmd == "connect")
+        if cmd == "disconnect":
+            assert "mcs support stop" in output
+        if cmd == "connection":
+            assert "中央には問い合わせません" in output
+
+
+@pytest.mark.parametrize("args, hint", [
+    (["synthetic-private"], "操作名"),
+    (["setup", "--password", "synthetic-private"], "認識"),
+    (["setup", "remote-enroll", "--staff-id", "synthetic-private"], "--staff-id"),
+    (["doctor", "--probe", "synthetic-private"], "--probe"),
+    (["connection", "--reason", "synthetic-private"], "--reason"),
+    (["drug", "lookup", "synthetic-private", "--limit", "synthetic-private"], "--limit"),
+    (["settings", "plan", "--local-screen", "synthetic-private"], "--local-screen"),
+    (["cloud-llm", "log", "--project", "synthetic-private"], "--project"),
+])
+def test_command_error_points_to_help_without_repeating_values(pinned, capsys, args, hint):
+    with pytest.raises(SystemExit) as result:
+        mcs_cli.main(args)
+    assert result.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "synthetic-private" not in captured.err
+    assert "--help" in captured.err and hint in captured.err
 
 
 def test_cli_update_help_is_japanese(pinned, capsys):

@@ -90,6 +90,10 @@ function rxRestore(rx, reload) {
   return actions.box;
 }
 
+function rxComparisonLabel(other) {
+  return other ? [other.issued_on, other.institution, other.department,
+    `処方ID ${other.prescription_id}`].filter(Boolean).join(" ・ ") : "比べる前回の処方はありません。";
+}
 function rxLineLabel(line, i) {
   return [`${i + 1}行目　${line.drug_name}`, line.dose, line.usage, line.days ? `${line.days}日分` : ""].filter(Boolean).join(" ・ ");
 }
@@ -125,10 +129,8 @@ function rxCopyButtons(rx, reload) {
       const fields = [patientRef(info.patient), ...rxIdentity(rx).slice(1, 3)];
       if (rx.voided_at) fields.push(["状態", `取消し済み（${RX_VOID_KINDS[rx.void_kind]}）`]);
       if (format === "diff") {
-        const other = info.previous;
         fields.push(["対象", "前回との違い（薬剤名・用量・用法・日数）"],
-          ["比較する処方", other ? [dayLabel(other.issued_on), other.institution, other.department,
-            `処方ID ${other.prescription_id}`].filter(Boolean).join(" ・ ") : "比べる前回の処方はありません。"]);
+          ["比較する処方", rxComparisonLabel(info.previous)]);
       } else if (format === "full") {
         fields.push(["対象", `処方全体（薬剤${rx.lines.length}件）`], ["処方のメモ", rx.note]);
       } else fields.push(["対象", rxLineLabel(rx.lines[index], index)]);

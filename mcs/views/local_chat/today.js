@@ -624,7 +624,7 @@ async function showToday({focusRound = false} = {}) {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
-  const heading = el("h3", "MCSの対応待ち");
+  const heading = el("h3", "MCSの確認項目");
   const toolbar = el("div", null, "today-toolbar", heading);
   const controls = el("div", null, "today-controls");
   host.append(queue);
@@ -638,7 +638,7 @@ async function showToday({focusRound = false} = {}) {
   filter.value = hc.todayKind || "";
   filter.onchange = () => {hc.todayKind = filter.value; showToday();};
   filter.id = "followup-filter";
-  filter.setAttribute("aria-label", "対応待ちの種類");
+  filter.setAttribute("aria-label", "確認項目の種類");
   toolbar.append(el("label", null, "today-filter", el("span", "種類"), filter));
   const carry = el("section", null, "hc-card-list");
   queue.append(carry);
@@ -691,7 +691,7 @@ async function showToday({focusRound = false} = {}) {
     host.append(notices);
   }
   const list = el("div", null, "hc-card-list today-items");
-  const loading = el("p", "対応待ちを読み込んでいます…", "hc-quiet", {role: "status"});
+  const loading = el("p", "確認項目を読み込んでいます…", "hc-quiet", {role: "status"});
   queue.append(loading, list);
   const missingRecords = new Set();
   function missing(key, text) {
@@ -812,8 +812,8 @@ async function showToday({focusRound = false} = {}) {
     paged = Boolean(data.next_cursor);
     updateRound();
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
-    if (!cursor && data.computed === false) list.append(el("p", "対応待ちはまだ集計されていません。次の更新の後に表示されます。", "empty"));
-    else if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
+    if (!cursor && data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
+    else if (!cursor && !data.items.length) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
       const more = el("button", "さらに表示", "button");
       more.onclick = async () => {
@@ -854,7 +854,7 @@ async function showToday({focusRound = false} = {}) {
   queue.append(uncounted);
 
   try {await load();}
-  catch (error) {list.replaceChildren(readProblem("対応待ちを読み込めませんでした。", error, showToday));}
+  catch (error) {list.replaceChildren(readProblem("確認項目を読み込めませんでした。", error, showToday));}
   finally {loading.remove();}
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {
     (roundStart.disabled || roundStart.hidden ? filter : roundStart).focus();

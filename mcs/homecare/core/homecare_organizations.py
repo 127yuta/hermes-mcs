@@ -42,6 +42,8 @@ def create_tx(db, values, *, actor):
     row = _clean_org(values)
     if row["facility_id"] is not None:
         _exists(db, "SELECT 1 FROM facilities WHERE facility_id=?", row["facility_id"])
+        if db.execute("SELECT 1 FROM organizations WHERE facility_id=?", (row["facility_id"],)).fetchone():
+            raise records.InvalidFields(["facility_id"])
     now = time.time()
     cursor = db.execute(
         "INSERT INTO organizations(name,kana,kind,phone,fax,address,note,facility_id,created_at,updated_at) "
@@ -61,6 +63,13 @@ def create(db, values, *, actor):
 def list_all(db, *, include_inactive=False):
     rows = db.execute("SELECT * FROM organizations WHERE active=1 OR ? ORDER BY kana,name", (1 if include_inactive else 0,))
     return [dict(row) for row in rows]
+
+
+def available_facilities(db):
+    """Offer only facility references without a directory entry, without loading contacts or residents."""
+    return [dict(row) for row in db.execute(
+        "SELECT f.facility_id,f.name FROM facilities f WHERE NOT EXISTS "
+        "(SELECT 1 FROM organizations o WHERE o.facility_id=f.facility_id) ORDER BY f.name,f.facility_id")]
 
 
 def contacts_of(db, organization_id):
@@ -163,7 +172,7 @@ def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
 
 
 def of_patient(db, patient_id):
-    """One patient's current organizational relations with the organization and contact rows joined."""
+    """All of one patient's relations, including scheduled starts and ended periods."""
     rows = []
     for row in db.execute(
             "SELECT l.*,o.name AS organization_name,o.kind AS organization_kind,o.phone AS organization_phone "
@@ -180,7 +189,7 @@ def of_patient(db, patient_id):
 
 
 def patients_of(db, organization_id):
-    """The organization's current patients — ended relations are not listed."""
+    """Patients whose relation has no recorded end date, independent of today's date."""
     return [dict(row) for row in db.execute(
         "SELECT l.link_id,l.relation,p.patient_id,p.name FROM patient_organizations l JOIN patients p USING(patient_id) "
         "WHERE l.organization_id=? AND l.ended_on IS NULL ORDER BY p.name", (organization_id,))]

@@ -1,7 +1,9 @@
 """関係する事業所: 台帳・担当者・患者との関係、期間の重複、終了 — 完全合成。"""
 import pytest
 
+import homecare_api
 import homecare_catalog
+import homecare_facilities
 import homecare_organizations as organizations
 import homecare_records
 import homecare_store
@@ -16,6 +18,38 @@ def world(tmp_path):
     pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     yield db, actor, pid
     db.close()
+
+
+def test_picker_does_not_request_other_patients_or_reuse_facility_rows(world, monkeypatch):
+    db, actor, pid = world
+    facility = homecare_facilities.create_facility(db, {"name": "合成 施設"}, actor=actor)
+    fid = facility["facility_id"]
+
+    def read(route, **params):
+        return homecare_api.read(db, route, params, registry=REGISTRY, mcs_patients=list)
+
+    def unexpected(*args):
+        raise AssertionError("contact picker tried to list other patients")
+
+    assert read("organizations") == {"items": []}
+    picker = read("organizations", picker="1")
+    assert picker["facilities"] == [{"facility_id": fid, "name": "合成 施設"}]
+    assert picker["relations"] == organizations.RELATIONS and picker["kinds"] == organizations.KINDS
+    values = {"kind": "other", "facility_id": fid, "name": facility["name"]}
+    org = organizations.create(db, values, actor=actor)
+    oid = org["organization_id"]
+    assert read("organizations", picker="1")["facilities"] == []
+    with pytest.raises(homecare_records.InvalidFields):
+        organizations.create(db, values, actor=actor)
+    assert len(organizations.list_all(db)) == 1
+    with homecare_store.transaction(db):
+        contact = organizations.add_contact_tx(db, {"organization_id": oid, "name": "合成 職員"}, actor=actor)
+        organizations.link_tx(db, {"patient_id": pid, "organization_id": oid, "relation": "other",
+                                    "started_on": "2026-01-01"}, actor=actor)
+    assert read("organization", id=str(oid))["patients"][0]["patient_id"] == pid
+    monkeypatch.setattr(organizations, "patients_of", unexpected)
+    details = read("organization", id=str(oid), contacts_only="1")
+    assert set(details) == {"contacts"} and details["contacts"][0]["contact_id"] == contact["contact_id"]
 
 
 def test_create_link_end(world):

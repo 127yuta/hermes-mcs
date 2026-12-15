@@ -65,11 +65,10 @@ ERR_JA = {
     "stamp_receipt_invalid": "承認の記録を確認できないため送信しませんでした。",
 }
 # a dispatch exception may land before or after the commit: say neither
-CRASH_TEXT = ("処理中にエラーが発生しました。最新のカードで結果を確認してからやり直してください。"
-              "続く場合は管理者に連絡してください。")
-UNKNOWN_ERROR_TEXT = "この操作は完了できませんでした。最新のカードからやり直してください。"
-
-
+CRASH_TEXT = ("処理中にエラーが起きました。すでに反映された可能性があります。"
+              "続けて押さず、最新のカードや一覧で確認してください。結果が分からない場合は管理者に連絡してください。")
+UNKNOWN_ERROR_TEXT = "操作結果を確認できません。続けて押さず、最新のカードや一覧を確認してください。"
+UNCERTAIN_TEXT = "受付結果を確認できませんでした。もう一度押さず、結果の通知や最新のカードを確認してください。"
 RECEIPT_TEXT = "受け付けました。結果は反映後に表示されます。"
 # Admission is not completion: only a fresh MCS readback says confirmed.
 STAMP_STATE_TEXT = {
@@ -95,6 +94,10 @@ def _applied_text(result: dict) -> str:
         return STAMP_STATE_TEXT.get(result.get("stamp_state"), STAMP_STATE_TEXT["queued"])
     if result.get("field"):
         return "誤りの報告を記録しました。"
+    # A handling record can also carry a signal key. Only a dismissal dismisses it.
+    if result.get("external_handling_artifact_id"):
+        channel = dict(forms.HANDLED_OUTSIDE_CHANNELS).get(result.get("channel"))
+        return f"{channel}での対応を記録しました。" if channel and result["channel"] != "other" else "MCSの外での対応を記録しました。"
     if result.get("signal_key"):
         return "候補を却下しました。"
     if type(rid) is int:     # notification receipts carry a uuid request_id
@@ -114,7 +117,7 @@ def ja(result: dict | None) -> str:
     if _obsolete_stamp_refusal(result):
         return ""
     if not result:
-        return "結果を取得できませんでした（処理中の可能性があります）。"
+        return "結果をまだ確認できません。処理中の可能性があるため、続けて押さず、最新のカードを確認してください。"
     if result.get("stamp_state") == "rejected":
         # The runner's rejection code says why; an unknown code keeps the generic line.
         reason = result.get("stamp_error") or result.get("error")
@@ -213,6 +216,11 @@ def _answer_chunks(value: str, notice: str = LONG_NOTICE) -> list:
     chunks = chunks[:BODY_MAX_CHUNKS]
     chunks[-1] = chunks[-1][:BODY_CHUNK - len(notice)] + notice
     return chunks
+
+
+def digest_messages(value: str) -> list:
+    """The same budget and recovery hint for command and button summaries."""
+    return _answer_chunks(value, DIGEST_LONG_NOTICE)
 
 
 def _literal(value: str, plain: bool) -> str:
@@ -341,8 +349,7 @@ def view_answer(result: dict | None, allowed,
     if action == "digest" and isinstance(result.get("text"), str):
         # rendered by the runner from the shared display model in this
         # card's transport dialect (notify_render.parts_text)
-        return [(m, None) for m in _answer_chunks(result["text"],
-                                                  DIGEST_LONG_NOTICE)]
+        return [(m, None) for m in digest_messages(result["text"])]
     if action in ("body", "summary") and result.get("body"):
         return [(m, None) for m in body_messages(result, plain=plain)]
     if action == "tasks":
@@ -417,10 +424,8 @@ def preview_text(action: str, payload: dict, markdown: bool, target: str | None 
                 "あなたの名前と理由を記録します。" + CONFIRM_TTL_NOTE)
     out = (f"{bold}確認 — タスク作成{bold}\n" + about
            + f"内容: {lit(payload['title'])}")
-    if payload.get("assignee"):
-        out += f"\n担当: {lit(payload['assignee'])}"
-    if payload.get("due_date"):
-        out += f"\n期限: {payload['due_date']}"
+    out += f"\n担当: {lit(payload.get('assignee') or '指定なし')}"
+    out += f"\n期限: {payload.get('due_date') or '指定なし'}"
     return (out + f"\n理由: {lit(payload['reason'])}\n"
             "確定すると、この投稿にタスクを作成し、あなたの名前と理由を記録します。"
             + CONFIRM_TTL_NOTE)
