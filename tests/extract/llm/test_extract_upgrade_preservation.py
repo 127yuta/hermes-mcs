@@ -520,7 +520,8 @@ _REVIEWED_NOT_DECIDING = frozenset({
     "mcs_util", "mcs_queries", "stats_math", "inference_dependency_loss", "drug_map",
     "cloud_inference", "cloud_policy", "cloud_profile_contract", "extract_llm_call_context", "extract_llm_proofs",
     "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance", "local_llm",
-    "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time", "llm_retry"})
+    "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time", "llm_retry",
+    "patient_context_scan_snapshot"})
 
 
 def test_a_new_import_in_the_deciding_code_must_be_classified():

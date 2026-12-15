@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストの既定モデルを両提供元とも安価なモデルに変更",
+  "summary": "クラウドLLMで患者コンテキストを通常生成するときの既定profileを、Anthropicは haiku-medium（claude-haiku-5-5、推論medium）、OpenAIは luna-medium（gpt-6-luna、推論medium）に変更します。正式な品質確認で不合格になったときの修復（quality_repair）は上位モデル（sonnet-high・sol62-high）を維持します。再抽出・意味解析（backlog）と費用上限は変わりません。",
+  "upgrade": "承認済み（fact_source=canonical）の環境は候補指紋が変わるため、意味解析の再開に承認更新が必要です。shadow・意味解析未使用の環境は追加操作不要ですが、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。Anthropic は patient_context の profile 未指定なら cloud_llm.model 明示有無にかかわらず sonnet-high→haiku-medium へ変わり、OpenAI は profile・model 両方未指定の環境だけ sol62-medium→luna-medium へ変わります（明示モデルや profile は保持）。上位モデルは `cloud-llm providers --anthropic-patient-context-profile sonnet-high` 等で指定できます。",
+  "details": [
+    "Anthropicの既定profile（DEFAULT_PROFILES）で patient_context を sonnet-high から haiku-medium へ変更した（backlog は haiku-medium、quality_repair は sonnet-high のまま）。",
+    "OpenAIの既定profile（DEFAULT_PROFILES）で patient_context を sol62-medium から luna-medium へ変更した（backlog は luna-medium、quality_repair は sol62-high のまま）。",
+    "上位モデルのprofile定義（sonnet-high・sol62-medium・sol62-high・sol-medium・sol-high）と料金定義はそのまま残し、明示設定から引き続き選択できる。"
+  ],
+  "refs": [
+    "mcs/llm/providers/anthropic_client.py",
+    "mcs/llm/providers/openai_client.py",
+    "docs/guides/CLOUD_LLM.md"
+  ]
+}
