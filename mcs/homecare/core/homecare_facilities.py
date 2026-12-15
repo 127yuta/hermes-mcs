@@ -1,5 +1,6 @@
 """施設・ユニット・入居期間と施設の連絡先の台帳操作を監査つきで提供する。"""
 import re
+import string
 import time
 
 import homecare_store
@@ -259,7 +260,7 @@ def _prefix(strings):
     for text in strings[1:]:
         while prefix and not text.startswith(prefix):
             prefix = prefix[:-1]
-    return prefix.rstrip(" -‐—−/・0123456789０１２３４５６７８９")
+    return prefix.rstrip(" -‐—−/・０１２３４５６７８９" + string.digits)
 
 
 def candidates(db):
