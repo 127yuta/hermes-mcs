@@ -155,7 +155,10 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
         {ch for (tr, ch) in chat_destination.route_identities(notify) if tr == "slack"}
         if notify.get("interactive") == "slack" else set()
     )
-    standalone = mcs_runtime.mode(cfg) == "standalone"
+    try:
+        standalone = mcs_runtime.mode(cfg) == "standalone"
+    except ValueError:
+        standalone = False
     path = os.path.join(home, "data", "slack_state", "channel_kinds.json")
     try:
         record = read_json_nofollow(path, 65536)

@@ -52,6 +52,10 @@ def test_setup_warning_reports_hold_only_for_card_or_standalone_patient_channels
     assert any("C0EXTTEXT" in w and "テキスト通知は自動では保留されません" in w for w in text_warnings)
     assert all("送信を保留中" not in w for w in text_warnings)
 
+    bad_mode = {"runtime_mode": "invalid_typo", "notify_target": "slack:C0EXTTEXT"}
+    bad_mode_warnings = setup_check_warnings._slack_channel_warnings(bad_mode, home=tmp_path)
+    assert any("C0EXTTEXT" in w and "テキスト通知は自動では保留されません" in w for w in bad_mode_warnings)
+
 
 def test_setup_warning_missing_or_stale_record_never_means_ok(tmp_path):
     missing = setup_check_warnings._slack_channel_warnings(_cfg(), home=tmp_path)
