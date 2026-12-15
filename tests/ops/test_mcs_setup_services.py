@@ -427,7 +427,11 @@ def test_services_gateway_supervised_is_noop(monkeypatch, tmp_path):
         lambda path=None, **kw: _previous_service_load_config_1452(path) if path else
         {"notify": {"interactive": "discord"}})
 
+    run_service_command = mcs_setup.subprocess.run
+
     def fake_run(argv, **kw):
+        if argv != ["/x/hermes", "gateway", "status"]:
+            return run_service_command(argv, **kw)
         calls.append(list(argv))
         return SimpleNamespace(
             returncode=0,

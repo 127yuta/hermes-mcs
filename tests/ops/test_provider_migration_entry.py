@@ -2,6 +2,7 @@
 from ops_testkit import patch_lifecycle_lookup
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -59,7 +60,11 @@ def legacy_checkout(tmp_path_factory):
 
 @pytest.fixture
 def legacy_entry(tmp_path, monkeypatch, legacy_checkout):
-    template, previous, target = legacy_checkout
+    return _legacy_entry(tmp_path, monkeypatch, legacy_checkout)
+
+
+def _legacy_entry(tmp_path, monkeypatch, checkout):
+    template, previous, target = checkout
     repo = tmp_path / 'checkout'
     shutil.copytree(template, repo)
     runtime = tmp_path / 'runtime'
@@ -822,23 +827,12 @@ def test_forward_recovery_rejects_active_release_owner(legacy_entry):
     assert not (legacy_entry['data'] / '.provider-settings-authority.json').exists()
 
 
-@pytest.mark.parametrize('child_case', ['success', 'v2_options', 'mode_selected_changed', 'mode_selected_unknown'])
-def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_entry, tmp_path, monkeypatch, child_case):
-    """Keep the parent/child FD path real; redirect only child argv to stub effects."""
-    import importlib.util
-    import shutil
-    import local_backup
-    import mcs_util
-    import update_apply
-
-    repo, runtime, data = legacy_entry['repo'], legacy_entry['runtime'], legacy_entry['data']
-    if child_case == 'v2_options':
-        config = runtime / 'config.json'
-        config.write_text(json.dumps({**legacy_entry['config'], 'install_args': ['--no-llm']}))
-        _previous_split(legacy_entry)
-        options = data / 'install_options.json'
-        options.write_text(json.dumps({'v': 1, 'install_args': ['--no-llm']}))
-        options.chmod(0o600)
+@pytest.fixture(scope='module')
+def extracted_candidate(legacy_checkout, tmp_path_factory):
+    template, previous, _ = legacy_checkout
+    root = tmp_path_factory.mktemp('extracted-candidate')
+    repo = root / 'checkout'
+    shutil.copytree(template, repo)
     # Construct a synthetic installed tree and copy only tracked development source.
     tracked = subprocess.run(['/usr/bin/git', '-C', str(_SOURCE), 'ls-files', '-z', '--', 'mcs/'],
                              check=True, capture_output=True).stdout.split(b'\0')
@@ -854,20 +848,43 @@ def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(legacy_
     _git(repo, 'add', '.')
     _git(repo, 'commit', '-qm', 'synthetic target updater source')
     target = _git(repo, 'rev-parse', 'HEAD')
-    previous = legacy_entry['previous']
     _git(repo, 'checkout', '--detach', '-q', previous)
-    update_journal.save_state(data / 'update_state.json', update_journal.default_state())
-    legacy_entry['marker'].unlink()
 
     # Use the exact candidate extraction routine that launches the target updater.
     spec = importlib.util.spec_from_file_location('synthetic_mcs_upgrade', _SOURCE / 'scripts/mcs_upgrade.py')
     launcher = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launcher)
-    extracted = tmp_path / 'extracted-target'
+    extracted = root / 'extracted-target'
     extracted.mkdir(mode=0o700)
     launcher.extract(str(repo), target, str(extracted), local_candidate=True)
     extracted_updater = extracted / 'mcs/ops/mcs_update.py'
     assert extracted_updater.read_bytes() == (_SOURCE / 'mcs/ops/mcs_update.py').read_bytes()
+    return (repo, previous, target), extracted
+
+
+@pytest.mark.parametrize('child_case', ['success', 'v2_options', 'mode_selected_changed', 'mode_selected_unknown'])
+def test_candidate_updater_extracted_to_temp_calls_real_parent_and_child(extracted_candidate, tmp_path, monkeypatch, child_case):
+    """Keep the parent/child FD path real; redirect only child argv to stub effects."""
+    import local_backup
+    import mcs_util
+    import update_apply
+
+    checkout, stage = extracted_candidate
+    legacy_entry = _legacy_entry(tmp_path, monkeypatch, checkout)
+    repo, runtime, data = legacy_entry['repo'], legacy_entry['runtime'], legacy_entry['data']
+    previous, target = legacy_entry['previous'], legacy_entry['target']
+    if child_case == 'v2_options':
+        config = runtime / 'config.json'
+        config.write_text(json.dumps({**legacy_entry['config'], 'install_args': ['--no-llm']}))
+        _previous_split(legacy_entry)
+        options = data / 'install_options.json'
+        options.write_text(json.dumps({'v': 1, 'install_args': ['--no-llm']}))
+        options.chmod(0o600)
+    update_journal.save_state(data / 'update_state.json', update_journal.default_state())
+    legacy_entry['marker'].unlink()
+    extracted = tmp_path / 'extracted-target'
+    shutil.copytree(stage, extracted)
+    extracted_updater = extracted / 'mcs/ops/mcs_update.py'
     spec = importlib.util.spec_from_file_location('synthetic_extracted_update', extracted_updater)
     updater = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(updater)
