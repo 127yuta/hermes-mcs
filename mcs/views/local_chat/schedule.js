@@ -269,10 +269,11 @@ function roundCard(round) {
   box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
   if (round.status !== "planned") return box;
   const actions = recordActions("巡回の操作", () => showDay(round.round_date));
-  const send = (op, values, candidate) => {
+  const send = (op, values, candidate, candidates) => {
     if (!round.visits_digest) {actions.message.textContent = "巡回の対象を確認できません。画面を更新してください。"; return;}
     const body = {id: round.round_id, expected_version: round.version, expected_digest: round.visits_digest};
     if (values) body.values = values;
+    if (op === "round.add") body.expected_candidates = candidates;
     const saved = {"round.complete": "巡回を実施済みにしました。", "round.cancel": "巡回を取り消しました。",
       "round.update": "巡回を変更しました。", "round.add": "巡回に追加しました。"}[op];
     return actions.submit({op, body, review: roundDecision(round, op, values, candidate), saved,
@@ -314,16 +315,19 @@ function roundAdder(round, send) {
   const add = el("button", "巡回に追加", "button", {type: "submit", disabled: true, "aria-haspopup": "dialog"});
   form.append(el("label", "追加する入居者", "hc-field", who), add);
   area.append(el("summary", "入居者を巡回に追加"), status, form);
-  let turn = 0;
+  let turn = 0, digest = "";
   const load = async () => {
     const request = ++turn, scope = hc.scope;
+    digest = "";
     if (!area.open) return;
     status.textContent = "入居者を読み込んでいます…";
     who.disabled = add.disabled = true;
     who.replaceChildren(new Option("入居者を選択", ""));
     const data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date}).catch(() => null);
     if (turn !== request || !area.isConnected || scope !== hc.scope) return;
-    if (!data) {status.replaceChildren(readProblem("この日の入居者を読み込めませんでした。", null, load)); return;}
+    if (!data?.digest || data.facility_id !== round.facility_id || data.unit_id !== (round.unit_id ?? null) ||
+        data.round_date !== round.round_date) {status.replaceChildren(readProblem("この日の入居者を読み込めませんでした。", null, load)); return;}
+    digest = data.digest;
     const inRound = new Set(round.visits.filter(visit => visit.status !== "cancelled").map(visit => visit.patient_id));
     const left = scopedRows(data.items, "patient").filter(row => !inRound.has(row.patient_id)), name = residentNamer(left);
     for (const row of left) {
@@ -339,8 +343,8 @@ function roundAdder(round, send) {
   who.onchange = () => {add.disabled = !who.value;};
   form.onsubmit = event => {
     event.preventDefault();
-    if (add.disabled || !who.value || !scopeAllowsPatient(Number(who.value))) return;
-    return send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent);
+    if (add.disabled || !digest || !who.value || !scopeAllowsPatient(Number(who.value))) return;
+    return send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent, digest);
   };
   return area;
 }

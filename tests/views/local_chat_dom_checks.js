@@ -1279,19 +1279,31 @@ async function checkFacilityCandidateCard() {
     {patient_id: 7, name: "合成 花子", residence: "見本ホーム 101", room_label: "101"},
     {patient_id: 8, name: "合成 太郎", residence: "見本ホーム 102", room_label: "102"},
     {patient_id: 9, name: "合成 次郎", residence: "合成マンション", room_label: ""}]};
-  const card = run("facilityCandidateCard")(group), form = card.querySelector("form");
+  const form = run("facilityCandidateCard")(group);
+  const priorReview = sandbox.reviewAction;
+  let reviewed;
+  sandbox.reviewAction = async options => {reviewed = options; return true;};
   const checks = form.querySelectorAll("input").filter(node => node.type === "checkbox");
-  checks[2].checked = false;
+  assert.deepEqual(checks.map(check => check.checked), [false, false, false]);
   let posted = null;
   sandbox.fetch = async (_route, options) => {posted = JSON.parse(options.body); return reply({error: "already_resident", fields: ["residents.8"]}, false, 409);};
   await form.onsubmit({preventDefault() {}});
+  assert.equal(posted, null);
+  checks[0].checked = checks[1].checked = true;
+  await form.onsubmit({preventDefault() {}});
+  assert.match(reviewed.controls.map(content).join(" "), /合成 花子[\s\S]*台帳ID 7[\s\S]*合成 太郎/);
+  assert.doesNotMatch(reviewed.controls.map(content).join(" "), /合成 次郎/);
+  sandbox.reviewAction = priorReview;
   assert.deepEqual(posted.values.residents, [{patient_id: 7, room_label: "101"}, {patient_id: 8, room_label: "102"}]);
   assert.equal(posted.values.facility.name, "見本ホーム");
-  assert.match(errors.textContent, /^合成 太郎: この患者はその日にほかの入居が続いています/);
+  assert.match(content(form), /合成 太郎（台帳ID 8）　この患者はその日にほかの入居が続いています/);
   // A failed candidate read is said so on the facility screen, never shown as no candidates.
   sandbox.api = async kind => {if (kind === "hc/facility-candidates") throw new Error("x"); return {items: []};};
   await run("showFacilities()");
-  assert.match(content(document.getElementById("panel-view")), /同じ住所の患者の候補を読み込めませんでした/);
+  const page = document.getElementById("panel-view");
+  page.querySelectorAll("button").find(node => node.textContent === "同じ住所の患者から登録").onclick();
+  await tick();
+  assert.match(content(page), /同じ住所の候補を読み込めませんでした/);
   errors.textContent = "";
 }
 
@@ -1594,7 +1606,7 @@ async function checkDayScheduleAndOutput() {
   sandbox.api = realApi;
 }
 
-// ---------- Facility rounds and the facility card (schedule.js roundCard, homecare.js roundForm and facilityCard) ----------
+// ---------- Facility rounds and the facility card (schedule.js roundCard, round_planner.js roundForm and facilities.js facilityCard) ----------
 async function checkFacilityRounds() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 30; i++) await Promise.resolve();};
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 薬剤師",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{"pharmacy.home_visit":"訪問"}}');
@@ -1665,7 +1677,11 @@ async function checkFacilityRounds() {
   const residents = {5: [{patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", room_label: "201", absence_kind: "hospital"}, {patient_id: 12, name: "合成 太郎", room_label: "202", absence_kind: null},
                          {patient_id: 14, name: "合成 次郎", room_label: "203", absence_kind: null, patient_status: "ended"}],
                      6: [{patient_id: 13, name: "合成 花子", birth_date: "1942-03-04", room_label: "301", absence_kind: null}]};
-  sandbox.fetch = answer(url => {const unit = new URLSearchParams(url.split("?")[1]).get("unit"); return {ok: true, status: 200, json: async () => ({items: residents[unit]})};});
+  sandbox.fetch = answer(url => {
+    const params = new URLSearchParams(url.split("?")[1]), unit = params.get("unit");
+    return {ok: true, status: 200, json: async () => ({items: residents[unit], facility_id: 2, facility_name: "見本ホーム",
+      unit_id: Number(unit), unit_name: unit === "5" ? "北棟" : "南棟", round_date: params.get("date"), digest: "snapshot-" + unit})};
+  });
   const form = run("roundForm(facility)");
   await tick();
   const unitPick = form.querySelector("select");
@@ -1679,24 +1695,57 @@ async function checkFacilityRounds() {
     "入院・外泊・休止中の1名は含めていません（合成 花子・入院）。利用が休止・終了の1名は含めていません（合成 次郎・終了）。");
   unitPick.value = "6"; unitPick.listeners.change(); await tick();
   assert.deepEqual(checks(), [["13", true]]);
+  sandbox.reviewAction = async options => {decision = options; return false;};
+  const beforeCreate = sent.length;
+  await form.onsubmit({preventDefault() {}});
+  assert.equal(sent.length, beforeCreate);
+  assert.match(JSON.stringify(decision.fields), /見本ホーム.*南棟/);
+  assert.match(decision.controls.map(content).join(" "), /合成 花子・301[\s\S]*台帳ID 13/);
+  sandbox.reviewAction = async () => true;
+  sandbox.fetch = answer({ok: false, status: 409, json: async () => ({error: "version_conflict"})});
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_candidates, sent.at(-1).body.values.patient_ids],
+    ["api/hc/round.create", "snapshot-6", [13]]);
+  assert.match(content(form), /確認中に内容が変わりました/);
   sandbox.fetch = answer({ok: false, status: 503, json: async () => ({error: "storage_unavailable"})});
   unitPick.listeners.change(); await tick();
   assert.match(content(form), /入居者を読み込めませんでした/);
-  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "このユニットの巡回を登録").disabled, true);
+  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "巡回内容を確認").disabled, true);
   // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
   sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
   const box = run("facilityCard(facility, [])");
   await tick();
   const text = content(box);
-  assert.match(text, /現在の入居者 3 件（うち入院・外泊・休止中 1 件）/);
-  assert.match(text, /今日不在: 合成 花子（1940\/01\/02）（入院中）/);
+  assert.match(text, /入居中 3人[\s\S]*今日不在 1人/);
+  assert.match(text, /今日不在　合成 花子（1940\/01\/02）（入院中）/);
   assert.match(text, /合成 花子（1942\/03\/04）/);
-  assert.match(text, /施設の情報を編集/);
-  assert.ok(box.querySelectorAll("button").some(node => node.textContent === "ユニットを終える"));
-  const leave = box.querySelectorAll("form").find(node => node.querySelectorAll("button").some(button => button.textContent === "退去を記録"));
+  const button = label => box.querySelectorAll("button").find(node => node.textContent === label);
+  assert.equal(box.querySelectorAll("form").length, 0, "the directory doesn't render editors for every resident");
+  await button("施設情報").onclick();
+  assert.match(content(box), /施設の情報を編集/);
+  await button("ユニット").onclick();
+  assert.ok(button("ユニットを終える"));
+  await button("入居者").onclick();
+  button("入居の変更").onclick();
+  const edit = box.querySelector("form");
+  assert.equal(edit.querySelectorAll("button").some(node => node.textContent.includes("退去")), false);
   sandbox.fetch = answer({ok: false, status: 409, json: async () => ({error: "version_conflict"})});
+  await edit.onsubmit({preventDefault() {}});
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version], ["api/hc/residency.update", 2]);
+  button("退去の記録").onclick();
+  const leave = box.querySelectorAll("form").find(node => node.querySelector('[name="ended_on"]'));
+  const beforeLeave = sent.length;
   await leave.onsubmit({preventDefault() {}});
-  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version], ["api/hc/residency.end", 2]);
+  assert.equal(sent.length, beforeLeave, "no implicit last day");
+  leave.querySelector('[name="ended_on"]').value = "2026-11-24";
+  sandbox.reviewAction = async options => {decision = options; return false;};
+  await leave.onsubmit({preventDefault() {}});
+  assert.equal(sent.length, beforeLeave);
+  assert.match(JSON.stringify(decision.fields), /合成 花子.*台帳ID 11.*見本ホーム.*201.*2026年11月24日/);
+  sandbox.reviewAction = async () => true;
+  await leave.onsubmit({preventDefault() {}});
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version, sent.at(-1).body.ended_on], ["api/hc/residency.end", 2, "2026-11-24"]);
+  sandbox.reviewAction = priorReview;
   sandbox.fetch = () => new Promise(() => {});
 }
 

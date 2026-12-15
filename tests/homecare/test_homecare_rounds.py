@@ -65,6 +65,29 @@ def _round(db, actor, facility, unit, **values):
     return _write(db, "round.create", {"values": {**base, **values}}, actor)
 
 
+def test_reviewed_residents_are_compared_when_creating_and_when_adding(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    one, two = _residents(db, actor, facility, unit, 2)
+    params = {"facility": str(facility), "unit": str(unit), "date": DAY}
+    values = {"facility_id": facility, "unit_id": unit, "round_date": DAY, "kind": KIND, "patient_ids": [one]}
+    reviewed = _read(db, "round-candidates", params)
+    _write(db, "absence.start", {"values": {"patient_id": one, "kind": "hospital", "started_on": DAY}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.create", {"values": values, "expected_candidates": reviewed["digest"]}, actor)
+    assert db.execute("SELECT count(*) FROM visit_rounds").fetchone()[0] == 0
+    now = _read(db, "round-candidates", params)
+    saved = _write(db, "round.create", {"values": values, "expected_candidates": now["digest"]}, actor)["record"]
+    assert saved["absent"][0]["patient_id"] == one
+    add = {"id": saved["round_id"], "values": {"patient_id": two}, "expected_version": saved["version"]}
+    _write(db, "unit.update", {"id": unit, "values": {"name": "別の棟名"}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.add", {**add, "expected_candidates": now["digest"]}, actor)
+    latest = _read(db, "round-candidates", params)
+    _write(db, "round.add", {**add, "expected_candidates": latest["digest"]}, actor)
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 2
+
+
 def test_a_round_without_staff_is_refused_on_completion_until_an_edit_names_the_staff(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor)

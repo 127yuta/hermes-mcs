@@ -1051,10 +1051,13 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["relationships.js"][0] == "relationships.js"
     assert chat.FILES["patient_files.js"][0] == "patient_files.js"
     assert chat.FILES["patient_visits.js"][0] == "patient_visits.js"
+    assert chat.FILES["facility_residents.js"][0] == "facility_residents.js"
+    assert chat.FILES["facilities.js"][0] == "facilities.js"
+    assert chat.FILES["round_planner.js"][0] == "round_planner.js"
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()

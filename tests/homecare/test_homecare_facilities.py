@@ -69,6 +69,17 @@ def test_a_duplicate_unit_name_is_an_input_error_not_a_storage_failure(db):
                                                "actor": actor})["record"]["name"] == "北棟"
 
 
+def test_a_unit_edit_cannot_overwrite_a_change_since_review(db):
+    actor = _actor(db)
+    _, unit = _place(db, actor)
+    before = facilities.list_facilities(db)[0]["units"][0]
+    request = {"id": unit, "values": {"name": "変更後の棟"}, "expected": before, "actor": actor}
+    _write(db, "unit.update", request)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "unit.update", {**request, "values": {"active": 0}})
+    assert facilities.list_facilities(db)[0]["units"][0]["active"] == 1
+
+
 def test_residency_write_path_validates_audits_and_keeps_one_residency_at_a_time(db):
     actor = _actor(db)
     facility, unit = _place(db, actor)
@@ -356,6 +367,21 @@ def test_same_address_candidates_can_be_reviewed_and_imported_as_one_facility(db
     assert facilities.candidates(db) == []
     actions = [row[0] for row in db.execute("SELECT kind FROM audit_events ORDER BY event_id")]
     assert actions.count("residency.start") == 2
+
+
+def test_candidate_import_refuses_a_single_changed_patient_since_review(db):
+    actor = _actor(db)
+    for name in ("合成 一号", "合成 二号"):
+        records.create(db, "patient", {"name": name, "address": "合成区1", "phone": "000-0000-0000"},
+                       actor=actor, registry=REGISTRY)
+    group = facilities.candidates(db)[0]
+    first = group["patients"][0]
+    db.execute("UPDATE patients SET address='合成区2',version=version+1 WHERE patient_id=?", (first["patient_id"],))
+    values = {"facility": {"name": "合成の施設", "address": group["address"]}, "started_on": TODAY,
+              "residents": [{"patient_id": first["patient_id"], "expected_version": first["version"]}]}
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "facility.import", {"values": values, "actor": actor})
+    assert facilities.list_facilities(db) == []
 
 
 def test_candidate_import_refuses_residents_at_different_addresses_without_partial_writes(db):

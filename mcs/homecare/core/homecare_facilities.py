@@ -150,10 +150,10 @@ def create_unit(db, values, *, actor):
         return create_unit_tx(db, values, actor=actor)
 
 
-def update_unit(db, unit_id, values, *, actor):
+def update_unit(db, unit_id, values, *, actor, expected=None):
     """Rename, reorder, end (``active`` 0) or reopen a unit; a unit is not ended while someone lives there.
 
-    Units carry no version column, so the last write wins; the audit keeps every change.
+    Compare the fields shown for review under the write lock. Older callers may lack a snapshot.
     """
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -165,6 +165,8 @@ def update_unit(db, unit_id, values, *, actor):
         if before is None:
             raise ValueError("not_found")
         before = dict(before)
+        if expected is not None and before != expected:
+            raise homecare_store.Conflict("version_conflict")
         active = _active(values, before["active"])
         row = _clean_unit({"facility_id": before["facility_id"], "name": before["name"],
                            "sort_order": before["sort_order"]} | values)
@@ -266,7 +268,7 @@ def candidates(db):
     """Same-address active patients not yet placed anywhere, grouped for a person to review as possible facilities."""
     placed = {row[0] for row in db.execute("SELECT patient_id FROM patient_residencies")}
     rows = [dict(row) for row in db.execute(
-        "SELECT patient_id,name,kana,address,residence FROM patients WHERE status='active' AND trim(address)!='' "
+        "SELECT patient_id,version,name,kana,address,residence FROM patients WHERE status='active' AND trim(address)!='' "
         "ORDER BY kana,name,patient_id")]
     grouped = {}
     for row in rows:
@@ -301,7 +303,7 @@ def import_candidates(db, values, *, actor):
     if not isinstance(residents, list) or not 1 <= len(residents) <= 200:
         bad.append("residents")
         residents = []
-    cleaned = []
+    cleaned, versions = [], {}
     for item in residents:
         if not isinstance(item, dict):
             bad.append("residents")
@@ -312,6 +314,11 @@ def import_candidates(db, values, *, actor):
             bad.append("residents")
             continue
         item_bad = []
+        if "expected_version" in item:
+            if type(item["expected_version"]) is not int:
+                item_bad.append("expected_version")
+            else:
+                versions[patient_id] = item["expected_version"]
         room = records.text_field(item, item_bad, "room_label", 30)
         order = _order(item.get("round_order"), item_bad, "round_order")
         if item_bad:
@@ -325,6 +332,8 @@ def import_candidates(db, values, *, actor):
         keys = set()
         for item in cleaned:
             patient = records.get(db, "patient", item["patient_id"])
+            if patient["patient_id"] in versions and patient["version"] != versions[patient["patient_id"]]:
+                raise homecare_store.Conflict("version_conflict")
             keys.add(search_fold(patient["address"] or ""))
             # The candidate list was read earlier: a patient since ended or placed is named, not imported.
             if patient["status"] != "active":

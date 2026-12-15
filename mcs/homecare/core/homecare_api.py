@@ -406,8 +406,8 @@ def _read_rounds(db, params, ctx):
 
 def _read_round_candidates(db, params, ctx):
     unit = params.get("unit")
-    return {"items": homecare_rounds.candidates(db, params.get("date"), facility_id=_id(params.get("facility")),
-                                                unit_id=None if unit in (None, "") else _id(unit))}
+    return homecare_rounds.candidate_review(db, params.get("date"), facility_id=_id(params.get("facility")),
+                                             unit_id=None if unit in (None, "") else _id(unit))
 
 
 def _read_visit_batches(db, params, ctx):
@@ -941,7 +941,8 @@ def _write_facility_unit_create(db, body, op, ctx):
 
 def _write_unit_update(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_facilities.update_unit(db, _id(body.get("id")), body.get("values"), actor=actor)}
+    return {"record": homecare_facilities.update_unit(db, _id(body.get("id")), body.get("values"), actor=actor,
+                                                      expected=body.get("expected"))}
 
 
 def _write_facility_contact_create(db, body, op, ctx):
@@ -957,7 +958,8 @@ def _write_facility_contact_update(db, body, op, ctx):
 
 def _write_round_create(db, body, op, ctx):
     actor = body.get("actor")
-    return _round_answer(db, ctx.registry, homecare_rounds.create(db, ctx.registry, body.get("values"), actor=actor))
+    return _round_answer(db, ctx.registry, homecare_rounds.create(
+        db, ctx.registry, body.get("values"), actor=actor, expected_candidates=body.get("expected_candidates")))
 
 
 def _write_round_update(db, body, op, ctx):
@@ -971,7 +973,7 @@ def _write_round_add(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.add(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor, expected_digest=body.get("expected_digest")))
+        actor=actor, expected_digest=body.get("expected_digest"), expected_candidates=body.get("expected_candidates")))
 
 
 def _write_round_complete(db, body, op, ctx):

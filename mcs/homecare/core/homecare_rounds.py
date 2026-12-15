@@ -85,14 +85,13 @@ def _clean(db, registry, values):
     return row, ids
 
 
-def _choose(db, row, ids):
+def _choose(rows, ids):
     """The residents the round visits, with the ones it left out (default) or the absent ones it was asked to include.
 
     By default only residents whose service is active and who are not absent go in; the others are left out
     and named, each with its absence kind and patient status, as the facility candidates list shows them."""
-    residents = {stay["patient_id"]: stay for stay in facilities.resident_rows(
-        db, today=row["round_date"], facility_id=row["facility_id"], unit_id=row["unit_id"])}
-    absent = homecare_absences.active_on(db, row["round_date"], list(residents))
+    residents = {stay["patient_id"]: stay for stay in rows}
+    absent = {patient for patient, stay in residents.items() if stay["absence_kind"]}
     if ids is None:
         ids = [patient for patient in residents
                if patient not in absent and residents[patient]["patient_status"] == "active"]
@@ -107,7 +106,7 @@ def _choose(db, row, ids):
 
     def note(patient):
         return {"patient_id": patient, "name": residents[patient]["name"],
-                "absence_kind": absent[patient]["kind"] if patient in absent else None,
+                "absence_kind": residents[patient]["absence_kind"],
                 "patient_status": residents[patient]["patient_status"]}
     return ids, [note(patient) for patient in left_out], [note(patient) for patient in ids if patient in absent]
 
@@ -126,7 +125,7 @@ def _audited(row):
     return {key: row[key] for key in ("facility_id", "unit_id", "staff_id", "round_date", "start_time", "status", "note")}
 
 
-def create(db, registry, values, *, actor):
+def create(db, registry, values, *, actor, expected_candidates=None):
     """Create one unit-level round and its checked per-patient visit rows in one transaction.
 
     Without ``patient_ids`` absent residents and residents whose service is not active (suspended or ended) are
@@ -138,7 +137,8 @@ def create(db, registry, values, *, actor):
     with homecare_store.transaction(db):
         row, patient_ids = _clean(db, registry, values)
         records.require_actor(db, actor)
-        patient_ids, skipped, absent = _choose(db, row, patient_ids)
+        rows = _reviewed_candidates(db, row, expected_candidates)
+        patient_ids, skipped, absent = _choose(rows, patient_ids)
         _refuse_duplicate(db, row, row["start_time"])
         now = time.time()
         round_id = db.execute(
@@ -226,7 +226,7 @@ def update(db, registry, round_id, values, *, expected_version, actor, expected_
     return after
 
 
-def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None):
+def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None, expected_candidates=None):
     """Add one more resident of the round's place to a planned round as a visit of its own."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -241,8 +241,8 @@ def add(db, registry, round_id, values, *, expected_version, actor, expected_dig
         records.require_actor(db, actor)
         before = _planned(db, round_id, expected_version)
         children = _children(db, before, expected_digest)
-        if patient_id not in facilities.residents(db, today=before["round_date"], facility_id=before["facility_id"],
-                                                  unit_id=before["unit_id"]) \
+        rows = _reviewed_candidates(db, before, expected_candidates)
+        if not any(stay["patient_id"] == patient_id for stay in rows) \
                 or any(child["patient_id"] == patient_id and child["status"] != "cancelled" for child in children):
             raise records.InvalidFields(["patient_id", *_named([patient_id])])
         kind = values.get("kind") or next((child["kind"] for child in children), None)
@@ -270,6 +270,26 @@ def candidates(db, round_date, *, facility_id, unit_id=None):
                                        "patient_status")}
             | {"absence_kind": absent[row["patient_id"]]["kind"] if row["patient_id"] in absent else None}
             for row in rows]
+
+
+def candidate_review(db, round_date, *, facility_id, unit_id=None):
+    """Bind the selected place and date to the residents, names, rooms and absence flags presented for review."""
+    items = candidates(db, round_date, facility_id=facility_id, unit_id=unit_id)
+    facility = facilities.require_facility(db, facility_id)
+    unit = db.execute("SELECT name,active FROM facility_units WHERE facility_id=? AND unit_id=?",
+                      (facility_id, unit_id)).fetchone()
+    review = {"facility_id": facility_id, "unit_id": unit_id, "round_date": round_date, "items": items,
+              "facility_name": facility["name"], "unit_name": unit["name"] if unit else None}
+    content = (review, facility["active"], unit["active"] if unit else None)
+    digest = hashlib.sha256(json.dumps(content, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
+    return {**review, "digest": digest}
+
+
+def _reviewed_candidates(db, row, expected):
+    review = candidate_review(db, row["round_date"], facility_id=row["facility_id"], unit_id=row["unit_id"])
+    if expected is not None and review["digest"] != expected:
+        raise homecare_store.Conflict("version_conflict")
+    return review["items"]
 
 
 def other_visits(db, created):

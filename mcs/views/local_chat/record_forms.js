@@ -83,6 +83,11 @@ function guardForm(form, label, onChange = null) {
       delete form.dataset.unsaved;
     }
   };
+  // Newly fetched choices start with their displayed defaults. Preserve earlier edits in the rest of this form.
+  reset.captureAdded = () => {
+    for (const input of inputs()) if (!initial.has(input)) initial.set(input, value(input));
+    compare();
+  };
   reset();
   form.addEventListener("input", compare);
   form.addEventListener("change", compare);
