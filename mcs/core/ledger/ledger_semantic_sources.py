@@ -556,9 +556,12 @@ class LedgerSemanticSourcesMixin:
                         source_changed=source_changed and execution is None)
                     # A source edit is a new budget and may not inherit a
                     # human retry extension or the command token that
-                    # invalidated the prior worker.
+                    # invalidated the prior worker. Nor may it inherit the
+                    # automatic revival count: revive_failed caps revivals
+                    # per input, so a new input starts a fresh count.
                     pl.pop("manual_attempt_limit", None)
                     pl.pop("retry_command_id", None)
+                    pl.pop("auto_retry", None)
                     state = "pending"
                 else:
                     from semantic_runtime import attempt_limit

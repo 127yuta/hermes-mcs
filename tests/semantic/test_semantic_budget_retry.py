@@ -592,3 +592,43 @@ def test_canonical_summary_repair_survives_interrupted_reaudit(tmp_path, monkeyp
         assert final['content']['mandatory_facts'] and state['requests'] == [state['receipt']['reservation_id']]
     finally:
         db.close()
+
+
+def test_source_edit_resets_the_automatic_revival_count(tmp_path):
+    """A capped revival count belongs to one input: re-seeding the same input
+    keeps it (the job stays failed), a source edit drops it so the new input
+    can be revived again."""
+    import ledger
+    import semantic_drain
+    db = _seeded(tmp_path)
+    try:
+        cap = semantic_drain.REVIVE_PER_INPUT
+        now = time.time()
+        later = now + semantic_drain.REVIVE_COOLDOWN_S + 1
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=6,updated_at=?,"
+                          "payload=json_set(payload,'$.auto_retry',?) WHERE kind='semantic'",
+                          (now, cap))
+        assert semantic_drain.revive_failed(db, later) == {"revived": 0, "skipped_cap": 1}
+
+        db.close()
+        db = ledger.Ledger(str(tmp_path / "ledger.db"))
+        db.semantic_seed(1, [1], {"source": "replay"})
+        row = db.db.execute("SELECT state,payload FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        assert row["state"] == "failed" and json.loads(row["payload"])["auto_retry"] == cap
+
+        db.save_messages([_message(1, body="合成の編集後の本文")], project_id=1, semantic=True)
+        row = db.db.execute("SELECT state,attempts,payload FROM fetch_jobs "
+                            "WHERE kind='semantic'").fetchone()
+        assert row["state"] == "pending" and row["attempts"] == 0
+        assert "auto_retry" not in json.loads(row["payload"])
+
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=6,updated_at=? "
+                          "WHERE kind='semantic'", (now,))
+        assert semantic_drain.revive_failed(db, later)["revived"] == 1
+        pl = json.loads(db.db.execute("SELECT payload FROM fetch_jobs "
+                                      "WHERE kind='semantic'").fetchone()[0])
+        assert pl["auto_retry"] == 1
+    finally:
+        db.close()
