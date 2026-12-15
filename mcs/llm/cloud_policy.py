@@ -240,6 +240,7 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
         except (ValueError, OverflowError):
             errors.append("config: cloud_llm_window_invalid")
     # A retained period remains binding; removing it requires daily/monthly caps.
+    # An omitted end follows the default (_backlog_window); an explicit null stops.
     for route in ("reextract", "semantic"):
         key = route + "_backlog_until"
         if block.get(key) is None:
@@ -270,7 +271,7 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
         errors.append("config: cloud_llm_provider_budgets_invalid")
     for route in ("reextract", "semantic"):
         key = route + "_backlog_until"
-        if out[key] is not None and out["window_budget_usd"] is None and not _backlog_caps_configured(out):
+        if out[key] is not None and not backlog_spending_capped(out):
             errors.append(f"config: cloud_llm_{route}_backlog_invalid")
             out[key] = None
     if (require_cost_limit and key_present is True and "mode" not in block and out["project_ids"] != []
@@ -279,7 +280,26 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
         errors.append(COST_LIMIT_REQUIRED)
     if errors:
         out["mode"] = "off"
+    for key in BACKLOG_KEYS:
+        if key not in block:
+            # Leaving the key out, not a new field, keeps "omitted" apart from an explicit
+            # null when normalized settings are normalized again as a cloud_llm block.
+            del out[key]
     return out, errors
+
+
+# Stored-message backlog ends. Omitted: open under spending caps. Explicit null: stopped.
+BACKLOG_KEYS = ("reextract_backlog_until", "semantic_backlog_until")
+BACKLOG_DEFAULT = "default"
+
+
+# Setting paths whose explicit null is a value of its own: a settings edit saves it, never removes the key.
+NULL_KEPT_SETTINGS = frozenset("cloud_llm." + key for key in BACKLOG_KEYS)
+
+
+def backlog_until(settings, key):
+    """Show a normalized backlog end: a time, None for a stop, or BACKLOG_DEFAULT when omitted."""
+    return settings.get(key, BACKLOG_DEFAULT)
 
 
 COST_LIMIT_REQUIRED = "config: cloud_llm_cost_limit_required"
@@ -565,6 +585,11 @@ def send_route(route):
 BACKLOG_WORKER_ENV = "MCS_REEXTRACT_BACKLOG_WORKER"
 
 
+def backlog_spending_capped(settings):
+    """A period budget, or every aggregate and selected-provider daily/monthly cap."""
+    return settings["window_budget_usd"] is not None or _backlog_caps_configured(settings)
+
+
 def _backlog_caps_configured(settings):
     """Require both aggregate and selected-provider daily/monthly spending caps."""
     providers = (settings["provider_order"] if settings["provider"] == "auto"
@@ -574,29 +599,35 @@ def _backlog_caps_configured(settings):
 
 
 def reextract_backlog_window(cfg, *, now=None):
-    """The owner's bounded reopening of stored-message sends under spending caps."""
+    """Stored-message sends under spending caps, until an end the owner set or stopped."""
     return _backlog_window(cfg, "reextract_backlog_until", now)
 
 
 def semantic_backlog_window(cfg, *, now=None):
-    """The owner's separate bounded reopening of semantic backlog sends."""
+    """Semantic backlog sends, opened and ended on their own key."""
     return _backlog_window(cfg, "semantic_backlog_until", now)
 
 
 def _backlog_window(cfg, key, now):
+    """An omitted end opens while spending is capped; null stops; a time ends the window."""
     c, errors = cloud_config(cfg if "cloud_llm" in cfg else {"cloud_llm": cfg})
+    if errors:
+        return False
+    if key not in c:
+        return backlog_spending_capped(c)
     until = c[key]
-    return (not errors and until is not None
-            and (time.time() if now is None else now) < until_epoch(until))
+    return until is not None and (time.time() if now is None else now) < until_epoch(until)
 
 
 def semantic_planned(cfg):
     """Name the semantic cloud contract from raw config, retaining explicit null."""
     c, errors = cloud_config(cfg)
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
-    # Explicit null stops sends but retains the declared paid-answer contract.
+    # Explicit null stops sends but retains the declared paid-answer contract;
+    # an omitted end is the contract while the default window is open.
     return not errors and "semantic_backlog" in c["routes"] and (
-        send_route("semantic_backlog") or isinstance(block, dict) and "semantic_backlog_until" in block)
+        send_route("semantic_backlog") or isinstance(block, dict) and "semantic_backlog_until" in block
+        or semantic_backlog_window(cfg))
 
 
 def reextract_planned(cfg):

@@ -180,3 +180,50 @@ def test_snapshot_reuses_exact_authorized_occurrences_once(history, monkeypatch)
     monkeypatch.setattr(loss, 'source_binding', counted)
     assert cloud_policy.history_thread_snapshot(history.db, 1, 1) == expected
     assert calls == [(1, mid) for mid in mids]
+
+
+def _fixed(ledger, sources):
+    with ledger.db:
+        ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
+                          ('cloud_history_scope', json.dumps({'version': 1, 'sources': sources}), '',
+                           json.dumps({'command_id': 'synthetic-fixed', 'targets': len(sources)}), time.time()))
+
+
+def _target_ids(ledger):
+    sql = cloud_policy.history_scope_target_sql('m.message_id')
+    return [row[0] for row in ledger.db.execute(f"SELECT m.message_id FROM messages m WHERE {sql}")]
+
+
+def test_no_recorded_scope_is_the_default_continuous_scope(history):
+    history.save_messages([_message(2, parent=1, body='synthetic reply')])
+    assert cloud_policy.history_thread_allowed(history.db, 1, 1)
+    snapshot = cloud_policy.history_thread_snapshot(history.db, 1, 1)
+    assert snapshot
+    assert sorted(_target_ids(history)) == [1, 2]
+    with cloud_policy.history_selection_check(history.db) as check:
+        assert check(1, 1) == 1
+    # The first resume receipt replaces the default, so a unit bound to it is re-read.
+    _continuous(history)
+    assert cloud_policy.history_thread_snapshot(history.db, 1, 1) not in (None, snapshot)
+
+
+def test_a_recorded_fixed_scope_is_kept_over_the_default(history):
+    import inference_dependency_loss as loss
+    _fixed(history, {'1:1': loss.source_binding(history.db, 1, 1)})
+    assert cloud_policy.history_thread_allowed(history.db, 1, 1)
+    history.save_messages([_message(2, parent=1, body='synthetic reply')])
+    assert not cloud_policy.history_thread_allowed(history.db, 1, 1)
+    assert cloud_policy.history_thread_snapshot(history.db, 1, 1) is None
+    assert _target_ids(history) == [1]
+
+
+@pytest.mark.parametrize('content', ['not json', json.dumps({'version': 3})])
+def test_an_unreadable_recorded_scope_admits_nothing(history, content):
+    with history.db:
+        history.db.execute("INSERT INTO artifacts(kind,content,meta) VALUES('cloud_history_scope',?,'{}')",
+                           (content,))
+    assert not cloud_policy.history_thread_allowed(history.db, 1, 1)
+    assert cloud_policy.history_thread_snapshot(history.db, 1, 1) is None
+    assert _target_ids(history) == []
+    with cloud_policy.history_selection_check(history.db) as check:
+        assert check(1, 1) == 0

@@ -121,6 +121,7 @@ def ordered_changes(changes: dict) -> dict:
 
 
 def edit_copy(cfg: dict, changes: dict) -> dict:
+    import cloud_policy
     trial = json.loads(json.dumps(cfg))
     for dotted, value in ordered_changes(changes).items():
         if "." not in dotted:
@@ -134,7 +135,7 @@ def edit_copy(cfg: dict, changes: dict) -> dict:
         if not isinstance(block, dict):
             raise ValueError("config_section_invalid")
         block = dict(block)
-        if value is None:
+        if value is None and dotted not in cloud_policy.NULL_KEPT_SETTINGS:
             block.pop(key, None)
         else:
             block[key] = value

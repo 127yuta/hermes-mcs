@@ -198,7 +198,8 @@ def test_flag_without_a_local_fix_stays_local_work(qc_window):
 
 
 def _no_window(ledger, cfg, monkeypatch):
-    cfg['cloud_llm'].pop('reextract_backlog_until')
+    # `--reextract-backlog-until none` saves null; an omitted end would be the open default.
+    cfg['cloud_llm']['reextract_backlog_until'] = None
 
 
 def _expired_window(ledger, cfg, monkeypatch):
@@ -238,8 +239,12 @@ def _provider_not_approved(ledger, cfg, monkeypatch):
 
 
 def _outside_history_scope(ledger, cfg, monkeypatch):
+    # No record at all is the continuous default; a fixed scope without this post excludes it.
     with ledger.db:
         ledger.db.execute("DELETE FROM artifacts WHERE kind LIKE 'cloud_history%'")
+        ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
+                          ("cloud_history_scope", json.dumps({"version": 1, "sources": {}}), "",
+                           json.dumps({"command_id": "synthetic-empty", "targets": 0}), time.time()))
 
 
 @pytest.mark.parametrize("gate", [_no_window, _expired_window, _not_backlog_worker, _stopped,

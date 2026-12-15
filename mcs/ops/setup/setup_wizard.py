@@ -1096,9 +1096,12 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
                                                transfer_status()))
     else:
         print(f"  外部AI追加処理: {cloud['mode']} / キー未登録・off・dry_runの場合は外部送信しません。")
-    open_windows = [f"{label} {cloud[key]} まで" for label, key, window in (
-        ("保存済み投稿の再抽出", "reextract_backlog_until", cloud_policy.reextract_backlog_window),
-        ("意味解析の滞留分", "semantic_backlog_until", cloud_policy.semantic_backlog_window)) if window(cfg)]
+    # A window sends only while cloud sending is on with a key; judge=local keeps semantic work local.
+    open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
+                    for label, key, window, kept_local in (
+        ("保存済み投稿の再抽出", "reextract_backlog_until", cloud_policy.reextract_backlog_window, False),
+        ("意味解析の滞留分", "semantic_backlog_until", cloud_policy.semantic_backlog_window, local_judge))
+                    if cloud["mode"] == "on" and cloud_key and not kept_local and window(cfg)]
     if open_windows:
         print("  OpenAI・Anthropicへの個別の投稿・意味解析の送信: " + "、".join(open_windows)
               + "、上記の費用上限の範囲で行います。添付OCRの新規送信は行いません。"
