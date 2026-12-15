@@ -80,10 +80,22 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
   const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
   heading.id = "action-review-title";
   dialog.setAttribute("aria-labelledby", heading.id);
-  const details = el("div", null, "review-details", kv(fields));
+  // Keep the patient visible while the operator scrolls through evidence or fills in a reason.
+  const header = el("div", null, "review-header", heading);
+  const patient = fields[0]?.[0] === "患者" && fields[0][1];
+  const medicalId = fields[1]?.[0] === "MCS ID" && fields[1][1];
+  if (typeof patient === "string" && patient && patient.length <= 48) {
+    const subject = medicalId ? `${patient}（MCS ID ${medicalId}）` : patient;
+    const identity = el("p", subject, "review-subject", {id: "action-review-subject"});
+    header.append(identity);
+    dialog.setAttribute("aria-describedby", identity.id);
+    fields = fields.slice(medicalId ? 2 : 1);
+  }
+  const details = el("div", null, "review-details");
+  if (fields.length) details.append(kv(fields));
   if (description) details.append(el("p", description));
   details.append(...controls);
-  form.append(heading, details);
+  form.append(header, details);
   const input = reason && el("textarea");
   if (input) {
     input.required = true; input.rows = 3; input.maxLength = reason.limit;

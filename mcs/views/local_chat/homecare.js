@@ -170,19 +170,36 @@ function recordActions(label, reload) {
     message.focus();
   };
   let busy = false;
-  const submit = async ({op, body, review, saved, warning, failure}) => {
+  const submit = async decision => {
     if (busy || controls.disabled || !box.isConnected) return;
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
     const actor = hc.actor;
     busy = true;
     try {
+      let request = decision;
+      if (typeof decision === "function") {
+        message.textContent = "最新の記録を確認しています…";
+        try {
+          request = await decision();
+        } catch {
+          if (box.isConnected) message.textContent = "最新の記録を確認できませんでした。変更はありません。もう一度お試しください。";
+          return;
+        }
+        if (!box.isConnected || actor !== hc.actor) return;
+        message.textContent = request.notice || "";
+        if (request.notice) {
+          if (request.stale) {controls.disabled = true; readBack();}
+          return;
+        }
+      }
+      const {op, body, review, saved, warning, failure, onResult} = request;
       const choice = await reviewAction(review);
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       controls.disabled = true;
       message.textContent = "保存しています…";
       let data;
       try {
-        data = await hcPost(op, body, {quiet: true});
+        data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true});
       } catch (error) {
         if (!box.isConnected || actor !== hc.actor) return;
         const stale = ["version_conflict", "round_not_planned", "not_found"].includes(error.code);
@@ -193,6 +210,12 @@ function recordActions(label, reload) {
         return;
       }
       if (!box.isConnected || actor !== hc.actor) return;
+      if (onResult) {
+        controls.disabled = false;
+        message.textContent = "";
+        await onResult(data);
+        return;
+      }
       const note = warning?.(data);
       if (note) {
         message.textContent = `保存しました。${note}`;
@@ -1882,16 +1905,6 @@ function absenceBatch(batch, box, reload) {
   item.append(line, plan);
   return item;
 }
-function meetingFormSpec() {
-  const kinds = Object.fromEntries(Object.entries(hc.meta.meeting_kinds || {}));
-  return MEETING_FIELDS.map(([key, label, type, option]) => {
-    if (key === "kind") return [key, label, "select", kinds];
-    if (key === "meeting_reason") return [key, label, "select", {"": "—", ...MEETING_REASON_LABELS}];
-    if (key === "attendance") return [key, label, "select", {"": "未定", ...MEETING_ATTENDANCE_LABELS}];
-    return [key, label, type, option];
-  });
-}
-
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 
 async function patientPreferences(box, patientId, reload, current) {
@@ -2021,84 +2034,6 @@ function externalVisitForm(patientId, added) {
   return form;
 }
 
-async function patientMeetings(box, patientId, reload, current) {
-  const data = await api("hc/meetings", {patient: patientId}).catch(() => null);
-  if (!current()) return;
-  if (!data) {box.replaceChildren(el("p", "会議の記録を読み込めませんでした。", "state-note")); return;}
-  const kinds = hc.meta.meeting_kinds || {};
-  const rows = [];
-  for (const meeting of data.items) {
-    const entry = el("div", null, "hc-absence"), row = el("div", null, "hc-inline"), note = el("div");
-    row.append(el("span", `${kinds[meeting.kind] || meeting.kind}`),
-               el("span", `${dayLabel(meeting.meeting_date)}${meeting.start_time ? ` ${meeting.start_time}` : ""}${meeting.end_time ? `〜${meeting.end_time}` : ""}`, "hc-quiet"));
-    if (meeting.place) row.append(el("span", meeting.place, "hc-quiet"));
-    if (meeting.attendance) row.append(el("span", MEETING_ATTENDANCE_LABELS[meeting.attendance] || meeting.attendance, "hc-quiet"));
-    if (meeting.meeting_reason) row.append(el("span", MEETING_REASON_LABELS[meeting.meeting_reason] || meeting.meeting_reason, "hc-quiet"));
-    const bits = [];
-    if (meeting.discharge_planned_on) bits.push(`退院の予定日: ${dayLabel(meeting.discharge_planned_on)}`);
-    if (meeting.first_visit_pref_date) bits.push(`最初の訪問の希望: ${dayLabel(meeting.first_visit_pref_date)}`);
-    if (meeting.medication_handover) bits.push(`薬の管理の申し送り: ${meeting.medication_handover}`);
-    if (meeting.next_steps) bits.push(`次にすること: ${meeting.next_steps}`);
-    if (meeting.decided_note) bits.push(`決まったこと: ${meeting.decided_note}`);
-    if (meeting.conveyed_note) bits.push(`伝えたこと: ${meeting.conveyed_note}`);
-    if (meeting.careplan_received_on) bits.push(`ケアプラン: ${dayLabel(meeting.careplan_received_on)}`);
-    if (meeting.note) bits.push(meeting.note);
-    if (bits.length) row.append(el("div", bits.join("。"), "hc-quiet"));
-    const actions = el("span", null, "hc-actions");
-    if (meeting.discharge_planned_on) {
-      const transfer = el("button", "退院の予定日を入院の終了日に移す", "text-button"); transfer.type = "button";
-      transfer.onclick = async () => {
-        if (!confirm(`${dayLabel(meeting.discharge_planned_on)}を、開いている入院の期間の終了日にします。よろしいですか？`)) return;
-        try {
-          await hcPost("meeting.transfer-discharge", {id: meeting.meeting_id, expected_version: meeting.version});
-          note.replaceChildren(el("p", "入院の期間に移しました。", "hc-note"));
-          await refreshAfterWrite(reload);
-        } catch (error) {note.replaceChildren(el("p", error.message, "state-note"));}
-      };
-      actions.append(transfer);
-    }
-    if (meeting.first_visit_pref_date) {
-      const make = el("button", "最初の訪問を予定する", "text-button"); make.type = "button";
-      const picker = el("span");
-      make.onclick = () => {
-        picker.replaceChildren();
-        const kindSelect = el("select");
-        for (const [code, label] of Object.entries(hc.meta.visit_kinds || {})) {const node = el("option", label); node.value = code; kindSelect.append(node);}
-        const staffSelect = el("select");
-        for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); staffSelect.append(node);}
-        const go = el("button", "この内容で予定する", "btn"); go.type = "button";
-        go.onclick = async () => {
-          try {
-            await hcPost("meeting.transfer-first-visit", {id: meeting.meeting_id, expected_version: meeting.version,
-              values: {kind: kindSelect.value, staff_id: parseInt(staffSelect.value, 10)}});
-            note.replaceChildren(el("p", "最初の訪問を予定しました。", "hc-note"));
-            picker.replaceChildren();
-            await refreshAfterWrite(reload);
-          } catch (error) {note.replaceChildren(el("p", error.message, "state-note"));}
-        };
-        picker.append(" ", kindSelect, " ", staffSelect, " ", go);
-      };
-      actions.append(make, picker);
-    }
-    if (meeting.conveyed_note || meeting.attendance === "absent_with_reply") {
-      const document = el("button", "回答の書類を出す", "text-button"); document.type = "button";
-      document.onclick = async () => {
-        try {
-          const answer = await hcPost("meeting.answer-document", {id: meeting.meeting_id});
-          const win = window.open("", "_blank");
-          if (win) {win.document.write(answer.document.html || ""); win.document.close();}
-        } catch (error) {note.replaceChildren(el("p", error.message, "state-note"));}
-      };
-      actions.append(document);
-    }
-    row.append(actions);
-    entry.append(row, note);
-    rows.push(entry);
-  }
-  if (!rows.length) rows.push(el("p", "会議の記録はまだありません。", "hc-quiet"));
-  box.replaceChildren(...rows);
-}
-
 async function patientAbsences(box, patientId, reload, current, initial = null) {
   const data = initial || await api("hc/patient", {patient: patientId}).catch(() => null);
   if (!current()) return;
@@ -2221,14 +2156,16 @@ function registerView(patientId, data, current) {
   // A saved visit can change the patient's next visit, so the list's 「次 …」 chip is re-read too (it redraws only the list).
   const withList = reload => async () => {await reload(); if (current()) await loadHcPatients();};
   // An absence write can cancel or restore visits, so it re-reads the visit section (and through it the list) as well.
-  let reloadVisits = null;
-  const absences = registerSection("入院・休止", (box, reload, initial) => patientAbsences(box, patientId, async () => {await reload(); await reloadVisits?.();}, current, initial ? data : null),
+  let reloadVisits = null, reloadAbsences = null;
+  const absences = registerSection("入院・休止", (box, reload, initial) => {
+    reloadAbsences = reload;
+    return patientAbsences(box, patientId, async () => {await reload(); await reloadVisits?.();}, current, initial ? data : null);
+  },
     {label: "＋ 入院・休止を登録する", form: added => absenceForm(patientId, added)});
   const preferences = registerSection("患者の都合", (box, reload) => patientPreferences(box, patientId, reload, current));
   const externalVisits = registerSection("他の事業所の訪問", (box, reload) => patientExternalVisits(box, patientId, reload, current),
     {label: "＋ 他の事業所の訪問を登録する", form: added => externalVisitForm(patientId, added)});
-  const meetings = registerSection("会議", (box, reload) => patientMeetings(box, patientId, reload, current),
-    {label: "＋ 会議を登録する", form: added => recordForm("meeting", meetingFormSpec(), null, added, {fixed: {patient: patientId}})});
+  const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.());
   const visits = registerSection("訪問", (box, reload) => {reloadVisits = withList(reload); return patientVisits(box, patientId, reloadVisits, current);},
     {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
@@ -2422,8 +2359,11 @@ function downloadBlob(blob, filename) {
   link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-// The print rules hide the application while this sheet is open. Use one focus boundary for both reports.
+// Lists and monthly reports start printing immediately. An issued document opens for review first.
 function showPrintSheet(label, trigger, ...parts) {
+  if (showPrintPreview(label, trigger, ...parts)) window.print();
+}
+function showPrintPreview(label, trigger, ...parts) {
   if (hc.printSheet) return;
   const sheet = el("section", null, "print-sheet"), tools = el("div", null, "hc-inline print-tools");
   sheet.setAttribute("aria-label", label);
@@ -2447,7 +2387,7 @@ function showPrintSheet(label, trigger, ...parts) {
   sheet.append(tools, ...parts);
   hc.printSheet = sheet; document.body.append(sheet); document.body.classList.add("printing");
   setModal(sheet, true); close.focus();
-  window.print();
+  return sheet;
 }
 function printSheet(result, staffName, patientScope, trigger) {
   const {table, body} = rowTable(result.columns, {label: result.title, className: "output-table"});

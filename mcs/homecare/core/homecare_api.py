@@ -123,7 +123,7 @@ def _read_recipient_schedule(db, params, ctx):
 
 
 def _read_meetings(db, params, ctx):
-    return {"items": meetings.of_patient(db, _id(params.get("patient")))}
+    return meetings.meeting_list(db, _id(params.get("patient")))
 
 
 def _read_meetings_on(db, params, ctx):
@@ -248,9 +248,7 @@ def _read_visit_move_preview(db, params, ctx):
     separate = (row["visit_date"], row["staff_id"]) != (day, staff) or visits.leaves_round(row, hypothetical)
     return {"preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
-            "warnings": _event_warnings(db, ctx.registry, hypothetical)
-            + homecare_availability.warnings_for_visit(db, hypothetical, preview_separate=separate)
-            + homecare_preferences.warnings_for_visit(db, hypothetical)}
+            "warnings": _planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
 
 
 def _read_schedule_checks(db, params, ctx):
@@ -343,6 +341,7 @@ def _read_sheet(db, params, ctx):
 
 def _read_meta(db, params, ctx):
     return {**ctx.registry.describe(),
+            "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
             "specified_kinds": list(homecare_facilities.SPECIFIED_KINDS)}
@@ -616,7 +615,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
 
 def _write_meeting_create(db, body, op, ctx):
     actor = body.get("actor")
-    values = dict(body.get("values") or {})
+    if not isinstance(body.get("values"), dict):
+        raise records.InvalidFields(["values"])
+    values = body["values"].copy()
     patient = body.get("patient") or values.pop("patient", None) or values.pop("patient_id", None)
     with transaction(db):
         created = meetings.create_tx(db, ctx.registry, _id(patient), values, actor=actor)
@@ -635,7 +636,8 @@ def _write_meeting_transfer_discharge(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         result = meetings.transfer_discharge_tx(db, _id(body.get("id")),
-                                                expected_version=body.get("expected_version"), actor=actor)
+                                                expected_version=body.get("expected_version"), actor=actor,
+                                                expected_hospital=body.get("expected_hospital"))
     return result
 
 
@@ -643,13 +645,15 @@ def _write_meeting_transfer_first_visit(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         result = meetings.transfer_first_visit_tx(db, ctx.registry, _id(body.get("id")), body.get("values") or {},
-                                                  expected_version=body.get("expected_version"), actor=actor)
-    return result
+                                                  expected_version=body.get("expected_version"), actor=actor,
+                                                  expected_visits=body.get("expected_visits"))
+        return {**result, "warnings": _planned_visit_warnings(db, ctx.registry, result["visit"])}
 
 
 def _write_meeting_answer_document(db, body, op, ctx):
     actor = body.get("actor")
-    return {"document": meetings.issue_answer_document(db, _id(body.get("id")), actor=actor)}
+    return {"document": meetings.issue_answer_document(db, _id(body.get("id")), actor=actor,
+                                                         expected_version=body.get("expected_version"))}
 
 
 def _write_visit_suggestions_generate(db, body, op, ctx):
@@ -1089,21 +1093,23 @@ def _write_notice_unack(db, body, op, ctx):
     return {"record": homecare_notices.unack(db, _id(body.get("id")), actor=actor)}
 
 
+def _planned_visit_warnings(db, registry, visit, *, preview_separate=False):
+    return (_event_warnings(db, registry, visit)
+            + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
+            + homecare_preferences.warnings_for_visit(db, visit))
+
+
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
     created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
-    return {"record": created, "warnings": _event_warnings(db, ctx.registry, created)
-            + homecare_availability.warnings_for_visit(db, created)
-            + homecare_preferences.warnings_for_visit(db, created)}
+    return {"record": created, "warnings": _planned_visit_warnings(db, ctx.registry, created)}
 
 
 def _write_visit_update(db, body, op, ctx):
     actor = body.get("actor")
     updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                             expected_version=body.get("expected_version"), actor=actor)
-    return {"record": updated, "warnings": _event_warnings(db, ctx.registry, updated)
-            + homecare_availability.warnings_for_visit(db, updated)
-            + homecare_preferences.warnings_for_visit(db, updated)}
+    return {"record": updated, "warnings": _planned_visit_warnings(db, ctx.registry, updated)}
 
 
 def _write_output(db, body, op, ctx):

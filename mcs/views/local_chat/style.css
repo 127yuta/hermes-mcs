@@ -168,6 +168,8 @@ button.chip:hover { filter: brightness(.96); }
   .action-review .review-details .kv { padding-block: 6px; }
 }
 .action-review h2 { margin: 0; font-size: var(--fs-lg); }
+.review-header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; min-width: 0; }
+.review-header .review-subject { color: var(--accent-ink); font-weight: 650; line-height: 1.45; white-space: pre-wrap; }
 .action-review .kv { margin: 0; padding-block: 12px; grid-template-columns: minmax(4em, max-content) minmax(0, 1fr); border-block: 1px solid var(--line); }
 .action-review .kv dt { max-width: 7em; }
 .action-review p { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); }

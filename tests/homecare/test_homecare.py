@@ -17,6 +17,7 @@ import homecare_api
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_links as links
+import homecare_meetings as meetings
 import homecare_rounds as rounds
 import homecare_schedule as schedule
 import homecare_modules
@@ -574,6 +575,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
                              mcs_patients=scope)["items"][0]["project_id"] == 11
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
+                    "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS)}
     assert homecare_api.error_body(records.InvalidFields(["phone"])) == {"error": "invalid_fields", "fields": ["phone"]}
@@ -1041,9 +1043,10 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
 
 def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
+    assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()

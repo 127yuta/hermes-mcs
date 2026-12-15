@@ -41,6 +41,7 @@ function recordIssueText(error, key, input, label) {
   if (key === "postal_code") return "郵便番号は7桁の数字で入力してください。ハイフンも使えます。";
   if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
   if (key === "staff_id") return "担当する職員を選んでください。";
+  if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
   if (input.type === "time") return `${label}の時刻と、開始・終了の順を確かめてください。`;
   if (input.tagName.toLowerCase() === "select") return `${label}を選んでください。`;
@@ -117,22 +118,34 @@ function recordProblems(form, spec, error, keypersons) {
   return problems;
 }
 
-function field([key, label, type, option], value, form) {
-  if (type === "keyperson-roles") {
-    const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
-    set.name = key; set.append(el("legend", label));
-    for (const [code, text] of Object.entries(KEYPERSON_ROLES)) {
-      const item = el("label"), box = el("input"); box.type = "checkbox"; box.name = "keyperson-role"; box.value = code; box.checked = held.includes(code);
-      item.append(box, el("span", text)); set.append(item);
+const RECORD_CHECKS = {"keyperson-roles": "keyperson-role", qualifications: "qualification", attendees: "attendee"};
+function recordCheckOptions(type, held) {
+  if (type === "keyperson-roles") return Object.entries(KEYPERSON_ROLES);
+  if (type === "attendees") {
+    const members = hc.staff.filter(person => person.active || held.includes(person.staff_id));
+    const choices = members.map(person => [person.staff_id, staffOptionLabel(person)]);
+    for (const id of held) {
+      if (!members.some(person => person.staff_id === id)) choices.push([id, `職員ID ${id}（登録済み）`]);
     }
-    return set;
+    return choices;
   }
-  if (type === "qualifications") {
+  const codes = new Set([...Object.keys(hc.meta.qualifications), ...held]);
+  return [...codes].map(code => [code, qualificationLabel(code)]);
+}
+
+function staffOptionLabel(person) {
+  const sameName = hc.staff.some(other => other.staff_id !== person.staff_id && other.name === person.name);
+  return person.name + (sameName ? `（職員ID ${person.staff_id}）` : "") + (person.active ? "" : "（非稼働）");
+}
+
+function field([key, label, type, option], value, form) {
+  if (Object.hasOwn(RECORD_CHECKS, type)) {
     const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
     set.name = key; set.append(el("legend", label));
-    for (const code of [...new Set([...Object.keys(hc.meta.qualifications), ...held])]) {
-      const item = el("label"), box = el("input"); box.type = "checkbox"; box.name = "qualification"; box.value = code; box.checked = held.includes(code);
-      item.append(box, el("span", qualificationLabel(code))); set.append(item);
+    for (const [code, text] of recordCheckOptions(type, held)) {
+      const box = el("input");
+      box.type = "checkbox"; box.name = RECORD_CHECKS[type]; box.value = String(code); box.checked = held.includes(code);
+      set.append(el("label", null, "", box, el("span", text)));
     }
     return set;
   }
@@ -142,13 +155,13 @@ function field([key, label, type, option], value, form) {
   if (type === "staff") {
     input = el("select"); input.append(el("option", "未定")); input.firstChild.value = "";
     for (const person of hc.staff.filter(s => s.active || s.staff_id === value)) {
-      input.append(el("option", person.active ? person.name : `${person.name}（非稼働）`, "", {value: String(person.staff_id)}));
+      input.append(el("option", staffOptionLabel(person), "", {value: String(person.staff_id)}));
     }
     if (value != null && !hc.staff.some(person => person.staff_id === value)) {
       input.append(el("option", `職員 ${value}（現在の担当）`, "", {value: String(value)}));
     }
     input.value = value == null ? "" : String(value);
-  } else if (type === "select") {
+  } else if (type === "select" || type === "organization") {
     input = el("select");
     for (const [choice, text] of Object.entries(option)) {const node = el("option", text); node.value = choice; input.append(node);}
     if (value != null) input.value = String(value);
@@ -163,10 +176,13 @@ function field([key, label, type, option], value, form) {
 function formValues(form, spec, prefix = "") {
   const values = {};
   for (const [key, , type] of spec) {
-    if (type === "qualifications") {values[key] = [...form.querySelectorAll('[name="qualification"]')].filter(box => box.checked).map(box => box.value); continue;}
-    if (type === "keyperson-roles") {values[key] = [...form.querySelectorAll('[name="keyperson-role"]')].filter(box => box.checked).map(box => box.value); continue;}
+    if (Object.hasOwn(RECORD_CHECKS, type)) {
+      const choices = [...form.querySelectorAll(`[name="${RECORD_CHECKS[type]}"]`)].filter(box => box.checked);
+      values[key] = choices.map(box => type === "attendees" ? Number(box.value) : box.value);
+      continue;
+    }
     const input = form.querySelector(`[name="${prefix}${key}"]`);
-    values[key] = type === "checkbox" ? input.checked : type === "staff" ? (input.value ? Number(input.value) : null) : input.value;
+    values[key] = type === "checkbox" ? input.checked : ["staff", "organization"].includes(type) ? (input.value ? Number(input.value) : null) : input.value;
   }
   return values;
 }

@@ -2666,6 +2666,40 @@ async function checkRecordProblems() {
   } finally {sandbox.fetch = before;}
 }
 
+async function checkMeetingForms() {
+  const run = code => vm.runInContext(code, sandbox), before = sandbox.api;
+  const prior = run("({staff: hc.staff, meta: hc.meta})");
+  try {
+    run('hc.staff = [{staff_id: 7, name: "合成", active: true}, {staff_id: 9, name: "合成", active: false}];' +
+        'hc.meta = {...hc.meta, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議", "core.discharge_conference": "退院前カンファレンス"},' +
+        'meeting_attendance: {attend: "出席"}, meeting_reasons: {new: "新規"}, visit_kinds: {"core.other": "その他の訪問"}}');
+    sandbox.api = async () => {throw new Error("synthetic");};
+    const form = run('meetingForm(1, {staff_ids: [9], caremanager_organization_id: 2, kind: "core.care_team_meeting"}, () => {})');
+    await settle();
+    const field = name => form.querySelector(`[name="${name}"]`);
+    assert.equal(field("discharge_planned_on").closest(".hc-group").hidden, true);
+    assert.equal(field("attendance").closest(".hc-group").hidden, false);
+    assert.equal(field("caremanager_organization_id").value, "2");
+    assert.equal(field("caremanager_organization_id").disabled, true);
+    field("attendance").value = "attend";
+    field("kind").value = "core.discharge_conference"; field("kind").onchange();
+    assert.equal(field("discharge_planned_on").closest(".hc-group").hidden, false);
+    assert.equal(field("attendance").closest(".hc-group").hidden, false);
+    assert.match(content(form), /職員ID 7/);
+    field("attendee").checked = true;
+    const values = run("formValues")(form, [["staff_ids", "", "attendees"], ["caremanager_organization_id", "", "organization"]]);
+    assert.deepEqual([...values.staff_ids], [7, 9]);
+    assert.equal(values.caremanager_organization_id, 2);
+    const review = run('firstVisitReview([], "2026-01-10", [{staff_id: 7, start_time: "09:30", status: "planned", kind: "core.other"}])');
+    assert.equal(review.accept, "別の訪問を追加");
+    assert.match(review.fields[1][1], /09:30.*合成/);
+    assert.equal(review.collect().staff_id, null, "the first staff member is never chosen by default");
+    assert.equal(review.controls[0].querySelector('[name="kind"]').required, true);
+  } finally {
+    run("hc").staff = prior.staff; run("hc").meta = prior.meta;
+    sandbox.api = before;
+  }
+}
 async function checkConditionAllergyDisplay() {
   const run = code => vm.runInContext(code, sandbox);
   // Active rows show their causes; a checked-and-none kind says so with its day; unregistered kinds say nothing.
@@ -2987,7 +3021,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}

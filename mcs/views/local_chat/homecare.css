@@ -207,6 +207,15 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-adder > .text-button { margin-top: 6px; }
 .hc-adder { margin-bottom: 12px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .hc-more .load-more { margin: 10px 0 0; }
+.meeting-entry { display: grid; gap: 10px; padding-block: 14px; border-top: 1px solid var(--line); }
+.meeting-entry:first-child { border: 0; }
+.meeting-entry > h4 { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs); color: var(--ink); }
+.meeting-date { margin: 0; color: var(--ink-2); font-size: var(--fs-sm); }
+.meeting-entry .record-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.meeting-visit { display: grid; gap: 10px; padding-top: 8px; }
+.meeting-answer { max-width: 54rem; margin-block: 20px; }
+.meeting-answer .kv > div { border-top: 1px solid var(--line); padding-block: 12px; break-inside: avoid; }
+.meeting-answer dd { font-size: var(--fs); }
 .hc-team { display: grid; gap: 2px; }
 .hc-team-row { display: flex; align-items: baseline; gap: 12px; }
 .hc-team-row .hc-quiet { min-width: 7em; }

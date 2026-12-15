@@ -2,6 +2,7 @@
 import pytest
 
 import homecare_absences as absences
+import homecare_api
 import homecare_catalog
 import homecare_meetings as meetings
 import homecare_records
@@ -115,3 +116,68 @@ def test_meeting_answer_document_renders_and_records_the_output(world):
     before = db.execute("SELECT count(*) AS n FROM output_events").fetchone()["n"]
     meetings.render_answer_html(db, meeting["meeting_id"])
     assert db.execute("SELECT count(*) AS n FROM output_events").fetchone()["n"] == before
+
+
+@pytest.mark.parametrize("bad", [
+    {"meeting_date": "2026-02-29"}, {"first_visit_pref_date": "2026-04-31"}, {"careplan_received_on": "12/11"},
+    {"start_time": False}, {"start_time": "24:05"}, {"end_time": "00:60"}, {"start_time": "12:00", "end_time": "12:00"},
+    {"staff_ids": [True]}, {"staff_ids": [[1]]}, {"staff_ids": [9999]}, {"staff_ids": [1, 1]},
+    {"attendance": ["absent"]}, {"meeting_reason": "unknown"}, {"caremanager_organization_id": True},
+    {"discharge_rx_note": "長" * 201}, {"place": 4},
+])
+def test_meeting_checks_before_storing(world, bad):
+    db, actor, pid = world
+    values = {"kind": "core.care_team_meeting", "meeting_date": "2026-01-10", **bad}
+    with pytest.raises(homecare_records.InvalidFields), homecare_store.transaction(db):
+        meetings.create_tx(db, REGISTRY, pid, values, actor=actor)
+    assert not meetings.of_patient(db, pid)
+
+
+def test_meeting_transfers_check_the_reviewed_stay_and_visits(world):
+    db, actor, pid = world
+
+    def post(op, **body):
+        return homecare_api.write(db, "meeting." + op, {"actor": actor, **body}, registry=REGISTRY,
+                                  allowed=set(), mcs_patients=list)
+
+    def read():
+        return homecare_api.read(db, "meetings", {"patient": pid}, registry=REGISTRY, mcs_patients=list)
+
+    stay = absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": "2026-01-04"}, actor=actor)
+    row = post("create", values={"patient": pid, "kind": "core.discharge_conference", "meeting_date": "2026-01-10",
+                                 "discharge_planned_on": "2026-01-17", "first_visit_pref_date": "2026-01-19"})["record"]
+    key = {"id": row["meeting_id"], "expected_version": row["version"]}
+    old = read()
+    assert old["day_visits"] == {"2026-01-19": []}
+    absences.update(db, stay["absence_id"], {"note": "合成の変更"}, actor=actor, expected_version=stay["version"])
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        post("transfer-discharge", expected_hospital=old["hospital"], **key)
+    assert post("transfer-discharge", expected_hospital=read()["hospital"], **key)["absence"]["ended_on"] == "2026-01-17"
+    assert read()["hospital"] is None
+    params = {"values": {"kind": "pharmacy.home_visit", "start_time": "09:30", "staff_id": actor},
+              "expected_visits": old["day_visits"]["2026-01-19"], **key}
+    visit = post("transfer-first-visit", **params)
+    assert "warnings" in visit
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        post("transfer-first-visit", **params)
+    assert read()["day_visits"]["2026-01-19"] == [{k: visit["visit"][k] for k in (
+        "visit_id", "version", "kind", "status", "staff_id", "start_time")}]
+
+
+def test_outdated_or_unauthorized_answer_leaves_no_output(world):
+    db, actor, pid = world
+    with homecare_store.transaction(db):
+        row = meetings.create_tx(db, REGISTRY, pid,
+                                 {"kind": "core.discharge_conference", "meeting_date": "2026-01-10",
+                                  "conveyed_note": "合成の伝言 <確認>\n2行目"}, actor=actor)
+    mid = row["meeting_id"]
+    with pytest.raises(ValueError, match="actor_required"):
+        meetings.issue_answer_document(db, mid, actor=99999, expected_version=row["version"])
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        meetings.issue_answer_document(db, mid, actor=actor, expected_version=row["version"] + 1)
+    assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 0
+    document = meetings.issue_answer_document(db, mid, actor=actor, expected_version=row["version"])
+    assert "退院前カンファレンス" in document["title"]
+    assert ("伝えたことの要点", "合成の伝言 <確認>\n2行目") in document["fields"]
+    assert "&lt;確認&gt;" in document["html"]
+    assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 1
