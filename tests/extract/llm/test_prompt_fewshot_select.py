@@ -7,6 +7,8 @@ import extract_llm_engine
 import extract_llm_prompts as prompts
 import extraction_context
 import inference_dependency_loss
+import mcs_setup
+import semantic_candidate
 from extract_testkit import _message
 from medications_testkit import store
 
@@ -125,3 +127,13 @@ def test_first_request_prompts_use_the_selection_only_when_given():
     assert chosen[0].startswith(prompts._prompt_head([1])) and not chosen[0].startswith(prompts._PROMPT_HEAD)
     assert chosen[0].endswith(body + prompts._PROMPT_TAIL)
 
+
+def test_setting_is_boolean_and_its_default_spelling_keeps_the_candidate():
+    base = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic"}
+    for value in (True, False):
+        assert mcs_setup.validate_config({**base, "extract": {"fewshot_select": value}}) == ([], [])
+    errors, _ = mcs_setup.validate_config({**base, "extract": {"fewshot_select": "true"}})
+    assert "extract.fewshot_select: true（有効）かfalse（無効）を指定してください" in errors
+    default = semantic_candidate.candidate_fingerprint({})
+    assert semantic_candidate.candidate_fingerprint({"extract": {"fewshot_select": False}}) == default
+    assert semantic_candidate.candidate_fingerprint({"extract": {"fewshot_select": True}}) != default

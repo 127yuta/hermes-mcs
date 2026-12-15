@@ -1,0 +1,22 @@
+{
+  "category": "added",
+  "title": "投稿の抽出に添える合成の例を候補に合うものだけに絞る設定を追加（既定オフ）",
+  "summary": "config.json の extract.fewshot_select を true にした環境だけ、投稿の抽出でAIに添える合成の例10件のうち、ルール抽出の候補（薬剤・依頼・予定・検査値・患者情報など）に合う例と基本の例1件だけを送ります。既定はオフで、オフのままでは抽出のプロンプト・抽出の版・保存形式・参考情報の識別値は変わりません。有効にするとAIへ送る文字数が減る一方、抽出の結果は変わり得ます。選んだ例は投稿ごとの抽出の参考情報と一緒に保存して結果の識別に含めるため、選び方の違う結果を同じものとして扱いません。外部AIの事前キャッシュは、例を絞った要求には指定しません。",
+  "upgrade": "追加操作は不要です。既定はオフ（未設定と false は同じ扱い）です。有効にする場合だけ config.json の extract に \"fewshot_select\": true を書き、利用中の gateway または独立実行環境を再起動します。有効化後に新しく準備される抽出から適用し、中断中の抽出は始めたときの例のまま続けます。有効化と切り戻しでは、その後の抽出が別の識別で作り直されます。真偽値以外の値は設定の誤りになります。mcs/semantic/semantic_candidate.py の _MODULES に入るファイル（extract_llm_engine・extract_llm_prompts・extraction_context など）を変えたため、意味解析の候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。設定キー自体は、未設定と false のとき候補指紋に入りません。",
+  "details": [
+    "例の選択は投稿全体のルール抽出の候補から決め、抽出の参考情報（extract_llm_context_v1）に任意項目 example_ids として固定します。分割した各チャンクも同じ例を使います。",
+    "プロンプトは固定の指示、選んだ例（元の順と元の番号）、本文の順に並べます。固定の指示はどの投稿でも共通の先頭として再利用できますが、例の部分は同じ選び方が続くときだけ再利用されます。",
+    "外部AIの事前キャッシュの指定は従来の全文の先頭にだけ付けます。例を絞った要求は前方一致しないため指定を付けずに送ります。",
+    "複数投稿をまとめて送る経路と修正の再依頼は、もともと例を含まないため変わりません。",
+    "evaluation/ の合成ケース370件（409チャンク）で、指示と例の部分は平均13,714字から8,128字に減りました（LLMは呼ばずに文字数だけを計測）。抽出の質への影響は未評価です。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_prompts.py",
+    "mcs/extract/llm/extraction_context.py",
+    "mcs/extract/llm/extract_llm_prepare.py",
+    "mcs/extract/llm/extract_llm_engine.py",
+    "mcs/extract/llm/extract_llm_runner.py",
+    "mcs/extract/llm/extract_llm_proofs.py",
+    "mcs/core/mcs_config.py"
+  ]
+}
