@@ -603,8 +603,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         errors.append("extract.prefilter: true（有効）かfalse（無効）を指定してください")
     if isinstance(ext, dict) and "patient_state_context" in ext and type(ext["patient_state_context"]) is not bool:
         errors.append("extract.patient_state_context: true（有効）かfalse（無効）を指定してください")
-    if isinstance(ext, dict) and "fewshot_select" in ext and type(ext["fewshot_select"]) is not bool:
-        errors.append("extract.fewshot_select: true（有効）かfalse（無効）を指定してください")
+    if isinstance(ext, dict) and "thin_cue_coverage" in ext and type(ext["thin_cue_coverage"]) is not bool:
+        errors.append("extract.thin_cue_coverage: true（有効）かfalse（無効）を指定してください")
     context_key = ("patient_context" if "patient_context" in ext else "patient_context_nightly") \
         if isinstance(ext, dict) else None
     if context_key is not None and context_key in ext:

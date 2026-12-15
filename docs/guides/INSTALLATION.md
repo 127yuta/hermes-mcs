@@ -608,7 +608,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `attachment_ocr.enabled` | bool | `false`（版の既定に従う） | 添付の画像・PDFの文字をこのMacで読み取る。`attachment_ocr.executable`（絶対パス）が必要で、ウィザードはオンにしたときに質問する。[添付の文字起こし](ATTACHMENT_OCR.md) |
 | `extract.patient_context.enabled` / `publication` | bool | `true` / `true`（版の既定に従う） | 患者コンテキストの作成 / 作成結果の限定閲覧。以前の名前 `extract.patient_context_nightly` だけがある設定では、ウィザードもその名前のまま読み書きする |
 | `extract.patient_state_context` | bool | `false`（版の既定に従う） | 同じ患者の以前の報告を新着の抽出の参考に渡す（効果は確認中） |
-| `extract.fewshot_select` | bool | `false` | 投稿の抽出に添える合成の例を、ルール抽出の候補に合うものだけに絞る（効果は確認中）。選んだ例は抽出の参考情報と一緒に保存し、結果の識別に含める。有効時は抽出の結果が変わり得る。真偽値以外は設定の誤りになる |
+| `extract.thin_cue_coverage` | bool | `false` | 抽出結果が薄いかを、本文300字以上で項目2件未満という基準に加えて、本文にある手掛かりの種類（バイタル・検査値・薬剤・今後の日付・依頼）ごとに対応する項目があるかでも判定する。足りない種類があれば、既存の1回だけの問い直しを行う（効果は確認中） |
 | `drug_info_watch` | bool | `true`（版の既定に従う） | 公開されている薬情報の定期的な更新確認。`false` で止める。真偽値以外は設定の誤りになる |
 | `auto_recovery.enabled` | bool | `true`（版の既定に従う） | 止まった常駐処理の再起動と通知の修復を、安全を確認できた場合に限り自動で行う |
 | `signals.self_organizations` | list[str] | 自動検出 | 自施設名（MCS プロフィールから自動検出を上書き） |
