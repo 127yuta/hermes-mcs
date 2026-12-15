@@ -13,7 +13,7 @@
   --ink-2: #364f5c;
   --muted: #526976;
   --line: #d9e3e5;
-  --line-strong: #80929b;
+  --line-strong: #778992;
   --bg: #fff;
   --bg-soft: #f3f7f8;
   --bg-hover: #eaf2f4;
@@ -206,8 +206,7 @@ button.chip:hover { filter: brightness(.96); }
 
 /* Navigation and reading scope */
 #site-header { grid-column: 1 / -1; min-width: 0; }
-.app-bar { display: flex; align-items: center; gap: clamp(12px, 2vw, 32px); min-height: 60px; padding: 6px var(--gutter); color: white; background: var(--nav); }
-.app-bar :focus-visible { --focus: #f9d776; }
+.app-bar { --focus: #f9d776; display: flex; align-items: center; gap: clamp(12px, 2vw, 32px); min-height: 60px; padding: 6px var(--gutter); color: white; background: var(--nav); }
 .brand { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; color: white; font-size: 1.125rem; font-weight: 700; text-decoration: none; letter-spacing: -.025em; white-space: nowrap; }
 .brand b { color: var(--nav-light); font-weight: 550; }
 .brand-mark { width: 30px; height: 30px; flex: none; }
@@ -229,8 +228,8 @@ button.chip:hover { filter: brightness(.96); }
 .nav-other { display: none; }
 .nav-other summary, .patient-filters summary { list-style: none; }
 .nav-other summary::-webkit-details-marker, .patient-filters summary::-webkit-details-marker { display: none; }
-.nav-other-list { position: absolute; right: 0; top: calc(100% + 8px); z-index: 45; min-width: min(11rem, 100%); max-width: 100%; max-height: 55dvh; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #102f3c29; }
-.nav-other-list button { --focus: #075fcc; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); }
+.nav-other-list { --focus: #075fcc; position: absolute; right: 0; top: calc(100% + 8px); z-index: 45; min-width: min(11rem, 100%); max-width: 100%; max-height: 55dvh; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #102f3c29; }
+.nav-other-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); }
 .nav-other-list button:hover, .nav-other-list button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
 .hc-actor, .hc-scope { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-xs); }
 .hc-actor { flex: 0 1 12rem; min-width: 9rem; position: relative; }
@@ -466,7 +465,14 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
 }
 @media (forced-colors: active) {
-  .hc-modes [aria-current="page"], .patient.selected, .tab[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
+  :is([aria-current="page"], [aria-current="date"], [aria-current="true"], .patient.selected, [aria-selected="true"], [aria-pressed="true"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  :is([aria-current="page"], [aria-current="date"], [aria-current="true"], .patient.selected, [aria-selected="true"], [aria-pressed="true"]):focus-visible {
+    outline: 3px dashed CanvasText;
+    outline-offset: -4px;
+  }
   button, .chip, .card { border: 1px solid ButtonText; }
 }
 
