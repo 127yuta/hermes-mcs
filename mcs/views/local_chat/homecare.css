@@ -181,12 +181,37 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .rx-choices:empty { display: none; }
 
 /* ---------- MCS 対応付けの一括確認 ---------- */
+.hc-link-table { margin-block: 14px; table-layout: fixed; }
+.hc-link-table tr[data-link="link"] { background: var(--accent-soft); }
+.hc-link-table tr[data-link="link"] td:first-child { box-shadow: inset 3px 0 var(--accent); }
+.hc-link-table tr[data-link="failed"] { background: var(--warn-bg); }
+.hc-link-table tr[data-link="failed"] .hc-link-result { color: var(--warn-ink); }
+.hc-link-table .hc-key small { display: block; margin-top: 3px; font-size: var(--fs-xs); color: var(--ink-2); }
+.hc-link-table select { max-width: 100%; width: 100%; min-height: 44px; }
 .hc-link-choice { display: flex; flex-wrap: wrap; gap: 5px; }
-.hc-link-choice .chip { padding: 2px 10px; }
-.hc-link-result { margin: 5px 0 0; font-size: var(--fs-xs); }
-.hc-link-result:empty, .hc-link-result[hidden] { display: none; }
-.hc-link-confirm { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.hc-link-confirm input { flex: 1 1 240px; padding: 7px 10px; }
+.hc-link-choice .chip { min-height: 38px; padding: 2px 10px; font-size: var(--fs-sm); }
+.hc-link-choice button[value="later"][aria-pressed="true"] { background: var(--bg-soft); color: var(--ink); border-color: var(--line-strong); }
+.hc-link-choice button:disabled { cursor: default; }
+.hc-link-result { margin: 6px 0 0; font-size: var(--fs-sm); font-weight: 600; }
+.hc-link-result:empty, .hc-link-confirm + p:empty { display: none; }
+.hc-link-confirm { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; margin-block: 10px; }
+.hc-link-confirm label { display: grid; flex: 1 1 240px; gap: 4px; font-size: var(--fs-sm); }
+.hc-link-confirm :is(button, input) { min-height: 44px; }
+.hc-link-unmatched { margin-top: 12px; border-top: 1px solid var(--line); }
+.hc-link-unmatched summary { padding-block: 10px; font-weight: 550; color: var(--ink-2); }
+.hc-link-unmatched p { margin-block: 4px; }
+@media (max-width: 1100px) {
+  .rows.hc-link-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
+  .rows.hc-link-table, .rows.hc-link-table tbody { display: block; }
+  .rows.hc-link-table tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px 6px; border-block-start: 1px solid var(--line); }
+  .rows.hc-link-table td { display: block; padding: 0; border: 0; }
+  .hc-link-table tr[data-link="link"] td:first-child { box-shadow: none; }
+  .hc-link-table tr[data-link="link"] { box-shadow: inset 3px 0 var(--accent); }
+  .hc-link-choice .chip { flex: auto; min-height: 44px; padding-inline: 6px; justify-content: center; }
+}
+@media (max-width: 600px) {
+  .hc-link-confirm button { width: 100%; }
+}
 
 /* ---------- 訪問予定 ---------- */
 .day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }

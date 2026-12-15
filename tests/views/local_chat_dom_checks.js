@@ -1087,20 +1087,43 @@ async function checkBulkLinkReview() {
   assert.match(content(panel), /結ぶ 0 件・結ばない 0 件・後で 1 件/);
   const table = panel.querySelector("table");
   const linkButton = find(table, node => node.textContent === "結ぶ");
-  const confirm = find(panel, node => node.textContent === "選んだ行を対応付ける");
+  const confirm = find(panel, node => node.textContent === "選んだ内容を確認");
   assert.equal(confirm.disabled, true);
-  linkButton.onclick(); table.listeners.click();
+  const select = table.querySelector("select");
+  assert.equal(linkButton.disabled, true, "no implicit choice for two rooms with the same name");
+  select.value = "12"; select.onchange();
+  assert.equal(linkButton.disabled, false);
+  linkButton.onclick();
+  select.value = "11"; select.onchange();
+  assert.equal(confirm.disabled, true, "changing the room discards a decision made for another ID");
+  linkButton.onclick();
   assert.match(content(panel), /結ぶ 1 件・結ばない 0 件・後で 0 件/);
   assert.equal(confirm.disabled, false);
-  let posted;
+  const previous = sandbox.reviewAction;
+  let posted, review;
+  sandbox.reviewAction = async options => {review = options; return false;};
   sandbox.fetch = async (_route, options) => {
     posted = JSON.parse(options.body);
     return {ok: true, json: async () => ({results: [{patient: 7, project: 11, ok: true}], linked: 1})};
   };
   await confirm.onclick();
+  assert.equal(posted, undefined, "cancelling the review sends no link");
+  assert.match(JSON.stringify(review.fields), /職員ID 1.*台帳ID 7.*MCS ID 11/);
+  sandbox.reviewAction = async () => {run("hc.actor = 2"); return true;};
+  await confirm.onclick();
+  assert.equal(posted, undefined, "the operator must still match the review");
+  run("hc.actor = 1");
+  sandbox.reviewAction = async () => true;
+  await confirm.onclick();
+  sandbox.reviewAction = previous;
   assert.equal(posted.actor, 1);
   assert.deepEqual(posted.rows, [{patient: 7, project: 11}]);
   assert.match(content(panel), /対応付けました/);
+  sandbox.api = () => {throw new Error("must not read all candidates in a narrower scope");};
+  run('hc.scope = "home"'); await run("showLinkReview()");
+  assert.match(content(panel), /全体に切り替えて候補を見る/);
+  assert.equal(panel.querySelector("table"), null);
+  run('hc.scope = "all"');
 }
 
 // ---------- Absences: bulk cancel preview and result, undo of a batch, and the same-address candidate card ----------
@@ -1752,35 +1775,40 @@ async function checkRequestListFollowsPatient() {
 }
 async function checkBulkLinkConfirmOnce() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
-  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []');
+  const previous = sandbox.reviewAction;
+  sandbox.reviewAction = async () => true;
+  run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []');
   sandbox.api = async kind => kind === "hc/link-candidates"
     ? {patients: [{patient_id: 7, name: "合成 花子", candidates: [{project_id: 11, patient_name: "合成 花子"}]},
                   {patient_id: 8, name: "合成 太郎", candidates: [{project_id: 12, patient_name: "合成 太郎"}]}], rooms: []}
     : {items: [], next_cursor: null};
   const open = async () => {
     await run("showLinkReview()");
-    const table = view.querySelector("table"), confirm = find(view, node => node.textContent === "選んだ行を対応付ける");
+    const table = view.querySelector("table"), confirm = find(view, node => node.textContent === "選んだ内容を確認");
     const links = table.querySelectorAll("button").filter(node => node.textContent === "結ぶ");
-    links[0].onclick(); table.listeners.click();
+    links[0].onclick();
     return {table, confirm, links, message: () => content(view)};
   };
   // In flight: choosing another row does not re-enable 確定.
   let page = await open(), answer;
   sandbox.fetch = () => new Promise(resolve => {answer = resolve;});
   const sending = page.confirm.onclick();
-  page.links[1].onclick(); page.table.listeners.click();
+  for (let i = 0; i < 10 && !answer; i++) await Promise.resolve();
+  assert.equal(typeof answer, "function", "the reviewed batch reaches the write");
+  assert.equal(page.links[1].disabled, true, "the table is locked before posting");
+  page.links[1].click();
   assert.equal(page.confirm.disabled, true, "no second send while the first is in flight");
   answer(reply({results: [{patient: 7, project: 11, ok: true}], linked: 1}));
   await sending;
   // Done: a click anywhere in the table leaves 確定 off, so the shown result is never overwritten.
-  page.table.listeners.click();
+  page.links[0].click(); await page.confirm.onclick();
   assert.equal(page.confirm.disabled, true, "no resend after success");
   // A lost answer: the links may exist, so the screen says so and 確定 stays off until the candidates are read again.
   for (const lost of lostAnswers()) {
     page = await open();
     sandbox.fetch = lost;
     await page.confirm.onclick();
-    page.table.listeners.click();
+    page.links[0].click(); await page.confirm.onclick();
     assert.equal(page.confirm.disabled, true);
     assert.match(page.message(), /確認できませんでした/);
     assert.doesNotMatch(page.message(), /Failed to fetch/);
@@ -1791,6 +1819,22 @@ async function checkBulkLinkConfirmOnce() {
   await page.confirm.onclick();
   assert.match(page.message(), /操作者を選んでください/);
   assert.equal(page.confirm.disabled, false);
+  // A conflicting room cannot silently produce a partial batch.
+  sandbox.api = async () => ({patients: [7, 8].map(patient_id => ({patient_id, name: "合成 同名",
+    candidates: [{project_id: 11, patient_name: "合成 同名"}]})), rooms: []});
+  page = await open(); page.links[1].onclick();
+  assert.equal(page.confirm.disabled, true);
+  assert.match(page.message(), /同じMCS ID/);
+  let sends = 0;
+  sandbox.fetch = async () => {sends++; return reply({results: []});};
+  await page.confirm.onclick();
+  assert.equal(sends, 0);
+  find(page.table.querySelectorAll("tr")[2], button => button.textContent === "後で").onclick();
+  assert.equal(page.confirm.disabled, false);
+  await page.confirm.onclick();
+  assert.equal(sends, 1); assert.equal(page.confirm.disabled, true);
+  assert.match(page.message(), /結果を確認できませんでした/);
+  sandbox.reviewAction = previous;
 }
 async function checkHomecareCreateOutcomeUnknown() {
   // A create whose answer is lost may have been stored: saving again could register it twice, so the form waits for a re-read.

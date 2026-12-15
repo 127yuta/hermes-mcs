@@ -4057,7 +4057,7 @@ async function loadScopeBar() {
   if (unavailable) scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
   select.onchange = async () => {
     if (!await applyScope(select.value)) return;
-    await setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {});
+    await setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView, section: hc.patientSection} : {});
   };
   return true;
 }
@@ -4121,116 +4121,181 @@ function scopedRows(rows, key) {
   if (!hc.enabled || hc.scope === "all") return rows;
   return rows.filter(row => key === "project" ? scopeAllowsProject(row.project_id) : scopeAllowsPatient(row.patient_id));
 }
+// A selection belongs to a specific pair. Switching the room requires a fresh decision.
+function linkChoice(row, onChange) {
+  const tr = el("tr"), person = el("td", null, "hc-key"), room = el("td"), decision = el("td");
+  tr.setAttribute("role", "row");
+  for (const cell of [person, room, decision]) cell.setAttribute("role", "cell");
+  const id = row.patient_id, who = `${row.name}（台帳ID ${id}）`;
+  const identity = [`台帳ID ${id}`, row.kana, row.birth_date && `${row.birth_date}生`].filter(Boolean).join(" · ");
+  person.append(el("b", row.name), el("small", identity));
+  const select = el("select"), choice = el("div", null, "hc-link-choice");
+  choice.setAttribute("role", "group"); choice.setAttribute("aria-label", `${who} の対応付け`);
+  const note = el("p", null, "hc-link-result");
+  const multiple = row.candidates.length > 1;
+  const item = {patient: id, room: multiple ? null : row.candidates[0], action: "later", note};
+  const roomLabel = candidate => `MCS ID ${candidate.project_id}　${candidate.patient_name}`;
+  const choose = action => {
+    if (action === "link" && !item.room) return;
+    item.action = action;
+    for (const button of choice.children) {
+      button.setAttribute("aria-pressed", String(button.value === action));
+      button.disabled = button.value === "link" && !item.room;
+    }
+    tr.dataset.link = action;
+  };
+  const decide = action => {choose(action); onChange();};
+  if (multiple) {
+    select.setAttribute("aria-label", `${who} と対応付けるMCSの候補`);
+    select.append(new Option(`候補${row.candidates.length}件から選択`, ""));
+    for (const candidate of row.candidates) select.append(new Option(roomLabel(candidate), String(candidate.project_id)));
+    select.onchange = () => {
+      if (select.disabled) return;
+      item.room = row.candidates.find(candidate => candidate.project_id === Number(select.value)) || null;
+      decide("later");
+    };
+    room.append(select);
+  } else room.append(el("span", roomLabel(item.room)));
+  for (const [action, label] of [["link", "結ぶ"], ["reject", "結ばない"], ["later", "後で"]]) {
+    const button = el("button", label, "chip chip-filter");
+    button.type = "button"; button.value = action;
+    button.onclick = () => {if (!button.disabled) decide(action);};
+    choice.append(button);
+  }
+  choose("later");
+  decision.append(choice, note);
+  tr.append(person, room, decision);
+  item.tr = tr;
+  item.lock = locked => {
+    select.disabled = locked;
+    for (const button of choice.children) button.disabled = locked || (button.value === "link" && !item.room);
+  };
+  item.review = () => [`台帳ID ${id}`, [row.name, row.kana, row.birth_date && `${row.birth_date}生`, roomLabel(item.room)].filter(Boolean).join("\n")];
+  return item;
+}
+
+function linkReviewForm(patients, current) {
+  const {table, body} = rowTable(["台帳の患者", "MCSの候補", "対応付け"], {label: "MCSとの対応付け候補", className: "hc-table hc-link-table"});
+  const items = patients.map(row => linkChoice(row, redraw));
+  body.append(...items.map(item => item.tr));
+  const reason = el("input"); reason.placeholder = "例　導入時の名簿確認"; reason.maxLength = 200; reason.autocomplete = "off";
+  const summary = el("p", null, "hc-quiet"), message = el("p", null, "state-note");
+  summary.setAttribute("role", "status"); message.setAttribute("role", "alert");
+  const confirm = el("button", "選んだ内容を確認", "button button-primary"); confirm.type = "button";
+  const form = el("div", null, "hc-link-confirm", el("label", null, "", el("span", "対応付けの理由（任意）"), reason), confirm);
+  // Never offer the same batch after success (even partial), or after an uncertain reply.
+  let sending = false, settled = false;
+  const chosen = () => items.filter(item => item.action === "link" && item.room);
+  function redraw() {
+    if (sending || settled) return;
+    const selected = chosen(), count = selected.length;
+    const rejected = items.filter(item => item.action === "reject").length;
+    const seen = new Set(), duplicate = new Set();
+    for (const {room} of selected) {
+      if (seen.has(room.project_id)) duplicate.add(room.project_id);
+      seen.add(room.project_id);
+    }
+    for (const item of items) {
+      const conflict = item.action === "link" && duplicate.has(item.room.project_id);
+      item.note.textContent = conflict ? "同じMCS IDを別の患者にも選んでいます。" : "";
+    }
+    message.textContent = duplicate.size ? "同じMCS IDに結ぶ患者は1人だけ選んでください。"
+      : count > 200 ? "一度に対応付けられるのは200件までです。選ぶ人数を減らしてください。" : "";
+    summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${items.length - count - rejected} 件`;
+    confirm.disabled = !count || count > 200 || duplicate.size > 0;
+  }
+  const lock = locked => {
+    sending = locked;
+    confirm.disabled = reason.disabled = locked;
+    for (const item of items) item.lock(locked);
+    if (!locked) redraw();
+  };
+  redraw();
+  confirm.onclick = async () => {
+    if (sending || settled || confirm.disabled || !current() || hc.scope !== "all") return;
+    const actor = hc.actor;
+    if (actor == null) {
+      message.textContent = hc.resident ? "職員としてログインしてから確認してください。" : "画面上部で操作者を選んでから、もう一度確認してください。";
+      if (!hc.resident) $("hc-actor").focus();
+      return;
+    }
+    const selected = chosen(), rows = selected.map(item => ({patient: item.patient, project: item.room.project_id}));
+    const staff = hc.staff.find(s => s.staff_id === actor), why = reason.value;
+    message.textContent = "";
+    const ok = await reviewAction({title: `${rows.length}件の対応付けを確認`,
+      fields: [["操作者", `${staff?.name || "職員"}\n職員ID ${actor}`], ...selected.map(item => item.review()), ["理由", why.trim()]],
+      description: "患者ごとに氏名、台帳IDとMCS IDの組み合わせを確かめてください。", accept: `${rows.length}件を対応付ける`});
+    if (!ok || !current() || hc.scope !== "all" || sending || settled) return;
+    if (hc.actor !== actor || reason.value !== why || selected.length !== chosen().length ||
+        selected.some((item, i) => item.action !== "link" || item.room?.project_id !== rows[i].project)) {
+      message.textContent = "確認中に内容が変わりました。もう一度確認してください。"; return;
+    }
+    lock(true); summary.textContent = `${rows.length}件を対応付けています…`;
+    try {
+      const result = await hcPost("link.bulk", {rows, reason: why}, {quiet: true});
+      if (!current()) return;
+      settled = true;
+      const results = new Map((Array.isArray(result.results) ? result.results : []).map(row => [row?.patient, row]));
+      for (const item of selected) {
+        const row = results.get(item.patient);
+        const known = row?.project === item.room.project_id && typeof row.ok === "boolean";
+        if (!known || !row.ok) item.tr.dataset.link = "failed";
+        item.note.textContent = !known ? "結果を確認できませんでした。"
+          : row.ok ? "対応付けました。" : `対応付けできませんでした。${HC_ERRORS[row.error] || "読み直して確認してください。"}`;
+      }
+      const complete = rows.every(({patient, project}) => {
+        const row = results.get(patient);
+        return row?.project === project && typeof row.ok === "boolean";
+      });
+      const linked = rows.filter(row => results.get(row.patient)?.ok).length;
+      summary.textContent = complete ? `${linked} 件を対応付けました。` + (linked < rows.length ? `${rows.length - linked} 件は失敗しました。各行で理由を確認してください。` : "")
+        : "結果を確認できませんでした。「更新」で候補を読み直して確かめてください。";
+      if (await loadHcPatients() === false) message.textContent = "患者一覧は読み直せませんでした。";
+    } catch (error) {
+      if (!current()) return;
+      settled ||= error.code === "outcome_unknown";
+      if (!settled) lock(false);
+      else summary.textContent = "";
+      message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
+    }
+  };
+  return [table, summary, form, message];
+}
+
 async function showLinkReview() {
   const current = hcScreen(); markPatient(null);
-  shell.heading("MCS との対応付け", "患者台帳");
-  hcMain(el("p", "読込中…", "empty"));
+  shell.heading("MCSとの対応付け", "患者台帳");
+  if (hc.scope !== "all") {
+    const all = el("button", "全体に切り替えて候補を見る", "button");
+    all.type = "button"; all.onclick = async () => {
+      if (await applyScope("all") && current()) return setScreen("patients", {view: "register", section: "links"});
+    };
+    hcMain(card("患者の範囲を確認", [el("p", "対応付け前のMCSの部屋は施設や担当が分からないため、候補は「全体」で確認できます。"), all]));
+    return;
+  }
+  hcMain(el("p", "対応付けの候補を読み込んでいます。", "empty"));
   let data;
   try {data = await api("hc/link-candidates");} catch (error) {
-    if (!current()) return;
-    hcMain(el("p", "対応付けの候補を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
+    if (current()) hcMain(readProblem("対応付けの候補を読み込めませんでした。", error, showLinkReview));
     return;
   }
   if (!current()) return;
-  const selections = new Map();
-  const rowNotes = new Map();
-  const matched = new Set();
-  for (const row of data.patients) for (const candidate of row.candidates) matched.add(candidate.project_id);
-  const unmatchedRooms = data.rooms.filter(room => !matched.has(room.project_id));
-  const {table, body} = rowTable(["台帳の患者", "MCS の候補", "確認"]);
-  let candidateRows = 0;
-  for (const row of data.patients) {
-    if (!row.candidates.length) continue;
-    candidateRows += 1;
-    const state = {action: "later", project: row.candidates[0].project_id};
-    selections.set(row.patient_id, state);
-    const select = el("select");
-    select.setAttribute("aria-label", `${row.name} と対応付ける MCS の患者`);
-    for (const candidate of row.candidates) {
-      const option = el("option", `${candidate.patient_name}（MCS ID ${candidate.project_id}）`);
-      option.value = String(candidate.project_id); select.append(option);
-    }
-    select.onchange = () => {
-      rowNotes.delete(`${row.patient_id}:${state.project}`);
-      state.project = Number(select.value);
-      rowNotes.set(`${row.patient_id}:${state.project}`, note);
-    };
-    const choice = el("div", null, "hc-link-choice");
-    for (const [action, label] of [["link", "結ぶ"], ["reject", "結ばない"], ["later", "後で"]]) {
-      const pick = el("button", label, "chip chip-filter"); pick.type = "button"; pick.setAttribute("aria-pressed", String(action === state.action));
-      pick.onclick = () => {
-        state.action = action;
-        for (const other of choice.children) other.setAttribute("aria-pressed", String(other === pick));
-      };
-      choice.append(pick);
-    }
-    const note = el("p", null, "state-note hc-link-result");
-    note.hidden = true;
-    rowNotes.set(`${row.patient_id}:${state.project}`, note);
-    const patientCell = el("span"); patientCell.append(el("b", row.name));
-    patientCell.append(el("small", [`台帳ID ${row.patient_id}`, row.kana, row.birth_date && `${row.birth_date}生`].filter(Boolean).join(" · ")));
-    // The table helper only accepts strings; build this row directly to keep the select and buttons interactive.
-    const tr = el("tr"), nameTd = el("td", null, "hc-key"), candidateTd = el("td"), choiceTd = el("td");
-    nameTd.append(patientCell); candidateTd.append(select); choiceTd.append(choice, note);
-    tr.append(nameTd, candidateTd, choiceTd); body.append(tr);
+  const candidates = data.patients.filter(row => row.candidates.length);
+  const matched = new Set(candidates.flatMap(row => row.candidates.map(item => item.project_id)));
+  const unmatched = data.rooms.filter(room => !matched.has(room.project_id));
+  const pieces = [];
+  if (candidates.length) {
+    pieces.push(el("p", "氏名が一致する候補だけを並べています。自動では対応付けません。", "hc-quiet"),
+      el("p", "「結ぶ」だけを保存します。「結ばない」「後で」は画面を離れると消えます。", "hc-quiet"),
+      ...linkReviewForm(candidates, current));
+  } else pieces.push(el("p", "氏名が一致する未連携の患者はいません。"));
+  pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
+  if (unmatched.length) {
+    const list = el("details", null, "hc-link-unmatched", el("summary", `氏名が一致する台帳の患者がいないMCSの部屋（${unmatched.length}件）`));
+    for (const room of unmatched) list.append(el("p", `${room.patient_name || "名前未取得"}（MCS ID ${room.project_id}）`));
+    pieces.push(list);
   }
-  if (!candidateRows) body.append(emptyRow("氏名が一致する対応付けしていない候補はありません。", 3));
-  const reason = el("input"); reason.placeholder = "確認の理由（例: 導入時の名簿確認）"; reason.maxLength = 200;
-  reason.setAttribute("aria-label", "対応付けの理由");
-  const summary = el("p", null, "hc-quiet"), message = el("p", null, "state-note");
-  const confirm = el("button", "選んだ行を対応付ける", "button button-primary"); confirm.type = "button";
-  // One send at a time, and none after a result (or a lost answer) is shown: a resend would report the
-  // rows it already linked as failures.
-  let sending = false, settled = false;
-  const redrawSummary = () => {
-    const count = [...selections.values()].filter(row => row.action === "link").length;
-    const rejected = [...selections.values()].filter(row => row.action === "reject").length;
-    summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${selections.size - count - rejected} 件。結ばないはこの画面を離れると覚えていません。`;
-    confirm.disabled = sending || settled || !count || hc.actor == null;
-  };
-  table.addEventListener("click", redrawSummary);
-  redrawSummary();
-  confirm.onclick = async () => {
-    const rows = [...selections.entries()].filter(([, row]) => row.action === "link")
-      .map(([patient, row]) => ({patient, project: row.project}));
-    message.textContent = "";
-    if (rows.length > 200) {
-      message.textContent = "一度に確定できるのは200件までです。200件以内に分けて確定してください。";
-      return;
-    }
-    sending = true; confirm.disabled = true;
-    try {
-      const result = await hcPost("link.bulk", {rows, reason: reason.value});
-      settled = true;
-      const failed = result.results.filter(row => !row.ok);
-      for (const row of result.results) {
-        const note = rowNotes.get(`${row.patient}:${row.project}`);
-        if (note) {note.hidden = false; note.textContent = row.ok ? "対応付けました。" : `対応付けできませんでした: ${HC_ERRORS[row.error] || "読み直して確認してください。"}`;}
-      }
-      for (const control of table.querySelectorAll("button,select")) control.disabled = true;
-      reason.disabled = true;
-      message.textContent = failed.length
-        ? `${result.linked} 件を対応付けました。${failed.length} 件は失敗しました。成功した行はそのまま残ります。`
-        : `${result.linked} 件を対応付けました。`;
-      if (current() && await loadHcPatients() === false) message.textContent += " 患者一覧は読み直せませんでした。";
-    } catch (error) {
-      const unsure = error.code === "outcome_unknown";
-      settled ||= unsure;
-      message.textContent = unsure ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
-    } finally {
-      sending = false; redrawSummary();
-    }
-  };
-  const form = el("div", null, "hc-link-confirm");
-  form.append(reason, confirm);
-  const pieces = [
-    el("p", "氏名が一致する候補だけを並べています。自動では対応付けません。施設のグループはここに出ません。", "hc-quiet"),
-    table, form, summary, message];
-  if (unmatchedRooms.length) {
-    const names = unmatchedRooms.slice(0, 20).map(room => `${room.patient_name || "名前未取得"}（MCS ID ${room.project_id}）`).join("、");
-    pieces.push(el("p", `候補が見つからない MCS の患者: ${names}${unmatchedRooms.length > 20 ? ` ほか ${unmatchedRooms.length - 20} 件` : ""}`, "hc-quiet"));
-  }
-  hcMain(card("MCS との対応付け候補", pieces, {wide: true}));
+  hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
 function showDirectory() {
   const host = el("section", null, "directory");
@@ -4329,7 +4394,8 @@ function setScreen(key, options = {}) {
   if (key === "patients") {
     hc.patientView = !hc.enabled ? "mcs" : ["register", "mcs", "unified"].includes(options.view) ? options.view : hc.patientView;
     hc.patientSection = options.section === "links" && hc.patientView === "register" ? "links" : null;
-    if (hc.patientView === "unified" || options.directory) hc.patient = options.patient ?? null;
+    if (hc.patientSection === "links") hc.patient = null;
+    else if (hc.patientView === "unified" || options.directory) hc.patient = options.patient ?? null;
     else if (hc.patientView !== "mcs" && options.patient != null) hc.patient = options.patient;
     if (hc.patientView === "mcs") {
       if ("filter" in options && $("patient-filter")) $("patient-filter").value = options.filter || "";
