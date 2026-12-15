@@ -99,7 +99,7 @@ REVIEWED = {
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
     'drug_mentions': 'b50e22333e2bc05c49e73afb2ef62d9647013a38768f0e94ffee965899806870',
-    'extract': 'fdd718fa0dbc36d5e38742c13dc4caa7e71a228fef27d7346d045cab7bc89fc3',
+    'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     'extract_evidence_checks': 'be01bb9ca3054380fa511c23e9e883bfc8adda7d9720a675afb17b49f1afa6e3',
     'extract_field_validator': '9bab54c69bd6edfbc469b7ee0f12b77afbc8d9b98fba38effd058778c96c7d0b',
     'extract_llm_engine': '2d724ae26e708a49bf01c6d09505e68be85d1ff259fbe693eab381a4d4e641b6',
