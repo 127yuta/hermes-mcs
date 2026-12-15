@@ -109,6 +109,19 @@ class Actions:
     async def _publish(self, payload):
         await asyncio.to_thread(envelopes.publish_command, self.dirs["cmd_int"], payload)
 
+    async def _uncertain(self, user):
+        try:
+            await self._say(user, text.UNCERTAIN_TEXT)
+        except ClientError:
+            pass  # A notice failure must not trigger another submission.
+
+    async def _publish_action(self, user, env):
+        try:
+            await self._publish(env)
+        except envelopes.CommandPublished:
+            # The followup is already registered. Do not retry the callback.
+            await self._uncertain(user)
+
     async def handle(self, event):
         self._callback = True
         try:
@@ -183,7 +196,7 @@ class Actions:
                 else:
                     env.pop("clicked_at", None)
                 if await asyncio.to_thread(paths.read_result, self.dirs["cmd_results"], env["request_id"]) is None:
-                    await self._publish(env)
+                    await self._publish_action(user, env)
                 return
             self.reg.put_followup(env["command_id"], {
                 "kind": "form" if kind in forms.MODAL_ACTIONS else "action",
@@ -193,7 +206,7 @@ class Actions:
                 "context": context.get("context") or {}})
             if kind in forms.MODAL_ACTIONS:
                 self.reg.put_modal(pending_id, {'actor': actor, 'request_id': env['request_id'], 'token': token})
-            await self._publish(env)
+            await self._publish_action(user, env)
             return
         match = CONFIRM.fullmatch(postback)
         if match and source.get("channelId") is None:
@@ -354,7 +367,7 @@ class Actions:
                 env = envelopes.notification(session["token"], actor, session["origin"], inputs)
                 self.reg.put_followup(env["command_id"], {**session, "kind": "action",
                                                         "request_id": env["request_id"]})
-                await self._publish(env)
+                await self._publish_action(user, env)
             return
         payload = envelopes.human_payload(session["action"], actor, session["context"],
                                           session["params"], session["fields"],
@@ -388,12 +401,6 @@ class Actions:
             "route_epoch": routes.epoch_for_channel(
                 self.settings, pending["origin"]["channel_id"]),
             "project_id": pending["payload"]["project_id"]})
-        async def queued_notice():
-            # 公開済みの可能性があるため確認とフォローアップは残し、結果待ちだけ伝える。
-            try:
-                await self._say(user, "受付結果を確認できませんでした。結果の通知をお待ちください。")
-            except ClientError:
-                pass  # the publish failure, not the notice failure, is what callers must see
 
         # Nothing reached cmd_int (atomic_write unlinks its tmp): on_failed runs after
         # in_flight is released so 確定 can be retried. The followup stays — a retry
@@ -404,7 +411,7 @@ class Actions:
                 self.reg, cid, lambda: self._publish(pending["payload"]),
                 lambda: asyncio.to_thread(envelopes.command_queued, self.dirs["cmd_int"],
                                           pending["payload"]["command_id"]),
-                on_queued=queued_notice,
+                on_queued=lambda: self._uncertain(user),
                 on_failed=lambda: self._say(
                     user, "送信に失敗しました。もう一度「確定する」を押してください。"),
                 reraise_queued=True):

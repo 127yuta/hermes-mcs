@@ -31,6 +31,13 @@ def test_crash_is_one_fixed_sentence_that_claims_nothing_about_the_change():
     assert "反映しました" not in a and "反映していません" not in a
 
 
+@pytest.mark.parametrize("result", [None, {"error": "future"}, {"error": "crash:synthetic"}])
+def test_unconfirmed_result_points_to_state_without_repeating(result):
+    notice = text.ja(result)
+    assert "続けて押さず" in notice and "最新のカード" in notice
+    assert "やり直し" not in notice and "もう一度" not in notice and "反映しました" not in notice
+
+
 def test_dismiss_preview_drops_the_internal_key_and_states_the_effect():
     out = text.preview_text("dismiss", {
         "signal_key": "med_change:42:9001:合成薬", "reason": "対応済み",

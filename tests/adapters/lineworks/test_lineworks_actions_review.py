@@ -272,7 +272,7 @@ def test_human_receipt_is_tracked_before_publication_can_lose_its_ack(tmp_path, 
     monkeypatch.setattr(w.actions, "_publish", interrupted)
     with pytest.raises(OSError):
         asyncio.run(w.actions._confirm(confirm_id, False, "operator", actor))
-    assert w.client.calls[-1][1]["text"] == "受付結果を確認できませんでした。結果の通知をお待ちください。"
+    assert w.client.calls[-1][1]["text"] == "受付結果を確認できませんでした。もう一度押さず、結果の通知や最新のカードを確認してください。"
     assert command_files(w) == [payload]
     assert w.reg.followup(payload["command_id"]) is not None
     asyncio.run(w.actions._confirm(confirm_id, False, "operator", actor))

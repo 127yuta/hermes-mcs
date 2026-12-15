@@ -65,11 +65,10 @@ ERR_JA = {
     "stamp_receipt_invalid": "承認の記録を確認できないため送信しませんでした。",
 }
 # a dispatch exception may land before or after the commit: say neither
-CRASH_TEXT = ("処理中にエラーが発生しました。最新のカードで結果を確認してからやり直してください。"
-              "続く場合は管理者に連絡してください。")
-UNKNOWN_ERROR_TEXT = "この操作は完了できませんでした。最新のカードからやり直してください。"
-
-
+CRASH_TEXT = ("処理中にエラーが起きました。すでに反映された可能性があります。"
+              "続けて押さず、最新のカードや一覧で確認してください。結果が分からない場合は管理者に連絡してください。")
+UNKNOWN_ERROR_TEXT = "操作結果を確認できません。続けて押さず、最新のカードや一覧を確認してください。"
+UNCERTAIN_TEXT = "受付結果を確認できませんでした。もう一度押さず、結果の通知や最新のカードを確認してください。"
 RECEIPT_TEXT = "受け付けました。結果は反映後に表示されます。"
 # Admission is not completion: only a fresh MCS readback says confirmed.
 STAMP_STATE_TEXT = {
@@ -118,7 +117,7 @@ def ja(result: dict | None) -> str:
     if _obsolete_stamp_refusal(result):
         return ""
     if not result:
-        return "結果を取得できませんでした（処理中の可能性があります）。"
+        return "結果をまだ確認できません。処理中の可能性があるため、続けて押さず、最新のカードを確認してください。"
     if result.get("stamp_state") == "rejected":
         # The runner's rejection code says why; an unknown code keeps the generic line.
         reason = result.get("stamp_error") or result.get("error")

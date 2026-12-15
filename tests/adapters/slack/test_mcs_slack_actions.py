@@ -40,6 +40,34 @@ def test_legacy_defer_token_reaches_the_runner_retired_response(tmp_path):
     asyncio.run(scenario())
 
 
+def test_fast_consumer_and_failed_sync_keep_the_original_action_receipt(tmp_path, monkeypatch):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="ack")
+        real = shared_paths.fsync_dir
+        received = []
+
+        def consumed(folder):
+            if not os.path.samefile(folder, dirs["cmd_int"]):
+                return real(folder)
+            path, = Path(folder).glob("*.json")
+            received.append(json.loads(path.read_text()))
+            path.unlink()
+            raise OSError("synthetic lost directory sync")
+
+        with monkeypatch.context() as m:
+            m.setattr(shared_paths, "fsync_dir", consumed)
+            await actions._action(ack, *click())
+        env, = received
+        assert reg.followup(env["command_id"])["request_id"] == env["request_id"]
+        assert app.client.messages[-1]["text"] == common_text.UNCERTAIN_TEXT
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="rejected", error="stale_ui")
+        await actions.sweep_followups()
+        assert reg.followup(env["command_id"]) is None
+        assert app.client.messages[-1]["text"] == common_text.ERR_JA["stale_ui"]
+        assert not list(Path(dirs["cmd_int"]).glob("*.json"))
+    asyncio.run(scenario())
+
+
 def test_body_goes_only_to_original_user_after_runner_result(tmp_path):
     async def scenario():
         actions, app, _, dirs = fixture(tmp_path)

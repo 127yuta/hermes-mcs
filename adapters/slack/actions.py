@@ -16,7 +16,7 @@ from adapters.common import commands, confirm, envelopes, paths, registry
 from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query, valid_due)
-from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING,
+from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING, UNCERTAIN_TEXT,
                                  digest_messages, ja, preview_text, followup_waiting, split_body,
                                  tasks_more, tasks_more_text, view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
@@ -536,8 +536,11 @@ class Actions:
         return name or user.get("name") or user.get("username") or ""
 
     async def _publish(self, envelope):
-        await self._offload(envelopes.publish_command,
-                                self._dirs["cmd_int"], envelope)
+        try:
+            await self._offload(envelopes.publish_command, self._dirs["cmd_int"], envelope)
+        except envelopes.CommandPublished:
+            return False  # keep the result path even after an uncertain directory sync
+        return True
 
     async def _link(self, ack, body, action):
         """🔗 URL buttons open in the client; Slack still posts the
@@ -610,7 +613,7 @@ class Actions:
                 token, actor, origin,
                 projects.view_inputs(self._settings, kind, clicker))
             try:
-                await self._publish(env)
+                synced = await self._publish(env)
             except (OSError, ValueError):
                 await self._say(origin["channel_id"], user, "送信に失敗しました。")
                 return
@@ -618,7 +621,7 @@ class Actions:
                 await self._open_modal(body, env, token, actor, origin, ctx,
                                        kind, clicker)
                 return
-            await self._queue_followup(env, origin, actor, token, user)
+            await self._queue_followup(env, origin, actor, token, user, synced=synced)
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
 
@@ -669,12 +672,14 @@ class Actions:
             self._log("modal_open_failed", error=type(exc).__name__)
             await self._say(origin["channel_id"], user, "フォームを開けませんでした。")
 
-    async def _queue_followup(self, env, origin, actor, token, user):
+    async def _queue_followup(self, env, origin, actor, token, user, *, synced=True):
         """A published view click — its answer reaches the clicker
         through the followup sweep."""
         self._reg.put_followup(env["command_id"], {
             "kind": "action", "request_id": env["request_id"],
             "origin": origin, "actor": actor, "token": token, "user": user})
+        if not synced:
+            await self._say(origin["channel_id"], user, UNCERTAIN_TEXT)
         await self.sweep_followups()
 
     async def _modal(self, ack, body, view):
@@ -732,12 +737,11 @@ class Actions:
                 env = envelopes.notification(pending["token"], actor, origin,
                                              inputs)
                 try:
-                    await self._publish(env)
+                    synced = await self._publish(env)
                 except (OSError, ValueError):
                     await self._say(origin["channel_id"], user, "送信に失敗しました。")
                     return
-                await self._queue_followup(env, origin, actor, pending["token"],
-                                           user)
+                await self._queue_followup(env, origin, actor, pending["token"], user, synced=synced)
                 return
             pending["fields"] = fields
             pending["modal_id"] = modal_id
@@ -861,9 +865,7 @@ class Actions:
                     lambda: self._offload(envelopes.command_queued,
                                               self._dirs["cmd_int"],
                                               payload["command_id"]),
-                    on_queued=lambda: self._say(
-                        origin["channel_id"], user,
-                        "受付結果を確認できませんでした。結果の通知をお待ちください。"),
+                    on_queued=lambda: self._say(origin["channel_id"], user, UNCERTAIN_TEXT),
                     on_failed=lambda: self._say(origin["channel_id"], user,
                                                 "送信に失敗しました。もう一度確定してください。")):
                 return

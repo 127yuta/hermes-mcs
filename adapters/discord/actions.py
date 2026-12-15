@@ -256,21 +256,20 @@ class Actions:
             await asyncio.sleep(RESULT_POLL_S)
         return None
 
-    async def _dispatch_notification(self, interaction, env):
-        """Publish a notification command and wait for the runner's
-        result — (result, True) when published, (None, False) when the
-        OSError followup was already sent and the caller must stop."""
+    async def _dispatch_notification(self, interaction, env, *, opening=False):
+        """Publish once. Only an error before handoff ends the result wait."""
         try:
-            await self._offload(envelopes.publish_command,
-                                    self._dirs["cmd_int"], env)
+            await self._offload(envelopes.publish_command, self._dirs["cmd_int"], env)
+        except envelopes.CommandPublished:
+            # The command was visible. Wait for the receipt, just like a slow drain.
+            pass
         except OSError:
-            await self._followup(
-                interaction,
-                "送信に失敗しました。もう一度操作してください。")
+            say = self._ephemeral if opening else self._followup
+            await say(interaction, "送信に失敗しました。もう一度操作してください。")
             return None, False
         cid = env["request_id"]
-        return (await self._wait_result(cid, RESULT_WAIT_S,
-                                        request_id=cid), True)
+        wait = MODAL_OPEN_WAIT_S if opening else RESULT_WAIT_S
+        return await self._wait_result(cid, wait, request_id=cid), True
 
     # -- listener --------------------------------------------------------
 
@@ -326,6 +325,9 @@ class Actions:
                     envelopes.refresh(actor, origin))
                 self._result_log(interaction, "refresh",
                                  {"outcome": "refresh_published"})
+            except envelopes.CommandPublished:
+                await self._ephemeral(interaction, text.UNCERTAIN_TEXT)
+                return
             except OSError:
                 self._result_log(interaction, "refresh",
                                  {"outcome": "refresh_publish_failed"})
@@ -385,17 +387,9 @@ class Actions:
         rejection never opens the modal, while a slow drain still opens
         it and re-validates at submit."""
         env = envelopes.notification(token, actor, origin)
-        try:
-            await self._offload(envelopes.publish_command,
-                                    self._dirs["cmd_int"], env)
-        except OSError:
-            await self._ephemeral(
-                interaction,
-                "送信に失敗しました。もう一度操作してください。")
+        result, published = await self._dispatch_notification(interaction, env, opening=True)
+        if not published:
             return
-        result = await self._wait_result(
-            env["request_id"], MODAL_OPEN_WAIT_S,
-            request_id=env["request_id"])
         if result is not None and not (
                 result.get("outcome") == "applied"
                 and result.get("modal")):
@@ -447,7 +441,7 @@ class Actions:
             "actor": actor, "origin": origin, "project_ids": pids,
             "roles": sorted(self._allowed_roles(_role_ids(interaction)))})
         await self._followup(interaction,
-                             "処理を受け付けました。結果は反映後に表示されます。")
+                             "操作を受け付けました。続けて押さず、返信や最新のカードで結果を確認してください。")
 
     # -- modal ------------------------------------------------------------
 
@@ -711,7 +705,7 @@ class Actions:
                                           self._dirs["cmd_int"], cid),
                 on_queued=lambda: self._followup(
                     interaction,
-                    "受付結果を確認できませんでした。結果の通知をお待ちください。"),
+                    text.UNCERTAIN_TEXT),
                 on_failed=lambda: self._followup(
                     interaction,
                     "送信に失敗しました。もう一度確定してください。")):
