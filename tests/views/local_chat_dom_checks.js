@@ -2146,8 +2146,8 @@ async function checkTodayScreen() {
   assert.match(content(byId("panel-view")), /確認操作の記録を取得できませんでした。/);
   marksFail = false;
   await run("showToday()");
-  const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
-  assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
+  assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認済み", true]]);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
   // A priority change (a due date passing) moves last_seen_at but not opened_at: the mark still counts.
   sandbox.api = async kind => kind === "followups"
@@ -2155,15 +2155,15 @@ async function checkTodayScreen() {
     : kind === "ops/round.marks" ? {items: []}
     : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   await run("showToday()");
-  const kept = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
-  assert.deepEqual(kept.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  const kept = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
+  assert.deepEqual(kept.map(node => [node.textContent, node.disabled]), [["確認済み", true]]);
   // The item id survives a close and reopen: a mark made before the latest reopen leaves the button usable.
   const reopened = {...item, last_seen_at: item.last_seen_at + 3600, opened_at: item.opened_at + 3600};
   sandbox.api = async kind => kind === "followups" ? {items: [reopened], next_cursor: null, not_counted: []}
     : kind === "ops/round.marks" ? {items: []}
     : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   await run("showToday()");
-  const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
+  const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した|^確認済み$/.test(node.textContent));
   assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
   assert.equal(byId("panel-view").querySelectorAll("button").some(node => node.textContent === "巡回をはじめる"), true);
   // The full-screen round is one item at a time, with progress at the top, actions at the bottom and one-step undo.

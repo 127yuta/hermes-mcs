@@ -67,22 +67,29 @@ function setModal(panel, open) {
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-modal", "true");
 }
+function reviewField(label, control, hint = "") {
+  const row = el("label", null, "review-reason", el("span", label), control);
+  if (hint) row.append(el("small", hint, "hc-quiet"));
+  return row;
+}
+
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
-function reviewAction({title, fields, description = "", accept, reason = null}) {
+function reviewAction({title, fields, description = "", accept, reason = null, controls = [], collect = null}) {
   const dialog = el("dialog", null, "action-review"), form = el("form");
   const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
   heading.id = "action-review-title";
   dialog.setAttribute("aria-labelledby", heading.id);
   const details = el("div", null, "review-details", kv(fields));
   if (description) details.append(el("p", description));
+  details.append(...controls);
   form.append(heading, details);
   const input = reason && el("textarea");
   if (input) {
     input.required = true; input.rows = 3; input.maxLength = reason.limit;
     input.autocomplete = "off";
     input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "理由を入力してください。");
-    details.append(el("label", null, "review-reason", el("span", reason.label), input));
+    details.append(reviewField(reason.label, input));
   }
   cancel.type = "button"; send.type = "submit";
   cancel.onclick = () => dialog.close();
@@ -98,7 +105,8 @@ function reviewAction({title, fields, description = "", accept, reason = null}) 
     form.onsubmit = event => {
       event.preventDefault();
       if (input && !input.value.trim()) {input.oninput(); input.reportValidity(); return;}
-      choice = input ? input.value.trim() : true;
+      choice = collect ? collect() : input ? input.value.trim() : true;
+      if (choice == null) return;
       dialog.close();
     };
     dialog.showModal();
