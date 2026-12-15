@@ -102,6 +102,9 @@
   `cloud-llm resume --confirm-human` で履歴の範囲を記録する必要はありません。旧版で固定した範囲の記録がある導入先は、その範囲を維持します。
   外部AI送信の施設確認、`project_ids`・`exclude_project_ids` の範囲、DB 復元後の自動停止は従来どおり適用します。
   外部AI送信の停止・再開（`cloud-llm stop`・`resume`）は、引き続き `--confirm-human` と `reason` が必須です。
+  旧版の `--reextract-backlog-until none` は項目を削除するため、更新前に止めていた導入先も、更新後に送信を始めます。送らない場合は更新前に
+  `cloud-llm stop` を実行し、更新後の版で `--reextract-backlog-until none` と `--semantic-backlog-until none` を実行してから
+  `cloud-llm resume --confirm-human` で再開します。
 - 自己更新の信頼境界は GitHub/TLS と approval receipt。タグ署名は
   検証しないため `update.mode=auto` は「GitHub リポジトリへの
   push 権限 = このマシンでのコード実行」を意味する — auto は
