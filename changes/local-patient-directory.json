@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "一覧で氏名とIDを見比べて患者を選べるようにしました",
+  "summary": "患者を開くと、統合一覧に氏名、フリガナ、台帳ID、閲覧できるMCS ID、連携状態が並びます。患者を選んだ後も、検索した一覧から別の患者を選べます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "連携状態で絞り込めます。スマートフォンでは選択欄を使い、患者名とIDを読む場所を確保しました。",
+    "台帳と統合一覧はひらがな、カタカナ、半角カナの違いを吸収します。MCSでも全角数字でIDを指定できます。IDは完全一致で探し、閲覧範囲外のMCS IDは統合一覧の検索に使いません。",
+    "読み込み中と取得失敗を分け、失敗した検索をその場でやり直せます。検索の順序が前後しても古い一覧を表示しません。",
+    "対応付けの候補条件や閲覧権限、通知先、既読化の条件に変更はありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/patient_directory.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/homecare/core/homecare_records.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

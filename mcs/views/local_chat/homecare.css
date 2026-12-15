@@ -14,11 +14,67 @@
 a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .hc-contact { display: inline-flex; flex-wrap: wrap; gap: 0 10px; }
 
-/* ---------- Sidebar rows ---------- */
-.hc-patient { align-items: flex-start; }
+/* Directory and the same choices beside an open record */
+.hc-patient { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 3px; }
 .hc-patient .patient-label { white-space: normal; }
-.hc-side-chips { display: flex; margin-top: 3px; }
+.hc-patient small { margin: 0; }
+.patient-numbers { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: var(--fs-xs); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.hc-side-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .hc-side-chips .chip { line-height: 1.55; }
+.patient-go { display: none; }
+body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
+.directory-filter select, .directory-actions .short-action { display: none; }
+.directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(13rem, 1fr) auto; align-items: center; gap: 14px 20px; }
+.directory .hc-patient-view button { min-height: 38px; }
+.directory .directory-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.directory-actions .button { min-height: 44px; min-width: 44px; }
+.directory-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; grid-column: 1 / 3; }
+.directory-filter:empty { display: none; }
+.directory-choice { display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: 550; min-height: var(--control); background: var(--bg); color: var(--ink-2); }
+.directory-choice span { font-variant-numeric: tabular-nums; }
+.directory-choice:hover { background: var(--bg-hover); border-color: var(--line-strong); }
+.directory-choice[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; box-shadow: inset 0 0 0 1px var(--accent); }
+.sidebar .directory-filter[data-filtered="true"]:not(:empty) { display: flex; }
+.sidebar .directory-filter .directory-choice { display: none; }
+.sidebar .directory-filter select { display: block; width: 100%; }
+.directory-count { margin: 0; grid-column: 3; text-align: end; color: var(--ink-2); font-size: var(--fs-sm); }
+.directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+.directory #patients .sidebar-more { display: none; }
+.directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 6px 18px; margin: 0; padding: 13px 22px; border: none; border-radius: 0; border-bottom: 1px solid var(--line); }
+.directory .hc-patient:first-child { border-radius: var(--radius) var(--radius) 0 0; }
+.directory .hc-patient:nth-last-child(1 of .hc-patient:not([hidden])) { border-bottom: none; border-radius: 0 0 var(--radius) var(--radius); }
+.directory .hc-patient:focus-visible { outline-offset: -3px; }
+.directory .hc-patient .patient-numbers { display: grid; font-size: var(--fs-sm); }
+.directory .hc-patient .hc-side-chips { margin: 0; }
+.directory .patient-go { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-size: var(--fs-sm); font-weight: 600; }
+.patient-go .icon { transform: rotate(-90deg); width: 16px; }
+@media (max-width: 999px) {
+  .directory .patient-browser { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; }
+  .directory-filter { grid-column: 2; justify-content: end; }
+  .directory-filter select { display: block; width: min(100%, 14rem); font-size: 1rem; }
+  .directory-filter .directory-choice, .directory-actions .button > span:first-child { display: none; }
+  .directory-actions .short-action { display: inline; }
+  .directory-count { grid-column: 2; }
+  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 12px 16px; }
+  body[data-directory] .page-meta, .directory-filter:not(:empty) + .directory-count {
+    position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; overflow: hidden;
+  }
+}
+@media (max-width: 699px) {
+  .directory .patient-browser { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+  .directory .hc-patient-view, .directory #patient-form { grid-column: 1 / -1; }
+  .directory-actions .button { padding-inline: 10px; }
+  .directory .hc-patient-view button { min-height: 44px; }
+  .directory-count { font-size: var(--fs-xs); }
+  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 5px; }
+  .directory .hc-patient .patient-numbers { display: flex; grid-column: 1 / -1; font-size: var(--fs-xs); }
+  .directory .hc-patient .hc-side-chips { grid-column: 1 / -1; }
+  .directory .patient-go { grid-column: 2; grid-row: 1; gap: 2px; font-size: var(--fs-xs); }
+}
+@media (max-width: 379px) {
+  .directory-actions .button { padding-inline: 7px; }
+  .directory-filter select { padding-inline: 4px; }
+}
 
 /* ---------- 訪問時の情報 ---------- */
 /* Cards flow down balanced columns so short cards do not leave gaps; wide cards span every column. */

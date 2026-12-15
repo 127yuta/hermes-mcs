@@ -1,5 +1,6 @@
 """MCSの部屋と在宅台帳の患者を、人ごとに1行へ射影する。"""
 import homecare_links
+from homecare_records import matches_patient, patient_name_key
 import local_chat_view
 
 
@@ -42,9 +43,9 @@ def people(view, allowed, hc, *, query=""):
                      "name": room["patient_name"] or f"患者ID {room['project_id']}", "kana": "", "status": None,
                      "ledger": False, "mcs": True, "mcs_state": "in_scope",
                      "fetch_state": room.get("fetch_state")})
-    folded = query.strip().lower()
-    if folded:
-        rows = [row for row in rows if folded in row["name"].lower() or folded in (row["kana"] or "").lower()]
+    terms = [patient_name_key(term) for term in query.split()]
+    if terms:
+        rows = [row for row in rows if matches_patient(row, terms, project_id=row["project_id"])]
     rows.sort(key=lambda row: (row["name"], row["patient_id"] or 0, row["project_id"] or 0))
     return {"snapshot": view.meta, "items": rows,
             "counts": {"total": len(rows), "both": sum(row["ledger"] and row["mcs"] for row in rows),

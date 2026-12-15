@@ -84,6 +84,11 @@ def test_patients_scope_and_fold(snapshot):
         assert [item["project_id"] for item in got["items"]] == [1]
         assert "非対象" not in json.dumps(got, ensure_ascii=False)
         assert local_chat_view.patients(view, set())["items"] == []
+        for sort in ("activity", "waiting"):
+            match = local_chat_view.patients(view, None, query="合成 １", sort=sort)
+            assert [item["project_id"] for item in match["items"]] == [1]
+            assert not local_chat_view.patients(view, {2}, query="１", sort=sort)["items"]
+            assert not local_chat_view.patients(view, None, query="１１", sort=sort)["items"]
         assert len(local_chat_view.patients(view, None)["items"]) == 2
     finally:
         view.close()

@@ -71,23 +71,28 @@
       <h2 class="sidebar-heading">患者一覧 <span id="patient-count" role="status"></span></h2>
       <button id="close-list" class="sheet-close text-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>閉じる</button>
     </div>
-    <div id="hc-patient-view" class="hc-patient-view" role="group" aria-label="患者の表示" hidden></div>
-    <form id="patient-form" role="search" aria-label="患者を探す">
-      <label class="sr-only" for="patient-search">患者名・IDで検索</label>
-      <input id="patient-search" type="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off">
-      <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
-    </form>
-    <details id="patient-filters" class="patient-filters">
-      <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg>並べ替え・絞り込み<span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-      <div class="filter-fields">
-        <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">対応待ちの多い順</option><option value="name">名前順</option></select></label>
-        <label><span>絞り込み</span><select id="patient-filter"><option value="">すべて</option><option value="waiting">対応待ち</option><option value="mine">自分の担当</option><option value="unlinked">台帳未連携</option><option value="summary_missing">まとめなし</option><option value="summary_stale">まとめが古い</option></select></label>
-        <label><span>ステーション</span><input id="patient-station" maxlength="120" autocomplete="off"></label>
-        <button id="reset-filters" type="button" class="text-button">条件をリセット</button>
-      </div>
-    </details>
-    <nav id="patients" aria-label="患者"></nav>
-    <button type="button" id="more-patients" class="sidebar-more" hidden>患者をさらに表示</button>
+    <div id="patient-browser" class="patient-browser">
+      <div id="hc-patient-view" class="hc-patient-view" role="group" aria-label="患者の表示" hidden></div>
+      <form id="patient-form" role="search" aria-label="患者を探す">
+        <label class="sr-only" for="patient-search">患者名・IDで検索</label>
+        <input id="patient-search" type="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off">
+        <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+      </form>
+      <details id="patient-filters" class="patient-filters">
+        <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg>並べ替え・絞り込み<span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+        <div class="filter-fields">
+          <label><span>並び順</span><select id="patient-sort"><option value="activity">最新の投稿順</option><option value="waiting">対応待ちの多い順</option><option value="name">名前順</option></select></label>
+          <label><span>絞り込み</span><select id="patient-filter"><option value="">すべて</option><option value="waiting">対応待ち</option><option value="mine">自分の担当</option><option value="unlinked">台帳未連携</option><option value="summary_missing">まとめなし</option><option value="summary_stale">まとめが古い</option></select></label>
+          <label><span>ステーション</span><input id="patient-station" maxlength="120" autocomplete="off"></label>
+          <button id="reset-filters" type="button" class="text-button">条件をリセット</button>
+        </div>
+      </details>
+      <div id="directory-actions" class="directory-actions"></div>
+      <div id="directory-filter" class="directory-filter" role="group" aria-label="連携状態で絞り込み"></div>
+      <p id="directory-count" class="directory-count" role="status"></p>
+      <nav id="patients" aria-label="患者"></nav>
+      <button type="button" id="more-patients" class="sidebar-more" hidden>患者をさらに表示</button>
+    </div>
   </aside>
   <div id="workspace" class="workspace">
     <header id="page-head" class="page-head">

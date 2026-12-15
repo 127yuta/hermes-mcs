@@ -11,7 +11,15 @@ function acquisitionLabel(state) {
   return (typeof hc === "undefined" ? null : hc.vocabulary)?.acquisition_states?.[state] || acquisitionFallback[state] || state;
 }
 const shell = {
+  // Move the same list, search box and view switcher between the directory and the sidebar.
+  placePatients(host = null) {
+    if (!host && !document.body.dataset.directory) return;
+    if (host) document.body.dataset.directory = "true";
+    else delete document.body.dataset.directory;
+    (host || $("sidebar")).append($("patient-browser"));
+  },
   setMode(mode, view = "") {
+    shell.placePatients();
     document.body.dataset.mode = mode; document.body.dataset.view = view;
     $("view-bar").hidden = true;
     $("view-content").removeAttribute("role");
@@ -24,6 +32,7 @@ const shell = {
     $("page-head").scrollTop = 0; $("page-sub").scrollTop = 0;
   },
   main(...nodes) {
+    shell.placePatients();
     // A screen that takes the main area ends any timeline load still on its way.
     ++state.mainRequest;
     for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;

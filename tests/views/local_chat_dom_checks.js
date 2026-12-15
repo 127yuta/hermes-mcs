@@ -2219,6 +2219,53 @@ async function checkOfficeSystem() {
   assert.match(text, /運用記録: 正常/);
   assert.doesNotMatch(text, /合成 花子/);
 }
+async function checkPatientDirectory() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  run('hc.enabled = true; hc.mode = "patients"; hc.patientView = "unified"; hc.scope = "all"; hc.patient = null');
+  const list = byId("patients"), filters = byId("directory-filter"), search = byId("patient-search");
+  let late;
+  const rows = [
+    {patient_id: 1, project_id: 101, name: "合成 同名", kana: "ゴウセイ"},
+    {patient_id: 2, project_id: null, name: "合成 同名"},
+    {patient_id: 3, project_id: 999, name: "合成 範囲外", mcs_state: "out_of_scope"},
+    {patient_id: null, project_id: 104, name: "合成 MCSのみ"},
+  ];
+  sandbox.api = async (kind, {q}) => {
+    assert.equal(kind, "people");
+    if (q === "先") return new Promise(resolve => {late = resolve;});
+    if (q === "失敗") throw new Error("合成の取得失敗");
+    return {items: q === "該当なし" ? [] : rows};
+  };
+  search.value = "先";
+  const initial = run("loadHcPatients()");
+  assert.equal(list.getAttribute("aria-busy"), "true");
+  search.value = "";
+  await run("loadHcPatients()");
+  late({items: []}); await initial;
+  assert.equal(list.getAttribute("aria-busy"), null);
+  const visible = () => list.querySelectorAll(".patient").filter(b => !b.hidden);
+  assert.equal(visible().length, 4, "the latest search wins");
+  assert.match(content(visible()[0]), /台帳ID 1[\s\S]*MCS ID 101/);
+  assert.match(content(visible()[1]), /台帳ID 2[\s\S]*台帳のみ/);
+  assert.match(content(visible()[2]), /MCS閲覧範囲外/);
+  assert.doesNotMatch(content(list), /999/);
+  assert.match(content(visible()[3]), /MCS ID 104[\s\S]*MCSを開く/);
+  const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
+  tabs.find(b => b.dataset.link === "ledger").onclick();
+  assert.equal(select.value, "ledger");
+  assert.deepEqual(visible().map(b => b.dataset.patient), ["2"]);
+  select.value = "outside"; select.onchange();
+  assert.deepEqual(visible().map(b => b.dataset.patient), ["3"]);
+  assert.equal(tabs.find(b => b.dataset.link === "outside").getAttribute("aria-pressed"), "true");
+  assert.equal(byId("patient-count").textContent, "1");
+  search.value = "失敗"; await run("loadHcPatients()");
+  assert.equal(visible().length, 0, "a failed search does not leave selectable stale patients");
+  assert.match(content(list), /合成の取得失敗/);
+  search.value = "該当なし"; await list.querySelector(".read-problem").querySelector("button").onclick();
+  assert.match(content(list), /条件に合う患者が見つかりません/);
+  await list.querySelector("button").onclick();
+  assert.equal(search.value, ""); assert.equal(visible().length, 4);
+}
 async function checkPatientBoard() {
   const day = "2026-11-03";
   sandbox.api = async kind => {
@@ -2561,7 +2608,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
