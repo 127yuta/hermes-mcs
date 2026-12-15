@@ -42,6 +42,15 @@ def test_empty_ledger_returns_zeroed_sections(db):
     assert result["date"] == "2026-01-12"
 
 
+def test_record_counts_distinguish_unavailable_memos_from_no_memos(db, monkeypatch):
+    import homecare_stats
+
+    exists = homecare_stats._table_exists
+    monkeypatch.setattr(homecare_stats, "_table_exists", lambda conn, table: table != "visit_memos" and exists(conn, table))
+    records = _read(db)["records"]
+    assert records["month_done"] == 0 and records["memo_written"] is None and records["memo_missing"] is None
+
+
 def test_counts_follow_the_ledger(world):
     db, actor, pid = world
     day = "2026-01-12"  # 月曜

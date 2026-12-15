@@ -2560,7 +2560,7 @@ function checkResidencyDisplay() {
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
 async function checkOfficeSystem() {
-  // The statistics tab is one screen: the ledger one-pager first, then the period report panel, then the chat aggregates.
+  // The ledger, MCS and period report remain independently accessible from the office statistics screen.
   sandbox.api = async kind => {
     if (kind === "hc/stats") return {
       date: "2026-11-03",
@@ -2579,10 +2579,22 @@ async function checkOfficeSystem() {
   };
   await vm.runInContext('showOffice({section: "stats"})', sandbox);
   const stats = content(document.getElementById("panel-view"));
-  for (const label of ["訪問の数", "今日（終了/予定/取消）", "2 / 3 / 1", "今日の時刻未定: 1 件", "職員の負荷", "患者と記録の穴",
+  for (const label of ["訪問の数", "今日", "今週", "今月", "今日の時刻未定　1件", "職員の負荷", "患者と登録状況",
                        "利用中の患者", "41", "次の訪問予定がない患者", "担当職員がいない患者", "記録と文書（今月）",
                        "期限超過", "12件", "0件", "対象なし", "集計不可", "2.5分", "32.5%", "17秒", "23件",
                        "協力薬局の台帳を参照できません"]) assert.ok(stats.includes(label), label);
+  const statsPage = document.getElementById("panel-view");
+  const overview = statsPage.querySelectorAll(".overview-table")[0];
+  assert.deepEqual(overview.querySelectorAll("th").slice(0, 4).map(cell => cell.textContent), ["期間", "実施", "予定", "中止"]);
+  assert.deepEqual(overview.querySelectorAll("tr")[1].querySelectorAll("td").map(cell => cell.textContent), ["2", "3", "1"]);
+  assert.equal(statsPage.querySelector(".chat-statistics").hidden, true);
+  statsPage.querySelector(".stats-nav").querySelectorAll("button")[1].onclick();
+  assert.equal(statsPage.querySelector(".chat-statistics").hidden, false);
+  assert.equal(statsPage.querySelector(".ledger-statistics").hidden, true);
+  statsPage.querySelector(".stats-nav").querySelectorAll("button")[0].onclick();
+  const blank = content(vm.runInContext("el('div', null, '', ...overviewCards({}))", sandbox));
+  assert.match(blank, /未取得/);
+  assert.doesNotMatch(blank, /(?:^|\D)0[件人]|すべての終了/);
   // The rolling-window ledger tallies are deduplicated into the one-pager and the period report: their sections are gone.
   assert.doesNotMatch(stats, /訪問と担当/);
   assert.doesNotMatch(stats, /患者と訪問実績/);
@@ -3185,6 +3197,15 @@ async function checkPeriodReport() {
   assert.match(csvText, /"訪問日別の実績","訪問","件","10","8","2"/);
   assert.match(csvText, /\r\n/);
   assert.doesNotMatch(csvText, /合成 患者|合成 薬剤師/);
+  // Small monetary differences are significant when the source reports six decimal places.
+  const precision = run('el("div")');
+  run("renderPeriod")(precision, {...payload,
+    selected: {...payload.selected, sections: {"公開月": [["金額", 0.000128, "USD"]]}},
+    previous: {...payload.previous, sections: {"公開月": [["金額", 0.000125, "USD"]]}}}, "");
+  const money = precision.querySelector(".period-table");
+  assert.ok(money.classList.contains("period-large"));
+  assert.deepEqual(money.querySelectorAll("td").map(td => td.textContent),
+    ["0.000128", "0.000125", "0.000003"]);
   // The period panel validates its range before it asks the server.
   sandbox.api = async () => {throw new Error("must not be called");};
   const panel = run("periodReport(() => true)");
