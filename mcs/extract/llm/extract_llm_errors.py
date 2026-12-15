@@ -315,15 +315,32 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
         if not witness:
             raise RuntimeError("extract_insert_unverified")
         _verify_atomic_witness(ledger.db, r, witness)
-        observation = r.get("_failure_observation") if isinstance(r, dict) else None
-        fallback = observation.get("fallback_code") if isinstance(observation, dict) else None
-        if fallback in {"cloud_validation_failed", "cloud_invalid_response",
-                        "cloud_incomplete_response", "cloud_repair_invalid"}:
-            for reservation in r.get("_cloud_failure_reservations") or []:
-                cloud_usage_record.record_validation_failure_tx(
-                    ledger, reservation,
-                    failure_reason=observation.get("failure_reason") or fallback,
-                    repair_issues=observation.get("repair_issues"))
+        _record_validation_failures_tx(ledger, r)
+
+
+def _record_validation_failures_tx(ledger, r):
+    observation = r.get("_failure_observation") if isinstance(r, dict) else None
+    fallback = observation.get("fallback_code") if isinstance(observation, dict) else None
+    if fallback in {"cloud_validation_failed", "cloud_invalid_response",
+                    "cloud_incomplete_response", "cloud_repair_invalid"}:
+        for reservation in r.get("_cloud_failure_reservations") or []:
+            cloud_usage_record.record_validation_failure_tx(
+                ledger, reservation,
+                failure_reason=observation.get("failure_reason") or fallback,
+                repair_issues=observation.get("repair_issues"))
+
+
+def _record_cloud_validation_failures(ledger, r, *, lease=None):
+    """Record validation-failed paid answers when a current local artifact suppresses ``_fail``."""
+    if ledger.db.in_transaction:
+        return
+    with ledger.db:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        if not _source_writable(ledger.db, r):
+            return
+        if lease is not None and not _owns_current_source(ledger, r, lease):
+            return
+        _record_validation_failures_tx(ledger, r)
 
 
 def _error_auto_retry(ledger, mid: int, content_hash) -> int:

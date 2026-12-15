@@ -640,3 +640,79 @@ def test_a_thread_member_with_a_blob_body_is_left_out_of_the_reply_context(route
     assert report['done'] == 1 and report['failed'] == 0
     assert report['defer_reasons'] == {'prepare_source_unbindable': 1}
     assert claim_rows(ledger) == [] and not calls
+
+
+def test_local_lane_holds_cloud_owned_partial_unit_without_charging_error_and_advances(routed, monkeypatch):
+    """A local lane (reextract send route closed) reconstructs a cloud-owned unit for
+    recovery; when a recovered partial chunk cannot continue locally because the next
+    request hits cloud_send_blocked, it must neither burn failure attempts nor re-head
+    the next limit=1 pass ahead of pure local pending posts."""
+    import cloud_usage_record
+    ledger, _cfg, _calls, *_ = routed
+    old(ledger, mid=1, pid=2)
+    old(ledger, mid=2, pid=2)
+    _local_backend(monkeypatch)
+    now = worker.time.time()
+    with ledger.db:
+        ledger.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+            "VALUES(?,2,2,'{}',?,?,?)",
+            (cloud_usage_record.KINDS[0], worker.anthropic_client.MODEL,
+             json.dumps({"route": "reextract", "reservation_id": "a" * 32}), now - 120))
+
+    def infer(body, **kwargs):
+        provider = kwargs.get('provider')
+        if provider is not None:
+            provider.possibly_sent = True
+            provider._unresolved = False
+            kwargs['chunks_out'][0] = {'symptoms': []}
+            raise cloud_inference.CloudFallback('cloud_send_blocked')
+        return {'symptoms': []}
+
+    monkeypatch.setattr(worker, 'llm_extract', infer)
+    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
+    first = worker.run_pending(ledger, limit=1, budget_s=180, background=True)
+    assert first['done'] == 0 and first['deferred'] == 1 and first['failed'] == 0
+    assert first['defer_reasons'] == {'cloud_fallback': 1}
+    assert first['fallback_codes'] == {'cloud_send_blocked': 1}
+    assert not ledger.db.execute(
+        "SELECT 1 FROM artifacts WHERE kind=? AND message_id=2 AND json_extract(meta,'$.error')=1",
+        (worker.KIND,)).fetchone()
+    held, = claim_rows(ledger)
+    assert held['message_id'] == 2 and now < held['next_try'] <= now + worker._PREPARE_HOLD_S + 5
+
+    second = worker.run_pending(ledger, limit=1, budget_s=180, background=True)
+    assert second['done'] == 1 and second['deferred'] == 0 and second['failed'] == 0
+
+
+def test_closed_backlog_cloud_attempt_with_current_local_extract_is_excluded_from_cloud_lane(tmp_path):
+    """A plain backlog cloud attempt that already closed on a post with a current local
+    extraction must not stay selectable in cloud_lane_sql (unless the body changes)."""
+    ledger = _ledger(tmp_path)
+    try:
+        ledger.save_messages([_message(1, '完全合成の投稿本文です。', project_id=2)])
+        h = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
+        now = worker.time.time()
+        with ledger.db:
+            ledger.db.execute(
+                "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                "VALUES(?,2,1,'{}','Qwen3.5-9B',?,?)",
+                (worker.KIND, json.dumps({"inference_engine_version": "1.0", "hash": h,
+                                          "extract_version": worker.EXTRACT_VERSION}), now))
+        lane, params = worker.cloud_lane_sql(now)
+        query = worker._selection_sql(ledger.db, "DESC", lane, cloud_followup=True)
+        args = (*params, None, None, None, now, now, 10)
+        assert [row["message_id"] for row in ledger.db.execute(query, args)] == [1]
+
+        with ledger.db:
+            ledger.db.execute(
+                "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                "VALUES(?,2,1,?,'','{}',?)",
+                (worker.CLOUD_ATTEMPT_KIND,
+                 json.dumps({"hash": h, "purpose": "backlog", "state": "closed"}), now))
+        assert ledger.db.execute(query, args).fetchall() == []
+
+        ledger.save_messages([_message(1, '完全合成の更新後本文です。', project_id=2)])
+        assert [row["message_id"] for row in ledger.db.execute(query, args)] == [1]
+    finally:
+        ledger.close()

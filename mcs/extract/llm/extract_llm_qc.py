@@ -549,6 +549,26 @@ def cloud_attempt_spent_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
                       =json_extract({json_or_null('cr.meta')},'$.reservation_id'))))"""
 
 
+def cloud_backlog_attempt_closed_sql(msg: str = "m") -> str:
+    """Whether a plain stored-post cloud re-extraction already ended for the message's current body.
+
+    Plain backlog writes its attempt record only when the body's one cloud
+    attempt ends (adoption, hold or a terminal response failure), so an
+    unfinished multi-chunk attempt has no record yet and keeps resuming; a
+    closed or unreadable record keeps the cloud lane from re-selecting the
+    body after an existing current local extraction suppressed ``_fail``."""
+    content = json_or_null("ca.content")
+    return f"""EXISTS (SELECT 1 FROM artifacts ca
+        WHERE ca.kind='{CLOUD_ATTEMPT_KIND}' AND ca.message_id={msg}.message_id
+          AND (ca.project_id IS NULL OR ca.project_id={msg}.project_id)
+          AND (json_type({content}) IS NOT 'object'
+               OR json_type({content},'$.hash') IS NOT 'text'
+               OR (json_extract({content},'$.hash')={msg}.content_hash
+                   AND COALESCE(json_extract({content},'$.purpose'),'backlog')='backlog'
+                   AND COALESCE(json_extract({content},'$.superseded_local'),0)!=1
+                   AND json_extract({content},'$.state')='closed')))"""
+
+
 def _open_attempt_values(db, r, path: str) -> list:
     """One field (JSON ``path``) of each open record of the row's resumable QC second attempt, oldest first.
 

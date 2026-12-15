@@ -52,6 +52,7 @@ from extract_llm_errors import (
     _claim,
     _fail,
     _llm_up,
+    _record_cloud_validation_failures,
     _release,
     _renew,
     _write_lock,
@@ -761,7 +762,8 @@ class _ExtractPass:
                 if str(error) == "cloud_unit_changed":
                     provider.discard()
                 # An unknown send keeps its source/backend claim; only a known outcome can fall back.
-                r["_cloud_failed"] = provider.possibly_sent
+                # A pre-send policy refusal never failed on the provider even after a recovered chunk.
+                r["_cloud_failed"] = provider.possibly_sent and str(error) != "cloud_send_blocked"
                 replaced = (str(error) == "cloud_send_blocked"
                             and cloud_inference.supersede_refused(provider))
                 refusal = getattr(provider, "refusal", None)
@@ -1042,8 +1044,9 @@ class _ExtractPass:
             at = r.get("_transport_at")
 
             def cloud_retry():
-                if (r.get("_defer_reason") == "cloud_fallback"
-                        and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING):
+                ending = (r.get("_defer_reason") == "cloud_fallback"
+                          and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING)
+                if ending:
                     # The body's one cloud attempt is over. Nothing is
                     # re-stored, so the current audit keeps pointing at the
                     # extraction; an unfinished attempt resumes instead.
@@ -1053,8 +1056,11 @@ class _ExtractPass:
                 # the paid cloud attempt failed and local produced nothing: the
                 # retry backoff keeps the next pass from re-sending the same body
                 with self._settle_lock() as held:
-                    if held and not _current(self.ledger, r["message_id"], r["content_hash"]):
-                        _fail(self.ledger, r, r["attempts"], lease=lease)
+                    if held:
+                        if not _current(self.ledger, r["message_id"], r["content_hash"]):
+                            _fail(self.ledger, r, r["attempts"], lease=lease)
+                        elif ending:
+                            _record_cloud_validation_failures(self.ledger, r, lease=lease)
             if d is _DEFERRED:
                 # A refused local switch defers for its recorded local refusal;
                 # the cloud reason and code stay on the row for the attempt close.
@@ -1079,10 +1085,14 @@ class _ExtractPass:
                     r["_commit_hold"] = REVIVE_COOLDOWN_S
                     r["_hold_input_bound"] = True
                 elif (hold_reason in ("cloud_unit_unresolved", "cloud_guard")
+                      or (not self.cloud_only and r.get("_cloud_owned")
+                          and r.get("_defer_reason") == "cloud_fallback"
+                          and r.get("_fallback_code") == "cloud_send_blocked")
                       or (self.cloud_only and hold_reason in _CLOUD_LANE_SHORT_HOLDS)):
-                    # An unresolved or unverifiable cloud unit, and in the cloud lane a
-                    # reservation refusal, waits the short hold instead of re-heading the
-                    # next pass (a longer one is decided below).
+                    # An unresolved or unverifiable cloud unit, a cloud-owned partial unit a
+                    # local lane cannot send for, and in the cloud lane a reservation refusal,
+                    # wait the short hold instead of re-heading the next pass (a longer one is
+                    # decided below).
                     r["_commit_hold"] = True
                 self.deferred += 1
                 self._defer_note(hold_reason or "other")

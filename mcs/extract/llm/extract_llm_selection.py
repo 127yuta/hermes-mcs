@@ -41,6 +41,7 @@ from extract_llm_qc import (
     _qc_flagged_sql,
     _retry_budget_sql,
     _thin_pending_sql,
+    cloud_backlog_attempt_closed_sql,
     pending_pred,
 )
 from extract_llm_source_contract import (
@@ -332,7 +333,8 @@ def cloud_lane_sql(now: float) -> tuple[str, tuple]:
     return (f"""
         AND (CASE WHEN COALESCE(qc_cloud,0)<>0 THEN {scope}
              ELSE COALESCE(qc_src,0)=0 AND COALESCE(thin_src,0)=0
-                  AND NOT EXISTS ({_qc_fixed_sql()}) END)
+                  AND NOT EXISTS ({_qc_fixed_sql()})
+                  AND NOT {cloud_backlog_attempt_closed_sql()} END)
         AND COALESCE(human_src,0)=0 AND attempts=0
         AND NOT EXISTS (SELECT 1 {_ERROR_ROWS_SQL})
         AND NOT EXISTS ({_hold_sql()})""", params)
