@@ -9,7 +9,7 @@ import pytest
 import attachment_followups
 import ledger
 from common_testkit import ledger_fixture
-from notify_outbox_contract import (insert_intent_once_tx, insert_intent_tx, new_messages_key,
+from notify_outbox_contract import (backfill_intent_keys_tx, insert_intent_once_tx, insert_intent_tx, new_messages_key,
                                     update_notice_key)
 
 led = ledger_fixture()
@@ -123,36 +123,6 @@ def test_pre_upgrade_rows_gain_idempotency_keys_on_reopen(tmp_path):
         db.close()
 
 
-def test_unusable_legacy_identities_do_not_block_reopen_or_claim_valid_keys(tmp_path):
-    path = str(tmp_path / "ledger.db")
-    db = ledger.Ledger(path)
-    malformed = [
-        ("update_notice", r'{"notice_id":"\ud800"}'),
-        ("update_notice", '{"notice_id":"other","notice_id":"valid"}'),
-        ("new_messages", '{"message_ids":[1],"rescue_of":1e999}'),
-        ("new_messages", '{"message_ids":[1],"rescue_of":false}'),
-        ("new_messages", '{"message_ids":[1],"rescue_of":[]}'),
-    ]
-    try:
-        for kind, raw in malformed:
-            eid = db.outbox_add(kind, 1, {})
-            with db.db:
-                db.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (raw, eid))
-        valid = db.outbox_add("update_notice", None, {"notice_id": "valid"})
-        rescue = db.outbox_add("new_messages", 1, {"message_ids": [1], "rescue_of": 3})
-    finally:
-        db.close()
-
-    db = ledger.Ledger(path)
-    try:
-        assert dict(db.db.execute("SELECT dedupe_key,event_id FROM notification_outbox_idempotency")) == {
-            update_notice_key("valid"): valid, new_messages_key(1, [1], 3): rescue}
-        stored = db.db.execute("SELECT kind,payload FROM notify_outbox WHERE event_id<? ORDER BY event_id", (valid,))
-        assert list(map(tuple, stored)) == malformed
-    finally:
-        db.close()
-
-
 def test_outbox_add_once_concurrent_replays_commit_one_intent(tmp_path):
     path = str(tmp_path / "ledger.db")
     ledger.Ledger(path).close()
@@ -210,3 +180,47 @@ def test_notify_outbox_insert_sql_has_one_owner():
                          text, re.IGNORECASE):
                 offenders.append(path.relative_to(root).as_posix())
     assert offenders == []
+
+
+def test_unusable_legacy_identities_do_not_block_reopen_or_claim_valid_keys(tmp_path):
+    path = str(tmp_path / "ledger.db")
+    db = ledger.Ledger(path)
+    malformed = [
+        ("update_notice", r'{"notice_id":"\ud800"}'),
+        ("update_notice", '{"notice_id":"other","notice_id":"valid"}'),
+        ("new_messages", '{"message_ids":[1],"rescue_of":1e999}'),
+        ("new_messages", '{"message_ids":[1],"rescue_of":false}'),
+        ("new_messages", '{"message_ids":[1],"rescue_of":[]}'),
+    ]
+    try:
+        for kind, raw in malformed:
+            eid = db.outbox_add(kind, 1, {})
+            with db.db:
+                db.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (raw, eid))
+        valid = db.outbox_add("update_notice", None, {"notice_id": "valid"})
+        rescue = db.outbox_add("new_messages", 1, {"message_ids": [1], "rescue_of": 3})
+    finally:
+        db.close()
+
+    db = ledger.Ledger(path)
+    try:
+        assert dict(db.db.execute("SELECT dedupe_key,event_id FROM notification_outbox_idempotency")) == {
+            update_notice_key("valid"): valid, new_messages_key(1, [1], 3): rescue}
+        stored = db.db.execute("SELECT kind,payload FROM notify_outbox WHERE event_id<? ORDER BY event_id", (valid,))
+        assert list(map(tuple, stored)) == malformed
+    finally:
+        db.close()
+
+
+def test_default_sqlite_rows_support_backfill_and_replay(led):
+    original = led.outbox_add("update_notice", None, {"notice_id": "synthetic"})
+    factory = led.db.row_factory
+    try:
+        led.db.row_factory = None
+        with led.db:
+            led.db.execute("BEGIN IMMEDIATE")
+            backfill_intent_keys_tx(led.db)
+            assert insert_intent_once_tx(led.db, "update_notice", None, {"notice_id": "synthetic"},
+                                         update_notice_key("synthetic")) == original
+    finally:
+        led.db.row_factory = factory
