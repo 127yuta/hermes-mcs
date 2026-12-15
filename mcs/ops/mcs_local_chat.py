@@ -776,7 +776,7 @@ def main(argv=None):
             if str(exc) == "remote_access_not_configured":
                 sys.exit("remote_access is not configured; run `mcs setup remote` first. No server started.")
             sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
-    parser = argparse.ArgumentParser(description=__doc__ + "現時点では利用を推奨していません。",
+    parser = argparse.ArgumentParser(description=__doc__,
                                      epilog="--resident は `mcs setup remote` に保存した設定で常駐起動します。")
     parser.add_argument("--snapshot", type=Path, required=True,
                         help="Published ledger-snapshot.db only; never the live ledger")
@@ -846,7 +846,6 @@ def main(argv=None):
     except (OSError, sqlite3.Error, RuntimeError):
         parser.exit(2, "Home-care database unavailable; no server started.\n")
     with server:
-        print("MCS 訪問薬剤管理は現時点では利用を推奨していません。", flush=True)
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
             if not snapshot_ready:

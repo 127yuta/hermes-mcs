@@ -268,7 +268,6 @@ def command(args, *, services) -> int:
                 return 1
         print("遠隔接続をやめました。常駐サーバーを止めます。")
         return services(args)
-    print("MCS 訪問薬剤管理は現時点では利用を推奨していません。")
     if args.port is not None:
         print("--port は使えません。なりすまし防止のため、常駐サーバーは TCP ではなく所有者だけの Unix socket で待ち受けます。")
         return 1
@@ -378,7 +377,7 @@ def enroll_command(args) -> int:
 
 
 def add_parser(sub, services) -> None:
-    description = "MCS 訪問薬剤管理を同じ tailnet の端末から使えるようにします。現時点では利用を推奨していません。"
+    description = "MCS 訪問薬剤管理を同じ tailnet の端末から使えるようにします。"
     p = sub.add_parser("remote", help=description, description=description)
     p.add_argument("--port", type=int, help="旧版のTCP待受番号。v1.3.3以降は指定できません")
     p.add_argument("--route-settings", help="訪問ルートの設定ファイル（所有者だけが読めるJSON）")

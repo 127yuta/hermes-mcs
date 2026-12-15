@@ -21,14 +21,15 @@ REPO = Path(__file__).resolve().parents[2]
 HOST = "mac-mini.example-tailnet.ts.net"
 
 
-def test_remote_help_names_the_workspace_and_its_recommendation(capsys):
+def test_remote_help_names_the_workspace_and_access_boundary(capsys):
     parser = argparse.ArgumentParser()
     remote.add_parser(parser.add_subparsers(), services=None)
     with pytest.raises(SystemExit) as result:
         parser.parse_args(["remote", "--help"])
     assert result.value.code == 0
     help_text = "".join(capsys.readouterr().out.split())
-    assert "MCS訪問薬剤管理" in help_text and "現時点では利用を推奨していません。" in help_text
+    assert "MCS訪問薬剤管理" in help_text and "同じtailnet" in help_text
+    assert "利用を推奨" not in help_text
 
 
 @pytest.mark.parametrize("value, ok", [
