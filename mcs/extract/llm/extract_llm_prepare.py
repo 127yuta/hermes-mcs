@@ -27,6 +27,7 @@ from extract_llm_context import (
     _chunk_context,
     _context_contract,
     _context_contracts,
+    _example_kwargs,
     _guard_superseded_request,
     _medication_reference_current,
     _pending_context_frame,
@@ -37,6 +38,7 @@ from extract_llm_context import (
 from extract_llm_prompts import (
     _CTX_TOTAL_MAX,
     _hint_coverage,
+    select_examples,
 )
 from extract_llm_proofs import (
     _CheckpointChanged,
@@ -375,6 +377,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         rebuilds = {}
     extract_cfg = cfg.get("extract") if isinstance(cfg, dict) else None
     enabled = isinstance(extract_cfg, dict) and extract_cfg.get("patient_state_context") is True
+    # Off unless set: a new frame then freezes the rule-matched few-shot examples.
+    fewshot = isinstance(extract_cfg, dict) and extract_cfg.get("fewshot_select") is True
     for r in rows:
         if deadline is not None and time.monotonic() >= deadline:
             block("prepare_deadline")
@@ -537,14 +541,16 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                                 medication_hints=frame_doc.get("medication_hints"),
                                 references=frame_doc.get("refs"), feedback=None,
                                 posted_at=r["posted_at"],
-                                chunk_size=_saved_chunk_size(ledger.db, bound, frame_doc["text"])),
+                                chunk_size=_saved_chunk_size(ledger.db, bound, frame_doc["text"]),
+                                **_example_kwargs(bound)),
                             _chunk_context(bound, frame_doc["text"], checkpoint=True))
                 frame = extraction_context.prepare(ledger, r, model=r["_target"][1],
                     contract=_context_contract(), attempt=attempt, enabled=enabled, base_context=base,
                     version=EXTRACT_VERSION, medication_hints=medication_hints,
                     compatible_contracts=(() if superseded else
                                           tuple(_context_contracts() - {_context_contract()})),
-                    guard=frame_guard)
+                    guard=frame_guard,
+                    **({"example_ids": select_examples(hints)} if fewshot else {}))
             r["_frame"] = frame
             if not _medication_reference_current(ledger.db, r, cfg=cfg, deadline=deadline):
                 block("prepare_medication_changed")

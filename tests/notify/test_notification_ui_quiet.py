@@ -61,6 +61,17 @@ def test_header_shows_processing_only_when_something_needs_attention(header, exp
                                   notify_render.PROCESSING_STATUS_LABELS[header["processing_status"]]][0]))
 
 
+def test_v5_quiet_header_keeps_the_sealed_completion_indicators():
+    progress = _progress()
+    extraction = {"proof_version": 1, "percent": 100, "total": 1, "attention": 0}
+    header = _header("complete", progress=progress)
+    header["extraction_progress"] = extraction
+    header["text"] = " · ".join(("09-24〜 · 2投稿", "💬 100%", "👤 73%",
+                                 processing_route.provider_text(DONE, ["jev", "local"])))
+    assert processing_route.compact_header(header, quiet=True, display_version=5) == (
+        "09-24〜 · 2投稿 · 💬 100% · 👤 73% · Jev ✓  💻 ✓")
+
+
 def test_a_quiet_header_without_prefix_leaves_no_empty_line_on_any_transport():
     header = _header("complete", prefix="")
     assert processing_route.compact_header(header, quiet=True) == ""
@@ -113,6 +124,10 @@ def test_lineworks_validator_accepts_only_the_drawn_emphasis():
     band = {"type": "box", "layout": "vertical", "backgroundColor": lineworks_cards.URGENT_BAND,
             "contents": [lineworks_cards._text_node("🚨 合成 花子", lineworks_cards.BAND_STYLE)]}
     lineworks_client._validate_content(_flex(styled[1:], header=band))
+    assert styled[1] == {"type": "text", "text": "10-01 09:40 合成 職員", "wrap": True, "size": "sm"}
+    assert band["backgroundColor"] == "#A32D29" and band["contents"][0]["color"] == "#FFFFFF"
+    old_sender = {**styled[1], "size": "xs", "color": "#888888"}
+    lineworks_client._validate_content(_flex([old_sender], header={**band, "backgroundColor": "#ED4245"}))
     for bad in ({**styled[0], "color": "#123456"}, {**styled[0], "size": "xxl"},
                 {"type": "separator", "margin": "lg"}):
         with pytest.raises(lineworks_client.ClientError):

@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "Slackで投稿ごとのスタンプ取得状態を一度だけ表示します",
+  "summary": "Slackの元投稿で、スタンプの取得状態が投稿と集計の両方に出る重複を解消しました。個別表示ができない場合には集計を残します。通知先、スレッドの使い方と取得範囲は変わりません。",
+  "upgrade": "追加の設定は不要です。新しく作成・更新するカードに反映されます。",
+  "details": [
+    "薬剤ボタンを読み上げるときは、カード内の何件目の投稿か、結果は自分にだけ表示されることを伝えます。"
+  ],
+  "refs": [
+    "mcs/notify/notify_render.py",
+    "mcs/notify/notify_card_renders.py",
+    "adapters/slack/presentation.py"
+  ]
+}

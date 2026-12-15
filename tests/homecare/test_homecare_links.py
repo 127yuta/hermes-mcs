@@ -39,6 +39,40 @@ def _read(db, route, **params):
     return homecare_api.read(db, route, params, registry=REGISTRY, mcs_patients=lambda: ROOMS)
 
 
+def test_individual_review_keeps_room_and_latest_link_history(db):
+    actor = _staff(db)
+    pid = _patient(db, actor)
+    preview = _read(db, "linked", project=11, preview="1")
+    assert set(preview) == {"kind", "patient_name", "revision", "in_use"}
+    assert preview["kind"] == "patient_room" and preview["patient_name"] == "合成 花子"
+    assert not preview["in_use"]
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, "linked", project=99, preview="1")
+
+    def write(op, body, rooms=ROOMS):
+        return homecare_api.write(db, op, {"actor": actor, "patient": pid, "project": 11, **body},
+                                  registry=REGISTRY, allowed={11}, mcs_patients=lambda: rooms)
+
+    version = records.get(db, "patient", pid)["version"]
+    pins = {"expected_patient_version": version, "expected_room": preview["revision"], "expected_history": 0}
+    for change in ({"project_type": "group"}, {"patient_name": "合成 別人"}):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            write("link", pins, rooms=[{**ROOMS[0], **change}])
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("link", {**pins, "expected_patient_version": version + 1})
+    assert links.history(db, pid) == []
+    write("link", pins)
+    old = links.history(db, pid)[0]["link_id"]
+    assert _read(db, "linked", project=11, preview="1")["in_use"]
+    write("unlink", {"expected_history": old}, rooms=[])
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("link", pins)
+    write("link", {**pins, "expected_history": links.history(db, pid)[0]["link_id"]})
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("unlink", {"expected_history": old})
+    assert links.patient_of(db, 11) == pid and len(links.history(db, pid)) == 3
+
+
 def test_an_ended_link_is_not_current_anywhere(db):
     me = _staff(db)
     one = _patient(db, me)

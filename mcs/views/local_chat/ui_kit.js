@@ -2,6 +2,7 @@
 // Shared UI kit: DOM builders, time formatting, the CSRF POST and the polling loop. Loaded first; every other script uses it.
 const $ = id => document.getElementById(id);
 const fmt = (ts, options = {}) => ts == null ? "時刻未取得" : new Date(ts * 1000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo", ...options});
+function fileSize(bytes) {return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;}
 // A date without the year when it falls in the current JST year: 11/18, otherwise 2025/11/18.
 const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
 // Times carry the year only when it is not the current JST year.
@@ -23,6 +24,142 @@ function el(tag, text, cls, ...rest) {
   for (const item of rest) put(item);
   return node;
 }
+// Symbols are local. The adjoining text carries the accessible name.
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg"), use = document.createElementNS(ns, "use");
+  svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#i-" + name); svg.append(use);
+  return svg;
+}
+
+// A drawer may become a normal column on resize. Restore only the siblings we made inert.
+const activeDialogs = new Map();
+function setModal(panel, open) {
+  if (activeDialogs.has(panel) === open) return;
+  if (!open) {
+    const {siblings, trap} = activeDialogs.get(panel);
+    for (const sibling of siblings) sibling.inert = false;
+    panel.removeEventListener("keydown", trap);
+    panel.removeAttribute("aria-modal"); panel.removeAttribute("role");
+    activeDialogs.delete(panel);
+    return;
+  }
+  const siblings = [];
+  for (let child = panel; child.parentNode && child !== document.body; child = child.parentNode) {
+    for (const sibling of child.parentNode.children) {
+      if (sibling === child || sibling.inert) continue;
+      sibling.inert = true;
+      siblings.push(sibling);
+    }
+  }
+  const trap = event => {
+    if (event.key !== "Tab" || event.defaultPrevented) return;
+    const controls = [...panel.querySelectorAll("button, a[href], input, select, textarea, summary, [tabindex]")]
+      .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length && !node.closest("[inert]"));
+    const first = controls[0], last = controls.at(-1);
+    if (!first || !controls.includes(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
+  activeDialogs.set(panel, {siblings, trap});
+  panel.addEventListener("keydown", trap);
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+}
+function reviewField(label, control, hint = "") {
+  const row = el("label", null, "review-reason", el("span", label), control);
+  if (hint) row.append(el("small", hint, "hc-quiet"));
+  return row;
+}
+
+function reviewDate(label, day, {min = "", max = ""} = {}) {
+  const input = el("input", null, "", {type: "date", value: day, required: true});
+  if (min) input.min = min;
+  if (max) input.max = max;
+  return {input, node: reviewField(`${label}（必須）`, input)};
+}
+// Reserve two touch targets and their gap for the form. On short screens let
+// the title scroll off first, keeping the patient in view whenever it fits.
+function fitReview(details, header, content) {
+  const subject = header.querySelector(".review-subject");
+  const fit = () => {
+    const space = details.clientHeight - 96;
+    const keep = header.offsetHeight <= space ? header.offsetHeight
+      : subject && subject.offsetHeight <= space ? subject.offsetHeight : 0;
+    header.style.top = `${keep - header.offsetHeight}px`;
+    details.style.scrollPaddingBlockStart = `${keep + 4}px`;
+    details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
+    if (content.contains(document.activeElement))
+      document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  const observer = new ResizeObserver(fit);
+  for (const node of [details, header, content]) observer.observe(node);
+  fit();
+  return observer;
+}
+// A native dialog keeps focus on the decision even when opened above another panel.
+// Return the entered reason or true only on an explicit submit. Esc always cancels.
+function reviewAction({title, fields, description = "", accept, reason = null, controls = [], collect = null}) {
+  const dialog = el("dialog", null, "action-review"), form = el("form");
+  const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
+  heading.id = "action-review-title";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  // Keep the patient visible while the operator scrolls through evidence or fills in a reason.
+  const header = el("div", null, "review-header", heading);
+  const patient = fields[0]?.[0] === "患者" && fields[0][1];
+  const medicalId = fields[1]?.[0] === "MCS ID" && fields[1][1];
+  if (typeof patient === "string" && patient && patient.length <= 48) {
+    const subject = medicalId ? `${patient}（MCS ID ${medicalId}）` : patient;
+    const identity = el("p", subject, "review-subject", {id: "action-review-subject"});
+    header.append(identity);
+    dialog.setAttribute("aria-describedby", identity.id);
+    fields = fields.slice(medicalId ? 2 : 1);
+  }
+  const details = el("div", null, "review-details", {role: "region", "aria-label": "確認内容"}, header);
+  const evidence = el("div", null, "review-content");
+  details.append(evidence);
+  if (fields.length) evidence.append(kv(fields));
+  if (description) evidence.append(el("p", description));
+  evidence.append(...controls);
+  // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
+  details.addEventListener("focusin", event => {
+    const target = event.target;
+    if (target === details || details.scrollHeight <= details.clientHeight) return;
+    target.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
+  form.append(details);
+  const input = reason && el("textarea");
+  if (input) {
+    input.required = true; input.rows = 3; input.maxLength = reason.limit;
+    input.value = reason.value || "";
+    input.autocomplete = "off";
+    input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "理由を入力してください。");
+    evidence.append(reviewField(reason.label, input));
+  }
+  cancel.type = "button"; send.type = "submit";
+  cancel.onclick = () => dialog.close();
+  details.tabIndex = -1;
+  details.autofocus = true;
+  form.append(el("div", null, "review-actions", cancel, send));
+  dialog.append(form);
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    let choice = null;
+    dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (input && !input.value.trim()) {input.oninput(); input.reportValidity(); return;}
+      choice = collect ? collect() : input ? input.value.trim() : true;
+      if (choice == null) return;
+      dialog.close();
+    };
+    dialog.showModal();
+    const observer = fitReview(details, header, evidence);
+    dialog.onclose = () => {observer.disconnect(); dialog.remove(); resolve(choice);};
+  });
+}
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
@@ -32,6 +169,37 @@ function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
   if (actions.length) {const tools = el("div", null, "card-actions"); tools.append(...actions); head.append(tools);}
   box.append(head, ...nodes);
   return box;
+}
+// The same column headers and missing-value rules apply to MCS data and editable registers.
+function rowTable(headers, {label = "", className = "hc-table"} = {}) {
+  const table = el("table", null, `rows ${className}`), head = el("tr"), body = el("tbody");
+  // Keep the table's semantics when narrow layouts use a grid for its rows.
+  table.setAttribute("role", "table");
+  if (label) table.setAttribute("aria-label", label);
+  head.setAttribute("role", "row");
+  for (const text of headers) {
+    const cell = el("th", text);
+    cell.scope = "col"; cell.setAttribute("role", "columnheader");
+    if (!text) cell.setAttribute("aria-label", "操作");
+    head.append(cell);
+  }
+  const thead = el("thead"); thead.append(head); table.append(thead, body);
+  for (const group of [thead, body]) group.setAttribute("role", "rowgroup");
+  return {table, body};
+}
+function plainRow(cells) {
+  const row = el("tr"); row.setAttribute("role", "row");
+  for (const value of cells) {
+    const cell = el("td"); cell.setAttribute("role", "cell");
+    if (value?.nodeType || value?.tagName) cell.append(value);
+    else if (value == null || value === "") {
+      cell.textContent = "—";
+      cell.className = "value-absent";
+      cell.setAttribute("aria-label", "表示できる値なし");
+    } else cell.textContent = String(value);
+    row.append(cell);
+  }
+  return row;
 }
 function kv(pairs) {
   const list = el("dl", null, "kv");
@@ -45,17 +213,39 @@ function kv(pairs) {
   }
   return list;
 }
-function tabs(items, current, onPick) {
+// Manual activation keeps arrow navigation local even when a panel needs a network read.
+function tabs(items, current, onPick, {label = "表示の切替", controls = ""} = {}) {
   const strip = el("div", null, "tabs");
   strip.setAttribute("role", "tablist");
-  for (const [key, label] of items) {
-    const tab = el("button", label, "tab");
-    tab.type = "button";
+  strip.setAttribute("aria-label", label);
+  for (const [key, title] of items) {
+    const tab = el("button", title, "tab");
+    tab.type = "button"; tab.tabIndex = key === current ? 0 : -1;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(key === current));
+    if (controls) tab.setAttribute("aria-controls", controls);
     tab.onclick = () => onPick(key);
     strip.append(tab);
   }
+  const buttons = [...strip.children];
+  if (!buttons.some(button => button.tabIndex === 0) && buttons.length) buttons[0].tabIndex = 0;
+  const selected = buttons.find(button => button.tabIndex === 0);
+  function setStop(button) {
+    for (const tab of buttons) tab.tabIndex = tab === button ? 0 : -1;
+  }
+  strip.addEventListener("focusout", event => {
+    if (!strip.contains(event.relatedTarget)) setStop(selected);
+  });
+  strip.onkeydown = event => {
+    const index = buttons.indexOf(event.target), end = buttons.length;
+    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    const next = {ArrowRight: (index + 1) % end, ArrowLeft: (index + end - 1) % end, Home: 0, End: end - 1}[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    setStop(buttons[next]);
+    buttons[next].focus({preventScroll: true});
+    buttons[next].scrollIntoView({block: "nearest", inline: "nearest"});
+  };
   return strip;
 }
 // One work/communication item as a compact row. Screens fill `badges`, `meta` and `actions` with their own words;
@@ -80,7 +270,7 @@ function itemRow(item, {title = "", reason = "", time = null, badges = [], place
       onOpen(item);
     };
     row.onclick = open;
-    row.onkeydown = event => {if (event.key === "Enter" || event.key === " ") {event.preventDefault(); open(event);}};
+    row.onkeydown = event => {if (event.target === row && (event.key === "Enter" || event.key === " ")) {event.preventDefault(); open(event);}};
   }
   return row;
 }
@@ -103,29 +293,75 @@ function itemDetail(item, {title = "詳細", rows = [], evidence = [], actions =
   if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); box.append(tools);}
   return box;
 }
-// The page frame: mode, one-line heading, the main area and (on phones) the patient sheet.
+// A failed read can be repeated in place. Writes have their own result / unknown-state handling.
+function readProblem(label, error, retry) {
+  const notice = el("div", null, "read-problem"), message = el("div");
+  message.setAttribute("role", "alert");
+  message.append(el("p", label));
+  if (error?.message) message.append(el("p", error.message));
+  notice.append(message);
+  if (retry) {
+    const button = el("button", "もう一度読み込む", "text-button");
+    button.type = "button";
+    button.onclick = async () => {
+      button.disabled = true;
+      try {await retry();} finally {button.disabled = false;}
+    };
+    notice.append(button);
+  }
+  return notice;
+}
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
-// A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
+// A same-origin POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
 // the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare
 // 5xx (a proxy in front) or an unreadable success is `unknown`: the write may have happened, so the caller must not offer a new one.
-async function csrfPost(route, body, csrf) {
-  let reply;
-  try {
-    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
-      headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
-  } catch {
-    return {ok: false, unknown: true, status: 0, data: {}};
-  }
+async function csrfPost(route, body, csrf, options) {
+  const {reply, ...result} = await csrfPostRaw(route, body, csrf, options);
+  if (!reply) return {...result, data: {}};
   const data = await reply.json().catch(() => null);
   const unknown = reply.ok ? data === null : !data?.error && reply.status >= 500;
   return {ok: reply.ok && !unknown, unknown, status: reply.status, data: data || {}};
 }
-// The same write channel for a non-JSON answer; the caller decides whether the body is bytes or JSON.
-async function csrfPostRaw(route, body, csrf) {
+// Browsers may include the address in a print footer. Keep the original route in memory only
+// while a document is open. Relative background requests still need the actual workspace.
+let printReturn = null;
+function workspaceRequest(path) {
+  return printReturn ? new URL(path, printReturn).href : path;
+}
+function concealPrintAddress() {
+  if (!globalThis.location?.href) return true;
+  try {
+    const original = new URL(location.href);
+    history.replaceState(null, "", "/");
+    printReturn = original;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function restorePrintAddress() {
+  if (!printReturn) return;
+  history.replaceState(null, "", printReturn.href);
+  printReturn = null;
+}
+
+// Only this explicit response means that a previously open screen must close.
+// A refusal for one record or action must not discard the reader's other work.
+async function workspaceFetch(route, options = {}) {
+  const reply = await fetch(workspaceRequest(route), {
+    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", ...options
+  });
+  if (reply.status === 403 && reply.headers?.get?.("X-MCS-Session") === "required") closeResidentScreen();
+  return reply;
+}
+
+// Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.
+async function csrfPostRaw(route, body, csrf, {binary = false} = {}) {
   let reply;
   try {
-    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
-      headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
+    reply = await workspaceFetch(route, {method: "POST", redirect: "error",
+      headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf},
+      body: binary ? body : JSON.stringify(body)});
   } catch {
     return {ok: false, unknown: true, status: 0, reply: null};
   }

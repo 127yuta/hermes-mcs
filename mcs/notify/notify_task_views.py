@@ -216,20 +216,36 @@ def unacked_view(db, transport, now=None, projects=None,
     return out
 
 
+def _match_span(text, term):
+    """Map the first normalized match back to its original spelling and whitespace."""
+    folded, starts, ends = fold_map(text, casefold=True)
+    needle = search_fold(term)
+    hit = folded.find(needle) if needle else -1
+    if hit < 0:
+        return None
+    return starts[hit], ends[hit + len(needle) - 1]
+
+
 def _snippet(text, term, width=40) -> str:
     """A window of the body around the first hit of ``term``, found by
     the search's own fold (NFKC + casefold, whitespace-insensitive) and
     mapped back to the displayed text."""
     flat = " ".join(str(text or "").split())
-    folded, starts, ends = fold_map(flat, casefold=True)
-    needle = search_fold(term)
-    hit = folded.find(needle) if needle else -1
-    at, length = ((starts[hit], ends[hit + len(needle) - 1] - starts[hit])
-                  if hit >= 0 else (0, len(term)))
+    at, last = _match_span(flat, term) or (0, len(term))
+    length = last - at
     start = max(0, at - width // 2)
     end = start + width + length
     return (("…" if start else "") + inline_text(flat[start:end], end - start + 1)
             + ("…" if end < len(flat) else ""))
+
+
+def _search_excerpt(excerpt, term):
+    """Split the displayed snippet at the first match, preserving the source spelling."""
+    span = _match_span(excerpt, term)
+    if span is None:
+        return [excerpt, "", ""]
+    first, last = span
+    return [excerpt[:first], excerpt[first:last], excerpt[last:]]
 
 
 # A bounded reading of a question as a source search: 「最後に残薬について報告されたのは
@@ -288,7 +304,8 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
     the OCR side is unknown, instead of reading as OCR disabled.
 
     ``keep_message_id`` adds the post to open (the post itself, or the post carrying the attachment),
-    the source kind and the OCR page for a reader that links rows to posts; chat cards leave them out.
+    the source kind, the OCR page and the display parts of the same line for local readers.
+    Chat cards leave them out.
     The head line carries the room's MCS address only for a patient room (``room_url``);
     ``room_link=False`` leaves it out for every room."""
     import patient_search
@@ -304,13 +321,21 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
                  else f"投稿#{row['message_id']}の添付OCR {row['page']}ページ")
         prefix = '' if row['source'] == 'chat' else '添付元 '
         availability = '' if row['original_available'] else '（原本ファイルはローカル未保存）'
-        items.append({"project_id": project_id, "source_ref": row['source_ref'],
-                      **({"message_id": row['message_id'], "source": row['source'], "page": row['page']}
-                         if keep_message_id else {}),
-                      "text": f"・{prefix}{posted_time_label(row['posted_at'])} {label}{availability} "
-                              f"{inline_text(row['profession'], 20) or '職種不明'}: "
-                              f"{_snippet(row['body_text'], terms[0], width=160)}"})
-    count = f"表示{len(items)}件（続きあり）" if result['next_cursor'] else f"{len(items)}件"
+        when = posted_time_label(row['posted_at'])
+        profession = inline_text(row['profession'], 20) or '職種不明'
+        excerpt = _snippet(row['body_text'], terms[0], width=160)
+        item = {"project_id": project_id, "source_ref": row['source_ref'],
+                "text": f"・{prefix}{when} {label}{availability} {profession}: {excerpt}"}
+        if keep_message_id:
+            item.update(message_id=row['message_id'], source=row['source'], page=row['page'],
+                        byline=f"{prefix}{when} · {profession} · 投稿 {row['message_id']}",
+                        original_available=row['original_available'], excerpt=_search_excerpt(excerpt, terms[0]))
+        items.append(item)
+    partial = cursor is not None or result['next_cursor'] is not None
+    count = ("この範囲で" if partial else "") + f"{len(items)}件"
+    if result['next_cursor']:
+        count += "（続きあり）"
+    searched = "この範囲" if partial else "調べた範囲"
     link = room_url(db, project_id) if room_link else None
     head = [f"{count}（取得済み原資料・新しい投稿順）" + (f"— MCS: {link}" if link else "")]
     if question and question[0]:
@@ -333,6 +358,7 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
         notes.append('添付OCRは設定で無効、または利用を確認できないため検索していません。')
     return {"title": f"🔎 {name} — 「{inline_text(query, 40)}」の検索結果",
             "head": head, "items": items, "more": 0,
+            **({"query_note": head[0] if question else None} if keep_message_id else {}),
             "next_cursor": result['next_cursor'], "range_complete": result['range_complete'],
             # this range's unsearched counts, for a reader that adds them up across 「続きを検索」 ranges;
             # attachments left unexamined (OCR off, or the settings unreadable) have no count (None), not 0
@@ -340,10 +366,7 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
                         "body_unavailable": result['unavailable'],
                         "unclassified": result['unclassified']},
             # no match says what was searched: an unsearched, unfetched or unanalysed source is not no record
-            "empty": ("この範囲の解析済みの原資料には、この分類で一致する記載は見つかりませんでした。"
-                      if result['unclassified'] and result['next_cursor'] else
-                      "調べた範囲の解析済みの原資料には、この分類で一致する記載は見つかりませんでした。"
+            "empty": (f"{searched}の解析済みの原資料には、この分類で一致する記載は見つかりませんでした。"
                       if result['unclassified'] else
-                      "この範囲の取得済み原資料には、一致する記載は見つかりませんでした。" if result['next_cursor'] else
-                      "調べた範囲の取得済み原資料には、一致する記載は見つかりませんでした。"),
+                      f"{searched}の取得済み原資料には、一致する記載は見つかりませんでした。"),
             "notes": notes}

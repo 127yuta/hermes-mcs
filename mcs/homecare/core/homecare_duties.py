@@ -13,7 +13,7 @@ def _minutes(value):
     return value
 
 
-def create(db, staff_id, start_min, end_min, *, actor):
+def create(db, staff_id, start_min, end_min, *, actor, expected_version=None):
     """Register one daily duty window for active staff, as an administrator.
 
     ``start_min``/``end_min`` are minutes after midnight in the office timezone;
@@ -25,9 +25,7 @@ def create(db, staff_id, start_min, end_min, *, actor):
     now = time.time()
     with homecare_store.transaction(db):
         records.require_actor(db, actor, admin=True)
-        staff = db.execute("SELECT staff_id FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
-        if staff is None:
-            raise ValueError("not_found")
+        records.require_reviewed_staff(db, staff_id, expected_version, active=True)
         cur = db.execute(
             "INSERT INTO staff_duties(staff_id,start_min,end_min,created_by,created_at) VALUES(?,?,?,?,?)",
             (staff_id, start_min, end_min, actor, now))
@@ -37,7 +35,7 @@ def create(db, staff_id, start_min, end_min, *, actor):
         return dict(row)
 
 
-def end(db, duty_id, *, actor):
+def end(db, duty_id, *, actor, expected_version=None):
     """End one active duty window as an administrator; ended rows never resolve again."""
     with homecare_store.transaction(db):
         records.require_actor(db, actor, admin=True)
@@ -45,6 +43,7 @@ def end(db, duty_id, *, actor):
                             (duty_id,)).fetchone()
         if before is None:
             raise ValueError("not_found")
+        records.require_reviewed_staff(db, before["staff_id"], expected_version)
         now = time.time()
         db.execute("UPDATE staff_duties SET ended_at=?,ended_by=? WHERE duty_id=? AND ended_at IS NULL",
                    (now, actor, duty_id))

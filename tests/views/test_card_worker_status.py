@@ -77,6 +77,37 @@ def test_missing_birth_witness_is_repaired_for_the_same_live_pid(tmp_path, proce
     assert json.loads(path.read_text())['started_at'] == process_birth[0]
 
 
+def test_diagnosis_can_verify_a_missing_birth_without_changing_the_witness(tmp_path, process_birth):
+    cfg = {'notify': {'interactive': 'lineworks'}}
+    process_birth[0] = None
+    workers.record(tmp_path, 'lineworks', 'default', 'worker_started')
+    path = workers._path(tmp_path, 'lineworks', 'default')
+    unchanged = path.read_bytes(), path.stat().st_mtime_ns
+    for birth, expected in ((None, 'unknown'), (1_790_000_000.0, 'started'),
+                            (json.loads(unchanged[0])['at'] + 1, 'unknown')):
+        process_birth[0] = birth
+        assert workers.diagnose(tmp_path, cfg, repair=False)['state'] == expected
+        assert (path.read_bytes(), path.stat().st_mtime_ns) == unchanged
+    process_birth[0] = 1_790_000_000.0
+    assert workers.diagnose(tmp_path, cfg)['state'] == 'started'
+    assert json.loads(path.read_bytes())['started_at'] == process_birth[0]
+
+
+def test_read_only_diagnosis_rechecks_the_same_record_after_the_probe(tmp_path, process_birth, monkeypatch):
+    process_birth[0] = None
+    workers.record(tmp_path, 'slack', 'default', 'worker_started')
+    path = workers._path(tmp_path, 'slack', 'default')
+    changed = {**json.loads(path.read_bytes()), 'reason': 'worker_start_failed'}
+
+    def concurrent_probe(pid, deadline):
+        path.write_text(json.dumps(changed))
+        return 1_790_000_000.0
+
+    monkeypatch.setattr(workers, '_birth', concurrent_probe)
+    assert workers.status(tmp_path, 'slack', 'default', repair=False)['state'] == 'unknown'
+    assert json.loads(path.read_bytes()) == changed
+
+
 def test_missing_birth_is_not_reconstructed_for_a_process_started_after_the_record(tmp_path, process_birth):
     process_birth[0] = None
     workers.record(tmp_path, 'lineworks', 'default', 'worker_started')

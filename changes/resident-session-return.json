@@ -1,0 +1,22 @@
+{
+  "category": "fixed",
+  "title": "別端末での登録と認証が切れたときの再登録",
+  "summary": "同じ職員が追加の端末で固定URLを開くと、登録コードを入力できます。開いている画面は職員認証の失効を確認すると患者情報を隠し、ブラウザの再登録に案内します。",
+  "upgrade": "常駐画面を更新した後、開いている各ブラウザで画面を読み直します。失効したブラウザには新しい登録コードが必要です。",
+  "details": [
+    "表示中は1分ごと、タブに戻ったとき、閲覧や保存を求めたときにサーバーの応答を確認します。認証が失効したときは未保存の入力も閉じます。通信断や個別の権限による拒否だけでは入力を閉じません。",
+    "同じブラウザの別タブにはサインアウトを知らせ、各タブがサーバーで認証の状態を確かめます。ほかの端末のログインは維持します。",
+    "常駐画面で本人を確認する条件、登録コードやセッションの期限、閲覧・保存の権限に変更はありません。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/local_chat/enroll.html",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/staff.js",
+    "docs/guides/LOCAL_CHAT.md",
+    "tests/homecare/test_homecare.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

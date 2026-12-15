@@ -10,10 +10,11 @@ Every post lands in exactly one place: 逝去・看取り, 入院, 退院・転�
 explicit not-summarized / attachment-only count. What a post states is reported as stated:
 nothing here compares it with an earlier post.
 
-The record is what "already reported" means: the next window starts where
-the last record ended, whatever happened to its chat delivery. Posts the
-per-patient notification leaves out (archived rooms, initial history,
-``notify_max_age_h``) are left out here too. A text post whose extraction is
+The record is what "already reported" means: the next window normally starts where
+the last record ended. When its chat copy is quarantined before any part could have
+been delivered, that record's window is carried forward into the next issue instead
+of going silent. Posts the per-patient notification leaves out (archived rooms,
+initial history, ``notify_max_age_h``) are left out here too. A text post whose extraction is
 still running is carried by id instead of closing the window: after ``GRACE_S``
 it is listed as waiting on every summary until its facts arrive, and then it is
 listed with its summary. The chat copy is a frozen text event for
@@ -34,6 +35,7 @@ from addressee import own_target_words
 from mcs_config import positive_number_problem
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name, project_identity
+from notify_flush_progress import _has_sent_progress
 from notify_preview import masked_name, preview_privacy
 from notify_render import live_notification_rows
 from notify_morning_brief import clinical_section
@@ -138,16 +140,44 @@ def _deferred_ids(record) -> list[int]:
     return sorted(ids | _unsummarized_entry_ids(record))
 
 
-def _carryover_ids(db, latest) -> list[int]:
-    """The live carryover chain, plus waiting rows left behind by pre-carryover records.
+def _record_content_ids(record) -> set[int]:
+    """The posts represented in a record's visible content, reading records from before
+    ``content_ids`` existed through their listed entries."""
+    if not isinstance(record, dict):
+        return set()
+    ids = {mid for mid in (record.get("content_ids") if isinstance(record.get("content_ids"), list) else [])
+           if type(mid) is int and mid > 0}
+    entries = record.get("entries") if isinstance(record.get("entries"), list) else []
+    ids.update(entry.get("message_id") for entry in entries
+               if isinstance(entry, dict) and type(entry.get("message_id")) is int and entry.get("message_id") > 0)
+    return ids
 
-    A record with ``deferred`` is authoritative: every unresolved post was copied into it.
-    Before that key existed, a waiting post appeared only in the one record that first reported it,
-    so the upgrade scan reads the waiting entries of the earlier records once.
-    """
-    if isinstance(latest, dict) and "deferred" in latest:
-        return _deferred_ids(latest)
+
+def _missed_delivery_content_ids(db) -> set[int]:
+    """The visible and still-pending posts of the consecutive terminal-undelivered records
+    at the end of the artifact chain. Their original window may be too old to be scanned again."""
     ids = set()
+    rows = db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 100",
+        (KIND,)).fetchall()
+    for row in rows:
+        record = mcs_queries.loads_dict(row["content"])
+        if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
+            continue
+        if not _terminal_delivery_miss(db, row["artifact_id"], record):
+            break
+        ids.update(_record_content_ids(record))
+        ids.update(_deferred_ids(record))
+    return ids
+
+
+def _carryover_ids(db, latest) -> list[int]:
+    """The live extraction-pending chain, waiting rows left behind by pre-carryover records,
+    and visible content whose terminal-undelivered record may fall outside the next time window."""
+    ids = _missed_delivery_content_ids(db)
+    if isinstance(latest, dict) and "deferred" in latest:
+        return sorted(ids | set(_deferred_ids(latest)))
+    legacy = set()
     for row in db.execute("SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id", (KIND,)):
         record = mcs_queries.loads_dict(row["content"])
         entries = record.get("entries") if isinstance(record, dict) else None
@@ -156,10 +186,10 @@ def _carryover_ids(db, latest) -> list[int]:
             if type(mid) is not int or mid <= 0:
                 continue
             if entry.get("section") == "unsummarized":
-                ids.add(mid)
+                legacy.add(mid)
             else:
-                ids.discard(mid)
-    return sorted(ids)
+                legacy.discard(mid)
+    return sorted(ids | legacy)
 
 
 def _merge_rows(*groups) -> list:
@@ -224,22 +254,30 @@ def _deliverable(record) -> bool:
     return bool(visits or any(type(brief.get(key)) is int and brief[key] > 0 for key in counts))
 
 
-def collect(db, cfg, since: float, now: float, *, deferred=()) -> dict:
+def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) -> dict:
     """The record for posts first seen from ``since`` plus the carried extraction-pending posts.
 
     The window itself always ends at ``now``: a post still inside ``GRACE_S`` is held only in
     ``deferred`` so it cannot block later posts, and one past the grace period is listed as
-    waiting on every summary until its extraction becomes readable.
+    waiting on every summary until its extraction becomes readable. ``sections`` is the
+    configured content filter; None keeps every section and counted bucket. Extraction-pending
+    posts stay in ``deferred`` even when their temporary ``unsummarized`` section is filtered out,
+    because their final section is not known yet.
     """
     rows = _merge_rows(_rows_by_ids(db, deferred), _rows(db, cfg, since, now))
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
+    selected = None if sections is None else frozenset(sections)
+
+    def wanted(bucket) -> bool:
+        return selected is None or bucket in selected
+
     # project_counts keeps each room's share of the counted-only buckets, so a room archived
     # before the send leaves the counts as well as the entries (text_without_archived)
     record = {"since": since, "until": now, "total": 0, **dict.fromkeys(COUNTED, 0),
               "own": own_names[0] if own_names else None, "entries": [], "project_counts": {},
-              "deferred": []}
+              "deferred": [], "content_ids": []}
 
     def count(row, bucket):
         record[bucket] += 1
@@ -247,11 +285,15 @@ def collect(db, cfg, since: float, now: float, *, deferred=()) -> dict:
         room[bucket] += 1
 
     pending = []
+    content_ids = set()
     for row in rows:
         if not (row["body_text"] or "").strip():
             # an empty fetched body is an attachment-only post (attachments are not read here);
             # an empty body not yet fetched is said to be not fetched, never "attachment only"
-            count(row, "attachment_only" if row["body_state"] == "full" else "unfetched")
+            bucket = "attachment_only" if row["body_state"] == "full" else "unfetched"
+            if wanted(bucket):
+                count(row, bucket)
+                content_ids.add(row["message_id"])
             continue
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not isinstance(facts, dict):
@@ -264,12 +306,18 @@ def collect(db, cfg, since: float, now: float, *, deferred=()) -> dict:
             summary = _summary(db, row["message_id"], facts)
             section = _section(facts, row, own_names, summary, target_words)
         if section == "other":
-            count(row, "other")
+            if wanted("other"):
+                count(row, "other")
+                content_ids.add(row["message_id"])
+            continue
+        if not wanted(section):
             continue
         entry = {"section": section, "project_id": row["project_id"], "message_id": row["message_id"],
                  "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary}
         record["entries"].append(entry)
+        content_ids.add(row["message_id"])
     record["deferred"] = sorted(set(pending))
+    record["content_ids"] = sorted(content_ids)
     record["total"] = len(record["entries"]) + sum(record[key] for key in COUNTED)
     return record
 
@@ -320,18 +368,42 @@ def _display_who(db, project_id, places, privacy) -> str:
     return who + _homecare_suffix(place, who, privacy)
 
 
-def _brief_reasons(row) -> str:
-    labels = {"late_task": "期限切れタスク", "due_task": "本日期限タスク", "urgent": "緊急",
-              "recent_post": "直近新着", "absence": "予定残存"}
-    parts = []
-    counts = row.get("counts") if isinstance(row.get("counts"), dict) else {}
-    for flag in row.get("flags") or []:
-        label = labels.get(flag)
-        if not label:
+def brief_rows(brief):
+    """Yield the same name-free visit and action rows for chat and the scoped local screen."""
+    categories = {"late": "期限切れタスク", "due": "本日期限タスク", "urgent": "緊急",
+                  "addressed": "自分宛返信記録なし"}
+    projects = {}
+    for key in categories:
+        ids = brief.get(key + "_projects")
+        projects[key] = {pid for pid in ids if type(pid) is int} if isinstance(ids, list) else set()
+
+    def reasons(pid, flags=(), counts=None):
+        labels = []
+        for key, label in categories.items():
+            flag = f"{key}_task" if key in ("late", "due") else key
+            if pid in projects[key] or flag in flags:
+                n = (counts or {}).get(key)
+                labels.append(f"{label} {n}件" if type(n) is int and n > 0 else label)
+        if "recent_post" in flags:
+            labels.append("直近の投稿あり")
+        if "absence" in flags:
+            labels.append("不在の記録あり（訪問予定を確認）")
+        return "・".join(labels) or "要確認"
+
+    visiting = set()
+    visits = brief.get("visits")
+    for row in visits if isinstance(visits, list) else []:
+        if not isinstance(row, dict) or type(row.get("project_id")) is not int:
             continue
-        n = counts.get("late" if flag == "late_task" else "due" if flag == "due_task" else flag)
-        parts.append(label + (str(n) if type(n) is int and n > 0 else ""))
-    return "・".join(parts) or "要確認"
+        pid = row["project_id"]
+        visiting.add(pid)
+        flags = row["flags"] if isinstance(row.get("flags"), list) else []
+        counts = row["counts"] if isinstance(row.get("counts"), dict) else {}
+        yield {"kind": "visit", "project_id": pid, "visit_time": row.get("visit_time"),
+               "flags": flags, "counts": counts, "reason": reasons(pid, flags, counts)}
+    for pid in sorted(set().union(*projects.values()) - visiting):
+        yield {"kind": "action", "project_id": pid, "reason": reasons(pid),
+               **{key: pid in ids for key, ids in projects.items()}}
 
 
 def render_text(db, record, *, subtext: bool = False, places=None, privacy="full") -> str:
@@ -357,25 +429,12 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         second = new_counts if record["total"] else "記録された新しい投稿はありません。"
     lines = [markup.title(f"{title}　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"), second]
     if brief:
-        actioned = {pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
-                    for pid in brief.get(key, [])}
-        visiting = {row["project_id"] for row in brief.get("visits", [])}
-        for row in brief.get("visits", []):
+        for row in brief_rows(brief):
             who = _display_who(db, row["project_id"], places, privacy)
-            lines.append(markup.entry("📅", markup.literal(who), f"{row.get('visit_time') or '時刻未定'}訪問",
-                                      markup.literal(_brief_reasons(row))))
-        for pid in sorted(actioned - visiting):
-            who = _display_who(db, pid, places, privacy)
-            reasons = []
-            if pid in brief.get("late_projects", []):
-                reasons.append("期限切れタスク")
-            if pid in brief.get("due_projects", []):
-                reasons.append("本日期限タスク")
-            if pid in brief.get("urgent_projects", []):
-                reasons.append("緊急")
-            if pid in brief.get("addressed_projects", []):
-                reasons.append("自分宛返信記録なし")
-            lines.append(markup.entry("⚠", markup.literal(who), "要対応", markup.literal("・".join(reasons))))
+            visit = row["kind"] == "visit"
+            when = f"{row.get('visit_time') or '時刻未定'}訪問" if visit else "要対応"
+            lines.append(markup.entry("📅" if visit else "⚠", markup.literal(who), when,
+                                      markup.literal(row["reason"])))
     for key, entries in grouped.items():
         for entry in entries:
             who = _display_who(db, entry["project_id"], places, privacy)
@@ -427,6 +486,60 @@ def _homecare_places(record, now):
         homecare.close()
 
 
+def _delivery_event(db, artifact_id: int, slot: str | None):
+    """The newest queued chat copy of one summary record, matched by id or by its frozen slot."""
+    if slot is None:
+        return db.execute(
+            "SELECT * FROM notify_outbox WHERE kind=? AND json_valid(payload) "
+            "AND json_extract(payload,'$.record_id')=? ORDER BY event_id DESC LIMIT 1",
+            (KIND, artifact_id)).fetchone()
+    return db.execute(
+        "SELECT * FROM notify_outbox WHERE kind=? AND json_valid(payload) "
+        "AND (json_extract(payload,'$.record_id')=? OR json_extract(payload,'$.slot')=?) "
+        "ORDER BY event_id DESC LIMIT 1",
+        (KIND, artifact_id, slot)).fetchone()
+
+
+def _uncertain_delivery_hold(event) -> bool:
+    """Whether the terminal hold explicitly cannot prove non-delivery."""
+    try:
+        progress = json.loads(event["progress"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return True
+    return not isinstance(progress, dict) or progress.get("hold_reason") in (
+        "send_outcome_unknown", "restore_text_unverified")
+
+
+def _terminal_delivery_miss(db, artifact_id: int, record) -> bool:
+    """Whether the record's chat copy ended before any part could have been delivered."""
+    event = _delivery_event(db, artifact_id, record.get("slot") if isinstance(record, dict) else None)
+    return (event is not None and event["state"] == "failed" and event["next_try"] is None
+            and not _has_sent_progress(event) and not _uncertain_delivery_hold(event))
+
+
+def _reported_until(db):
+    """Start of the next reporting window, carrying forward consecutive summaries
+    quarantined before any part of their chat copy could have been delivered."""
+    carried_since = None
+    rows = db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 100",
+        (KIND,)).fetchall()
+    for row in rows:
+        try:
+            record = json.loads(row["content"])
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
+            continue
+        if _terminal_delivery_miss(db, row["artifact_id"], record):
+            since = record.get("since")
+            if type(since) in (int, float) and 0 < since < record["until"]:
+                carried_since = since if carried_since is None else min(carried_since, since)
+            continue
+        return carried_since if carried_since is not None else record["until"]
+    return carried_since
+
+
 def maybe_issue(ledger, cfg, now=None) -> int:
     """Issue the due slot's record once, and queue its chat copy when a dedicated target is set."""
     import notify_sender
@@ -442,14 +555,14 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     last = last or {}
     if last.get("slot") == slot.isoformat():
         return 0
-    since = last.get("until")
+    since = _reported_until(db)
     if type(since) not in (int, float) or not 0 < since < now:
-        since = now - FIRST_WINDOW_S
+        since = now - s.get("first_window_s", FIRST_WINDOW_S)
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer issued a summary meanwhile
     window_since = max(since, now - DAY_S)
     carried = _carryover_ids(db, last)
-    record = collect(db, cfg, window_since, now, deferred=carried)
+    record = collect(db, cfg, window_since, now, deferred=carried, sections=s.get("sections"))
     local_day = datetime.fromtimestamp(now, JST).date()
     morning = s.get("morning_brief") is True and morning_slot(s, local_day) == slot
     snap = notify_morning_brief.snapshot(db, cfg, window_since, now) if morning else None

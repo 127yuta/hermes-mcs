@@ -15,9 +15,9 @@ from adapters.common import projects, routes
 from adapters.common import commands, confirm, envelopes, paths, registry
 from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
-                                   digest_inputs, modal_fields, search_query)
-from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING,
-                                 ja, preview_text, followup_waiting, split_body,
+                                   digest_inputs, modal_fields, search_query, valid_due)
+from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING, UNCERTAIN_TEXT,
+                                 digest_messages, ja, preview_text, followup_waiting, split_body,
                                  tasks_more, tasks_more_text, view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
 from .presentation import BLOCK_MAX, escape_mrkdwn, text_sections, context_list_blocks, render_parts
@@ -50,10 +50,9 @@ _LEGACY_FIELDS = {"request": ("title", "reason", "assignee", "due_date"),
                   "dismiss": ("reason",)}
 # "defer" (保留) is retired but still routed: the runner answers
 # action_retired and refreshes the posted card
-_KINDS = ("ack", "assign", "defer", "body", "prev", "next", "request",
-          "dismiss", "tasks", "task_status", "summary", "report",
-          "mytasks", "unacked", "search", "digest", "meds", "drugsearch",
-          "stamp", "stamp_press")
+_KINDS = ("ack", "assign", "defer", "body", "prev", "next", "tasks",
+          "task_status", "summary", "mytasks", "unacked", "meds",
+          "stamp_press", *MODAL_ACTIONS)
 SUMMARY_COMMAND = "/mcs-summary"
 MCS_COMMAND = "/mcs"
 RESULT_POLL_S = 0.25
@@ -70,7 +69,12 @@ def _modal_blocks(fields):
     """Shared modal fields as Slack input blocks."""
     blocks = []
     for f in fields:
-        if f.get("options"):
+        label = f["label"]
+        if f["id"] == "due_date":
+            label = "期限"
+            element = {"type": "datepicker", "action_id": f["id"],
+                       "placeholder": {"type": "plain_text", "text": "日付を選択"}}
+        elif f.get("options"):
             options = [{"text": {"type": "plain_text", "text": label},
                         "value": value} for value, label in f["options"]]
             element = {"type": "static_select", "action_id": f["id"],
@@ -86,9 +90,45 @@ def _modal_blocks(fields):
                 element["initial_value"] = f["default"]
         blocks.append({"type": "input", "block_id": f["id"],
                        "optional": not f["required"],
-                       "label": {"type": "plain_text", "text": f["label"]},
+                       "label": {"type": "plain_text", "text": label},
                        "element": element})
+        if f.get("hint"):
+            blocks[-1]["hint"] = {"type": "plain_text", "text": f["hint"]}
     return blocks
+
+
+def _modal_values(pending, view):
+    """Only inputs issued with this form. Pre-upgrade text dates still work."""
+    values = view.get("state", {}).get("values", {})
+    fields = {}
+    for name in pending.get("field_ids") or _LEGACY_FIELDS.get(pending["action"], ()):
+        got = (values.get(name) or {}).get(name) or {}
+        picked = got.get("selected_option")
+        if name == "due_date" and "selected_date" in got:
+            value = got["selected_date"]
+        elif isinstance(picked, dict):
+            value = picked.get("value")
+        else:
+            value = got.get("value")
+        fields[name] = value or ""
+    return fields
+
+
+def _field_errors(pending, fields):
+    """Keep correctable inputs open. The runner and the human preview still validate the submission."""
+    errors = {}
+    for field in modal_fields(pending["action"], pending.get("form")):
+        key = field["id"]
+        if key not in fields:  # forms that were open before a field was introduced
+            continue
+        value = fields[key]
+        if not isinstance(value, str):
+            errors[key] = "入力し直してください。"
+        elif field["required"] and not value.strip():
+            errors[key] = "項目を選んでください。" if field.get("options") else "空白以外の文字を入力してください。"
+        elif key == "due_date" and value.strip() and not valid_due(value.strip()):
+            errors[key] = "実在する日付を指定してください。例　2026-10-01"
+    return errors
 
 
 _TASK_MARKS = {"open": "⬜", "in_progress": "⏳", "done": "✅"}
@@ -130,6 +170,7 @@ def _task_blocks(items, more=0):
                       "text": {"type": "plain_text",
                                "text": f"{tr['label']} "
                                        f"#{task['request_id']}"},
+                      "accessibility_label": f"タスク #{task['request_id']} を{tr['label']}にする"[:75],
                       "action_id": f"mcs:a:{tr['token']}",
                       "value": tr["token"]}
             if to == "done":
@@ -335,15 +376,16 @@ class Actions:
                 await self._say(channel, user, "サマリーの元データが設定されていません。",
                                 authorized=current)
                 return
+            from adapters.common import summary
+            raw = str(body.get("text") or "")
             name = ""
-            if {"mine", "担当"} & set(str(body.get("text") or "").lower().split()):
+            if len(raw) <= summary.MAX_INPUT and {"mine", "担当"} & set(raw.lower().split()):
                 name = await self._clicker_name({"id": body["user_id"],
                                                  "name": body.get("user_name")})
-            from adapters.common import summary
             if not await current():
                 return
             got = await self._offload(
-                summary.answer_recorded, self._settings, str(body.get("text") or "")[:300],
+                summary.answer_recorded, self._settings, raw,
                 transport="slack", user=user, channel=channel,
                 scope_id=self._settings.get("team_id"), name=name, dialect="slack")
             if not await current():
@@ -352,8 +394,11 @@ class Actions:
                 await self._say(channel, user, got["error"], authorized=current)
                 return
             blocks = _parts_blocks({"action": "digest", "parts": got["parts"]})
-            await self._say(channel, user, got["text"][:3000], blocks=blocks,
-                            authorized=current)
+            # If the model exceeds 50 blocks, send each page of plain text to the same caller.
+            messages = [got["text"]] if blocks else digest_messages(got["text"])
+            for message in messages:
+                if not await self._say(channel, user, message, blocks=blocks, authorized=current):
+                    break
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
 
@@ -491,8 +536,11 @@ class Actions:
         return name or user.get("name") or user.get("username") or ""
 
     async def _publish(self, envelope):
-        await self._offload(envelopes.publish_command,
-                                self._dirs["cmd_int"], envelope)
+        try:
+            await self._offload(envelopes.publish_command, self._dirs["cmd_int"], envelope)
+        except envelopes.CommandPublished:
+            return False  # keep the result path even after an uncertain directory sync
+        return True
 
     async def _link(self, ack, body, action):
         """🔗 URL buttons open in the client; Slack still posts the
@@ -565,7 +613,7 @@ class Actions:
                 token, actor, origin,
                 projects.view_inputs(self._settings, kind, clicker))
             try:
-                await self._publish(env)
+                synced = await self._publish(env)
             except (OSError, ValueError):
                 await self._say(origin["channel_id"], user, "送信に失敗しました。")
                 return
@@ -573,7 +621,7 @@ class Actions:
                 await self._open_modal(body, env, token, actor, origin, ctx,
                                        kind, clicker)
                 return
-            await self._queue_followup(env, origin, actor, token, user)
+            await self._queue_followup(env, origin, actor, token, user, synced=synced)
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
 
@@ -615,7 +663,8 @@ class Actions:
                       "private_metadata": modal_id,
                       "title": {"type": "plain_text",
                                 "text": MODAL_TITLES[kind]},
-                      "submit": {"type": "plain_text", "text": "確認へ"},
+                      "submit": {"type": "plain_text", "text": (
+                          "表示する" if kind == "digest" else "検索する" if kind in VIEW_FORMS else "確認へ")},
                       "close": {"type": "plain_text", "text": "取消"},
                       "blocks": _modal_blocks(defs)})
         except Exception as exc:
@@ -623,23 +672,26 @@ class Actions:
             self._log("modal_open_failed", error=type(exc).__name__)
             await self._say(origin["channel_id"], user, "フォームを開けませんでした。")
 
-    async def _queue_followup(self, env, origin, actor, token, user):
+    async def _queue_followup(self, env, origin, actor, token, user, *, synced=True):
         """A published view click — its answer reaches the clicker
         through the followup sweep."""
         self._reg.put_followup(env["command_id"], {
             "kind": "action", "request_id": env["request_id"],
             "origin": origin, "actor": actor, "token": token, "user": user})
+        if not synced:
+            await self._say(origin["channel_id"], user, UNCERTAIN_TEXT)
         await self.sweep_followups()
 
     async def _modal(self, ack, body, view):
         try:
-            await ack()
             if not self._scope(body):
+                await ack()
                 return
             modal_id = view.get("private_metadata")
             pending = self._reg.modal(modal_id)
             user = body["user"]["id"]
             if pending is None:
+                await ack()
                 await self._say(self._settings["channel_id"], user,
                                 "この入力フォームは期限切れです。"
                                 "もう一度操作してください。")
@@ -647,26 +699,27 @@ class Actions:
             origin = pending["origin"]
             actor = f"slack:{origin['team_id']}:{user}"
             if pending["actor"] != actor:
+                await ack()
                 await self._say(origin["channel_id"], user,
                                 "操作した本人のみ送信できます。")
                 return
             if not self._pinned(pending["token"],
                                 {**origin, "actor": actor}, actor):
+                await ack()
                 await self._say(origin["channel_id"], user, "権限がありません。")
                 return
+            # Slack closes the view on an empty ack. Check local inputs before any async I/O.
+            fields = _modal_values(pending, view)
+            errors = _field_errors(pending, fields)
+            if errors:
+                await ack(response_action="errors", errors=errors)
+                return
+            await ack()
             if not await self._interactive(channel_id=origin["channel_id"]):
                 # a form minted while the route was live must not complete
                 # after it moved — the runner would refuse the command too
                 await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
                 return
-            values = view.get("state", {}).get("values", {})
-            fields = {}
-            for name in pending.get("field_ids") \
-                    or _LEGACY_FIELDS.get(pending["action"], ()):
-                got = (values.get(name) or {}).get(name) or {}
-                picked = got.get("selected_option")
-                fields[name] = (picked.get("value") if isinstance(picked, dict)
-                                else got.get("value")) or ""
             if pending["action"] in VIEW_FORMS:
                 # 🔎/💊/📊 no preview — the input rides the card token as a view
                 # click and the answer comes back through the followup sweep
@@ -684,12 +737,11 @@ class Actions:
                 env = envelopes.notification(pending["token"], actor, origin,
                                              inputs)
                 try:
-                    await self._publish(env)
+                    synced = await self._publish(env)
                 except (OSError, ValueError):
                     await self._say(origin["channel_id"], user, "送信に失敗しました。")
                     return
-                await self._queue_followup(env, origin, actor, pending["token"],
-                                           user)
+                await self._queue_followup(env, origin, actor, pending["token"], user, synced=synced)
                 return
             pending["fields"] = fields
             pending["modal_id"] = modal_id
@@ -723,7 +775,9 @@ class Actions:
         buttons = {"type": "actions", "elements": [
                       {"type": "button", "text": {"type": "plain_text",
                                                 "text": label},
-                       "action_id": f"mcs:c:{confirm_id}{suffix}"}
+                       "accessibility_label": f"{MODAL_TITLES[pending['action']]}。{label}",
+                       "action_id": f"mcs:c:{confirm_id}{suffix}",
+                       **({"style": "primary"} if not suffix and pending["action"] == "request" else {})}
                       for label, suffix in confirm.CHOICES]}
         # At most five bytes per source character after HTML escaping (&amp;).
         # Stay within _say's escaped-text budget and Slack's 4000-byte advice.
@@ -811,9 +865,7 @@ class Actions:
                     lambda: self._offload(envelopes.command_queued,
                                               self._dirs["cmd_int"],
                                               payload["command_id"]),
-                    on_queued=lambda: self._say(
-                        origin["channel_id"], user,
-                        "受付結果を確認できませんでした。結果の通知をお待ちください。"),
+                    on_queued=lambda: self._say(origin["channel_id"], user, UNCERTAIN_TEXT),
                     on_failed=lambda: self._say(origin["channel_id"], user,
                                                 "送信に失敗しました。もう一度確定してください。")):
                 return

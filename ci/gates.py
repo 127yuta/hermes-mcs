@@ -369,6 +369,7 @@ _SPLIT_LEDGER_WRITERS = {
     # are still quiesced, so the build never stalls restarted writers (#898).
     "ops/update/update_runtime_migration.py": {"_ledger_prepare_write_open"},
     "ops/update/update_lifecycle_context.py": {"_enqueue_notice", "_NOTICE_CHILD"},
+    "ops/update/update_services.py": {"_deliver_update_notices_before_restart"},
     "ops/update/update_restore.py": {"_reconcile_restored"},
     # run_check's consent-only, commands-only and snapshot-only modes open the writer Ledger.
     "ingest/run_command_modes.py": {"_consent_store", "_commands_only", "_snapshot_only"},

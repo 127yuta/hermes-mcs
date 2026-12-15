@@ -25,6 +25,29 @@ def _staff(db, admin, name="合成 職員"):
     return records.create(db, "staff", {"name": name, "qualifications": ["pharmacy.pharmacist"]}, actor=admin["staff_id"], registry=REGISTRY)
 
 
+def test_staff_changes_after_review_stop_bindings_duties_and_signout(db):
+    admin = _admin(db)
+    staff = _staff(db, admin)
+
+    def send(op, **body):
+        return homecare_api.write(db, op, {**body, "actor": admin["staff_id"], "expected_version": staff["version"]},
+                                  registry=REGISTRY, allowed=None, mcs_patients=list)
+
+    identity = {"staff_id": staff["staff_id"], "kind": "discord_user", "external_id": "10001"}
+    duty = {"staff_id": staff["staff_id"], "start_min": 1080, "end_min": 120}
+    linked = send("identity.create", values=identity)["record"]
+    shift = send("duty.create", values=duty)["record"]
+    records.update(db, "staff", staff["staff_id"], {"name": "合成 変更後"}, expected_version=staff["version"],
+                   actor=admin["staff_id"], registry=REGISTRY)
+    for op, body in (("identity.create", {"values": {**identity, "external_id": "10002"}}),
+                     ("identity.end", {"id": linked["identity_id"]}), ("duty.create", {"values": duty}),
+                     ("duty.end", {"id": shift["duty_id"]}), ("session.revoke_staff", {"staff_id": staff["staff_id"]})):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            send(op, **body)
+    assert homecare_identities.staff_for(db, "discord_user", "10001") == staff["staff_id"]
+    assert db.execute("SELECT count(*) FROM staff_duties WHERE ended_at IS NULL").fetchone()[0] == 1
+
+
 def test_admin_registers_and_resolution_ignores_ended_identities(db):
     admin = _admin(db)
     person = _staff(db, admin)

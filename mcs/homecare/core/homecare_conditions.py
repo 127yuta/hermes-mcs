@@ -57,9 +57,9 @@ def _clean_condition(values):
     row = {"name": records.text_field(values, bad, "name", 100, required=True),
            "note": records.text_field(values, bad, "note", 200)}
     source = values.get("source", "")
-    if source not in SOURCES:
+    if not isinstance(source, str) or source not in SOURCES:
         bad.append("source")
-    row["source"] = source if source in SOURCES else ""
+    row["source"] = source
     for field in ("confirmed_on", "started_on", "ended_on"):
         row[field] = _date(values, bad, field)
     if row["started_on"] and row["ended_on"] and row["ended_on"] < row["started_on"]:
@@ -160,16 +160,22 @@ def end_condition(db, condition_id, ended_on, *, expected_version, actor):
         return end_condition_tx(db, condition_id, ended_on, expected_version=expected_version, actor=actor)
 
 
-def set_primary_tx(db, patient_id, condition_id, *, actor):
+def set_primary_tx(db, patient_id, condition_id, *, actor, expected_primary=None, expected_version=None):
     """The checked primary-condition switch inside a caller's transaction; exactly one row, or none with empty."""
     if not db.in_transaction:
         raise RuntimeError("condition write outside transaction")
     records.require_actor(db, actor)
     before = primary(db, patient_id)
+    if expected_primary is not None:
+        current = {"id": before["condition_id"], "version": before["version"]} if before else {}
+        if expected_primary != current:
+            raise homecare_store.Conflict("version_conflict")
     if condition_id is not None:
         row = _require_condition(db, condition_id)
         if row["patient_id"] != patient_id or row["ended_on"] is not None:
             raise ValueError("not_found")
+        if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
+            raise homecare_store.Conflict("version_conflict")
     now = time.time()
     db.execute("UPDATE patient_conditions SET primary_flag=0,version=version+1,updated_at=? "
                "WHERE patient_id=? AND primary_flag=1", (now, patient_id))
@@ -181,10 +187,11 @@ def set_primary_tx(db, patient_id, condition_id, *, actor):
     return after
 
 
-def set_primary(db, patient_id, condition_id, *, actor):
+def set_primary(db, patient_id, condition_id, *, actor, expected_primary=None, expected_version=None):
     """Mark one open condition as the patient's primary; ``None`` clears the mark."""
     with homecare_store.transaction(db):
-        return set_primary_tx(db, patient_id, condition_id, actor=actor)
+        return set_primary_tx(db, patient_id, condition_id, actor=actor, expected_primary=expected_primary,
+                              expected_version=expected_version)
 
 
 def _clean_allergy(values):
@@ -194,20 +201,30 @@ def _clean_allergy(values):
            "timing": records.text_field(values, bad, "timing", 100),
            "note": records.text_field(values, bad, "note", 200)}
     kind = values.get("kind", "")
-    if kind not in ALLERGY_KINDS:
+    if not isinstance(kind, str) or kind not in ALLERGY_KINDS:
         bad.append("kind")
-    row["kind"] = kind if kind in ALLERGY_KINDS else ""
+    row["kind"] = kind
     source = values.get("source", "")
-    if source not in SOURCES:
+    if not isinstance(source, str) or source not in SOURCES:
         bad.append("source")
-    row["source"] = source if source in SOURCES else ""
+    row["source"] = source
     row["confirmed_on"] = _date(values, bad, "confirmed_on")
     if bad:
         raise records.InvalidFields(bad)
     return row
 
 
-def create_allergy_tx(db, patient_id, values, *, actor):
+def _checked_none(db, patient_id, kind, expected):
+    """An empty object means no marker was shown. Legacy callers can omit the check."""
+    previous = db.execute("SELECT confirmed_on,note FROM patient_allergy_none WHERE patient_id=? AND kind=?",
+                          (patient_id, kind)).fetchone()
+    state = dict(previous) if previous else {}
+    if expected is not None and state != expected:
+        raise homecare_store.Conflict("version_conflict")
+    return state or None
+
+
+def create_allergy_tx(db, patient_id, values, *, actor, expected_none=None):
     """The checked allergy or side-effect registration inside a caller's transaction.
 
     Registering a row supersedes the checked-and-none marker of its kind, in the same transaction.
@@ -216,6 +233,7 @@ def create_allergy_tx(db, patient_id, values, *, actor):
         raise RuntimeError("allergy write outside transaction")
     records.require_actor(db, actor)
     row = _clean_allergy(values if isinstance(values, dict) else {})
+    _checked_none(db, patient_id, row["kind"], expected_none)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO patient_allergies(patient_id,kind,cause,symptom,timing,source,confirmed_on,note,active,created_at,updated_at) "
@@ -231,10 +249,10 @@ def create_allergy_tx(db, patient_id, values, *, actor):
     return created
 
 
-def create_allergy(db, patient_id, values, *, actor):
+def create_allergy(db, patient_id, values, *, actor, expected_none=None):
     """Register one allergy or side-effect cause with its source."""
     with homecare_store.transaction(db):
-        return create_allergy_tx(db, patient_id, values, actor=actor)
+        return create_allergy_tx(db, patient_id, values, actor=actor, expected_none=expected_none)
 
 
 def update_allergy_tx(db, allergy_id, values, *, expected_version, actor):
@@ -295,13 +313,13 @@ def end_allergy(db, allergy_id, *, expected_version, actor):
         return end_allergy_tx(db, allergy_id, expected_version=expected_version, actor=actor)
 
 
-def record_none_tx(db, patient_id, kind, confirmed_on, note="", *, actor):
+def record_none_tx(db, patient_id, kind, confirmed_on, note="", *, actor, expected_none=None):
     """The checked-and-none registration inside a caller's transaction, refused while rows of the kind exist."""
     if not db.in_transaction:
         raise RuntimeError("allergy write outside transaction")
     records.require_actor(db, actor)
     bad = []
-    if kind not in ALLERGY_KINDS:
+    if not isinstance(kind, str) or kind not in ALLERGY_KINDS:
         bad.append("kind")
     if not records.calendar_date(confirmed_on):
         bad.append("confirmed_on")
@@ -310,19 +328,20 @@ def record_none_tx(db, patient_id, kind, confirmed_on, note="", *, actor):
         raise records.InvalidFields(bad)
     if db.execute("SELECT 1 FROM patient_allergies WHERE patient_id=? AND kind=? AND active=1", (patient_id, kind)).fetchone():
         raise ValueError("allergy_rows_exist")
+    previous = _checked_none(db, patient_id, kind, expected_none)
     now = time.time()
     db.execute("INSERT INTO patient_allergy_none(patient_id,kind,confirmed_on,note,created_at) VALUES(?,?,?,?,?) "
                "ON CONFLICT(patient_id,kind) DO UPDATE SET confirmed_on=excluded.confirmed_on,note=excluded.note",
                (patient_id, kind, confirmed_on, note, now))
     after = {"patient_id": patient_id, "kind": kind, "confirmed_on": confirmed_on, "note": note}
-    homecare_store.audit(db, actor, "allergy.none", patient_id, None, after)
+    homecare_store.audit(db, actor, "allergy.none", patient_id, previous, after)
     return after
 
 
-def record_none(db, patient_id, kind, confirmed_on, note="", *, actor):
+def record_none(db, patient_id, kind, confirmed_on, note="", *, actor, expected_none=None):
     """Record that this kind was checked and none was found, with the day it was confirmed."""
     with homecare_store.transaction(db):
-        return record_none_tx(db, patient_id, kind, confirmed_on, note, actor=actor)
+        return record_none_tx(db, patient_id, kind, confirmed_on, note, actor=actor, expected_none=expected_none)
 
 def allergies_of(db, patient_ids):
     """``{patient_id: {"items": active rows, "none": markers}}`` for cards that show several patients."""

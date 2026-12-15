@@ -12,14 +12,14 @@ RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない",
          "core.overdue_visit": {"label": "予定日を過ぎた訪問が残っている", "priority": "normal"}}
 
 
-def _overdue(db, today):
+def _overdue(db, registry, today):
     """Planned visits whose day has passed, one notice per visit."""
     rows = db.execute(
         "SELECT visit_id, patient_id, kind, visit_date FROM visits WHERE status='planned' AND visit_date<?",
         (today,)).fetchall()
     return [{"rule": "core.overdue_visit", "module": "core", "patient_id": row["patient_id"],
              "key": f"visit:{row['visit_id']}", "visit_id": row["visit_id"],
-             "due": row["visit_date"], "detail": f"{row['visit_date']}の予定（{row['kind']}）が予定のまま残っています"}
+             "due": row["visit_date"], "detail": f"{registry.visit_kinds.get(row['kind'], '訪問')}の予定が残っています"}
             for row in rows]
 
 
@@ -57,7 +57,7 @@ def compute(db, registry, today):
     """Every live notice of the ledger, computed in a fixed number of queries regardless of patient count."""
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
-    rows = _overdue(db, today) + _no_next(db, registry, today, actives)
+    rows = _overdue(db, registry, today) + _no_next(db, registry, today, actives)
     for row in rows:
         rule = RULES[row["rule"]]
         row["priority"] = rule["priority"]

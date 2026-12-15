@@ -65,8 +65,8 @@ def no_native_crypto_or_process(monkeypatch):
 
 def test_exact_local_oracle_bytes_and_all_vector_groups_are_accounted_for():
     expected = {
-        'provision.schema.json': 'a30a8e68357f553dd16a24f33fad345d0544c14adb88b2ec026c4e1b7781db60',
-        'provision-vectors.json': '54f214d163470ccf41fe1cd5c7fa939eab0fb0af19abd5581ecec9afcb978d20',
+        'provision.schema.json': '674c4d3e715ffd992d61f87c8bc25c35e6603f3b7b27c3f2d171e63ce410b852',
+        'provision-vectors.json': 'defd025411af4cc52a109cb0e34de766d846459d91b66409094c586f7e45a68c',
     }
     for name, digest in expected.items():
         assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest

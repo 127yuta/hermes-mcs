@@ -4,6 +4,7 @@ import clinical_events
 import json
 import re
 
+import clinical_labs
 import clinical_values
 import rules_message
 import extract_schema
@@ -25,7 +26,7 @@ from extract_rx_actions import (
     _rx_right,
 )
 from mcs_queries import med_is_patient_current
-from mcs_util import locate_quote_span
+from mcs_util import load_config, locate_quote_span
 
 # a clause containing any of these is not a current, still-open statement
 _NEGATED_CLAUSE = r"ない|なし|なく|ません|不要|未使用|未測定|中止|済み|ありがとう"
@@ -208,9 +209,94 @@ def thin_fact_count_capped(v: dict, limit: int) -> int:
 
 
 def is_thin(v: dict | None, body: str | None) -> bool:
-    return (v is not None and body is not None
-            and len(body) >= _THIN_BODY_MIN
-            and thin_fact_count(v) < _THIN_FACTS_MIN)
+    """Sparse output: the length rule, and with ``extract.thin_cue_coverage`` also any
+    kind of source cue that has no item of its own (``thin_cue_gaps``)."""
+    if v is None or body is None:
+        return False
+    if len(body) >= _THIN_BODY_MIN and thin_fact_count(v) < _THIN_FACTS_MIN:
+        return True
+    return isinstance(v, dict) and _thin_cue_coverage_enabled() and bool(thin_cue_gaps(v, body))
+
+
+def _thin_cue_coverage_enabled() -> bool:
+    """config.json extract.thin_cue_coverage is true; off when unset or unreadable."""
+    try:
+        ext = load_config().get("extract")
+    except Exception:  # unverifiable settings keep the length rule alone
+        return False
+    return isinstance(ext, dict) and ext.get("thin_cue_coverage") is True
+
+
+# A lab spelling followed by its number (Cr 1.2, カリウム値:4.0, 体重52kg). A latin label
+# starts a word (60mg 1錠 is no magnesium) and keeps a digit only before a letter (HbA1c);
+# a count or a date after the number (PT2回, 体重測定日11/2) is not a reading.
+_LAB_CUE = re.compile(r"((?<![A-Za-z0-9.])[A-Za-z](?:[A-Za-z.\-]|[0-9](?=[A-Za-z]))*|[一-龥ァ-ヶー]+)"
+                      r"[ \t　]*[:：=]?[ \t　]*(?:は[ \t　]*)?[0-9０-９]+(?:[.．][0-9０-９]+)?"
+                      r"(?![0-9０-９]|[/／回名人日時件階歳才月年週])")
+# Blood glucose is read as the bs vital.
+_LAB_CUE_SKIP = frozenset({"blood_glucose"})
+
+
+def _lab_cue(body):
+    """A patient-scoped reading of a known lab item; the item dictionary is clinical_labs'."""
+    for match in _LAB_CUE.finditer(body):
+        label = match[1].removesuffix("値")
+        # 本日体重52: the item is the longest known spelling that ends the word
+        analyte = next((name for name in map(clinical_labs.lab_analyte,
+                                            (label[i:] for i in range(len(label)))) if name), None)
+        if (analyte and analyte not in _LAB_CUE_SKIP
+                and clinical_scope.patient_source_scope(
+                    body, match.start(1), match.end(), measurement=True) == "patient"):
+            return True
+    return False
+
+
+# A rule medication token also catches a kanji word before any quantity (前回10.6g):
+# a cue needs a drug-like name (katakana, or a 薬/剤 or Kampo 湯/散/丸 ending).
+_MED_CUE_NAME = re.compile(r"[ァ-ヶ]{2}|[薬剤]|[湯散丸]$")
+
+
+def _items(v, key):
+    items = v.get(key)
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def thin_cue_gaps(v: dict, body: str) -> list[str]:
+    """Kinds of patient-current source cues with no extracted item of their kind.
+
+    The cues are the rule extraction's own (rules_message vitals, medications and
+    upcoming dates), the request cues of the completeness check and clinical_labs'
+    item spellings, read under the same patient-scope tests. A kind counts as covered
+    when the output has any item of it; which item is the completeness check's job."""
+    gaps = []
+    try:
+        hints = rules_message.extract_message(body, "")
+    except Exception:  # pathological input: no cue is proven
+        hints = {}
+    vitals = v.get("vitals")
+    if clinical_values.patient_current_vitals(hints.get("vitals") or {}, body) \
+            and not (isinstance(vitals, dict) and vitals):
+        gaps.append("vitals")
+    if not _items(v, "labs") and _lab_cue(body):
+        gaps.append("labs")
+    if not _items(v, "meds") and any(
+            isinstance(med, dict) and isinstance(med.get("name"), str)
+            and _MED_CUE_NAME.search(med["name"])
+            and not extract_med_grounding.nonspecific_med_name(med["name"])
+            and _current_cue(body, med["name"])
+            for med in hints.get("medications") or []):
+        gaps.append("meds")
+    if not any(item.get("due") or item.get("due_text") for item in _items(v, "requests")) and not any(
+            item.get("status") == "planned"
+            or (isinstance(item.get("care_detail"), dict) and item["care_detail"].get("date_text"))
+            for item in _items(v, "event_records")) \
+            and next(rules_message._next_planned_matches(body), None) is not None:
+        gaps.append("schedule")
+    if not _items(v, "requests") and any(
+            cue.get("kind") in _REQUEST_STEMS and _request_current(body, cue["ctx"], cue["clause"])
+            for cue in _request_cues(body)):
+        gaps.append("requests")
+    return gaps
 
 
 # closed set of repair-trigger codes for the meta histogram: the drops
@@ -275,6 +361,13 @@ def completeness_resolved(meta: dict) -> bool:
     return entries is not None and all(
         entry["state"] == "hint_gaps_resolved" and entry["remaining_hint_candidates"] == 0
         for entry in entries)
+
+
+def completeness_hint_candidates(meta: dict) -> int | None:
+    """Count source hints left unresolved after the bounded completeness repair."""
+    entries = _completeness_entries(meta)
+    return (None if entries is None else
+            sum(entry["remaining_hint_candidates"] for entry in entries if entry["state"] == "unresolved"))
 
 
 def completeness_repair_exhausted(meta: dict):

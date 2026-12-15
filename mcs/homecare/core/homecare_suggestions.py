@@ -53,23 +53,43 @@ def _row(db, suggestion_id):
     return row
 
 
-def pending(db, *, patient_id=None, kind=None, limit=100):
+def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, before=None):
     """Open candidates for the board; rows older than the retention guide stay in the ledger but leave the list."""
-    query = "SELECT * FROM suggestions WHERE status='pending' AND created_at>=?"
+    query = ("SELECT s.*, p.name AS patient_name, p.version AS patient_version "
+             "FROM suggestions s LEFT JOIN patients p USING(patient_id) WHERE s.status='pending' AND s.created_at>=?")
     args = [time.time() - RETENTION_DAYS * 86400]
     if patient_id is not None:
-        query += " AND patient_id=?"
+        query += " AND s.patient_id=?"
         args.append(patient_id)
     if kind is not None:
-        query += " AND kind=?"
+        query += " AND s.kind=?"
         args.append(kind)
-    query += " ORDER BY created_at DESC LIMIT ?"
+    if patient_ids is not None:
+        if not patient_ids:
+            return []
+        query += f" AND s.patient_id IN ({','.join('?' for _ in patient_ids)})"
+        args.extend(patient_ids)
+    if before is not None:
+        query += (" AND (s.created_at, s.suggestion_id) < "
+                  "(SELECT created_at, suggestion_id FROM suggestions WHERE suggestion_id=?)")
+        args.append(before)
+    query += " ORDER BY s.created_at DESC, s.suggestion_id DESC LIMIT ?"
     args.append(limit)
     rows = []
     for row in db.execute(query, args):
         item = dict(row)
         item["payload"] = json.loads(row["payload_json"])
         item["evidence"] = json.loads(row["evidence_json"])
+        payload = item["payload"]
+        if isinstance(payload, dict) and payload.get("op") == "visit.update":
+            body = payload.get("body")
+            if (isinstance(body, dict) and type(body.get("id")) is int
+                    and 0 < body["id"] < 2**63):
+                visit = db.execute(
+                    "SELECT visit_id,patient_id,visit_date,start_time,staff_id,kind,status,version "
+                    "FROM visits WHERE visit_id=? AND patient_id=?", (body["id"], row["patient_id"])).fetchone()
+                if visit:
+                    item["visit"] = dict(visit)
         rows.append(item)
     return rows
 

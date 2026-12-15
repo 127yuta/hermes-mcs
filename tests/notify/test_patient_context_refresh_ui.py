@@ -81,7 +81,7 @@ def test_context_waiting_reason_survives_each_transport_without_pending_messages
                                                       "sources": {}}}})
     view = notify_views.patient_context_list(led.db, 1, "background", cfg=ENABLED, since=0, now=NOW)
     assert expected in view["notes"]
-    assert "未解析 0件 / 保留 0件 / 解析失敗 0件 / 本文不完全 0件" in "\n".join(view["notes"])
+    assert "解析未完了（患者の背景情報）　未解析 0件 / 保留 0件 / 解析失敗 0件 / 本文不完全 0件" in "\n".join(view["notes"])
     result = {"outcome": "applied", "action": "list", "projects": [1], "list": view}
     def allowed(pid):
         return pid == 1

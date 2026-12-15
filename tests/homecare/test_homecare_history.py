@@ -97,3 +97,15 @@ def test_batch_changes_carry_the_batch_kind(db, world):
     assert batches[0]["kind_label"] == "繰り返しの生成"
     batch_view = homecare_history.of_batch(db, batch_id)
     assert batch_view["kind_label"] == "繰り返しの生成" and vid in batch_view["visits"]
+
+    homecare_visits.update(db, REGISTRY, vid, {"start_time": "15:30", "note": "変更した備考"},
+                           actor=actor, expected_version=1)
+    first = homecare_history.of_patient(db, pid, limit=1)
+    assert first["more"] and first["items"][0]["start_time"] == "15:30"
+    assert "batches" not in first["items"][0] and "変更した備考" not in str(first)
+    # A different device edits while this reader is moving to page two.
+    homecare_visits.update(db, REGISTRY, vid, {"visit_date": "2026-06-04"}, actor=actor, expected_version=2)
+    second = homecare_history.of_patient(db, pid, limit=1, offset=first["offset"], through=first["through"])
+    assert not second["more"] and second["items"][0]["version"] == 1
+    assert second["items"][0]["batches"] == batches
+    assert not any(item["field"] == "備考" for item in second["items"][0]["fields"])

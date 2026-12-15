@@ -323,27 +323,22 @@ def _enclosing_function(tree, target):
 DOM_ACTION = re.compile(r"\.click\(|\.submit\(|\.requestSubmit\(|dispatchEvent\(")
 BROWSER_NETWORK = re.compile(
     r"\bfetch\(|XMLHttpRequest|sendBeacon|new WebSocket|\.open\(['\"]POST")
-LOCAL_CHAT = Path("mcs/ops/mcs_local_chat.py")
 
 
-def _is_named_assignment(tree, node, name):
-    return any(isinstance(parent, ast.Assign)
-               and any(isinstance(target, ast.Name) and target.id == name for target in parent.targets)
-               and parent.value is node
-               for parent in ast.walk(tree))
+def test_enrollment_page_posts_only_to_the_local_enrollment_api():
+    html = (ROOT / "mcs/views/local_chat/enroll.html").read_text(encoding="utf-8")
+    assert BROWSER_NETWORK.findall(html) == ["fetch("]
+    assert 'fetch("api/hc/enroll", {method: "POST"' in html
+    assert all(term not in html for term in ("http://", "https://", "localStorage", "sessionStorage"))
 
 
 def test_injected_scripts_use_no_browser_networking():
-    """An injected script cannot write through the page's own network
-    stack (fetch/XHR/beacon/socket) either. ENROLL_SCRIPT is not an injected
-    script: it is the first-party enrollment page served by the resident UI,
-    and its same-server staff enrollment route never reaches MCS."""
+    """An injected script cannot write through the page's own network stack either."""
     hits = []
     for rel in _production_files():
         tree = _parse(rel)
         for node, text in _string_constants(tree):
-            if BROWSER_NETWORK.search(text) \
-                    and not (rel == LOCAL_CHAT and _is_named_assignment(tree, node, "ENROLL_SCRIPT")):
+            if BROWSER_NETWORK.search(text):
                 hits.append(f"{rel}:{node.lineno}")
     assert not hits, hits
 

@@ -70,7 +70,9 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     monkeypatch.setattr(updater, "_postcheck", lambda *a: [])
     monkeypatch.setattr(update_recovery, '_postcheck', updater._postcheck)
     monkeypatch.setattr(update_runtime_migration, '_postcheck', updater._postcheck)
-    monkeypatch.setattr(updater, "_enqueue_notice", lambda *a, **k: True)
+    events = []
+    monkeypatch.setattr(updater, "_enqueue_notice",
+                        lambda *a, **k: events.append(("notice", k.get("notice_code"))) or True)
     monkeypatch.setattr(update_apply, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_cli, '_enqueue_notice', updater._enqueue_notice)
     monkeypatch.setattr(update_recovery, '_enqueue_notice', updater._enqueue_notice)
@@ -83,13 +85,14 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     state["stages"] = []
     restarts, memberships = [], []
 
-    def restart(cfg):
+    def restart(cfg, **kw):
         # The decision survives popping the entry, and durable bookkeeping
         # must precede a restart that could terminate this caller.
         persisted = updater.journal_store.load_state(updater.STATE_PATH)
         assert persisted["applied"] == []
         assert persisted["executed"]["rollback-id"]["result"] == "rolled_back"
-        restarts.append(True)
+        events.append(("restart", None))
+        restarts.append(kw.get("notice_handoff"))
 
     monkeypatch.setattr(updater, "restart_gateway", restart)
     monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
@@ -109,8 +112,16 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     assert (updater.recover_interrupted() if interrupted
             else updater.rollback("rollback-id")) == 0
     assert updater.journal_store.load_state(updater.STATE_PATH)["applied"] == []
+    # rollback と中断復旧のどちらでも、再起動は run.lock を持つ経路として
+    # handoff 付きで呼ばれなければならない（事前に通知を引き継ぐため）
     assert restarts == [True]
     assert memberships == [desired]
+    # the completion notice must be queued before the restart's handoff
+    # flush, or it misses the pre-restart delivery it was meant to ride
+    expected = "recovery_completed" if interrupted else "rolled_back"
+    notice_at = next(i for i, (kind, code) in enumerate(events) if code == expected)
+    restart_at = next(i for i, (kind, _) in enumerate(events) if kind == "restart")
+    assert notice_at < restart_at
 
 
 @pytest.mark.parametrize(("script", "evidence", "removed"), [
@@ -767,7 +778,9 @@ def test_apply_bail_consent_hold_keeps_writers_stopped(updater, tmp_path,
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c: None)
+    gateway_calls = []
+    monkeypatch.setattr(mcs_update, "restart_gateway",
+                        lambda c, **kw: gateway_calls.append(kw))
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
 
     def post_merge(_state, *, run_lock_fd):
@@ -794,6 +807,9 @@ def test_apply_bail_consent_hold_keeps_writers_stopped(updater, tmp_path,
     st = mcs_update.journal_store.load_state(mcs_update.STATE_PATH)
     assert st.get("restore_consent")
     assert events[-1] == "quiesce" and "restart" in events
+    # update_apply は run.lock を持つ再起動だけに引き継ぎを許す契約で、
+    # この経路で gateway 再起動が起きたなら handoff フラグは真でなければならない
+    assert all(call.get("notice_handoff") is True for call in gateway_calls)
     assert Path(mcs_update.MARKER_PATH).exists()
     if approved_swap_failure == "approved_restore":
         assert st["applying"]["restore_incomplete"] is True
@@ -879,7 +895,9 @@ def test_apply_consent_hold_survives_a_failing_quiesce(updater, tmp_path,
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c: None)
+    gateway_calls = []
+    monkeypatch.setattr(mcs_update, "restart_gateway",
+                        lambda c, **kw: gateway_calls.append(kw))
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
 
     def post_merge(_s, *, run_lock_fd):

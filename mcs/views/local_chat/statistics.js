@@ -1,0 +1,445 @@
+"use strict";
+// A date range applies to the comparisons only. The ledger and MCS continue to show their own named time bases.
+function visitsOverview(visits) {
+  const {table, body} = rowTable(["期間", "実施", "予定", "中止"], {label: "期間別の訪問件数", className: "overview-table"});
+  for (const [period, row] of [["今日", visits.today], ["今週", visits.week], ["今月", visits.month]]) {
+    const cells = ["done", "planned", "cancelled"].map(key => el("td", observedCount(row?.[key], "")));
+    body.append(el("tr", null, "", el("th", period, "", {scope: "row"}), ...cells));
+  }
+  const day = visits.today || {}, month = visits.month || {};
+  const guide = el("div", null, "stats-notes");
+  for (const [key, label] of [["timeless", "今日の時刻未定"], ["unassigned", "今日の担当なし"]]) {
+    if (day[key] !== 0) guide.append(el("p", `${label}　${observedCount(day[key])}`, day[key] > 0 ? "hc-caution" : "hc-quiet"));
+  }
+  const kinds = Object.entries(month.by_kind || {}).map(([kind, n]) =>
+    [hc.meta?.visit_kinds?.[kind] || "訪問の種類を確認できません", observedCount(n)]);
+  const sample = Number.isInteger(month.done) && Number.isInteger(month.cancelled) ? month.done + month.cancelled : null;
+  const rate = sample === 0 ? "対象なし" : sample > 0 && Number.isFinite(month.cancel_share)
+    ? Math.round(month.cancel_share * 1000) / 10 + "%" : "未取得";
+  const overview = el("details", null, "stats-extra", el("summary", "今月の実施と中止の内訳"),
+    kv([...kinds, ["実施のうち緊急", observedCount(month.emergency_done)], ["中止の割合", rate]]),
+    el("p", "中止の割合は、実施と中止を合わせた件数をもとに計算します。", "hc-quiet"));
+  const jump = el("button", "今日の訪問を見る", "text-button", {type: "button", onclick: () => setScreen("visits", {date: siteToday()})});
+  return card("訪問の数", [table, guide, overview], {actions: [jump]});
+}
+
+function staffOverview(load) {
+  const {table, body} = rowTable(["職員", "今週の訪問", "週の目安"], {label: "職員別の実施と予定", className: "overview-table"});
+  for (const row of load.items || []) {
+    const name = el("th", row.name, "", {scope: "row"}, el("small", `職員ID ${row.staff_id}`));
+    const total = el("td", observedCount(row.week_count));
+    if (load.over_weekly_guide?.some(person => person.staff_id === row.staff_id)) {
+      total.append(el("small", "週40件超", "hc-caution"));
+    }
+    body.append(el("tr", null, "", name, total, el("td", observedCount(row.week_target))));
+  }
+  return card("職員の負荷", [el("p", "今週に実施した訪問と、これからの予定を合計しています。", "hc-quiet"),
+    load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
+    el("p", "週の目安は勤務日数と1日の目安から計算しています。週40件超の表示は負荷の確認に使います。", "hc-quiet")]);
+}
+
+function overviewCards(data) {
+  const patients = data.patients || {}, records = data.records || {}, output = data.outputs || {}, notices = data.notices || {};
+  const fields = [["利用中の患者", observedCount(patients.active, "人")], ["入院中", observedCount(patients.hospitalized, "人")],
+    ["次の訪問予定がない患者", observedCount(patients.no_next, "人")], ["担当職員がいない患者", observedCount(patients.no_team, "人")],
+    ["位置情報の登録なし", observedCount(patients.no_location, "人")]];
+  if (patients.no_coverage != null) fields.push(["保険の登録なし", observedCount(patients.no_coverage, "人")]);
+  const details = el("details", null, "stats-extra", el("summary", "前回の訪問から14日以上の患者"));
+  if (!patients.stale?.length) details.append(el("p", Array.isArray(patients.stale) ? "該当する患者はいません。" : "一覧は未取得です。", "hc-quiet"));
+  else {
+    details.append(el("p", "訪問から日数が経った順に20人まで表示します。", "hc-quiet"));
+    for (const row of patients.stale) {
+      const status = row.has_planned ? "予定あり" : "予定なし";
+      details.append(el("p", `${patientRef(row)[1]} ・ ${row.days_since}日 ・ ${status}`, row.has_planned ? "hc-quiet" : "hc-caution"));
+    }
+  }
+  const docs = [["実施した訪問", observedCount(records.month_done)], ["訪問メモあり", observedCount(records.memo_written)],
+    ["訪問メモの記録なし", observedCount(records.memo_missing)]];
+  if (records.rx_records_confirmed_month != null) docs.push(["確定した訪問記録", observedCount(records.rx_records_confirmed_month)]);
+  const drafts = [["訪問記録", "rx_records_draft"], ["報告書", "rx_reports_draft"], ["計画書", "care_plans_draft"]]
+    .filter(([, key]) => key in records).map(([name, key]) => [name, observedCount(records[key])]);
+  const documents = [kv(docs)];
+  if (drafts.length) documents.push(el("h4", "現在の下書き（全期間）"), kv(drafts));
+  const issued = [["予定表の発行先", observedCount(output.schedules_issued_month)], ["渡した記録", observedCount(output.handovers_month)],
+    ["渡した記録がない発行先", observedCount(output.issued_without_handover)]];
+  const count = [["未確認", observedCount(notices.open)], ["うち重要", observedCount(notices.high)], ["確認記録あり", observedCount(notices.acked)]];
+  return [visitsOverview(data.visits || {}), card("患者と登録状況", [kv(fields), details]),
+    card("記録と文書（今月）", documents), card("出力とお知らせ", [el("h4", "今月の予定表"), kv(issued),
+      el("h4", "現在のお知らせ"), kv(count)]), staffOverview(data.staff_load || {})];
+}
+
+function statsLookup(title, cards) {
+  const select = pickList([["", "見たい分類を選ぶ"], ...cards.map(([name], i) => [String(i), name])]);
+  select.onchange = () => {
+    if (!select.value) return;
+    const [, section] = cards[Number(select.value)];
+    const heading = section.querySelector("h3") || section;
+    heading.tabIndex = -1; heading.focus();
+    section.scrollIntoView?.({block: "start"});
+    select.value = "";
+  };
+  return el("label", null, "stats-lookup", el("span", title), select);
+}
+
+async function showStats() {
+  const current = hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("統計", "在宅台帳とMCSの集計を確認し、期間を指定して比較する");
+  const nav = el("div", null, "record-subnav stats-nav", {role: "group", "aria-label": "統計の種類"});
+  const ledger = el("div", null, "ledger-statistics"), chat = el("div", null, "chat-statistics");
+  const period = periodReport(current);
+  const root = el("div", null, "stats-office", nav);
+  if (hc.scope && hc.scope !== "all") {
+    root.append(el("p", "統計は事業所全体の数値です。期間比較では集計対象を別に選べます。", "state-note"));
+  }
+  const pages = [["台帳", ledger], ["MCS", chat], ["期間比較・月報", period]];
+  const buttons = [];
+  const activate = index => {
+    hc.statsView = index;
+    pages.forEach(([, section], n) => {section.hidden = n !== index; buttons[n].setAttribute("aria-pressed", String(n === index));});
+    if (index === 2) period.startReport();
+  };
+  for (const [name, panel] of pages) {
+    const i = buttons.length;
+    const button = el("button", name, "button", {type: "button", onclick: () => activate(i)});
+    buttons.push(button);
+    nav.append(button);
+    root.append(panel);
+  }
+  hcMain(officePage("stats", root));
+  const load = async (panel, route, label, fill) => {
+    panel.replaceChildren(el("p", `${label}を読み込んでいます…`, "hc-quiet", {role: "status"}));
+    try {
+      const data = await api(route, {});
+      if (current()) fill(data);
+    } catch (error) {
+      if (current()) panel.replaceChildren(readProblem(`${label}を読み込めませんでした。閲覧範囲と公開状況を確認してください。`, error,
+        () => load(panel, route, label, fill)));
+    }
+  };
+  activate(hc.statsView || 0);
+  await Promise.all([load(ledger, "hc/stats", "台帳の統計", data => {
+    ledger.replaceChildren(el("p", `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`, "hc-quiet"),
+      el("div", null, "stats-grid", ...overviewCards(data)));
+  }), load(chat, "ops/statistics", "MCSの統計", data => {
+    const grid = mcsStatsCards(data);
+    const cards = [...grid.children].map(node => [node.querySelector("h3").textContent, node]);
+    chat.replaceChildren(el("p", "MCS集計時点　" + postTime(data.snapshot.generated_at) + "（日本時間）。記録の有無だけでは対応状況を判断できません。", "hc-quiet"),
+      statsLookup("MCSの分類", cards), grid);
+  })]);
+}
+
+function mcsStatsCards(data) {
+  const c = data.counts;
+  const section = (title, note, rows) => {
+    const {table, body} = rowTable(["項目", "集計"], {label: title, className: "mcs-stats-table"});
+    for (const [label, key, unit = "件"] of rows) {
+      const line = el("tr"), value = c[key];
+      let text = "集計不可";
+      if (Number.isFinite(value)) {
+        const n = unit === "%" ? Math.round(value * 1000) / 10 : unit === "分" ? Math.round(value / 6) / 10 : value;
+        text = n.toLocaleString("ja-JP") + unit;
+      } else if (value === null) text = "対象なし";
+      line.append(el("th", label, null, {scope: "row"}), el("td", text));
+      body.append(line);
+    }
+    return card(title, [el("p", note, "hc-quiet"), table]);
+  };
+  const stamps = [["viewed", "見ました"], ["accepted", "承知"], ["thanked", "感謝"], ["good", "いいね"], ["completed", "完了"]];
+  const grid = el("div", null, "cards hc-statistics");
+  grid.append(
+    section("依頼と期限", "台帳で未着手・進行中の依頼。集計日が期限のものは期限超過に含みません。", [
+      ["未着手・進行中", "open"], ["期限超過", "overdue"], ["うち8日以上超過", "over_week"],
+      ["集計日が期限", "today"], ["期限の指定なし", "undated"], ["期限を読み取れない", "invalid"]]),
+    section("投稿の確認", "直近30日間。時間は最初の確認時刻を特定できた投稿のみで集計します。", [
+      ["確認記録なし・投稿から24時間以上", "unconfirmed_over_24h"], ["確認記録なし（全体）", "posts_without_confirmation"],
+      ["確認記録あり", "posts_with_any_confirmation"], ["確認の有無を判定できない", "uncountable_confirmation_posts"],
+      ["時間を計測できた投稿", "observed"], ["確認までの中央値", "median", "分"], ["90%が確認された時間", "p90", "分"]]),
+    section("チャット処理時間", "直近30日間の投稿。90パーセンタイルは計測できた投稿の約9割が収まる時間です。通知処理は配送完了とは異なります。", [
+      ["対象投稿", "chat_posts"], ["初回取得まで計測できた投稿", "capture_measured"],
+      ["投稿から初回取得・中央値", "capture_median", "秒"], ["同・90パーセンタイル", "capture_p90", "秒"],
+      ["初回取得まで計測不可", "capture_missing"], ["通知処理まで計測できた投稿", "notification_measured"],
+      ["初回取得から通知処理・中央値", "notification_median", "秒"], ["同・90パーセンタイル", "notification_p90", "秒"],
+      ["古い投稿のため通知対象外", "age_excluded"], ["その他・通知処理まで計測不可", "notification_missing"]]),
+    section("スタンプの受信", "直近30日間の投稿を対象に、ログイン中のMCSアカウントの投稿に他の人が付けたスタンプを数えます。", [
+      ["観測できた本人の投稿", "stamp_own_posts"], ["受信合計", "stamp_received"],
+      ...stamps.map(([key, label]) => [label, "received_" + key])]),
+    section("スタンプの送信", "同じ期間の投稿に本人が付けたスタンプ。送受信とも最終観測時に残っている数で、取消済みは含みません。", [
+      ["送信合計", "stamp_sent"], ...stamps.map(([key, label]) => [label, "sent_" + key])]),
+    section("スタンプの取得状況", "直近30日間の投稿。未取得・取得失敗はスタンプなしに含めません。", [
+      ["観測済み", "stamp_observed"], ["スタンプあり", "stamp_reacted"], ["スタンプなし", "stamp_zero"],
+      ["未取得・期間外の観測", "stamp_missing"], ["取得失敗・形式不正", "stamp_failed"], ["観測済み・投稿者ID不明", "stamp_unknown_sender"]]),
+    ...(data.coop_labels ? [
+    section(data.coop_labels.enrollment, "coop_total" in c ? "現在の登録状況。契約・説明・交付は利用中と準備中の記録を確認します。" : data.coop_labels.unavailable, [
+      ["登録患者", "coop_total", "人"], ["利用中", "coop_active", "人"], ["準備中", "coop_preparing", "人"],
+      ["休止中", "coop_suspended", "人"], ["終了", "coop_ended", "人"], ["契約の記録なし", "coop_contract", "人"],
+      ["患者への説明記録なし", "coop_patient", "人"], ["関係職種への説明記録なし", "coop_team", "人"], ["初回文書の交付記録なし", "coop_doc", "人"]]),
+    section(data.coop_labels.settlement, "全期間の案件を現在の状態で集計。精算の内訳は報告済み・精算済みの案件が対象です。", [
+      ["案件合計", "cases_total"], ["対象患者（実人数）", "cases_people", "人"], ["依頼中", "cases_requested"], ["受諾済み", "cases_accepted"],
+      ["依頼中・受諾済みのうち緊急度が高い案件", "cases_urgent"], ["辞退", "cases_declined"], ["報告済み", "cases_reported"],
+      ["精算済み", "cases_settled"], ["取消", "cases_cancelled"], ["精算未確認", "cases_unconfirmed"],
+      ["請求済み", "cases_invoiced"], ["支払済み", "cases_paid"]])] : []),
+    section("投稿量と偏り", "直近30日間。週の比較は集計日を除く7日間ずつ。部屋数と患者数は一致しない場合があります。", [
+      ["集計日前の7日間", "week"], ["その前の7日間", "previous"], ["30日間の投稿", "posts"],
+      ["1日の最多投稿", "peak"], ["平日8〜20時以外", "outside"], ["依頼を抽出した投稿", "requests"],
+      ["投稿のある部屋", "rooms", "室"], ["投稿数上位1割の部屋が占める割合", "concentrated", "%"],
+      ["取得済みで投稿ゼロの部屋", "quiet", "室"], ["取得が不完全な部屋", "incomplete", "室"], ["本文の状態により除外した投稿", "excluded"]]),
+    section("薬の変更と期限", "変更は言及のある部屋数。終了日は投稿から抽出した候補です。", [
+      ["変更あり・7日間", "last_7d", "室"], ["変更あり・14日間", "last_14d", "室"], ["変更あり・30日間", "last_30d", "室"],
+      ["集計日から14日後までに終了する期間", "periods"], ["該当する部屋", "expiring", "室"],
+      ["変更後の確認期間", "window", "日"], ["確認期間を経過した変更投稿（全期間）", "changes"],
+      ["うち依頼登録も期間内の後続投稿も見つからない", "no_follow"]]),
+    section("曜日別の投稿", "直近30日間の合計。曜日によって集計日数が異なります。",
+      [..."月火水木金土日"].map((day, i) => [day + "曜日", "weekday_" + i])),
+    section("緊急度の記録", "直近30日間の投稿。未抽出の投稿は通常に含めません。", [
+      ["緊急度が高い", "urgency_high"], ["通常", "urgency_normal"], ["判定不明", "urgency_unknown"], ["未抽出", "urgency_unextracted"]]),
+    section("通知の配送", "直近30日間。送信結果と職員の確認記録は別に数えます。", [
+      ["通知カード", "cards"], ["うち確認記録あり", "card_confirmed"], ["新規送信", "create"], ["更新", "update"],
+      ["送信なし", "not_sent"], ["送信結果不明", "unknown"]]),
+    section("保存している記録", "MCSの全期間。保管済みの部屋や本文を取得できなかった投稿も含みます。", [
+      ["部屋", "rooms_total", "室"], ["投稿のある部屋", "rooms_with_posts_in_scope", "室"], ["投稿", "posts_in_scope"],
+      ["投稿者IDの種類", "distinct_senders_in_scope", "種類"], ["組織名の種類", "distinct_organizations_in_scope", "種類"],
+      ["通知の構成要素", "total_parts"], ["すべて配送済みの通知", "renders_complete"], ["配送待ち・一部未配送の通知", "renders_incomplete"]]),
+    section("締めと引き継ぎ", "最後に締めた日までの365日間。各日の最新版を集計し、読取不能な記録は内訳から除きます。", [
+      ["締めた日", "days", "日"], ["確認済み", "confirmed"], ["担当あり", "assigned"], ["保留", "deferred"],
+      ["外部で対応", "external_done"], ["未確認", "unconfirmed"], ["集計対象外の部屋がある日", "excluded_days", "日"],
+      ["読取不能な記録", "malformed"]]));
+  return grid;
+}
+
+function periodReport(current) {
+  const panel = el("section", null, "hc-period"), controls = el("div", null, "period-inputs");
+  const output = el("div"), today = siteToday(), month = today.slice(0, 8) + "01";
+  const monday = shiftDay(today, -(dayOf(today).getUTCDay() + 6) % 7);
+  const fiscal = String(Number(today.slice(0, 4)) - (today.slice(5, 7) < "04" ? 1 : 0)) + "-04-01";
+  const ranges = [["今月", month, today], ["先月", shiftDay(month, -1).slice(0, 8) + "01", shiftDay(month, -1)],
+    ["今日", today, today], ["昨日", shiftDay(today, -1), shiftDay(today, -1)], ["今週", monday, today],
+    ["先週", shiftDay(monday, -7), shiftDay(monday, -1)], ["今年度", fiscal, today], ["指定期間"]];
+  const preset = pickList(ranges.map(([name], i) => [i, name]));
+  const date = day => el("input", null, "", {type: "date", value: day, required: true, min: "2001-01-01", max: "2098-12-31"});
+  const start = date(month), end = date(today);
+  const compare = pickList([["previous", "直前の同日数"], ["week", "1週間前"], ["month", "1か月前"], ["year", "1年前"]]);
+  const filter = pickList([["", "事業所全体"], ["staff", "担当職員"], ["patient", "患者"], ["facility", "施設"],
+    ["profession", "投稿者の職種"], ["organization", "投稿者の組織"]]);
+  const value = pickList([]);
+  const choice = reviewField("絞り込み", value);
+  choice.hidden = true;
+  const run = el("button", "集計する", "button button-primary", {type: "button"});
+  let choices = {}, seq = 0, options = 0, indexed = null, initialized = false;
+  const invalidate = () => {seq++; output.replaceChildren(); run.disabled = Boolean(filter.value && !value.value);};
+  preset.onchange = () => {
+    invalidate();
+    const [, a, b] = ranges[Number(preset.value)];
+    if (a) {start.value = a; end.value = b;}
+    else start.focus();
+  };
+  start.onchange = end.onchange = start.oninput = end.oninput = () => {invalidate(); preset.value = String(ranges.length - 1);};
+  compare.onchange = value.onchange = invalidate;
+  const changeFilter = async () => {
+    const kind = filter.value, token = ++options;
+    choice.hidden = !kind; value.replaceChildren();
+    invalidate();
+    if (!kind) return;
+    value.append(el("option", "候補を取得中…", "", {value: ""}));
+    value.disabled = true;
+    try {
+      let rows;
+      if (kind === "staff") rows = hc.staff;
+      else if (kind === "patient") rows = (await api("hc/patients")).items;
+      else if (kind === "facility") rows = (await api("hc/facilities")).items;
+      else {
+        if (!choices[kind] && indexed) await indexed;
+        if (!choices[kind]) {
+          const result = await api("ops/statistics.period", {start: today, end: today, compare: "previous"});
+          if (!current() || token !== options) return;
+          choices = result.choices || {};
+        }
+        rows = choices[kind];
+      }
+      if (!current() || token !== options) return;
+      if (!Array.isArray(rows)) throw new Error();
+      value.replaceChildren(el("option", rows.length ? "選んでください" : "候補なし", "", {value: ""}));
+      rows.forEach((row, i) => {
+        const name = kind === "staff" ? staffOptionLabel(row) : kind === "patient" ? patientRef(row)[1] :
+          kind === "facility" ? `${row.name}（施設ID ${row.facility_id}）` : String(row);
+        const id = typeof row === "string" ? i + 1 : row[kind + "_id"];
+        if (!Number.isSafeInteger(id) || id <= 0) throw new Error();
+        value.append(el("option", name, "", {value: String(id)}));
+      });
+      value.disabled = !rows.length;
+      if (!rows.length) output.append(el("p", "選択できる項目がありません。対象を変更してください。", "hc-quiet"));
+    } catch (error) {
+      if (current() && token === options) {
+        value.replaceChildren(el("option", "未取得", "", {value: ""}));
+        output.replaceChildren(readProblem("集計対象を取得できませんでした。", error, changeFilter));
+      }
+    }
+  };
+  filter.onchange = changeFilter;
+  run.onclick = async () => {
+    const from = start.value, until = end.value, kind = filter.value, id = value.value;
+    const invalid = !from || from < "2001-01-01" || from > "2098-12-31" ? start :
+      !until || until < from || until > "2098-12-31" || dayOf(until) - dayOf(from) > 365 * 86400000 ? end :
+        kind && !id ? value : null;
+    if (invalid) {
+      const hint = invalid === value ? "対象を選んでください。" : "2001〜2098年の範囲で開始日から366日以内の期間を指定してください。";
+      output.replaceChildren(el("p", hint, "state-note", {role: "alert"}));
+      invalid.focus?.();
+      return;
+    }
+    const token = ++seq;
+    run.disabled = true; output.replaceChildren(el("p", "集計しています…", "hc-quiet", {role: "status"}));
+    const indexedKind = kind === "profession" || kind === "organization";
+    const option = indexedKind ? value.selectedOptions?.[0]?.textContent : "";
+    try {
+      const data = await api("ops/statistics.period", {start: from, end: until, compare: compare.value, filter: kind, value: id});
+      if (!current()) return;
+      if (data.choices && (seq === token || !Object.keys(choices).length)) choices = {...choices, ...data.choices};
+      if (seq !== token) return;
+      // Profession and organization use row numbers so names do not enter URLs. The same index can change on refresh.
+      if (indexedKind && (option == null || data.choices?.[kind]?.[Number(id) - 1] !== option)) {
+        await changeFilter();
+        if (current() && kind === filter.value) output.prepend(el("p", "候補が変わりました。対象を選び直してください。", "state-note", {role: "status"}));
+        return;
+      }
+      const detail = kind ? value.selectedOptions?.[0]?.textContent : "";
+      renderPeriod(output, data, kind, detail);
+    } catch (error) {
+      if (current() && token === seq) output.replaceChildren(readProblem("集計できません。期間と閲覧範囲を確認してください。", error, () => run.onclick()));
+    } finally {if (token === seq) run.disabled = false;}
+  };
+  controls.append(reviewField("対象期間", preset), reviewField("比較期間", compare), reviewField("開始日", start),
+    reviewField("終了日", end), reviewField("集計対象", filter), choice, run);
+  panel.append(el("h2", "期間比較・月報・CSV"), controls, output);
+  panel.startReport = () => {
+    if (initialized) return;
+    initialized = true;
+    indexed = run.onclick();
+  };
+  return panel;
+}
+
+function renderPeriod(output, data, filter, detail = "") {
+  const {selected, previous, current} = data, dates = r => r.start + " 〜 " + r.end;
+  const tools = el("div", null, "hc-period-controls"), tables = el("div");
+  const scope = ({staff: "担当職員", patient: "患者", facility: "施設", profession: "投稿者の職種", organization: "投稿者の組織"})[filter];
+  const selection = scope ? scope + "別に絞り込み" : "事業所全体";
+  const feedback = el("p", "", "hc-quiet", {role: "status"});
+  const csv = [["集計期間", "比較期間", "分類", "項目", "単位", "対象", "比較", "差"]];
+  const download = el("button", "集計CSV", "button", {type: "button"});
+  const print = el("button", "月報を印刷", "button", {type: "button"});
+  // Favorites live in the office ledger, never on the terminal: any device shows the same pinned sections first.
+  const saved = new Set(data.favorites || []);
+  const groups = [];
+  const pin = () => {
+    for (const group of groups) {
+      const order = [...group.cards].sort((a, b) => saved.has(b[0]) - saved.has(a[0]));
+      for (const [, node] of order) group.box.append(node);
+    }
+  };
+  print.onclick = () => {
+    const copy = el("div", null, "hc-period");
+    for (const node of [...tables.children]) {
+      const cloned = node.cloneNode(true);
+      for (const button of cloned.querySelectorAll("button")) button.remove();
+      copy.append(cloned);
+    }
+    showPrintSheet("印刷用の月報", print, el("h1", "業務月報　" + dates(selected)),
+      el("p", selection + " ／ 比較 " + dates(previous) + " ／ MCS集計 " + postTime(data.snapshot.generated_at) + " ／ 集計値だけを含み、個人の名前は出ません。", "hc-quiet"), copy);
+  };
+  download.onclick = () => {
+    downloadBlob(new Blob(["\uFEFF" + csv.map(row => row.map(x => '"' + String(x ?? "").replaceAll('"', '""') + '"').join(",")).join("\r\n")],
+      {type: "text/csv;charset=utf-8"}), "office-" + selected.start + "-" + selected.end + ".csv");
+  };
+  tools.append(download, print, feedback);
+  const summary = el("p", detail ? selection + " ・ " + detail : selection, "period-subject");
+  const guide = el("details", null, "period-guide", el("summary", "集計の範囲と差の読み方"),
+    el("p", "差は対象から比較を引いた値です。割合の差はポイントで示します。訪問は現在の台帳の状態、返信は期間内の後続投稿、スタンプは公開時点の記録で集計します。", "hc-quiet"),
+    el("p", "お気に入りは事業所で共有され、登録した集計が先頭に並びます。印刷とCSVには集計対象の個人名を含めません。", "hc-quiet"));
+  output.replaceChildren(el("h3", "業務月報　" + dates(selected), "period-heading", {role: "status"}), summary,
+    el("p", "比較　" + dates(previous) + " ／ MCS集計　" + postTime(data.snapshot.generated_at), "hc-quiet"), tools, guide);
+  if (filter) tables.append(el("p", "絞り込みに対応する集計のみ表示しています。CSVに対象者名は含みません。"));
+  for (const [label, report] of [["対象",selected],["比較",previous],["現在",current]]) {
+    if (report.missing.length) tables.append(el("p", label + "の集計不可　" + report.missing.join("、"), "hc-quiet"));
+  }
+  for (const report of [selected, current]) {
+    const live = report === current;
+    const group = {box: el("div", null, "period-group"), cards: []};
+    groups.push(group);
+    if (live && Object.keys(report.sections).length) tables.append(el("h3", "現在の状況と今後の予定　" + current.start));
+    tables.append(group.box);
+    for (const [title, rows] of Object.entries(report.sections)) {
+      const columns = live ? ["現在"] : ["対象", "比較", "差"];
+      const {table, body} = rowTable(["項目", ...columns],
+        {label: title + (live ? "・現在の値" : "・期間比較"), className: "period-table"});
+      const before = new Map(previous.sections[title] || []);
+      for (const [label, n, unit = "件"] of rows) {
+        const p = live ? null : before.get(label);
+        const delta = Number.isFinite(n) && Number.isFinite(p) ? Number((n - p).toFixed(unit === "USD" ? 6 : 3)) : null;
+        csv.push([dates(report), live ? "" : dates(previous), title, label, unit, n, p, delta]);
+        const tr = el("tr", null, "", {role: "row"});
+        tr.append(el("th", label + "（" + unit + "）", null, {scope: "row", role: "rowheader"}));
+        const values = (live ? [n] : [n, p, delta]).map(num => Number.isFinite(num) ? String(num) : "—");
+        if (values.some(num => num.length > 6)) table.classList.add("period-large");
+        values.forEach((value, i) => tr.append(el("td", value, "", {role: "cell", "data-label": columns[i]})));
+        body.append(tr);
+      }
+      const star = el("button", "", "text-button", {type: "button", "aria-label": title + "を事業所のお気に入りに登録"});
+      const mark = () => {star.textContent = saved.has(title) ? "★ 登録済み" : "☆ お気に入り"; star.setAttribute("aria-pressed", String(saved.has(title)));};
+      star.onclick = async () => {
+        if (!hc.actor) {feedback.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
+        star.disabled = true;
+        try {
+          await hcPost("statistics.favorite", {section: title, favorite: !saved.has(title)}, {quiet: true});
+          if (saved.has(title)) saved.delete(title); else saved.add(title);
+          mark(); pin();
+          feedback.textContent = title + (saved.has(title) ? "を事業所のお気に入りに登録しました。" : "をお気に入りから外しました。");
+        } catch (error) {feedback.textContent = error.message; fail(error);}
+        finally {
+          star.disabled = false;
+          if (star.isConnected && [document.body, star].includes(document.activeElement)) star.focus();
+        }
+      };
+      mark();
+      const box = card(title, [table], {wide: true, actions: [star]});
+      group.cards.push([title, box]); group.box.append(box);
+    }
+  }
+  pin();
+  const cards = groups.flatMap(group => group.cards);
+  if (cards.length) output.append(statsLookup("月報の分類", cards));
+  output.append(periodTrends({...selected.series, ...current.series}), tables,
+    el("p", "— は分母なし、または取得できない値です。服薬拒否・飲み忘れ・副作用の発生、スタンプの初回送信時刻、削減時間は記録から確定できません。", "hc-quiet"));
+}
+
+function periodTrends(series) {
+  if (!Object.keys(series).length) return el("p", "この条件では推移を表示できる項目がありません。", "hc-quiet");
+  const box = el("details", null, "stats-trends"), controls = el("div", null, "hc-period-controls");
+  const metric = el("select", null, null, {"aria-label": "推移の項目"}), unit = el("select", null, null, {"aria-label": "集計単位"});
+  for (const title of Object.keys(series)) metric.append(el("option", title));
+  for (const label of ["日","週","月","四半期"]) unit.append(el("option", label));
+  const list = el("div", null, "hc-period-trend", {tabIndex: 0, role: "region", "aria-label": "期間別の件数"});
+  const draw = () => {
+    const bins = new Map();
+    for (const [day, count] of Object.entries(series[metric.value] || {})) {
+      const key = unit.value === "週" ? shiftDay(day, -(dayOf(day).getUTCDay()+6)%7) :
+        unit.value === "月" ? day.slice(0,7) : unit.value === "四半期" ? day.slice(0,4) + " Q" + Math.ceil(Number(day.slice(5,7))/3) : day;
+      bins.set(key, (bins.get(key) || 0) + count);
+    }
+    list.replaceChildren();
+    if (!bins.size) list.append(el("p", "該当する記録がありません。"));
+    const max = Math.max(1,...bins.values());
+    for (const [day, count] of [...bins].sort()) {
+      const line = el("div"), label = el("span", day);
+      if (unit.value === "日" && /訪問|翌月/.test(metric.value)) {
+        const open = el("button", day, "text-button", {type: "button"});
+        open.onclick = () => setScreen("visits", {date: day}); label.replaceChildren(open);
+      }
+      line.append(label, el("meter", null, null, {min: 0, max, value: count, "aria-label": day + "の" + metric.value, "aria-valuetext": count + "件"}), el("span", count + "件"));
+      list.append(line);
+    }
+  };
+  metric.onchange = unit.onchange = draw;
+  controls.append(reviewField("推移の項目", metric), reviewField("集計単位", unit));
+  draw();
+  box.append(el("summary", "記録のある日の推移・訪問一覧"), controls, list); return box;
+}

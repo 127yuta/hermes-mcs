@@ -385,7 +385,8 @@ def test_summary_state_and_observed_edits_and_deletions(snapshot):
 
 def test_summary_empty_state_is_the_chat_card_reading():
     import notify_render
-    assert notify_render.SUMMARY_EMPTY_LABELS == {"failed": "作成失敗", "attention": "要確認", "pending": "処理待ち"}
+    assert notify_render.SUMMARY_EMPTY_LABELS == {"failed": "作成失敗", "attention": "要確認", "pending": "処理待ち",
+                                                "completeness": "抽出漏れの可能性"}
 
 
 @pytest.mark.parametrize("details,expected", [
@@ -481,6 +482,13 @@ def test_source_search_says_what_was_not_searched_and_pages(snapshot, monkeypatc
     data = chat.response(snapshot, {1, 2}, "sources", "project=2&q=合成記録")
     assert data["state"] == "searched" and {item["message_id"] for item in data["items"]} == {30, 31}
     assert all(item["source"] == "chat" and item["page"] is None for item in data["items"])
+    for item in data["items"]:
+        assert item["text"].endswith("".join(item["excerpt"]))
+        assert item["excerpt"][1] == "合成記録"
+        assert item["byline"].endswith(f"投稿 {item['message_id']}")
+    question = chat.response(snapshot, {2}, "sources", "project=2&q=最後に合成記録について報告されたのはいつ？")
+    assert "「合成記録」を含む原資料" in question["query_note"]
+    assert data["query_note"] is None
     assert any("添付OCRは設定で無効" in note for note in data["notes"])
     assert "source_ref" not in json.dumps(data) and data["range_complete"] is True and data["next_cursor"] is None
     empty = chat.response(snapshot, {2}, "sources", "project=2&q=存在しない語")

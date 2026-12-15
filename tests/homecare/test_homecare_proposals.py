@@ -27,6 +27,43 @@ def _patient(db, actor, name, lat=None, lon=None):
     return pid
 
 
+def test_meeting_after_proposal_stops_the_entire_batch(world):
+    import homecare_meetings
+    db, actor, pid = world
+    patients = [_patient(db, actor, "合成 訪問", 34.001, 135.001) for _ in range(2)]
+    monday = "2026-01-12"
+    proposed = proposals.propose(db, REGISTRY, monday, patients, actor, "pharmacy.home_visit")
+    assert "追加した順" in proposed["ordering_note"] and len(proposed["items"]) == 2
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, pid, {"kind": "core.discharge_conference", "meeting_date": monday,
+                                                       "start_time": "10:30", "end_time": "11:30", "staff_ids": [actor]},
+                                    actor=actor)
+    for plan in (proposed, {k: v for k, v in proposed.items() if k != "versions"}):
+        with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+            proposals.confirm(db, REGISTRY, plan, actor=actor)
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
+    current = proposals.propose(db, REGISTRY, monday, patients, actor, "pharmacy.home_visit")
+    assert current["items"][1]["start_time"] == "11:30"
+    homecare_records.update(db, "patient", patients[0], {"name": "合成 更新"}, expected_version=1,
+                            actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        proposals.confirm(db, REGISTRY, current, actor=actor)
+
+
+def test_visit_proposal_honors_scope_on_read_and_confirm(world):
+    import homecare_api
+    db, actor, pid = world
+    other = _patient(db, actor, "合成 候補", 34.0, 135.0)
+    params = {"day": "2026-01-12", "staff": str(actor), "kind": "pharmacy.home_visit", "patients": str(other)}
+    with pytest.raises(ValueError, match="bad_scope"):
+        homecare_api.read(db, "visit-proposal", {**params, "scope": f"person:{pid}"}, registry=REGISTRY, mcs_patients=list)
+    proposed = homecare_api.read(db, "visit-proposal", params, registry=REGISTRY, mcs_patients=list)["proposal"]
+    with pytest.raises(ValueError, match="bad_scope"):
+        homecare_api.write(db, "visit-proposal.confirm", {"actor": actor, "proposal": proposed, "scope": f"person:{pid}"},
+                           registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
+
+
 def test_proposal_orders_by_distance_and_writes_nothing(world):
     db, actor, pid = world
     near = _patient(db, actor, "合成 近い", 34.01, 135.01)

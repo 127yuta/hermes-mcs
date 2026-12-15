@@ -51,7 +51,7 @@ def test_every_lane_file_is_selected_by_exactly_one_shard(lane):
     files = _test_files(targets)
     nodeids = [f"{name}::test_{case}" for name in files for case in ("a", "b")]
     table, split = shards.load_durations(ROOT / f"ci/pytest_durations.{lane}.json")
-    for count in (1, 2, 3, 8, len(files) + 3):
+    for count in (1, 2, 3, 6, 8, 14, len(files) + 3):
         assignment, info = shards.plan(nodeids, count, table, split)
         assert set(assignment) == set(nodeids)
         assert set(assignment.values()) <= set(range(count))
@@ -60,7 +60,7 @@ def test_every_lane_file_is_selected_by_exactly_one_shard(lane):
             owners.setdefault(shards.file_of(nodeid), set()).add(shard)
         assert all(len(found) == 1 for name, found in owners.items() if name not in split)
         assert info["files_total"] == len(files)
-        assert len(set(assignment.values())) == min(count, len(files))
+        assert len(set(assignment.values())) >= min(count, len(files))
 
 
 def test_lanes_run_the_ci_targets():
@@ -73,6 +73,7 @@ def test_durations_tables_are_readable_and_name_repository_files(lane):
     data = json.loads(path.read_text())
     assert set(data) == {"files", "split"}
     table, split = shards.load_durations(path)
+    assert table and any(table.values())
     assert len(table) == len(data["files"]) and split == set(data["split"])
     assert all(not name.startswith(("/", "..")) for name in table)
     assert all((ROOT / name).is_file() for name in split)

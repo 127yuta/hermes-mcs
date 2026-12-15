@@ -789,7 +789,7 @@ def _archive_close_unsent(ledger, ev) -> bool:
     return True
 
 
-def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_after: int | None = None) -> dict:
+def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_after: int | None = None, kinds: frozenset[str] | None = None) -> dict:
     cfg = _config()
     res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0, "batched": 0,
            "parked": 0}
@@ -798,12 +798,12 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     backup_receipt_notice.enqueue_receipt_handoffs(ledger, notify_spool.data_root(ledger))
     import notify_batch
     batch_scan = {}
-    released = notify_batch.release_immediate(ledger, cfg, time.time(), telemetry=batch_scan)
+    released = 0 if kinds is not None else notify_batch.release_immediate(ledger, cfg, time.time(), telemetry=batch_scan)
     if released:
         res["batch_released"] = released
     if batch_scan.get("scan_pages"):
         res["batch_scan_pages"] = batch_scan["scan_pages"]
-    if arrivals_after is None and (deadline is None or time.monotonic() < deadline):
+    if kinds is None and arrivals_after is None and (deadline is None or time.monotonic() < deadline):
         from private_previsit import dispatch_due, prepare_night
         prepare_night(ledger, cfg)
         for outcome in dispatch_due(ledger, cfg, limit=max(1, min(limit, 20)), deadline=deadline):
@@ -821,7 +821,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     # a reply parked on its parent's thread resumes once that thread exists
     import notify_cards
     with ledger.db:
-        woken = notify_cards.wake_ready_reply_holds(ledger.db, time.time())
+        woken = 0 if kinds is not None else notify_cards.wake_ready_reply_holds(ledger.db, time.time())
     if woken:
         res["reply_woken"] = woken
     exe = mcs_util.hermes_exe(cfg)
@@ -829,10 +829,21 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     # Unsendable legacy text must not fill the arrival window ahead of native cards.
     native_only = (arrivals_after is not None and not exe_ok
                    and not notify_sender.hermes_free(cfg, notify_sender.target(cfg, "new_messages")))
-    due = [event for event in ledger.outbox_due(
-               limit, history_fair=True, arrivals_after=arrivals_after, interactive_arrivals_only=native_only)
-           if event["kind"] != "private_previsit_note"
-           and event["route"] != "private_previsit"]
+    if kinds is not None:
+        marks = ",".join("?" for _ in kinds)
+        # kinds is only the pre-restart update handoff: newest first, so the
+        # completion notice enqueued last is never crowded out of the limit
+        # window (or the deadline) by a stale unsent backlog
+        due = ledger.db.execute(
+            "SELECT event_id,kind,project_id,payload,attempts,progress,route,state,next_try "
+            "FROM notify_outbox WHERE state IN ('pending','failed') AND next_try<=? "
+            f"AND kind IN ({marks}) ORDER BY event_id DESC LIMIT ?",
+            (time.time(), *sorted(kinds), limit)).fetchall()
+    else:
+        due = [event for event in ledger.outbox_due(
+                   limit, history_fair=True, arrivals_after=arrivals_after, interactive_arrivals_only=native_only)
+               if event["kind"] != "private_previsit_note"
+               and event["route"] != "private_previsit"]
     import notify_parts
     thread_attachments = notify_parts.late_attachment_thread(cfg)
 

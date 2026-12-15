@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "巡回の人数を職員の1日の目安に重複して数えないようにしました",
+  "summary": "予定中の訪問が残る巡回は1件とし、巡回から個別訪問に変更した後の件数も保存前に確認できます。日別一覧の患者ごとの訪問件数は変わりません。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "1日の目安を超えるときの注意表示と予定の点検が対象です。保存の可否、訪問の実施記録、算定、通知、既読化、取得範囲に変更はありません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_availability.py",
+    "mcs/homecare/core/homecare_visits.py",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_homecare_rounds.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

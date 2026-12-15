@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 import homecare_api
+import homecare_availability as availability
 import homecare_catalog
 import homecare_facilities
 import homecare_records as records
@@ -62,6 +63,29 @@ def _residents(db, actor, facility, unit, count, prefix="合成 入居", **extra
 def _round(db, actor, facility, unit, **values):
     base = {"facility_id": facility, "unit_id": unit, "round_date": DAY, "kind": KIND}
     return _write(db, "round.create", {"values": {**base, **values}}, actor)
+
+
+def test_reviewed_residents_are_compared_when_creating_and_when_adding(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    one, two = _residents(db, actor, facility, unit, 2)
+    params = {"facility": str(facility), "unit": str(unit), "date": DAY}
+    values = {"facility_id": facility, "unit_id": unit, "round_date": DAY, "kind": KIND, "patient_ids": [one]}
+    reviewed = _read(db, "round-candidates", params)
+    _write(db, "absence.start", {"values": {"patient_id": one, "kind": "hospital", "started_on": DAY}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.create", {"values": values, "expected_candidates": reviewed["digest"]}, actor)
+    assert db.execute("SELECT count(*) FROM visit_rounds").fetchone()[0] == 0
+    now = _read(db, "round-candidates", params)
+    saved = _write(db, "round.create", {"values": values, "expected_candidates": now["digest"]}, actor)["record"]
+    assert saved["absent"][0]["patient_id"] == one
+    add = {"id": saved["round_id"], "values": {"patient_id": two}, "expected_version": saved["version"]}
+    _write(db, "unit.update", {"id": unit, "values": {"name": "別の棟名"}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.add", {**add, "expected_candidates": now["digest"]}, actor)
+    latest = _read(db, "round-candidates", params)
+    _write(db, "round.add", {**add, "expected_candidates": latest["digest"]}, actor)
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 2
 
 
 def test_a_round_without_staff_is_refused_on_completion_until_an_edit_names_the_staff(db):
@@ -201,6 +225,56 @@ def test_a_moved_child_leaves_the_round_and_an_all_cancelled_round_cannot_be_com
     assert db.execute("SELECT status FROM visits WHERE visit_id=?", (other["visit_id"],)).fetchone()[0] == "cancelled"
 
 
+def test_round_review_refuses_changes_to_individual_visits_and_absences(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    first, second = _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, staff_id=actor)["record"]
+
+    def review():
+        row = _read(db, "rounds", {"date": DAY})["items"][0]
+        return {"id": row["round_id"], "expected_version": row["version"], "expected_digest": row["visits_digest"]}
+
+    old = review()
+    changed = next(v for v in made["visits"] if v["patient_id"] == second)
+    _write(db, "visit.update", {"id": changed["visit_id"], "expected_version": changed["version"],
+                                "values": {"status": "cancelled"}}, actor)
+    for op, values in (("round.complete", {}), ("round.cancel", {}), ("round.update", {"start_time": "11:30"})):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            _write(db, op, {**old, "values": values}, actor)
+    current = review()
+    assert current["expected_version"] == old["expected_version"]
+    assert current["expected_digest"] != old["expected_digest"]
+    _write(db, "absence.start", {"values": {"patient_id": first, "kind": "hospital", "started_on": DAY}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.complete", current, actor)
+    _write(db, "round.complete", review(), actor)
+    assert {row["patient_id"]: row["status"] for row in _read(db, "rounds", {"date": DAY})["items"][0]["visits"]} == {
+        first: "done", second: "cancelled"}
+
+
+def test_daily_warning_counts_each_active_round_once_even_when_detaching_its_last_member(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 2)
+    with homecare_store.transaction(db):
+        availability.set_tx(db, actor, {**availability.DEFAULTS, "daily_target": 1},
+                            expected_version=0, actor=actor)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="09:00")["record"]
+    first, last = made["visits"]
+
+    def warning_counts(answer):
+        return [w["count"] for w in answer["warnings"] if w["code"] == "over_daily_target"]
+
+    assert warning_counts(_read(db, "visit-move-preview", {"id": first["visit_id"]})) == []
+    for visit, time in ((first, "10:00"), (last, "11:00")):
+        # The first leaves a populated round. The last leaves just two standalone visits.
+        preview = _read(db, "visit-move-preview", {"id": visit["visit_id"], "start_time": time})
+        saved = _write(db, "visit.update", {"id": visit["visit_id"], "values": {"start_time": time},
+                                            "expected_version": visit["version"]}, actor)
+        assert warning_counts(preview) == warning_counts(saved) == [2]
+
+
 def test_a_child_whose_staff_or_time_no_longer_matches_leaves_the_round(db):
     actor = _staff(db)
     clerk = _staff(db, "合成 事務", ("core.clerk",), actor=actor)
@@ -329,6 +403,7 @@ def test_a_round_of_41_residents_is_one_stop_under_the_cap(db, tmp_path, monkeyp
     _round(db, actor, facility, unit, staff_id=actor)
     result, services = _plan(db, tmp_path, actor, {"合成市9-9": [[139.79, 35.69]]})
     assert len(result["stops"]) == 1 and result["stops"][0]["visits"] == 41
+    assert result["stops"][0]["patient_id"] is None
     homes = [_patient(db, actor, f"合成 自宅{n}", address=f"合成町{n}") for n in range(40)]
     for patient in homes:
         _write(db, "visit.create", {"values": {"patient_id": patient, "kind": KIND, "visit_date": DAY}}, actor)

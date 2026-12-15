@@ -17,6 +17,7 @@ import homecare_api
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_links as links
+import homecare_meetings as meetings
 import homecare_rounds as rounds
 import homecare_schedule as schedule
 import homecare_modules
@@ -139,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
         ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15), ("core", 16), ("core", 17), ("core", 18), ("core", 19), ("core", 20), ("core", 21), ("core", 22), ("core", 23), ("core", 24), ("core", 25), ("core", 26), ("core", 27), ("core", 28), ("core", 29), ("core", 30), ("core", 31), ("core", 32), ("core", 33), ("core", 34), ("core", 35),
-        ("pharmacy", 1), ("pharmacy", 2), ("pharmacy", 3), ("pharmacy", 4), ("pharmacy", 5), ("pharmacy", 6), ("pharmacy", 7), ("pharmacy", 8), ("pharmacy", 9), ("pharmacy", 10), ("pharmacy", 11), ("pharmacy", 12), ("pharmacy", 13)]
+        ("pharmacy", 1), ("pharmacy", 2), ("pharmacy", 3), ("pharmacy", 4), ("pharmacy", 5), ("pharmacy", 6), ("pharmacy", 7), ("pharmacy", 8), ("pharmacy", 9), ("pharmacy", 10), ("pharmacy", 11), ("pharmacy", 12), ("pharmacy", 13), ("pharmacy", 14), ("pharmacy", 15), ("pharmacy", 16), ("pharmacy", 17)]
     again.close()
 
 
@@ -480,10 +481,29 @@ def test_bulk_link_audit_subject_reads_the_ui_project_key():
     assert hc.mcs_subject("POST", "link.bulk", None, body, None) == (None, [11, 12])
 
 
+def test_suggestion_access_logs_each_room_once_and_stops_if_recording_fails(db, tmp_path):
+    from access_log import AccessLogError
+    result = {"items": [{"evidence": data} for data in ({"project_id": 11}, [], {"project_id": "11"}, {"project_id": 12})]}
+    assert hc.mcs_subject("GET", "suggestions", None, None, result) == (None, [11, 12])
+    assert hc.mcs_subject("GET", "suggestions", None, None, {"items": []}) is None
+    actor = first_staff(db)["staff_id"]
+    pid = patient(db, actor)["patient_id"]
+    links.link(db, pid, 11, actor=actor)
+    read = hc.room_posts_reader(db, tmp_path / "missing-snapshot.db", {11}, record_access=lambda project: False)
+    with pytest.raises(AccessLogError):
+        read(pid, "2026-01-08", "2026-01-09")
+
+
 def test_mcs_context_audit_subject_reads_the_returned_project_keys():
     import local_chat_homecare as hc
     result = {"projects": {"11": {"kind": "patient_room"}, 12: {"kind": "facility_group"}, "bad": {}}}
     assert hc.mcs_subject("GET", "mcs-context", None, None, result) == (None, [11, 12])
+
+
+def test_unlinked_cooperation_events_audit_subject_reads_the_scoped_project_keys():
+    import local_chat_homecare as hc
+    result = {"items": [{"project_id": 11}, {"project_id": "12"}, {"project_id": 11}]}
+    assert hc.mcs_subject("GET", "pharmacy/cooperation/events/unlinked", None, None, result) == (None, [11, 12])
 
 
 def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server, tmp_path, monkeypatch):
@@ -574,6 +594,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
                              mcs_patients=scope)["items"][0]["project_id"] == 11
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
+                    "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS)}
     assert homecare_api.error_body(records.InvalidFields(["phone"])) == {"error": "invalid_fields", "fields": ["phone"]}
@@ -684,7 +705,7 @@ def enroll_session(server, login="nurse@example.invalid", name="合成 薬剤師
 
 
 def resident_request(server, method, path, body=None, login="nurse@example.invalid", headers=None, serve_peer=True,
-                     cookie=None):
+                     cookie=None, response_headers=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
     obj.server, obj.path, obj.headers, obj.serve_peer = server, path, Message(), serve_peer
     data = b"" if body is None else json.dumps(body).encode()
@@ -703,6 +724,8 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
     obj.send_header = lambda *a: None
     obj.end_headers = lambda: None
     obj.do_POST() if method == "POST" else obj.do_GET()
+    if response_headers is not None and results and len(results[0]) >= 4:
+        response_headers.update(results[0][3])
     if results and len(results[0]) == 1:
         return results[0][0], obj.wfile.getvalue()
     return results[0][0], (results[0][1:] or (b"",))[0]
@@ -743,6 +766,58 @@ def test_the_sender_adds_answer_specific_headers_to_the_fixed_ones():
     assert any(row[0] == "Content-Security-Policy" for row in sent[1:])
 
 
+def test_private_viewer_requires_both_identities_and_denies_every_record_write(server, tmp_path):
+    """A staff session can open the snapshot but cannot change a record or queue an operation."""
+    server.tailnet_host, server.access_log_dir = TAILNET, tmp_path
+    server.read_only, server.viewer_login = True, "nurse@example.invalid"
+    assert resident_request(server, "GET", "/", login=None)[0] == 403
+    assert resident_request(server, "GET", "/", serve_peer=False)[0] == 403
+    assert resident_request(server, "GET", "/") == (403, chat.ENROLL_PAGE)
+    assert resident_request(server, "GET", "/api/session", login="other@example.invalid")[0] == 403
+    assert resident_request(server, "GET", "/enroll", login="other@example.invalid")[0] == 403
+    assert resident_request(server, "GET", "/api/patients")[0] == 403
+    for asset in ("/app.js", "/workspace.js", "/workspace.css"):
+        assert resident_request(server, "GET", asset)[0] == 403
+    cookie, _staff = enroll_session(server)
+    status, page = resident_request(server, "GET", "/", cookie=cookie)
+    assert status == 200
+    for asset in ("workspace.js", "workspace.css"):
+        assert asset.encode() in page
+        assert resident_request(server, "GET", "/" + asset, cookie=cookie)[0] == 200
+        assert resident_request(server, "GET", "/" + asset, login="other@example.invalid", cookie=cookie)[0] == 403
+    assert resident_request(server, "GET", "/", login="other@example.invalid", cookie=cookie)[0] == 403
+    status, data = resident_request(server, "GET", "/api/session", cookie=cookie)
+    session = json.loads(data)
+    assert status == 200 and session["resident"] is True and session["read_only"] is True
+    assert session["personal_viewer"] is True
+    assert session["homecare"] is False and session["stamps"] is False and session["routes"] is False
+    for endpoint in ["hc/file", "hc/staff", "hc/patients", "ops/system.status", "ops/receipt", "requests", "people"]:
+        assert resident_request(server, "GET", "/api/" + endpoint, cookie=cookie)[0] == 403
+    for endpoint in [*chat.REQUEST_OPS, "api/hc/staff.create", "api/hc/visit.create", "api/hc/stamp",
+                  "api/hc/file.upload", "api/hc/session.revoke_staff", "api/hc/future", "api/patients"]:
+        assert resident_request(server, "POST", "/" + endpoint, BODY, cookie=cookie)[0] == 403
+    assert resident_request(server, "POST", "/api/hc/session.signout", {}, cookie=cookie)[0] == 200
+    assert resident_request(server, "GET", "/", cookie=cookie)[0] == 403
+
+
+def test_resident_browser_can_reenroll_and_only_session_loss_signals_a_screen_lock(server):
+    server.tailnet_host = TAILNET
+    browser = [("Host", TAILNET), ("Accept", "text/html,application/xhtml+xml")]
+    assert resident_request(server, "GET", "/", headers=browser) == (403, chat.ENROLL_PAGE)
+    assert resident_request(server, "GET", "/", headers=browser, login=None) == (403, b"")
+    assert resident_request(server, "GET", "/", headers=browser, serve_peer=False) == (403, b"")
+    assert resident_request(server, "GET", "/") == (403, chat.UNREGISTERED)
+    for method, path in (("GET", "/api/generation"), ("GET", "/api/patients"), ("POST", "/api/hc/patient.update")):
+        headers = {}
+        assert resident_request(server, method, path, cookie="expired", response_headers=headers) == (403, chat.UNREGISTERED)
+        assert headers["X-MCS-Session"] == "required"
+    cookie, _ = enroll_session(server)
+    headers = {}
+    assert resident_request(server, "POST", "/api/hc/patient.update", {}, headers=[("Host", TAILNET)],
+                            cookie=cookie, response_headers=headers)[0] == 403
+    assert "X-MCS-Session" not in headers
+
+
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     server.tailnet_host = TAILNET
     assert resident_request(server, "GET", "/", login=None)[0] == 403  # no login: serve did not identify anyone
@@ -750,7 +825,8 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     # A Tailscale login alone — even a staff member's — never opens anything without a session cookie.
     assert resident_request(server, "GET", "/")[1] == chat.UNREGISTERED
     assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED
-    for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js"):
+    for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js",
+                 "/workspace.js", "/workspace.css"):
         assert resident_request(server, "GET", path)[0] == 403
     # Pre-authentication the session answer carries neither CSRF nor any record.
     status, data = resident_request(server, "GET", "/api/session")
@@ -819,7 +895,7 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query, homecare_path=None):
+    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]
@@ -1014,18 +1090,46 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
 
 def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
-    js = (chat.ASSETS / "homecare.js").read_text()
+    assert chat.FILES["clinical.js"][0] == "clinical.js"
+    assert chat.FILES["visit_memos.js"][0] == "visit_memos.js"
+    assert chat.FILES["series.js"][0] == "series.js"
+    assert chat.FILES["absences.js"][0] == "absences.js"
+    assert chat.FILES["coordination.js"][0] == "coordination.js"
+    assert chat.FILES["organizations.js"][0] == "organizations.js"
+    assert chat.FILES["relationships.js"][0] == "relationships.js"
+    assert chat.FILES["patient_files.js"][0] == "patient_files.js"
+    assert chat.FILES["patient_visits.js"][0] == "patient_visits.js"
+    assert chat.FILES["facility_residents.js"][0] == "facility_residents.js"
+    assert chat.FILES["facilities.js"][0] == "facilities.js"
+    assert chat.FILES["round_planner.js"][0] == "round_planner.js"
+    assert chat.FILES["staff.js"][0] == "staff.js"
+    assert chat.FILES["urgent.js"][0] == "urgent.js"
+    assert chat.FILES["suggestions.js"][0] == "suggestions.js"
+    assert chat.FILES["schedule_checks.js"][0] == "schedule_checks.js"
+    assert chat.FILES["office_status.js"][0] == "office_status.js"
+    assert chat.FILES["monthly_outputs.js"][0] == "monthly_outputs.js"
+    assert chat.FILES["recipient_output.js"][0] == "recipient_output.js"
+    assert chat.FILES["statistics.js"][0] == "statistics.js"
+    assert chat.FILES["meetings.js"][0] == "meetings.js"
+    assert chat.FILES["record_forms.js"][0] == "record_forms.js"
+    assert chat.FILES["schedule.js"][0] == "schedule.js"
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
     assert '"X-MCS-CSRF"' in kit and 'credentials: "same-origin"' in kit and 'credentials: "omit"' not in kit + js
     assert "csrfPost(" in js
-    # the binary upload is the one place raw fetch is allowed, and it must carry the same two protections
-    assert js.count("fetch(") == 1 and "X-MCS-CSRF" in js and 'credentials: "same-origin"' in js
+    # Binary uploads also use the shared protected POST. Only that helper may issue a request.
+    assert "fetch(" not in js and 'const upload = op === "file.upload"' in js and "{binary: upload}" in js
+    assert kit.count("fetch(") == 1 and "fetch(workspaceRequest(route)" in kit
+    assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
+    assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    module_js = (chat.ASSETS / chat.FILES["pharmacy.js"][0]).read_text()
-    assert "innerHTML" not in module_js and "fetch(" not in module_js, "module screens post through the core's hcPost"
-    assert "pharmacy.js" in (chat.ASSETS / "index.html").read_text()
+    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy.js")
+    for name in pharmacy_scripts:
+        assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
+        module_js = (chat.ASSETS / name).read_text()
+        assert not any(token in module_js for token in ("innerHTML", "fetch(", "sessionStorage", "localStorage")), name
 
 
 def visit_values(patient_id, **values):
@@ -1088,6 +1192,28 @@ def test_days_count_a_week_of_visits_by_status_in_one_read(db, monkeypatch):
                 {"from": "9999-12-30"}):  # a week running past the last representable day
         with pytest.raises(ValueError, match="bad_request"):
             homecare_api.read(db, "days", bad, registry=REGISTRY, mcs_patients=lambda: [])
+
+
+def test_week_counts_follow_the_patient_scope_including_an_empty_scope(db):
+    actor = first_staff(db)["staff_id"]
+    day = visits.site_today()
+    ids = [patient(db, actor, name=name)["patient_id"] for name in ("合成 一", "合成 二", "合成 三")]
+    for i, status in ((0, "planned"), (1, "planned"), (1, "done"), (2, "cancelled")):
+        visits.create(db, REGISTRY, visit_values(ids[i], visit_date=day, status=status, staff_id=actor), actor=actor)
+    with db:
+        for target in ids[:2]:
+            db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
+                       (target, actor, "pharmacy.primary_pharmacist", actor))
+
+    def first_day(scope, **kwargs):
+        params = {"from": day, "scope": scope, **kwargs}
+        return homecare_api.read(db, "days", params, registry=REGISTRY, mcs_patients=lambda: [])["days"][0]
+
+    assert first_day("home") == {"date": day, "planned": 2, "done": 1, "cancelled": 1}
+    assert first_day("mine", actor=str(actor)) == {"date": day, "planned": 2, "done": 1, "cancelled": 0}
+    assert first_day("facility:1") == {"date": day, "planned": 0, "done": 0, "cancelled": 0}
+    with pytest.raises(ValueError, match="actor_required"):
+        first_day("mine")
 
 
 def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monkeypatch):
@@ -1320,6 +1446,30 @@ class FakeServices:
             for n, job in enumerate(jobs, 1)] + [{"type": "end"}]}]}
 
 
+def test_route_filters_the_patient_scope_before_any_address_leaves(db):
+    actor = first_staff(db)["staff_id"]
+    settings = SimpleNamespace(origin="合成市1-1", key="synthetic", depart=9 * 3600)
+    fake = FakeServices({address: [[139.7, 35.6]] for address in ("合成市1-1", "合成市2-2", "合成市3-3")})
+    first = patient(db, actor, name="合成 一", address="合成市2-2")["patient_id"]
+    second = patient(db, actor, name="合成 二", address="合成市3-3")["patient_id"]
+    visit = visits.create(db, REGISTRY, visit_values(first), actor=actor)
+    visits.create(db, REGISTRY, visit_values(second), actor=actor)
+
+    def plan(scope):
+        return route.plan(db, settings, "2026-11-24", actor=actor, patient_scope=scope, fetch=fake)
+
+    with pytest.raises(ValueError, match="bad_scope"):
+        plan("unknown")
+    assert plan("mine")["stops"] == [] and fake.sent == []
+    with db:
+        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
+                   (first, actor, "pharmacy.primary_pharmacist", actor))
+    assert [stop["visit_id"] for stop in plan("mine")["stops"]] == [visit["visit_id"]]
+    assert [parse_qs(urlsplit(r.full_url).query)["q"][0] for r in fake.sent
+            if r.full_url.startswith(route.GEOCODE_URL)] == ["合成市1-1", "合成市2-2"]
+    assert len(json.loads(fake.sent[-1].data)["jobs"]) == 1
+
+
 def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(db, tmp_path):
     me = first_staff(db)
     settings_path = tmp_path / "route.json"
@@ -1350,10 +1500,12 @@ def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(
     assert [tuple(row) for row in asked] == [
         (me["staff_id"], me["staff_id"], None, json.dumps({"date": "2026-11-24", "visits": 5}, sort_keys=True))]
     assert [stop["visit_id"] for stop in result["stops"]] == [ids[1], ids[0]]
+    assert [stop["patient_id"] for stop in result["stops"]] == [two["patient_id"], one["patient_id"]]
     assert [stop["arrival"] for stop in result["stops"]] == ["09:10", "09:45"]  # waits for the 10:00 window
     # No address, or an address matching places far apart, is never guessed; an 08:00 booking cannot be met.
     assert result["unlocated"] == [ids[2], ids[4]] and result["unscheduled"] == [ids[3]]
     optimised = json.loads([r for r in fake.sent if r.full_url == route.OPTIMIZE_URL][0].data)
+    assert all(set(job) <= {"id", "location", "service", "time_windows"} for job in optimised["jobs"])
     assert [job["id"] for job in optimised["jobs"]] == [1, 2, 3]  # positions, not ledger visit IDs
     assert [job.get("time_windows") for job in optimised["jobs"]] == [  # the day's order: 08:00, 10:00, untimed
         [[7 * 3600 + 45 * 60, 8 * 3600 + 15 * 60]], [[9 * 3600 + 45 * 60, 10 * 3600 + 15 * 60]], None]
@@ -1679,6 +1831,15 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403
 
 
+def test_visit_proposal_keeps_all_filters_without_expanding_other_queries():
+    query = "day=2027-01-18&depart_time=10%3A30&staff=2&kind=pharmacy.home_visit&patients=1,3&scope=facility%3A1&actor=1"
+    parsed = chat.hc._read_params("visit-proposal", query)
+    assert (parsed["scope"], parsed["depart_time"], parsed["patients"]) == ("facility:1", "10:30", "1,3")
+    for endpoint, extra in (("patients", ""), ("visit-proposal", "&staff=5"), ("visit-proposal", "&mystery=a")):
+        with pytest.raises(ValueError):
+            chat.hc._read_params(endpoint, query + extra)
+
+
 def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeypatch):
     """The resident server may start for enrollment while every MCS read still fails closed."""
     created = {}
@@ -1759,6 +1920,12 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     assert unit["projects"] == frozenset({103}) and unit["unlinked"] == 1
     facility = homecare_scope.scope_projects(db, "facility:1", mcs_projects={103})
     assert facility["patients"] == frozenset({resident["patient_id"], ending["patient_id"]})
+    selected = homecare_api.read(db, "patients", {"scope": "unit:2", "q": "入居"},
+                                 registry=REGISTRY, mcs_patients=lambda: [])
+    assert {row["patient_id"] for row in selected["items"]} == facility["patients"]
+    empty = homecare_api.read(db, "patients", {"scope": "home", "q": "入居終了予定"},
+                              registry=REGISTRY, mcs_patients=lambda: [])
+    assert empty["items"] == []
     import homecare_facilities
     assert homecare_facilities.list_facilities(db)[0]["residents"] == 2
     home_scope = homecare_scope.scope_projects(db, "home", mcs_projects={101, 102, 103})

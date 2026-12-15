@@ -1191,7 +1191,7 @@ def test_alert_text_is_japanese_with_jst_times():
                      "・収集または収集後の処理でエラーがありました",
                      "　→ 次回の収集で再試行されます。続く場合は data/mcs.log を確認",
                      "・送信待ちの通知があります",
-                     "　→ python3 mcs/ops/mcs_setup.py doctor で現在の待ち理由を確認。記録だけでは再送可否を判断できません",
+                     "　→ ~/.local/bin/mcs doctor で現在の待ち理由を確認。記録だけでは再送可否を判断できません",
                      "全監視項目の最終正常 01-01 09:00 / 最新記録 01-01 10:00（JST）",
                      "照会コード: MCS-HLT-STAGE-ERRORS,MCS-HLT-NOTIFICATION-PENDING",
                      "コード: degraded stage_errors,notification_pending"]
@@ -1302,9 +1302,11 @@ def test_query_codes_come_only_from_whitelisted_reasons():
 
 def test_cloud_resume_and_doctor_guidance_are_complete_existing_commands():
     text = "\n".join(health_alert_text._reason_rows({}, ["cloud_llm_auth_error"]))
-    assert "python3 mcs/ops/mcs_setup.py cloud-llm resume --confirm-human --reason '確認理由'" in text
+    assert "~/.local/bin/mcs cloud-llm resume --help" in text
+    assert "--confirm-human" in text and "--reason" in text and "実際の理由" in text
+    assert "resume --confirm-human" not in text and "--reason '確認理由'" not in text
     pending = "\n".join(health_alert_text._reason_rows({}, ["notification_pending"]))
-    assert "python3 mcs/ops/mcs_setup.py doctor" in pending
+    assert "~/.local/bin/mcs doctor" in pending
 
 
 @pytest.mark.parametrize(("platform", "present", "absent"), [

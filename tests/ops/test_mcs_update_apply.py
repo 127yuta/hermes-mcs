@@ -51,7 +51,7 @@ def test_apply_persists_adapter_restart_decision_before_restarting_gateway(
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
     restarts = []
 
-    def restart(cfg):
+    def restart(cfg, **_):
         saved = updater.journal_store.load_state(updater.STATE_PATH)
         assert saved["applying"] is None
         assert saved["applied"][-1]["plugin_changed"] is True
@@ -329,7 +329,7 @@ def test_failed_bail_rollback_is_not_finished_as_pre_merge(
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c: None)
+    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
 
     def post_merge(_sha, *, run_lock_fd):

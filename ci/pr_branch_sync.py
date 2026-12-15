@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -45,6 +46,9 @@ from agent_control import same_repository  # ci/ is this script's import root
 MARKER = "<!-- main-sync:update-branch -->"
 SYNC_PRIORITY_LABEL = "main-sync:priority"
 MAX_PRIORITY_PRS = 2
+RELEASE_VERSION = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+AUTO_PRIORITY_MIN_VERSION = (1, 5, 0)
+AUTO_PRIORITY_STOP = frozenset({"main-sync:hold", "要オーナー対応", "失敗:CI基盤", "失敗:利用枠", "失敗:不明"})
 # Workflows started on the merged head, with their inputs. release-notes.yml
 # checks change records on pull_request only; its pr_check runs that check
 # (and nothing that writes) on the branch.
@@ -82,6 +86,36 @@ def failure_body(base: str, base_sha: str, message: str) -> str:
 
 def success_body(base: str, base_sha: str) -> str:
     return f"{MARKER}\n{base}（`{base_sha[:7]}`）を自動で取り込みました。前回の取り込み失敗は解消しています。"
+
+
+def _label_names(pr: dict) -> set[str]:
+    """Return labels on the observed pull request."""
+    return {label["name"] for label in pr.get("labels", [])}
+
+
+def _priority_selection(prs: list[dict]) -> tuple[list[dict], bool]:
+    """Keep explicit priorities, or choose one unambiguous oldest full-CI release."""
+    ready = [pr for pr in prs if same_repository(pr) and not pr.get("draft")]
+    manual = sorted((pr for pr in ready if SYNC_PRIORITY_LABEL in _label_names(pr)),
+                    key=lambda pr: pr["number"])
+    if manual:
+        return manual[:MAX_PRIORITY_PRS], False
+    releases = []
+    for pr in ready:
+        labels = _label_names(pr)
+        if not {"release", "full-ci"} <= labels:
+            continue
+        versions = [tuple(map(int, match.groups())) for label in labels
+                    if (match := RELEASE_VERSION.fullmatch(label))]
+        if len(versions) == 1 and versions[0] >= AUTO_PRIORITY_MIN_VERSION:
+            releases.append((versions[0], pr))
+    if not releases:
+        return [], False
+    oldest = min(version for version, _ in releases)
+    first = [pr for version, pr in releases if version == oldest]
+    if len(first) != 1 or _label_names(first[0]) & AUTO_PRIORITY_STOP:
+        return [], False
+    return first, True
 
 
 class Sync:
@@ -213,11 +247,21 @@ class Sync:
         errors = 0
         candidates = self.open_prs()
         if not cancel_only:
-            eligible = [pr for pr in candidates if same_repository(pr) and not pr.get("draft")
-                        and any(label.get("name") == SYNC_PRIORITY_LABEL for label in pr.get("labels", []))]
-            # Stable order: main updates should not move a recently refreshed PR to the front.
-            candidates = sorted(eligible, key=lambda pr: pr["number"])[:MAX_PRIORITY_PRS]
-            print(f"main-sync: selected {len(candidates)} of {len(eligible)} priority PRs")
+            candidates, needs_label = _priority_selection(candidates)
+            if needs_label:
+                try:
+                    # Re-read before adding the label in case an owner selected a PR
+                    # or the original release candidate closed during the first read.
+                    candidates, needs_label = _priority_selection(self.open_prs())
+                    if needs_label:
+                        number = candidates[0]["number"]
+                        self.api("-X", "POST", f"repos/{self.repo}/issues/{number}/labels",
+                                 "-f", f"labels[]={SYNC_PRIORITY_LABEL}")
+                        print(f"main-sync: auto-prioritized PR #{number}")
+                except GitHubError as exc:
+                    print(f"main-sync: priority label not applied: {exc}", file=sys.stderr)
+                    return 1
+            print(f"main-sync: selected {len(candidates)} priority PR(s)")
         for pr in candidates:
             try:
                 if cancel_only:

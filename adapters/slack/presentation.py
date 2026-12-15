@@ -69,7 +69,7 @@ def _provider_context(states, prefix=None, visible=None, sequence=None, *, compa
 
 def _compact_header_context(header, quiet=False, display_version=None):
     """The sealed compact header as context blocks: the Jev logo image
-    plus the local 💻 mark. The frozen 👤 context stays inside the text
+    plus the local 💻 mark. The sealed 💬/👤 progress stays inside the text
     prefix, split into plain context blocks when it overflows."""
     from processing_route import compact_header_view
     view = compact_header_view(header, quiet, display_version)
@@ -188,11 +188,17 @@ def _post_buttons(parts) -> dict:
     """container index -> Block Kit button for runner-minted per-post
     actions (parts["slack"]["post_actions"], validated by spec)."""
     own = parts.get("slack") or {}
+    if not own.get("post_actions"):
+        return {}
+    posts = (i for i, block in enumerate(parts["containers"])
+             if block["type"] == "text" and block.get("rule"))
+    positions = {at: n for n, at in enumerate(posts, 1)}
     return {a["at"]: {"type": "button",
+                      "accessibility_label": f"薬剤。このカードの{positions[a['at']]}件目の投稿。自分だけに表示",
                       "text": {"type": "plain_text", "text": a["button"]["label"]},
                       "action_id": "mcs:a:" + a["button"]["token"],
                       "value": a["button"]["token"]}
-            for a in own.get("post_actions") or []}
+            for a in own["post_actions"]}
 
 def summary_blocks(text: str) -> list:
     """One まとめ配信 message as Block Kit: the title as a header, the counts and the posts as the
@@ -293,7 +299,7 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
         if (card_kind == "thread" and version in (2, 3, 4) and item.get("provider_scope") == "header"
                 and kind == "text"):
             display = parts.get('processing_display_version')
-            if display in (3, 4) or (version == 4 and display in (1, 2)):
+            if display in (3, 4, 5) or (version == 4 and display in (1, 2)):
                 # One compact path for every transport (processing_route).
                 from processing_route import quiet_header
                 blocks.extend(_compact_header_context(item, quiet_header(parts), display))

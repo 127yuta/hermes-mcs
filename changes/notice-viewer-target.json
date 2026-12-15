@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "通知から固定URLを開いたときに、登録後も対象の投稿を表示",
+  "summary": "通知の「画面で開く」を有効にした場合、Tailscale専用IPに直接接続する画面では、固定URLと同じ8443番を使います。閲覧専用画面で登録コードを入力すると、閲覧範囲を確認してから通知の投稿を開きます。",
+  "upgrade": "更新後に届く通知から接続先が変わります。すでに届いたリンクが開けない場合は、固定URLを開いて投稿を検索してください。",
+  "details": [
+    "従来のTailscale Serveの接続先は変わりません。通知にリンクを付ける既定の設定、通知先、閲覧範囲、職員の登録条件も変わりません。",
+    "通知の識別子が不正な場合はリンクを作りません。登録後に引き継ぐのは、形式が正しい確認項目の識別子だけです。"
+  ],
+  "refs": [
+    "mcs/notify/notify_local_link.py",
+    "mcs/views/local_chat/enroll.html",
+    "tests/notify/test_alert_view.py",
+    "tests/notify/test_notify_card_footer.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

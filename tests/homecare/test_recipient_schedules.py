@@ -24,6 +24,82 @@ def _month():
     return homecare_visits.site_today()[:7]
 
 
+def test_preview_binds_shown_schedule_recipient_and_handover_version(world):
+    import homecare_api
+    from local_chat_homecare import _read_params
+
+    db, actor, pid = world
+    day = homecare_visits.site_today()
+    target = {"recipient_type": "patient", "recipient_id": pid, "month": day[:7], "scope": "home"}
+    query = f"preview=1&scope=home&actor={actor}&month={day[:7]}&recipient_type=patient&recipient_id={pid}"
+
+    def preview():
+        return homecare_api.read(db, "recipient-schedule", _read_params("recipient-schedule", query),
+                                 registry=REGISTRY, mcs_patients=list)
+
+    def write(op, view, **args):
+        return homecare_api.write(db, op, {"actor": actor, "scope": "home", "expected_preview": view["revision"], **args},
+                                  registry=REGISTRY, allowed=None, mcs_patients=list)
+
+    visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                                  "visit_date": day, "start_time": "09:00", "status": "planned"}, actor=actor)
+    first = preview()
+    assert first["issued_at"] is None and first["handovers"] == []
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
+    homecare_visits.update(db, REGISTRY, visit["visit_id"], {"start_time": "10:00"},
+                           expected_version=visit["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        write("recipient-schedule.issue", first, **target)  # Same time band, different exact time.
+    second = preview()
+    homecare_records.update(db, "patient", pid, {"name": "合成 改名後"}, expected_version=1, actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict):
+        write("recipient-schedule.issue", second, **target)
+    assert not db.execute("SELECT 1 FROM output_events").fetchone()
+    third = preview()
+    write("recipient-schedule.issue", third, **target)
+    with pytest.raises(homecare_store.Conflict):
+        write("recipient-schedule.issue", third, **target)
+    values = {"recipient_type": "patient", "recipient_id": pid, "month": day[:7],
+              "method": "board", "handed_on": day, "note": "合成メモ"}
+    before = preview()
+    entry = write("handover.record", before, values=values)["record"]
+    with pytest.raises(homecare_store.Conflict):
+        write("handover.record", before, values=values)
+    now = preview()
+    assert now["handovers"][0]["method"] == "board" and "note" not in now["handovers"][0]
+    write("handover.reverse", now, id=entry["handover_id"])
+    assert preview()["handovers"][0]["reversed"]
+    assert db.execute("SELECT count(*) FROM schedule_handovers").fetchone()[0] == 2
+    with pytest.raises(ValueError):
+        _read_params("recipient-schedule", query.replace("scope=home", "unknown=home"))
+
+
+def test_organization_preview_excludes_future_links_and_counts_each_visit_once(world):
+    import datetime
+    import homecare_organizations as organizations
+
+    db, actor, pid = world
+    date = homecare_visits.site_today()
+    tomorrow = (datetime.date.fromisoformat(date) + datetime.timedelta(days=1)).isoformat()
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)
+
+    def link(role, start):
+        with homecare_store.transaction(db):
+            organizations.link_tx(db, {"patient_id": pid, "organization_id": org["organization_id"],
+                                        "relation": role, "started_on": start}, actor=actor)
+
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": date, "start_time": "10:00", "status": "planned"}, actor=actor)
+    link("physician", tomorrow)
+    args = (db, REGISTRY, "organization", org["organization_id"], date[:7])
+    assert recipient_schedules.rows(*args) == []
+    link("caremanager", date)
+    link("other", date)
+    assert len(recipient_schedules.rows(*args)) == 1
+    with pytest.raises(homecare_store.Conflict):
+        recipient_schedules.preview(*args, scope="home", actor=actor)
+
+
 def test_patient_schedule(world):
     db, actor, pid = world
     month = _month()

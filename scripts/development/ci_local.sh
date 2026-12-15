@@ -221,8 +221,8 @@ job_pytest_linux() {
     # another (2 shard processes at a time) and keep their reports for lint-test
     export RUNNER_TEMP="$out/pytest-linux"
     mkdir -p "$RUNNER_TEMP"
-    MCS_CI_SLICES=4 MCS_CI_PER_SLICE=2 failed=0
-    for MCS_CI_SLICE in 1 2 3 4; do
+    MCS_CI_SLICES=7 MCS_CI_PER_SLICE=2 failed=0
+    for MCS_CI_SLICE in 1 2 3 4 5 6 7; do
         MCS_CI_SKIP_PERF=1 python3 ci/run_pytest_groups.py linux --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE" || failed=1
     done
     # the perf-marked tests run serially after the slices (local runs are
@@ -238,7 +238,7 @@ job_pytest_linux() {
 job_lint_test() {
     # gate: ci/ci_gate.py judges the needed jobs in CI (this runner's job rows do
     # here); the slices' shard reports must cover the collection exactly once
-    MCS_CI_REPORTS="$out/pytest-linux" MCS_CI_SLICES=4 MCS_CI_PER_SLICE=2
+    MCS_CI_REPORTS="$out/pytest-linux" MCS_CI_SLICES=7 MCS_CI_PER_SLICE=2
     python3 ci/run_pytest_groups.py linux --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
 }
 job_hygiene() {
@@ -266,6 +266,9 @@ job_hygiene() {
     shellcheck install.sh scripts/*.sh scripts/development/*.sh scripts/evaluation/*.sh deployment/scripts/*.sh deployment/install/*.sh
     grep -q "kind: standalone" hermes_plugin/plugin.yaml
     grep -q "register" hermes_plugin/__init__.py
+    BASE_REF=main
+    base=$(git merge-base HEAD "origin/$BASE_REF")
+    python3 ci/meaning_contract_gate.py "$base"
 }
 job_standalone_sdk() {
     PATH="$(shim standalone "$standalone_python"):$PATH"

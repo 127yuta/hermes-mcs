@@ -19,13 +19,18 @@ from adapters.sdc.storage import Store  # noqa: E402
 
 
 def main(argv=None):
-    ap = JapaneseArgumentParser(prog='mcs inventory', description=__doc__)
+    ap = JapaneseArgumentParser(
+        prog="mcs inventory",
+        description="公開パッケージの構成情報をCSDCへ送るかを選びます。\n"
+                    "status   このMacの許可状態と直近の結果を表示\n"
+                    "enable   --public-package で公開名を指定し、確認して許可\n"
+                    "disable  構成情報の新規採取と送信を停止（通常の状態監視は継続）")
     ap.add_argument('command', choices=('enable', 'status', 'disable'))
     ap.add_argument('--public-package', action='append', default=[], help='公開であることを確認したPyPIパッケージ名（複数指定可）')
     ap.add_argument('--lock-package', action='append', default=None, help='許可済みパッケージの固定版 name==version（複数指定可）')
     args = ap.parse_args(argv)
     if args.command != 'enable' and (args.public_package or args.lock_package is not None):
-        ap.error('パッケージの指定はenableでのみ使えます')
+        ap.guidance_error('パッケージを指定できるのは mcs inventory enable のときだけです。')
     try:
         cfg = mcs_util.load_config()
         selected_mode = mcs_runtime.mode(cfg) if args.command == 'enable' else None

@@ -214,12 +214,12 @@ def budget_command(args):
         if changes:
             cfg, cloud_errors = config_edit.apply(changes, defaults, origin="cloud_llm_budget")
             if cloud_errors:
-                print("設定に誤りがあるため予算を保存していません。mcs_setup.py check で確認してください")
+                print("設定に誤りがあるため予算を保存していません。mcs setup check で確認してください")
                 return 1
         else:
             from mcs_config import validate_config
             if validate_config(cfg)[0]:
-                print("設定に誤りがあるため予算を表示していません。mcs_setup.py check で確認してください")
+                print("設定に誤りがあるため予算を表示していません。mcs setup check で確認してください")
                 return 1
     except config_edit.ConfigConflict:
         print("予算: ほかの設定保存と競合したため変更していません。設定を再確認して再試行してください")
@@ -228,11 +228,11 @@ def budget_command(args):
         print("予算: 設定ファイルがないため変更していません（先に mcs_setup.py init で設定してください）")
         return 1
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        print("予算: 設定ファイルを読み取れないため変更していません。mcs_setup.py check で確認してください")
+        print("予算: 設定ファイルを読み取れないため変更していません。mcs setup check で確認してください")
         return 1
     settings, errors = policy.cloud_config(cfg)
     if errors:
-        print("設定に誤りがあるため予算を表示していません。mcs_setup.py check で確認してください")
+        print("設定に誤りがあるため予算を表示していません。mcs setup check で確認してください")
         return 1
     blocker_settings = policy.cloud_config(cfg, key_present=True)[0]
     print(json.dumps({"daily_cost_limit_usd": settings["daily_cost_limit_usd"],

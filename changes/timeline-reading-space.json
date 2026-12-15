@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "最新投稿の先頭と、いま読んでいる位置を保ちます",
+  "summary": "短い画面や拡大表示では、患者名を残して背景情報と本文を縦にスクロールできます。タイムラインを開いた直後や「最新の投稿へ」で、長い投稿の冒頭が画面外に隠れないようにしました。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "見出しが増えた後も、過去の投稿や選んだ背景情報を読んでいる位置を保ちます。詳細の「返信へ」「閉じる」を患者名と重ならない位置に配置しました。",
+    "左右の矢印で、隠れたタブを選択せずに表示できます。タブの表示幅が足りないときは一覧から直接選べます。拡大表示ではメニュー名を折り返します。",
+    "投稿の要約と原文の内容、未取得の表示、取得範囲、通知、既読の扱い、認証や承認の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/style.css",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

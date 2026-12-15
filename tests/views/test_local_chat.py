@@ -1,5 +1,6 @@
 """Synthetic-only patient chat scope, snapshot, cursor and HTTP privacy contracts."""
 from email.message import Message
+import gzip
 import hashlib
 from io import BytesIO
 import json
@@ -84,6 +85,11 @@ def test_patients_scope_and_fold(snapshot):
         assert [item["project_id"] for item in got["items"]] == [1]
         assert "非対象" not in json.dumps(got, ensure_ascii=False)
         assert local_chat_view.patients(view, set())["items"] == []
+        for sort in ("activity", "waiting"):
+            match = local_chat_view.patients(view, None, query="合成 １", sort=sort)
+            assert [item["project_id"] for item in match["items"]] == [1]
+            assert not local_chat_view.patients(view, {2}, query="１", sort=sort)["items"]
+            assert not local_chat_view.patients(view, None, query="１１", sort=sort)["items"]
         assert len(local_chat_view.patients(view, None)["items"]) == 2
     finally:
         view.close()
@@ -311,7 +317,9 @@ def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
 
 
 def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(snapshot):
-    tiered = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
+    row = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
+    assert row["body_text"].endswith("体温は37.1℃。看護師へ連絡。")
+    tiered = row["summary_lines"]
     assert tiered == ["自由文概要", "📌 看護師へ連絡", "🌡 測定: 体温 37.1℃"]
     zones = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_zones"]
     assert [(zone["key"], [item["text"] for item in zone["items"]]) for zone in zones] == [
@@ -400,8 +408,9 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     seen = []
     def fake_response(snapshot, allowed, route, query, **_ignored):
         seen.append((route, allowed))
-        assert allowed == {-1} if not resolved["projects"] else allowed == {1}
-        if route == "followups":
+        assert allowed == set(resolved["projects"]) & {1}
+        assert _ignored["patient_ids"] == {7}
+        if route in ("followups", "board", "people"):
             return {"items": [{"project_id": 1}], "not_counted": [], "next_cursor": None}
         return {"items": [{"id": 1, "total": 1, "sections": [
             {"key": "pharmacy", "entries": [{"project_id": 1}]}]}], "next_cursor": None}
@@ -412,19 +421,38 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
         def close(self):
             pass
     monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: FakeDb())
-    for route in ("followups", "summaries"):
+    for route in ("followups", "summaries", "board", "people"):
         obj, result = handler(f"/synthetic-capability/api/{route}?scope=home")
         obj.server.homecare = "synthetic-homecare.db"
         obj.server.homecare_registry = object()
         obj.do_GET()
         assert result[0][0] == 200
-    assert seen == [("followups", {1}), ("summaries", {1})]
+    assert seen == [("followups", {1}), ("summaries", {1}), ("board", {1}), ("people", {1})]
     resolved["projects"] = []
     obj, result = handler("/synthetic-capability/api/followups?scope=home")
     obj.server.homecare = "synthetic-homecare.db"
     obj.server.homecare_registry = object()
     obj.do_GET()
-    assert result[0][0] == 200 and seen[-1] == ("followups", {-1})
+    assert result[0][0] == 200 and seen[-1] == ("followups", set())
+
+
+@pytest.mark.parametrize("projects", [[], [2]])
+def test_empty_ledger_intersection_reads_no_rooms(snapshot, monkeypatch, projects):
+    # Exercise the real SQL scope, including follow-up counts and incomplete rooms.
+    obj, _ = handler("/synthetic-capability/")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    monkeypatch.setattr(chat.homecare_api, "read", lambda *a, **kw: {"projects": projects, "patients": []})
+    monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: SimpleNamespace(close=lambda: None))
+    obj.user = None
+    for route in ("patients", "followups"):
+        query = "scope=home"
+        allowed, patient_ids = obj._read_scope(route, query, {1})
+        assert allowed == set() and patient_ids == set()
+        reply = chat.response(snapshot, allowed, route, query)
+        assert reply["items"] == [] and reply["next_cursor"] is None
+        if route == "followups":
+            assert reply["not_counted"] == [] and reply["counts"] == {}
 
 
 def test_manual_actor_does_not_block_place_scopes_or_authorize_mine(monkeypatch):
@@ -561,19 +589,55 @@ def test_cli_requires_explicit_valid_scope(args):
     assert error.value.code == 2
 
 
-def test_workspace_identifies_itself_and_explains_current_recommendation(capsys):
+def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
     with pytest.raises(SystemExit) as result:
         chat.main(["--help"])
     assert result.value.code == 0
     help_text = "".join(capsys.readouterr().out.split())
-    assert "MCS訪問薬剤管理" in help_text and "現時点では利用を推奨していません。" in help_text
+    assert "MCS訪問薬剤管理" in help_text and "--project" in help_text and "--all-patients" in help_text
+    assert "利用を推奨" not in help_text
+    page = (Path(chat.__file__).resolve().parents[1] / "views" / "local_chat" / "index.html").read_text()
+    assert "<title>MCS 訪問薬剤管理</title>" in page and "利用を推奨" not in page
 
 
-_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "operations.js", "pharmacy.js", "summary.js")
+_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
+                 "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "homecare.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy.js", "summary.js")
+
+
+def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
+    assets = chat.local_chat_assets
+    html, mime, headers = assets.content("", True, [])
+    assert html.count(b"<script ") == html.count(b"<link ") == 1
+    assert b'<script src="workspace.js" defer></script>' in html
+    assert b'<link rel="stylesheet" href="workspace.css">' in html
+    assert mime.startswith("text/html") and ("Vary", "Accept-Encoding") in headers
+    js, mime, _ = assets.content("workspace.js", True, [])
+    assert mime.startswith("text/javascript")
+    assert js == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in _SCRIPT_ORDER)
+    css, mime, _ = assets.content("workspace.css", True, [])
+    assert mime.startswith("text/css")
+    assert css == b"\n".join((chat.ASSETS / name).read_bytes() for name in ("style.css", "mcs.css", "homecare.css"))
+    assert assets.content("", False, ["gzip"])[0] == (chat.ASSETS / "index.html").read_bytes()
+    assert assets.content("app.js", True, ["gzip"])[0] == (chat.ASSETS / "app.js").read_bytes()
+
+
+@pytest.mark.parametrize("route", ["", "workspace.js", "workspace.css"])
+def test_resident_compression_is_confined_to_static_files_and_preserves_bytes(route):
+    content = chat.local_chat_assets.content
+    identity, mime, headers = content(route, True, [])
+    for encodings in (["identity"], ["br, gzip;q=0"], ["x-gzip"], [""]):
+        assert content(route, True, encodings) == (identity, mime, headers)
+    for encodings in (["gzip, deflate, br"], ["br", "GZip"]):
+        compressed, kind, extra = content(route, True, encodings)
+        assert gzip.decompress(compressed) == identity and kind == mime
+        assert ("Content-Encoding", "gzip") in extra and ("Vary", "Accept-Encoding") in extra
+    for path in ("../config.json", "enroll.html", "api/session", "api/patients"):
+        with pytest.raises(KeyError):
+            content(path, True, ["gzip"])
 
 
 def test_page_loads_scripts_in_dependency_order():
-    """boot.js starts the page, so every file it calls must load before it."""
+    """The controls are wired before the session starts, and all screens register before DOMContentLoaded."""
     html = (chat.ASSETS / "index.html").read_text()
     assert tuple(re.findall(r'<script src="([^"]+)" defer></script>', html)) == _SCRIPT_ORDER
     assert all(name in {asset for asset, _ in chat.FILES.values()} for name in _SCRIPT_ORDER)
@@ -583,7 +647,7 @@ def test_browser_dom_contracts():
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
-    for names in (tuple(name for name in _SCRIPT_ORDER if name != "pharmacy.js"), _SCRIPT_ORDER):
+    for names in (tuple(name for name in _SCRIPT_ORDER if not name.startswith("pharmacy")), _SCRIPT_ORDER):
         subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
                         *(str(chat.ASSETS / name) for name in names)],
                        check=True, capture_output=True, text=True,
@@ -896,6 +960,29 @@ def test_summary_screen_lists_records_newest_first_within_the_staff_scope(tmp_pa
     for query in ("cursor=abc", "project=1", "q=合成", "message=10"):
         with pytest.raises(ValueError, match="bad_arguments"):
             chat.response(snapshot, {1}, "summaries", query)
+
+
+def test_morning_rows_share_the_reasons_on_chat_and_screen_and_respect_scope(monkeypatch):
+    import periodic_summary_view
+    from notify_periodic_summary import brief_rows
+    from types import SimpleNamespace
+
+    brief = {"visits": [{"project_id": 1, "visit_time": "09:30",
+                        "flags": ["late_task", "recent_post"], "counts": {"late": 2}}],
+             "late_projects": [1], "urgent_projects": [2], "addressed_projects": [1, 3],
+             "ocr_unacknowledged": 4, "ocr_state": "partial"}
+    all_rows = list(brief_rows(brief))
+    assert [row["project_id"] for row in all_rows] == [1, 2, 3]
+    assert all_rows[0]["reason"] == "期限切れタスク 2件・自分宛返信記録なし・直近の投稿あり"
+    assert all_rows[1]["reason"] == "緊急" and all_rows[2]["addressed"]
+    opened = []
+    monkeypatch.setattr(periodic_summary_view, "project_display_name", lambda _db, pid: opened.append(pid))
+    item = periodic_summary_view._item(SimpleNamespace(db=None), 5, {"morning_brief": brief}, {1, 3})
+    assert opened == [1, 3] and item["outside_scope"] == 1
+    assert periodic_summary_view.listed_projects({"items": [item]}) == [1, 3]
+    morning = item["morning_brief"]
+    assert morning["rows"][0]["reason"] == all_rows[0]["reason"]
+    assert morning["ocr_partial"] and morning["counts"]["ocr_unacknowledged"] == 4
 
 
 def test_summary_screen_follows_the_configured_switch(monkeypatch):

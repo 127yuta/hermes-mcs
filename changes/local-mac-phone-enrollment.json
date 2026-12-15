@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "このMacとiPhoneの職員登録で、コードのコピーが不要になりました",
+  "summary": "個人用の固定URLで mcs setup remote-enroll --me に --open を付けるとブラウザが開き、--qr を付けるとiPhone用のQRコードがこのMacに表示されます。",
+  "upgrade": "個人用の固定URLを設定したMacでご利用ください。",
+  "details": [
+    "どちらの方法でも登録コードをターミナルに表示しません。QRコードの生成に外部サービスを使いません。",
+    "有効期限は30分で、利用は1回限りです。職員の権限や患者の閲覧範囲、通常の登録手順に変更はありません。"
+  ],
+  "refs": [
+    "mcs/ops/setup/remote_registration.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

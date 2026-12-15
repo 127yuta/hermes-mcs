@@ -167,12 +167,12 @@ def render(spec):
 
 
 # Flex emphasis: the patient heading bold and large, a post's time/sender
-# line small and grey, section rules as separators, and an urgent card's
+# line one size down in the client's text color, section rules, and an urgent card's
 # heading on a red band. client._valid_face_body allows exactly these.
 HEADING_STYLE = {"weight": "bold", "size": "lg"}
-META_STYLE = {"size": "xs", "color": "#888888"}
+META_STYLE = {"size": "sm"}
 BAND_STYLE = {"weight": "bold", "size": "lg", "color": "#FFFFFF"}
-URGENT_BAND = "#ED4245"
+URGENT_BAND = "#A32D29"
 SEPARATOR = {"type": "separator"}
 
 
@@ -185,7 +185,7 @@ BOLD_STYLE = {"weight": "bold"}
 
 def summary_flex(text):
     """One まとめ配信 message as Flex: the title large and bold, the counts, every post as its icon
-    and patient line in bold over the summary, the notes small and grey."""
+    and patient line in bold over the summary, and notes at body size."""
     import summary_markup
     nodes = []
     for row in summary_markup.parse(text):
@@ -197,7 +197,7 @@ def summary_flex(text):
             if row[4]:
                 nodes.append(_text_node(row[4]))
         else:
-            nodes.append(_text_node(row[1], META_STYLE if kind == "note" else None))
+            nodes.append(_text_node(row[1]))
     alt = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", summary_markup.plain(text)).split()) or "MCS"
     return {"type": "flex", "altText": alt[:399] + "…" if len(alt) > 400 else alt, "contents": {
         "type": "bubble", "body": {"type": "box", "layout": "vertical", "contents": nodes}}}
@@ -229,7 +229,7 @@ def _face_nodes(parts, posts):
     # Header logos replace only the provider-name suffix; the status stays text.
     headers = {line: item for item in parts["containers"]
                if item.get("provider_scope") == "header"
-               and parts.get("processing_display_version") in (1, 2, 3, 4)
+               and parts.get("processing_display_version") in (1, 2, 3, 4, 5)
                for line in [processing_route.compact_header(item, quiet, parts.get("processing_display_version"))] if line}
     if not posts:
         out, plain = [], []
@@ -276,7 +276,7 @@ def _face_nodes(parts, posts):
         value = notify_render.render_text({**parts, "containers": [item], "footer": []}, head="{}")
         if item.get("rule") and out:
             out.append(SEPARATOR)
-        if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3, 4):
+        if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3, 4, 5):
             display_version = parts.get("processing_display_version")
             view = processing_route.compact_header_view(item, quiet, display_version)
             box = _provider_box(item, quiet, display_version, header_view=view)

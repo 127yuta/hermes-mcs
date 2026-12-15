@@ -272,7 +272,7 @@ def command(args) -> int:
     except FileNotFoundError:
         cfg = {}
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        print("Jevのモデル: 設定ファイルを読み取れないため変更していません。mcs_setup.py check で確認してください")
+        print("Jevのモデル: 設定ファイルを読み取れないため変更していません。mcs setup check で確認してください")
         return 1
     if args.to is None:
         return _status(cfg)
@@ -294,7 +294,7 @@ def command(args) -> int:
             return _submit(_replay_request(kept))
     scfg = _scfg(cfg)
     if scfg is None:
-        print("Jevのモデル: 意味解析の設定に誤りがあるため変更していません。mcs_setup.py check で確認してください")
+        print("Jevのモデル: 意味解析の設定に誤りがあるため変更していません。mcs setup check で確認してください")
         return 1
     current = scfg["model"]
     if target == current:

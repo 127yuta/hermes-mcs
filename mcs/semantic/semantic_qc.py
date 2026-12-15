@@ -36,6 +36,11 @@ JEV_REQUESTS_POSITIVE_SQL = ("json_type(meta,'$.jev_requests')='integer' "
 # Audited sections in round-robin order; allergies come last so earlier
 # extractions (which carry none) keep their exact question layout.
 _QC_SECTIONS = ("vitals", "meds", "symptoms", "labs", "events", "allergies")
+# Requests are audited after every question above (urgency included), with
+# their own bound, so an extraction's earlier questions keep their ids, order
+# and share of QC_MAX_ITEMS.
+QC_REQUEST_SECTION = "requests"
+QC_MAX_REQUEST_ITEMS = 4
 # QC covers posts from the last 60 days. A pending job that ages past
 # the window is reaped rather than evaluated late.
 QC_REALTIME_MAX_AGE_S = 60 * 86400
@@ -52,7 +57,6 @@ def skipped_current(db, project_id, message_id, source_id, source_hash, version,
         return False
     try:
         extraction = strict_json(source[0])
-        questions, _, _ = _qc_questions(extraction)
         matched = False
         for row in rows:
             content, meta = strict_json(row[0]), strict_json(row[1])
@@ -61,7 +65,10 @@ def skipped_current(db, project_id, message_id, source_id, source_hash, version,
             if meta.get("hash") != source_hash or meta.get("source_artifact_id") != source_id:
                 continue
             matched = True
-            if (not isinstance(content, dict) or content.get("status") != "SKIPPED"
+            if not isinstance(content, dict):
+                return False
+            questions, _, _ = recorded_questions(extraction, content)
+            if (content.get("status") != "SKIPPED"
                     or content.get("reason") not in jev.SKIP_REASONS
                     or type(meta.get("extract_version")) is not int or meta["extract_version"] != version):
                 return False
@@ -283,17 +290,19 @@ def _qc_candidates(ex: dict):
             n -= 1
 
 
-def _qc_questions(ex: dict) -> tuple[dict, list, dict]:
+def _qc_questions(ex: dict, *, with_requests: bool = True) -> tuple[dict, list, dict]:
     """Per-item support questions (noul) plus classification audits
     (choice). Returns (questions, layout, context_items): layout maps
     qid -> (section, index); context_items carries the extracted items
     as quoted DATA for state.context — never in the instruction channel
     (an evidence span is a verbatim quote of the message body, i.e.
     attacker-controlled text). Vitals join the audit with the vital KEY
-    as index — a key mislabel ('脈は48' -> bs:48) reads as NO_MATCH."""
+    as index — a key mislabel ('脈は48' -> bs:48) reads as NO_MATCH.
+    Requests follow the urgency question under their own bound."""
     questions, layout, ctx_items = {}, [], {}
-    sequence = {section: 0 for section in _QC_SECTIONS}
-    for section, index, item in _qc_candidates(ex):
+    sequence = {section: 0 for section in (*_QC_SECTIONS, QC_REQUEST_SECTION)}
+
+    def support(section, index, item):
         # Numeric IDs keep untrusted vital names out of instructions.
         qid = f"{section[0]}{sequence[section]}"
         sequence[section] += 1
@@ -306,6 +315,9 @@ def _qc_questions(ex: dict) -> tuple[dict, list, dict]:
             f"本文にこの{measurement}と値を裏付ける記述がある",
             f"本文にこの{measurement}と値を裏付ける記述がない")
         layout.append((qid, section, index))
+
+    for section, index, item in _qc_candidates(ex):
+        support(section, index, item)
     urg = ex.get("urgency")
     if urg in ("high", "routine", "unclear"):
         # The extracted class is compared with the answer afterwards, never
@@ -316,7 +328,25 @@ def _qc_questions(ex: dict) -> tuple[dict, list, dict]:
              "routine": "通常対応で足りる内容",
              "unclear": "本文だけでは判断できない"})
         layout.append(("urg", "urgency", -1))
+    requests = ex.get(QC_REQUEST_SECTION) if with_requests else None
+    if isinstance(requests, list):
+        for index, item in enumerate(requests[:QC_MAX_REQUEST_ITEMS]):
+            support(QC_REQUEST_SECTION, index, item)
     return questions, layout, ctx_items
+
+
+def recorded_questions(ex: dict, record: dict) -> tuple[dict, list, dict]:
+    """The question set a stored QC or skip record answered.
+
+    A record made before requests were audited carries no requests answer and
+    stays readable against the questions it was asked."""
+    items = record.get("items") if isinstance(record, dict) else None
+    partial = record.get("partial_answers") if isinstance(record, dict) else None
+    asked = (any(isinstance(item, dict) and item.get("section") == QC_REQUEST_SECTION
+                 for item in items) if isinstance(items, list) else False) \
+        or (isinstance(partial, dict)
+            and any(isinstance(qid, str) and qid.startswith(QC_REQUEST_SECTION[0]) for qid in partial))
+    return _qc_questions(ex, with_requests=asked)
 
 
 def _process_qc_job(ledger, scfg: dict, job, jev_client,
@@ -560,7 +590,8 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
                "coverage": {"checked": checked_items, "total": total_items,
                             "unchecked": total_items - checked_items,
                             "capped": sum(by_field[s]["total"] for s in _QC_SECTIONS)
-                                > QC_MAX_ITEMS,
+                                > QC_MAX_ITEMS
+                                or by_field[QC_REQUEST_SECTION]["total"] > QC_MAX_REQUEST_ITEMS,
                             "by_field": by_field}}
     if urgency is not None:
         content["urgency"] = urgency

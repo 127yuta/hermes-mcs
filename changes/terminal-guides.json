@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "設定の入口から固定URLの確認と端末追加を探せます",
+  "summary": "mcs setup --help は設定操作の一覧とよく使う例を表示します。初期設定の詳しい例は mcs setup init --help で確認できます。引数なしの初期設定、各操作の承認条件と送信範囲は変わりません。",
+  "upgrade": "追加の設定は不要です。設定の一覧は mcs setup --help で開けます。",
+  "details": [
+    "コマンドの説明を日本語の表示幅に合わせて折り返します。引数エラーは入力内容を繰り返さず、操作や項目の確認方法を案内します。",
+    "CSDCの接続操作ごとに使える指定を案内し、端末に保存された状態の表示、中央への照会、受領の送信を区別します。",
+    "導入用の scripts/mcs でも、導入済みの実行環境を使い cloud-llm を呼び出せます。費用上限やAIの利用条件に変更はありません。"
+  ],
+  "refs": [
+    "mcs/ops/commands/cli_args.py",
+    "mcs/ops/mcs_cli.py",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/sdc/sdc_cli.py",
+    "scripts/mcs"
+  ]
+}

@@ -1,0 +1,126 @@
+"use strict";
+// Only a signed-in writable site can serve the contents. Never fetch a photo until the user requests it.
+function fileViewer(patient, row) {
+  const url = workspaceRequest(`api/hc/file?id=${row.file_id}`);
+  if (row.format === "pdf") return el("a", "PDFを別タブで開く", "button", {
+    href: url, target: "_blank", rel: "noopener noreferrer", "aria-label": `「${row.title}」のPDFを別タブで開く`});
+  const open = el("button", "写真を見る", "button", {type: "button", "aria-label": `「${row.title}」の写真を見る`});
+  open.onclick = () => {
+    const dialog = el("dialog", null, "patient-photo", {"aria-labelledby": "photo-title", "aria-describedby": "photo-patient"});
+    const close = el("button", "閉じる", "button", {type: "button", autofocus: true, onclick: () => dialog.close()});
+    const stage = el("div", null, "photo-stage"), status = el("p", "写真を読み込んでいます…", "", {role: "status"});
+    dialog.append(el("div", null, "card-head", el("h2", row.title, "", {id: "photo-title"}), close),
+      el("p", patientRef(patient)[1], "hc-quiet", {id: "photo-patient"}), stage);
+    const orientation = row.orientation >= 1 && row.orientation <= 8 ? row.orientation : 1;
+    const image = el("img", null, `photo-turn-${orientation}`, {alt: row.title, referrerPolicy: "no-referrer", hidden: true});
+    image.onload = () => {status.hidden = true; image.hidden = false;};
+    image.onerror = () => {
+      status.textContent = "写真を表示できませんでした。一度閉じて、最新の一覧と職員のログイン状態を確認してください。";
+    };
+    stage.append(status, image);
+    dialog.onclose = () => {image.removeAttribute("src"); dialog.remove();};
+    dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+    document.body.append(dialog);
+    dialog.showModal();
+    image.src = url;
+  };
+  return open;
+}
+
+function fileProblems(file, form, rules) {
+  const issues = [], input = name => form.querySelector(`[name="${name}"]`);
+  const problem = (name, text) => issues.push({input: input(name), text});
+  const kind = input("kind").value;
+  if (!file?.size) problem("content", "空でないファイルを1つ選んでください。");
+  else if (file.size > rules.max_bytes) problem("content", `${fileSize(rules.max_bytes)} 以下のファイルを選んでください。`);
+  else if (file.type && !Object.values(rules.types).includes(file.type)) problem("content", "JPEG・PNG・PDFのいずれかを選んでください。");
+  if (!Object.hasOwn(rules.kinds, kind)) problem("kind", "区分を選んでください。");
+  else if ((file?.type === rules.types.pdf || /\.pdf$/i.test(file?.name || "")) && kind !== "document") {
+    problem("kind", "PDFを登録するときは、区分で「書類」を選んでください。");
+  }
+  if (!input("title").value.trim()) problem("title", "題名を入力してください。");
+  if (input("taken_on").validity?.badInput) problem("taken_on", "日付を最後まで入力するか、空欄にしてください。");
+  return issues;
+}
+
+function fileForm(patient, rules, reload) {
+  const form = el("form", null, "hc-form file-form", {noValidate: true});
+  const actions = recordActions("写真・書類を登録", reload), problems = formProblems(form);
+  const source = field(["content", "ファイル（必須）", "file"], "", "attachment"), picker = source.querySelector("input");
+  picker.accept = Object.values(rules.types).join(",");
+  const kinds = field(["kind", "区分（必須）", "select", {"": "選択してください", ...rules.kinds}], "", "attachment");
+  const title = field(["title", "題名（必須）"], "", "attachment"), day = field(["taken_on", "撮影日・作成日", "date"], "", "attachment");
+  const kind = kinds.querySelector("select"), titleInput = title.querySelector("input"), taken = day.querySelector("input");
+  titleInput.maxLength = 100;
+  const info = el("p", "", "hc-quiet", {role: "status"});
+  picker.onchange = () => {
+    const file = picker.files[0];
+    info.textContent = file ? `${file.name}（${fileSize(file.size)}）` : "";
+    if (file?.type === rules.types.pdf && !kind.value) kind.value = "document";
+  };
+  actions.controls.append(el("p", patientRef(patient)[1], "sheet-subject"), problems.summary,
+    el("p", `JPEG・PNG・PDFを1件ずつ登録できます。上限は1件 ${fileSize(rules.max_bytes)} です。`, "hc-quiet"),
+    source, info, kinds, title, day, el("button", "登録内容を確認", "button button-primary", {type: "submit"}));
+  form.append(actions.box);
+  const clearDraft = guardForm(form, "写真・書類の登録");
+  form.onsubmit = event => {
+    event.preventDefault();
+    const file = picker.files[0];
+    if (problems.show(fileProblems(file, form, rules))) return;
+    const meta = {patient_id: patient.patient_id, kind: kind.value, title: titleInput.value.trim(), taken_on: taken.value};
+    const description = meta.kind === "document" ? "書類の内容と登録先を確かめてください。PDF内の作成者などの情報は残ります。" :
+      "住所や写り込みを確認してください。撮影した写真は端末に残ることがあります。";
+    actions.submit({op: "file.upload", clearDraft, saved: "写真・書類を登録しました。",
+      body: () => new Blob([JSON.stringify(meta), "\n", file], {type: "application/octet-stream"}),
+      review: {title: "写真・書類を登録", description, accept: "登録する",
+        fields: [patientRef(patient), ["区分", rules.kinds[meta.kind]], ["題名", meta.title],
+          ["ファイル", `${file.name}（${fileSize(file.size)}）`], ["日付", meta.taken_on || "指定なし"]]}});
+  };
+  return form;
+}
+
+function filesCard(patient, rows, rules, current) {
+  const canOpen = Boolean(hc.enabled && hc.resident && hc.user);
+  const body = el("div", null, "file-list"), note = el("p", "", "hc-quiet");
+  let generation = 0;
+  const reload = async (uploaded = false) => {
+    const turn = ++generation;
+    const data = await api("hc/files", {patient: patient.patient_id}).catch(() => null);
+    if (!current() || generation !== turn || !body.isConnected) return;
+    if (uploaded && Array.isArray(data?.items)) add.close();
+    draw(data?.items);
+    const title = body.closest(".card").querySelector("h3");
+    title.tabIndex = -1; title.focus();
+  };
+  const add = canOpen && rules ? adder("写真・書類を登録", () => fileForm(patient, rules, () => reload(true))) : null;
+  function item(row) {
+    const actions = recordActions("写真・書類の操作", reload);
+    const category = rules?.kinds[row.kind] || row.kind;
+    const details = [category, row.taken_on, row.format.toUpperCase(), fileSize(row.size)].filter(Boolean).join(" · ");
+    if (canOpen) actions.controls.append(fileViewer(patient, row));
+    const withdraw = el("button", "取り下げる", "text-button", {type: "button", "aria-label": `「${row.title}」を取り下げる`});
+    withdraw.onclick = () => actions.submit({op: "file.withdraw", body: {id: row.file_id}, saved: "写真・書類を取り下げました。",
+      review: {title: "写真・書類を取り下げる", fields: [patientRef(patient), ["題名", row.title], ["内容", details],
+        ["登録日時", fmt(row.added_at)], ["登録番号", String(row.file_id)]],
+        description: "一覧から外れ、ファイルは開けなくなります。登録と取り下げの記録は残ります。", accept: "取り下げる"}});
+    actions.controls.append(withdraw);
+    return el("li", null, "file-row", el("div", null, "", el("h4", row.title),
+      el("p", details, "hc-quiet"), el("p", `登録 ${fmt(row.added_at)} · 番号 ${row.file_id}`, "hc-quiet")), actions.box);
+  }
+  function draw(items) {
+    const known = Array.isArray(items);
+    if (add) {
+      add.button.disabled = !known || items.length >= rules.limit;
+      // Even when the first read-back failed, keep the form’s read-back action reachable.
+      add.area.inert = add.button.disabled && !add.area.querySelector(".record-result button");
+    }
+    const count = known && rules ? `${items.length}件登録済み（上限${rules.limit}件）` : "";
+    note.replaceChildren(...(count ? [el("span", count, "file-count")] : []), el("span", canOpen ? "ファイルを開くと閲覧記録が残ります。" :
+      "ファイルを開いたり登録したりするには、職員認証付きの常駐画面が必要です。"));
+    if (!known) body.replaceChildren(readProblem("写真・書類の一覧を読み込めませんでした。", null, reload));
+    else if (items.length) body.replaceChildren(el("ul", null, "", items.map(item)));
+    else body.replaceChildren(...(count ? [] : [el("p", "登録はありません。", "hc-quiet")]));
+  }
+  draw(rows);
+  return card("写真・書類", [note, ...(add ? [add.area] : []), body], {wide: true, actions: add ? [add.button] : []});
+}

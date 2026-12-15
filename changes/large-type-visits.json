@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "文字を拡大したときも訪問時刻・患者名・電話番号を読めるようにする",
+  "summary": "画面の幅と文字の大きさに合わせて、患者一覧、連絡先、訪問日、時刻と変更ボタン、スマホのメニューを並べ直します。キーボードで次の訪問に移るときは、見出しの下に時刻と患者名を表示します。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "7日間の一覧を横に並べられない場合は、1日ずつ縦に表示します。左右と上下の矢印キーで日を移動し、Enterキーで開けます。読み上げでは件数の未取得と0件を区別します。",
+    "患者の閲覧範囲や集計、訪問の変更手順、電話番号の発信先に変更はありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/schedule.js",
+    "tests/views/local_chat_dom_checks.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

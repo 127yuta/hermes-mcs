@@ -412,7 +412,7 @@ def validate(spec) -> dict:
         _err("bad_containers")
     if "processing_display_version" in parts and (
             type(parts["processing_display_version"]) is not int
-            or parts["processing_display_version"] not in (1, 2, 3, 4)
+            or parts["processing_display_version"] not in (1, 2, 3, 4, 5)
             or parts.get("provider_states_version") != 4):
         _err("bad_processing_display")
     if "processing_header_quiet" in parts and (
@@ -433,12 +433,16 @@ def validate(spec) -> dict:
     progress = [c for c in containers if isinstance(c, dict) and
                 ("processing_status" in c or "provider_sequence" in c)]
     context_progress = [c for c in containers if isinstance(c, dict) and 'context_progress' in c]
-    if context_progress and parts.get('processing_display_version') not in (3, 4):
+    extraction_progress = [c for c in containers if isinstance(c, dict) and 'extraction_progress' in c]
+    if context_progress and parts.get('processing_display_version') not in (3, 4, 5):
         _err('bad_context_progress')
+    if extraction_progress and parts.get('processing_display_version') != 5:
+        _err('bad_extraction_progress')
     footer = parts.get("footer")
     if isinstance(footer, list) and any(isinstance(c, dict) and
                                        any(k in c for k in ("provider_scope", "visible_providers",
-                                                            "processing_status", "provider_sequence", "context_progress"))
+                                                            "processing_status", "provider_sequence", "context_progress",
+                                                            "extraction_progress"))
                                        for c in footer):
         _err("bad_provider_states")
     if states or scoped or visible or progress or "provider_states_version" in parts:
@@ -450,7 +454,7 @@ def validate(spec) -> dict:
                                       provider_text, validate_provider_sequence, validate_visible_providers)
         label_keys = ("done", "partial", "skipped", "unused", "pending", "failed", "unknown")
         labels = {key: STATE_LABELS[key] for key in label_keys}
-        if parts.get("processing_display_version") in (2, 3, 4):
+        if parts.get("processing_display_version") in (2, 3, 4, 5):
             labels.update((key, STATE_LABELS[key]) for key in ("incomplete", "attention", "unverified"))
         providers = tuple((key, PROVIDER_NAMES[key]) for key in DISPLAY_PROVIDERS)
 
@@ -487,22 +491,32 @@ def validate(spec) -> dict:
                 _err("bad_provider_states")
             else:
                 selected = [key for key, _ in providers]
-            status_labels = {"processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
+            status_labels = {"pending": "解析待ち", "processing": "解析中", "preparing": "結果を準備中", "complete": "解析完了",
                              "attention": "解析未完了・要確認", "unknown": "状況不明"}
             if version == 4:
                 status = header.get("processing_status")
                 sequence = header.get("provider_sequence")
+                allowed_status = (status_labels if parts.get('processing_display_version') == 5 else
+                                  {key: value for key, value in status_labels.items()
+                                   if key != 'pending'})
                 if (len(progress) != 1 or progress[0] is not header
-                        or not isinstance(status, str) or status not in status_labels
+                        or not isinstance(status, str) or status not in allowed_status
                         or "provider_sequence" not in header):
                     _err("bad_provider_states")
                 validate_provider_sequence(selected, sequence)
                 if (parts.get('processing_display_version') == 3
-                        or (parts.get('processing_display_version') == 4 and context_progress)):
+                        or (parts.get('processing_display_version') in (4, 5) and context_progress)):
                     from processing_route import valid_context_progress
                     if (context_progress != [header] or selected != ['jev', 'local']
                             or sequence is not None or not valid_context_progress(header.get('context_progress'))):
                         _err('bad_context_progress')
+                if parts.get('processing_display_version') == 5 and not context_progress:
+                    _err('bad_context_progress')
+                if parts.get('processing_display_version') == 5:
+                    from processing_route import valid_extraction_progress
+                    if (extraction_progress != [header]
+                            or not valid_extraction_progress(header.get('extraction_progress'))):
+                        _err('bad_extraction_progress')
             elif progress:
                 _err("bad_provider_states")
             header_index = next(i for i, container in enumerate(containers) if container is header)
@@ -528,7 +542,7 @@ def validate(spec) -> dict:
             else:
                 aggregate = {key: ("used" if any(post[key] in ("done", "partial") for post in posts)
                                   else "unknown") for key, _ in providers}
-            if parts.get("processing_display_version") in (2, 3, 4):
+            if parts.get("processing_display_version") in (2, 3, 4, 5):
                 from processing_route import aggregate_provider_states
                 aggregate = aggregate_provider_states(posts, followup=True)
             if values != aggregate:
@@ -539,13 +553,20 @@ def validate(spec) -> dict:
             fallbacks = [fallback]
             if version == 4:
                 order = " → ".join(names[key] for key in sequence) if sequence else "不明"
-                if (parts.get('processing_display_version') in (3, 4)
+                if (parts.get('processing_display_version') in (3, 4, 5)
                         and 'context_progress' in header):
-                    from processing_route import context_progress_texts
-                    fallbacks = [' · '.join(value for value in (status_labels[status], progress_text,
-                                                                provider_fallback) if value)
-                                 for progress_text in context_progress_texts(
-                                     header['context_progress'], parts['processing_display_version'])]
+                    from processing_route import context_progress_texts, extraction_progress_text
+                    if parts.get('processing_display_version') == 5:
+                        extraction_text = extraction_progress_text(header['extraction_progress'])
+                        fallbacks = [' · '.join(value for value in (
+                            extraction_text, progress_text, provider_fallback) if value)
+                                     for progress_text in context_progress_texts(
+                                         header['context_progress'], parts['processing_display_version'])]
+                    else:
+                        fallbacks = [' · '.join(value for value in (status_labels[status], progress_text,
+                                                                    provider_fallback) if value)
+                                     for progress_text in context_progress_texts(
+                                         header['context_progress'], parts['processing_display_version'])]
                 else:
                     fallbacks = [status_labels[status] + " · 採用結果の処理順: " + order + " · " + fallback]
             text = header.get("text")

@@ -40,6 +40,16 @@ def test_staffing_orders_by_window(world):
     assert db.execute("SELECT COUNT(*) AS c FROM audit_events").fetchone()["c"] < 20
 
 
+def test_urgent_search_uses_the_remaining_window(world):
+    db, actor, _, _ = world
+    monday = "2026-01-12"
+    result = homecare_urgent.staffing(db, REGISTRY, monday, 60, not_before="09:30")
+    assert next(item for item in result["proposals"] if item["staff_id"] == actor)["free_from"] == "09:30"
+    assert not homecare_urgent.staffing(db, REGISTRY, monday, 60, not_before="23:30")["proposals"]
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_urgent.staffing(db, REGISTRY, monday, 60, not_before="12:60")
+
+
 def test_unavailable_staff_not_proposed(world):
     db, actor, other, pid = world
     today = datetime.date.today()

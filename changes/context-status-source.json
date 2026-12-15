@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "投稿の要約と患者の背景情報の解析状況を見分けられます",
+  "summary": "要約がある投稿でも、患者の背景情報の解析が終わっていない場合があります。ローカル画面と患者の情報を表示する通知で、どの解析が未完了なのかを明記しました。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "投稿の要約や情報の取得範囲、解析方法、通知の宛先や頻度は変わりません。",
+    "合成デモでは、要約がある投稿と原文をそのまま表示する投稿を試せます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/notify/notify_views.py",
+    "tests/notify/test_patient_context_refresh_ui.py",
+    "tests/views/local_chat_dom_checks.js",
+    "scripts/development/local_chat_demo.py"
+  ]
+}

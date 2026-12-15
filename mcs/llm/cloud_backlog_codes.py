@@ -290,10 +290,10 @@ def _context_pass_observation(result):
                 record["status"] in ("failed", "error") and _bounded_pass_code(base)) \
             else "unclassified"
     # A deferred rescan may evaluate one previously seen patient again.
-    import patient_context_schedule as schedule
-    checks = schedule.CANDIDATE_LIMIT + 1
+    import patient_context_scan_limits as scan_limits
+    checks = scan_limits.CANDIDATE_LIMIT + 1
     scopes = checks * 2
-    skips = schedule.ROLE_SKIP_LIMIT
+    skips = scan_limits.ROLE_SKIP_LIMIT
     # Where a pass spent its time: the selection scan, the work from the selection to the save
     # stage (preparation, inference, validation, quality step) and the save under the run lock.
     # ``continued``: the unit's patient is the one this worker stayed with, not the fair turn's.

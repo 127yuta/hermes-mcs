@@ -1,0 +1,344 @@
+"""Synthetic contracts for the opt-in macOS transport. No Tailscale, DNS, non-loopback traffic or staff data."""
+from dataclasses import replace
+from email.message import Message
+import io
+import json
+import socket
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+import mcs_local_chat as chat
+import tailnet_client as client
+import tailnet_https as tls
+
+HOST = "demo.example-tailnet.ts.net"
+LOGIN = "staff@example.invalid"
+V4, V6 = "100.99.7.1", "fd7a:115c:a1e0::1"
+LOCAL = client.Device(HOST, LOGIN, 17, "node-a", (V4, V6), 12)
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_listener_bounds_the_wait_before_dispatching_a_worker(monkeypatch, available):
+    from unittest.mock import Mock
+    server = tls.Listener.__new__(tls.Listener)
+    capacity, handled, closed = Mock(), [], []
+    capacity.acquire.return_value = available
+    server.gateway = SimpleNamespace(capacity=capacity, handle=handled.append)
+    server.shutdown_request = closed.append
+    # Exercise the same release path deterministically, without a real socket or a timed sleep.
+    monkeypatch.setattr(tls.socketserver.ThreadingTCPServer, "process_request", tls.Listener.finish_request)
+    server.process_request("synthetic", None)
+    capacity.acquire.assert_called_once_with(timeout=1.0)
+    assert handled == (["synthetic"] if available else [])
+    assert closed == ([] if available else ["synthetic"])
+    assert capacity.release.call_count == int(available)
+
+
+def _answer(value):
+    return SimpleNamespace(returncode=0, stdout=json.dumps(value))
+
+
+@pytest.mark.parametrize("ip", ["", "0.0.0.0", "::", "127.0.0.1", "192.168.1.1", "::ffff:100.99.7.1",
+                                "fd7a:115c:a1e0::abcd%utun9", "100.63.255.255", "100.128.0.0", "fd7a:115c:a1e1::1"])
+def test_only_single_tailnet_addresses_can_be_used(ip):
+    with pytest.raises(ValueError):
+        client.address(ip)
+    with pytest.raises(ValueError):
+        tls.Listener(SimpleNamespace(local=LOCAL), ip)
+
+
+def test_both_addresses_must_be_exclusively_owned_by_one_mac_tunnel(monkeypatch):
+    config = SimpleNamespace(returncode=0, stdout=f"utun3: flags=8051<UP,POINTOPOINT>\n\tinet {V4} --> {V4}\n"
+                                                    f"\tinet6 {V6} prefixlen 48\n")
+    monkeypatch.setattr(client.sys, "platform", "darwin")
+    monkeypatch.setattr(client, "run", lambda *a, **kw: config)
+    monkeypatch.setattr(socket, "if_nametoindex", lambda name: 12 if name == "utun3" else 0)
+    assert client.tunnel([V4, V6]) == 12
+    config.stdout += f"en0: flags=8863<UP,BROADCAST>\n\tinet {V4} netmask 0xff\n"
+    assert client.tunnel([V4, V6]) is None
+    config.stdout = config.stdout.replace("utun3", "en1")
+    assert client.tunnel([V6]) is None
+
+
+def test_device_requires_its_certificate_domain_owner_and_both_addresses(monkeypatch):
+    node = {"DNSName": HOST + ".", "UserID": 17, "ID": "node-a", "TailscaleIPs": [V4, V6]}
+    status = {"BackendState": "Running", "Self": node, "User": {"17": {"ID": 17, "LoginName": LOGIN}},
+              "TailscaleIPs": [V4, V6], "CertDomains": [HOST], "MagicDNSSuffix": "example-tailnet.ts.net"}
+    monkeypatch.setattr(client, "run", lambda *a, **kw: _answer(status))
+    monkeypatch.setattr(client, "tunnel", lambda ips: 12)
+    assert client.device("stub", HOST) == LOCAL
+    assert replace(LOCAL, interface=7).identity == LOCAL.identity
+    assert replace(LOCAL, node_id="another").identity != LOCAL.identity
+    assert replace(LOCAL, user_id=18).identity != LOCAL.identity
+    assert replace(LOCAL, login="other@example.invalid").identity != LOCAL.identity
+    for change in ({"Tags": ["tag:test"]}, {"Expired": True}, {"ShareeNode": True}, {"UserID": 18},
+                   {"TailscaleIPs": [V4]}, {"TailscaleIPs": ["127.0.0.1"]}, {"DNSName": "other.ts.net."}):
+        status["Self"] = node | change
+        assert client.device("stub", HOST) is None
+    status.update(Self=node, CertDomains=[])
+    assert client.device("stub", HOST) is None
+
+
+@pytest.mark.parametrize("peer,endpoint", [("100.99.7.9", "100.99.7.9:9911"),
+                                          ("fd7a:115c:a1e0::9", "[fd7a:115c:a1e0::9]:9911")])
+def test_peer_is_a_real_node_of_the_pinned_owner_and_address(monkeypatch, peer, endpoint):
+    calls = []
+    local = replace(LOCAL, peers=frozenset({(peer, "node-b", "synthetic-key")}))
+    node = {"Name": "phone.example-tailnet.ts.net.", "User": 17, "StableID": "node-b", "Key": "synthetic-key",
+            "Addresses": [peer + ("/128" if ":" in peer else "/32")]}
+    result = {"Node": node, "UserProfile": {"ID": 17, "LoginName": LOGIN.upper()}}
+
+    def whois(*argv, **kwargs):
+        calls.append(argv)
+        return _answer(result)
+    monkeypatch.setattr(client, "run", whois)
+    assert client.peer_login("stub", local, (peer, 9911)) == LOGIN
+    assert calls == [("stub", "whois", "--json", "--proto=tcp", endpoint)]
+    assert client.peer_login("stub", LOCAL, (peer, 9911)) is None
+    for change in ({"Tags": ["tag:shared"]}, {"Sharer": 23}, {"Expired": True}, {"MachineAuthorized": False},
+                   {"Key": "changed"}, {"Addresses": [peer + "/24"]}, {"User": 18}, {"StableID": "node-a"}, {"Name": "phone.other.ts.net"}):
+        result["Node"] = node | change
+        assert client.peer_login("stub", local, (peer, 9911)) is None
+    result["Node"] = node
+    for profile in ({"ID": 17, "LoginName": "other@example.invalid"}, {"ID": 9, "LoginName": LOGIN}, {}):
+        result["UserProfile"] = profile
+        assert client.peer_login("stub", local, (peer, 9911)) is None
+    monkeypatch.setattr(client, "run", lambda *a, **k: None)
+    assert client.peer_login("stub", local, (peer, 9911)) is None
+
+
+def test_direct_authentication_refuses_headers_wrong_origin_or_unverified_socket(monkeypatch):
+    server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity,
+                             viewer_login=LOGIN, read_only=True, access_log_dir=None)
+    monkeypatch.setattr(chat.hc, "session_user", lambda *a: None)
+    authority = f"{HOST}:8443"
+
+    def status(extra=(), login=LOGIN, host=authority, path="/api/session"):
+        req = chat.ChatHandler.__new__(chat.ChatHandler)
+        req.server, req.path, req.headers = server, path, Message()
+        req.verified_login, req.serve_peer = login, False
+        req.headers["Host"] = host
+        for name, value in extra:
+            req.headers[name] = value
+        sent = []
+        req._send = lambda *args: sent.append(args)
+        req.do_GET()
+        return sent[0]
+
+    ok = status([("Origin", "https://" + authority)])
+    assert ok[0] == 200 and json.loads(ok[1]) == {"authenticated": False, "resident": True}
+    for bad in (chat.IDENTITY, "Tailscale_User_Login", "Tailscale-User-Name", "Forwarded", "X-Forwarded-For", "X-Real-IP", "Host"):
+        assert status([(bad, LOGIN)])[0] == 403
+    assert status([("Origin", "https://" + HOST)])[0] == 403
+    assert status([("Origin", "https://" + authority)] * 2)[0] == 403
+    assert status(host=HOST)[0] == 403
+    assert status(login="other@example.invalid")[0] == 403
+    assert status(login=None, host=HOST)[0] == 403
+    assert status(path="/api/patients")[0] == 403
+    assert status(login=None, host=HOST, path="/mcs-setup-probe/personal-https") == (403, chat.UNREGISTERED)
+
+
+AUTHORITY = f"{HOST}:8443"
+
+
+def _direct_post(server, path, body, *, login=LOGIN, host=AUTHORITY, origin="https://" + AUTHORITY,
+                 cookie="synthetic-session", csrf="synthetic-csrf", content_type="application/json"):
+    """One POST as the direct TLS gateway hands it over; the first status sent."""
+    req = chat.ChatHandler.__new__(chat.ChatHandler)
+    req.server, req.path, req.headers = server, path, Message()
+    req.verified_login, req.serve_peer = login, False
+    req.rfile = io.BytesIO(body)
+    for name, value in (("Host", host), ("Origin", origin), ("Sec-Fetch-Site", "same-origin"),
+                        ("Cookie", f"{chat.hc.SESSION_COOKIE}={cookie}" if cookie else None),
+                        ("Content-Type", content_type), ("Content-Length", str(len(body))), ("X-MCS-CSRF", csrf)):
+        if value is not None:
+            req.headers[name] = value
+    sent = []
+    req._send = lambda *args: sent.append(args)
+    req.do_POST()
+    return sent[0][0]
+
+
+@pytest.fixture
+def writable(monkeypatch, tmp_path):
+    """A writable personal workspace over direct TLS with one synthetic staff session and wired inboxes."""
+    (tmp_path / "cmd").mkdir()
+    (tmp_path / "cmd_int").mkdir()
+    server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity, viewer_login=LOGIN,
+                             read_only=False, access_log_dir=None, csrf="synthetic-csrf", allowed=None,
+                             command_inbox=tmp_path / "cmd", cmd_int=tmp_path / "cmd_int")
+    sessions = {"synthetic-session": {"staff_id": 7, "name": "合成 職員"}}
+    monkeypatch.setattr(chat.hc, "session_user", lambda _server, token, _login: sessions.get(token))
+    return server
+
+
+def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_header(monkeypatch, writable):
+    """A writable personal workspace still refuses every write without the pinned account, a session and CSRF."""
+    written = []
+    monkeypatch.setattr(chat.hc, "handle", lambda handler, method, route, query=None, body=None:
+                        written.append((method, route, body)) or handler._send(200))
+    body = json.dumps({"actor": 99, "note": "合成"}).encode()
+
+    def post(**options):
+        return _direct_post(writable, "/api/hc/visit.create", body, **options)
+
+    assert post(login=None) == 403             # refused by Host: the pinned authority needs a verified peer
+    # the private socket's own authority reaches the unverified-peer branch itself
+    assert post(login=None, host=HOST, origin="https://" + HOST) == 403
+    assert post(login="other@example.invalid") == 403   # another Tailscale account
+    assert post(cookie=None) == 403             # no staff session
+    assert post(cookie="revoked") == 403
+    assert post(csrf=None) == 403 and post(csrf="other") == 403
+    assert post(origin=None) == 403 and post(origin="https://" + HOST) == 403
+    assert written == []
+    assert post() == 200
+    # Who writes is the session's staff member, never what the page sends.
+    assert written == [("POST", "visit.create", {"actor": 7, "note": "合成"})]
+
+
+@pytest.mark.parametrize("path,body,content_type", [
+    ("/api/hc/stamp", b"[]", "application/json"),
+    ("/api/hc/file.upload", b"", "application/octet-stream"),
+    ("/api/ops/request.confirm", b"[]", "application/json"),
+    ("/api/ops/round.confirm", b"[]", "application/json"),
+    ("/api/ops/closing.confirm", b"[]", "application/json"),
+])
+def test_direct_stamp_upload_and_confirm_refuse_a_missing_or_wrong_csrf(writable, path, body, content_type):
+    # With the right token each request passes the gate and fails only on its synthetic, invalid body.
+    assert _direct_post(writable, path, body, content_type=content_type) == 400
+    for csrf in (None, "other"):
+        assert _direct_post(writable, path, body, content_type=content_type, csrf=csrf) == 403
+
+
+def test_writable_personal_https_keeps_the_setup_probe_and_the_code_entry(monkeypatch):
+    server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity, viewer_login=LOGIN,
+                             read_only=False, access_log_dir=None)
+    monkeypatch.setattr(chat.hc, "session_user", lambda *a: None)
+
+    def get(path, login=LOGIN, host=f"{HOST}:8443"):
+        req = chat.ChatHandler.__new__(chat.ChatHandler)
+        req.server, req.path, req.headers = server, path, Message()
+        req.verified_login, req.serve_peer = login, False
+        req.headers["Host"] = host
+        sent = []
+        req._send = lambda *args: sent.append(args)
+        req.do_GET()
+        return sent[0][:2]
+
+    assert get("/mcs-setup-probe/personal-https", login=None, host=HOST) == (403, chat.UNREGISTERED)
+    assert get("/mcs-setup-probe/personal", login=None, host=HOST) == (403, b"")
+    assert get("/") == (403, chat.ENROLL_PAGE)
+    assert get("/api/patients") == (403, chat.UNREGISTERED)
+
+
+def test_my_devices_without_direct_tls_stays_read_only():
+    with pytest.raises(ValueError):
+        chat.ChatServer("unused.db", None, tailnet_host=HOST, viewer_login=LOGIN)
+    with pytest.raises(SystemExit):
+        chat.main(["--snapshot", "unused.db", "--all-patients", "--tailnet-host", HOST, "--my-devices"])
+
+
+def test_direct_tls_never_bypasses_personal_mode_or_serves_other_apps(monkeypatch):
+    server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=True, viewer_login=LOGIN)
+    monkeypatch.setattr(tls, "certificate", lambda *a: pytest.fail("no request for a certificate"))
+    for data in (None, {"AllowFunnel": {HOST + ":8443": True}}, {"TCP": {"443": {}}}, {"Web": None}):
+        monkeypatch.setattr(client, "run", lambda *a, **kw: _answer(data))
+        with pytest.raises(ValueError):
+            tls.Gateway("stub", server, LOCAL, None)
+    monkeypatch.setattr(client, "run", lambda *a, **kw: _answer({}))
+    with pytest.raises(ValueError):
+        tls.Gateway("stub", server, replace(LOCAL, node_id="another"), None)
+    server.read_only = False
+    for login in (None, "other@example.invalid"):
+        server.viewer_login = login
+        with pytest.raises(ValueError):
+            tls.Gateway("stub", server, LOCAL, None)
+    # The owner's writable workspace is served: the pinned account, not read-only mode, is the boundary.
+    server.viewer_login = LOGIN
+    monkeypatch.setattr(tls, "certificate", lambda *a: "synthetic-context")
+    assert tls.Gateway("stub", server, LOCAL, None).context == "synthetic-context"
+
+
+def test_dns_may_offer_one_family_but_never_an_alternative_target(monkeypatch):
+    choices = []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [(None,) * 4 + ((ip, 8443),) for ip in choices])
+    for values in ([], [V4, "127.0.0.1"], [V6, "100.99.7.9"], ["::1"], ["100.99.7.3"]):
+        choices[:] = values
+        assert not tls.resolved_addresses(LOCAL)
+    for values in ([V4], [V6], [V4, V4, V6]):
+        choices[:] = values
+        assert tls.resolved_addresses(LOCAL) == tuple(sorted(set(values)))
+
+
+def test_setup_tls_probe_requires_the_actual_bound_listeners_and_never_supplies_a_login(monkeypatch):
+    from contextlib import nullcontext
+
+    server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=True, viewer_login=LOGIN)
+    sent = []
+    stream = object()
+    context = SimpleNamespace(wrap_socket=lambda raw, server_side: nullcontext(stream) if server_side else None)
+    monkeypatch.setattr(tls, "certificate", lambda *a: context)
+    monkeypatch.setattr(tls, "dedicated", lambda cli: True)
+    monkeypatch.setattr(client, "device", lambda *a: LOCAL)
+    gateway = tls.Gateway("stub", server, LOCAL, lambda *args: sent.append(args))
+    raw = SimpleNamespace(settimeout=lambda t: None)
+
+    def listener(ip, *, port=8443, active=True, interface=LOCAL.interface):
+        s = tls.Listener.__new__(tls.Listener)
+        s.gateway = gateway
+        s.address_family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+
+        def option(level, opt, *size):
+            if level == socket.IPPROTO_TCP:
+                assert opt == 0x106 and size == (256,)
+                return bytes([int(active)]) + bytes(111)
+            assert (level, opt) == tls.BOUND_IF[s.address_family]
+            return interface
+
+        s.socket = SimpleNamespace(getsockname=lambda: (ip, port), getsockopt=option)
+        return s
+
+    for pair in ((), (listener(V4),), (listener(V4), listener("::")), (listener(V4), listener(V6, active=False)),
+                 (listener(V4, port=8080), listener(V6)), (listener(V4, interface=7), listener(V6))):
+        gateway.listeners = pair
+        gateway.probe(raw, "")
+        assert not sent
+    unavailable = listener(V4)
+    unavailable.socket.getsockopt = lambda *_: b""
+    assert not unavailable.listening(V4)
+
+    def refused(*args):
+        raise OSError()
+
+    unavailable.socket.getsockopt = refused
+    assert not unavailable.listening(V4)
+    gateway.listeners = (listener(V4), listener(V6))
+    gateway.probe(raw, "")
+    assert sent == [(stream, "", server)]
+    gateway.stopped.set()
+    gateway.probe(raw, "")
+    assert len(sent) == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="XNU TCP_CONNECTION_INFO is a macOS socket API")
+@pytest.mark.parametrize("family,ip", [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")])
+def test_macos_listener_state_before_and_after_listen(monkeypatch, family, ip):
+    # Exercise the kernel ABI on a local ephemeral socket; no tunnel or Tailscale installation is needed.
+    index = socket.if_nametoindex("lo0")
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(*tls.BOUND_IF[family], index)
+        sock.bind((ip, 0))
+        monkeypatch.setattr(tls, "PORT", sock.getsockname()[1])
+        server = tls.Listener.__new__(tls.Listener)
+        server.gateway = SimpleNamespace(local=replace(LOCAL, interface=index))
+        server.address_family, server.socket = family, sock
+        assert not server.listening(ip)
+        sock.listen(1)
+        assert server.listening(ip)
+        assert not server.listening(V4)
+        server.gateway.local = replace(LOCAL, interface=index + 1)
+        assert not server.listening(ip)
+        server.gateway.local = replace(LOCAL, interface=index)
+    assert not server.listening(ip)

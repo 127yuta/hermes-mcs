@@ -23,6 +23,7 @@ def test_render_keeps_body_private_and_preserves_buttons():
     # 確認 is a button; the other ordinary actions share one select,
     # all with the same durable tokens.
     ack, menu = actions[0]["elements"]
+    assert "自分の確認" in ack["accessibility_label"] and len(ack["accessibility_label"]) <= 75
     assert (ack["type"], ack["action_id"], ack["value"]) == ("button", "mcs:a:" + "c" * 32, "c" * 32)
     assert menu["type"] == "static_select"
     assert menu["action_id"] == "mcs:menu"
@@ -199,3 +200,12 @@ def test_slack_renders_post_action_as_section_accessory():
     assert post["text"]["text"] == "📋 要約"
     assert blocks[blocks.index(post) - 1]["type"] == "context"
     assert post["accessory"]["action_id"] == "mcs:a:" + "d" * 32
+    assert post["accessory"]["accessibility_label"] == "薬剤。このカードの1件目の投稿。自分だけに表示"
+    spec["parts"]["containers"][1:1] = [
+        {"type": "text", "text": "先の投稿", "rule": True},
+        {"type": "text", "text": "内容"}]
+    spec["parts"]["slack"]["post_actions"][0]["at"] = 3
+    _, blocks = render(spec)
+    accessory = next(b["accessory"] for b in blocks if "accessory" in b)
+    assert accessory["accessibility_label"] == "薬剤。このカードの2件目の投稿。自分だけに表示"
+    assert accessory["action_id"] == post["accessory"]["action_id"]

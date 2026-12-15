@@ -1,11 +1,14 @@
 """処方の内容を決まった書式の文字にする。同じ処方からは同じ文字が出る。推論は使わない。"""
 from __future__ import annotations
 
+import hashlib
+import json
 
 from homecare_records import InvalidFields, require_actor
-from homecare_store import transaction
+from homecare_store import Conflict, transaction
 import homecare_outputs
 import pharmacy_prescriptions as prescriptions
+import pharmacy_sources as sources
 
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
 
@@ -40,11 +43,16 @@ def full_text(rx):
     return "\n".join(lines)
 
 
-def line_text(rx, position):
-    """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
+def _selected_line(rx, position):
     if type(position) is not int or not 1 <= position <= len(rx["lines"]):
         raise ValueError("not_found")
-    return _line_text(rx["lines"][position - 1])
+    return rx["lines"][position - 1]
+
+
+def line_text(rx, position):
+    """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
+    text = _line_text(_selected_line(rx, position))
+    return f"{_voided_head(rx)}\n{text}" if rx["voided_at"] is not None else text
 
 
 def _by_drug(lines):
@@ -83,44 +91,90 @@ def compare_lines(previous, current):
 
 def _previous(db, rx, *, same_source):
     """The effective prescription issued just before this one, of the same source when asked."""
-    source = " AND source_id=?" if same_source else ""
+    key = sources.key_of(db, rx) if same_source else None
+    source = (" AND (source_id=? OR source_id IN (SELECT source_id FROM pharmacy_rx_sources WHERE merged_into=?))"
+              if key is not None else "")
     return db.execute(
         f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
         f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
         (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
-         *((rx["source_id"],) if same_source else ()))).fetchone()
+         *((key, key) if key is not None else ()))).fetchone()
+
+
+def _comparison(db, rx):
+    query = (_previous(db, rx, same_source=True) if rx["source_id"] else None) or _previous(db, rx, same_source=False)
+    return prescriptions.prescription(db, query["prescription_id"]) if query else None
+
+
+def _reference(rx):
+    return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department")} if rx else None
+
+
+def comparison(db, rx):
+    """Use the same two prescription identities for the displayed dates and the actual comparison."""
+    previous = _comparison(db, rx)
+    return {"prescription_diff": _diff_text(rx, previous), "prescription": _reference(rx), "previous": _reference(previous)}
 
 
 def diff_text(db, rx):
     """The difference from the previous effective prescription of the same source (or patient) as copyable text."""
-    query = (_previous(db, rx, same_source=True) if rx["source_id"] else None) or _previous(db, rx, same_source=False)
+    return comparison(db, rx)["prescription_diff"]
+
+
+def _diff_text(rx, previous):
     head = []
     if rx["voided_at"] is not None:
         head.append(_voided_head(rx))
     head.append(f"処方日 {rx['issued_on']} の前回との違い")
-    if query is None:
+    if previous is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
-    previous = prescriptions.prescription(db, query["prescription_id"])
     rows = compare_lines(previous["lines"], rx["lines"])
     return "\n".join(head + (rows or ["前回から変わりはありません。"]))
 
 
-def copy_text_tx(db, prescription_id, fmt, position=None, *, actor):
+def _selection(db, prescription_id, fmt, position):
+    """Resolve a choice including the comparison prescription. No formatted output leaves the review read."""
+    if not isinstance(fmt, str) or fmt not in FORMATS:
+        raise InvalidFields(["format"])
+    rx = prescriptions.prescription(db, prescription_id)
+    if fmt == "line":
+        position = 1 if position is None else position
+        _selected_line(rx, position)
+    else:
+        position = None
+    patient = dict(db.execute("SELECT patient_id,name,version FROM patients WHERE patient_id=?",
+                              (rx["patient_id"],)).fetchone())
+    previous = _comparison(db, rx) if fmt == "diff" else None
+    # Bind the review to the versions of all records it used. No names, drug text or notes in the digest.
+    key = [prescription_id, rx["version"], fmt, position, patient["patient_id"], patient["version"],
+           [previous["prescription_id"], previous["version"]] if previous else None]
+    digest = hashlib.sha256(json.dumps(key, separators=(",", ":")).encode()).hexdigest()
+    return rx, patient, previous, digest
+
+
+def review(db, prescription_id, fmt, position=None):
+    """Only identity and comparison metadata. Generating the actual text requires a recorded output."""
+    rx, patient, previous, digest = _selection(db, prescription_id, fmt, position)
+    prior = _reference(previous)
+    return {"prescription_id": prescription_id, "version": rx["version"], "patient": patient,
+            "previous": prior, "digest": digest}
+
+
+def copy_text_tx(db, prescription_id, fmt, position=None, *, actor, expected_digest=None):
     """The copyable text inside a caller's transaction, written only with its output record."""
     if not db.in_transaction:
         raise RuntimeError("copy outside transaction")
-    if fmt not in FORMATS:
-        raise InvalidFields(["format"])
     require_actor(db, actor)
-    rx = prescriptions.prescription(db, prescription_id)
+    rx, patient, previous, digest = _selection(db, prescription_id, fmt, position)
+    if expected_digest is not None and expected_digest != digest:
+        raise Conflict("version_conflict")
     if fmt == "full":
         text = full_text(rx)
     elif fmt == "line":
-        text = line_text(rx, position or 1)
+        text = line_text(rx, position if position is not None else 1)
     else:
-        text = diff_text(db, rx)
-    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (rx["patient_id"],)).fetchone()
+        text = _diff_text(rx, previous)
     text = f"患者名 {patient['name']}\n" + text
     # The record writes the patient, prescription, copy format (as the fieldset), actor and time; the text itself
     # is not kept. The output format column only knows print and csv: a copy is a print-like output.
@@ -130,7 +184,7 @@ def copy_text_tx(db, prescription_id, fmt, position=None, *, actor):
     return {"text": text, "format": fmt, "prescription_id": prescription_id}
 
 
-def copy_text(db, prescription_id, fmt, position=None, *, actor):
+def copy_text(db, prescription_id, fmt, position=None, *, actor, expected_digest=None):
     """Copyable text of one prescription; if the output record cannot be written, no text comes back."""
     with transaction(db):
-        return copy_text_tx(db, prescription_id, fmt, position, actor=actor)
+        return copy_text_tx(db, prescription_id, fmt, position, actor=actor, expected_digest=expected_digest)

@@ -12,7 +12,7 @@ import tempfile
 import zlib
 
 from generate_slack_gallery import (BODY, FONT, GREEN, HEADING, INK, MUTED, POSTS, RULE,
-                                    SENDER, Screen, asset_hashes, verify_png)
+                                    Screen, asset_hashes, task_example, verify_png)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,38 +90,37 @@ class TalkScreen(Screen):
 
 
 def delivery():
-    s = TalkScreen(1, "同じトークルームで、要約・原文・添付を確認。",
-                   "新規カードは要約・スタンプと原文を分けて投稿。更新は変わった区画だけ。")
-    s.panel(24, "① 共有トークルーム", "MCS Botからの新着通知カード")
-    s.panel(568, "② 同じトークルームの続き", "新しい表示形式 / 要約は抜粋")
+    s = TalkScreen(1, "カードの要約と原文を読み比べる",
+                   "短い原文は要約の下に、添付やカードに収まらない本文は同じトークの続きに届きます。")
+    s.panel(24, "① トークに届くカード", "確認済みの例。日時と送信者で投稿を見分けます。")
+    s.panel(568, "② 同じトークの続き", "この例では、次に添付が1件届きます。")
     s.bot(44, 245)
     sender, bullets = POSTS[0]
-    summary = [("📋 要約", GREEN, True), *((b, INK, False) for b in bullets)]
-    # Layout 9 (cards.HEADING_STYLE / META_STYLE): a bold heading, small grey
-    # post time and sender, summary lines without bullets, and no footer stamp aggregate.
-    y = s.block(66, 286, [(HEADING.format(icon="💬"), INK, True, 19), (META.format(n=1), MUTED, False),
-                          (RULE, MUTED, False), (sender, MUTED, False, 13), *summary[1:],
-                          (RULE, MUTED, False), ("👤 担当: 田中 · ✅ 確認: 田中", INK, False),
+    # cards._face_nodes inserts the stamp row and the short original before the
+    # footer. If both states exist, notify_render.STATE_ICONS shows the check.
+    y = s.block(66, 286, [(HEADING.format(icon="✅"), INK, True, 19), (META.format(n=1), INK, False),
+                          (RULE, MUTED, False), (sender, INK, False, 14),
+                          *((b, INK, False) for b in bullets),
+                          ("スタンプ 👀2 🙆1 · 10-01 09:56時点", INK, False),
+                          ("📄 原文", INK, False), (BODY, INK, False),
+                          ("👤 担当: 田中 · ✅ 確認: 田中", INK, False),
                           ("📝 タスク 1件", INK, False)])
-    # cards._on_card order: 確認する・担当する, menu, stamp row, 別の投稿, MCSで開く
     y = s.template(66, y, ["確認する", "担当する", "操作を選ぶ…"])
     y = s.row(66, y, ["👀", "🙆 ✓", "🙏", "👍", "✅"])
     s.template(66, y, ["別の投稿", "MCSで開く"])
     s.bot(588, 245)
-    # Layout 3 separates the header and original; later header updates reuse the original.
-    y = s.block(610, 286, [(f"↳ 山田 花子 · 10-01 09:40 {SENDER}", INK, True),
-                          ("📌 次回訪問時に残薬を確認(期限:次回訪問時)", INK, False),
-                          ("スタンプ 👀2 🙆1 · 投稿時点", MUTED, False),
-                          (RULE, MUTED, False)])
-    y = s.block(610, y + 14, [(BODY, INK, False)])
-    s.rect(610, y + 14, 422, 74, "#fff", 9, "#d5e1e5")
-    s.text(626, y + 43, "添付ファイル", 17, INK, True)
-    s.text(626, y + 70, "服薬カレンダー.jpg", 16, MUTED)
-    s.text(588, y + 125, "③ 後からスタンプだけが変わったとき", 16, GREEN, True)
-    # Owner decision 2026-11-16: a stamp-only change never reposts (L5).
-    y = s.paragraph(588, y + 160, "スタンプだけの変化では再投稿しません。要約・返信などの更新で"
-                    "その投稿を出し直すときに、最新のスタンプを反映します。", 468, 15, INK)
-    s.paragraph(588, y + 10, "スタンプの取得に失敗したときは再投稿して表示します。", 468, 15, GREEN)
+    s.rect(610, 286, 422, 74, "#fff", 9, "#d5e1e5")
+    s.text(626, 315, "添付ファイル", 17, INK, True)
+    s.text(626, 342, "服薬カレンダー.jpg", 16, MUTED)
+    s.text(588, 421, "原文が長いとき", 18, GREEN, True)
+    s.paragraph(588, 457, "カードに入りきらない原文は、続きの投稿で確認します。"
+                "長いときは複数に分かれます。", 456, 16, INK)
+    s.text(588, 575, "要約が更新されたとき", 18, GREEN, True)
+    s.paragraph(588, 611, "新しい投稿を開いてください。以前の要約もトークに残ります。", 456, 16, INK)
+    s.text(588, 724, "スタンプが変わったとき", 18, GREEN, True)
+    y = s.paragraph(588, 760, "スタンプの増減だけでは通知しません。次に要約や返信を知らせるときに、"
+                    "最新のスタンプも表示します。", 456, 16, INK)
+    s.paragraph(588, y + 15, "取得に失敗した場合は、追加の投稿で知らせます。", 456, 16, INK)
     return s.finish()
 
 
@@ -135,24 +134,26 @@ def task_confirm():
     # cards.secondary keeps notify_cards._action_rows order (open tasks shown);
     # 確認する・担当する are card buttons, so タスク作成 leads the menu
     s.template(66, s.block(66, 304, [(HEADING.format(icon="💬"), INK, True)]),
-               ["タスク作成", "タスク一覧", "患者の記録まとめ",
-                "この患者を検索", "誤りを報告"])
-    s.text(44, 640, "「タスク作成」を押したとき", 16, GREEN, True)
-    s.bot(44, 654)
-    s.bubble(66, 692, "タスク内容\n中止する場合は「取消」。", height=83)
-    s.bubble(88, 790, "次回訪問時に残薬を確認", user=True)
-    s.paragraph(44, 890, "続いて担当者・期限・理由を同様に入力します。", 468, 16, MUTED)
+               ["タスク作成", "本文表示", "タスク一覧", "👤 患者情報",
+                "🔎 この患者を検索", "誤りを報告"])
+    s.text(44, 610, "「タスク作成」を押したとき", 16, GREEN, True)
+    s.bot(44, 625)
+    s.bubble(66, 663, "タスク内容　1/4\n中止する場合は「取消」。", height=83)
+    s.bubble(88, 761, "次回訪問時に残薬を確認", user=True)
+    s.paragraph(44, 865, "担当者・期限・理由も順に入力します。「1つ戻る」と返信すると、前の項目から入れ直せます。", 462, 16, MUTED)
     s.bot(588, 245)
-    s.rect(610, 286, 422, 279, "#fff", 9, "#d5e1e5")
-    s.text(626, 321, "確認 — タスク作成", 21, INK, True)
-    s.paragraph(626, 366, "内容: 次回訪問時に残薬を確認\n担当: 田中さん\n期限: 2026-10-02\n理由: 次回訪問で確認するため", 390, 18)
-    s.template(610, 565, ["確定する", "取消"])
-    s.text(588, 685, "本人が「確定する」を選んだ後", 17, GREEN, True)
-    s.bubble(610, 710, "受け付けました。")
-    s.text(588, 814, "処理結果を取得した後", 17, MUTED)
-    s.bubble(610, 839, "反映しました。")
+    heading, *details, effect, ttl = task_example(
+        {"title": "次回訪問時に残薬を確認", "assignee": "田中さん",
+         "due_date": "2026-10-02", "reason": "次回訪問で確認するため"})
+    y = s.block(610, 286, [(heading, INK, True, 19), *[(line, INK, False, 16) for line in details],
+                           (effect, INK, False), (ttl, MUTED, False)])
+    s.template(610, y, ["確定する", "取消"])
+    from adapters.common.text import RECEIPT_TEXT, ja
+    s.text(588, 665, "本人が「確定する」を選んだ後", 17, GREEN, True)
+    s.bubble(610, 685, RECEIPT_TEXT, height=83)
+    s.text(588, 820, "処理結果を取得した後", 17, MUTED)
+    s.bubble(610, 845, ja({"outcome": "applied", "request_id": 101, "before": None}))
     return s.finish()
-
 
 
 def morning_brief():

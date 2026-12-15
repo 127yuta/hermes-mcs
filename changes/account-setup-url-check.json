@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "端末の追加時は設定を変えずに固定URLを確認できるようにする",
+  "summary": "「mcs setup accounts --local-staff」で設定済みの固定URLを確認しても、設定の書き込みやサービスの再起動は行いません。個人用の画面では、iPhone、別のMac、このMacの登録方法を分けて表示します。",
+  "upgrade": "既存の固定URLや端末を登録し直す必要はありません。",
+  "details": [
+    "固定URLが未設定の場合だけ、職員が台帳を編集できる常駐画面を起動するかどうかを尋ねます。この質問の既定を「いいえ」に変えました。初めて設定するときは「はい」を選んでください。設定済みのURLを確認する質問は、これまでどおりEnterで進めます。",
+    "職員IDの入力を誤ったときは、その場で通知します。職員がいない台帳でIDを指定したときは、最初の管理者の登録リンクを発行しません。端末名が違うときや固定URLが未設定のときは、接続先を表示せず確認方法を案内します。",
+    "閲覧・編集の権限、職員認証、登録リンクの有効期間と使用回数は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/setup/account_setup.py",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "docs/guides/EASY_SETUP.md",
+    "docs/guides/LOCAL_CHAT.md",
+    "tests/ops/test_account_setup.py",
+    "tests/ops/test_remote_access_setup.py"
+  ]
+}

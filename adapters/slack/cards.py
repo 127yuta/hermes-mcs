@@ -69,7 +69,10 @@ def render(spec, names=None):
                           spec["parts"].get("mentions") == "silent",
                           card_kind=spec.get("kind"), stamp_control=stamp_control)
     # 確認する・担当する as buttons first: one tap, and they wrap on a phone
+    toggles = {"ack": "同じ内容に自分の確認がある場合は取り消します",
+               "assign": "自分が担当中の場合は外れます。他の人が担当中の場合は引き継ぎます"}
     elements = [{"type": "button", "text": {"type": "plain_text", "text": b["label"]},
+                 "accessibility_label": f"{b['label']}。{toggles[b['id']]}"[:75],
                  "action_id": "mcs:a:" + b["token"], "value": b["token"]}
                 for b in controls.quick]
     if menu:

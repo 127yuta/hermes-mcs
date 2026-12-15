@@ -4,6 +4,7 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
+import hashlib
 import json
 
 import homecare_registry
@@ -28,14 +29,15 @@ import homecare_notices
 import homecare_files
 import homecare_settings
 import homecare_history
+import homecare_participation
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot, transaction
 
 # Route handlers' dependencies, hoisted to module level; none of these modules imports this api.
-from datetime import date as _date
 import datetime
 import homecare_availability
+import homecare_check_results
 import homecare_checks
 import homecare_duties
 import homecare_external_visits as external
@@ -75,14 +77,16 @@ def _no_items(_ids):
     return ()
 
 
-def _empty_list():
+def _empty_list(*_args, **_kwargs):
     return []
 
 
 
-def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list, followup_items=_no_items):
-    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope
-    and ``followup_items(ids)`` the follow-up item ids inside it."""
+def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list,
+         followup_items=_no_items, mcs_activity=_empty_list):
+    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
+    ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
+    ``followup_items(ids)`` the follow-up item ids inside it."""
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
@@ -94,11 +98,13 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
         spec = READS.get(route)
         if spec is not None:
             ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients,
-                                            identity_candidates=identity_candidates, followup_items=followup_items)
+                                            identity_candidates=identity_candidates, followup_items=followup_items,
+                                            mcs_activity=mcs_activity)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
-            return registry.module(module).api.read(db, sub_route, params, registry=registry)
+            return registry.module(module).api.read(db, sub_route, params, registry=registry,
+                                                    mcs_patients=mcs_patients)
         raise ValueError("bad_request")
 
 
@@ -118,12 +124,16 @@ def _read_recipient_schedule(db, params, ctx):
     month = params.get("month") or ""
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
         raise ValueError("bad_request")
+    if params.get("preview") == "1":
+        scope, actor = _ledger_scope(params)
+        return homecare_recipient_schedules.preview(db, ctx.registry, recipient_type, _id(params.get("recipient_id")),
+                                                   month, scope=scope, actor=actor)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
                                                           _id(params.get("recipient_id")), month)}
 
 
 def _read_meetings(db, params, ctx):
-    return {"items": meetings.of_patient(db, _id(params.get("patient")))}
+    return meetings.meeting_list(db, _id(params.get("patient")))
 
 
 def _read_meetings_on(db, params, ctx):
@@ -132,9 +142,31 @@ def _read_meetings_on(db, params, ctx):
 
 def _read_suggestions(db, params, ctx):
     patient = params.get("patient")
-    return {"items": suggestions.pending(db, patient_id=_id(patient) if patient else None,
-                                         kind=params.get("kind") or None),
+    scope, actor = _ledger_scope(params)
+    ids = homecare_scope.visit_filter(db, scope, actor=actor)
+    items = suggestions.pending(db, patient_id=_id(patient) if patient else None, patient_ids=ids,
+                                before=_id(params["before"]) if params.get("before") else None,
+                                kind=params.get("kind") or None, limit=101)
+    current = links.personal_projects(links.current_rows(db))
+    for item in items:
+        if item["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
+            item["source_current"] = _current_visit_source(item["patient_id"], item["evidence"], current)
+    return {"items": items[:100], "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
+            "retention_days": suggestions.RETENTION_DAYS,
             "statuses": suggestions.STATUSES, "reject_reasons": suggestions.REJECT_REASONS}
+
+
+def _current_visit_source(patient_id, evidence, current):
+    return (isinstance(evidence, dict) and patient_id in current
+            and type(evidence.get("project_id")) is int and current[patient_id] == evidence["project_id"]
+            and type(evidence.get("visit_id")) is int and evidence["visit_id"] > 0
+            and type(evidence.get("post_id")) is int and evidence["post_id"] > 0)
+
+
+def _check_proposal_scope(db, params, ids):
+    scope, actor = _ledger_scope(params)
+    if scope != "all" and not set(ids) <= homecare_scope.scope_patients(db, scope, actor=actor):
+        raise ValueError("bad_scope")
 
 
 def _read_visit_proposal(db, params, ctx):
@@ -142,6 +174,7 @@ def _read_visit_proposal(db, params, ctx):
     if params.get("origin_lat") and params.get("origin_lon"):
         origin = (float(params["origin_lat"]), float(params["origin_lon"]))
     ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
+    _check_proposal_scope(db, params, ids)
     return {"proposal": proposals.propose(db, ctx.registry, params.get("day") or "", ids,
                                           _id(params.get("staff")), params.get("kind") or "",
                                           depart_time=params.get("depart_time") or "09:00", origin=origin)}
@@ -153,10 +186,11 @@ def _read_external_visits(db, params, ctx):
 
 
 def _read_external_visit_occurrences(db, params, ctx):
-    row = db.execute("SELECT * FROM external_visits WHERE external_id=?", (_id(params.get("id")),)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
-    return {"dates": external.occurrences(dict(row))}
+    patient = params.get("patient")
+    row = external.get(db, _id(params.get("id")))
+    if patient in (None, ""):
+        return {"dates": external.occurrences(row)}
+    return external.preview(db, row, _id(patient), day=params.get("date"))
 
 
 def _read_patient_preferences(db, params, ctx):
@@ -164,18 +198,34 @@ def _read_patient_preferences(db, params, ctx):
 
 
 def _read_urgent_staffing(db, params, ctx):
-    return homecare_urgent.staffing(db, ctx.registry, params.get("day") or visits.site_today(),
-                                    minutes=int(params.get("minutes") or 60))
+    day = params.get("day") or visits.site_today()
+    kind = params.get("kind") or None
+    try:
+        minutes = int(params.get("minutes") or 60)
+    except ValueError:
+        raise ValueError("bad_request") from None
+    if (not records.calendar_date(day) or minutes < 1
+            or kind is not None and kind not in ctx.registry.visit_kinds):
+        raise ValueError("bad_request")
+    return homecare_urgent.staffing(db, ctx.registry, day, minutes=minutes, kind=kind,
+                                    not_before=params.get("not_before") or None)
 
 
 def _read_organizations(db, params, ctx):
-    return {"items": homecare_organizations.list_all(db)}
+    result = {"items": homecare_organizations.list_all(db)}
+    if params.get("picker") == "1":
+        result.update(kinds=homecare_organizations.KINDS, relations=homecare_organizations.RELATIONS,
+                      facilities=homecare_organizations.available_facilities(db))
+    return result
 
 
 def _read_organization(db, params, ctx):
     org_id = _id(params.get("id"))
-    return {"contacts": homecare_organizations.contacts_of(db, org_id),
-            "patients": homecare_organizations.patients_of(db, org_id)}
+    result = {"contacts": homecare_organizations.contacts_of(db, org_id)}
+    # The patient register needs a contact picker, never the organization's other patients.
+    if params.get("contacts_only") != "1":
+        result["patients"] = homecare_organizations.patients_of(db, org_id)
+    return result
 
 
 def _read_patient_organizations(db, params, ctx):
@@ -216,13 +266,17 @@ def _read_free_slots(db, params, ctx):
 
 
 def _read_visit_move_preview(db, params, ctx):
-    # 移す前の警告の読取り（#694）: 書込みはしない。仮の行に既存の警告の規則をそのまま掛ける。
-    visit_id = params.get("id") or ""
-    try:
-        visit_id = int(visit_id)
-    except (TypeError, ValueError):
-        raise ValueError("bad_request") from None
-    row = visits.visit(db, visit_id)
+    """Preview a new or existing planned visit. A note or other free text never belongs in this URL."""
+    if ("id" in params) == ("patient" in params):
+        raise ValueError("bad_request")
+    creating = "patient" in params
+    if creating:
+        patient_id = _id(params["patient"])
+        records.get(db, "patient", patient_id)
+        row = {"patient_id": patient_id, "visit_id": None, "version": None, "round_id": None,
+               "status": "planned", "visit_date": None, "start_time": None, "staff_id": None}
+    else:
+        row = visits.visit(db, _id(params["id"]))
     day = params.get("visit_date") or row["visit_date"]
     if not records.calendar_date(day):
         raise ValueError("bad_request")
@@ -239,12 +293,28 @@ def _read_visit_move_preview(db, params, ctx):
     start_time = params.get("start_time")
     if start_time in (None, ""):
         start_time = row["start_time"]
+    elif start_time == "none":
+        # The HTTP query drops empty values. An explicit clearing must differ from omission.
+        start_time = None
     elif not records.clock_time(start_time):
         raise ValueError("bad_request")
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
-    return {"warnings": _event_warnings(db, ctx.registry, hypothetical)
-            + homecare_availability.warnings_for_visit(db, hypothetical)
-            + homecare_preferences.warnings_for_visit(db, hypothetical)}
+    if params.get("as_planned") == "1":
+        hypothetical["status"] = "planned"
+    separate = creating or (row["visit_date"], row["staff_id"]) != (day, staff) or visits.leaves_round(row, hypothetical)
+    if not separate and row["status"] != "planned" and hypothetical["status"] == "planned":
+        # Restoring the last cancelled or completed member adds one stop, rejoining a live round adds none.
+        separate = row["round_id"] is None or db.execute(
+            "SELECT 1 FROM visits WHERE round_id=? AND status='planned' AND staff_id=? AND visit_date=? LIMIT 1",
+            (row["round_id"], staff, day)).fetchone() is None
+    patient = row["patient_id"]
+    others = visits.for_dates(db, patient, [day])[day]
+    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
+    return {"same_day": [v for v in others if v["visit_id"] != row["visit_id"]],
+            "absence_kind": absence["kind"] if absence else None,
+            "preview": {key: hypothetical[key] for key in
+                        ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
+            "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
 
 
 def _read_schedule_checks(db, params, ctx):
@@ -259,12 +329,10 @@ def _read_schedule_checks(db, params, ctx):
         raise records.InvalidFields(["start", "end"])
     if (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days >= MAX_CHECK_DAYS:
         raise ValueError("period_too_long")
-    result = homecare_checks.run(db, ctx.registry, start, end)
-    for module in ctx.registry.modules:
-        api = getattr(module, "api", None)
-        module_checks = getattr(api, "schedule_checks", None)
-        if module_checks is not None:
-            result["findings"] += module_checks(db, ctx.registry, start, end)
+    scope, actor = _ledger_scope(params)
+    patients = homecare_scope.visit_filter(db, scope, actor=actor)
+    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=patients)
+    result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_checks.OVERLAP_MINUTES)
     return {"check": result}
 
 
@@ -273,7 +341,10 @@ def _read_availability(db, params, ctx):
 
 
 def _read_series(db, params, ctx):
-    return {"items": homecare_series.of_patient(db, _id(params.get("patient"))), "rules": homecare_series.RULES}
+    patient_id = _id(params.get("patient"))
+    if "id" in params or "rule" in params:
+        return homecare_series.preview(db, ctx.registry, patient_id, params)
+    return {"items": homecare_series.of_patient(db, patient_id), "rules": homecare_series.RULES}
 
 
 def _read_history_visit(db, params, ctx):
@@ -281,7 +352,9 @@ def _read_history_visit(db, params, ctx):
 
 
 def _read_history_patient(db, params, ctx):
-    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0))
+    through = _id(params.get("through")) if "through" in params else None
+    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0),
+                                       through=through)
 
 
 def _read_history_day(db, params, ctx):
@@ -293,7 +366,10 @@ def _read_history_batch(db, params, ctx):
 
 
 def _read_visits(db, params, ctx):
+    visit_id = _id(params["visit"]) if "visit" in params else None
     if params.get("date"):
+        if visit_id is not None or "on" in params:
+            raise ValueError("bad_request")
         items = visits.for_day(db, params["date"])
         residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
         conditions = homecare_conditions.primary_of(db, [row["patient_id"] for row in items])
@@ -308,7 +384,7 @@ def _read_visits(db, params, ctx):
     allergies = homecare_conditions.allergies_of(db, [patient_id])
 
     def _visit_page(limit, offset):
-        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset)
+        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id, on=params.get("on"))
         memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
         # Each visit shows where the patient lived on that visit's day (#787), not where they live today.
         residencies = {day: homecare_facilities.residencies_on(db, [patient_id], day).get(patient_id)
@@ -319,8 +395,16 @@ def _read_visits(db, params, ctx):
     return records.page(_visit_page, params, size=50)
 
 
+def _ledger_scope(params):
+    scope = params.get("scope", "all")
+    actor = params.get("actor")
+    return scope, None if actor in (None, "") else _id(actor)
+
+
 def _read_days(db, params, ctx):
-    return {"days": visits.week(db, params.get("from"))}
+    scope, actor = _ledger_scope(params)
+    patients = homecare_scope.visit_filter(db, scope, actor=actor)
+    return {"days": visits.week(db, params.get("from"), patients=patients)}
 
 
 def _read_sheet(db, params, ctx):
@@ -329,6 +413,7 @@ def _read_sheet(db, params, ctx):
 
 def _read_meta(db, params, ctx):
     return {**ctx.registry.describe(),
+            "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
             "specified_kinds": list(homecare_facilities.SPECIFIED_KINDS)}
@@ -369,12 +454,16 @@ def _read_rounds(db, params, ctx):
 
 def _read_round_candidates(db, params, ctx):
     unit = params.get("unit")
-    return {"items": homecare_rounds.candidates(db, params.get("date"), facility_id=_id(params.get("facility")),
-                                                unit_id=None if unit in (None, "") else _id(unit))}
+    return homecare_rounds.candidate_review(db, params.get("date"), facility_id=_id(params.get("facility")),
+                                             unit_id=None if unit in (None, "") else _id(unit))
 
 
 def _read_visit_batches(db, params, ctx):
     visit, absence = params.get("visit"), params.get("absence")
+    if params.get("patient") not in (None, ""):
+        if params.get("kind") != "core.absence" or visit or absence or params.get("date"):
+            raise ValueError("bad_request")
+        return {"items": homecare_visit_batches.absence_history(db, _id(params.get("patient")))}
     return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
                                                          day=params.get("date"), kind=params.get("kind"),
                                                          absence_id=None if absence in (None, "") else _id(absence))}
@@ -393,10 +482,9 @@ def _read_visit_batch(db, params, ctx):
 
 def _read_scope(db, params, ctx):
     # ``mine`` needs the member it belongs to; the resident server puts its session's staff id in ``actor``.
-    scope, actor = params.get("scope", "all"), params.get("actor")
+    scope, actor = _ledger_scope(params)
     projects = {row["project_id"] for row in ctx.mcs_patients() if row.get("project_id") is not None}
-    resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects,
-                                             actor=None if actor in (None, "") else _id(actor))
+    resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects, actor=actor)
     return {"scope": scope, "projects": sorted(resolved["projects"]), "patients": sorted(resolved["patients"]),
             "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
 
@@ -429,6 +517,10 @@ def _read_notices(db, params, ctx):
 def _read_patients(db, params, ctx):
     linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
     rows = records.patient_list(db, query=params.get("q", ""))
+    if params.get("scope", "all") != "all":
+        scope, actor = _ledger_scope(params)
+        patients = homecare_scope.scope_patients(db, scope, actor=actor)
+        rows = [row for row in rows if row["patient_id"] in patients]
     if params.get("link") == "unlinked":
         rows = [row for row in rows if row["patient_id"] not in linked]
     return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
@@ -457,7 +549,12 @@ def _read_patient(db, params, ctx):
 def _read_linked(db, params, ctx):
     # The room's kind comes from MCS, so a page can ask before linking; a group room never names one person.
     project = _id(params.get("project"))
-    kind = _link_kind(project, None, {row["project_id"]: row for row in ctx.mcs_patients()})
+    scope = {row["project_id"]: row for row in ctx.mcs_patients()}
+    kind = _link_kind(project, None, scope)
+    if params.get("preview") == "1":
+        # Confirm the room without returning any other patient's ledger details.
+        return {**_room_preview(scope[project], kind),
+                "in_use": bool(links.patients_of(db, project))}
     person = links.patient_of(db, project)
     return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
             "patients": [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]}
@@ -476,6 +573,11 @@ def _read_link_candidates(db, params, ctx):
                          "candidates": links.candidates(db, row["patient_id"], rooms)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
     return {"patients": patients, "rooms": rooms}
+
+
+def _read_participation(db, params, ctx):
+    projects = homecare_participation.measured_project_ids(db)
+    return homecare_participation.participation(db, ctx.mcs_activity(project_ids=projects), today=visits.site_today())
 
 
 READS = {
@@ -522,6 +624,7 @@ READS = {
     "scope": homecare_registry.read(_read_scope),
     "mcs-context": homecare_registry.read(_read_mcs_context),
     "followup-marks": homecare_registry.read(_read_followup_marks),
+    "participation": homecare_registry.read(_read_participation),
     "files": homecare_registry.read(_read_files),
     "notices": homecare_registry.read(_read_notices),
     "patients": homecare_registry.read(_read_patients),
@@ -539,6 +642,13 @@ def _link_kind(project, allowed, scope):
     return "facility_group" if scope[project].get("project_type") == "group" else "patient_room"
 
 
+def _room_preview(room, kind):
+    """A name/type change under the same room ID invalidates a link confirmation."""
+    name = room.get("patient_name") or ""
+    key = json.dumps([room["project_id"], kind, name]).encode()
+    return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest()}
+
+
 def _link_shape(db, link):
     """The kind of a patient's active link and, for a facility group room, how many residents share it."""
     if link is None:
@@ -546,16 +656,6 @@ def _link_shape(db, link):
     if link["kind"] != "facility_group":
         return {"kind": link["kind"]}
     return {"kind": link["kind"], "residents": len(links.residents_of(db, link["project_id"]))}
-
-
-def _event_warnings(db, registry, visit):
-    """Blocking staff events that a saved planned visit overlaps, as warnings that never refuse the write."""
-    if visit["status"] != "planned":
-        return []
-    return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
-             "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
-            for row in homecare_schedule.visit_conflicts(db, registry, visit["staff_id"],
-                                                         visit["visit_date"], visit["start_time"])]
 
 
 def _visit_warnings(db, registry, event):
@@ -570,7 +670,7 @@ def _round_answer(db, registry, record):
     as_visit = {"status": record["status"], "staff_id": record["staff_id"], "visit_date": record["round_date"],
                 "start_time": record["start_time"]}
     return {"record": record,
-            "warnings": _event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
+            "warnings": homecare_schedule.event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
 
 
 
@@ -599,7 +699,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
 
 def _write_meeting_create(db, body, op, ctx):
     actor = body.get("actor")
-    values = dict(body.get("values") or {})
+    if not isinstance(body.get("values"), dict):
+        raise records.InvalidFields(["values"])
+    values = body["values"].copy()
     patient = body.get("patient") or values.pop("patient", None) or values.pop("patient_id", None)
     with transaction(db):
         created = meetings.create_tx(db, ctx.registry, _id(patient), values, actor=actor)
@@ -618,7 +720,8 @@ def _write_meeting_transfer_discharge(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         result = meetings.transfer_discharge_tx(db, _id(body.get("id")),
-                                                expected_version=body.get("expected_version"), actor=actor)
+                                                expected_version=body.get("expected_version"), actor=actor,
+                                                expected_hospital=body.get("expected_hospital"))
     return result
 
 
@@ -626,22 +729,39 @@ def _write_meeting_transfer_first_visit(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         result = meetings.transfer_first_visit_tx(db, ctx.registry, _id(body.get("id")), body.get("values") or {},
-                                                  expected_version=body.get("expected_version"), actor=actor)
-    return result
+                                                  expected_version=body.get("expected_version"), actor=actor,
+                                                  expected_visits=body.get("expected_visits"))
+        return {**result, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, result["visit"])}
 
 
 def _write_meeting_answer_document(db, body, op, ctx):
     actor = body.get("actor")
-    return {"document": meetings.issue_answer_document(db, _id(body.get("id")), actor=actor)}
+    return {"document": meetings.issue_answer_document(db, _id(body.get("id")), actor=actor,
+                                                         expected_version=body.get("expected_version"))}
 
 
 def _write_visit_suggestions_generate(db, body, op, ctx):
     actor = body.get("actor")
     if ctx.room_posts is None:
         raise ValueError("route_unavailable")
-    upto = body.get("upto_day") or _date.today().isoformat()
-    actor = body.get("actor")
-    return post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts, actor=actor)
+    records.require_actor(db, actor)
+    upto = body.get("upto_day") or visits.site_today()
+    if not records.calendar_date(upto):
+        raise records.InvalidFields(["upto_day"])
+    with transaction(db):
+        patients = homecare_scope.visit_filter(db, body.get("scope", "all"), actor=actor)
+        return post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts,
+                                         actor=actor, patient_ids=patients)
+
+
+def _check_suggestion_patient(db, body, actor, row):
+    records.require_actor(db, actor)
+    patient = row["patient_id"]
+    _check_proposal_scope(db, body, [patient])
+    if body.get("patient_version") is not None:
+        current = db.execute("SELECT version FROM patients WHERE patient_id=?", (patient,)).fetchone()
+        if not current or current["version"] != body["patient_version"]:
+            raise homecare_store.Conflict("version_conflict")
 
 
 def _write_suggestion_accept(db, body, op, ctx):
@@ -656,7 +776,9 @@ def _write_suggestion_accept(db, body, op, ctx):
     if row["version"] != body.get("expected_version"):
         raise homecare_store.Conflict("version_conflict")
     payload = json.loads(row["payload_json"])
-    target_op, target_body = payload.get("op"), dict(payload.get("body") or {})
+    if not isinstance(payload, dict) or not isinstance(payload.get("body"), dict):
+        raise ValueError("invalid_fields")
+    target_op, target_body = payload.get("op"), dict(payload["body"])
     if not isinstance(target_op, str) or not target_op or target_op.startswith("suggestion."):
         raise ValueError("invalid_fields")
     overrides = body.get("overrides")
@@ -664,6 +786,23 @@ def _write_suggestion_accept(db, body, op, ctx):
         target_body.update(overrides)
     target_body["actor"] = actor
     with transaction(db):
+        _check_suggestion_patient(db, body, actor, row)
+        if target_op == "visit.update" and row["patient_id"] is not None:
+            visit = visits.visit(db, _id(target_body.get("id")))
+            if visit["patient_id"] != row["patient_id"]:
+                raise homecare_store.Conflict("version_conflict")
+        if target_op == "visit.create" and row["patient_id"] is not None:
+            values = target_body.get("values")
+            if not isinstance(values, dict) or values.get("patient_id") != row["patient_id"]:
+                raise records.InvalidFields(["patient_id"])
+        if row["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
+            current = links.personal_projects(links.current_rows(db))
+            evidence = json.loads(row["evidence_json"])
+            if (not _current_visit_source(row["patient_id"], evidence, current) or target_op != "visit.update"
+                    or evidence.get("visit_id") != target_body.get("id")
+                    or target_body.get("expected_version") != payload["body"].get("expected_version")
+                    or ctx.allowed is not None and evidence["project_id"] not in ctx.allowed):
+                raise homecare_store.Conflict("version_conflict")
         result = write(db, target_op, target_body, registry=ctx.registry, allowed=ctx.allowed,
                        mcs_patients=ctx.mcs_patients, route_settings=ctx.route_settings,
                        followup_items=ctx.followup_items, actor_context=ctx.actor_context)
@@ -682,6 +821,10 @@ def _write_suggestion_accept(db, body, op, ctx):
 def _write_suggestion_reject(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
+        row = db.execute("SELECT patient_id FROM suggestions WHERE suggestion_id=?", (_id(body.get("id")),)).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        _check_suggestion_patient(db, body, actor, row)
         decided = suggestions.decide_tx(db, _id(body.get("id")), "rejected",
                                         expected_version=body.get("expected_version"), actor=actor,
                                         reason=body.get("reason") or "", note=body.get("note") or "")
@@ -702,7 +845,13 @@ def _write_suggestion_propose(db, body, op, ctx):
 def _write_visit_proposal_confirm(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        written = proposals.confirm_tx(db, ctx.registry, body.get("proposal"), actor=actor,
+        proposal = body.get("proposal")
+        if body.get("scope", "all") != "all":
+            if not isinstance(proposal, dict) or not isinstance(proposal.get("items"), list):
+                raise records.InvalidFields(["items"])
+            _check_proposal_scope(db, body, [_id(item.get("patient_id")) for item in proposal["items"]
+                                             if isinstance(item, dict)])
+        written = proposals.confirm_tx(db, ctx.registry, proposal, actor=actor,
                                        request_key=body.get("request_key"))
     return {"batch": written["batch"], "visits": written["visits"]}
 
@@ -718,16 +867,19 @@ def _write_external_visit_update(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         updated = external.update_tx(db, _id(body.get("id")), body.get("values"),
-                                     expected_version=body.get("expected_version"), actor=actor)
+                                     expected_version=body.get("expected_version"), actor=actor,
+                                     context_patient=_id(body["patient"]) if "patient" in body else None)
     return {"record": updated}
 
 
 def _write_patient_preferences_update(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        homecare_preferences.set_tx(db, _id(body.get("patient")), body.get("values"),
+        patient_id = _id(body.get("patient"))
+        homecare_preferences.set_tx(db, patient_id, body.get("values"),
                                     expected_version=body.get("expected_version"), actor=actor)
-    return {"done": True}
+        preferences = homecare_preferences.of_patient(db, patient_id)
+    return {"done": True, "record": preferences}
 
 
 def _write_organization_create(db, body, op, ctx):
@@ -758,18 +910,24 @@ def _write_patient_organization_end(db, body, op, ctx):
 def _write_monthly_review_mark(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        homecare_monthly.mark_reviewed(db, body.get("month") or "", body.get("hash") or "", actor=actor)
+        month = body.get("month") or ""
+        review = homecare_monthly.review(db, ctx.registry, month)
+        if body.get("hash") != review["hash"] or body.get("expected_preview", review["revision"]) != review["revision"]:
+            raise homecare_store.Conflict("version_conflict")
+        homecare_monthly.mark_reviewed(db, month, review["hash"], actor=actor)
     return {"done": True}
 
 
 def _write_handover_record(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor)}
+    return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor,
+                                                expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_handover_reverse(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
+                                                 expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_recipient_schedule_issue(db, body, op, ctx):
@@ -779,23 +937,26 @@ def _write_recipient_schedule_issue(db, body, op, ctx):
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
         raise ValueError("bad_request")
     return {"issued": homecare_recipient_schedules.issue(
-        db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor)}
+        db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor,
+        expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
-def _write_check_dismiss(db, body, op, ctx):
+def _write_check_decision(db, body, op, ctx):
     actor = body.get("actor")
+    rule, key = body.get("rule") or "", body.get("target_key") or ""
+    restore = op == "check.restore"
     with transaction(db):
-        homecare_checks.dismiss(db, body.get("rule") or "", body.get("target_key") or "",
-                                body.get("fingerprint") or "", note=body.get("note") or "", actor=actor)
+        records.require_actor(db, actor)
+        # Earlier clients sent just the rule, key and fingerprint. Period-based reviews
+        # must still be in scope and match the exact schedule and decision that were shown.
+        if any(field in body for field in ("start", "end", "scope", "review_version")):
+            current = _read_schedule_checks(db, body, ctx)["check"]
+            homecare_check_results.require_current(current, body, restore=restore)
+        if restore:
+            homecare_checks.restore(db, rule, key, actor=actor)
+        else:
+            homecare_checks.dismiss(db, rule, key, body.get("fingerprint") or "", note=body.get("note") or "", actor=actor)
     return {"done": True}
-
-
-def _write_check_restore(db, body, op, ctx):
-    actor = body.get("actor")
-    with transaction(db):
-        homecare_checks.restore(db, body.get("rule") or "", body.get("target_key") or "", actor=actor)
-    return {"done": True}
-
 
 def _write_statistics_favorite(db, body, op, ctx):
     actor = body.get("actor")
@@ -814,7 +975,8 @@ def _write_availability_update(db, body, op, ctx):
 
 def _write_series_create(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_series.create(db, ctx.registry, body.get("values"), actor=actor)}
+    return {"record": homecare_series.create(db, ctx.registry, body.get("values"), actor=actor,
+                                              expected_days=body.get("expected_days"))}
 
 
 def _write_series_update(db, body, op, ctx):
@@ -826,12 +988,15 @@ def _write_series_update(db, body, op, ctx):
 def _write_series_stop(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.stop(db, ctx.registry, _id(body.get("id")),
-                                           expected_version=body.get("expected_version"), actor=actor)}
+                                           expected_version=body.get("expected_version"), actor=actor,
+                                           expected_digest=body.get("expected_digest"))}
 
 
 def _write_series_generate(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_series.generate(db, ctx.registry, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_series.generate(db, ctx.registry, _id(body.get("id")), actor=actor,
+                                               expected_version=body.get("expected_version"),
+                                               expected_days=body.get("expected_days"))}
 
 
 def _write_settings_update(db, body, op, ctx):
@@ -857,7 +1022,7 @@ def _write_route_plan(db, body, op, ctx):
     # Sends addresses out, so it is a deliberate POST with an actor, never a page load.
     staff = body.get("staff")
     return route.plan(db, ctx.route_settings, body.get("date"), actor=actor,
-                      staff_id=None if staff in (None, "") else _id(staff))
+                      staff_id=None if staff in (None, "") else _id(staff), patient_scope=body.get("patient_scope", "all"))
 
 
 def _write_facility_create(db, body, op, ctx):
@@ -883,7 +1048,8 @@ def _write_facility_unit_create(db, body, op, ctx):
 
 def _write_unit_update(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_facilities.update_unit(db, _id(body.get("id")), body.get("values"), actor=actor)}
+    return {"record": homecare_facilities.update_unit(db, _id(body.get("id")), body.get("values"), actor=actor,
+                                                      expected=body.get("expected"))}
 
 
 def _write_facility_contact_create(db, body, op, ctx):
@@ -899,28 +1065,30 @@ def _write_facility_contact_update(db, body, op, ctx):
 
 def _write_round_create(db, body, op, ctx):
     actor = body.get("actor")
-    return _round_answer(db, ctx.registry, homecare_rounds.create(db, ctx.registry, body.get("values"), actor=actor))
+    return _round_answer(db, ctx.registry, homecare_rounds.create(
+        db, ctx.registry, body.get("values"), actor=actor, expected_candidates=body.get("expected_candidates")))
 
 
 def _write_round_update(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.update(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor))
+        actor=actor, expected_digest=body.get("expected_digest")))
 
 
 def _write_round_add(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.add(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor))
+        actor=actor, expected_digest=body.get("expected_digest"), expected_candidates=body.get("expected_candidates")))
 
 
 def _write_round_complete(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_rounds.set_status(db, ctx.registry, _id(body.get("id")),
                                                  "done" if op == "round.complete" else "cancelled",
-                                                 expected_version=body.get("expected_version"), actor=actor)}
+                                                 expected_version=body.get("expected_version"), actor=actor,
+                                                 expected_digest=body.get("expected_digest"))}
 
 
 def _write_absence_start(db, body, op, ctx):
@@ -948,7 +1116,8 @@ def _write_absence_cancel_visits(db, body, op, ctx):
 
 def _write_visit_batch_revert(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_visit_batches.revert(db, ctx.registry, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_visit_batches.revert(db, ctx.registry, _id(body.get("id")), actor=actor,
+                                                      expected_digest=body.get("expected_digest"))}
 
 
 def _write_residency_start(db, body, op, ctx):
@@ -997,14 +1166,17 @@ def _write_condition_set_primary(db, body, op, ctx):
     actor = body.get("actor")
     target = body.get("id")
     return {"record": homecare_conditions.set_primary(db, _id(body.get("patient")),
-                                                      None if target in (None, "") else _id(target), actor=actor)}
+                                                      None if target in (None, "") else _id(target), actor=actor,
+                                                      expected_primary=body.get("expected_primary"),
+                                                      expected_version=body.get("expected_version"))}
 
 
 def _write_allergy_create(db, body, op, ctx):
     actor = body.get("actor")
     values = dict(body.get("values") or {})
     patient = body.get("patient") or values.pop("patient_id", None)
-    return {"record": homecare_conditions.create_allergy(db, _id(patient), values, actor=actor)}
+    return {"record": homecare_conditions.create_allergy(db, _id(patient), values, actor=actor,
+                                                         expected_none=body.get("expected_none"))}
 
 
 def _write_allergy_update(db, body, op, ctx):
@@ -1022,7 +1194,8 @@ def _write_allergy_end(db, body, op, ctx):
 def _write_allergy_none(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_conditions.record_none(db, _id(body.get("patient")), body.get("kind"),
-                                                      body.get("confirmed_on"), body.get("note", ""), actor=actor)}
+                                                      body.get("confirmed_on"), body.get("note", ""), actor=actor,
+                                                      expected_none=body.get("expected_none"))}
 
 
 def _write_keyperson_create(db, body, op, ctx):
@@ -1040,18 +1213,22 @@ def _write_keyperson_update(db, body, op, ctx):
 
 def _write_keyperson_reorder(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_keypersons.reorder(db, _id(body.get("patient")), body.get("keypersons"), actor=actor)}
+    return {"record": homecare_keypersons.reorder(db, _id(body.get("patient")), body.get("keypersons"), actor=actor,
+                                                  expected_contacts=body.get("expected_contacts"))}
 
 
 def _write_keyperson_deactivate(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_keypersons.deactivate(db, _id(body.get("id")),
-                                                     expected_version=body.get("expected_version"), actor=actor)}
+                                                     expected_version=body.get("expected_version"), actor=actor,
+                                                     expected_contacts=body.get("expected_contacts"))}
 
 
 def _write_visit_memo_add(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor)}
+    return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor,
+                                         expected_memo_id=body.get("expected_memo_id"),
+                                         expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_file_withdraw(db, body, op, ctx):
@@ -1074,18 +1251,14 @@ def _write_notice_unack(db, body, op, ctx):
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
     created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
-    return {"record": created, "warnings": _event_warnings(db, ctx.registry, created)
-            + homecare_availability.warnings_for_visit(db, created)
-            + homecare_preferences.warnings_for_visit(db, created)}
+    return {"record": created, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, created)}
 
 
 def _write_visit_update(db, body, op, ctx):
     actor = body.get("actor")
     updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                             expected_version=body.get("expected_version"), actor=actor)
-    return {"record": updated, "warnings": _event_warnings(db, ctx.registry, updated)
-            + homecare_availability.warnings_for_visit(db, updated)
-            + homecare_preferences.warnings_for_visit(db, updated)}
+    return {"record": updated, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, updated)}
 
 
 def _write_output(db, body, op, ctx):
@@ -1129,24 +1302,28 @@ def _write_identity_create(db, body, op, ctx):
     actor = body.get("actor")
     values = body.get("values") if isinstance(body.get("values"), dict) else body
     return {"record": homecare_identities.create(db, _id(values.get("staff_id")), values.get("kind"),
-                                                 values.get("external_id"), actor=actor)}
+                                                 values.get("external_id"), actor=actor,
+                                                 expected_version=body.get("expected_version"))}
 
 
 def _write_identity_end(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_identities.end(db, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_identities.end(db, _id(body.get("id")), actor=actor,
+                                             expected_version=body.get("expected_version"))}
 
 
 def _write_duty_create(db, body, op, ctx):
     actor = body.get("actor")
     values = body.get("values") if isinstance(body.get("values"), dict) else body
     return {"record": homecare_duties.create(db, _id(values.get("staff_id")), values.get("start_min"),
-                                             values.get("end_min"), actor=actor)}
+                                             values.get("end_min"), actor=actor,
+                                             expected_version=body.get("expected_version"))}
 
 
 def _write_duty_end(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_duties.end(db, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_duties.end(db, _id(body.get("id")), actor=actor,
+                                         expected_version=body.get("expected_version"))}
 
 
 def _write_session_signout(db, body, op, ctx):
@@ -1169,6 +1346,7 @@ def _write_session_revoke_staff(db, body, op, ctx):
     target = _id(body.get("staff_id"))
     with transaction(db):
         records.require_actor(db, actor, admin=True)
+        records.require_reviewed_staff(db, target, body.get("expected_version"))
         count = homecare_sessions.revoke_staff(db, target)
         homecare_store.audit(db, actor, "session.revoke_staff", target, None, {"revoked": count})
     return {"revoked": count}
@@ -1193,14 +1371,24 @@ def _write_link(db, body, op, ctx):
     actor = body.get("actor")
     project = _id(body.get("project"))
     if op == "link":
-        kind = _link_kind(project, ctx.allowed, {row["project_id"]: row for row in ctx.mcs_patients()})
+        scope = {row["project_id"]: row for row in ctx.mcs_patients()}
+        kind = _link_kind(project, ctx.allowed, scope)
+        if "expected_room" in body and body["expected_room"] != _room_preview(scope[project], kind)["revision"]:
+            raise homecare_store.Conflict("version_conflict")
     elif ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
     patient = _id(body.get("patient"))
-    if op == "link":
-        links.link(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind)
-    else:
-        links.unlink(db, patient, project, actor=actor, reason=body.get("reason", ""))
+    with transaction(db):
+        if "expected_patient_version" in body:
+            version = body["expected_patient_version"]
+            if type(version) is not int or records.get(db, "patient", patient)["version"] != version:
+                raise homecare_store.Conflict("version_conflict")
+        if "expected_history" in body:
+            links.check_history(db, patient, body["expected_history"])
+        if op == "link":
+            links.link_tx(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind)
+        else:
+            links.unlink_tx(db, patient, project, actor=actor, reason=body.get("reason", ""))
     return {"ok": True}
 
 
@@ -1253,8 +1441,8 @@ WRITES = {
     "handover.record": homecare_registry.write(_write_handover_record),
     "handover.reverse": homecare_registry.write(_write_handover_reverse),
     "recipient-schedule.issue": homecare_registry.write(_write_recipient_schedule_issue),
-    "check.dismiss": homecare_registry.write(_write_check_dismiss),
-    "check.restore": homecare_registry.write(_write_check_restore),
+    "check.dismiss": homecare_registry.write(_write_check_decision),
+    "check.restore": homecare_registry.write(_write_check_decision),
     "statistics.favorite": homecare_registry.write(_write_statistics_favorite, idempotent=True),
     "availability.update": homecare_registry.write(_write_availability_update),
     "series.create": homecare_registry.write(_write_series_create),
@@ -1342,6 +1530,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     since = visits.started_at(recent[0]) if recent else None
     return {"patient": patient, "team": team.current(db, patient_id),
             "files": homecare_files.of_patient(db, patient_id),
+            "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,
+                           "max_bytes": homecare_files.MAX_SIZE, "limit": homecare_files.MAX_PER_PATIENT},
             "next_visits": visits.upcoming(db, patient_id, today or visits.site_today()),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)

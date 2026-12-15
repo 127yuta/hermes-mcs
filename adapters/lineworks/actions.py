@@ -109,6 +109,19 @@ class Actions:
     async def _publish(self, payload):
         await asyncio.to_thread(envelopes.publish_command, self.dirs["cmd_int"], payload)
 
+    async def _uncertain(self, user):
+        try:
+            await self._say(user, text.UNCERTAIN_TEXT)
+        except ClientError:
+            pass  # A notice failure must not trigger another submission.
+
+    async def _publish_action(self, user, env):
+        try:
+            await self._publish(env)
+        except envelopes.CommandPublished:
+            # The followup is already registered. Do not retry the callback.
+            await self._uncertain(user)
+
     async def handle(self, event):
         self._callback = True
         try:
@@ -183,7 +196,7 @@ class Actions:
                 else:
                     env.pop("clicked_at", None)
                 if await asyncio.to_thread(paths.read_result, self.dirs["cmd_results"], env["request_id"]) is None:
-                    await self._publish(env)
+                    await self._publish_action(user, env)
                 return
             self.reg.put_followup(env["command_id"], {
                 "kind": "form" if kind in forms.MODAL_ACTIONS else "action",
@@ -193,7 +206,7 @@ class Actions:
                 "context": context.get("context") or {}})
             if kind in forms.MODAL_ACTIONS:
                 self.reg.put_modal(pending_id, {'actor': actor, 'request_id': env['request_id'], 'token': token})
-            await self._publish(env)
+            await self._publish_action(user, env)
             return
         match = CONFIRM.fullmatch(postback)
         if match and source.get("channelId") is None:
@@ -226,17 +239,23 @@ class Actions:
             await self._say(user, "サマリーの元データが設定されていません。")
             return
         got = await asyncio.to_thread(
-            summary.answer_recorded, self.settings, rest[:300], transport="lineworks",
+            summary.answer_recorded, self.settings, rest, transport="lineworks",
             user=user, scope_id=self.settings.get("team_id"),
             name=self._own_name(user), dialect="plain")
-        for chunk in text.split_body(got.get("text") or got["error"]):
+        for chunk in text.digest_messages(got.get("text") or got["error"]):
             await self._say(user, chunk)
 
     async def _prompt(self, user, session, retry=""):
         field = session["definitions"][session["index"]]
-        lines = [retry, field["label"]] if retry else [field["label"]]
+        count = len(session["definitions"])
+        label = field["label"]
+        if count > 1:
+            label = f"{label}　{session['index'] + 1}/{count}"
+        lines = [retry, label] if retry else [label]
         if session.get('patient_label'):
             lines.insert(0, '👤 ' + session['patient_label'])
+        if field.get("hint"):
+            lines.append(field["hint"])
         if field.get("options"):
             lines += [f"{i + 1}. {label}" for i, (_, label) in enumerate(field["options"])]
             lines.append("番号で返信してください。")
@@ -245,6 +264,8 @@ class Actions:
             lines.append("「既定」でこの候補を使います。")
         if not field["required"]:
             lines.append("省略する場合は「なし」。")
+        if session["index"]:
+            lines.append("前の項目を入れ直すには「1つ戻る」。")
         lines.append("中止する場合は「取消」。")
         await self._say(user, "\n".join(lines))
 
@@ -276,16 +297,40 @@ class Actions:
             self.reg.drop_modal(mid)
             await self._say(user, "取り消しました。")
             return
+        previous = {**session, "fields": dict(session["fields"])}
+        sent, attempts = self._sent, self._attempts
+        try:
+            if session["index"] > 0 and value in ("1つ戻る", "１つ戻る"):
+                # Prompt again without echoing the old answer or moving to another card.
+                index = session["index"] - 1
+                fields = {**session["fields"]}
+                fields.pop(session["definitions"][index]["id"], None)
+                session = {**session, "index": index, "fields": fields}
+                self.reg.put_modal(mid, session)
+                await self._prompt(user, session)
+                return
+            await self._answer(user, actor, mid, session, value)
+        except ClientError as exc:
+            # A next prompt or preview that provably never went out keeps the form
+            # where the user last saw it, so resending the answer continues it.
+            if self._unsent(exc, sent, attempts):
+                self.reg.put_modal(mid, previous)
+            raise
+
+    async def _answer(self, user, actor, mid, session, value):
         field = session["definitions"][session["index"]]
-        if value == "既定":
+        options = field.get("options")
+        use_default = value == "既定"
+        if use_default:
             value = field.get("default") or ""
         elif value == "なし" and not field["required"]:
             value = ""
-        options = field.get("options")
         if options and value:
-            if value.isascii() and value.isdigit() and 1 <= int(value) <= len(options):
-                value = options[int(value) - 1][0]
-            elif value not in {v for v, _ in options}:
+            number = value.strip().translate(str.maketrans("０１２３４５６７８９", "0123456789")).lstrip("0")
+            numbered = {str(i): item[0] for i, item in enumerate(options, 1)}
+            if not use_default and number in numbered:
+                value = numbered[number]
+            elif value not in numbered.values():
                 await self._prompt(user, session, f"入力を確認できませんでした（1〜{len(options)}の番号）。")
                 return
         if field["required"] and not value.strip():
@@ -297,16 +342,7 @@ class Actions:
         if field["id"] == "due_date" and value and not forms.valid_due(value):
             await self._prompt(user, session, "入力を確認できませんでした（YYYY-MM-DD 形式）。")
             return
-        previous = {**session, "fields": dict(session["fields"])}
-        sent, attempts = self._sent, self._attempts
-        try:
-            await self._advance(user, actor, mid, session, field, value)
-        except ClientError as exc:
-            # A next prompt or preview that provably never went out keeps the form
-            # where the user last saw it, so resending the answer continues it.
-            if self._unsent(exc, sent, attempts):
-                self.reg.put_modal(mid, previous)
-            raise
+        await self._advance(user, actor, mid, session, field, value)
 
     async def _advance(self, user, actor, mid, session, field, value):
         session["fields"][field["id"]] = value
@@ -331,7 +367,7 @@ class Actions:
                 env = envelopes.notification(session["token"], actor, session["origin"], inputs)
                 self.reg.put_followup(env["command_id"], {**session, "kind": "action",
                                                         "request_id": env["request_id"]})
-                await self._publish(env)
+                await self._publish_action(user, env)
             return
         payload = envelopes.human_payload(session["action"], actor, session["context"],
                                           session["params"], session["fields"],
@@ -365,12 +401,6 @@ class Actions:
             "route_epoch": routes.epoch_for_channel(
                 self.settings, pending["origin"]["channel_id"]),
             "project_id": pending["payload"]["project_id"]})
-        async def queued_notice():
-            # 公開済みの可能性があるため確認とフォローアップは残し、結果待ちだけ伝える。
-            try:
-                await self._say(user, "受付結果を確認できませんでした。結果の通知をお待ちください。")
-            except ClientError:
-                pass  # the publish failure, not the notice failure, is what callers must see
 
         # Nothing reached cmd_int (atomic_write unlinks its tmp): on_failed runs after
         # in_flight is released so 確定 can be retried. The followup stays — a retry
@@ -381,7 +411,7 @@ class Actions:
                 self.reg, cid, lambda: self._publish(pending["payload"]),
                 lambda: asyncio.to_thread(envelopes.command_queued, self.dirs["cmd_int"],
                                           pending["payload"]["command_id"]),
-                on_queued=queued_notice,
+                on_queued=lambda: self._uncertain(user),
                 on_failed=lambda: self._say(
                     user, "送信に失敗しました。もう一度「確定する」を押してください。"),
                 reraise_queued=True):

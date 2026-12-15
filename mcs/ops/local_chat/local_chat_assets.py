@@ -1,0 +1,62 @@
+"""常駐画面の静的ファイルを認証後に少ない接続で配信する。"""
+from functools import cache
+import gzip
+from pathlib import Path
+
+
+ASSETS = Path(__file__).resolve().parents[2] / "views" / "local_chat"
+_HTML = "text/html; charset=utf-8"
+_JS = "text/javascript; charset=utf-8"
+_CSS = "text/css; charset=utf-8"
+# Only these files can be read. The HTML, not a directory listing, determines their order.
+_SCRIPTS = (
+    "ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "record_forms.js", "clinical.js",
+    "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js",
+    "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js",
+    "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
+    "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js",
+    "statistics.js", "meetings.js", "schedule.js", "homecare.js", "pharmacy_lines.js",
+    "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
+    "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
+    "pharmacy_reports.js", "pharmacy.js", "summary.js",
+)
+_STYLES = ("style.css", "mcs.css", "homecare.css")
+FILES = {"": ("index.html", _HTML),
+         **{name: (name, _JS) for name in _SCRIPTS},
+         **{name: (name, _CSS) for name in _STYLES}}
+BUNDLES = {"workspace.js": _JS, "workspace.css": _CSS}
+
+
+def _combine(page, names, tag, bundle, separator):
+    """Replace one contiguous block. Never concatenate around other markup or read a URL from HTML."""
+    allowed = {tag.format(name): name for name in names}
+    lines = [line for line in page.splitlines() if line.strip() in allowed]
+    block = "\n".join(lines)
+    if len(lines) != len(allowed) or {line.strip() for line in lines} != set(allowed) or block not in page:
+        raise ValueError(f"invalid static asset block: {bundle}")
+    body = separator.join((ASSETS / allowed[line.strip()]).read_bytes() for line in lines)
+    return page.replace(block, "  " + tag.format(bundle), 1), body
+
+
+@cache
+def resident_page():
+    """Build once per service process. Only static files can ever be compressed together."""
+    page = (ASSETS / "index.html").read_text(encoding="utf-8")
+    page, styles = _combine(page, _STYLES, '<link rel="stylesheet" href="{}">', "workspace.css", b"\n")
+    page, scripts = _combine(page, _SCRIPTS, '<script src="{}" defer></script>', "workspace.js", b"\n;\n")
+    files = {"": page.encode("utf-8"), "workspace.css": styles, "workspace.js": scripts}
+    return {name: (data, gzip.compress(data, compresslevel=5, mtime=0)) for name, data in files.items()}
+
+
+def content(route, resident, encodings):
+    """Return the bytes, media type and headers for an already authorized static file."""
+    if resident and (not route or route in BUNDLES):
+        data, compressed = resident_page()[route]
+        mime = BUNDLES.get(route, _HTML)
+        headers = (("Vary", "Accept-Encoding"),)
+        # Use the explicit, unweighted browser token. Fall back to identity for unknown preferences.
+        if any(part.strip().lower() == "gzip" for value in encodings for part in value.split(",")):
+            return compressed, mime, headers + (("Content-Encoding", "gzip"),)
+        return data, mime, headers
+    name, mime = FILES[route]
+    return (ASSETS / name).read_bytes(), mime, ()

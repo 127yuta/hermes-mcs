@@ -5,12 +5,12 @@ import homecare_schedule as schedule
 import homecare_visits as visits
 
 
-def staffing(db, registry, day, minutes=60):
+def staffing(db, registry, day, minutes=60, *, not_before=None, kind=None):
     """Active staff who can take an urgent visit on ``day``, earliest free window first.
 
     The proposal is a read only — it does not order anyone and records nothing. Load is the count
     of that member's visits on the day; the pharmacy module's weekly tally stays the check of #646."""
-    windows = schedule.free_slots(db, registry, day, minutes)["staff"]
+    windows = schedule.free_slots(db, registry, day, minutes, not_before=not_before, kind=kind)["staff"]
     proposals = []
     for staff_id, days in windows.items():
         if not days:

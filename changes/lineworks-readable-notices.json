@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "LINE WORKSの投稿日時と送信者、添付の注意を読みやすくしました",
+  "summary": "投稿日時と送信者の行を一段大きくし、固定の薄い灰色をやめてアプリ標準の文字色にしました。まとめ配信の注意書きは本文と同じ大きさです。",
+  "upgrade": "LINE WORKSを使っている場合は独立アダプターを再起動してください。過去の投稿の表示は変わりません。",
+  "details": [
+    "緊急度が高いカードの見出しは、ローカル画面と同じ濃い赤に白い文字で表示します。更新前の配色も送信前の検査で認識します。",
+    "短い原文が要約の下に表示され、収まらない原文は同じトークの続きに届く挙動に合わせて、操作ガイドと合成の画面例を直しました。配信先・範囲・更新条件は変わりません。"
+  ],
+  "refs": [
+    "adapters/lineworks/cards.py",
+    "adapters/lineworks/client.py",
+    "docs/guides/LINEWORKS.md",
+    "docs/screenshots/lineworks-gallery/01-delivery.png"
+  ]
+}

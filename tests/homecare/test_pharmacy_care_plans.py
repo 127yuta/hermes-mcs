@@ -65,6 +65,62 @@ def test_confirmed_plan_needs_revise(world):
         db.execute("DELETE FROM pharmacy_care_plan_revisions WHERE plan_id=?", (plan["plan_id"],))
 
 
+def test_selected_confirmation_contents_and_version_are_bound(world):
+    import pharmacy_api
+    db, pharmacist, clerk, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid, "consent_on": "2028-02-29",
+                                         "management": "合成の原文"}, actor=clerk)
+        other = care_plans.create_tx(db, {"patient_id": pid, "management": "別の計画"}, actor=clerk)
+        first = care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=1, actor=pharmacist)
+        care_plans.confirm_tx(db, REGISTRY, other["plan_id"], expected_version=1, actor=pharmacist)
+    query = {"patient_id": str(pid), "id": str(plan["plan_id"]), "version": str(first["version"])}
+
+    def read(params):
+        return pharmacy_api.read(db, "care-plan-revisions", params, registry=REGISTRY)
+
+    history = read(query)["revisions"]
+    assert len(history) == 1 and "fields" not in history[0] and "snapshot_json" not in history[0]
+    selected = {**query, "revision_id": str(history[0]["revision_id"])}
+    assert read(selected)["revision"]["fields"]["management"] == "合成の原文"
+    with pytest.raises(ValueError, match="not_found"):
+        read({**selected, "id": str(other["plan_id"])})
+    with pytest.raises(ValueError, match="not_found"):
+        read({**selected, "patient_id": str(pid + 1)})
+    with pytest.raises(ValueError, match="bad_request"):
+        read({"id": selected["id"], "revision_id": selected["revision_id"]})
+    with pytest.raises(homecare_store.Conflict):
+        with homecare_store.transaction(db):
+            care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=2, actor=pharmacist)
+    with homecare_store.transaction(db):
+        draft = care_plans.revise_tx(db, plan["plan_id"], {"management": "合成の変更"}, expected_version=2, actor=clerk)
+    with pytest.raises(homecare_store.Conflict):
+        read(selected)
+    with pytest.raises(homecare_store.Conflict):
+        pharmacy_api.read(db, "care-plan-review", query, registry=REGISTRY)
+    past = read({**selected, "version": str(draft["version"])})["revision"]
+    assert past["version"] == 2 and past["fields"]["consent_on"] == "2028-02-29"
+    assert past["fields"]["management"] == "合成の原文"
+    assert len(care_plans.revisions(db, plan["plan_id"])) == 1
+    with pytest.raises(homecare_store.Conflict):
+        with homecare_store.transaction(db):
+            care_plans.revise_tx(db, plan["plan_id"], {}, expected_version=3, actor=clerk)
+
+
+def test_plan_draft_checks_the_operator_and_dates(world):
+    db, pharmacist, clerk, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=clerk)
+    with pytest.raises(ValueError, match="actor_required"):
+        with homecare_store.transaction(db):
+            care_plans.update_tx(db, plan["plan_id"], {}, expected_version=1, actor=None)
+    for bad in ("2028-02-30", "20280229", "2028-W01-1", 2):
+        with pytest.raises(homecare_records.InvalidFields):
+            with homecare_store.transaction(db):
+                care_plans.update_tx(db, plan["plan_id"], {"consent_on": bad}, expected_version=1, actor=pharmacist)
+    assert care_plans.of_patient(db, pid)[0]["version"] == 1
+
+
 def test_missing_plan_is_confirmation_needed(world):
     db, pharmacist, clerical, pid = world
     status = care_plans.review_status(db, pid)

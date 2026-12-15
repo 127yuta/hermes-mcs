@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 
+import homecare_availability
+import homecare_preferences
 import homecare_records as records
 import homecare_store
 import homecare_visits
@@ -151,6 +153,22 @@ def visit_conflicts(db, registry, staff_id, day, start_time):
     return [dict(row) for row in rows if _blocks(registry, row, start_time)]
 
 
+def event_warnings(db, registry, visit):
+    """Blocking staff events that a saved planned visit overlaps, as warnings that never refuse the write."""
+    if visit["status"] != "planned":
+        return []
+    return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
+             "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
+            for row in visit_conflicts(db, registry, visit["staff_id"], visit["visit_date"], visit["start_time"])]
+
+
+def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
+    """Give every planner the same non-blocking notices about staff, workload and patient preferences."""
+    return (event_warnings(db, registry, visit)
+            + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
+            + homecare_preferences.warnings_for_visit(db, visit))
+
+
 def event_conflicts(db, registry, event_row):
     """The staff member's planned visits that a blocking event overlaps: the same rule as visit_conflicts, reversed."""
     rows = db.execute("SELECT v.visit_id,v.kind,v.start_time,p.name AS patient_name FROM visits v JOIN patients p USING(patient_id) "
@@ -162,7 +180,23 @@ def event_conflicts(db, registry, event_row):
 DEFAULT_VISIT_MINUTES = 60  # 所要時間の列は #639 が決めるまでの目安
 
 
-def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1):
+def _meeting_windows(db, staff_id, day):
+    import homecare_meetings as meetings
+    for meeting in meetings.staff_busy_rows(db, staff_id, day):
+        if meeting["start_time"] and meeting["end_time"]:
+            yield meeting, (_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"]))
+        else:
+            yield meeting, (0, 24 * 60)
+
+
+def meeting_conflicts(db, staff_id, day, start_time):
+    """Meetings that block this slot, with the same provisional duration as the availability search."""
+    start = _minutes_of(start_time)
+    return [meeting for meeting, (begin, end) in _meeting_windows(db, staff_id, day)
+            if start < end and begin < start + DEFAULT_VISIT_MINUTES]
+
+
+def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability (#441); visits occupy their start plus the
@@ -172,6 +206,8 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
     import datetime
     import homecare_availability as availability
     first = datetime.date.fromisoformat(day)
+    if not_before is not None and not records.clock_time(not_before):
+        raise ValueError("bad_request")
     horizon = min(max(horizon_days, 1), 7)
     qualified = None
     if kind:
@@ -197,13 +233,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             if current.weekday() not in days:
                 continue
             day_text = current.isoformat()
-            busy = []
-            import homecare_meetings as meetings
-            for meeting in meetings.staff_busy_rows(db, staff_id, day_text):
-                if meeting["start_time"] and meeting["end_time"]:
-                    busy.append((_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"])))
-                else:
-                    busy.append((0, 24 * 60))
+            busy = [span for _, span in _meeting_windows(db, staff_id, day_text)]
             for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?",
                                     (staff_id, day_text)):
                 if event["all_day"]:
@@ -217,6 +247,8 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 busy.append((start_min, start_min + DEFAULT_VISIT_MINUTES))
             busy.sort()
             cursor = _minutes_of(availability_row["start_time"])
+            if not_before is not None and offset == 0:
+                cursor = max(cursor, _minutes_of(not_before))
             close = _minutes_of(availability_row["end_time"])
             for start_min, end_min in busy + [(close, close)]:
                 end_cap = min(start_min, close)

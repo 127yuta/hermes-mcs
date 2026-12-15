@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "CSDC共有契約の固定コピーを正本へ再同期",
+  "summary": "状態監視に使う契約の写しが正本とずれていた箇所を直し、provision・diagnostics・restart-registration・telemetryの契約が中央の正本と同じbytesになりました。auto bundleのschema検証が正本の修正(Bundle oneOfのauto変体)を反映し、製品側の互換試験が正しい契約で行えます。",
+  "upgrade": "追加操作は不要です。製品の実行時の挙動は変わりません。",
+  "details": [
+    "provision schema/vectors・diagnostics schema・restart-registration vectors・telemetry schema/READMEを中央正本と同じbytesに更新しました。",
+    "diagnostic_contractのPlatformFault component受理enumを正本schemaへ追従させ、web/mcs-auto/mcs-auto-publicationを受理できるようにしました(製品が送信する内容は変わりません)。",
+    "artifact-manifest.schema.jsonは製品側の実行・試験コードが参照しないため収録しません。source_sha256の出典hashはOpenAPIと同じく非収録の出典記録として扱います。",
+    "telemetry/README.mdをsources.jsonの台帳へ追加し、記録漏れを埋めました。",
+    "mcs-auto/v3の契約treeは既に全件byte一致であることを確認しました。"
+  ],
+  "refs": [
+    "adapters/sdc/contracts/sources.json",
+    "adapters/sdc/contracts/provision/",
+    "adapters/sdc/contracts/telemetry/"
+  ]
+}

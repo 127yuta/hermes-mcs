@@ -229,12 +229,15 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
                 or meta.get("internal_proof_hash") != _internal_proof_hash(inline)
                 or not _verify_inline_extract_proof(db, r, context, document, inline)):
             return out
-        bound = (isinstance(meta, dict) and meta.get("hash") == r["content_hash"]
-                 and inference.is_current(meta, target=_INFERENCE_VERSION)
-                 and meta.get("extract_version") == EXTRACT_VERSION
-                 and meta.get("actual_model") == model and final["model"] == model
-                 and meta.get("plan_version") == PLAN_VERSION
-                 and (meta.get("context_binding") == binding
+        versioned = (meta.get("hash") == r["content_hash"]
+                     and inference.is_current(meta, target=_INFERENCE_VERSION)
+                     and meta.get("extract_version") == EXTRACT_VERSION
+                     and meta.get("actual_model") == model and final["model"] == model
+                     and meta.get("plan_version") == PLAN_VERSION)
+        binding_matches = meta.get("context_binding") == binding
+        superseded = not versioned or not binding_matches
+        bound = (versioned
+                 and (binding_matches
                       or (material and adverse_review and leaf_claims is not None
                           and _material_retired_binding(r, context, meta.get("context_binding")))))
         if "context_snapshot" in meta and _frame_meta(r) != {
@@ -260,6 +263,12 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         evidenced = extract_quality.completeness_shaped if authentic_only else extract_quality.completeness_resolved
         if (bound and required_contract is None and not evidenced(meta)
                 and not (allow_partial and extract_quality.completeness_shaped(meta))):
+            if (valid is not None and not valid.get("_items_dropped")
+                    and not valid.get("_evidence_dropped")
+                    and extract_quality.completeness_hint_candidates(meta)
+                    and not any(isinstance(meta.get(key), dict) and meta[key].get("applied") is False
+                                for key in ("qc_fix", "human_fix"))):
+                out["attention_reason"] = "completeness_unconfirmed"
             return out
         if bound and authentic_only and leaf_claims is None:
             return out   # every local-rebuild final is sealed: an unsealed one is not its authentic adoption
@@ -328,9 +337,13 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
         if not bound or meta.get("error"):
             if queued:
                 out["state"] = "processing"  # backoff and another worker's lease still mean queued
+            elif superseded and not meta.get("error"):
+                out["attention_reason"] = "extraction_pending"
             return out
     elif queued:
         out["state"] = "processing"
+    elif not material:
+        out["attention_reason"] = "extraction_pending"
     return out
 
 

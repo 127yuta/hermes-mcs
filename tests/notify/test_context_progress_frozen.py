@@ -34,7 +34,7 @@ def test_creation_freezes_shared_compact_display_and_sealed_version(led, monkeyp
     _seed_thread(led, mids=(100,))
     assert _dispatch(led, _intent(led, payload={'message_ids': [100]}), cfg)['dispatched']
     spec = json.loads(_latest_render(led)['spec_json'])
-    assert spec['parts']['processing_display_version'] == 4
+    assert spec['parts']['processing_display_version'] == 5
     assert header(spec)['context_progress'] == {**value(73, held=True), 'observed_at': NOW}
     assert header(spec)['visible_providers'] == ['jev', 'local']
     assert header(spec)['provider_sequence'] is None
@@ -138,12 +138,11 @@ def test_old_queued_ocr_plan_is_unchanged_until_an_independent_render_reason(led
     from test_ocr_delivery import _save
     _seed_thread(led, mids=(100,))
     _save(led, _attach(led, 100))
-    original = renders._context_progress_header
-    monkeypatch.setattr(renders, '_context_progress_header', lambda db, card, containers, cfg, now, **kwargs: containers)
     _dispatch(led, _intent(led, payload={'message_ids': [100]}))
     old = dict(_latest_render(led))
-    assert json.loads(old['spec_json'])['parts']['processing_display_version'] == 4
-    monkeypatch.setattr(renders, '_context_progress_header', original)
+    assert json.loads(old['spec_json'])['parts']['processing_display_version'] == 5
+    led.db.execute("DELETE FROM artifacts WHERE kind='patient_context_progress_snapshot_v1'")
+    led.db.commit()
     monkeypatch.setattr(progress, 'read', lambda *args: pytest.fail('queued old plan must not capture'))
     notify_card_maintenance.sweep(led, CFG, now=NOW + 1)
     assert dict(_latest_render(led)) == old
@@ -184,7 +183,11 @@ def test_pre_icon_hold_text_is_deliverable_only_on_the_version_that_sealed_it(
     _dispatch(led, _intent(led, payload={'message_ids': [100]}))
     spec = json.loads(_latest_render(led)['spec_json'])
     head = header(spec)
+    import re
+    status = notify_render.PROCESSING_STATUS_LABELS[head['processing_status']]
+    head['text'] = re.sub(r'💬 (?:\d+%|—)(?: ⚠)? · ', status + ' · ', head['text'])
     head['text'] = head['text'].replace('👤 73% ⏸', '👤 73% 保留')
+    head.pop('extraction_progress', None)
     spec['parts']['processing_display_version'] = display_version
     import hashlib
     from mcs_util import canonical

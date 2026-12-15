@@ -1,7 +1,7 @@
 """ローカル画面「まとめ配信」に、保存したまとめの記録を新しい順に、閲覧範囲の患者だけで返す。"""
 from mcs_queries import loads_dict
 from notify_card_identity import project_display_name
-from notify_periodic_summary import KIND, SECTIONS
+from notify_periodic_summary import KIND, SECTIONS, brief_rows
 import summary_schedule
 
 PAGE = 10
@@ -36,36 +36,17 @@ def _brief_item(view, brief, allowed):
     if not isinstance(brief, dict):
         return None, 0
     rows, outside = [], 0
-    visits = brief.get("visits") if isinstance(brief.get("visits"), list) else []
-    visit_ids = {row.get("project_id") for row in visits if type(row.get("project_id")) is int}
-    for row in visits:
-        pid = row.get("project_id")
-        if type(pid) is not int:
-            continue
+    for row in brief_rows(brief):
+        pid = row["project_id"]
         if allowed is not None and pid not in allowed:
             outside += 1
             continue
-        rows.append({"kind": "visit", "project_id": pid, "visit_time": row.get("visit_time"),
-                     "name": project_display_name(view.db, pid) or None,
-                     "flags": row.get("flags") or [], "counts": row.get("counts") or {}})
-    actioned = sorted({pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
-                       for pid in brief.get(key, []) if type(pid) is int})
-    for pid in actioned:
-        if pid in visit_ids:
-            continue
-        if allowed is not None and pid not in allowed:
-            outside += 1
-            continue
-        rows.append({"kind": "action", "project_id": pid,
-                     "name": project_display_name(view.db, pid) or None,
-                     "late": pid in brief.get("late_projects", []),
-                     "due": pid in brief.get("due_projects", []),
-                     "urgent": pid in brief.get("urgent_projects", []),
-                     "addressed": pid in brief.get("addressed_projects", [])})
+        rows.append({**row, "name": project_display_name(view.db, pid) or None})
     counts = {key: brief.get(key, 0) for key in ("late_count", "due_count", "urgent_count", "addressed_count",
                                                  "stale_alerts", "ocr_unacknowledged")}
     return {"date": brief.get("date"), "rows": rows, "counts": counts,
-            "quiet_morning": brief.get("quiet_morning") is True}, outside
+            "quiet_morning": brief.get("quiet_morning") is True,
+            "ocr_partial": brief.get("ocr_state") == "partial"}, outside
 
 
 def _item(view, artifact_id, record, allowed):

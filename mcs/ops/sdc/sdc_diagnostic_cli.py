@@ -19,18 +19,18 @@ from adapters.sdc.storage import Store  # noqa: E402
 from adapters.sdc.support_contract import canonical  # noqa: E402
 
 
-class _Parser(JapaneseArgumentParser):
-    def error(self, message):
-        # Invalid arguments may contain secrets; never echo argparse's details.
-        self.print_usage(sys.stderr)
-        self.exit(2, '引数が正しくありません。mcs diagnostics --helpで確認してください。\n')
-
-
 def _arguments(argv):
-    parser = _Parser(prog='mcs diagnostics', description=__doc__, epilog=(
-        'status はローカルの閉じた要約だけを表示し、既存の保持期限に従い期限切れ本文を整理します。'
-        '中央への照会や診断の実行は行いません。'))
-    parser.add_argument('command', choices=('enable', 'renew', 'status', 'disable'))
+    parser = JapaneseArgumentParser(
+        prog="mcs diagnostics",
+        description="決められた診断コードの送信を、状態監視とは別に許可・停止します。\n"
+                    "status   このMacの状態だけを表示\n"
+                    "enable   有効時間を決めて送信を許可\n"
+                    "renew    本人が再同意し、有効時間を更新\n"
+                    "disable  送信の許可を取り消す",
+        epilog="status は保持期限に従い期限切れ本文を整理します。\n"
+               "中央への照会や診断の実行は行いません。")
+    parser.error_title = "引数が正しくありません。"
+    parser.add_argument("command", choices=("enable", "renew", "status", "disable"))
     parser.add_argument('--state-root', help='設定済みの私有監視領域（指定時は設定ファイルを読みません）')
     parser.add_argument('--valid-for-hours', type=int, help='enable / renew の有効時間（必須、1〜2160時間）')
     parser.add_argument('--confirm-human', action='store_true', help='独立した診断同意を本人が確認する')
@@ -41,11 +41,12 @@ def _arguments(argv):
                 or not args.confirm_human or type(args.reason) is not str
                 or not 1 <= len(args.reason) <= 128 or not args.reason.strip()
                 or any(not 32 <= ord(c) <= 126 for c in args.reason)):
-            parser.error('confirmation required')
+            parser.guidance_error("enable と renew には --valid-for-hours（1〜2160）、--confirm-human、"
+                                  "秘密を含まない半角の --reason（1〜128文字）が必要です。")
     elif args.valid_for_hours is not None or args.confirm_human or args.reason is not None:
-        parser.error('confirmation is only for enable and renew')
+        parser.guidance_error("有効時間と本人確認の指定は enable と renew でのみ使用できます。")
     if args.state_root is not None and not args.state_root.strip():
-        parser.error('root required')
+        parser.guidance_error("--state-root に承認済みの監視領域を指定してください。")
     return args
 
 

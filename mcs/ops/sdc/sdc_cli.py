@@ -1,6 +1,7 @@
 """自社・顧客Macの状態監視を登録・確認・停止・鍵交換します。"""
 from __future__ import annotations
 
+import argparse
 import getpass
 from contextlib import contextmanager
 import fcntl
@@ -23,7 +24,7 @@ import mcs_util
 import service_contract
 import service_launchd
 import service_management
-from cli_args import JapaneseArgumentParser
+from cli_args import JapaneseArgumentParser, terminal_text, terminal_value
 from safe_io import atomic_write
 
 REPO = Path(__file__).resolve().parents[3]
@@ -114,14 +115,34 @@ def _install_enrollment_job(store, connector):
     service(True, store.root, expected_owner=intent['owner'])
 
 
+def show_monitor_scope() -> None:
+    """Describe the existing heartbeat contract before the operator consents."""
+    print(terminal_text(
+        '  定期報告で中央へ送る項目\n'
+        '    ・MCSの導入版と実行中の版、Python・macOS・接続プログラムの版\n'
+        '    ・実行方法、MCSの稼働状態、時計のずれの確認結果\n'
+        '    ・確認時刻、報告の識別子と連番、報告形式のバージョン\n'
+        '    ・履歴から外れた状態変化の記録数（累計）\n'
+        '  患者情報・投稿本文・患者件数は送りません。遠隔操作の許可も含みません。'))
+
+
+def _show_enrollment(identity, *, retry=False):
+    """Only display the five comparison fields. Never print a registration response."""
+    show_monitor_scope()
+    print('保存済み同意: 登録内容を確認してください。' if retry else '管理画面と次の5項目を照合してください。')
+    for field, label in (('tenant_name', '所属'), ('environment', '環境'), ('alias', '別名'),
+                         ('data_scope', '送信範囲'), ('fingerprint', 'fingerprint')):
+        print(f'  {label}: {terminal_value(identity[field])}')
+
+
 def _retry_enrollment_install(store, connector):
     receipt, intent = _validated_install_intent(store, connector)
     with _sdc_owner_lock():
         if intent['owner'] != _owner_snapshot():
             raise config_edit.ConfigConflict('SDC_OWNER_CHANGED')
-    identity = receipt['identity']
-    print('保存済み同意: 所属: {tenant_name} / 環境: {environment} / 別名: {alias}\n送信範囲: {data_scope}\nfingerprint: {fingerprint}'.format(**identity))
-    if input('本体設定への保存が未完了です。同じ内容で専用ジョブの設定保存を再試行しますか？ 1: 再試行 / 2: 中止 [2]: ').strip() != '1':
+    _show_enrollment(receipt['identity'], retry=True)
+    print(terminal_text('本体設定への保存が未完了です。同じ内容で専用ジョブの設定保存を再試行しますか？'))
+    if input('1: 再試行 / 2: 中止 [2]: ').strip() != '1':
         return False
     _install_enrollment_job(store, connector)
     return True
@@ -195,6 +216,26 @@ def facts():
             elif 'state = not running' in lines or 'state = waiting' in lines:
                 process = 'stopped'
     return {'mode': mode, 'python_version': platform.python_version(), 'macos_version': platform.mac_ver()[0] or None, 'mcs_commit': commit, 'mcs_process': process, 'loaded_commit': None}
+
+
+def llm_telemetry_probe():
+    """Fixed point-in-time gauges of the configured loopback LLM endpoint for telemetry.
+
+    Injected only into the telemetry collector's facts — never into heartbeat or inventory —
+    and limited to machine codes and counts; an unreachable or malformed endpoint is unknown."""
+    try:
+        import local_llm
+        endpoint, _model = local_llm.resolve(mcs_util.load_config())
+        probed = local_llm.probe_status(endpoint)
+    except Exception:
+        return {}
+    out = {}
+    if isinstance(probed.get('health'), str):
+        out['llm_health'] = probed['health']
+    for key in ('slots_total', 'slots_busy'):
+        if type(probed.get(key)) is int and probed[key] >= 0:
+            out['llm_' + key] = probed[key]
+    return out
 
 
 def _deadline(_signum, _frame):
@@ -301,7 +342,7 @@ def tick(root=None):
                     if observed.get('mode') != mcs_runtime.mode(cfg) or os.path.realpath(os.path.dirname(mcs_runtime.python_executable(cfg))) != os.path.realpath(os.path.dirname(sys.executable)):
                         print('SDC_TELEMETRY_RUNTIME_UNKNOWN', file=sys.stderr)
                         return 0
-                    telemetry_sender.TelemetrySender(store, transport, data_dir=os.path.join(mcs_util.HOME, 'data')).tick(observed)
+                    telemetry_sender.TelemetrySender(store, transport, data_dir=os.path.join(mcs_util.HOME, 'data')).tick({**observed, **llm_telemetry_probe()})
             except TimeoutError:
                 if tick_alarm_fired or time.monotonic() >= end:
                     raise
@@ -369,20 +410,46 @@ def _config_failure(error, *, stopping=False):
     return 1
 
 
+_GUIDES = {
+    "connect": "このMacをCSDCの状態監視に登録します。\n"
+               "登録コードは非表示の入力欄で入力し、コマンドには書かないでください。\n"
+               "接続の確認は mcs connection、送信の停止は mcs disconnect です。",
+    "connection": "このMacの監視状態をJSONで表示します。\n"
+                  "指定なしなら中央には問い合わせません。\n"
+                  "配布状況を中央に照会する場合は、\n"
+                  "--state-root と --provision-status を指定します。\n"
+                  "受領の送信には --provision-ack と本人確認が必要です。",
+    "disconnect": "このMacの監視送信を停止してから、中央で停止できたかを確認します。\n"
+                  "その後に認証情報を削除するかを選びます（既定は保持）。業務データは残ります。\n"
+                  "遠隔支援だけを停止する場合は mcs support stop を使います。",
+    "rotate-key": "監視に使う接続鍵を交換します。先に mcs connection で状態を確認してください。",
+}
+
+
 def main(argv=None):
-    ap = JapaneseArgumentParser(description=__doc__)
-    ap.add_argument('command', choices=('connect', 'connection', 'disconnect', 'rotate-key'))
-    ap.add_argument('--state-root', type=Path, help='導入時に承認した専用私有ディレクトリ')
-    ap.add_argument('--customer', action='store_true', help='新しい私有領域とKeychainで顧客の状態監視を登録する')
-    ap.add_argument('--reconcile-credential', action='store_true',
-                    help='記録された資格情報の操作を現在の値と一度だけ照合して完了し、他の操作はしない')
+    values = list(sys.argv[1:] if argv is None else argv)
+    # mcs passes the command first. Keep one parser and the same validation
+    # even for options irrelevant to the current operation and hidden in help.
+    name = values[0] if values and values[0] in _GUIDES else None
+    prog = f"mcs {name}" if name else "mcs"
+    ap = JapaneseArgumentParser(
+        prog=prog, usage=prog + " [オプション]" if name else None,
+        description=_GUIDES.get(name, __doc__))
+    ap.add_argument("command", choices=tuple(_GUIDES), help=argparse.SUPPRESS if name else "CSDCの操作")
+    ap.add_argument("--state-root", type=Path, help="導入時に承認した監視専用の保存先")
+    ap.add_argument("--customer", action="store_true",
+                    help="新しい保存先とキーチェーンで顧客の状態監視を登録する"
+                    if name in (None, "connect") else argparse.SUPPRESS)
+    ap.add_argument("--reconcile-credential", action="store_true",
+                    help="未完了の認証情報の操作を一度だけ照合し、ほかの処理を行わず終了する"
+                    if name != "connection" else argparse.SUPPRESS)
     import sdc_provision_cli
-    sdc_provision_cli.add_arguments(ap)
-    args = ap.parse_args(argv)
+    sdc_provision_cli.add_arguments(ap, operation=name)
+    args = ap.parse_args(values)
     sdc_provision_cli.validate_arguments(ap, args)
     if args.reconcile_credential and (args.command not in ('connect', 'rotate-key', 'disconnect') or not args.confirm_human
                                       or args.customer or sdc_provision_cli.requested(args)):
-        ap.error('--reconcile-credential は connect / rotate-key / disconnect と --confirm-human・--reason だけに指定してください')
+        ap.guidance_error('--reconcile-credential は connect / rotate-key / disconnect と --confirm-human・--reason だけに指定してください')
     if sdc_provision_cli.requested(args):
         def connect(store):
             try:
@@ -391,7 +458,7 @@ def main(argv=None):
                 return _config_failure(error)
         return sdc_provision_cli.run(args, connect=connect)
     if args.customer and args.command != 'connect':
-        ap.error('--customer は connect だけに指定できます')
+        ap.guidance_error('--customer は connect だけに指定できます')
     try:
         root = args.state_root
         if args.customer:
@@ -502,6 +569,10 @@ def _connection(store, args):
         held = (operation is not None and operation['phase'] != 'complete'
                 or current.get('enrollment_hold') and current.get('state') not in ('suspended', 'revoked'))
         if reenroll or not (current.get('device_id') or held):
+            print(terminal_text(
+                '登録コードを入力すると、登録手続きのため中央へコード、申請ID、端末の認証鍵、'
+                '接続プログラムの版を送ります。顧客登録では鍵の保管方式も送ります。\n'
+                '続いて管理画面と登録内容を照合します。照合前に定期報告は始まりません。'))
             token = getpass.getpass('登録コード（表示されません）: ')
     with store.lock():
         if args.customer:
@@ -558,10 +629,12 @@ def _connection(store, args):
             service(True, store.root)
             print('登録済みです。状態監視だけが有効です。')
             return 0
-        print('所属: {tenant_name} / 環境: {environment} / 別名: {alias}\n送信範囲: {data_scope}\nfingerprint: {fingerprint}'.format(**status))
+        _show_enrollment(status)
         if status['state'] not in ('admin_approved', 'active'):
             if type(status.get('pending_expires_at')) is int:
-                if input('この表示内容と状態監視だけの送信に同意し、管理者の承認後に自動接続しますか？ 1: 同意 / 2: 中止 [2]: ').strip() == '1':
+                print(terminal_text('表示内容が一致し、状態監視だけの送信に同意しますか？'
+                                    '\n同意すると、管理者の承認後に自動で接続します。'))
+                if input('1: 同意 / 2: 中止 [2]: ').strip() == '1':
                     _save_enrollment_consent(store, connector, status)
                     _install_enrollment_job(store, connector)
                     print('同意を保存しました。管理者の承認を5分周期で確認します。承認前は監視情報を送りません。')
@@ -569,7 +642,8 @@ def _connection(store, args):
             command = 'mcs connect --customer' if store.customer else 'mcs connect'
             print('中央の登録期限を確認できないため自動接続は未設定です。管理画面で同じ表示を確認して承認し、その後 ' + command + ' を同じ私有領域の指定で再実行してください。')
             return 0
-        if input('双方の表示が一致し、状態監視への送信に同意しますか？ 1: 同意 / 2: 中止 [2]: ').strip() != '1':
+        print(terminal_text('双方の表示が一致し、状態監視への送信に同意しますか？'))
+        if input('1: 同意 / 2: 中止 [2]: ').strip() != '1':
             print('登録を完了していません。')
             return 0
         automatic = _save_enrollment_consent(store, connector, status)

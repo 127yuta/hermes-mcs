@@ -1,58 +1,71 @@
 #!/bin/sh
+# 使い方: ./install.sh [オプション] [HERMES_HOME]
+#
+# 最初に、このMacで準備できているものを確認します。
+#   ./install.sh --preflight    変更せず、必要な準備と対処方法を表示
+#   ./install.sh --dry-run      変更せず、事前確認と導入予定を表示
+#   ./install.sh                導入する（対話画面では番号を選択）
+#   --check-only は --preflight と同じです。導入できない場合は終了コード1です。
+#   通常のユーザーで実行します。sudo は使いません。
+#
+# 接続方法を選ぶ
+#   --mode standalone   MCS 単独で使う（新規導入の推奨）。
+#                       専用の Python 環境と公式接続 SDK を導入します。
+#   --mode hermes       Hermes を通じて接続します。
+#   省略時は既存の設定を優先します。HERMES_HOME は Hermes の保存先です。
+#   保存先の指定は Hermes 接続時のみ可能です（省略時 ~/.hermes）。
+#
+# このMacで使う機能
+#   --with-tailscale    他のMacやスマホから画面を開くために Tailscale を導入。
+#                       サインイン後に mcs setup remote --help で方式を確認。
+#                       職員の登録は mcs setup accounts --local-staff へ。
+#   --with-yomitoku     非商用OCR専用の Python 3.13 環境とモデルを導入。
+#                       利用開始には attachment_ocr の設定が必要です。
+#   --without-tailscale / --without-yomitoku
+#                       次回の導入に引き継ぎません。ソフトは残ります。
+#                       遠隔接続の停止は mcs setup remote --off です。
+#
 # MCS の導入に必要なソフトを、次の6段階で準備します。
-#   1. 基本ソフト（Homebrew・Python・Google Chrome など）
-#   2. 実行環境（Hermes 経由、または MCS 単独）
+#   1. Homebrew・Python・Google Chrome などの基本ソフト
+#   2. 実行環境（MCS 単独、または Hermes 経由）
 #   3. Hermes の Slack／Discord 操作カード用プラグイン（MCS 単独では不要）
-#   4. この Mac で動かす AI（llama-server と Mac の性能に合わせたモデル）
+#   4. この Mac で動かす AI（llama-server と性能に合わせたモデル）
 #   5. 定期収集などの常駐サービス
 #   6. 更新に失敗したときの復旧ツールと独立した監視
 #
-# 使い方: ./install.sh [オプション] [HERMES_HOME]
-# HERMES_HOME: Hermes の保存先（指定時は Hermes 接続。省略時 ~/.hermes）
+# 導入範囲を変える
+#   --no-brew           導入済みの場合に基本ソフトの導入を省略。
+#   --no-plugin         Hermes の操作カード用プラグインの導入を省略。
+#                       Hermes の Slack／Discord 連携には必要です。
+#                       MCS 単独接続では使用しません。
+#   --no-llm            段階4を省略。llama.cpp 本体は段階1で導入します。
+#                       OpenAI 互換サーバーを別途 127.0.0.1:8080 で起動。
+#   --no-services       定期収集などの常駐サービスの登録を省略。
+#   --no-recovery       復旧ツールと更新監視の導入を省略。
+#                       ログ処理と旧ログの取り込みは省略しません。
+#   --recovery-python PATH
+#                       復旧用 Python の絶対パスを指定。更新対象フォルダーの
+#                       外にある、導入済みのものを指定します。
+#   --force-repo        既存の導入先をこのフォルダーに切り替えます。
+#                       プラグイン・復旧ツール・サービスの参照先も変わります。
+#   -h, --help          この説明を表示します。
 #
-# 最初は --preflight で準備状況を確認してください。
-#   --preflight, --check-only  変更せずに確認。問題と対処を表示します。
-#                             導入できない問題があると終了コード1になります。
-#   --dry-run                 変更せず、事前確認と導入予定を表示します。
-#   --mode hermes             Hermes を通じて接続します。
-#   --mode standalone         Hermes を使わず MCS 単独で接続します（新規導入の推奨）。
-#                             専用の Python 環境と公式接続 SDK を導入します。
-#                             省略時は既存の設定を優先します。
-#   --recovery-python PATH    復旧に使う独立した Python の絶対パス。
-#                             更新対象フォルダの外にある既存のものを指定します。
-#   --force-repo              既存の導入先をこのフォルダへ切り替えます。
-#                             プラグイン・復旧ツール・サービスの参照先が変わります。
-#   --with-yomitoku           非商用OCR専用 Python 3.13 環境とモデルを導入。
-#                             OCRの利用開始は attachment_ocr の別途設定が必要です。
-#   --with-tailscale          Mac mini 以外の端末（スマホなど）から患者画面を使う場合に
-#                             Tailscale を導入。サインイン後に mcs setup accounts --local-staff で公開と職員アカウントを設定します。
-#   --without-yomitoku        以前選んだOCR導入の引継ぎをやめます。導入済みのソフトは削除しません。
-#   --without-tailscale       以前選んだTailscale導入の引継ぎをやめます。公開停止は mcs setup remote --off、
-#                             導入済みのソフトは削除しません。
-#   --no-brew                 基本ソフトの導入を省略（導入済みの場合）。
-#   --no-llm                  段階4（ローカル AI のモデルと常駐サーバー）を省略。
-#                             llama.cpp 本体は段階1で導入されます。別途 OpenAI 互換
-#                             サーバーを 127.0.0.1:8080 で動かしてください。
-#   --no-plugin               Hermes の操作カード用プラグインの導入を省略。
-#                             Hermes の Slack／Discord 連携には必要です。
-#                             MCS 単独接続では使用しません。
-#   --no-services             定期収集などの常駐サービスの登録を省略。
-#   --no-recovery             復旧ツールと更新監視の導入を省略。
-#                             ログ処理プログラムの配置と旧ログの取込みは省略しません。
-#   -h, --help                この説明を表示します。
+# ローカルAIの選び方
+#   導入済みの対応 Qwen を維持します。未導入ならメモリとチップで選びます。
+#   MCS_LOCAL_MODEL で次のモデルも明示指定できます。
+#     qwen3.5-9b、qwen3.8-27b、qwen3.6-35b-a3b
+#     qwen4-35b-a3b-iq3xxs、qwen4-35b-a3b-iq4xs、qwen4-35b-a3b-q4kxl
+#     qwen4-35b-a3b-q6k、qwen4-35b-a3b-q8kxl
+#     qwen3.5-122b-a10b、qwen3.5-397b-a17b
 #
-# ローカルAIでは、導入済みの対応 Qwen を維持します。未導入時はメモリと
-# チップに合わせて Qwen を選びます。MCS_LOCAL_MODEL で qwen3.5-9b・
-# qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b-iq3xxs・
-# qwen4-35b-a3b-iq4xs・qwen4-35b-a3b-q4kxl・qwen4-35b-a3b-q6k・
-# qwen4-35b-a3b-q8kxl・qwen3.5-122b-a10b・qwen3.5-397b-a17b を明示指定できます。
+# 途中で止まったら
+#   失敗した段階で止まり、その後の段階は実行しません。
+#   導入済みのものは確認して維持し、取得途中のファイルは再開に利用します。
+#   画面の案内に従ってください。保留記録があれば、設定と記録を残したまま
+#   担当者に確認してください。
 #
-# 通常のユーザーで実行してください（sudo は使いません）。
-# 導入済みのものは確認して維持します。途中で止まった場合は表示された
-# 案内に従ってください。保留記録がある場合は設定と記録を保持し、担当者に確認してください。
-# 失敗した段階で停止し、その後の段階は実行しません。取得途中のファイルは再開に利用します。
-# 最後に mcs setup を案内します。ログイン情報や通知先は、そこで
-# 説明を読みながら入力します。パスワード・トークンは画面に表示しません。
+# 導入後は mcs setup でログイン情報や通知先を設定します。
+# パスワード・トークンは画面に表示しません。
 set -eu
 # files this script creates are the owner's only; existing modes are kept
 umask 077
@@ -68,9 +81,9 @@ runnable_py() {  # <preferred interpreter>; first of it and python3 that actuall
 usage() {
     # Keep the complete Japanese prerequisites and option explanations above.
     awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
-    printf '\n通常はオプションなしで実行し、画面の番号を選んでください。\n'
-    printf 'ソフトの準備後は、初期設定へ続けて進むか後で設定するか選べます。\n'
-    printf 'AIエージェントに導入させる場合は、リポジトリURLを読み込ませたセッションを正常動作確認まで維持してください。\n'
+    printf '%s\n' '続けて初期設定に進むか、後で設定するかを選べます。' \
+        'AIエージェントに導入を依頼するときは、リポジトリURLを読み込ませた' \
+        'セッションを動作確認まで維持してください。'
 }
 
 # EOF is cancellation, never acceptance of a recommended action.
@@ -123,9 +136,10 @@ while [ $# -gt 0 ]; do
         --preflight|--check-only) MODE=preflight ;;
         --dry-run)     MODE=dry-run ;;
         -h|--help)     usage; exit 0 ;;
-        -*) printf '未対応のオプションです: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+        -*) printf '%s\n' '未対応のオプションです。./install.sh --help で指定方法を確認してください。' >&2
+            exit 2 ;;
         *)  if [ -z "$ARG_HOME" ]; then ARG_HOME="$1"
-            else printf '余分な引数があります: %s\n' "$1" >&2; exit 2; fi ;;
+            else printf '%s\n' '余分な引数があります。Hermes の保存先は1つだけ指定できます。' >&2; exit 2; fi ;;
     esac
     shift
 done
@@ -761,7 +775,7 @@ if [ "$MODE" = install ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
         && { [ "$_choose_runtime" -eq 1 ] || { [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$_bootstrap_runtime_token" ]; }; }; then
     printf '%s\n' "MCS の導入を始めます。番号を入力して Enter キーで進みます。" \
         "Slack / Discord との連携方式を選んでください。" \
-        "  1) わからないので推奨を使う — MCS 単独で使う（Hermes Agent を導入しない）" \
+        "  1) MCS 単独で使う（推奨。Hermes Agent の導入は不要です）" \
         "  2) Hermes Agent と連携する" \
         "LINE WORKS を使う場合も、通知先は後の初期設定で選べます。"
     choose '選択 [1・推奨 / 2 / 0・中止]: '
@@ -1001,7 +1015,7 @@ Qwen3.5-397B-A17B-Q4_K_M-00005-of-00006.gguf|https://huggingface.co/unsloth/Qwen
 Qwen3.5-397B-A17B-Q4_K_M-00006-of-00006.gguf|https://huggingface.co/unsloth/Qwen3.5-397B-A17B-GGUF/resolve/da33c16fa4440f831149fcf53b98a22bc07785e5/Q4_K_M/Qwen3.5-397B-A17B-Q4_K_M-00006-of-00006.gguf|d3bf93bb9fe007910ae9c0fd130d7776d7c6149635c9e7f158312308beb9b754|45642707040'
             ;;
         *)
-            die "MCS_LOCAL_MODEL の指定が不正です: ${MCS_LOCAL_MODEL}（auto・qwen3.5-9b・qwen3.8-27b・qwen3.6-35b-a3b・qwen4-35b-a3b-iq3xxs・qwen4-35b-a3b-iq4xs・qwen4-35b-a3b-q4kxl・qwen4-35b-a3b-q6k・qwen4-35b-a3b-q8kxl・qwen3.5-122b-a10b・qwen3.5-397b-a17b）"
+            die "MCS_LOCAL_MODEL の指定が不正です。auto または ./install.sh --help のモデル名を指定してください。"
             ;;
     esac
     _first_spec="$(printf '%s\n' "$MODEL_SPECS" | sed -n '1p')"

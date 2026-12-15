@@ -371,12 +371,12 @@ def settings_command(args) -> int:
         if changes:
             _, errors = apply(changes, origin="settings")
             if errors:
-                print("設定に誤りがあるため保存していません。mcs_setup.py check で確認してください")
+                print("設定に誤りがあるため保存していません。mcs setup check で確認してください")
                 return 1
         else:
             from mcs_config import validate_config
             if validate_config(read_strict())[0]:
-                print("設定に誤りがあるため表示していません。mcs_setup.py check で確認してください")
+                print("設定に誤りがあるため表示していません。mcs setup check で確認してください")
                 return 1
     except ConfigConflict:
         print("設定: ほかの設定保存と競合したため変更していません。設定を再確認して再試行してください")
@@ -385,7 +385,7 @@ def settings_command(args) -> int:
         print("設定: 設定ファイルがないため変更していません（先に mcs_setup.py init で設定してください）")
         return 1
     except (OSError, ValueError, RecursionError):
-        print("設定: 設定ファイルを読み取れないため変更していません。mcs_setup.py check で確認してください")
+        print("設定: 設定ファイルを読み取れないため変更していません。mcs setup check で確認してください")
         return 1
     import llm_availability
     import local_llm

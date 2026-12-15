@@ -1,9 +1,10 @@
 """MCSの部屋と在宅台帳の患者を、人ごとに1行へ射影する。"""
 import homecare_links
+from homecare_records import matches_patient, patient_name_key
 import local_chat_view
 
 
-def people(view, allowed, hc, *, query=""):
+def people(view, allowed, hc, *, query="", patient_ids=None):
     """Unified patient rows without joining the two databases.
 
     ``hc`` is a read-only home-care ledger connection. Rows carry no contact or clinical details;
@@ -20,6 +21,8 @@ def people(view, allowed, hc, *, query=""):
     rows = []
     used_projects = set()
     for patient in patients:
+        if patient_ids is not None and patient["patient_id"] not in patient_ids:
+            continue
         link = by_patient.get(patient["patient_id"])
         project_id = link["project_id"] if link is not None else None
         room = rooms_by_id.get(project_id) if project_id is not None else None
@@ -35,16 +38,17 @@ def people(view, allowed, hc, *, query=""):
                      "mcs_state": "in_scope" if room is not None else ("out_of_scope" if project_id is not None else "missing"),
                      "fetch_state": room.get("fetch_state") if room is not None else None})
     for room in rooms:
-        if room["project_id"] in used_projects:
+        # Only the all-patients view can include rooms without a ledger patient.
+        if patient_ids is not None or room["project_id"] in used_projects:
             continue
         rows.append({"key": f"mcs:{room['project_id']}", "patient_id": None,
                      "project_id": room["project_id"], "linked_project_id": None, "link_kind": None,
                      "name": room["patient_name"] or f"患者ID {room['project_id']}", "kana": "", "status": None,
                      "ledger": False, "mcs": True, "mcs_state": "in_scope",
                      "fetch_state": room.get("fetch_state")})
-    folded = query.strip().lower()
-    if folded:
-        rows = [row for row in rows if folded in row["name"].lower() or folded in (row["kana"] or "").lower()]
+    terms = [patient_name_key(term) for term in query.split()]
+    if terms:
+        rows = [row for row in rows if matches_patient(row, terms, project_id=row["project_id"])]
     rows.sort(key=lambda row: (row["name"], row["patient_id"] or 0, row["project_id"] or 0))
     return {"snapshot": view.meta, "items": rows,
             "counts": {"total": len(rows), "both": sum(row["ledger"] and row["mcs"] for row in rows),

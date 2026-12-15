@@ -40,6 +40,34 @@ def test_legacy_defer_token_reaches_the_runner_retired_response(tmp_path):
     asyncio.run(scenario())
 
 
+def test_fast_consumer_and_failed_sync_keep_the_original_action_receipt(tmp_path, monkeypatch):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="ack")
+        real = shared_paths.fsync_dir
+        received = []
+
+        def consumed(folder):
+            if not os.path.samefile(folder, dirs["cmd_int"]):
+                return real(folder)
+            path, = Path(folder).glob("*.json")
+            received.append(json.loads(path.read_text()))
+            path.unlink()
+            raise OSError("synthetic lost directory sync")
+
+        with monkeypatch.context() as m:
+            m.setattr(shared_paths, "fsync_dir", consumed)
+            await actions._action(ack, *click())
+        env, = received
+        assert reg.followup(env["command_id"])["request_id"] == env["request_id"]
+        assert app.client.messages[-1]["text"] == common_text.UNCERTAIN_TEXT
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="rejected", error="stale_ui")
+        await actions.sweep_followups()
+        assert reg.followup(env["command_id"]) is None
+        assert app.client.messages[-1]["text"] == common_text.ERR_JA["stale_ui"]
+        assert not list(Path(dirs["cmd_int"]).glob("*.json"))
+    asyncio.run(scenario())
+
+
 def test_body_goes_only_to_original_user_after_runner_result(tmp_path):
     async def scenario():
         actions, app, _, dirs = fixture(tmp_path)
@@ -212,6 +240,37 @@ def test_tasks_list_and_status_transition_reach_original_user(tmp_path):
         assert len(app.client.messages) == 2
         assert "完了" in app.client.messages[1]["text"]
         assert app.client.messages[1]["user"] == "U_OPERATOR"
+    asyncio.run(scenario())
+
+
+def test_private_handling_form_posts_one_record_after_the_same_operator_confirms(tmp_path):
+    async def scenario():
+        actions, app, _, dirs = fixture(tmp_path, kind="handled_outside")
+        body, _ = click()
+        await actions._action(ack, body, {"action_id": "mcs:menu", "type": "static_select",
+                                          "selected_option": {"value": TOKEN}})
+        env = command(dirs)
+        modal = app.client.views[0]["view"]
+        assert [b["block_id"] for b in modal["blocks"] if b["type"] == "input"] == ["channel", "reason", "note"]
+        view_body, view = submitted(modal["private_metadata"], reason="合成の電話連絡", note="合成メモ")
+        view["state"]["values"]["channel"] = {"channel": {"selected_option": {"value": "phone"}}}
+        await actions._modal(ack, view_body, view)
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="applied", modal=True,
+               params={"target_kind": "signal", "signal_key": "synthetic-key"})
+        await actions.sweep_followups()
+        preview = app.client.messages[-1]
+        assert preview["user"] == "U_OPERATOR" and "電話" in preview["text"] and "合成メモ" in preview["text"]
+        confirm_action = preview["blocks"][-1]["elements"][0]
+        await actions._confirm(ack, click(user="U_FOREIGN")[0], confirm_action)
+        assert command(dirs) == env  # no human command yet
+        await actions._confirm(ack, body, confirm_action)
+        await actions._confirm(ack, body, confirm_action)
+        commands = [json.loads(p.read_text()) for p in Path(dirs["cmd_int"]).glob("*.json")]
+        assert len(commands) == 2
+        human = next(cmd for cmd in commands if cmd.get("cmd") == "ops.handled_outside")
+        assert human["human_confirmed"] is True and human["expected_signal_artifact_id"] == 17
+        assert human["channel"] == "phone" and human["reason"] == "合成の電話連絡"
+        assert validate_int(human) is None and validate_human(human) is None
     asyncio.run(scenario())
 
 
@@ -468,6 +527,44 @@ def _set_ctx(reg, kind, **extra):
             "source_hash": "a" * 64, **extra}}})
 
 
+def test_slack_keeps_a_task_form_open_for_corrections_and_reads_the_selected_day(tmp_path):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="request")
+        await actions._action(ack, *click())
+        env = command(dirs)
+        modal = app.client.views[0]["view"]
+        mid = modal["private_metadata"]
+        blocks = {b["block_id"]: b for b in modal["blocks"]}
+        assert blocks["due_date"]["element"]["type"] == "datepicker" and blocks["due_date"]["optional"]
+        assert "空欄" in blocks["reason"]["hint"]["text"]
+        replies = []
+
+        async def answer(**kw):
+            replies.append(kw)
+
+        user, view = submitted(mid, task="　\n", assignee="合成の担当", reason="合成の理由")
+        values = view["state"]["values"]
+        values["due_date"] = {"due_date": {"selected_date": "2026-02-29"}}
+        await actions._modal(answer, user, view)
+        assert len(replies) == 1 and replies[0]["response_action"] == "errors"
+        assert set(replies[0]["errors"]) == {"task", "due_date"}
+        assert not app.client.messages and not reg.followups() and reg.modal(mid)
+        assert command(dirs) == env
+
+        values["task"]["task"]["value"] = "合成の連絡"
+        values["due_date"]["due_date"]["selected_date"] = "2028-02-29"
+        await actions._modal(answer, user, view)
+        assert len(replies) == 2 and not replies[-1]
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="applied",
+               modal=True, params={"project_id": 123})
+        await actions.sweep_followups()
+        preview = app.client.messages[-1]
+        assert "合成の担当" in preview["text"] and "合成の理由" in preview["text"]
+        assert "2028-02-29" in preview["text"]
+        assert command(dirs) == env  # saving still needs a separate confirmation
+    asyncio.run(scenario())
+
+
 def test_task_modal_offers_roster_and_prefill(tmp_path):
     async def scenario():
         actions, app, reg, dirs = fixture(tmp_path, kind="request")
@@ -491,6 +588,7 @@ def test_task_modal_offers_roster_and_prefill(tmp_path):
         assert blocks["task"]["optional"] is False
         pick = blocks["assignee_pick"]["element"]
         assert pick["type"] == "static_select"
+        assert "手入力" in blocks["assignee"]["hint"]["text"]
         assert [o["value"] for o in pick["options"]] == [
             "山田 花子（みどり薬局）", "佐藤 一郎（みどり薬局）"]
         # the clicker is preselected
@@ -682,6 +780,7 @@ def test_search_modal_submits_query_as_view_click(tmp_path, kind, query, expecte
         await actions._action(ack, *click())
         view = app.client.views[0]["view"]
         assert view["title"]["text"] == ("この患者を検索" if kind == "search" else "薬剤を検索")
+        assert view["submit"]["text"] == "検索する" and view["blocks"][0]["hint"]["text"]
         first = command(dirs)
         Path(dirs["cmd_int"], shared_paths.safe_name(first["command_id"])
              + ".json").unlink()
@@ -953,6 +1052,31 @@ def test_summary_slash_command_answers_ephemerally(tmp_path, monkeypatch):
     entry, = access_log.read(tmp_path)
     assert (entry["actor"], entry["channel"], entry["op"]) == (
         f"slack:{SCOPE['team_id']}:U_OPERATOR", "C_SYNTHETIC", "summary")
+
+
+def test_summary_over_the_block_limit_keeps_the_last_section_for_the_caller(tmp_path, monkeypatch):
+    from adapters.common import summary
+    lines = [f"合成の項目{i}" + "あ" * 60 for i in range(53)] + ["末尾の取得状況"]
+    parts = {"containers": [{"type": "text", "text": line} for line in lines], "footer": []}
+    seen = []
+
+    def answer(_settings, raw, **kwargs):
+        seen.append(raw)
+        return {"text": "\n".join(lines), "parts": parts}
+
+    monkeypatch.setattr(summary, "answer_recorded", answer)
+    actions, app, reg, dirs = fixture(tmp_path)
+    actions._settings.update(snapshot="/synthetic/snap.db", route_epoch=7)
+    Path(dirs["flags"], "notify.json").write_text(json.dumps({
+        "interactive": True, "transport": "slack", "route_epoch": 7}))
+    raw = "全体 " * 100 + "患者:1"
+    body = {"team_id": SCOPE["team_id"], "api_app_id": "A_SYNTHETIC",
+            "user_id": "U_OPERATOR", "channel_id": "C_SYNTHETIC", "text": raw}
+    asyncio.run(actions._summary(ack, body))
+    messages = app.client.messages
+    assert seen == [raw] and len(messages) > 1
+    assert all(m["user"] == "U_OPERATOR" and m["channel"] == "C_SYNTHETIC" for m in messages)
+    assert "\n".join(m["text"] for m in messages).splitlines() == lines
 
 
 def test_dismiss_modal_sends_reason_code(tmp_path):

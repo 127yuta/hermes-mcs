@@ -133,7 +133,9 @@ def test_unavailable_or_exhausted_observation_is_unknown(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
     monkeypatch.setattr(progress, 'READ_SECONDS', 0)
-    assert progress.read(led.db, 1, SAFE_CFG)['percent'] is None
+    result = progress.read(led.db, 1, SAFE_CFG)
+    assert result['percent'] is None
+    assert result['stage'] == 'unknown'
     assert progress.read(led.db, 1, {'extract': {'patient_context': {'enabled': False}}})['stage'] == 'inactive'
 
 

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import homecare_registry
-from homecare_records import page, record_id as _id
-from homecare_store import transaction
+from homecare_records import InvalidFields, calendar_date, page, record_id as _id
+from homecare_store import Conflict, transaction
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
@@ -14,6 +14,7 @@ import pharmacy_count_exceptions as count_exceptions
 
 # Route handlers' dependencies, hoisted to module level; pharmacy_module stays function-local (circular).
 import homecare_external_visits as external
+import homecare_schedule
 import homecare_visits as visits
 import pharmacy_care_plans as care_plans
 import pharmacy_expected
@@ -59,6 +60,8 @@ def _read_requirements(db, params, ctx):
 
 
 def _read_building_candidates(db, params, ctx):
+    if "candidate" in params:
+        return {"pair": requirements.building_pair(db, _id(params.get("patient")), _id(params["candidate"]))}
     return {"candidates": requirements.building_candidates(db, _id(params.get("patient")))}
 
 
@@ -110,7 +113,7 @@ def _read_visit_records(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    return {"records": records_reports.of_patient(db, int(patient_id))}
+    return {"records": records_reports.of_patient(db, _id(patient_id)), "limits": records_reports.TEXT_LIMITS}
 
 
 def _read_visit_record_revisions(db, params, ctx):
@@ -118,22 +121,30 @@ def _read_visit_record_revisions(db, params, ctx):
 
 
 def _read_reports(db, params, ctx):
-    patient_id = params.get("patient_id")
-    if not patient_id:
-        raise ValueError("bad_request")
-    return {"reports": records_reports.reports_of_patient(db, int(patient_id))}
+    patient_id = _id(params.get("patient_id"))
+    summary = params.get("summary") == "1"
+    data = {"reports": records_reports.reports_of_patient(db, patient_id, summary=summary)}
+    if summary:
+        data.update(methods=records_reports.METHODS, kinds=records_reports.RECIPIENTS,
+                    note_limit=records_reports.PROVIDED_NOTE_LIMIT, recipient_limit=records_reports.RECIPIENT_LIMIT)
+    return data
 
 
 def _read_report_document(db, params, ctx):
-    return {"document": records_reports.render_report_html(db, int(params.get("id") or 0))}
+    selected = "patient_id" in params or "version" in params
+    return {"document": records_reports.render_report_html(
+        db, _id(params.get("id")), patient_id=_id(params.get("patient_id")) if selected else None,
+        expected_version=_id(params.get("version")) if selected else None)}
 
 
 def _read_care_plan_document(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    return {"document": plan_document.render_html(db, None, int(patient_id),
-                                                  use_draft=params.get("draft") == "1")}
+    return {"document": plan_document.render_html(
+        db, ctx.registry, _id(patient_id), use_draft=params.get("draft") == "1",
+        plan_id=_id(params["plan_id"]) if "plan_id" in params else None,
+        expected_version=_id(params["version"]) if "version" in params else None)}
 
 
 def _read_care_plan_materials(db, params, ctx):
@@ -144,26 +155,31 @@ def _read_care_plans(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    pid = int(patient_id)
+    pid = _id(patient_id)
     return {"plans": care_plans.of_patient(db, pid), "current": care_plans.current(db, pid),
+            "limits": care_plans.TEXT_LIMITS,
             "review": care_plans.review_status(db, pid)}
 
 
 def _read_care_plan_revisions(db, params, ctx):
-    return {"revisions": care_plans.revisions(db, int(params.get("id") or 0))}
+    plan_id = _id(params.get("id"))
+    if "version" in params or "patient_id" in params or "revision_id" in params:
+        care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
+    if "revision_id" in params:
+        return {"revision": care_plans.revision(db, plan_id, _id(params.get("revision_id")))}
+    return {"revisions": care_plans.revisions(db, plan_id)}
 
 
 def _read_care_plan_review(db, params, ctx):
-    # 見直しの横並びの読取り（#795）: 前の版・処方の違い・前の版の後に入った訪問の記録。書込みはしない。
-    plan_id = int(params.get("id") or 0)
-    base = None
-    for candidate in db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchall():
-        base = dict(candidate)
-    if base is None:
-        raise ValueError("not_found")
+    # 比較元は選択した計画。処方の比較と、その計画の更新後に新規作成した訪問記録を分けて返す。
+    plan_id = _id(params.get("id"))
+    if "version" in params or "patient_id" in params:
+        base = care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
+    else:
+        base = care_plans.get(db, plan_id)
     patient_id = base["patient_id"]
-    meds = prescriptions.effective_for_patient(db, patient_id, limit=2)
-    diff = copying.diff_text(db, meds[0]) if meds else "処方は未登録です。"
+    meds = prescriptions.effective_for_patient(db, patient_id, limit=1)
+    diff = copying.comparison(db, meds[0]) if meds else {"prescription_diff": "処方は未登録です。"}
     since = base["updated_at"]
     highlights = []
     for row in records_reports.of_patient(db, patient_id):
@@ -172,9 +188,12 @@ def _read_care_plan_review(db, params, ctx):
         bits = [f"{label}: {row[field]}" for field, label in
                 (("adherence", "服薬"), ("condition_change", "体調"), ("leftover", "残薬"), ("guidance", "指導"))
                 if row[field]]
+        if row["leftover_none"]:
+            bits.append("残薬なしを確認")
         highlights.append({"record_id": row["record_id"], "visit_id": row["visit_id"],
-                           "status": row["status"], "summary": "。".join(bits) or "記入なし"})
-    return {"base": base, "prescription_diff": diff, "record_highlights": highlights}
+                           "status": row["status"], "visit_date": row["visit_date"], "start_time": row["start_time"],
+                           "created_at": row["created_at"], "summary": "。".join(bits) or "記入なし"})
+    return {"base": base, **diff, "record_highlights": highlights}
 
 
 def _read_staff_week_counts(db, params, ctx):
@@ -225,8 +244,22 @@ def _read_sources(db, params, ctx):
             "candidates": sources.candidates(db)}
 
 
+def _copy_selection(params):
+    position = params.get("position")
+    return _id(params.get("id")), params.get("format"), None if position in (None, "") else _id(position)
+
+
+def _read_prescription_copy(db, params, ctx):
+    return copying.review(db, *_copy_selection(params))
+
+
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
+    if "id" in params:
+        record = prescriptions.prescription(db, _id(params["id"]))
+        if record["patient_id"] != patient_id:
+            raise ValueError("not_found")
+        return {"items": [record], "more": False}
     return page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
                 params, size=20)
 
@@ -259,6 +292,7 @@ READS = {
     "usage": homecare_registry.read(_read_usage),
     "sources": homecare_registry.read(_read_sources),
     "prescriptions": homecare_registry.read(_read_prescriptions),
+    "prescription-copy": homecare_registry.read(_read_prescription_copy),
 }
 
 
@@ -277,22 +311,28 @@ def write(db, op, body, *, actor, registry=None):
 
 def _write_external_visit_accompany(db, body, op, ctx):
     actor = ctx.actor
-    # 往診同行の予定を1操作で作る。対象は患者の行だけ（施設の行は患者が特定できない）。
-    row = db.execute("SELECT * FROM external_visits WHERE external_id=?", (_id(body.get("id")),)).fetchone()
-    if row is None or not row["active"]:
-        raise ValueError("not_found")
-    if row["patient_id"] is None or row["kind"] != "house_call":
-        raise ValueError("invalid_fields")
     day = body.get("date")
-    dates = external.occurrences(dict(row), today=day)
-    if day not in dates and day != row["start_date"]:
-        raise ValueError("invalid_fields")
+    if not calendar_date(day):
+        raise InvalidFields(["date"])
     with transaction(db):
-        created = visits.create_tx(db, ctx.registry, {"patient_id": row["patient_id"], "visit_date": day,
-                                                  "kind": "pharmacy.physician_joint",
-                                                  "staff_id": body.get("staff_id"),
-                                                  "start_time": row["start_time"] or ""}, actor=actor)
-    return {"record": created}
+        row = external.get(db, _id(body.get("id")))
+        if row["patient_id"] is None or row["kind"] != "house_call":
+            raise InvalidFields(["id"])
+        patient_id = _id(body["patient"]) if "patient" in body else row["patient_id"]
+        if "expected_version" in body and (type(body["expected_version"]) is not int or
+                                           row["version"] != body["expected_version"]):
+            raise Conflict("version_conflict")
+        plan = external.preview(db, row, patient_id, day=day)
+        if not plan["days"]:
+            raise InvalidFields(["date"])
+        if "expected_day" in body and plan["days"][0] != body["expected_day"]:
+            raise Conflict("batch_stale")
+        created = visits.create_tx(db, ctx.registry, {"patient_id": patient_id, "visit_date": day,
+                                                      "kind": "pharmacy.physician_joint",
+                                                      "staff_id": body.get("staff_id"),
+                                                      "start_time": row["start_time"] or ""}, actor=actor)
+        warnings = homecare_schedule.planned_visit_warnings(db, ctx.registry, created)
+    return {"record": created, "warnings": warnings}
 
 
 def _write_building_confirm(db, body, op, ctx):
@@ -300,6 +340,7 @@ def _write_building_confirm(db, body, op, ctx):
     with transaction(db):
         requirements.confirm_building_tx(db, _id(body.get("patient_a")), _id(body.get("patient_b")),
                                          body.get("same_building"), body.get("note"), actor=actor,
+                                         expected_patient_versions=body.get("expected_patient_versions"),
                                          expected_version=body.get("expected_version"))
     return {"done": True}
 
@@ -307,21 +348,24 @@ def _write_building_confirm(db, body, op, ctx):
 def _write_visit_record_create(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.create_tx(db, body.get("values"), actor=actor)}
+        return {"record": records_reports.create_tx(db, body.get("values"), actor=actor,
+                                                    expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_visit_record_update(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
         return {"record": records_reports.update_tx(db, _id(body.get("id")), body.get("values"),
-                                                    expected_version=body.get("expected_version"), actor=actor)}
+                                                    expected_version=body.get("expected_version"), actor=actor,
+                                                    expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_visit_record_confirm(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
         return {"record": records_reports.confirm_tx(db, ctx.registry, _id(body.get("id")),
-                                                     expected_version=body.get("expected_version"), actor=actor)}
+                                                     expected_version=body.get("expected_version"), actor=actor,
+                                                     expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_visit_record_correct(db, body, op, ctx):
@@ -329,22 +373,25 @@ def _write_visit_record_correct(db, body, op, ctx):
     with transaction(db):
         return {"record": records_reports.correct_tx(db, _id(body.get("id")), body.get("values"),
                                                      reason=body.get("reason") or "",
-                                                     expected_version=body.get("expected_version"), actor=actor)}
+                                                     expected_version=body.get("expected_version"), actor=actor,
+                                                     expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_report_draft(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.draft_report_tx(db, ctx.registry, _id(body.get("record_id")),
-                                                          body.get("recipient_kind") or "",
-                                                          recipient=body.get("recipient") or "", actor=actor)}
+        return {"record": records_reports.draft_report_tx(
+            db, ctx.registry, _id(body.get("record_id")), body.get("recipient_kind"),
+            recipient=body.get("recipient", ""), actor=actor, patient_id=body.get("patient_id"),
+            expected_record_version=body.get("expected_record_version"),
+            expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_report_confirm(db, body, op, ctx):
-    actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.confirm_report_tx(db, ctx.registry, _id(body.get("id")),
-                                                            expected_version=body.get("expected_version"), actor=actor)}
+        return {"record": records_reports.confirm_report_tx(
+            db, ctx.registry, _id(body.get("id")), expected_version=body.get("expected_version"), actor=ctx.actor,
+            expected_record_version=body.get("expected_record_version"))}
 
 
 def _write_report_provided(db, body, op, ctx):
@@ -356,8 +403,10 @@ def _write_report_provided(db, body, op, ctx):
 
 def _write_care_plan_document_issue(db, body, op, ctx):
     actor = ctx.actor
-    return {"document": plan_document.issue(db, ctx.registry, _id(body.get("patient")), actor=actor,
-                                            use_draft=bool(body.get("draft")))}
+    return {"document": plan_document.issue(
+        db, ctx.registry, _id(body.get("patient")), actor=actor, use_draft=bool(body.get("draft")),
+        plan_id=_id(body["plan_id"]) if "plan_id" in body else None, expected_version=body.get("expected_version"),
+        expected_digest=body.get("expected_digest"))}
 
 
 def _write_care_plan_create(db, body, op, ctx):
@@ -387,9 +436,20 @@ def _write_care_plan_revise(db, body, op, ctx):
                                                expected_version=body.get("expected_version"), actor=actor)}
 
 
+def _usage_preview(db, body, op, ctx):
+    """Read the structured dose in a CSRF-protected body, without patient or ledger writes."""
+    for key, limit in (("dose", 60), ("usage", 100)):
+        raw = body.get(key, "")
+        if not isinstance(raw, str) or len(raw) > limit:
+            raise InvalidFields([key])
+    return _read_usage(db, body, ctx)
+
+
 def _write_prescription_create(db, body, op, ctx):
     actor = ctx.actor
-    return {"record": prescriptions.create(db, body.get("values"), actor=actor)}
+    return {"record": prescriptions.create(db, body.get("values"), actor=actor,
+                                            expected_source_version=body.get("expected_source_version"),
+                                            expected_patient_version=body.get("expected_patient_version"))}
 
 
 def _write_prescription_update(db, body, op, ctx):
@@ -441,10 +501,8 @@ def _write_coverage_update(db, body, op, ctx):
 
 
 def _write_prescription_copy_text(db, body, op, ctx):
-    actor = ctx.actor
-    position = body.get("position")
-    return {"record": copying.copy_text(db, _id(body.get("id")), body.get("format"),
-                                        position=None if position in (None, "") else _id(position), actor=actor)}
+    return {"record": copying.copy_text(db, *_copy_selection(body), actor=ctx.actor,
+                                        expected_digest=body.get("expected_digest"))}
 
 
 def _write_prescription_confirm_periods(db, body, op, ctx):
@@ -492,6 +550,7 @@ WRITES = {
     "care-plan.update": homecare_registry.write(_write_care_plan_update),
     "care-plan.confirm": homecare_registry.write(_write_care_plan_confirm),
     "care-plan.revise": homecare_registry.write(_write_care_plan_revise),
+    "usage.preview": homecare_registry.write(_usage_preview, actor="none", transactional=False, idempotent=True),
     "prescription.create": homecare_registry.write(_write_prescription_create),
     "prescription.update": homecare_registry.write(_write_prescription_update),
     "prescription.void": homecare_registry.write(_write_prescription_void),

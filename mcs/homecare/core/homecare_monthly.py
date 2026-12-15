@@ -10,6 +10,7 @@ import time
 import homecare_records as records
 import homecare_store as store
 import homecare_visits as visits
+from mcs_util import payload_hash
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{24}")
 
@@ -36,8 +37,10 @@ def review(db, registry, year_month):
                               "patient_id": row["patient_id"]})
     seen = {}
     for row in rows:
+        if row["status"] == "cancelled":
+            continue
         key = (row["patient_id"], row["visit_date"], row["kind"])
-        if key in seen and row["status"] != "cancelled":
+        if key in seen:
             anomalies.append({"code": "same_day_overlap", "visit_id": row["visit_id"], "date": row["visit_date"],
                               "patient_id": row["patient_id"]})
         seen[key] = row
@@ -49,7 +52,8 @@ def review(db, registry, year_month):
         entry[row["status"]] += 1
         entry["visits"].append({"visit_id": row["visit_id"], "date": row["visit_date"], "status": row["status"],
                                 "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
-                                "staff": row["staff_name"] or "未定"})
+                                "staff": row["staff_name"] or "未定", "staff_id": row["staff_id"],
+                                "start_time": row["start_time"]})
 
     by_staff, by_week, by_kind = {}, {}, {}
     for row in rows:
@@ -80,12 +84,15 @@ def review(db, registry, year_month):
     fingerprint = hashlib.sha256(
         ";;".join(f"{row['visit_id']}|{row['status']}|{row['version']}" for row in rows).encode()).hexdigest()[:24]
     mark = db.execute("SELECT hash,created_at FROM monthly_review_marks WHERE month=?", (year_month,)).fetchone()
-    return {"month": year_month, "patients": sorted(patients.values(), key=lambda entry: entry["name"]),
+    report = {"month": year_month, "patients": sorted(patients.values(), key=lambda entry: (entry["name"], entry["patient_id"])),
             "anomalies": anomalies, "tallies": {"by_staff": by_staff, "by_week": by_week, "by_kind": by_kind},
             "ledger_split": {"home": home, "facility": facility, "note": "台帳の区分"},
             "hash": fingerprint,
             "reviewed": bool(mark and mark["hash"] == fingerprint),
-            "changed_since_review": bool(mark and mark["hash"] != fingerprint)}
+            "changed_since_review": bool(mark and mark["hash"] != fingerprint),
+            "last_review_at": mark["created_at"] if mark else None}
+    report["revision"] = payload_hash(report)
+    return report
 
 
 def mark_reviewed(db, year_month, fingerprint, *, actor):

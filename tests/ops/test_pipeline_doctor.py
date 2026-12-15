@@ -586,6 +586,22 @@ def test_missing_sources_are_unknown(tmp_path):
     assert {row["reason"] for row in result["pipelines"].values()} == {"read_failed"}
 
 
+def test_human_report_leads_with_the_issue_and_keeps_evidence_in_scope():
+    rows = {
+        "cloud_llm": pipeline_doctor._row("disabled", "cloud_off"),
+        "local_llm": pipeline_doctor._row("drained", "nothing_left", points=[0]),
+        "jev": pipeline_doctor._row("progressing", "retry_waiting_only", points=[50, 0], completions=2),
+        "patient_context": pipeline_doctor._row("stalled", "no_activity"),
+    }
+    out = "\n".join(pipeline_doctor._lines({"window_min": 5, "overall": "stalled", "pipelines": rows}))
+    assert "総合: 停滞している処理があります" in out.splitlines()[1]
+    assert out.index("患者コンテキスト: 停滞") < out.index("Jev") < out.index("設定で停止中")
+    assert f"直近{pipeline_doctor.SILENT_S // 60}分の記録" in out
+    assert "残り0件（観測1回）" in out and "0→0" not in out
+    assert "現在の実行対象0件（再試行待ちを除く）" in out and "残り 50→0件" not in out
+    assert "残りはすべて再試行を待っています。" in out
+
+
 def test_cli_prints_counts_and_codes_only(home, monkeypatch, capsys):
     monkeypatch.setattr(pipeline_doctor.mcs_util, "HOME", str(home))
     monkeypatch.setattr(pipeline_doctor.time, "time", lambda: NOW)

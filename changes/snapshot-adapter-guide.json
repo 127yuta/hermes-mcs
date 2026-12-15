@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "保存済みの記録を読むコマンドと通知の起動方法を日本語で確認できます",
+  "summary": "記録を読む操作、実際に送信する操作、人の承認が必要な申請をヘルプで区別します。独立動作のSlack・DiscordとLINE WORKSの引数エラーには入力値を表示しません。",
+  "upgrade": "追加の設定は不要です。各コマンドの末尾に --help を付けると説明を表示できます。",
+  "details": [
+    "取得状況や検索を一覧の先頭に置き、投稿検索の時刻指定と統計の期間指定の違いを示します。",
+    "引数、JSONの出力形式、終了コード、通知先、取得範囲、承認条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/mcs_view_args.py",
+    "mcs_standalone/__main__.py",
+    "adapters/lineworks/__main__.py"
+  ]
+}

@@ -1126,7 +1126,7 @@ def test_a_summary_is_drawn_as_flex_within_the_validated_vocabulary(monkeypatch,
         {"type": "text", "text": "💊 合成 太郎 11:13", "wrap": True, "weight": "bold"},
         {"type": "text", "text": "残薬の確認をお願いしたい", "wrap": True},
         {"type": "text", "text": "⏳ 合成 花子 11:20", "wrap": True, "weight": "bold"},
-        {"type": "text", "text": "※ 添付のみ 1件（中身は未読）", "wrap": True, "size": "xs", "color": "#888888"}]
+        {"type": "text", "text": "※ 添付のみ 1件（中身は未読）", "wrap": True}]
 
 
 def test_a_summary_too_long_for_flex_is_sent_as_its_plain_lines(monkeypatch, tmp_path):

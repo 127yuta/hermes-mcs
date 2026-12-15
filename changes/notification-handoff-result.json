@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "受け渡し済みの操作をもう一度送るよう案内しないようにしました",
+  "summary": "通知の操作を処理側がすでに受け取っていた場合は、ファイルが見つからなくても結果の確認を続けます。確定ボタンを押し直す案内は、受け渡し前に失敗した場合に限ります。",
+  "upgrade": "更新後に利用中のゲートウェイまたは独立アダプターを再起動してください。",
+  "details": [
+    "Slack、Discord、LINE WORKSで、保存の最終確認に失敗した場合も最初の要求に対する結果を追跡します。続けて押さずに返信や最新のカードで確認できるよう案内します。",
+    "処理が中断した場合や結果が分からないときも、成功または失敗と断定しません。操作の権限、確定と承認の条件、スタンプの送信条件は変わりません。"
+  ],
+  "refs": [
+    "adapters/common/envelopes.py",
+    "adapters/common/confirm.py",
+    "adapters/common/text.py",
+    "tests/adapters/common/test_confirm_publish.py",
+    "docs/guides/USER_GUIDE.md"
+  ]
+}

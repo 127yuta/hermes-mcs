@@ -239,7 +239,7 @@ def _apply_env(updater, monkeypatch, *, precheck_errors=(),
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c: None)
+    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
     import local_backup
     monkeypatch.setattr(local_backup, "preupdate_backup",
@@ -321,7 +321,7 @@ def _schema_bump_world(updater, tmp_path, monkeypatch):
     monkeypatch.setattr(update_recovery, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_runtime_migration, '_enqueue_notice', mcs_update._enqueue_notice)
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
-    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c: None)
+    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: None)
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
     restarts = []
     monkeypatch.setattr(mcs_update, "restart_agents",

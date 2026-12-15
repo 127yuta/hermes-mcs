@@ -555,10 +555,18 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                     footprint = dependency_loss.capture_tx(ledger.db, pid, row['message_id'],
                                                           artifact_ids=[row['artifact_id']])
                     added = dependency_loss.record_tx(ledger.db, footprint)
-                    deleted = ledger.db.execute('DELETE FROM artifacts WHERE ' + witness, args).rowcount
-                    if (deleted != 1 or ledger.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?',
-                                                          (row['artifact_id'],)).fetchone() is not None
-                            or dependency_loss.source_binding(ledger.db, pid, row['message_id']) != binding):
+                    import patient_context_scan_snapshot
+                    preserved = patient_context_scan_snapshot.preserved_artifact_ids(
+                        ledger.db, pid, row['message_id'], [row['artifact_id']])
+                    if preserved:
+                        patient_context_scan_snapshot.invalidate_preserved_tx(
+                            ledger.db, KIND, pid, row['message_id'], preserved)
+                    else:
+                        deleted = ledger.db.execute('DELETE FROM artifacts WHERE ' + witness, args).rowcount
+                        if (deleted != 1 or ledger.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?',
+                                                              (row['artifact_id'],)).fetchone() is not None):
+                            raise RuntimeError('extract_stale_gc_unverified')
+                    if dependency_loss.source_binding(ledger.db, pid, row['message_id']) != binding:
                         raise RuntimeError('extract_stale_gc_unverified')
                     if added:
                         ledger.bump_inference_analysis_epoch_tx(pid)

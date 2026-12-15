@@ -27,8 +27,11 @@ def test_presenter_capabilities():
     assert not hasattr(present_slack, "QUIET_STAMPS") and not hasattr(present_discord, "QUIET_STAMPS")
 
 
-@pytest.mark.parametrize("cfg, kept", [(SLACK, False), (CFG, False), (LINEWORKS, True)])
-def test_thread_card_footer_drops_the_aggregate_only_with_the_capability(led, monkeypatch, cfg, kept):
+@pytest.mark.parametrize("cfg, kept, kept_when_off", [
+    (SLACK, False, False), (CFG, False, True), (LINEWORKS, True, True),
+])
+def test_thread_card_footer_drops_the_aggregate_only_with_the_capability(led, monkeypatch, cfg, kept,
+                                                                       kept_when_off):
     monkeypatch.setattr(notify_card_footer, "card_reaction_lines", lambda _r: [AGGREGATE])
     _seed_thread(led, mids=(100,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), cfg)
@@ -44,9 +47,11 @@ def test_thread_card_footer_drops_the_aggregate_only_with_the_capability(led, mo
         return {**cfg, "notify": {**cfg["notify"], "card_thread": on}}
     assert kept or card["layout"] >= 3   # Slack/Discord: a layout that can drop it
     assert (AGGREGATE in footer(thread(True))) is kept
-    # without a companion thread the aggregate is the only stamp summary
-    assert AGGREGATE in footer(thread(False))
-    assert AGGREGATE in footer(thread(True), dict(card) | {"thread_state": "failed"})
+    # A Slack post still has its full per-post details with the switch off.
+    assert (AGGREGATE in footer(thread(False))) is kept_when_off
+    for on in (True, False):
+        for state in ("failed", "deleted"):
+            assert AGGREGATE in footer(thread(on), dict(card) | {"thread_state": state})
 
 
 def test_layout7_lineworks_footer_has_no_stamp_aggregate(led, monkeypatch):

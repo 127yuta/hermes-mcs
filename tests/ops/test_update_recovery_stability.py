@@ -1540,7 +1540,7 @@ def test_post_merge_bail_keeps_adopted_backup_without_freezing(updater, tmp_path
     for module in (updater, update_apply, update_cli, update_recovery, update_runtime_migration,
                    update_services):
         monkeypatch.setattr(module, "_enqueue_notice", lambda *a, **k: True)
-    monkeypatch.setattr(updater, "restart_gateway", lambda c: None)
+    monkeypatch.setattr(updater, "restart_gateway", lambda c, **_: None)
     monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
     adopted = []
 

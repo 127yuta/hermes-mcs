@@ -12,8 +12,6 @@ import pharmacy_counting as counting
 
 MONTHLY_LIMIT = 4
 EXCEPTION_MONTHLY_LIMIT = 8
-EXCEPTION_WEEKLY_LIMIT = 2
-STAFF_WEEKLY_LIMIT = 40
 ROAD_LIMIT_KM = 16.0
 _CHECK_NEAR = 0.85  # 上限に近い、の目安
 
@@ -45,32 +43,54 @@ def building_candidates(db, patient_id):
     if not key:
         return []
     out = []
-    for other in db.execute("SELECT patient_id, name, address FROM patients WHERE patient_id!=? AND status='active'",
-                            (patient_id,)):
+    for other in db.execute(
+            "SELECT p.patient_id,p.name,p.address,c.same_building,c.version,c.confirmed_at FROM patients p "
+            "LEFT JOIN pharmacy_building_confirmations c ON c.patient_a=MIN(p.patient_id,?) AND c.patient_b=MAX(p.patient_id,?) "
+            "WHERE p.patient_id!=? AND p.status='active' ORDER BY p.name,p.patient_id", (patient_id,) * 3):
         if normalize_address(other["address"]) == key:
-            a, b = sorted((patient_id, other["patient_id"]))
-            confirmed = db.execute(
-                "SELECT same_building, version FROM pharmacy_building_confirmations WHERE patient_a=? AND patient_b=?",
-                (a, b)).fetchone()
             out.append({"patient_id": other["patient_id"], "name": other["name"],
-                        "confirmed": None if confirmed is None else bool(confirmed["same_building"]),
-                        "confirmation_version": None if confirmed is None else confirmed["version"]})
+                        "confirmed": None if other["same_building"] is None else bool(other["same_building"]),
+                        "confirmation_version": other["version"], "confirmed_at": other["confirmed_at"]})
     return out
 
 
-def confirm_building_tx(db, patient_a, patient_b, same_building, note, *, actor, expected_version=None):
+def building_pair(db, patient_id, other_id):
+    """Read only the selected pair's identities and addresses for the review, in display order."""
+    people = {row["patient_id"]: dict(row) for row in db.execute(
+        "SELECT patient_id,name,address,version,status FROM patients WHERE patient_id IN (?,?)", (patient_id, other_id))}
+    if len(people) != 2 or people[other_id]["status"] != "active":
+        raise Conflict("version_conflict")
+    key = normalize_address(people[patient_id]["address"])
+    if not key or normalize_address(people[other_id]["address"]) != key:
+        raise Conflict("version_conflict")
+    a, b = sorted(people)
+    answer = db.execute(
+        "SELECT note,version FROM pharmacy_building_confirmations WHERE patient_a=? AND patient_b=?", (a, b)).fetchone()
+    return {"patient": people[patient_id], "other": people[other_id], "note": answer["note"] if answer else "",
+            "version": answer["version"] if answer else 0}
+
+
+def confirm_building_tx(db, patient_a, patient_b, same_building, note, *, actor, expected_version=None,
+                        expected_patient_versions=None):
     """A human's answer to a same-building possibility; only people decide, and the decision can change."""
     if not db.in_transaction:
         raise RuntimeError("requirement write outside transaction")
     import datetime
     if type(same_building) is not bool:
         raise records.InvalidFields(["same_building"])
+    if expected_patient_versions is not None:
+        if not isinstance(expected_patient_versions, list) or len(expected_patient_versions) != 2 or any(
+                type(value) is not int for value in expected_patient_versions) or type(expected_version) is not int:
+            raise records.InvalidFields(["expected_patient_versions"])
+        pair = building_pair(db, patient_a, patient_b)
+        if expected_patient_versions != [pair["patient"]["version"], pair["other"]["version"]]:
+            raise Conflict("version_conflict")
     a, b = sorted((patient_a, patient_b))
     if a == b or not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (a,)).fetchone() \
             or not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (b,)).fetchone():
         raise ValueError("not_found")
     note = note or ""
-    if len(note) > 200:
+    if not isinstance(note, str) or len(note) > 200:
         raise records.InvalidFields(["note"])
     existing = db.execute(
         "SELECT confirmation_id, version FROM pharmacy_building_confirmations WHERE patient_a=? AND patient_b=?",
@@ -109,6 +129,8 @@ def check(db, registry, patient_id, month, *, office=None):
     """The confirmation items of one patient for one month — facts and cautions, never a billing decision."""
     import pharmacy_module
     decl = pharmacy_module.MODULE
+    if not records.calendar_month(month) or not records.calendar_date(f"{month}-01"):
+        raise records.InvalidFields(["month"])
     counts = counting.month_counts(db, decl, patient_id, month)
     monthly = counts["groups"].get("pharmacy.monthly", 0)
     import datetime
@@ -125,10 +147,10 @@ def check(db, registry, patient_id, month, *, office=None):
         items.append({"code": "monthly_near", "level": "note", "label": "月の回数が目安に近づいています"})
     if not has_exception and monthly > MONTHLY_LIMIT:
         items.append({"code": "over_without_reason", "level": "confirm",
-                      "label": "回数の例外の記録なしに目安を超えています"})
+                      "label": "月初日に有効な回数の例外がなく、月の目安を超えています"})
     filing = filing_state(db, registry)
     if not filing["filed"]:
-        items.append({"code": "filing_missing", "level": "confirm", "label": "届出が未整備です"})
+        items.append({"code": "filing_missing", "level": "confirm", "label": "届出済みの記録がありません。届出の状況を確認してください"})
     candidates = building_candidates(db, patient_id)
     unconfirmed = [c for c in candidates if c["confirmed"] is None]
     if unconfirmed:
@@ -140,7 +162,7 @@ def check(db, registry, patient_id, month, *, office=None):
         distance_status = "unknown"
     elif distance >= ROAD_LIMIT_KM:
         items.append({"code": "distance_over", "level": "confirm",
-                      "label": "薬局からの直線距離が16kmを超えています。道路距離と特別な事情を人が確かめてください"})
+                      "label": "薬局からの直線距離が16km以上です。道路距離と特別な事情を人が確かめてください"})
         distance_status = "over"
     elif distance >= ROAD_LIMIT_KM * _CHECK_NEAR:
         items.append({"code": "distance_near", "level": "note", "label": "薬局からの距離が16kmに近づいています"})
@@ -148,7 +170,8 @@ def check(db, registry, patient_id, month, *, office=None):
     else:
         distance_status = "within"
     return {"patient_id": patient_id, "month": month, "monthly_count": monthly,
-            "per_kind": counts["per_kind"], "staff_week": staff_week, "has_count_exception": has_exception,
+            "per_kind": counts["per_kind"], "monthly_kinds": list(decl.visit_counting["pharmacy.monthly"]),
+            "staff_week": staff_week, "has_count_exception": has_exception,
             "filing": filing, "building_candidates": candidates,
             "distance_km": distance, "distance_status": distance_status, "items": items,
             "note": "確認の補助です。算定の可否・点数の計算はしません"}

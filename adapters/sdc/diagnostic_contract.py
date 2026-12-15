@@ -22,7 +22,8 @@ STAGES = ('startup', 'run', 'send', 'receive', 'apply', 'verify', 'shutdown', 'u
 CODES = ('TIMEOUT', 'UNAVAILABLE', 'REJECTED', 'INVALID_STATE', 'RESOURCE_LIMIT',
          'PERMISSION_DENIED', 'CONFLICT', 'INTEGRITY_FAILURE', 'CRASH', 'UNKNOWN')
 SEVERITIES = ('info', 'warning', 'error', 'critical')
-PLATFORM_COMPONENTS = ('ingest', 'console', 'support', 'diagnostics', 'retention')
+PLATFORM_COMPONENTS = ('ingest', 'console', 'support', 'diagnostics', 'retention', 'web', 'mcs-auto',
+                       'mcs-auto-publication')
 PLATFORM_CODES = ('D1_UNAVAILABLE', 'ACCESS_UNAVAILABLE', 'KEY_UNAVAILABLE', 'SIGNING_UNAVAILABLE',
                   'LIMITS_UNAVAILABLE', 'CONFIG_UNAVAILABLE', 'UNEXPECTED')
 DEFINITIONS = (

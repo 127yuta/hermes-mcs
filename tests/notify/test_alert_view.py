@@ -126,24 +126,28 @@ def test_card_fields_follow_screen_row_order(led):
     assert "状態: 再確認候補" in text
 
 
-def test_alert_link_uses_the_followup_item_identifier(led):
+@pytest.mark.parametrize(("access", "port"), [
+    ({}, ""), ({"viewer": "personal", "https_identity": "f" * 64}, ":8443"),
+])
+def test_alert_link_uses_the_followup_item_identifier(led, access, port):
     _patient(led)
     _msg(led, 100, body="本人は息苦しいと話しています。", ts=NOW - 3600)
     with led.db:
         led.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
                        ("d" * 32, "urgent:100", "urgent", 1, 100, 3, 1.0, 1.0, 1.0))
-    cfg = {"remote_access": {"tailnet_host": "mac-mini.example.ts.net"}, "notify": {"card_local_link": True}}
+    cfg = {"remote_access": {"tailnet_host": "mac-mini.example.ts.net", **access}, "notify": {"card_local_link": True}}
+    link = f"https://mac-mini.example.ts.net{port}/#item=" + "d" * 32
     parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW}, led.db, cfg)
     text = notify_render.parts_text(parts)
-    assert "画面で開く: https://mac-mini.example.ts.net/#item=" + "d" * 32 in text
+    assert "画面で開く: " + link in text
     assert "#item=100" not in text
     from adapters.slack.presentation import render_parts as slack_blocks
     rendered = json.dumps(slack_blocks(parts), ensure_ascii=False)
-    assert "<https://mac-mini.example.ts.net/#item=" + "d" * 32 + "|画面で開く>" in rendered
+    assert f"<{link}|画面で開く>" in rendered
     from adapters.discord.cards import _zones
-    assert any("画面で開く" in line for line in _zones({"kind": "signal", "parts": parts}, str)[1])
+    assert any(f"画面で開く: {link}" in line for line in _zones({"kind": "signal", "parts": parts}, str)[1])
     from present_lineworks import parts_text as lineworks_text, urgent_room_head
-    assert "画面で開く" in lineworks_text(urgent_room_head(parts))
+    assert "画面で開く: " + link in lineworks_text(urgent_room_head(parts))
     parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW},
                                     led.db, {"remote_access": cfg["remote_access"]})
     assert "画面で開く" not in notify_render.parts_text(parts)

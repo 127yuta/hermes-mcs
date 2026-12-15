@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "スマホで文字を大きくしても患者名とMCS IDを確認しながら投稿を検索できるようにする",
+  "summary": "画面の高さが足りないときは患者名とMCS IDを上部に残し、表示の切り替えと検索のボタンを本文と一緒にスクロールできるようにしました。画面が狭いときは入力欄とボタンを別の行に表示します。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "最新の投稿や検索結果の先頭が、画面上部に固定したボタンの下に隠れないようにしました。",
+    "画面を回転したときは、入力中の文字や選択範囲を保ち、操作中の欄まで移動します。横向きのスマホでは下のメニューの余白を抑えます。",
+    "検索の対象と結果、取得範囲、患者を閲覧できる条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/style.css",
+    "tests/views/local_chat_dom_checks.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

@@ -138,6 +138,12 @@ def recovery_python_problem(path, update_repo=None, *, checkout=REPO):
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 TAILNET_HOST = re.compile(rf"^{_LABEL}(?:\.{_LABEL})*\.ts\.net$")
 REMOTE_ACCESS_PORT = 8770
+TAILNET_HTTPS_PORT = 8443
+
+
+def remote_authority(host, https_identity):
+    """The exact Host/Origin authority for the saved workspace, including its port for direct TLS."""
+    return f"{host}:{TAILNET_HTTPS_PORT}" if https_identity else host
 
 
 def remote_access(cfg):
@@ -147,16 +153,21 @@ def remote_access(cfg):
 
 
 def remote_access_problem(v):
-    """``remote_access``: the resident patient workspace published to this Mac's tailnet with `tailscale serve`;
-    an empty object means it is off."""
-    if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings"}:
-        return "tailnet_host・port・route_settingsだけを持つJSONオブジェクトを指定してください"
+    """An empty object disables the resident workspace. Only a pinned personal viewer may use direct TLS."""
+    if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings", "viewer", "https_identity"}:
+        return "tailnet_host・port・route_settings・viewer・https_identityだけを持つJSONオブジェクトを指定してください"
     if not v:
         return None
-    if not isinstance(v.get("tailnet_host"), str) or not TAILNET_HOST.match(v["tailnet_host"]):
+    if not isinstance(v.get("tailnet_host"), str) or not TAILNET_HOST.fullmatch(v["tailnet_host"]):
         return "tailnet_host: このMacのTailscaleの名前（例: mac-mini.example.ts.net）を指定してください"
     if "port" in v and not (type(v["port"]) is int and 1024 <= v["port"] <= 65535):
         return "port: 1024から65535までの整数を指定してください"
+    if "viewer" in v and (v["viewer"] not in ("staff", "personal") or "route_settings" in v):
+        return "viewerにはstaff（閲覧専用）またはpersonal（自分の端末だけ）を設定し、訪問ルートの設定は外してください"
+    if "https_identity" in v and (v.get("viewer") != "personal" or "port" in v
+                                  or not isinstance(v["https_identity"], str)
+                                  or not re.fullmatch(r"[0-9a-f]{64}", v["https_identity"])):
+        return "HTTPSで直接接続できるのは、このMacとアカウントを確認した個人用の画面（viewer=personal）だけです"
     if "route_settings" in v and not (isinstance(v["route_settings"], str) and os.path.isabs(v["route_settings"])):
         return "route_settings: 訪問ルートの設定ファイルの絶対パスを指定してください"
     return None
@@ -603,6 +614,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         errors.append("extract.prefilter: true（有効）かfalse（無効）を指定してください")
     if isinstance(ext, dict) and "patient_state_context" in ext and type(ext["patient_state_context"]) is not bool:
         errors.append("extract.patient_state_context: true（有効）かfalse（無効）を指定してください")
+    if isinstance(ext, dict) and "thin_cue_coverage" in ext and type(ext["thin_cue_coverage"]) is not bool:
+        errors.append("extract.thin_cue_coverage: true（有効）かfalse（無効）を指定してください")
     context_key = ("patient_context" if "patient_context" in ext else "patient_context_nightly") \
         if isinstance(ext, dict) else None
     if context_key is not None and context_key in ext:

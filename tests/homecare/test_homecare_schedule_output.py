@@ -195,6 +195,30 @@ def test_output_follows_the_staff_filter_and_records_it(db):
     assert scopes == [{"date": DAY, "staff_id": other}, {"date": DAY, "staff_id": None}]
 
 
+def test_daily_output_intersects_the_patient_scope_and_staff_filter_for_print_and_csv(db):
+    actor = _staff(db)
+    other = _staff(db, actor, name="合成 二")
+    first = _patient(db, actor, name="合成 一郎")
+    second = _patient(db, actor, name="合成 二郎")
+    _visit(db, actor, first, "09:00")
+    _visit(db, actor, first, "10:00", staff_id=other)
+    _visit(db, actor, second, "11:00")
+    scope = {"date": DAY, "staff_id": actor, "patient_scope": "mine"}
+    assert _output(db, actor, format="print", scope=scope)["rows"] == []
+    with db:
+        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
+                   (first, actor, "pharmacy.primary_pharmacist", actor))
+    printed = _output(db, actor, format="print", scope=scope)
+    assert printed["count"] == 1 and printed["rows"][0][:2] == ["09:00", "合成 一郎"]
+    csv = _output(db, actor, format="csv", scope=scope).data.decode("utf-8-sig").splitlines()
+    assert len(csv) == 2 and csv[1].startswith("09:00,合成 一郎,")
+    for bad in ("", [first], None, "unit:0", "bad"):
+        with pytest.raises(ValueError, match="bad_scope"):
+            _output(db, actor, format="print", scope={**scope, "patient_scope": bad})
+    events = db.execute("SELECT scope_json, row_count FROM output_events ORDER BY output_id").fetchall()
+    assert [(json.loads(row[0]), row[1]) for row in events] == [(scope, 0), (scope, 1), (scope, 1)]
+
+
 def test_contact_fields_carry_the_preferred_contact(db):
     actor = _staff(db)
     patient = _patient(db, actor, preferred_contact="facility", contact_phone="+81-3-0000-0000")

@@ -10,6 +10,7 @@ import sys
 import time
 from typing import Literal, TypedDict
 
+from cli_args import print_guidance as _tell, terminal_value
 import environment_diagnostics
 import lifecycle_io
 import mcs_runtime
@@ -259,7 +260,7 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:
             problem = "設定ファイルを読み取れないか、形式が不正です" if legacy_unreadable else "提供元設定を確認できません"
-            print(f"動作診断: 要修正（{problem}。設定を保持して確認してください）")
+            _tell(f"動作診断: 要修正（{problem}。設定を保持して確認してください）")
         return 1
     config_errors, config_warnings = validate(cfg)
     import cloud_cli
@@ -329,12 +330,12 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
                 ["desired/deployed recovery selection drift"] if not matches else [], [])
     runtimes: dict[str, mcs_runtime.RuntimeFacts | None] = {
         "selected": selected, "recovery": recovery, "desired_recovery": desired}
-    from operational_status import stored_status, status_lines
+    from operational_status import stored_status
     operations = stored_status(home, cfg)
     from card_worker_status import diagnose
     # An invalid config cannot name the worker owner; the restore hold needs no cfg.
     worker = diagnose(os.path.join(home, 'data'), {} if config_errors else cfg,
-                      probe_data='data' in probes and not config_errors)
+                      probe_data='data' in probes and not config_errors, repair=False)
     if config_errors:
         worker.update(state='unknown', reason='worker_start_unverified')
     checks['card_worker'] = _doctor_check([], [worker['reason']]
@@ -359,118 +360,191 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
     elif getattr(args, "json", False):
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        labels = {
-            "hermes": "Hermes経由", "standalone": "独立動作", "invalid": "設定不正",
-            "healthy": "正常", "warning": "注意あり", "blocked": "要修正",
-            "not_checked": "未確認", "unknown": "確認できません", "stale": "古い記録",
-            "started": "起動済み", "disabled": "停止・無効", "not_applicable": "対象外",
-            "worker_started": "配送処理の起動を確認しました",
-            "profile_mismatch": "使用するプロファイルが一致しません",
-            "owner_unverified": "配送の担当を確認できません",
-            "application_mismatch": "接続アプリが一致しません",
-            "standalone_owned": "独立動作が配送を担当しています",
-            "worker_start_failed": "配送処理の起動に失敗しました",
-            "worker_restart_required": "配送処理の再起動が必要です",
-            "worker_start_unverified": "配送処理の起動を確認できません",
-            "worker_not_hermes_owned": "Hermes経由の配送は対象外です",
-            "running_revision_unknown": "稼働中（読み込み済みの版は未確認）",
-            "requested": "再起動を要求済み", "failed": "失敗",
-            "supervisor_restart_verified": "管理プロセスの再起動を確認済み",
-            "configuration": "設定", "interpreter": "この診断の実行環境",
-            "runtime": "常駐処理の実行環境", "recovery_runtime": "復旧用の実行環境",
-            "selected": "選択した実行環境", "recovery": "復旧用の実行環境",
-            "llm": "ローカルAI", "services": "常駐処理", "credentials": "認証情報",
-            "data": "保存データ", "current": "現在の実行環境", "bcp": "端末のBCP設定",
-        }
-        print(f"動作診断: 実行方法={labels.get(mode, mode)}、Python={report['python']}、SQLite={report['sqlite']}")
-        ntf = cfg.get("notify") if not config_errors else None
-        lineworks = isinstance(ntf, dict) and ntf.get("interactive") == "lineworks" \
-            and worker['state'] != 'not_applicable'
-        print(f"  通知の配送処理{'（LINE WORKSアダプター）' if lineworks else ''}: "
-              f"{labels.get(worker['state'], '未確認')}"
-              f"（{labels.get(worker['reason'], '診断コード: ' + worker['reason'])}）")
-        if lineworks:
-            # Same remedy text health_watch alerts show for the separate adapter.
-            from health_alert_text import _lineworks_actions
-            actions = _lineworks_actions()
-            if worker['reason'] in actions:
-                print(f"    対処: {actions[worker['reason']]}")
-        if worker['restore_delivery_held']:
-            print("  復元後の保留: 収集のみ継続し、配送は保留しています")
-        elif worker['restore_delivery_held'] is None:
-            print("  復元後の保留: 状態を確認できません")
-        import cloud_policy
-        import external_transfer
-        import provider_registry
-        for name, provider in providers.items():
-            print(f"  {name}: mode={provider['mode']}、キー={'登録済み' if provider['key_present'] else '未登録'}、"
-                  f"状態={provider['status']}")
-            if provider.get("block_reason") == external_transfer.HOLD_CODE:
-                # the cloud entry is named after the selected provider
-                held = "Jev" if name == "jev" else provider_registry.display_name(
-                    cloud_policy.resolve_selection(cfg, home)[2], "外部AI")
-                print("    " + external_transfer.hold_message(held, external_transfer.status(home)))
-            if provider.get("block_reason") == "no_api_key":
-                module = provider_registry.provider_module(name)
-                key_name = module.KEY_ENV if module is not None else "TYPESAFE_API_KEY"
-                print(f"    鍵が未登録のためローカルで処理中です。MCSの.envに{key_name}を権限0600で登録してください。")
-            if provider.get("price_recheck_due") and provider["key_present"] and provider["mode"] != "off":
-                if provider.get("price_valid"):
-                    print(f"    料金表の再確認期限が近づいています（{provider['price_valid_until']}まで、"
-                          f"残り{provider['price_days_remaining']}日）。期限を過ぎると新しいクラウド送信を止めます。"
-                          "公式料金を確認した更新版を適用してください。")
-                else:
-                    print(f"    料金表の再確認期限（{provider['price_valid_until']}）を過ぎたため、新しいクラウド送信を止めています。"
-                          "公式料金を確認した更新版を適用してください。")
-            for day in (provider.get("dry_run") or {}).get("days", []):
-                print(f"    ドライラン {day['day']}（JST）: {day['units']}単位・{day['requests']}要求相当、"
-                      f"入力{day['input_chars']}字／推定{day['estimated_input_tokens']}tokens、"
-                      f"出力上限{day['estimated_output_tokens']}tokens（実使用量ではありません）")
-        print(f"  患者コンテキスト作成: {labels.get(context_refresh_result['status'], '未確認')}、"
-              f"生成={'有効' if context_refresh_result['enabled'] else '無効'}、"
-              f"限定閲覧={'有効' if context_refresh_result['publication'] else '無効'}")
-        for line in _context_refresh_lines(context_refresh_result):
-            print("    " + line)
-        for name, feature in report["optional_features"].items():
-            choice = ("既定に従う" if feature["choice"] == "default" else "明示の選択")
-            print(f"  任意機能の案内（{name}）: {choice}、現在は案内を"
-                  f"{'表示' if feature['guidance_shown'] else '省略'}"
-                  "（登録・同意・稼働の状態はこの項目では判断しません）")
-        print(f"  収集の内訳: {labels.get(collection['status'], '未確認')}")
-        from collection_diagnostics import detail_lines, guidance, stop_explanation
-        stop = stop_explanation(collection["stop"])
-        if stop is not None:
-            stage, label, what, todo = stop
-            print(f"    前回の収集は「{stage}」で止まりました（{label}）: {what}")
-            print(f"      → {todo}")
-        if collection["counts"] is not None:
-            for section in ("errors", "incomplete"):
-                for line in detail_lines(collection["counts"], section):
-                    print("    " + line)
-            for label, n, what, todo in guidance(collection["counts"]) or ():
-                print(f"    ・{label}（{n}件）: {what}")
-                print(f"      → {todo}")
-        for line in status_lines(operations):
-            print(line)
-        source = report["source"]
-        dirty = {True: "あり", False: "なし", None: "未確認"}[source['disk']['dirty']]
-        print(f"  保存されているプログラムの版: {source['disk']['revision'] or '未確認'}、"
-              f"未コミットの変更={dirty}")
-        started_at = source['gateway']['started_at']
-        started = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(started_at)) if started_at else "未確認"
-        print(f"  接続サービス: {labels.get(source['gateway']['status'], '未確認')}、"
-              f"プロセスID={source['gateway']['pid'] or '未確認'}、開始時刻={started}、"
-              f"読み込み済みの版={source['gateway']['source_revision'] or '未確認'}")
-        print(f"  接続サービスの再起動: {labels.get(source['restart_request']['status'], '未確認')} "
-              "（管理プロセスの確認結果です。アプリの正常動作は別途確認が必要です）")
-        for role, facts in runtimes.items():
-            if facts is not None:
-                print(f"  {labels.get(role, role)}: Python={facts['python']}、SQLite={facts['sqlite']}、"
-                      f"接続ライブラリの版={json.dumps(facts['packages'])}")
-        for scope, check in checks.items():
-            print(f"  {labels.get(scope, scope)}: {labels[check['status']]} "
-                  f"（問題{check['errors']}件、注意{check['warnings']}件）")
-        print("設定の修正方法はmcs setup checkで確認してください。Python・SQLiteの問題はmcs installの導入手順を確認してください。"
-              "SQLiteは修正済みの対応系列（3.51.3以上、3.50.7以上、3.44.6以上）が必要です。"
-              "追加診断: --probe llm（AI）、--probe services（常駐処理）、--probe data（保存データ）")
+        _show_report(report, cfg, home=home, probes=probes, config_ok=not config_errors)
     return 1 if any(check["status"] == "blocked" for check in checks.values()) else 0
+
+
+_LABELS = {
+    "hermes": "Hermes経由", "standalone": "独立動作", "invalid": "設定不正",
+    "healthy": "正常", "warning": "注意あり", "blocked": "要修正",
+    "not_checked": "未確認", "unknown": "確認できません", "stale": "古い記録",
+    "started": "起動済み", "disabled": "停止・無効", "not_applicable": "対象外",
+    "worker_started": "配送処理の起動を確認しました",
+    "profile_mismatch": "使用するプロファイルが一致しません",
+    "owner_unverified": "配送の担当を確認できません",
+    "route_flags_unready": "配送に必要な条件が整っていません",
+    "application_mismatch": "接続アプリが一致しません",
+    "standalone_owned": "独立動作が配送を担当しています",
+    "worker_start_failed": "配送処理の起動に失敗しました",
+    "worker_restart_required": "配送処理の再起動が必要です",
+    "worker_start_unverified": "配送処理の起動を確認できません",
+    "worker_not_hermes_owned": "Hermes経由の配送は対象外です",
+    "running_revision_unknown": "稼働中（読み込み済みの版は未確認）",
+    "requested": "再起動を要求済み", "failed": "失敗",
+    "supervisor_restart_verified": "管理プロセスの再起動を確認済み",
+    "configuration": "設定", "interpreter": "この診断の実行環境",
+    "runtime": "常駐処理の実行環境", "recovery_runtime": "復旧用の実行環境",
+    "selected": "選択した実行環境", "recovery": "復旧用の実行環境",
+    "llm": "ローカルAI", "services": "常駐処理", "credentials": "認証情報",
+    "data": "保存データ全体", "current": "現在の実行環境", "bcp": "暗号化と電源設定",
+    "card_worker": "通知の配送処理", "restore_delivery": "復元後の配送保留",
+    "desired_recovery": "設定した復旧用の実行環境", "desired_recovery_runtime": "設定した復旧用の実行環境",
+    "recovery_selection": "設定と適用済みの復旧環境の一致",
+}
+_PROVIDER_STATUS = {
+    "local": "ローカル処理の設定", "configured": "接続を設定済み", "warning": "注意あり",
+    "invalid": "設定に誤りあり", "blocked": "送信停止", "unknown": "状態を確認できません",
+}
+
+def _show_priorities(checks, worker, *, probes, config_ok):
+    """Show what needs a decision before the evidence, without clearing unchecked scopes."""
+    for status in ("blocked", "warning"):
+        for key, check in checks.items():
+            if check["status"] != status:
+                continue
+            if key == "restore_delivery" and worker["restore_delivery_held"] is None:
+                continue  # Missing evidence is explained by the delivery section below.
+            counts = "、".join(f"{label}{check[field]}件" for label, field in (("問題", "errors"), ("注意", "warnings"))
+                              if check[field])
+            _tell(f"  {_LABELS[status]}: {_LABELS[key]}（{counts}）")
+    checked = [_LABELS[key] for key, check in checks.items() if check["status"] == "healthy"]
+    if checked:
+        _tell("  診断で指摘なし: " + "、".join(checked))
+    if not config_ok:
+        _tell("  設定に誤りがあるため、追加の診断には未確認の項目があります。")
+    _tell("  設定の修正方法はmcs setup checkで確認してください。")
+    if any(checks.get(key, {}).get("status") == "blocked"
+           for key in ("interpreter", "runtime", "recovery_runtime", "desired_recovery_runtime")):
+        _tell("  Python・SQLiteの問題はmcs installの導入手順を確認してください。"
+              "SQLiteは修正済みの対応系列（3.51.3以上、3.50.7以上、3.44.6以上）が必要です。")
+    if config_ok:
+        for name, purpose in (("services", "常駐処理"), ("data", "復元後の保留と収集・処理の記録"),
+                              ("llm", "ローカルAIへの接続")):
+            if name not in probes:
+                _tell(f"  {purpose}を調べる\n    mcs doctor --probe {name}")
+            elif name != "data" and checks[name]["status"] == "not_checked":
+                _tell(f"  {purpose}: 今回は状態を確認できませんでした。")
+    _tell("  処理の進み具合を調べる\n    mcs doctor pipelines")
+
+
+def _show_delivery(worker, cfg):
+    ntf = cfg.get("notify") if cfg else None
+    lineworks = isinstance(ntf, dict) and ntf.get("interactive") == "lineworks" \
+        and worker['state'] != 'not_applicable'
+    _tell(f"  通知の配送処理{'（LINE WORKSアダプター）' if lineworks else ''}: "
+          f"{_LABELS.get(worker['state'], '未確認')}"
+          f"（{_LABELS.get(worker['reason'], '診断コード: ' + worker['reason'])}）")
+    if lineworks:
+        # Same remedy text health_watch alerts show for the separate adapter.
+        from health_alert_text import _lineworks_actions
+        actions = _lineworks_actions()
+        if worker['reason'] in actions:
+            _tell(f"    対処: {actions[worker['reason']]}")
+    if worker['restore_delivery_held']:
+        _tell("  復元後の保留: 収集のみ継続し、配送は保留しています")
+    elif worker['restore_delivery_held'] is None:
+        _tell("  復元後の保留: 状態を確認できません")
+    else:
+        _tell("  復元後の保留: なし")
+
+
+def _show_providers(providers, cfg, home):
+    import cloud_policy
+    import external_transfer
+    import provider_registry
+
+    _tell("\n外部AIの設定（キーの登録状況を表示。接続テストは行いません）")
+    for name, provider in providers.items():
+        status = _PROVIDER_STATUS.get(provider["status"], "未確認")
+        _tell(f"  {name}: {status}（モード={terminal_value(provider['mode'])}、"
+              f"キー={'登録済み' if provider['key_present'] else '未登録'}）")
+        if provider.get("block_reason") == external_transfer.HOLD_CODE:
+            # the cloud entry is named after the selected provider
+            held = "Jev" if name == "jev" else provider_registry.display_name(
+                cloud_policy.resolve_selection(cfg, home)[2], "外部AI")
+            _tell("    " + external_transfer.hold_message(held, external_transfer.status(home)))
+        if provider.get("block_reason") == "no_api_key":
+            module = provider_registry.provider_module(name)
+            key_name = module.KEY_ENV if module is not None else "TYPESAFE_API_KEY"
+            _tell("    APIキーが未登録のため、この接続先には送信しません。"
+                  "ローカルの処理状況を確認するには、次を実行してください。\n      mcs doctor pipelines")
+            _tell(f"    この接続先を使う場合は、次のコマンドで {key_name} を登録します。"
+                  "MCSの.envの権限が0600か確認してください。\n      mcs setup api-keys")
+        if provider.get("price_recheck_due") and provider["key_present"] and provider["mode"] != "off":
+            if provider.get("price_valid"):
+                _tell(f"    料金表の再確認期限が近づいています（{provider['price_valid_until']}まで、"
+                      f"残り{provider['price_days_remaining']}日）。期限を過ぎると新しいクラウド送信を止めます。"
+                      "公式料金を確認した更新版を適用してください。")
+            else:
+                _tell(f"    料金表の再確認期限（{provider['price_valid_until']}）を過ぎたため、新しいクラウド送信を止めています。"
+                      "公式料金を確認した更新版を適用してください。")
+        for day in (provider.get("dry_run") or {}).get("days", []):
+            _tell(f"    ドライラン {day['day']}（JST）: {day['units']}単位・{day['requests']}要求相当、"
+                  f"入力{day['input_chars']}字／推定{day['estimated_input_tokens']}tokens、"
+                  f"出力上限{day['estimated_output_tokens']}tokens（実使用量ではありません）")
+
+
+def _show_data(context_refresh_result, collection, *, probe):
+    _tell("\n保存データの確認" + ("（項目別。データ全体の検査は行いません）" if probe else "（追加診断なし）"))
+    _tell(f"  患者コンテキスト作成: {_LABELS.get(context_refresh_result['status'], '未確認')}、"
+          f"生成={'有効' if context_refresh_result['enabled'] else '無効'}、"
+          f"限定閲覧={'有効' if context_refresh_result['publication'] else '無効'}")
+    for line in _context_refresh_lines(context_refresh_result):
+        _tell("    " + line)
+    _tell(f"  収集の内訳: {_LABELS.get(collection['status'], '未確認')}")
+    from collection_diagnostics import detail_lines, guidance, stop_explanation
+    stop = stop_explanation(collection["stop"])
+    if stop is not None:
+        stage, label, what, todo = stop
+        _tell(f"    前回の収集は「{stage}」で止まりました（{label}）: {what}")
+        _tell(f"      → {todo}")
+    if collection["counts"] is not None:
+        for section in ("errors", "incomplete"):
+            for line in detail_lines(collection["counts"], section):
+                _tell("    " + line)
+        for label, n, what, todo in guidance(collection["counts"]) or ():
+            _tell(f"    ・{label}（{n}件）: {what}")
+            _tell(f"      → {todo}")
+
+
+def _show_environment(report):
+    _tell("\nプログラムと実行環境")
+    source = report["source"]
+    dirty = {True: "あり", False: "なし", None: "未確認"}[source['disk']['dirty']]
+    revision = source['disk']['revision'] or '未確認'
+    if sys.stdout.isatty() and len(revision) > 12:
+        revision = revision[:12] + "…"
+    _tell(f"  保存されているプログラムの版: {revision}、"
+          f"未コミットの変更={dirty}")
+    started_at = source['gateway']['started_at']
+    started = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(started_at)) if started_at else "未確認"
+    _tell(f"  接続サービス: {_LABELS.get(source['gateway']['status'], '未確認')}、"
+          f"プロセスID={source['gateway']['pid'] or '未確認'}、開始時刻={started}、"
+          f"読み込み済みの版={source['gateway']['source_revision'] or '未確認'}")
+    if source['gateway'].get("restart_required") is True:
+        _tell("  プログラムの更新日時が接続サービスの起動より後です。反映状況を確認してください。")
+    _tell(f"  接続サービスの再起動: {_LABELS.get(source['restart_request']['status'], '未確認')} "
+          "（管理プロセスの確認結果です。アプリの正常動作は別途確認が必要です）")
+    for role, facts in report["runtimes"].items():
+        if facts is not None:
+            _tell(f"  {_LABELS.get(role, role)}: Python={facts['python']}、SQLite={facts['sqlite']}、"
+                  f"接続ライブラリの版={json.dumps(facts['packages'])}")
+
+
+def _show_report(report, cfg, *, home, probes, config_ok):
+    from operational_status import status_lines
+
+    _tell(f"動作診断: 実行方法={_LABELS[report['mode']]}、Python={report['python']}、SQLite={report['sqlite']}")
+    _show_priorities(report["checks"], report["card_worker"], probes=probes, config_ok=config_ok)
+    _tell("\n通知と収集")
+    _show_delivery(report["card_worker"], cfg if config_ok else None)
+    for line in status_lines(report["operations"]):
+        _tell(line)
+    _show_data(report["patient_context"], report["collection"], probe="data" in probes and config_ok)
+    _show_providers(report["providers"], cfg, home)
+    _show_environment(report)
+    for name, feature in report["optional_features"].items():
+        choice = ("既定に従う" if feature["choice"] == "default" else "明示の選択")
+        _tell(f"  任意機能の案内（{name}）: {choice}、現在は案内を"
+              f"{'表示' if feature['guidance_shown'] else '省略'}"
+              "（登録・同意・稼働の状態はこの項目では判断しません）")

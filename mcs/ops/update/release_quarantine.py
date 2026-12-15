@@ -16,7 +16,6 @@ import stat
 from release_auto_owner import OwnerError
 
 WITNESS_SCHEMA = 'mcs.quarantine-witness.v3'
-HEARTBEAT_SCHEMA = 'mcs.quarantine-heartbeat.v3'
 SERVICES_SCHEMA = 'mcs.quarantine-services.v3'
 MAX_WITNESS_BYTES = 64 * 1024
 

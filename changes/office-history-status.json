@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "締めの日付と版を選び、処理やバックアップの状態を確認できます",
+  "summary": "事業所の締めの履歴で、14日ずつ日付を移動して最新の集計と以前の版を確認できます。システムの状態では、未取得・処理待ち・失敗を区別し、添付ファイルの不一致を表示します。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "同じ日の締め直しが多いときも別の日の記録を表示します。締め時点の投稿数と、現在の閲覧範囲で数えた未集計の部屋数を区別します。",
+    "台帳の写しとファイル一覧を分けて表示します。締めの承認・記録、閲覧権限、バックアップの作成・保存期間は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/office_status.js",
+    "mcs/views/closing_view.py",
+    "mcs/ops/local_chat/local_chat_closing.py",
+    "mcs/core/local_backup.py",
+    "tests/views/test_local_chat_ops.py"
+  ]
+}

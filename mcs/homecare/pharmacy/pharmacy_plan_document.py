@@ -2,7 +2,8 @@
 
 規則で埋め、推論は使わない。材料のない欄は空のまま「未登録」と出し、推測で埋めない。
 確定した版だけを書類として出せる。下書きには「下書き」と入れる。出力は HTML（PDF のライブラリは足さない）。"""
-import html
+import hashlib
+import json
 
 import homecare_conditions as conditions
 import homecare_outputs as outputs
@@ -11,7 +12,8 @@ import homecare_visits
 import pharmacy_care_plans as care_plans
 import pharmacy_coverages as coverages
 import pharmacy_prescriptions as prescriptions
-from homecare_store import transaction
+from homecare_store import Conflict, transaction
+from pharmacy_document import document
 
 
 def draft_materials(db, registry, patient_id):
@@ -20,61 +22,67 @@ def draft_materials(db, registry, patient_id):
     Missing pieces stay empty and are shown as 未登録 — never guessed."""
     plan = care_plans.current(db, patient_id)
     drafts = care_plans.of_patient(db, patient_id)
-    illness = [row for row in conditions.for_patient(db, patient_id)] if hasattr(conditions, "for_patient") else []
+    illness = conditions.for_patient(db, patient_id)
     meds = prescriptions.effective_for_patient(db, patient_id, limit=5)
     coverage = coverages.on_day(db, patient_id, homecare_visits.site_today())
     team = [dict(row) for row in db.execute(
         "SELECT s.name,s.staff_id FROM care_team c JOIN staff s ON s.staff_id=c.staff_id "
         "WHERE c.patient_id=? AND c.role LIKE '%pharmacist%' AND c.ended_at IS NULL", (patient_id,))]
-    return {"plan": plan, "draft": drafts[0] if drafts and drafts[0]["status"] == "draft" else None,
+    return {"plan": plan, "draft": next((row for row in drafts if row["status"] == "draft"), None),
             "conditions": illness, "prescriptions": meds, "coverage": coverage, "pharmacists": team}
 
 
-def _cell(value):
-    return html.escape(str(value)) if value else '<span class="missing">未登録</span>'
+def _select_plan(db, patient_id, use_draft, plan_id, version, materials):
+    if plan_id is None:
+        return (materials["draft"] or materials["plan"]) if use_draft else materials["plan"]
+    row = care_plans.versioned(db, plan_id, version, patient_id=patient_id)
+    if (row["status"] == "draft") != use_draft:
+        raise Conflict("version_conflict")
+    return row
 
 
-def render_html(db, registry, patient_id, *, use_draft=False):
-    """The printable document. A confirmed plan renders clean; anything else is watermarked 下書き."""
+def render_html(db, registry, patient_id, *, use_draft=False, plan_id=None, expected_version=None):
+    """Select the requested row; an unselected legacy preview defaults to the current plan."""
     materials = draft_materials(db, registry, patient_id)
-    plan = materials["plan"] if not use_draft else (materials["draft"] or materials["plan"])
-    patient = db.execute("SELECT name,birth_date FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
-    watermark = "" if plan and plan.get("status") == "confirmed" and not use_draft else "下書き"
-    conditions_text = "、".join(row.get("name", "") for row in materials["conditions"] if row.get("name")) or ""
-    meds_lines = []
-    for med in materials["prescriptions"]:
-        for line in (med.get("lines") or []):
-            meds_lines.append(html.escape(str(line.get("drug_name") or line.get("name") or "")))
-    coverage_text = ""
-    if materials["coverage"]:
-        coverage_text = {"medical": "医療保険", "care": "介護保険"}.get(materials["coverage"]["kind"], "")
-        if materials["coverage"].get("care_level"):
-            coverage_text += f"（{materials['coverage']['care_level']}）"
+    plan = _select_plan(db, patient_id, use_draft, plan_id, expected_version, materials) or {}
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
+    if patient is None:
+        raise ValueError("not_found")
+    conditions_text = "、".join(row["name"] + ("（終了）" if row["ended_on"] else "")
+                               for row in materials["conditions"] if row.get("name"))
+    meds = [line["drug_name"] for med in materials["prescriptions"] for line in med["lines"]]
+    coverage = materials["coverage"]
+    insurance = ""
+    if coverage:
+        insurance = " ・ ".join(filter(None, (coverages.KINDS[coverage["kind"]], coverage["care_level"])))
     pharmacists = "、".join(row["name"] for row in materials["pharmacists"])
-    doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>薬学的管理指導計画書</title>
-<style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #888;padding:.4em;text-align:left}}.missing{{color:#a33}}.watermark{{position:fixed;top:40%;left:30%;font-size:4em;color:#e0b0b0;transform:rotate(-20deg);z-index:-1}}</style>
-</head><body>{f'<div class="watermark">{watermark}</div>' if watermark else ''}
-<h1>薬学的管理指導計画書</h1>
-<table>
-<tr><th>患者</th><td>{_cell(patient['name'] if patient else '')}</td></tr>
-<tr><th>対象の病名</th><td>{_cell(conditions_text)}</td></tr>
-<tr><th>保険の別</th><td>{_cell(coverage_text)}</td></tr>
-<tr><th>指示した医師</th><td>{_cell(plan['instructed_by'] if plan else '')}</td></tr>
-<tr><th>薬剤の管理方法</th><td>{_cell(plan['management'] if plan else '')}</td></tr>
-<tr><th>指導の内容</th><td>{_cell(plan['guidance'] if plan else '')}</td></tr>
-<tr><th>訪問の回数と間隔</th><td>{_cell(plan['frequency'] if plan else '')}</td></tr>
-<tr><th>今の処方</th><td>{'<br>'.join(meds_lines) if meds_lines else '<span class="missing">未登録</span>'}</td></tr>
-<tr><th>担当の薬剤師</th><td>{_cell(pharmacists)}</td></tr>
-</table>
-</body></html>"""
-    return {"html": doc, "confirmed": not watermark, "watermark": watermark}
+    fields = [("患者", patient["name"]), ("台帳の病名", conditions_text), ("保険の別", insurance),
+              ("指示した医師", plan.get("instructed_by")), ("薬剤の管理方法", plan.get("management")),
+              ("指導の内容", plan.get("guidance")), ("訪問頻度", plan.get("frequency")),
+              ("直近の処方\n（最大5件）", "\n".join(meds)), ("担当の薬剤師", pharmacists)]
+    rendered = document("薬学的管理指導計画書", fields, draft=use_draft or plan.get("status") != "confirmed")
+    identity = {"patient_id": patient_id, "plan_id": plan.get("plan_id"), "version": plan.get("version")}
+    reviewed = json.dumps([identity, rendered["fields"], rendered["watermark"]], ensure_ascii=False, sort_keys=True)
+    return {**rendered, **identity, "confirmed": not rendered["watermark"],
+            "digest": hashlib.sha256(reviewed.encode()).hexdigest()}
 
 
-def issue(db, registry, patient_id, *, actor, use_draft=False):
-    """Render and record the output in one transaction."""
-    rendered = render_html(db, registry, patient_id, use_draft=use_draft)
+def issue(db, registry, patient_id, *, actor, use_draft=False, plan_id=None, expected_version=None, expected_digest=None):
+    """Check the exact row, status and reviewed document inside the transaction recording this output."""
     with transaction(db):
         records.require_actor(db, actor)
-        outputs.record_output(db, actor, "care-plan-document", {"patient_id": patient_id}, "print",
-                              "document", 1)
-    return rendered
+        if plan_id is None:
+            # An old open tab cannot tell us which of several matching plans the user chose.
+            count = db.execute("SELECT COUNT(*) FROM pharmacy_care_plans WHERE patient_id=? AND status=?",
+                               (patient_id, "draft" if use_draft else "confirmed")).fetchone()[0]
+            if count > 1:
+                raise Conflict("version_conflict")
+        rendered = render_html(db, registry, patient_id, use_draft=use_draft, plan_id=plan_id,
+                               expected_version=expected_version)
+        if (plan_id is not None or expected_digest is not None) and expected_digest != rendered["digest"]:
+            raise Conflict("version_conflict")
+        scope = {"patient_id": patient_id}
+        if rendered["plan_id"]:
+            scope.update(plan_id=rendered["plan_id"], version=rendered["version"])
+        outputs.record_output(db, actor, "care-plan-document", scope, "print", "document", 1)
+        return rendered

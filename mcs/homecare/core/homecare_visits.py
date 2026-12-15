@@ -108,6 +108,12 @@ def create(db, registry, values, *, actor):
         return create_tx(db, registry, values, actor=actor)
 
 
+def leaves_round(before, after):
+    """An individually changed assignment or time removes this visit from the facility round."""
+    return before["round_id"] is not None and any(
+        after[field] != before[field] for field in ("visit_date", "staff_id", "start_time"))
+
+
 def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False):
     """The checked visit edit inside a caller's transaction."""
     if not db.in_transaction:
@@ -121,7 +127,7 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
     row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
                  before["staff_id"])
     _require_clinical(db, registry, row, actor, before)
-    if before["round_id"] is not None and not in_round and any(row[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
+    if not in_round and leaves_round(before, row):
         # A visit whose day, staff, or time no longer matches leaves its round; the round version refuses stale cards.
         row["round_id"] = None
         db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
@@ -140,15 +146,38 @@ def update(db, registry, visit_id, values, *, expected_version, actor):
         return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
 
 
-def for_patient(db, patient_id, *, limit=50, offset=0):
+def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
     """A patient's visits, newest date first."""
     get(db, "patient", patient_id)
+    if on is not None and (visit_id is not None or not calendar_date(on)):
+        raise ValueError("bad_request")
+    if visit_id is not None:
+        row = db.execute(_LISTED + "AND v.visit_id=?", (patient_id, visit_id)).fetchone()
+        return [dict(row)] if row is not None and not offset else []
+    where, args = ("AND v.visit_date=? ", (patient_id, on)) if on is not None else ("", (patient_id,))
     return [dict(row) for row in db.execute(
-        _LISTED + "ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, v.visit_id DESC "
-        "LIMIT ? OFFSET ?", (patient_id, limit, offset))]
+        _LISTED + where + "ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, v.visit_id DESC "
+        "LIMIT ? OFFSET ?", (*args, limit, offset))]
 
 
 _LISTED = "SELECT v.*, s.name AS staff_name FROM visits v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "
+
+
+def for_dates(db, patient_id, days):
+    """Non-cancelled visits the operator should see before scheduling. Preserve the order for confirmation."""
+    by_day = {day: [] for day in days}
+    dates = list(by_day)
+    for start in range(0, len(dates), 500):
+        part = dates[start:start + 500]
+        rows = db.execute(
+            "SELECT visit_date,visit_id,version,kind,status,staff_id,start_time FROM visits "
+            "WHERE patient_id=? AND status!='cancelled' AND visit_date IN (%s) ORDER BY visit_id"
+            % ",".join("?" * len(part)), (patient_id, *part))
+        for row in rows:
+            entry = dict(row)
+            day = entry.pop("visit_date")
+            by_day[day].append(entry)
+    return by_day
 
 
 def site_today():
@@ -204,14 +233,17 @@ def for_day(db, visit_date):
     return rows
 
 
-def week(db, first_day, *, days=7):
-    """How many visits are planned, done and cancelled on each of ``days`` dates from ``first_day``."""
+def week(db, first_day, *, days=7, patients=None):
+    """Visit counts by day and status. None includes all patients, an empty scope none."""
     start = date.fromisoformat(_day(first_day))
     if (date.max - start).days < days - 1:
         raise ValueError("bad_request")
     dates = [(start + timedelta(days=n)).isoformat() for n in range(days)]
     counts = {day: dict.fromkeys(STATUSES, 0) for day in dates}
-    for row in db.execute("SELECT visit_date, status, COUNT(*) AS n FROM visits WHERE visit_date BETWEEN ? AND ? "
-                          "GROUP BY visit_date, status", (dates[0], dates[-1])):
-        counts[row["visit_date"]][row["status"]] = row["n"]
+    # Keep one grouped read even for a scope larger than SQLite's bind limit.
+    columns = "visit_date, status" if patients is None else "visit_date, status, patient_id"
+    for row in db.execute(f"SELECT {columns}, COUNT(*) AS n FROM visits WHERE visit_date BETWEEN ? AND ? "
+                          f"GROUP BY {columns}", (dates[0], dates[-1])):
+        if patients is None or row["patient_id"] in patients:
+            counts[row["visit_date"]][row["status"]] += row["n"]
     return [{"date": day, **counts[day]} for day in dates]

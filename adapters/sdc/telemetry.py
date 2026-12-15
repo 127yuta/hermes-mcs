@@ -9,7 +9,7 @@ import time
 import uuid
 
 SCHEMA = 'sdc.device-telemetry.v1'
-SECTIONS = ('hardware', 'operations', 'logs', 'mcs', 'errors', 'performance', 'jobs', 'release')
+SECTIONS = ('hardware', 'operations', 'host', 'logs', 'mcs', 'llm', 'errors', 'performance', 'jobs', 'extraction', 'release')
 MAX_REPORT_BYTES = 16384
 MAX_LOG_BYTES = 131072
 LOG_WINDOW_SECONDS = 3600
@@ -278,6 +278,82 @@ def collect_jobs(health_path):
     return section if len(section) > 1 else None
 
 
+def collect_host():
+    """Fixed host resource gauges from the OS; numbers only, no names, addresses, or paths."""
+    section = {'schema_version': 'sdc.telemetry.host.v1'}
+    cpus = os.cpu_count()
+    if type(cpus) is int and cpus >= 1:
+        section['cpu_count'] = cpus
+    try:
+        loads = os.getloadavg()
+    except OSError:
+        loads = None
+    if loads:
+        for key, value in zip(('load1', 'load5', 'load15'), loads):
+            if _finite_number(value) and value >= 0:
+                section[key] = round(value, 2)
+    memory = _int_text(_sysctl('hw.memsize') or '')
+    if memory is not None:
+        section['mem_total_bytes'] = memory
+    level = _int_text(_sysctl('kern.memorystatus_level') or '')
+    if level is not None and level <= 100:
+        section['mem_free_pct'] = level
+    swap = dict(re.findall(r'(total|used) = ([0-9.]+)M', _sysctl('vm.swapusage') or ''))
+    for key, source in (('swap_total_mb', 'total'), ('swap_used_mb', 'used')):
+        try:
+            value = float(swap[source])
+        except (KeyError, ValueError):
+            continue
+        if _finite_number(value) and value >= 0:
+            section[key] = value
+    return section if len(section) > 1 else None
+
+
+def collect_llm(data_dir, facts, *, now=None):
+    """LLM lane health from its own circuit record, plus fixed probed gauges injected via facts.
+
+    The lane's llm_health.json is the authoritative down-streak record; facts carry only
+    fixed point-in-time values (llm_health/llm_slots_total/llm_slots_busy) probed by the caller."""
+    section = {'schema_version': 'sdc.telemetry.llm.v1'}
+    record = _read_health(os.path.join(data_dir, 'llm_health.json'))
+    if isinstance(record, dict):
+        down_since = record.get('down_since')
+        if _finite_number(down_since) and down_since > 0:
+            now_s = time.time() if now is None else now
+            age = int(now_s - down_since)
+            if age >= 0:
+                section['down_for_seconds'] = age
+    if isinstance(facts, dict):
+        probed = facts.get('llm_health')
+        if isinstance(probed, str) and _TOKEN.fullmatch(probed):
+            section['health'] = probed
+        for source, target in (('llm_slots_total', 'slots_total'), ('llm_slots_busy', 'slots_busy')):
+            value = _finite_int(facts.get(source))
+            if value is not None:
+                section[target] = value
+    # an inconsistent pair is unknown, never evidence; the central rejects it either way
+    if section.get('slots_total') is not None and section.get('slots_busy') is not None \
+            and section['slots_busy'] > section['slots_total']:
+        del section['slots_total'], section['slots_busy']
+    return section if len(section) > 1 else None
+
+
+def collect_extraction(health_path):
+    """Copy fixed extraction-coverage counters from health.json; counts only, never content or IDs."""
+    health = _read_health(health_path)
+    if health is None:
+        return None
+    coverage = health.get('extract_v2_coverage')
+    if not isinstance(coverage, dict):
+        return None
+    section = {'schema_version': 'sdc.telemetry.extraction.v1'}
+    for key in ('current', 'eligible', 'poison_gated'):
+        value = _finite_int(coverage.get(key))
+        if value is not None:
+            section[key] = value
+    return section if len(section) > 1 else None
+
+
 def collect_release(facts):
     """Copy fixed runtime/version facts already exposed by the SDC probe."""
     if not isinstance(facts, dict):
@@ -315,7 +391,7 @@ def build_report(sections, *, sequence, clock=time.time, only=None):
         raw = json.dumps(report, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
     except (ValueError, TypeError, UnicodeEncodeError):
         return None
-    if len(raw) > MAX_REPORT_BYTES or len(chosen) > 8:
+    if len(raw) > MAX_REPORT_BYTES or len(chosen) > len(SECTIONS):
         return None
     return report, raw
 
@@ -333,6 +409,9 @@ def collect_sections(facts, sdc_state, *, data_dir, clock=time.time, only=None):
     return {
         'hardware': collect_hardware() if 'hardware' in allowed else None,
         'operations': collect_operations(facts, sdc_state, boot_time=boot_time) if 'operations' in allowed else None,
+        'host': collect_host() if 'host' in allowed else None,
+        'llm': collect_llm(data_dir, facts, now=clock()) if 'llm' in allowed else None,
+        'extraction': collect_extraction(health_path) if 'extraction' in allowed else None,
         'logs': collect_logs(log_path, now=clock()) if 'logs' in allowed else None,
         'mcs': collect_mcs(health_path, now=clock()) if 'mcs' in allowed else None,
         'errors': collect_errors(log_path, now=clock()) if 'errors' in allowed else None,

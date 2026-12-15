@@ -140,10 +140,13 @@ def _act_view(db, base, card, action, inputs, now, cfg=None,
 def _patient_search(db, base, card, inputs, params, cfg, now):
     import patient_search
     from notify_card_identity import inline_text, project_display_name, posted_time_label, room_url
-    allowed = {'ephemeral', 'actor', 'origin_thread_id', 'query', 'cursor', 'source_ref', 'source_page'}
+    allowed = {'ephemeral', 'actor', 'origin_thread_id', 'query', 'cursor', 'source_ref',
+               'source_page', 'return_cursor'}
     if (set(params) - allowed or not positive(card['project_id'])
             or 'source_ref' in params and 'cursor' in params
             or 'source_page' in params and 'source_ref' not in params
+            or 'return_cursor' in params and ('source_ref' not in params or not params.get('query')
+                                               or not isinstance(params['return_cursor'], dict))
             or inputs and set(inputs) != {'query'}):
         return {**base, 'outcome': 'rejected', 'error': 'action_not_applicable'}
     navigation, token_ctx = [], {}
@@ -159,8 +162,12 @@ def _patient_search(db, base, card, inputs, params, cfg, now):
         if missing == 'patient_scope_unavailable':
             return {**base, 'outcome': 'applied', 'action': 'body', 'title': '原資料を表示していません',
                     'body': SOURCE_SCOPE_UNAVAILABLE}
-        _private_button(db, base, card, now, navigation, token_ctx, 'search', '検索結果に戻る',
-                        {'query': query} if query else {})
+        # A cursor marks the start of this result range, never permission
+        # to read it. A return click runs the same scoped, query-bound search.
+        back = {'query': query} if query else {}
+        if 'return_cursor' in params:
+            back['cursor'] = params['return_cursor']
+        _private_button(db, base, card, now, navigation, token_ctx, 'search', '検索結果に戻る', back)
         if source is None:
             return {**base, 'outcome': 'applied', 'action': 'body', 'title': '原資料の再確認',
                     'body': '原資料が更新されたか、現在の閲覧範囲では確認できません。検索し直してください。',
@@ -169,10 +176,11 @@ def _patient_search(db, base, card, inputs, params, cfg, now):
                     // patient_search.SOURCE_PAGE_CHARS)
         if page >= total:
             return {**base, 'outcome': 'rejected', 'error': 'action_not_applicable'}
+        source_params = {k: params[k] for k in ('query', 'source_ref', 'return_cursor') if k in params}
         for label, target in (('前の範囲', page - 1), ('次の範囲', page + 1)):
             if 0 <= target < total:
                 _private_button(db, base, card, now, navigation, token_ctx, 'search', label,
-                    {'query': query, 'source_ref': params['source_ref'], 'source_page': target})
+                                {**source_params, 'source_page': target})
         label = (f"投稿#{source['message_id']}" if source['source'] == 'chat' else
                  f"投稿#{source['parent_message_id']}の添付OCR {source['page']}ページ")
         name = inline_text(project_display_name(db, card['project_id']), 30)
@@ -199,9 +207,13 @@ def _patient_search(db, base, card, inputs, params, cfg, now):
         return {**base, 'outcome': 'applied', 'action': 'body', 'title': '検索条件を確認してください',
                 'body': '検索語を入力してください。絞込みは 資料:投稿 または 資料:添付、'
                         '開始:YYYY-MM-DD、終了:YYYY-MM-DD、分類:服薬管理 などを指定できます。'}
+    source_params = {'query': query}
+    if params.get('cursor') is not None:
+        source_params['return_cursor'] = params['cursor']
     for number, item in enumerate(view['items'], 1):
+        item['text'] = f"{number} {item['text'].removeprefix('・')}"
         _private_button(db, base, card, now, navigation, token_ctx, 'search', f'{number} 原資料を開く',
-                        {'query': query, 'source_ref': item.pop('source_ref')})
+                        {**source_params, 'source_ref': item.pop('source_ref')})
     if view['next_cursor'] is not None:
         _private_button(db, base, card, now, navigation, token_ctx, 'search', '続きを検索',
                         {'query': query, 'cursor': view['next_cursor']})

@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "通知からのタスク入力で担当者と期限を確認しやすくしました",
+  "summary": "Slackで期限をカレンダーから選べます。空白の必須欄や実在しない日付は同じ画面で直せます。LINE WORKSでは本人とのトークで「1つ戻る」と返信すると、前の項目から入れ直せます。",
+  "upgrade": "更新後に、利用中のゲートウェイまたは独立アダプターを再起動してください。追加の設定は不要です。",
+  "details": [
+    "Slack・Discord・LINE WORKSで、担当者を一覧で選んだ後に手入力した場合の優先順位と、理由を省略したときの記録を案内します。確認画面では担当者と期限が未指定なら、それぞれ「指定なし」と表示します。",
+    "Discordの入力欄では説明を入力中も残します。Slackでは確認と担当のボタンを読み上げると、操作を取り消す条件も分かります。以前から開いていた入力欄も送信できます。",
+    "LINE WORKSで選択肢に全角数字でも回答できます。共有ルームからの入力は受け付けません。確認内容、本人による確定、権限の再確認、通知の宛先と取得範囲は変わりません。"
+  ],
+  "refs": [
+    "adapters/common/forms.py",
+    "adapters/slack/actions.py",
+    "adapters/discord/actions.py",
+    "adapters/lineworks/actions.py",
+    "docs/guides/LINEWORKS.md",
+    "docs/screenshots/slack-gallery/README.md"
+  ]
+}

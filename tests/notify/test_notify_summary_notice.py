@@ -215,6 +215,26 @@ def test_answer_reads_the_snapshot_within_the_caller_scope(led, tmp_path):
     assert summary._config(path) == {"notify_max_age_h": 48}
 
 
+def test_summary_keeps_the_whole_scope_or_declines_before_reading(led, tmp_path, monkeypatch):
+    import os
+    _patient(led, 1)
+    _patient(led, 2)
+    station = "合" * 60
+    led.db.execute("UPDATE patients SET station_name=? || project_id", (station,))
+    led.db.commit()
+    path = _snapshot(led, tmp_path)
+    os.utime(path, (NOW - summary.STALE_S, NOW - summary.STALE_S))
+    got = summary.answer(path, "施設:" + station + "1", allowed=[1, 2], now=NOW)
+    assert "1人（閲覧範囲内）" in got["text"]
+    assert "元データは約6時間前" in got["text"].splitlines()[1]
+    assert summary.split_name("担当 名前：合成") == ("担当", "合成")
+    monkeypatch.setattr(summary, "_modules", lambda: pytest.fail("an incomplete scope must not reach the runner"))
+    for raw, limit in [("全体 " * 66 + "全体 患者:1", 200), ("名前:" + "合" * 121, 120),
+                       ("全体 " * 100 + "患者:1", 300)]:
+        denied = summary.answer(path, raw, allowed=[1, 2], now=NOW)
+        assert f"{limit}文字" in denied["error"] and "text" not in denied
+
+
 def test_answer_survives_snapshot_removal_after_read(led, tmp_path, monkeypatch):
     path = _snapshot(led, tmp_path)
     digest, _ = summary._modules()

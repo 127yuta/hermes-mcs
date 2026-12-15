@@ -139,6 +139,77 @@ def test_backlog_end_display_tells_a_stop_and_an_uncapped_default_from_sending(k
     assert settings_cli._shown({"value": None, "source": "config"}, key).startswith("停止中")
     assert settings_cli._shown({"value": None, "source": "config"}, "until").startswith("なし")
 
+@pytest.mark.parametrize("command", ["plan", "apply"])
+def test_invalid_set_value_is_not_echoed(conf, capsys, command):
+    before = conf.read_bytes()
+    assert settings_cli.main([command, "--set", "notify_max_age_h=24",
+                              "--set", "notify.api_key=SYNTHETIC-PRIVATE-MARKER"]) == 2
+    output = capsys.readouterr()
+    assert "SYNTHETIC-PRIVATE-MARKER" not in output.out + output.err
+    if command == "plan":
+        assert json.loads(output.out)["changed"] is False
+    assert "2個目の --set" in output.out and "JSON" in output.out
+    assert conf.read_bytes() == before
+
+
+@pytest.mark.parametrize(("mode", "meaning"), [
+    ("personal", "個人用・閲覧専用"), ("staff", "職員用・閲覧専用"), (None, "職員の権限に応じて編集可能"),
+])
+def test_edit_describes_saved_mode_without_publishing_or_prompting(conf, capsys, monkeypatch, mode, meaning):
+    remote = {"tailnet_host": "demo.example-tailnet.ts.net"}
+    if mode:
+        remote["viewer"] = mode
+    if mode == "personal":
+        remote["https_identity"] = "a" * 64
+    cfg = json.loads(conf.read_text())
+    cfg["remote_access"] = remote
+    cfg["notify"]["preview_privacy"] = "initial"
+    conf.write_text(json.dumps(cfg))
+    before = conf.read_bytes()
+    monkeypatch.setattr(settings_cli, "record_settings_approval", lambda *_: pytest.fail("unexpected approval"))
+    assert settings_cli.main(["edit"]) == 0
+    out = capsys.readouterr().out
+    assert meaning in out and "mcs setup remote --url" in out
+    assert ("Tailscale専用IPのHTTPS" in out) == (mode == "personal")
+    assert remote["tailnet_host"] not in out and "a" * 64 not in out
+    assert "本文中の氏名は伏せません" in out and "mcs settings plan --preview-privacy minimal" in out
+    assert "対話式" not in out and "slack:<" not in out
+    assert conf.read_bytes() == before
+
+
+def test_plan_reports_screen_policy_after_the_requested_changes(conf, capsys):
+    cfg = json.loads(conf.read_text())
+    cfg["remote_access"] = {"tailnet_host": "demo.example-tailnet.ts.net", "viewer": "staff"}
+    conf.write_text(json.dumps(cfg))
+    before = conf.read_bytes()
+    for args, expected in [
+        (["on"], "職員用・閲覧専用"), (["on", "--set", "remote_access.viewer=null"], "編集可能"),
+        (["on", "--set", 'remote_access.viewer="personal"'], "個人用・閲覧専用"),
+        (["on", "--set", "remote_access=null"], "編集可能"), (["off"], "全端末"),
+    ]:
+        assert settings_cli.main(["plan", "--local-screen", *args]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["requires_human_confirmation"] is True
+        assert any(expected in note for note in report["notes"])
+        assert conf.read_bytes() == before
+
+
+def test_terminal_shows_the_same_morning_labels_as_setup(conf, capsys, monkeypatch):
+    import sys
+    from setup_wizard import FEATURES
+
+    monkeypatch.setenv("COLUMNS", "40")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    for key in ("daily_digest.compact_with_periodic", "daily_digest.skip_when_quiet",
+                "periodic_summary.morning_brief", "periodic_summary.morning_brief_suppress_digest"):
+        assert FEATURES[key][0] in out
+    assert settings_cli.main(["list", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["periodic_summary"]["morning_brief"]["value"] is True
+
+t/hermes-uiux-live-20261215
+
 def test_morning_delivery_flags_can_be_changed_and_listed(conf, capsys):
     args = _args(digest_compact="off", digest_skip_quiet="off",
                  morning_brief="off", morning_brief_suppress_digest="off")

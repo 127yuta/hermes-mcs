@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "巡回を確定する前に、対象の入居者と不在の記録を確認できます",
+  "summary": "施設、訪問日時、担当、氏名・部屋・台帳IDを確認できます。巡回を開いてから対象の訪問や不在の表示が変わると、古い内容での保存を止めます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "職員の予定を削除する前にも、題・日時と職員を表示します。処理結果が分からないときは再送せず、画面を読み直して確認します。",
+    "入居者の追加には候補の選択が必要です。患者範囲を外れた入居者は候補に表示しません。",
+    "巡回と訪問の資格確認・権限、通知、既読化、取得範囲は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/homecare/core/homecare_rounds.py",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_homecare_rounds.py",
+    "tests/views/local_chat_dom_checks.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

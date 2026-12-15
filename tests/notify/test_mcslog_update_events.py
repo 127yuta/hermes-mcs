@@ -73,6 +73,7 @@ def _assert_code(text, code):
 
 def _assert_unknown(text):
     _assert_code(text, 'unknown')
+    assert '~/.local/bin/mcs update status' in text and 'update plan' not in text
     assert text.splitlines()[0] == '[MCSLOG] ' + _HEADERS['unknown']
     assert _PREVIEW_PREFIX not in text
 
@@ -105,6 +106,8 @@ def test_each_typed_update_notice_ignores_all_private_free_fields(code):
     assert _PRIVATE not in text and _URL not in text
     assert 'RuntimeError' not in text
     if code == 'available':
+        assert text.count('~/.local/bin/mcs update plan --to v1.1.2') == 1
+        assert 'mcs update apply' not in text
         assert _preview(text) == {
             'op': 'control', 'phase': 'preview', 'action': 'update_apply',
             'tag': 'v1.1.2', 'reason': '<理由>',
@@ -128,7 +131,7 @@ def test_applied_is_actionable_without_status_command_or_service_health_claim():
     _assert_code(text, 'applied')
     assert '更新を適用しました' in text.splitlines()[0]
     assert '対応は不要' in text
-    assert 'mcs_update.py status' not in text
+    assert 'mcs_update.py status' not in text and 'mcs update status' not in text
     assert '全サービス正常' not in text and 'すべて正常' not in text
     assert '全サービスが正常' not in text
 

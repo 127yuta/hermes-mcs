@@ -30,7 +30,7 @@
     "sections": {
       "type": "object",
       "minProperties": 1,
-      "maxProperties": 8,
+      "maxProperties": 11,
       "additionalProperties": false,
       "properties": {
         "hardware": {
@@ -39,11 +39,17 @@
         "operations": {
           "$ref": "#/$defs/operations"
         },
+        "host": {
+          "$ref": "#/$defs/host"
+        },
         "logs": {
           "$ref": "#/$defs/logs"
         },
         "mcs": {
           "$ref": "#/$defs/mcs"
+        },
+        "llm": {
+          "$ref": "#/$defs/llm"
         },
         "errors": {
           "$ref": "#/$defs/errors"
@@ -53,6 +59,9 @@
         },
         "jobs": {
           "$ref": "#/$defs/jobs"
+        },
+        "extraction": {
+          "$ref": "#/$defs/extraction"
         },
         "release": {
           "$ref": "#/$defs/release"
@@ -602,6 +611,184 @@
             "hermes",
             "standalone"
           ]
+        }
+      }
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "cpu_count"
+          ]
+        },
+        {
+          "required": [
+            "mem_total_bytes"
+          ]
+        },
+        {
+          "required": [
+            "mem_free_pct"
+          ]
+        },
+        {
+          "required": [
+            "load1"
+          ]
+        },
+        {
+          "required": [
+            "load5"
+          ]
+        },
+        {
+          "required": [
+            "load15"
+          ]
+        },
+        {
+          "required": [
+            "swap_used_mb"
+          ]
+        },
+        {
+          "required": [
+            "swap_total_mb"
+          ]
+        }
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "sdc.telemetry.host.v1"
+        },
+        "cpu_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "mem_total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mem_free_pct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "load1": {
+          "type": "number",
+          "minimum": 0
+        },
+        "load5": {
+          "type": "number",
+          "minimum": 0
+        },
+        "load15": {
+          "type": "number",
+          "minimum": 0
+        },
+        "swap_used_mb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "swap_total_mb": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "llm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "slots_total"
+          ]
+        },
+        {
+          "required": [
+            "slots_busy"
+          ]
+        },
+        {
+          "required": [
+            "down_for_seconds"
+          ]
+        },
+        {
+          "required": [
+            "health"
+          ]
+        }
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "sdc.telemetry.llm.v1"
+        },
+        "slots_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slots_busy": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "down_for_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "health": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+        }
+      }
+    },
+    "extraction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "current"
+          ]
+        },
+        {
+          "required": [
+            "eligible"
+          ]
+        },
+        {
+          "required": [
+            "poison_gated"
+          ]
+        }
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "sdc.telemetry.extraction.v1"
+        },
+        "current": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "eligible": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "poison_gated": {
+          "type": "integer",
+          "minimum": 0
         }
       }
     }

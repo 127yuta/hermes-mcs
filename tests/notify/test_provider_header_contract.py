@@ -125,7 +125,7 @@ def test_writer_displays_only_proven_visible_single_post_sequence(led, monkeypat
     spec = written_spec(led)
     validate(spec)
     header = spec["parts"]["containers"][1]
-    assert spec["parts"]["processing_display_version"] == 4
+    assert spec["parts"]["processing_display_version"] == 5
     assert header["provider_sequence"] is None
     assert header["visible_providers"] == ["jev", "local"]
     assert header["context_progress"]["stage"] == "inputs"
@@ -133,6 +133,23 @@ def test_writer_displays_only_proven_visible_single_post_sequence(led, monkeypat
     assert "👤 0%" in header["text"]
     assert "採用結果の処理順" not in header["text"]
     assert "OpenAI" not in header["text"] and "Anthropic" not in header["text"]
+
+
+def test_v5_rejects_impossible_extraction_progress_shape(led):
+    from notify_testkit import _dispatch, _intent, _seed_thread, _spec as written_spec
+    from slack_testkit import SLACK
+
+    _seed_thread(led, mids=(100,))
+    _dispatch(led, _intent(led, payload={"message_ids": [100]}), SLACK)
+    spec = copy.deepcopy(written_spec(led))
+    header = spec["parts"]["containers"][1]
+    header["extraction_progress"] = {"proof_version": 1, "percent": 0, "total": 0, "attention": 0}
+    with pytest.raises(ValueError, match="bad_extraction_progress"):
+        validate(spec)
+    missing_context = copy.deepcopy(written_spec(led))
+    missing_context["parts"]["containers"][1].pop("context_progress")
+    with pytest.raises(ValueError, match="bad_context_progress"):
+        validate(missing_context)
 
 
 def _render_slack(spec):
@@ -148,6 +165,24 @@ def _render_lineworks(spec):
 def _render_discord(spec):
     from adapters.discord.cards import _zones
     return str(_zones(spec, str))
+
+
+@pytest.mark.parametrize("render", [_render_slack, _render_lineworks, _render_discord],
+                         ids=["slack", "lineworks", "discord"])
+def test_each_transport_renders_the_v5_progress_indicators(led, render):
+    import processing_route
+    from notify_testkit import _dispatch, _intent, _seed_thread, _spec as written_spec
+    from slack_testkit import SLACK
+
+    _seed_thread(led, mids=(100,))
+    _dispatch(led, _intent(led, payload={"message_ids": [100]}), SLACK)
+    spec = written_spec(led)
+    validate(spec)
+    header = spec["parts"]["containers"][1]
+    extraction = processing_route.extraction_progress_text(header["extraction_progress"])
+    context = processing_route.context_progress_text(header["context_progress"])
+    rendered = render(spec)
+    assert extraction in rendered and context in rendered
 
 
 @pytest.mark.parametrize("render", [_render_slack, _render_lineworks, _render_discord],

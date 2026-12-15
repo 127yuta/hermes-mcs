@@ -3,15 +3,15 @@
 会議は訪問ではない。visits には入れず、訪問の回数に数えない。出席する職員の時間は予定の読取りで
 「訪問に出られない時間」に束ねる。患者に結ばない会議は staff_events の core.meeting のまま。
 """
-import re
 import time
 
+from homecare_modules import CORE
 import homecare_records as records
+import homecare_visits as visits
 from homecare_store import Conflict, audit
 
-_CLOCK = re.compile(r"^[0-2][0-9]:[0-5][0-9]$")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500, "note": 500}
+LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
+          "note": 500, "conveyed_note": 500, "decided_note": 500}
 FIELDS = ("kind", "meeting_date", "start_time", "end_time", "place", "discharge_planned_on", "discharge_rx_note",
           "first_visit_pref_date", "medication_handover", "next_steps", "note",
           "meeting_reason", "caremanager_organization_id", "attendance", "conveyed_note", "decided_note",
@@ -22,50 +22,69 @@ ATTENDANCE = {"attend": "出席", "absent_with_reply": "欠席して照会に回
 
 
 def _clean(db, registry, values):
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = []
-    kind = values.get("kind")
-    if kind not in registry.meeting_kinds:
-        bad.append("kind")
-    date = values.get("meeting_date") or ""
-    if not _DATE.match(date):
-        bad.append("meeting_date")
+
+    def text(key):
+        value = values.get(key)
+        if value is not None and not isinstance(value, str):
+            bad.append(key)
+            return ""
+        return value or ""
+
+    row = {}
+    for field, choices in (("kind", registry.meeting_kinds), ("meeting_reason", REASONS), ("attendance", ATTENDANCE)):
+        value = text(field)
+        if (value or field == "kind") and value not in choices:
+            bad.append(field)
+        row[field] = value
+    for field in ("meeting_date", "discharge_planned_on", "first_visit_pref_date", "careplan_received_on"):
+        day = text(field)
+        if (day or field == "meeting_date") and not records.calendar_date(day):
+            bad.append(field)
+        row[field] = day
     for field in ("start_time", "end_time"):
-        value = values.get(field) or ""
-        if value and not _CLOCK.match(value):
+        value = text(field)
+        if value and not records.clock_time(value):
             bad.append(field)
-    start, end = values.get("start_time") or "", values.get("end_time") or ""
-    if start and end and end <= start:
+        row[field] = value
+    if row["start_time"] and row["end_time"] and not {"start_time", "end_time"}.intersection(bad) \
+            and row["end_time"] <= row["start_time"]:
         bad.append("end_time")
-    row = {"kind": kind, "meeting_date": date, "start_time": start, "end_time": end}
-    for field in ("place", "discharge_rx_note", "medication_handover", "next_steps", "note"):
-        row[field] = values.get(field) or ""
-        if len(row[field]) > LIMITS[field]:
+    for field, limit in LIMITS.items():
+        value = text(field)
+        if len(value) > limit:
             bad.append(field)
-    for field in ("discharge_planned_on", "first_visit_pref_date", "careplan_received_on"):
-        row[field] = values.get(field) or ""
-        if row[field] and not _DATE.match(row[field]):
-            bad.append(field)
-    reason = values.get("meeting_reason") or ""
-    if reason and reason not in REASONS:
-        bad.append("meeting_reason")
-    row["meeting_reason"] = reason
-    attendance = values.get("attendance") or ""
-    if attendance and attendance not in ATTENDANCE:
-        bad.append("attendance")
-    row["attendance"] = attendance
-    row["caremanager_organization_id"] = values.get("caremanager_organization_id")
-    if row["caremanager_organization_id"] is not None:
-        org = db.execute("SELECT kind FROM organizations WHERE organization_id=?",
-                         (row["caremanager_organization_id"],)).fetchone()
-        if org is None:
-            bad.append("caremanager_organization_id")
-    for field in ("conveyed_note", "decided_note"):
-        row[field] = values.get(field) or ""
-        if len(row[field]) > 500:
-            bad.append(field)
+        row[field] = value
+    org = values.get("caremanager_organization_id")
+    if org is not None and (type(org) is not int or not db.execute(
+            "SELECT 1 FROM organizations WHERE organization_id=?", (org,)).fetchone()):
+        bad.append("caremanager_organization_id")
+    row["caremanager_organization_id"] = org
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     return row
+
+
+def _attendees(db, staff_ids, held=()):
+    if not isinstance(staff_ids, list) or any(type(sid) is not int for sid in staff_ids) \
+            or len(set(staff_ids)) != len(staff_ids):
+        raise records.InvalidFields(["staff_ids"])
+    if any(sid not in held and not db.execute("SELECT 1 FROM staff WHERE staff_id=? AND active=1",
+                                               (sid,)).fetchone() for sid in staff_ids):
+        raise records.InvalidFields(["staff_ids"])
+    return staff_ids
+
+
+def _checked_meeting(db, meeting_id, expected_version, actor):
+    records.require_actor(db, actor)
+    before = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
+    if before is None:
+        raise ValueError("not_found")
+    if type(expected_version) is not int or before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    return before
 
 
 def _staff_ids(db, meeting_id):
@@ -80,13 +99,11 @@ def _with_staff(db, row):
 def create_tx(db, registry, patient_id, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("meeting write outside transaction")
+    records.require_actor(db, actor)
     if not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone():
         raise ValueError("not_found")
     row = _clean(db, registry, values)
-    staff_ids = values.get("staff_ids") or []
-    if not isinstance(staff_ids, list) or len(set(staff_ids)) != len(staff_ids) \
-            or any(not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (sid,)).fetchone() for sid in staff_ids):
-        raise records.InvalidFields(["staff_ids"])
+    staff_ids = _attendees(db, values.get("staff_ids", []))
     now = time.time()
     db.execute(
         "INSERT INTO patient_meetings(patient_id,kind,meeting_date,start_time,end_time,place,discharge_planned_on,"
@@ -109,11 +126,11 @@ def create_tx(db, registry, patient_id, values, *, actor):
 def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
     if not db.in_transaction:
         raise RuntimeError("meeting write outside transaction")
-    before = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
-    if before is None:
-        raise ValueError("not_found")
-    if before["version"] != expected_version:
-        raise Conflict("version_conflict")
+    before = _checked_meeting(db, meeting_id, expected_version, actor)
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    if "staff_ids" in values:
+        staff_ids = _attendees(db, values["staff_ids"], _staff_ids(db, meeting_id))
     merged = {field: values.get(field, before[field]) for field in FIELDS}
     row = _clean(db, registry, merged)
     db.execute(
@@ -127,9 +144,6 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
          row["caremanager_organization_id"], row["attendance"], row["conveyed_note"], row["decided_note"],
          row["careplan_received_on"], time.time(), meeting_id))
     if "staff_ids" in values:
-        staff_ids = values["staff_ids"]
-        if not isinstance(staff_ids, list) or len(set(staff_ids)) != len(staff_ids):
-            raise records.InvalidFields(["staff_ids"])
         db.execute("DELETE FROM patient_meeting_staff WHERE meeting_id=?", (meeting_id,))
         for staff_id in staff_ids:
             db.execute("INSERT INTO patient_meeting_staff(meeting_id,staff_id) VALUES(?,?)", (meeting_id, staff_id))
@@ -139,7 +153,9 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
 
 def of_patient(db, patient_id):
     return [_with_staff(db, row) for row in db.execute(
-        "SELECT * FROM patient_meetings WHERE patient_id=? ORDER BY meeting_date DESC", (patient_id,))]
+        "SELECT m.*,o.name AS organization_name FROM patient_meetings m "
+        "LEFT JOIN organizations o ON o.organization_id=m.caremanager_organization_id "
+        "WHERE m.patient_id=? ORDER BY m.meeting_date DESC,m.start_time DESC,m.meeting_id DESC", (patient_id,))]
 
 
 def on_day(db, day):
@@ -154,21 +170,32 @@ def staff_busy_rows(db, staff_id, day):
         "WHERE ms.staff_id=? AND m.meeting_date=?", (staff_id, day))]
 
 
-def transfer_discharge_tx(db, meeting_id, *, expected_version, actor):
+def _open_hospital(db, patient_id):
+    row = db.execute("SELECT absence_id,version,started_on FROM patient_absences "
+                     "WHERE patient_id=? AND kind='hospital' AND ended_on IS NULL "
+                     "ORDER BY started_on DESC LIMIT 1", (patient_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def meeting_list(db, patient_id):
+    """Bind the actions offered on the meeting list to the records the operator actually saw."""
+    items = of_patient(db, patient_id)
+    dates = {row["first_visit_pref_date"] for row in items if row["first_visit_pref_date"]}
+    return {"items": items, "hospital": _open_hospital(db, patient_id) if items else None,
+            "day_visits": visits.for_dates(db, patient_id, sorted(dates))}
+
+
+def transfer_discharge_tx(db, meeting_id, *, expected_version, actor, expected_hospital=None):
     """Move the decided discharge day onto the patient's open hospital stay — a person's confirm, never automatic."""
     if not db.in_transaction:
         raise RuntimeError("meeting write outside transaction")
-    meeting = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
-    if meeting is None:
-        raise ValueError("not_found")
-    if meeting["version"] != expected_version:
-        raise Conflict("version_conflict")
+    meeting = _checked_meeting(db, meeting_id, expected_version, actor)
     day = meeting["discharge_planned_on"]
     if not day:
         raise records.InvalidFields(["discharge_planned_on"])
-    absence = db.execute(
-        "SELECT * FROM patient_absences WHERE patient_id=? AND kind='hospital' AND ended_on IS NULL "
-        "ORDER BY started_on DESC LIMIT 1", (meeting["patient_id"],)).fetchone()
+    absence = _open_hospital(db, meeting["patient_id"])
+    if expected_hospital is not None and expected_hospital != absence:
+        raise Conflict("version_conflict")
     if absence is None:
         raise Conflict("no_open_absence")
     import homecare_absences as absences
@@ -178,24 +205,24 @@ def transfer_discharge_tx(db, meeting_id, *, expected_version, actor):
     return {"absence": updated}
 
 
-def transfer_first_visit_tx(db, registry, meeting_id, values, *, expected_version, actor):
+def transfer_first_visit_tx(db, registry, meeting_id, values, *, expected_version, actor, expected_visits=None):
     """Create the first visit decided at the conference through the visit write path, inside the caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("meeting write outside transaction")
-    meeting = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
-    if meeting is None:
-        raise ValueError("not_found")
-    if meeting["version"] != expected_version:
-        raise Conflict("version_conflict")
+    meeting = _checked_meeting(db, meeting_id, expected_version, actor)
     day = meeting["first_visit_pref_date"]
     if not day:
         raise records.InvalidFields(["first_visit_pref_date"])
-    import homecare_visits as visits
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    if expected_visits is not None and expected_visits != visits.for_dates(db, meeting["patient_id"], [day])[day]:
+        raise Conflict("version_conflict")
+    origin = registry.meeting_kinds.get(meeting["kind"], "会議")
     created = visits.create_tx(db, registry,
                                {"patient_id": meeting["patient_id"], "visit_date": day,
                                 "kind": values.get("kind") or "", "staff_id": values.get("staff_id"),
                                 "start_time": values.get("start_time") or "",
-                                "note": "退院前カンファレンスで決まった最初の訪問"}, actor=actor)
+                                "note": f"{origin}で決まった最初の訪問"}, actor=actor)
     audit(db, actor, "meeting.transfer_first_visit", meeting_id, None, {"visit_id": created["visit_id"]})
     return {"visit": created}
 
@@ -212,32 +239,44 @@ def render_answer_html(db, meeting_id):
         org = db.execute("SELECT name FROM organizations WHERE organization_id=?",
                          (meeting["caremanager_organization_id"],)).fetchone()
 
+    fields = [
+        ("患者", patient["name"] if patient else ""),
+        ("会議の日", meeting["meeting_date"]),
+        ("開催の理由", REASONS.get(meeting["meeting_reason"], meeting["meeting_reason"])),
+        ("主催の事業所", org["name"] if org else ""),
+        ("出欠", ATTENDANCE.get(meeting["attendance"], meeting["attendance"])),
+        ("伝えたことの要点", meeting["conveyed_note"]),
+        ("決まったことの要点", meeting["decided_note"]),
+    ]
+
     def cell(value):
         return html.escape(str(value)) if value else '<span class="missing">未記入</span>'
-    rows = [
-        ("患者", cell(patient["name"] if patient else "")),
-        ("会議の日", cell(meeting["meeting_date"])),
-        ("開催の理由", cell(REASONS.get(meeting["meeting_reason"], meeting["meeting_reason"]))),
-        ("主催のケアマネジャー", cell(org["name"] if org else "")),
-        ("出欠", cell(ATTENDANCE.get(meeting["attendance"], meeting["attendance"]))),
-        ("伝えたことの要点", cell(meeting["conveyed_note"])),
-        ("決まったことの要点", cell(meeting["decided_note"])),
-    ]
-    body = "".join(f"<tr><th>{html.escape(label)}</th><td>{value}</td></tr>" for label, value in rows)
-    doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>サービス担当者会議 照会回答書</title>
-<style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #888;padding:.4em;text-align:left}}.missing{{color:#a33}}</style>
-</head><body><h1>サービス担当者会議 照会回答書</h1><table>{body}</table></body></html>"""
-    return {"html": doc, "confirmed": True, "watermark": ""}
+
+    body = "".join(f'<tr><th scope="row">{html.escape(label)}</th><td>{cell(value)}</td></tr>'
+                   for label, value in fields)
+    title = CORE.meeting_kinds.get(meeting["kind"], "会議") + " 照会回答書"
+    doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
+<style>body{{font-family:sans-serif;margin:1em auto;max-width:54em;padding:0 1em;line-height:1.6}}h1{{font-size:1.35em}}
+table{{border-collapse:collapse;width:100%;table-layout:fixed}}th{{width:30%;background:#f3f7f8}}
+td,th{{border:1px solid #789;padding:.6em;text-align:left;vertical-align:top;overflow-wrap:anywhere;white-space:pre-wrap}}
+.missing{{color:#654400}}tr{{break-inside:avoid}}@media print{{body{{padding:0;margin:0}}}}</style>
+</head><body><h1>{title}</h1><table>{body}</table></body></html>"""
+    return {"html": doc, "confirmed": True, "watermark": "", "title": title, "fields": fields}
 
 
-def issue_answer_document(db, meeting_id, *, actor):
+def issue_answer_document(db, meeting_id, *, actor, expected_version=None):
     """回答の書類を出し、その出力を記録する。記録が書けないときは書類を返さない。"""
     import homecare_outputs as outputs
     from homecare_store import transaction
-    rendered = render_answer_html(db, meeting_id)
-    meeting = db.execute("SELECT patient_id FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
     with transaction(db):
         records.require_actor(db, actor)
+        meeting = db.execute("SELECT patient_id,version FROM patient_meetings WHERE meeting_id=?",
+                             (meeting_id,)).fetchone()
+        if meeting is None:
+            raise ValueError("not_found")
+        if expected_version is not None and (type(expected_version) is not int or meeting["version"] != expected_version):
+            raise Conflict("version_conflict")
+        rendered = render_answer_html(db, meeting_id)
         outputs.record_output(db, actor, "meeting-answer-document",
                               {"meeting_id": meeting_id, "patient_id": meeting["patient_id"]}, "print", "document", 1)
         audit(db, actor, "meeting.answer_document", meeting_id, None, {"patient_id": meeting["patient_id"]})

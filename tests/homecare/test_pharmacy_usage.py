@@ -4,6 +4,7 @@ import pytest
 import homecare_catalog
 import homecare_records as records
 import homecare_store
+import pharmacy_api
 import pharmacy_prescriptions as prescriptions
 import pharmacy_usage as usage
 
@@ -15,6 +16,17 @@ def db(tmp_path):
     connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
     yield connection
     connection.close()
+
+
+def test_usage_preview_is_a_bounded_read_without_writes(db):
+    before = db.total_changes
+    values = {"dose": "見本", "usage": "朝食後"}
+    result = pharmacy_api.write(db, "usage.preview", values, actor=None, registry=REGISTRY)
+    assert result == {"read": usage.read("見本", "朝食後")}
+    for bad in ({"dose": "X" * 61}, {"usage": "X" * 101}, {"usage": ["朝"]}, {"dose": 0}):
+        with pytest.raises(records.InvalidFields):
+            pharmacy_api.write(db, "usage.preview", bad, actor=None, registry=REGISTRY)
+    assert before == db.total_changes
 
 
 def test_the_rule_table_reads_the_fixed_spellings():

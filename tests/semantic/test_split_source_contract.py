@@ -20,7 +20,7 @@ HELPERS = (
     'patient_context_refresh_sources', 'patient_context_refresh_readiness',
     'patient_context_quality_controller', 'rollup_builder', 'cloud_usage_accounting',
     'cloud_history_scope', 'semantic_usage_receipts', 'cloud_send_admission',
-    'patient_context_selection', 'patient_context_quality_identity',
+    'patient_context_selection', 'patient_context_scan_limits', 'patient_context_quality_identity',
     'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_scan_snapshot',
     'patient_context_refresh_work', 'patient_context_refresh_save',
 )
@@ -76,6 +76,8 @@ def test_split_runtime_namespaces_do_not_change_clinical_sources(monkeypatch):
     ('extract_llm_source_contract', '_CHUNK_SIZE', 3001),
     ('extract_llm_prompts', 'MAX_TOKENS', 4097),
     ('semantic_due_selection', '_CLOUD_SELECTION_PAGE', 129),
+    ('patient_context_scan_limits', 'CANDIDATE_LIMIT', 65),
+    ('patient_context_scan_limits', 'ROLE_SKIP_LIMIT', 65),
     ('extract_llm_provider', '_NEXT_FMT', {'schema': 'plain', 'object': 'plain'}),
 ])
 def test_split_fixed_interpretation_and_bounds_remain_bound(monkeypatch, name, key, value):
@@ -84,13 +86,21 @@ def test_split_fixed_interpretation_and_bounds_remain_bound(monkeypatch, name, k
     assert candidate._sources() != before
 
 
+def test_scan_limit_change_moves_candidate_identity(monkeypatch):
+    monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
+    before = candidate.candidate_fingerprint(CFG)
+    monkeypatch.setattr(importlib.import_module('patient_context_scan_limits'), 'CANDIDATE_LIMIT', 65)
+    monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
+    assert candidate.candidate_fingerprint(CFG) != before
+
+
 def test_scaffold_prompt_builder_is_a_candidate_source(monkeypatch):
     before = candidate._sources()
     monkeypatch.setattr(importlib.import_module('semantic_scaffold'), 'MAX_CANDIDATES', 13)
     assert candidate._sources() != before
 
 
-def test_helper_function_change_changes_candidate_identity(monkeypatch):
+def test_helper_function_change_keeps_candidate_identity(monkeypatch):
     import extract_llm_call_context as context
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
     before = candidate.candidate_fingerprint(CFG)
@@ -99,16 +109,20 @@ def test_helper_function_change_changes_candidate_identity(monkeypatch):
     replacement = types.FunctionType(function_code, context._choose_slot.__globals__, '_choose_slot')
     monkeypatch.setattr(context, '_choose_slot', replacement)
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
-    assert candidate.candidate_fingerprint(CFG) != before
+    # Meaning-preserving edits no longer move the candidate identity (#899):
+    # the fingerprint reacts to the meaning-contract version instead.
+    assert candidate.candidate_fingerprint(CFG) == before
 
 
 @pytest.mark.parametrize('key', ['extract_llm_engine', 'clinical_allergies'])
-def test_loaded_helper_digest_change_changes_candidate_identity(monkeypatch, key):
+def test_loaded_helper_digest_change_keeps_candidate_identity(monkeypatch, key):
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
     before = candidate.candidate_fingerprint(CFG)
     replacement = 'a' * 64 if extract_llm._LOADED_SOURCE_DIGESTS[key] != 'a' * 64 else 'b' * 64
     monkeypatch.setitem(extract_llm._LOADED_SOURCE_DIGESTS, key, replacement)
-    assert candidate.candidate_fingerprint(CFG) != before
+    # Extract source digests no longer feed the identity either: the extract
+    # contract versions (EXTRACT/PLAN/PATIENT_CONTEXT_VERSION) carry meaning.
+    assert candidate.candidate_fingerprint(CFG) == before
 
 
 def test_allergy_helper_is_a_loaded_source_whose_edits_are_classified_for_holds():

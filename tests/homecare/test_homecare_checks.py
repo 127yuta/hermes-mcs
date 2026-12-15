@@ -146,6 +146,93 @@ def _checks(db, params):
     return homecare_api.read(db, "schedule-checks", params, registry=REGISTRY, mcs_patients=list)
 
 
+def _decide(db, actor, item, params, *, restore=False):
+    import homecare_api
+    decision = {k: item[k] for k in ("target_key", "rule", "fingerprint", "review_version")}
+    return homecare_api.write(db, "check.restore" if restore else "check.dismiss",
+                              {**decision, **params, "actor": actor, "note": "調整済み"},
+                              registry=REGISTRY, allowed=None, mcs_patients=list)
+
+
+def test_separate_conflicts_are_restorable_and_verify_the_decision_in_view(db, world):
+    actor, pid = world
+    day = "2027-01-13"
+    params = {"start": day, "end": day}
+    for time_ in ("10:00", "10:35", "13:30", "13:55"):
+        _visit(db, actor, pid, day, time_)
+
+    def overlaps(key):
+        return [f for f in _checks(db, params)["check"][key] if f["rule"] == "staff_time_overlap"]
+
+    first, second = overlaps("findings")
+    assert first["target_key"] != second["target_key"]
+    assert _decide(db, actor, first, params)["done"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _decide(db, actor, first, params)
+    assert _decide(db, actor, second, params)["done"] and not overlaps("findings")
+    saved, _ = overlaps("dismissed")
+    assert saved["decision"]["note"] == "調整済み"
+    assert _decide(db, actor, saved, params, restore=True)["done"]
+    assert len(overlaps("findings")) == len(overlaps("dismissed")) == 1
+
+
+def test_no_visit_is_local_to_the_period_and_future_series_still_count(db, world):
+    actor, pid = world
+    jan = {"start": "2027-01-01", "end": "2027-01-31"}
+    feb = {"start": "2027-02-01", "end": "2027-02-28"}
+    item, = _checks(db, jan)["check"]["findings"]
+    assert item["rule"] == "no_visits_in_period"
+    _decide(db, actor, item, jan)
+    assert not _checks(db, jan)["check"]["findings"]
+    assert len(_checks(db, feb)["check"]["findings"]) == 1
+    homecare_series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                          "rule": "biweekly", "weekday": 0, "start_date": "2027-02-01"}, actor=actor)
+    assert not _checks(db, {"start": "2032-02-01", "end": "2032-02-29"})["check"]["findings"]
+
+
+def test_check_respects_scope_and_includes_meetings_within_the_visit(db, world):
+    import homecare_meetings
+    actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 乙", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    day = "2027-01-13"
+    params = {"start": day, "end": day}
+    own = _visit(db, actor, pid, day, "10:00")
+    _visit(db, actor, other, day, "10:45")
+    with homecare_store.transaction(db):
+        homecare_meetings.create_tx(db, REGISTRY, other, {"kind": "core.discharge_conference", "meeting_date": day,
+                                     "start_time": "10:15", "end_time": "10:45", "staff_ids": [actor]}, actor=actor)
+    result = _checks(db, {**params, "scope": f"person:{pid}"})["check"]
+    overlap, = [f for f in result["findings"] if f["rule"] == "staff_time_overlap"]
+    assert overlap["hidden"] == 1 and "target_key" not in overlap and "review_version" not in overlap
+    assert set(result["visits"]) == {own["visit_id"]}
+    assert all(row["patient_id"] == pid for row in result["visits"].values())
+    full = _checks(db, params)["check"]
+    conflict, = [f for f in full["findings"] if f["rule"] == "staff_meeting_overlap"]
+    assert conflict["visits"] == [own["visit_id"]]
+    whole = next(f for f in full["findings"] if f["rule"] == "staff_time_overlap")
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _decide(db, actor, whole, {**params, "scope": f"person:{pid}"})
+
+
+def test_profession_finding_and_untimed_day_duplicate_show_their_visits(db, world):
+    actor, pid = world
+    day = "2027-01-13"
+    params = {"start": day, "end": day}
+    _visit(db, actor, pid, day, "10:00")
+    second = _visit(db, actor, pid, day, None)
+    result = _checks(db, params)["check"]
+    assert result["undecidable"]["visits"] == [second["visit_id"]]
+    assert any(f["rule"] == "patient_same_day" for f in result["findings"])
+    item = next(f for f in result["findings"] if f["rule"] == "pharmacy_no_coverage")
+    assert item["fingerprint"]
+    _decide(db, actor, item, params)
+    assert _checks(db, params)["check"]["dismissed"][0]["rule"] == "pharmacy_no_coverage"
+    homecare_visits.update(db, REGISTRY, second["visit_id"], {"start_time": "14:00"},
+                           expected_version=second["version"], actor=actor)
+    assert not _checks(db, params)["check"]["dismissed"]
+
+
 def test_the_check_period_is_real_dates_and_at_most_93_days(db, world):
     assert _checks(db, {})["check"]["start"].endswith("-01")
     assert _checks(db, {"start": "2026-06-01", "end": "2026-09-01"})["check"]["end"] == "2026-09-01"

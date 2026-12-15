@@ -11,6 +11,7 @@ import time
 import homecare_facilities
 import homecare_keypersons
 import homecare_records as records
+import homecare_scope
 import homecare_store
 import homecare_visits
 
@@ -51,7 +52,7 @@ def _clean(body):
     if not isinstance(scope, dict):
         bad.append("scope")
         scope = {}
-    elif records.unknown_fields(scope, ("date", "staff_id")):
+    elif records.unknown_fields(scope, ("date", "staff_id", "patient_scope")):
         bad.append("scope")
     day = scope.get("date") or homecare_visits.site_today()
     if not records.calendar_date(day):
@@ -70,10 +71,14 @@ def _clean(body):
         bad.append("encoding")
     if bad:
         raise records.InvalidFields(bad)
-    return report, fmt, fieldset, {"date": day, "staff_id": staff_id}, encoding
+    selected = {"date": day, "staff_id": staff_id}
+    if scope.get("patient_scope", "all") != "all":
+        selected["patient_scope"] = scope["patient_scope"]
+    return report, fmt, fieldset, selected, encoding
 
 
-def _daily_rows(db, registry, scope):
+def _daily_rows(db, registry, scope, *, actor):
+    patients = homecare_scope.visit_filter(db, scope.get("patient_scope", "all"), actor=actor)
     params = [scope["date"]]
     staff = ""
     if scope["staff_id"] is not None:
@@ -84,7 +89,8 @@ def _daily_rows(db, registry, scope):
             "s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
             "LEFT JOIN staff s ON v.staff_id=s.staff_id "
             "WHERE v.visit_date=? " + staff +
-            " ORDER BY v.start_time IS NULL,v.start_time,p.kana,p.name,v.visit_id", params)]
+            " ORDER BY v.start_time IS NULL,v.start_time,p.kana,p.name,v.visit_id", params)
+             if patients is None or row["patient_id"] in patients]
     residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in found], scope["date"])
     keypersons = homecare_keypersons.first_of(db, [row["patient_id"] for row in found])
     rows = []
@@ -139,7 +145,7 @@ def output(db, registry, body, *, actor):
     title = REPORTS[report]["label"]
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
-        rows = _daily_rows(db, registry, scope)
+        rows = _daily_rows(db, registry, scope, actor=actor)
         if fmt == "csv":
             data = _csv(rows, columns, fieldset, encoding)
             mime = "text/csv; charset=" + ("utf-8" if encoding == "utf-8-sig" else "shift_jis")
@@ -148,8 +154,5 @@ def output(db, registry, body, *, actor):
             answer = {"title": title, "date": scope["date"], "columns": list(columns),
                       "rows": [["" if value is None else str(value) for value in row[fieldset]] for row in rows],
                       "count": len(rows)}
-        db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
-                   "VALUES(?,?,?,?,?,?,?)",
-                   (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
-                    fmt, fieldset, len(rows)))
+        record_output(db, actor, report, scope, fmt, fieldset, len(rows))
     return answer

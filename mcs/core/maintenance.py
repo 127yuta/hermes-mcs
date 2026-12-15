@@ -860,6 +860,7 @@ def db_maintenance(db_path: str, *, deadline: float | None = None,
     retention_error = None
     saved = False
     con = sqlite3.connect(db_path, timeout=5)
+    con.row_factory = sqlite3.Row
     try:
         con.execute("PRAGMA busy_timeout=5000")
         con.execute("PRAGMA foreign_keys=ON")

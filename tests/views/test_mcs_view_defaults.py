@@ -15,6 +15,24 @@ import read_model
 from semantic_testkit import _ledger, _patient
 
 
+def test_snapshot_help_distinguishes_time_bounds_and_preserves_json_errors(monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "40")
+    for command, phrase in (([], "保存済みの記録"), (["stats"], "翌日の日付"),
+                            (["timeline"], "終了時刻（UNIX秒）を含みます"),
+                            (["control", "retry"], "明示的に承認"),
+                            (["requests", "update"], "reasonが必要")):
+        with pytest.raises(SystemExit) as caught:
+            mcs_view.main([*command, "--help"])
+        output = capsys.readouterr()
+        assert caught.value.code == 0 and not output.err
+        assert phrase in "".join(output.out.split())
+    with pytest.raises(SystemExit) as caught:
+        mcs_view.main(["timeline", "--project", "SYNTHETIC_ONLY"])
+    output = capsys.readouterr()
+    assert caught.value.code == 2 and not output.out
+    assert output.err == '{"ok":false,"error":"bad_arguments"}\n'
+
+
 def test_mcs_view_default_paths_follow_mcs_root(tmp_path):
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import mcs_view; "
             "a = mcs_view._parser().parse_args(['status']); "

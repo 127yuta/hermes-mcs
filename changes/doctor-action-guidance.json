@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "動作診断で要修正の項目と調べた範囲を先に確認できるようにする",
+  "summary": "mcs doctor が修正の必要な項目、注意、追加の調べ方を最初に示します。通知の起動記録に開始時刻がない場合も、診断は同じプロセスかを照合するだけで、ファイルを書き換えません。",
+  "upgrade": "追加の設定は不要です。稼働状況は mcs doctor、処理の進み具合は mcs doctor pipelines で確認できます。",
+  "details": [
+    "通知の復元後の保留、保存データの確認範囲、外部AIのキーの有無と実際の処理状況を区別します。常駐監視と復旧では引き続き必要な起動時刻を補います。",
+    "mcs doctor pipelines では総合結果に続いて停滞・失敗が多い・未確定の順に案内し、理由コードに日本語の説明を添えます。観測が1回だけのときは増減を示しません。Jevの実行対象と再試行待ちを区別します。",
+    "通常の診断と共有用のJSON、各判定と終了コード、追加診断の指定、データや設定の変更条件、収集、通知、既読化、外部AIの送信条件は維持します。"
+  ],
+  "refs": [
+    "mcs/ops/diagnostics/pipeline_doctor.py",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/setup/setup_doctor.py",
+    "mcs/views/card_worker_status.py",
+    "tests/ops/test_cloud_doctor.py",
+    "tests/ops/test_mcs_setup_doctor.py",
+    "tests/ops/test_pipeline_doctor.py",
+    "tests/views/test_card_worker_status.py",
+    "docs/guides/COLLECTION_DIAGNOSTICS.md",
+    "docs/guides/INSTALLATION.md",
+    "docs/specs/lifecycle-spec.md"
+  ]
+}

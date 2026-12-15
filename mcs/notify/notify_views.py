@@ -100,7 +100,7 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True) -> list[
     inference = ev["coverage"].get("inference") or {}
     if analysis_incomplete(ev):
         sources = inference.get("sources") or {}
-        status.append(f"解析未完了: 未解析 {sources.get('pending', 0)}件 / 保留 {sources.get('held', 0)}件 / "
+        status.append(f"解析未完了（患者の背景情報）　未解析 {sources.get('pending', 0)}件 / 保留 {sources.get('held', 0)}件 / "
                       f"解析失敗 {sources.get('failed', 0)}件 / 本文不完全 {sources.get('incomplete', 0)}件")
         # every coverage state has wording; an unrecognised one is shown as unknown, never dropped
         status.append(patient_context_status.status_text(inference.get("status")))

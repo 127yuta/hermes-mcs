@@ -100,7 +100,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.13"
           cache-dependency-glob: |
             Makefile
             .github/workflows/ci.yml
@@ -114,7 +114,7 @@ jobs:
   pytest-linux:
     # tests/ and integration/ as slices x shards. The partition is fixed here
     # (never sized by a runner's CPUs) so every slice computes the same plan:
-    # full runs 4 slices x 2 shards = 8 shards (2 vCPU private runners), docs
+    # full runs 7 slices x 2 shards = 14 shards (2 vCPU private runners), docs
     # mode 1 slice x 2 shards over the document-related tests only. The
     # lint-test gate checks the union of the slices' shard reports.
     needs: scope
@@ -126,10 +126,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[1, 2, 3, 4]' || '[1]') }}
+        slice: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[1, 2, 3, 4, 5, 6, 7]' || '[1]') }}
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
-      MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '4' || '1' }}
+      MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '7' || '1' }}
       MCS_CI_PER_SLICE: "2"
       MCS_CI_TEST_SCOPE: ${{ needs.scope.outputs.mode }}
       # wall-time budgets are meaningless next to competing test processes:
@@ -143,7 +143,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.13"
           cache-python: true
           cache-dependency-glob: |
             Makefile
@@ -225,7 +225,7 @@ jobs:
         if: steps.gate.outputs.tests == 'ran'
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
-          MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '4' || '1' }}
+          MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '7' || '1' }}
           MCS_CI_PER_SLICE: "2"
         run: python3 ci/run_pytest_groups.py linux --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       # one artifact per lane for the release acceptance: verdict + verified reports
@@ -296,6 +296,15 @@ jobs:
         run: |
           base=$(git merge-base HEAD "origin/$BASE_REF")
           python3 scripts/development/update_readme.py --check --base "$base"
+      # the candidate fingerprint ignores module code bytes: force an explicit
+      # meaning-contract decision whenever the fingerprinted modules change
+      - name: meaning-contract gate on PR
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
+        run: |
+          base=$(git merge-base HEAD "origin/$BASE_REF")
+          python3 ci/meaning_contract_gate.py "$base"
 
   standalone-sdk:
     # runtime_mode=standalone against the exact SDK pins install.sh puts in
@@ -311,7 +320,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.13"
           cache-dependency-glob: |
             Makefile
             .github/workflows/ci.yml
@@ -362,7 +371,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.13"
           cache-python: true
           cache-dependency-glob: |
             Makefile
@@ -459,7 +468,7 @@ jobs:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          version: "0.13.6"
+          version: "0.13.13"
           cache-dependency-glob: hermes-agent/uv.lock
       - name: install hermes (pinned ref) + integration test deps
         run: |

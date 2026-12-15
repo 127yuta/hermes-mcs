@@ -7,6 +7,7 @@ MCS の側と台帳は別の DB なので、部屋の投稿の読取りは呼び
 import re
 from datetime import date, timedelta
 
+import homecare_links
 import homecare_suggestions as suggestions
 from homecare_store import transaction
 
@@ -21,29 +22,24 @@ def _dates_in(text):
     return {f"{y}-{int(m):02d}-{int(d):02d}" for y, m, d in _DATE_FULL.findall(text)}
 
 
-def _linked(db):
-    """patient_id → project_id for patients whose latest link action is 'link'."""
-    rows = db.execute(
-        "SELECT patient_id, project_id, action FROM patient_mcs_links ORDER BY link_id").fetchall()
-    state = {}
-    for row in rows:
-        state[row["patient_id"]] = row["project_id"] if row["action"] == "link" else None
-    return {pid: project for pid, project in state.items() if project is not None}
-
-
-def generate(db, registry, *, upto_day, room_posts, actor=None):
+def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None):
     """Build suggestions for past planned visits from room posts.
 
-    room_posts(patient_id, since, until) → {"state": "ok"|"missing", "posts": [{"id","date","text","author"}]}.
+    room_posts(patient_id, since, until) → {"state": "ok"|"partial"|"missing", "posts": [{"id","date","text","author"}]}.
     Returns counts and the suggestions created. Never writes visits itself.
     """
     words = tuple(registry.report_words)
-    links = _linked(db)
-    overdue = db.execute(
-        "SELECT * FROM visits WHERE status='planned' AND visit_date<? ORDER BY visit_date", (upto_day,)).fetchall()
-    no_room = sum(1 for visit in overdue if visit["patient_id"] not in links)
     made, examined, missing = 0, 0, 0
     with transaction(db):
+        # Words in a shared facility room cannot identify the resident who received a visit.
+        active = homecare_links.current_rows(db)
+        links = homecare_links.personal_projects(active)
+        shared = {row["patient_id"] for row in active if row["kind"] == "facility_group"}
+        overdue = [row for row in db.execute(
+            "SELECT * FROM visits WHERE status='planned' AND visit_date<? ORDER BY visit_date", (upto_day,))
+            if patient_ids is None or row["patient_id"] in patient_ids]
+        groups = sum(1 for visit in overdue if visit["patient_id"] in shared)
+        no_room = sum(1 for visit in overdue if visit["patient_id"] not in links) - groups
         for visit in overdue:
             pid = visit["patient_id"]
             if pid not in links:
@@ -54,7 +50,8 @@ def generate(db, registry, *, upto_day, room_posts, actor=None):
             result = room_posts(pid, visit["visit_date"], until)
             if result.get("state") != "ok":
                 missing += 1
-                continue
+                if result.get("state") != "partial":
+                    continue
             for post in result.get("posts", []):
                 text = post.get("text") or ""
                 if words and not any(word in text for word in words):
@@ -79,4 +76,5 @@ def generate(db, registry, *, upto_day, room_posts, actor=None):
                     dedupe, mechanism="rules", actor=actor)
                 if not outcome["reused"]:
                     made += 1
-    return {"overdue": len(overdue), "no_room": no_room, "examined": examined, "missing": missing, "made": made}
+    return {"overdue": len(overdue), "no_room": no_room, "examined": examined, "missing": missing,
+            "shared_rooms": groups, "made": made}

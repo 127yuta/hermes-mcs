@@ -5,8 +5,7 @@ from __future__ import annotations
 
 import time
 
-from mcs_util import search_fold
-from homecare_records import get, require_actor
+from homecare_records import get, patient_name_key, require_actor
 from homecare_store import Conflict, audit, transaction
 
 
@@ -24,6 +23,11 @@ def current_rows(db):
 def current(db):
     """{patient_id: project_id} for every link whose latest row is a link."""
     return {row["patient_id"]: row["project_id"] for row in current_rows(db)}
+
+
+def personal_projects(rows):
+    """The individual rooms whose posts can be attributed to one patient."""
+    return {row["patient_id"]: row["project_id"] for row in rows if row["kind"] == "patient_room"}
 
 
 def link_of(db, patient_id):
@@ -93,16 +97,18 @@ def unlink(db, patient_id, project_id, *, actor, reason=""):
         unlink_tx(db, patient_id, project_id, actor=actor, reason=reason)
 
 
+def check_history(db, patient_id, last_link_id):
+    """Reject a stale decision even if the same patient and room were unlinked and linked again."""
+    latest = db.execute("SELECT coalesce(max(link_id),0) FROM patient_mcs_links WHERE patient_id=?",
+                        (patient_id,)).fetchone()[0]
+    if type(last_link_id) is not int or last_link_id != latest:
+        raise Conflict("version_conflict")
+
+
 def history(db, patient_id):
     return [dict(row) for row in db.execute(
         "SELECT link_id,project_id,kind,action,reason,actor_staff_id,at FROM patient_mcs_links "
         "WHERE patient_id=? ORDER BY link_id DESC", (patient_id,))]
-
-
-def _name_key(text):
-    # Hiragana and katakana are the same reading for a person to confirm; this broader key still never links by itself.
-    folded = search_fold(text)
-    return None if folded is None else folded.translate({code: code + 0x60 for code in range(0x3041, 0x3097)})
 
 
 def candidates(db, patient_id, mcs_patients):
@@ -110,12 +116,12 @@ def candidates(db, patient_id, mcs_patients):
 
     A facility group room is never suggested: linking one is a deliberate choice by its ID."""
     patient = get(db, "patient", patient_id)
-    names = {key for key in (_name_key(patient["name"]), _name_key(patient["kana"])) if key}
+    names = {key for key in (patient_name_key(patient["name"]), patient_name_key(patient["kana"])) if key}
     taken = set(current(db).values())
     return [{"project_id": row["project_id"], "patient_name": row["patient_name"]}
             for row in mcs_patients
             if row["project_id"] not in taken and row.get("patient_name") and row.get("project_type") != "group"
-            and _name_key(row["patient_name"]) in names]
+            and patient_name_key(row["patient_name"]) in names]
 
 
 def _check(project_id, reason):

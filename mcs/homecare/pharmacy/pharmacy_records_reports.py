@@ -4,11 +4,12 @@
 定型文だけの記録を避けるため、患者個別の確認結果（patient_specific）を確定の必須にする。残薬なしも明示できる。
 報告は確定した薬歴から内容の写しを作り、提供の事実（方法・日・確認）だけを記録する。送信は人が行う。
 保存は少なくとも最終記入日から3年: 削除の機能は作らない。"""
-import html
 import json
 import time
 
 import homecare_records as records
+import homecare_visits
+from pharmacy_document import document
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
 
@@ -18,6 +19,8 @@ TEXT_LIMITS = {"adherence": 1000, "storage": 500, "leftover": 500, "concurrent":
                "patient_specific": 1000}
 RECORD_FIELDS = tuple(TEXT_LIMITS)
 RECIPIENT_LIMIT = 100
+PROVIDED_NOTE_LIMIT = 200
+RECIPIENTS = {"physician": "医師", "caremanager": "ケアマネジャー"}
 METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "電磁的方法", "other": "その他"}
 
 
@@ -36,6 +39,10 @@ def _clean_texts(values):
     return row
 
 
+def _snapshot(row):
+    return {field: row[field] for field in (*RECORD_FIELDS, "leftover_none")}
+
+
 def _record(db, record_id):
     row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone()
     if row is None:
@@ -43,7 +50,15 @@ def _record(db, record_id):
     return row
 
 
-def create_tx(db, values, *, actor):
+def _visit_version(db, visit_id, expected):
+    if expected is None:  # callers without an interactive visit selection
+        return
+    if type(expected) is not int or db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND version=?", (visit_id, expected)).fetchone() is None:
+        raise Conflict("version_conflict")
+
+
+def create_tx(db, values, *, actor, expected_visit_version=None):
     """Start the structured record of one visit as a draft; drafts are open during the visit."""
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
@@ -55,6 +70,9 @@ def create_tx(db, values, *, actor):
             "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'",
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
+    _visit_version(db, visit_id, expected_visit_version)
+    if db.execute("SELECT 1 FROM pharmacy_visit_records WHERE visit_id=?", (visit_id,)).fetchone():
+        raise Conflict("version_conflict")
     leftover_none = 1 if values.get("leftover_none") else 0
     now = time.time()
     cursor = db.execute(
@@ -66,11 +84,12 @@ def create_tx(db, values, *, actor):
             "version": 1, **row, "leftover_none": leftover_none}
 
 
-def update_tx(db, record_id, values, *, expected_version, actor):
+def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
     row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "draft":
@@ -85,13 +104,14 @@ def update_tx(db, record_id, values, *, expected_version, actor):
     return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
 
 
-def confirm_tx(db, registry, record_id, *, expected_version, actor):
+def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_visit_version=None):
     """Confirm a draft: pharmacists only, and a patient-specific finding is required so the record
     is never boilerplate-only."""
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     require_pharmacist(db, actor, registry)
     row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "draft":
@@ -105,24 +125,24 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor):
     return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
 
 
-def correct_tx(db, record_id, values, *, reason, expected_version, actor):
+def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
     row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
-    if not isinstance(reason, str) or not reason.strip():
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
     cleaned = _clean_texts(values)
     if not cleaned["patient_specific"].strip():
         raise records.InvalidFields(["patient_specific"])  # a confirmed record keeps what made it confirmable
-    snapshot = {field: row[field] for field in RECORD_FIELDS}
-    snapshot["leftover_none"] = row["leftover_none"]
+    snapshot = _snapshot(row)
     db.execute("INSERT INTO pharmacy_visit_record_revisions(record_id,version,reason,snapshot_json,actor,created_at) "
                "VALUES(?,?,?,?,?,?)",
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
@@ -137,8 +157,13 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor):
 
 
 def of_patient(db, patient_id):
+    """Use the visit chronology, independent of the order in which staff entered the records."""
     return [dict(row) for row in db.execute(
-        "SELECT * FROM pharmacy_visit_records WHERE patient_id=? ORDER BY created_at DESC", (patient_id,))]
+        "SELECT r.*,v.visit_date,v.start_time,v.kind AS visit_kind,v.status AS visit_status,"
+        "v.version AS visit_version,s.name AS staff_name "
+        "FROM pharmacy_visit_records r JOIN visits v ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
+        "LEFT JOIN staff s ON v.staff_id=s.staff_id WHERE r.patient_id=? "
+        "ORDER BY v.visit_date DESC,v.start_time IS NULL,v.start_time DESC,v.visit_id DESC", (patient_id,))]
 
 
 def revisions(db, record_id):
@@ -149,22 +174,42 @@ def revisions(db, record_id):
 
 # --- 報告（医師・ケアマネジャー。表は1つで相手の区分を持つ: #794 の決定） ---
 
-def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor):
-    """Draft a report from a confirmed record: the content snapshot is taken at confirmation time."""
+def _report(db, report_id, expected_version=None, patient_id=None):
+    row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
+    if row is None or patient_id is not None and row["patient_id"] != patient_id:
+        raise ValueError("not_found")
+    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
+        raise Conflict("version_conflict")
+    return dict(row)
+
+
+def _source(db, record_id, patient_id=None, expected_record_version=None, expected_visit_version=None):
+    row = _record(db, record_id)
+    if patient_id is not None and (type(patient_id) is not int or row["patient_id"] != patient_id):
+        raise ValueError("not_found")
+    if expected_record_version is not None and (
+            type(expected_record_version) is not int or row["version"] != expected_record_version):
+        raise Conflict("version_conflict")
+    _visit_version(db, row["visit_id"], expected_visit_version)
+    return row
+
+
+def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor, patient_id=None,
+                    expected_record_version=None, expected_visit_version=None):
+    """Freeze the confirmed record when the draft is created. Confirming a report never rewrites that snapshot."""
     if not db.in_transaction:
         raise RuntimeError("report write outside transaction")
     bad = []
-    if recipient_kind not in ("physician", "caremanager"):
+    if not isinstance(recipient_kind, str) or recipient_kind not in RECIPIENTS:
         bad.append("recipient_kind")
     recipient = records.text_field({"recipient": recipient}, bad, "recipient", RECIPIENT_LIMIT)
     if bad:
         raise records.InvalidFields(bad)
-    row = _record(db, record_id)
+    records.require_actor(db, actor)
+    row = _source(db, record_id, patient_id, expected_record_version, expected_visit_version)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
-    records.require_actor(db, actor)
-    snapshot = {field: row[field] for field in RECORD_FIELDS}
-    snapshot["leftover_none"] = row["leftover_none"]
+    snapshot = _snapshot(row)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
@@ -176,54 +221,59 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
             "status": "draft", "version": 1}
 
 
-def confirm_report_tx(db, registry, report_id, *, expected_version, actor):
+def _for_write(db, report_id, expected_version):
     if not db.in_transaction:
         raise RuntimeError("report write outside transaction")
-    require_pharmacist(db, actor, registry)
-    row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
-    if row["version"] != expected_version:
+    if type(expected_version) is not int:
         raise Conflict("version_conflict")
+    return _report(db, report_id, expected_version)
+
+
+def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expected_record_version=None):
+    require_pharmacist(db, actor, registry)
+    row = _for_write(db, report_id, expected_version)
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
+    _source(db, row["record_id"], row["patient_id"], expected_record_version)
     now = time.time()
     db.execute("UPDATE pharmacy_reports SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE report_id=?", (actor, now, now, report_id))
     audit(db, actor, "report.confirm", report_id, {"status": "draft"}, {"status": "confirmed"})
-    return dict(db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone())
+    return _report(db, report_id)
 
 
 def record_provided_tx(db, report_id, values, *, expected_version, actor):
-    """The fact of provision: method and day. Sending itself is done by people — never 'received' or 'read'."""
-    if not db.in_transaction:
-        raise RuntimeError("report write outside transaction")
-    row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
-    if row["version"] != expected_version:
-        raise Conflict("version_conflict")
+    """Store a single provision on a confirmed report. This does not send or mark anything read."""
+    row = _for_write(db, report_id, expected_version)
+    records.require_actor(db, actor)
+    if row["status"] != "confirmed":
+        raise Conflict("not_confirmed")
+    if row["provided_on"]:
+        raise Conflict("already_provided")
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    bad = []
     method = values.get("provided_method")
-    if method not in METHODS:
-        raise records.InvalidFields(["provided_method"])
-    provided_on = values.get("provided_on") or ""
-    import datetime
-    try:
-        datetime.date.fromisoformat(provided_on)
-    except ValueError:
-        raise records.InvalidFields(["provided_on"]) from None
-    note = values.get("provided_note") or ""
-    if len(note) > 200:
-        raise records.InvalidFields(["provided_note"])
+    if not isinstance(method, str) or method not in METHODS:
+        bad.append("provided_method")
+    provided_on = values.get("provided_on")
+    if not records.calendar_date(provided_on) or provided_on > homecare_visits.site_today():
+        bad.append("provided_on")
+    note = records.text_field(values, bad, "provided_note", PROVIDED_NOTE_LIMIT)
+    if bad:
+        raise records.InvalidFields(bad)
     db.execute("UPDATE pharmacy_reports SET provided_method=?,provided_on=?,provided_note=?,version=version+1,"
                "updated_at=? WHERE report_id=?", (method, provided_on, note, time.time(), report_id))
     audit(db, actor, "report.provided", report_id, None, {"method": method, "on": provided_on})
-    return dict(db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone())
+    return _report(db, report_id)
 
 
-def reports_of_patient(db, patient_id):
+def reports_of_patient(db, patient_id, *, summary=False):
+    """The on-screen list needs no patient notes. Load the stored text when a report is opened."""
+    fields = ("report_id,record_id,patient_id,recipient_kind,recipient,status,created_at,confirmed_by,confirmed_at,"
+              "provided_on,provided_method,provided_note,version" if summary else "*")
     return [dict(row) for row in db.execute(
-        "SELECT * FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC", (patient_id,))]
+        f"SELECT {fields} FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
 
 
 LABELS = {"adherence": "服用の状況", "storage": "保管の状況", "leftover": "残薬の状況", "concurrent": "併用薬・併診",
@@ -232,26 +282,22 @@ LABELS = {"adherence": "服用の状況", "storage": "保管の状況", "leftove
           "patient_specific": "患者個別の確認結果"}
 
 
-def render_report_html(db, report_id):
-    """The printable report document; a draft is watermarked. HTML only — no PDF library."""
-    row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
+def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
+    """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
+    row = _report(db, report_id, expected_version, patient_id)
     snapshot = json.loads(row["snapshot_json"])
     patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
-    watermark = "" if row["status"] == "confirmed" else "下書き"
-    recipient_label = {"physician": "医師", "caremanager": "ケアマネジャー"}[row["recipient_kind"]]
-    rows_html = []
+    if patient is None:
+        raise ValueError("not_found")
+    source = _source(db, row["record_id"], row["patient_id"])
+    title = f"訪問結果の報告（{RECIPIENTS[row['recipient_kind']]}宛）"
+    fields = [("患者", patient["name"]), ("宛先", row["recipient"])]
     for field in RECORD_FIELDS:
         value = snapshot.get(field) or ""
         if field == "leftover" and snapshot.get("leftover_none"):
-            value = "残薬なし"
-        rows_html.append(f"<tr><th>{LABELS[field]}</th><td>{html.escape(value) or '—'}</td></tr>")
-    doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>訪問結果の報告</title>
-<style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #888;padding:.4em;text-align:left;vertical-align:top}}.watermark{{position:fixed;top:40%;left:30%;font-size:4em;color:#e0b0b0;transform:rotate(-20deg);z-index:-1}}</style>
-</head><body>{f'<div class="watermark">{watermark}</div>' if watermark else ''}
-<h1>訪問結果の報告（{recipient_label}宛）</h1>
-<p>患者: {html.escape(patient['name'] if patient else '')}　宛先: {html.escape(row['recipient'])}</p>
-<table>{''.join(rows_html)}</table>
-</body></html>"""
-    return {"html": doc, "watermark": watermark, "status": row["status"]}
+            value = "　".join(filter(None, ("残薬なし", value)))
+        fields.append((LABELS[field], value))
+    rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
+    identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
+    changed = any(snapshot.get(key) != value for key, value in _snapshot(source).items())
+    return {**rendered, **identity, "source_changed": changed, "source_version": source["version"]}

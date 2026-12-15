@@ -16,6 +16,40 @@ PRUNE_BATCH = 100
 RETENTION_S = 90 * 86400     # runs / read_marks / finished system alerts
 DRAIN_RUN_KEEP_S = 16 * 86400   # semantic_observe aggregates 14 days; keep a 2-day repair margin
 ROLLUP_HISTORY_KEEP_S = 30 * 86400  # prior inference generations are comparison history, not current state
+ANALYSIS_ARTIFACT_KEEP_S = ROLLUP_HISTORY_KEEP_S
+# Regenerable extraction and scan artifacts: the capture path itself marks them
+# invalidated when their source changes, and a newer row of the same kind, scope
+# and logical unit is proof the replacement pass finished. Rows failing both tests are the
+# live state of messages whose reprocessing is still queued and are never deleted.
+# Scan-run kinds (patient_context_scan*) are excluded deliberately: their rows are
+# the coverage evidence of what was examined and survive retention by contract.
+ANALYSIS_ARTIFACT_KINDS = ("extract_llm", "extract_llm_chunk", "extract_llm_context_v1",
+                           "semantic_extraction_chunk", "semantic_extraction_chunk_v2",
+                           "semantic_source_manifest")
+
+
+def _replacement_identity_sql() -> str:
+    """SQL CASE matching a newer artifact only when it replaced the same logical unit.
+
+    Message-level extraction rows are complete replacements. Chunk rows are not:
+    one regenerated chunk never proves that a different chunk of the same message
+    can be discarded, so their stored chunk identity must match exactly. Missing
+    identity metadata is conservative evidence against replacement, never for it.
+    """
+    valid = "json_valid(artifacts.meta) AND json_valid(newer.meta)"
+
+    def same(key):
+        return (f"json_extract(artifacts.meta,'$.{key}') IS NOT NULL AND "
+                f"json_extract(artifacts.meta,'$.{key}')=json_extract(newer.meta,'$.{key}')")
+
+    extract = " AND ".join((valid, same("chunk"), same("chunk_size"), same("piece_sha256"), same("context")))
+    semantic = " AND ".join((valid, same("chunk_index"), same("chunk_hash"), same("start_codepoint"), same("end_codepoint")))
+    return ("CASE artifacts.kind "
+            f"WHEN 'extract_llm_chunk' THEN CASE WHEN {extract} THEN 1 ELSE 0 END "
+            f"WHEN 'semantic_extraction_chunk' THEN CASE WHEN {semantic} THEN 1 ELSE 0 END "
+            f"WHEN 'semantic_extraction_chunk_v2' THEN CASE WHEN {semantic} THEN 1 ELSE 0 END "
+            "ELSE 1 END")
+
 CLOUD_USAGE_KEEP_S = 62 * 86400
 USAGE_KEEP_S = 7 * 86400        # jev_usage_today reads the JST day only
 RETENTION_BATCH = 5000
@@ -69,6 +103,66 @@ def _prune_semantic_usage(con, cutoff):
             for artifact_id in removable:
                 total += con.execute("DELETE FROM artifacts WHERE artifact_id=? AND kind='semantic_usage'",
                                      (artifact_id,)).rowcount
+        if len(rows) < RETENTION_BATCH:
+            return total
+        last_id = rows[-1][0]
+
+
+def _scan_snapshot_held_ids(con, rows):
+    """Artifact ids in this deletion batch still referenced by an unfinished scan snapshot."""
+    import patient_context_scan_snapshot
+
+    groups = {}
+    held = set()
+    for artifact_id, kind, pid, mid in rows:
+        if kind != "extract_llm":
+            continue
+        if type(pid) is not int or pid <= 0:
+            row = (con.execute("SELECT project_id FROM messages WHERE message_id=?", (mid,)).fetchone()
+                   if type(mid) is int else None)
+            pid = row[0] if row is not None else None
+        if type(pid) is not int or pid <= 0 or type(mid) is not int or mid <= 0:
+            held.add(artifact_id)
+            continue
+        groups.setdefault((pid, mid), []).append(artifact_id)
+    for (pid, mid), artifact_ids in groups.items():
+        refs = patient_context_scan_snapshot.active_summary_artifact_ids(con, pid, mid)
+        if refs is None:
+            held.update(artifact_ids)
+        else:
+            held.update(set(artifact_ids) & refs)
+    return held
+
+
+def _analysis_retention_pred():
+    invalidated = ("CASE WHEN json_valid(meta) THEN "
+                   "json_extract(meta,'$.invalidated') IS 1 ELSE 0 END")
+    superseded = ("EXISTS(SELECT 1 FROM artifacts newer WHERE newer.kind=artifacts.kind "
+                  "AND newer.project_id IS artifacts.project_id "
+                  "AND newer.message_id IS artifacts.message_id "
+                  "AND newer.artifact_id > artifacts.artifact_id AND "
+                  + _replacement_identity_sql() + ")")
+    return ("kind IN (" + ",".join("?" for _ in ANALYSIS_ARTIFACT_KINDS) + ") AND created_at < ? AND ("
+            + invalidated + " OR NOT " + current_meta_pred("meta") + ") AND " + superseded)
+
+
+def _prune_analysis_artifacts(con, cutoff):
+    """Delete dead, replaced analysis artifacts except inputs an unfinished scan can still restore."""
+    total, last_id = 0, 0
+    pred = _analysis_retention_pred()
+    while True:
+        with con:
+            if not con.in_transaction:
+                con.execute("BEGIN IMMEDIATE")
+            rows = con.execute(
+                "SELECT artifact_id,kind,project_id,message_id FROM artifacts WHERE " + pred
+                + " AND artifact_id>? ORDER BY artifact_id LIMIT ?",
+                (*ANALYSIS_ARTIFACT_KINDS, cutoff, last_id, RETENTION_BATCH)).fetchall()
+            held = _scan_snapshot_held_ids(con, rows)
+            for artifact_id, _kind, _pid, _mid in rows:
+                if artifact_id in held:
+                    continue
+                total += con.execute("DELETE FROM artifacts WHERE artifact_id=?", (artifact_id,)).rowcount
         if len(rows) < RETENTION_BATCH:
             return total
         last_id = rows[-1][0]
@@ -589,4 +683,9 @@ def prune_history(con, now: float | None = None) -> dict:
             "WHERE prev.kind='patient_rollup' AND prev.project_id=artifacts.project_id AND NOT "
             + current_meta_pred("prev.meta") + ")",
             (now - ROLLUP_HISTORY_KEEP_S,))
+        # dead when the capture path invalidated it or its inference generation
+        # rotated, and proven replaced once a newer row of the same kind, scope
+        # and logical unit exists — both conditions together, so a message whose
+        # reprocessing is still queued keeps its only extraction state
+        out["analysis_artifacts"] = _prune_analysis_artifacts(con, now - ANALYSIS_ARTIFACT_KEEP_S)
     return out

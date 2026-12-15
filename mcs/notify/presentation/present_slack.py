@@ -19,7 +19,7 @@ def parts_text(parts: dict) -> str:
 # Card behaviour (read by notify_cards; Slack posts are editable and
 # replies form a native thread under the card).
 EDITABLE = True                # chat.update: stamps/stale chunks stay live
-ALWAYS_THREAD = False          # thread only with card_thread on
+ALWAYS_THREAD = False          # post cards always use their thread; other kinds follow card_thread
 MORE_BUTTON = False            # secondary actions sit in the card select
 DRUG_ROW_NEEDS_THREAD = True   # 💊 answers land in the card's own thread
 SOURCE_THREAD = True           # signal cards reply in the source thread

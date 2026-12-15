@@ -115,9 +115,10 @@ def test_a_keyperson_preferred_patient_is_created_with_rows_in_one_transaction(d
     assert error.value.fields == ["preferred_contact"]
     assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 0
     # a bad row fails the whole creation: no patient, no key person
-    with pytest.raises(records.InvalidFields):
+    with pytest.raises(records.InvalidFields) as error:
         _patient(db, actor, preferred_contact="keyperson",
                  keypersons=[{"name": "合成 一夫", "phone": "111"}, {"relation": "名前なし"}])
+    assert homecare_api.error_body(error.value) == {"error": "invalid_fields", "fields": ["name"], "batch_index": 2}
     assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM patient_keypersons").fetchone()[0] == 0
     patient = _patient(db, actor, preferred_contact="keyperson",
@@ -190,3 +191,34 @@ def test_reorder_takes_only_integer_ids_of_this_patient(db):
         with pytest.raises(records.InvalidFields) as error:
             keypersons.reorder(db, patient, ids, actor=actor)
         assert error.value.fields == ["keypersons"]
+
+
+def test_reordering_and_ending_check_the_reviewed_contacts(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, preferred_contact="keyperson",
+                       keypersons=[{"name": f"合成 {i}", "phone": f"000-{i}"} for i in range(3)])
+
+    def shown():
+        return {"preferred": "keyperson", "order": [[row["keyperson_id"], row["version"]]
+                                                   for row in keypersons.active_ordered(db, patient)]}
+
+    def post(action, expected, **body):
+        return homecare_api.write(db, "keyperson." + action,
+                                  {"actor": actor, "patient": patient, "expected_contacts": expected, **body},
+                                  registry=REGISTRY, allowed=set(), mcs_patients=list)
+
+    initial = shown()
+    one, two, three = [pair[0] for pair in initial["order"]]
+    post("reorder", initial, keypersons=[two, one, three])
+    reviewed = shown()
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        post("reorder", initial, keypersons=[one, three, two])
+    assert shown() == reviewed
+    keypersons.update(db, one, {"phone": "000-004"}, expected_version=reviewed["order"][1][1], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        post("deactivate", reviewed, id=two, expected_version=reviewed["order"][0][1])
+    updated = shown()
+    post("deactivate", updated, id=two, expected_version=updated["order"][0][1])
+    assert [pair[0] for pair in shown()["order"]] == [one, three]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        post("reorder", {**shown(), "preferred": "patient"}, keypersons=[three, one])

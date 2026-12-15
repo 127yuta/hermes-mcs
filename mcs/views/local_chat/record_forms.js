@@ -1,0 +1,475 @@
+"use strict";
+// Shared ledger fields and forms. The server owns validation, permissions and record versions.
+let recordControlId = 0;
+
+// Drafts live only on the editing controls. A different tab, patient or screen must not silently lose them.
+const changedEditors = new Map(), changedField = new WeakMap();
+const closedEditors = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+  for (const control of changedEditors.keys()) if (!control.isConnected) trackEditor(control, false);
+});
+function hasEditors(root) {return changedEditors.size > 0 && editingControls(root).length > 0;}
+function editingControls(root) {
+  for (const control of changedEditors.keys()) if (!control.isConnected) trackEditor(control, false);
+  return [...changedEditors.keys()].filter(control => root?.contains?.(control));
+}
+function guardPageLeave(event) {
+  if (editingControls(document.body).length) {event.preventDefault(); event.returnValue = "";}
+}
+function trackEditor(control, dirty, label) {
+  if (dirty) {
+    if (!changedEditors.size) closedEditors?.observe(document.body, {childList: true, subtree: true});
+    changedEditors.set(control, label);
+  }
+  else changedEditors.delete(control);
+  if (!globalThis.window?.addEventListener) return;
+  if (changedEditors.size) window.addEventListener("beforeunload", guardPageLeave);
+  else {closedEditors?.disconnect(); window.removeEventListener("beforeunload", guardPageLeave);}
+}
+async function leaveEditors(root, proceed, {closing = false} = {}) {
+  const controls = editingControls(root);
+  if (!controls.length) return proceed();
+  const active = controls.some(control => control.getAttribute("aria-busy") === "true");
+  const labels = [...new Set(controls.map(control => changedEditors.get(control)))];
+  shell.openList(false);
+  const decision = await reviewAction({
+    title: active ? "保存結果を確認しています" : "未保存の入力があります",
+    fields: [["入力中", labels.join("、")], ["未保存", `${controls.length}か所`]],
+    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" : "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
+    accept: active ? "結果を待たずに閉じる" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
+  });
+  if (!decision) {
+    const first = controls.find(control => control.isConnected);
+    if (first && !first.closest("[inert]")) {
+      for (let parent = first.parentElement; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true;
+      first.closest(".hc-adder")?.reveal?.();
+      const row = first.closest(".hc-form-row");
+      if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
+      (changedField.get(first) || first).focus();
+    }
+    return false;
+  }
+  if (!root.isConnected) return false;
+  const earlier = controls.map(control => [control, changedEditors.get(control)]);
+  for (const control of controls) trackEditor(control, false);
+  try {return await proceed();}
+  catch (error) {
+    // A failed reload may have kept the original form. Its draft still needs protection.
+    for (const [control, label] of earlier) if (control.isConnected && label) trackEditor(control, true, label);
+    throw error;
+  }
+}
+
+// Re-evaluate role-specific actions in place when a different operator is selected. Server checks remain authoritative.
+function restrictToActor(control, allowed) {
+  control.classList.add("actor-restricted");
+  control.refreshActor = () => {control.hidden = !allowed();};
+  control.refreshActor();
+  return control;
+}
+
+// Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
+function guardForm(form, label, onChange = null) {
+  const inputs = () => [...form.querySelectorAll("input, select, textarea")];
+  const value = input => input.type === "checkbox" || input.type === "radio" ? input.checked : input.value;
+  const initial = new WeakMap();
+  const reset = () => {
+    for (const input of inputs()) initial.set(input, value(input));
+    changedField.delete(form);
+    trackEditor(form, false);
+    delete form.dataset.unsaved;
+  };
+  const compare = () => {
+    const changed = inputs().filter(input => initial.has(input) ? initial.get(input) !== value(input) : value(input));
+    const first = changed.find(input => !input.disabled && !input.closest("[hidden]")) || changed[0];
+    trackEditor(form, Boolean(first), label);
+    onChange?.(Boolean(first));
+    if (first) {
+      changedField.set(form, first);
+      form.dataset.unsaved = "true";
+    } else {
+      changedField.delete(form);
+      delete form.dataset.unsaved;
+    }
+  };
+  // Newly fetched choices start with their displayed defaults. Preserve earlier edits in the rest of this form.
+  reset.captureAdded = () => {
+    for (const input of inputs()) if (!initial.has(input)) initial.set(input, value(input));
+    compare();
+  };
+  reset();
+  form.addEventListener("input", compare);
+  form.addEventListener("change", compare);
+  return reset;
+}
+
+// A successful write can change a list while another row is being edited.
+// Keep it mounted, disclose the stale list, and offer a guarded re-read.
+function preserveEditors(box, reload, name) {
+  if (!hasEditors(box)) return false;
+  const keep = el("div", null, "draft-refresh", {role: "status"},
+    el("p", `${name}の再表示を保留しています。編集中の入力を保存するか、読み直してください。`));
+  const read = el("button", `${name}を読み直す`, "button", {type: "button"});
+  read.onclick = () => leaveEditors(box, reload).catch(fail);
+  keep.append(read);
+  box.querySelector(":scope > .draft-refresh")?.remove();
+  box.prepend(keep);
+  return true;
+}
+// Directory lookups ignore case, width, kana type and spacing, matching the register search.
+const directoryKey = text => String(text || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "")
+  .replace(/[ぁ-ゖ]/g, c => String.fromCharCode(c.charCodeAt(0) + 0x60));
+
+// One selected task for this record. Switching with an unsaved editor uses the same guard as leaving the page.
+function recordTasks(content, owner, kind, panels, initial, reload) {
+  const nav = el("div", null, `record-subnav ${kind}-nav`, {role: "group", "aria-label": `${owner}の操作`});
+  const panel = el("section", null, `${kind}-panel`);
+  let active = "";
+  const buttons = new Map();
+  const show = key => {
+    if (active === key) return;
+    active = key;
+    for (const [name, button] of buttons) button.setAttribute("aria-pressed", String(name === key));
+    const [name, make] = panels.get(key);
+    panel.setAttribute("aria-label", `${owner}の${name}`);
+    panel.replaceChildren(make(() => reload(key)));
+  };
+  for (const [key, [label]] of panels) {
+    const button = el("button", label, "button", {type: "button",
+      onclick: () => active !== key && leaveEditors(panel, () => show(key)).catch(fail)});
+    nav.append(button); buttons.set(key, button);
+  }
+  content.append(nav, panel);
+  show(panels.has(initial) ? initial : panels.keys().next().value);
+}
+
+const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
+  organization: "関係機関", "organization-contact": "機関の担当者",
+  "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
+  absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
+
+
+// Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
+function patientRecordSection(patient, current, {key, title, label, render, makeForm, notify = null, rows = state => state, limit = null, sync = null}) {
+  let request = 0, state = patient[key];
+  const body = el("div", null, "hc-section-body");
+  const reload = async () => {
+    const turn = ++request;
+    notify?.(body, null);
+    const fresh = await api("hc/patient", {patient: patient.patient_id}).catch(() => null);
+    if (turn !== request || !current()) return;
+    state = fresh?.patient?.[key];
+    if (fresh?.patient) sync?.(patient, fresh.patient);
+    notify?.(body, state ?? undefined);
+    if (preserveEditors(body, reload, title)) return;
+    draw();
+    const target = body.closest(".card")?.querySelector("h3");
+    if (target) {target.tabIndex = -1; target.focus();}
+  };
+  const add = adder(label, () => makeForm(async () => {add.close(); await reload();}, () => state, reload));
+  const draw = () => {
+    const available = Array.isArray(rows(state));
+    add.button.disabled = !available || Boolean(limit?.(state));
+    add.area.inert = !available;
+    body.replaceChildren(...(available ? render(patient, state, reload) :
+      [readProblem(`${title}の記録を読み込めませんでした。`, null, reload)]));
+  };
+  draw();
+  return card(title, [add.area, body], {wide: true, actions: [add.button]});
+}
+
+function requiredField(input, required) {
+  if (!input) return;
+  const label = input.closest(".hc-field")?.firstChild;
+  if (!label) return;
+  label.textContent = label.textContent.replace(/（必須）$/, "") + (required ? "（必須）" : "");
+  input.setAttribute("aria-required", String(Boolean(required)));
+}
+
+function setFormRequirements(form, kind, keypersons) {
+  const input = key => form.querySelector(`[name="${key}"]`);
+  if (kind === "patient") {
+    const contact = input("preferred_contact");
+    if (!contact) return;
+    const sync = () => {
+      requiredField(input("phone"), contact.value === "patient");
+      requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
+      keypersons?.prefer(contact.value === "keyperson");
+    };
+    contact.addEventListener("change", sync); sync();
+  } else if (kind === "visit") {
+    const status = input("status");
+    if (!status) return;
+    const sync = () => requiredField(input("staff_id"), status.value === "done");
+    status.addEventListener("change", sync); sync();
+  }
+}
+
+// Use the field definitions for labels and links. Server field names never become selectors.
+function recordIssueText(error, key, input, label) {
+  if (error.code === "event_crosses_midnight") return error.message;
+  if (error.code !== "invalid_fields") return error.message || "入力を確認してください。";
+  if (key === "preferred_contact") return HC_ERRORS.keyperson_required;
+  if (key === "phone" || key === "contact_phone") {
+    if (!input.value?.trim()) return `${label}を入力してください。`;
+    return `${label}は半角数字を含む20文字以内で入力してください。記号は + - ( ) と空白が使えます。`;
+  }
+  if (key === "postal_code") return "郵便番号は7桁の数字で入力してください。ハイフンも使えます。";
+  if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
+  if (key === "staff_id") return "担当する職員を選んでください。";
+  if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
+  if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
+  if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
+  if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
+  if (input.type === "time") return `${label}の時刻と、開始・終了の順を確かめてください。`;
+  if (input.tagName.toLowerCase() === "select") return `${label}を選んでください。`;
+  return !input.value?.trim() ? `${label}を入力してください。` : `${label}の長さと内容を確かめてください。`;
+}
+
+function formProblems(form) {
+  const summary = el("div", null, "form-problems", {tabIndex: -1, role: "group"});
+  summary.hidden = true;
+  const heading = el("strong"), list = el("ul");
+  summary.append(heading, list);
+  const marked = new Map();
+  function count() {
+    summary.hidden = !marked.size;
+    heading.textContent = `入力を確認してください（${marked.size}か所）`;
+    summary.setAttribute("aria-label", heading.textContent);
+  }
+  function unmark(input) {
+    if (!marked.has(input)) return;
+    const {box, item, message, original} = marked.get(input);
+    box.classList.remove("invalid"); input.removeAttribute("aria-invalid");
+    if (original) input.setAttribute("aria-describedby", original);
+    else input.removeAttribute("aria-describedby");
+    item.remove(); message.remove(); marked.delete(input); count();
+  }
+  function clear() {
+    for (const input of marked.keys()) unmark(input);
+  }
+  form.addEventListener("input", event => {
+    unmark(event.target);
+    // Changing the preferred contact or choosing an all-day event can remove other requirements.
+    if (event.target.name === "preferred_contact" || event.target.name === "all_day") {
+      for (const input of marked.keys()) {
+        if (["phone", "contact_phone", "kp-phone", "start_time", "end_time"].includes(input.name) && !input.value) unmark(input);
+      }
+    }
+  });
+  function show(problems) {
+    clear();
+    if (!problems.length) return false;
+    for (const {input, text, prefix = ""} of problems) {
+      const box = input.closest(".hc-field") || input.parentNode;
+      const message = el("span", text, "field-problem"), original = input.getAttribute("aria-describedby");
+      const id = `hc-issue-${++recordControlId}`;
+      message.id = id;
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
+      box.classList.add("invalid"); box.append(message);
+      const link = el("button", prefix + text, "text-button", {type: "button"});
+      link.onclick = () => {input.focus({preventScroll: true}); input.scrollIntoView({block: "center"});};
+      const item = el("li", null, "", link);
+      list.append(item); marked.set(input, {box, item, message, original});
+    }
+    count();
+    summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
+    return true;
+  }
+  return {summary, clear, unmark, show};
+}
+
+function recordProblems(form, spec, error, keypersons) {
+  const row = keypersons?.row(error.batchIndex);
+  if (error.batchIndex && !row) return [];
+  const problems = [];
+  for (const [key, title] of (row ? KEYPERSON_FORM : spec)) {
+    if (!error.fields?.includes(key)) continue;
+    const field = (row || form).querySelector(`[name="${row ? "kp-" : ""}${key}"]`);
+    const input = field?.tagName.toLowerCase() === "fieldset" ? field.querySelector("input") : field;
+    if (!input || input.disabled) continue;
+    const label = title.replace(/（必須）$/, "");
+    const text = recordIssueText(error, key, input, label);
+    problems.push({input, text, prefix: row ? `キーパーソン${error.batchIndex}番　` : ""});
+  }
+  return problems;
+}
+
+const RECORD_CHECKS = {weekdays: "weekday", "keyperson-roles": "keyperson-role", qualifications: "qualification", attendees: "attendee"};
+function recordCheckOptions(type, held) {
+  if (type === "weekdays") return WEEKDAY_LABELS.map((day, i) => [String(i), day + "曜"]);
+  if (type === "keyperson-roles") return Object.entries(KEYPERSON_ROLES);
+  if (type === "attendees") {
+    const members = hc.staff.filter(person => person.active || held.includes(person.staff_id));
+    const choices = members.map(person => [person.staff_id, staffOptionLabel(person)]);
+    for (const id of held) {
+      if (!members.some(person => person.staff_id === id)) choices.push([id, `職員ID ${id}（登録済み）`]);
+    }
+    return choices;
+  }
+  const codes = new Set([...Object.keys(hc.meta.qualifications), ...held]);
+  return [...codes].map(code => [code, qualificationLabel(code)]);
+}
+
+function staffLabel(id) {
+  const person = hc.staff.find(staff => staff.staff_id === id);
+  return person ? staffOptionLabel(person) : id ? `職員ID ${id}` : "担当未定";
+}
+function staffOptionLabel(person) {
+  const sameName = hc.staff.some(other => other.staff_id !== person.staff_id && other.name === person.name);
+  return person.name + (sameName ? `（職員ID ${person.staff_id}）` : "") + (person.active ? "" : "（非稼働）");
+}
+
+function field([key, label, type, option], value, form) {
+  if (Object.hasOwn(RECORD_CHECKS, type)) {
+    const set = el("fieldset", null, "hc-field hc-checks");
+    const held = type === "weekdays" ? (value || "").split(",") : value || [];
+    set.name = key; set.append(el("legend", label));
+    for (const [code, text] of recordCheckOptions(type, held)) {
+      const box = el("input");
+      box.type = "checkbox"; box.name = RECORD_CHECKS[type]; box.value = String(code); box.checked = held.includes(code);
+      set.append(el("label", null, "", box, el("span", text)));
+    }
+    return set;
+  }
+  const wrap = el("label", null, "hc-field"), id = `hc-${form}-${key}-${++recordControlId}`;
+  wrap.append(el("span", label, "", {id: `${id}-label`}));
+  let input;
+  if (type === "staff") {
+    input = el("select"); input.append(el("option", "未定")); input.firstChild.value = "";
+    for (const person of hc.staff.filter(s => s.active || s.staff_id === value)) {
+      input.append(el("option", staffOptionLabel(person), "", {value: String(person.staff_id)}));
+    }
+    if (value != null && !hc.staff.some(person => person.staff_id === value)) {
+      input.append(el("option", `職員 ${value}（現在の担当）`, "", {value: String(value)}));
+    }
+    input.value = value == null ? "" : String(value);
+  } else if (type === "select" || type === "organization") {
+    input = el("select");
+    for (const [choice, text] of Object.entries(option)) {const node = el("option", text); node.value = choice; input.append(node);}
+    if (value != null) input.value = String(value);
+  } else if (type === "textarea") {input = el("textarea"); input.value = value || "";}
+  else if (type === "checkbox") {input = el("input"); input.type = "checkbox"; input.checked = value == null ? option : Boolean(value); wrap.classList.add("hc-check");}
+  else {input = el("input"); input.type = type || "text"; input.value = value || ""; input.autocomplete = "off";}
+  input.id = id; input.name = key; input.setAttribute("aria-labelledby", `${id}-label`);
+  if (label.endsWith("（必須）")) input.setAttribute("aria-required", "true");
+  wrap.append(input);
+  return wrap;
+}
+function formValues(form, spec, prefix = "") {
+  const values = {};
+  for (const [key, , type] of spec) {
+    if (Object.hasOwn(RECORD_CHECKS, type)) {
+      const choices = [...form.querySelectorAll(`[name="${RECORD_CHECKS[type]}"]`)].filter(box => box.checked);
+      const selected = choices.map(box => type === "attendees" ? Number(box.value) : box.value);
+      values[key] = type === "weekdays" ? selected.join(",") : selected;
+      continue;
+    }
+    const input = form.querySelector(`[name="${prefix}${key}"]`);
+    values[key] = type === "checkbox" ? input.checked : ["staff", "organization"].includes(type) ? (input.value ? Number(input.value) : null) : input.value;
+  }
+  return values;
+}
+function recordWrite(kind, record, values, extra = {}, idField = null) {
+  if (!record) return {op: `${kind}.create`, body: {values, ...extra}};
+  return {op: `${kind}.update`, body: {id: record[idField || `${kind}_id`], values, expected_version: record.version}};
+}
+
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null,
+  prepare = null, review = null, onConflict = null, createLabel = "登録", defaults = {}, request = null} = {}) {
+  const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
+  const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
+  const initial = record || defaults;
+  const resetDraft = guardForm(form, RECORD_NAMES[kind] || "台帳", dirty => {
+    if (message.textContent && !["done", "draft"].includes(message.dataset.tone)) return;
+    message.dataset.tone = "draft";
+    const text = dirty ? "未保存の入力があります。" : "";
+    if (text !== message.textContent) message.textContent = text;
+  });
+  const problems = formProblems(form);
+  form.append(problems.summary);
+  if (groups) for (const [title, fields] of groups) {
+    const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
+    grid.append(...fields.map(item => field(item, initial[item[0]], kind))); set.append(el("legend", title), grid);
+    form.append(set);
+  }
+  else for (const item of spec) form.append(field(item, initial[item[0]], kind));
+  if (keypersons) form.append(keypersons.node);
+  setFormRequirements(form, kind, keypersons);
+  resetDraft();
+  const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
+  form.append(save, message);
+  let current = record;
+  form.addEventListener("change", event => {
+    if (event.target === keypersons?.node) problems.clear();
+    if (message.dataset.tone === "done") message.textContent = "";
+  });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    problems.clear(); message.textContent = ""; message.dataset.tone = "";
+    let data;
+    const creating = !current;
+    const values = {...formValues(form, spec), ...(creating ? fixed : {})};
+    if (keypersons && creating) {
+      const issues = keypersons.collect(form, values);
+      if (problems.show(issues)) return;
+    }
+    const fields = [...form.children].filter(node => node !== save && node !== message && node !== problems.summary);
+    const lock = busy => {
+      form.setAttribute("aria-busy", String(busy));
+      for (const node of fields) node.inert = busy;
+    };
+    const actor = hc.actor;
+    save.disabled = true; lock(true);
+    try {
+      const extra = prepare && creating ? await prepare(values) : {};
+      const accepted = extra && (!review || await review(values, current, form));
+      if (!accepted || actor !== hc.actor || ((prepare || review) && !form.isConnected)) {
+        save.disabled = false; lock(false);
+        if (actor !== hc.actor) message.textContent = "操作者が変わったため、登録を中止しました。";
+        if (form.isConnected) save.focus();
+        return;
+      }
+      save.textContent = "保存中…";
+      const write = request ? request(current, values, extra) : recordWrite(kind, current, values, extra, idField);
+      data = await hcPost(write.op, write.body);
+    } catch (error) {
+      lock(false); save.textContent = creating ? createLabel : "保存";
+      saveFailed(error, save, message, creating);
+      if (onConflict && error.code === "version_conflict") {
+        save.disabled = true;
+        try {await onConflict();} finally {save.disabled = false;}
+      }
+      if (problems.show(recordProblems(form, spec, error, keypersons))) message.textContent = "";
+      else message.focus();
+      return;
+    }
+    current = data.record;
+    if (keypersons && creating) keypersons.node.remove();
+    resetDraft();
+    const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");
+    if (close) close.textContent = "閉じる";
+    if (!data.warnings?.length && form.isConnected) showNotice(creating ? "登録しました。" : "保存しました。", "done");
+    await afterSave(save, message, () => onSaved(data.record));
+    lock(false);
+  };
+  return form;
+}
+// A create whose answer was lost may be stored: saving again could register it twice, so 登録 waits for a re-read.
+// An update carries its version, so a second try is refused rather than applied twice.
+function saveFailed(error, save, message, creating) {
+  const unsure = creating && error.code === "outcome_unknown";
+  message.textContent = unsure ? "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。" : error.message;
+  save.disabled = unsure;
+}
+async function afterSave(save, message, refresh) {
+  // From here the form edits the stored record, so a retry after a failed refresh never creates it twice.
+  save.textContent = "保存";
+  try {
+    await refresh();
+    message.dataset.tone = "done"; message.textContent = "保存しました。";
+  } catch {
+    message.dataset.tone = "warn"; message.textContent = "保存しました。画面を読み直せませんでした。更新して記録を確かめてください。";
+  } finally {save.disabled = false;}
+}

@@ -40,14 +40,15 @@ def test_real_context_adoption_drives_new_slack_card_progress(runtime, real_clou
     spec = json.loads(render['spec_json'])
     assert validate(spec) is spec
     header = next(c for c in spec['parts']['containers'] if c.get('provider_scope') == 'header')
-    assert spec['parts']['processing_display_version'] == 4
+    assert spec['parts']['processing_display_version'] == 5
     assert header['context_progress'] == {**progress, 'observed_at': clock.wall}
     assert header['visible_providers'] == ['jev', 'local']
     blocks = render_parts(spec['parts'], card_kind='thread')
     shown = json.dumps(blocks, ensure_ascii=False)
-    # sealed in the header; nothing needs attention, so the card shows no
-    # processing row (owner decision 2026-11-16)
-    assert '👤 100%' in header['text'] and '👤' not in shown
+    # The user-facing completion indicators stay visible even when no provider
+    # needs attention.
+    assert '💬 100%' in header['text'] and '👤 100%' in header['text']
+    assert '💬 100% · 👤 100%' in shown
     images = [element['alt_text'].split()[0] for block in blocks
               for element in block.get('elements', []) if element.get('type') == 'image']
     assert 'Anthropic' not in images and 'OpenAI' not in images

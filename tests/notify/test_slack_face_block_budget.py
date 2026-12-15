@@ -12,6 +12,20 @@ from slack_testkit import SLACK
 __all__ = ["led", "pinned_clock"]
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_each_stamp_read_status_appears_once_on_the_post(led, enabled):
+    _seed_thread(led, mids=(100,))
+    cfg = {**SLACK, "notify": {**SLACK["notify"], "card_thread": enabled}}
+    assert _dispatch(led, _intent(led, payload={"message_ids": [100]}), cfg)["dispatched"]
+    spec = json.loads(_latest_render(led)["spec_json"])
+    _, blocks = cards.render(spec)
+    stamps = [item["text"] for row in blocks if row["type"] == "context"
+              for item in row["elements"] if item["type"] == "plain_text"
+              and "スタンプ 未取得" in item["text"]]
+    assert stamps == ["スタンプ 未取得"]
+    assert any(b["type"] == "container" and b["default_collapsed"] for b in blocks)
+
+
 def _block_count(blocks):
     return sum(1 + _block_count(b.get("child_blocks", [])) for b in blocks)
 

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>職員認証 | Hermes MCS</title>
+<style>
+* { box-sizing: border-box; }
+html { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif; line-height: 1.7; color: #112d3a; background: #f2f7f8; }
+body { margin: 0; overflow-wrap: anywhere; }
+header { display: flex; align-items: center; gap: .65rem; background: #10313d; color: #fff; padding: 1rem clamp(1rem,4vw,3rem); font-size: 1.125rem; font-weight: 700; }
+header b { color: #8be4ce; }
+header svg { width: 1.8rem; height: 1.8rem; }
+main { width: min(29rem,100% - 1.5rem); margin: clamp(1rem,6vh,4rem) auto; padding: clamp(1rem,5vw,2rem); border: 1px solid #cadcdf; background: #fff; border-radius: 14px; }
+h1 { margin: 0 0 .375rem; font-size: 1.5rem; line-height: 1.45; }
+p { margin: 0; color: #415c6c; font-size: .94rem; }
+label { display: block; margin-top: 1.25rem; font-weight: 650; }
+input,button { font: inherit; width: 100%; min-height: 3rem; border-radius: 8px; padding: .6rem .75rem; }
+input { color: #112d3a; margin-top: .375rem; border: 1px solid #687f8b; }
+button { background: #00685f; color: white; border: 0; margin-top: 1.375rem; font-weight: 650; cursor: pointer; }
+button:disabled { opacity: .7; cursor: wait; }
+button:hover { background: #00554c; }
+:focus-visible { outline: 3px solid #095fad; outline-offset: 3px; }
+.problem:not(:empty) { padding: .75rem; background: #fff2eb; border-left: 4px solid #ab3517; color: #822608; margin-top: 1rem; }
+details { margin-top: 1rem; border-top: 1px solid #cfdee3; }
+summary { padding: .875rem 0 .5rem; font-weight: 600; color: #005950; cursor: pointer; }
+details p+p { margin-top: .7rem; }
+</style>
+</head>
+<body>
+<header>
+  <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="white" d="M3 4h7v9h5v6h-5v9H3zM29 4h-7v9h-5v6h5v9h7z"/><path fill="#65e3be" d="M13 8h6v5h5v6h-5v5h-6v-5H8v-6h5z"/></svg>
+  <span>Hermes <b>MCS</b></span>
+</header>
+<main>
+  <h1 id="heading">このブラウザを登録</h1>
+  <p id="intro">Tailscaleに接続し、この端末用の登録コードか登録リンクを貼り付けてください。</p>
+  <p id="destination" hidden>登録後、閲覧権限を確認して通知の投稿を開きます。</p>
+  <form id="f" autocomplete="off">
+    <label for="t">登録コード</label>
+    <p id="ttl">発行から30分以内に1回使えます。</p>
+    <p id="code-error" class="problem" role="alert"></p>
+    <input id="t" required type="password" aria-describedby="ttl code-error" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <label for="n">氏名（初回の管理者だけ）</label>
+    <p id="usage">2台目以降や再登録は空欄で進めます。</p>
+    <input id="n" maxlength="60" aria-describedby="usage" autocomplete="off">
+    <p id="m" class="problem" role="alert" tabindex="-1"></p>
+    <button type="submit" id="submit">登録して開く</button>
+  </form>
+  <details>
+    <summary>端末の追加・コードの再発行</summary>
+    <p>同じ職員で複数の端末を使えます。登録済みの端末と同じTailscaleアカウントで接続し、管理者に新しい登録リンクを依頼してください。</p>
+    <p>端末やブラウザごとに登録が必要です。ここで登録しても、ほかの端末はサインアウトされません。</p>
+    <p>ブックマークには登録後の固定URLを使います。登録リンクとコードは他の人に渡さないでください。</p>
+  </details>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const intro = byId("intro"), codeError = byId("code-error");
+const token = byId("t"), nameField = byId("n"), message = byId("m"), button = byId("submit");
+// Preserve only the opaque item fragment of a notification opened before sign-in.
+// The authenticated item endpoint will check the registered staff member's scope.
+const item = !location.search && /^#item=[0-9a-f]{32}$/.test(location.hash) ? location.hash : "";
+byId("destination").hidden = !item;
+const incoming = new URLSearchParams(location.hash.slice(1)).get("t") || new URLSearchParams(location.search).get("t");
+if (incoming) {
+  token.value = incoming;
+  history.replaceState(null, "", location.pathname);
+  intro.textContent = "コードを読み込みました。登録済みの方は「登録して開く」を押してください。";
+}
+if (location.hash === "#expired" || location.hash === "#signed-out") {
+  const signedOut = location.hash === "#signed-out";
+  byId("heading").textContent = signedOut ? "サインアウト完了" : "ブラウザを再登録";
+  intro.textContent = (signedOut ? "もう一度開くには、" : "職員認証が終了しました。") +
+    "この端末用の新しい登録コードか登録リンクを貼り付けてください。";
+  history.replaceState(null, "", "./");
+}
+token.oninput = () => {
+  token.removeAttribute("aria-invalid");
+  codeError.textContent = message.textContent = "";
+  if (incoming) intro.textContent = "この端末用の登録コードか登録リンクを貼り付けてください。";
+};
+const problems = {
+  enrollment_expired: "コードの有効期限が切れました。新しい登録リンクを依頼してください。",
+  enrollment_login_mismatch: "登録先のアカウントと違います。Tailscaleのログインを確認してください。",
+  enrollment_not_first: "管理者は登録済みです。自分の職員用の登録リンクを依頼してください。",
+  enrollment_staff_invalid: "登録先の職員が有効か、管理者に確認してください。",
+  enrollment_invalid: "コードが違うか、使用済みです。初めて管理者を登録する場合は氏名も入力してください。"
+};
+// Accept the local enrollment link as well as a code. Never navigate to a pasted URL.
+function registrationCode(value) {
+  if (/^[A-Za-z0-9_-]+$/.test(value)) return value;
+  try {
+    const link = new URL(value);
+    if (link.origin !== location.origin || link.protocol !== "https:" || link.username || link.password ||
+        link.pathname !== "/enroll" || (link.search && link.hash)) return "";
+    return /^[?#]t=([A-Za-z0-9_-]+)$/.exec(link.hash || link.search)?.[1] || "";
+  } catch { return ""; }
+}
+function openWorkspace() {
+  token.value = "";
+  // A fragment change alone would leave the enrollment form open at /.
+  history.replaceState(null, "", "./" + item);
+  location.reload();
+}
+// The exchange uses a single-use code. A lost response calls for a session
+// check, never an automatic repeat of the enrollment.
+async function alreadyRegistered() {
+  const response = await fetch("api/session", {cache: "no-store", signal: globalThis.AbortSignal?.timeout?.(30000)});
+  const session = await response.json();
+  if (!response.ok || session.resident !== true) throw Error("session");
+  if (session.authenticated === false) return false;
+  if (!session.user?.staff_id) throw Error("session");
+  return true;
+}
+async function register(code) {
+  const response = await fetch("api/hc/enroll", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({token: code, name: nameField.value.trim()}), signal: globalThis.AbortSignal?.timeout?.(30000)});
+  const data = await response.json();
+  if (response.ok && data.ok) return "";
+  if (response.status >= 500 || !data.error) throw Error("enrollment");
+  return problems[data.error] || "登録できませんでした。接続と登録コードを確認してください。";
+}
+let checking = false;
+byId("f").onsubmit = async event => {
+  event.preventDefault();
+  if (button.disabled) return;
+  const input = token.value.trim(), code = registrationCode(input);
+  if (!checking && !code) {
+    token.setAttribute("aria-invalid", "true");
+    codeError.textContent = input ? "固定URLにコードは含まれません。この端末用の登録コードか登録リンクを貼り付けてください。" : "登録コードを入力してください。";
+    token.focus();
+    return;
+  }
+  message.textContent = "";
+  button.disabled = true;
+  button.textContent = checking ? "登録状態を確認しています…" : "登録しています…";
+  token.readOnly = nameField.readOnly = true;
+  try {
+    if (checking) {
+      if (await alreadyRegistered()) return openWorkspace();
+      message.textContent = "このブラウザは未登録です。未使用のコードなら、もう一度登録できます。使用済みのときは新しいコードが必要です。";
+      checking = false;
+    } else {
+      const problem = await register(code);
+      if (!problem) return openWorkspace();
+      message.textContent = problem;
+    }
+  } catch {
+    checking = true;
+    message.textContent = "登録結果を確認できません。接続を確かめて「登録状態を確認」を押してください。コードは再送しません。";
+  }
+  token.readOnly = nameField.readOnly = checking;
+  button.disabled = false;
+  button.textContent = checking ? "登録状態を確認" : "登録して開く";
+  message.focus();
+};
+</script>
+</body>
+</html>

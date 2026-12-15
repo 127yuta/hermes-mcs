@@ -26,7 +26,8 @@
 <text x="343" y="244" font-size="14" fill="#66716f">10:02</text>
 <text x="240" y="283" font-size="21" fill="#202124" font-weight="bold">✅ 山田 花子（あおぞら）</text>
 <text x="240" y="312.6" font-size="17" fill="#66716f">10-01〜 · 1投稿 · 📎 2 · @自分宛て</text>
-<text x="240" y="352.8" font-size="15" fill="#66716f">◐ 未完了</text>
+<text x="240" y="352.8" font-size="15" fill="#66716f">💬 40%</text>
+<text x="365" y="352.8" font-size="15" fill="#66716f">👤 73%</text>
 <text x="240" y="378.8" font-size="17" fill="#087f5b">↳ 返信 1件保存</text>
 <path d="M240 394.0 L1010 394.0" stroke="#d5dcd7" fill="none"/>
 <text x="240" y="422.0" font-size="15" fill="#66716f">10-01 09:40 佐藤さん（訪問看護・あおぞら）</text>
@@ -48,8 +49,8 @@
 <text x="240" y="754.8000000000002" font-size="17" fill="#66716f" font-weight="bold">スレッド内の返信カード</text>
 <text x="240" y="790.8000000000002" font-size="21" fill="#202124" font-weight="bold">↳ 💬 山田 花子（あおぞら）</text>
 <text x="240" y="820.4000000000002" font-size="17" fill="#66716f">10-01〜 · 1投稿 · 📎 2 · @自分宛て</text>
-<text x="240" y="860.6000000000003" font-size="15" fill="#66716f">? 状況未取得</text>
-<text x="350" y="860.6000000000003" font-size="15" fill="#66716f">👤 5%</text>
+<text x="240" y="860.6000000000003" font-size="15" fill="#66716f">💬 —</text>
+<text x="365" y="860.6000000000003" font-size="15" fill="#66716f">👤 5%</text>
 <path d="M240 878.6000000000003 L1010 878.6000000000003" stroke="#d5dcd7" fill="none"/>
 <text x="240" y="906.6000000000003" font-size="15" fill="#66716f">10-01 10:05 鈴木さん（ケアマネ・ひなた）</text>
 <text x="240" y="928.6000000000003" font-size="18" fill="#202124">要約 処理待ち</text>

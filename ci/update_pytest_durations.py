@@ -3,9 +3,9 @@
 
 Use the shard-*.xml files of one complete CI run of the same lane: every
 slice's "pytest diagnostics" artifact (pytest-<lane>-<slice>-<attempt>)
-together, from a tag, schedule or manual run. A pull-request run deselects
-the perf tests, so its table would record their files as cheap and
-unbalance the full runs that include them. For example:
+together. Use a full-mode run; a docs-only pull request runs only a subset.
+Linux perf tests run in a separate step outside the shard pool, so always
+use shard-*.xml, not perf.xml. For example:
 
     python3 ci/update_pytest_durations.py --output ci/pytest_durations.linux.json */shard-*.xml
 

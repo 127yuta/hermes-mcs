@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "訪問薬剤管理の画面と起動案内を整理しました",
+  "summary": "画面上部、手動起動時、遠隔接続の設定とヘルプから、訪問薬剤管理の利用に関する推奨度の表示を削除しました。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "患者の範囲、取得状況、接続先や権限に関する案内は引き続き表示します。",
+    "設定の既定値、閲覧できる範囲、操作権限や公開条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/index.html",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "tests/views/test_local_chat.py",
+    "tests/ops/test_remote_access_setup.py"
+  ]
+}

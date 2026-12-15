@@ -22,10 +22,6 @@ TRANSPORT_SUBDIRS = {"discord": ("discord_render", "discord_state"),
 SHARED_SUBDIRS = {"flags": "flags", "cmd_int": "cmd_int",
                   "cmd_results": "cmd_results"}
 
-# short key -> on-disk dir under the MCS data root
-SUBDIRS = {"render": TRANSPORT_SUBDIRS["discord"][0],
-           "state": TRANSPORT_SUBDIRS["discord"][1], **SHARED_SUBDIRS}
-
 
 def data_root(settings: dict) -> str:
     """The configured MCS data dir holding the five worker dirs."""

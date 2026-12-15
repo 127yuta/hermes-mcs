@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "同じ職員でiPhoneや別のMacを追加するときの案内",
+  "summary": "端末を追加するときに必要な登録コードと、氏名を空欄にする場合を登録画面とコマンドで案内します。サインアウトは操作したブラウザだけに適用されます。",
+  "upgrade": "追加の設定は不要です。今の固定URLをそのまま使えます。",
+  "details": [
+    "個人用の閲覧画面では、配信元のMacと同じTailscaleアカウントで接続します。最初の登録を終えてから、端末・ブラウザごとにコードを発行してください。",
+    "職員の認証方法と閲覧範囲、コードの有効期限（30分・1回限り）、サーバー側のセッションの有効期限（最長14日）は変わりません。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/views/local_chat/enroll.html"
+  ]
+}

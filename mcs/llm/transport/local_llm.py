@@ -17,6 +17,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import sys
 import time
 from threading import Lock
@@ -376,6 +377,40 @@ def _slots_snapshot(endpoint: str, deadline: float | None, request=None):
     if not isinstance(slots, list) or not slots:
         return None
     return slots
+
+
+_PROBE_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
+
+
+def probe_status(endpoint: str, deadline: float | None = None, request=None) -> dict:
+    """Fixed point-in-time gauges of the configured loopback llama.cpp server:
+    ``health`` (machine code) and ``slots_total``/``slots_busy`` (counts). Each key
+    is absent when the endpoint is not loopback, the probe fails, or the answer is
+    malformed — never guessed. No request or response content leaves this function."""
+    out = {}
+    if not bounded_http.loopback_endpoint_allowed(endpoint):
+        return out
+    request = request or bounded_request
+    try:
+        parts = urllib.parse.urlsplit(endpoint)
+        base = f"{parts.scheme}://{parts.netloc}" if parts.netloc else None
+    except ValueError:
+        base = None
+    if base is not None:
+        try:
+            status, _headers, raw = request(f"{base}/health", "GET", None, 2, deadline)
+            if status == 200 and len(raw) <= bounded_http.MAX_RESPONSE_BYTES:
+                body = json.loads(raw.decode("utf-8"))
+                value = body.get("status") if isinstance(body, dict) else None
+                if isinstance(value, str) and _PROBE_CODE.fullmatch(value):
+                    out["health"] = value
+        except Exception:
+            pass   # an unavailable endpoint is unknown, not evidence of health
+    slots = _slots_snapshot(endpoint, deadline, request)
+    if slots is not None and all(isinstance(s, dict) and type(s.get("is_processing")) is bool for s in slots):
+        out["slots_total"] = len(slots)
+        out["slots_busy"] = sum(1 for s in slots if s["is_processing"])
+    return out
 
 
 def _slots_idle(endpoint: str, deadline: float | None, request=None,
