@@ -296,6 +296,25 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-memo-old { white-space: pre-wrap; overflow-wrap: anywhere; }
 .draft-refresh { background: var(--warn-bg); color: var(--warn-ink); padding: 12px; }
 .visit-records .hc-toggle { min-height: 44px; }
+.visit-records .hc-key { white-space: normal; min-width: 9.5rem; }
+.visit-records .memo-key > span:first-child { font-variant-numeric: tabular-nums; }
+.visit-records .memo-key > * { white-space: nowrap; }
+@media (max-width: 359px) {
+  #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: 4px; min-width: 44px; }
+}
+.visit-history-filter, .visit-history-date { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.visit-history-filter .button { min-height: 44px; }
+.visit-history-filter [aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent); }
+.visit-history-date { flex: 1 1 18rem; }
+.visit-history-date input { min-height: 44px; flex: 1 1 8.5rem; max-width: 11rem; min-width: 0; font-size: var(--fs); }
+.visit-history-date .button { padding-inline: 8px; }
+.visit-form-title, .visit-list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.visit-list-tools { justify-content: space-between; padding-block: 4px; }
+.visit-form-title { border-bottom: 1px solid var(--line); padding-bottom: 6px; grid-column: 1 / -1; }
+.visit-list-tools p, .visit-form-title h4 { margin: 0; }
+.patient-visit-form :is(.hc-field, input, select, textarea) { min-width: 0; }
+.patient-visit-form :is(input, select, textarea) { font-size: var(--fs); }
+.patient-visit-form button[type="submit"] { min-height: 44px; }
 .hc-table td { vertical-align: middle; }
 .hc-table td.hc-none { color: var(--muted); }
 .hc-open { cursor: pointer; }

@@ -334,7 +334,7 @@ function recordWrite(kind, record, values, extra = {}, idField = null) {
 }
 
 function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null,
-  prepare = null, onConflict = null, createLabel = "登録", defaults = {}, request = null} = {}) {
+  prepare = null, review = null, onConflict = null, createLabel = "登録", defaults = {}, request = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const initial = record || defaults;
@@ -382,7 +382,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     save.disabled = true; lock(true);
     try {
       const extra = prepare && creating ? await prepare(values) : {};
-      if (!extra || actor !== hc.actor || (prepare && !form.isConnected)) {
+      const accepted = extra && (!review || await review(values, current, form));
+      if (!accepted || actor !== hc.actor || ((prepare || review) && !form.isConnected)) {
         save.disabled = false; lock(false);
         if (actor !== hc.actor) message.textContent = "操作者が変わったため、登録を中止しました。";
         if (form.isConnected) save.focus();

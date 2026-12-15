@@ -1336,6 +1336,43 @@ async function checkRouteStaffRace() {
 }
 
 // ---------- Day screen: staff events, failed rounds, saved warnings and the print list (schedule.js and homecare.js) ----------
+async function checkPatientVisitReview() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {reviewAction: sandbox.reviewAction, api: sandbox.api};
+  const hc = run("hc"), before = hc.actor;
+  hc.actor = 2;
+  const person = {patient_id: 4, name: "合成 太郎"};
+  const current = {patient_id: 4, visit_id: 17, visit_date: "2026-12-17", start_time: null, staff_id: 2,
+    status: "planned", kind: "home", version: 1, round_id: 2};
+  const form = run('el("form")');
+  let shown = 0, checks = 0;
+  sandbox.api = async (path, params) => {
+    assert.equal(path, "hc/visit-move-preview");
+    assert.equal(params.id, current.visit_id);
+    assert.equal(params.note, undefined);
+    assert.equal(params.start_time, "none");
+    checks++;
+    return {preview: {...current, visit_date: params.visit_date}, absence_kind: "hospital", warnings: [],
+      same_day: [{visit_id: 20, staff_id: 2, kind: "home", status: "planned"}]};
+  };
+  sandbox.reviewAction = async ({fields, controls}) => {
+    shown++;
+    assert.match(fields[0][1], /台帳ID 4/);
+    const text = controls.map(content).join("");
+    assert.match(text, /入院中/); assert.match(text, /巡回から外れ/); assert.match(text, /同じ日のほかの訪問 1件/);
+    return null;
+  };
+  try {
+    const review = run("reviewPatientVisit");
+    assert.equal(await review(person, {...current, start_time: "", note: "申し送り"}, current, form), true);
+    assert.equal(checks, 0); assert.equal(shown, 0);
+    await assert.rejects(review(person, {...current, staff_id: null, status: "done"}, current, form), {code: "invalid_fields"});
+    assert.equal(await review(person, {...current, visit_date: "2026-12-18", note: "合成"}, current, form), null);
+    assert.equal(checks, 1); assert.equal(shown, 1);
+  } finally {
+    hc.actor = before; Object.assign(sandbox, previous);
+  }
+}
 async function checkVisitMove() {
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -3215,7 +3252,7 @@ async function checkRoundFailures() {
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
   overlay.remove();
 }
-async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); await checkVisitMove(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();

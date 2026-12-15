@@ -479,18 +479,38 @@ function moveEditor(visit) {
   }};
 }
 
-function visitReview(visit, values, warnings) {
-  const fields = [["患者", `${visit.patient_name}（台帳ID ${visit.patient_id}）`], ["変更前", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`],
-    ["変更後", `${moveWhen(values)}　担当 ${assignedName(values.staff_id)}`]];
+async function visitPreview(visit, patientId, values) {
+  const target = visit ? {id: visit.visit_id} : {patient: patientId};
+  if (visit && visit.status !== "planned" && values.status === "planned") target.as_planned = "1";
+  const result = await api("hc/visit-move-preview", {...target,
+    visit_date: values.visit_date, staff_id: values.staff_id ?? "none", start_time: values.start_time || "none"});
+  const {preview, warnings} = result;
+  if (!preview || preview.visit_id !== (visit?.visit_id ?? null) || preview.patient_id !== patientId
+      || preview.version !== (visit?.version ?? null) || !sameMove(preview, values) || !Array.isArray(warnings)) {
+    throw Object.assign(new Error(HC_ERRORS.version_conflict), {code: "version_conflict"});
+  }
+  return result;
+}
+
+function visitChecks({warnings, same_day: others, absence_kind: absence, preview}, leavesRound) {
   const controls = [];
-  if (visit.round_id) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
+  if (leavesRound) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
+  if (absence) controls.push(el("p", `この日は台帳で${absentLabel(absence)}です。訪問日を確認してください。`, "state-note"));
+  if (others?.length) controls.push(el("h3", `同じ日のほかの訪問 ${others.length}件`),
+    visitReviewList(others.map(row => ({...row, visit_date: preview.visit_date})), "同じ患者の訪問予定・実績"));
   if (warnings.length) {
     const list = el("ul", null, "move-warnings");
     for (const row of warnings) list.append(el("li", visitWarning(row) || "内容を特定できない注意事項があります。予定表を確認してください。"));
     controls.push(list);
-  } else controls.push(el("p", "職員の会議・稼働条件、患者の希望に関する警告はありません。", "hc-quiet"));
+  } else if (!absence && !others?.length) controls.push(el("p", "職員の会議・稼働条件、患者の希望に関する警告はありません。", "hc-quiet"));
   controls.push(el("p", "ほかの訪問との重なりや移動時間は、予定表で確認してください。", "hc-quiet"));
-  return reviewAction({title: "訪問予定を変更しますか", fields, controls, accept: "変更を保存"});
+  return controls;
+}
+
+function visitReview(visit, values, plan) {
+  const fields = [["患者", `${visit.patient_name}（台帳ID ${visit.patient_id}）`], ["変更前", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`],
+    ["変更後", `${moveWhen(values)}　担当 ${assignedName(values.staff_id)}`]];
+  return reviewAction({title: "訪問予定を変更しますか", fields, controls: visitChecks(plan, visit.round_id), accept: "変更を保存"});
 }
 
 async function changeVisit(visit, button, status, reload) {
@@ -513,18 +533,13 @@ async function changeVisit(visit, button, status, reload) {
         controls: [box], accept: "変更内容を確認", collect});
       if (!values || !current()) return;
       status.textContent = "変更後の予定を確認しています…";
-      const {preview, warnings} = await api("hc/visit-move-preview", {id: visit.visit_id,
-        visit_date: values.visit_date, staff_id: values.staff_id ?? "none", start_time: values.start_time ?? "none"});
+      const plan = await visitPreview(visit, visit.patient_id, values);
       if (!current()) return;
-      if (!preview || preview.visit_id !== visit.visit_id || preview.patient_id !== visit.patient_id
-          || preview.version !== visit.version || !sameMove(preview, values) || !Array.isArray(warnings)) {
-        throw Object.assign(new Error(HC_ERRORS.version_conflict), {code: "version_conflict"});
-      }
-      const accepted = await visitReview(visit, values, warnings);
+      const accepted = await visitReview(visit, values, plan);
       if (!current()) return;
       if (!accepted) continue;
       status.textContent = "変更を保存しています…";
-      const response = await hcPost("visit.update", {id: visit.visit_id, expected_version: preview.version, values}, {quiet: true});
+      const response = await hcPost("visit.update", {id: visit.visit_id, expected_version: plan.preview.version, values}, {quiet: true});
       locked = true;
       if (!current()) return;
       const note = warningText(response.record, response.warnings || []);

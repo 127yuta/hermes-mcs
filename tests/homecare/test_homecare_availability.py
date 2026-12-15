@@ -121,6 +121,57 @@ def test_writing_availability_needs_an_active_actor(db, world):
             availability.set_tx(db, actor, dict(availability.DEFAULTS), expected_version=0, actor=None)
 
 
+def test_patient_visit_preview_counts_new_and_reopened_plans_without_writing(db, world):
+    import homecare_api
+    actor, pid = world
+    with homecare_store.transaction(db):
+        availability.set_tx(db, actor, {**availability.DEFAULTS, "daily_target": 1}, expected_version=0, actor=actor)
+    values = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+              "visit_date": "2026-12-17", "start_time": "11:00"}
+    homecare_visits.create(db, REGISTRY, values, actor=actor)
+    cancelled = homecare_visits.create(db, REGISTRY, {**values, "status": "cancelled"}, actor=actor)
+
+    def preview(**params):
+        return homecare_api.read(db, "visit-move-preview", params, registry=REGISTRY, mcs_patients=[])
+
+    def targets(result):
+        return [w["count"] for w in result["warnings"] if w["code"] == "over_daily_target"]
+
+    start = db.total_changes
+    result = preview(patient=str(pid), staff_id=str(actor), visit_date="2026-12-17", start_time="11:00")
+    assert result["preview"] == {"patient_id": pid, "visit_id": None, "version": None, "visit_date": "2026-12-17",
+                                 "start_time": "11:00", "staff_id": actor}
+    assert targets(result) == [2]
+    assert len(result["same_day"]) == 1 and result["same_day"][0]["status"] == "planned"
+    assert result["absence_kind"] is None
+    assert targets(preview(id=cancelled["visit_id"])) == []
+    assert targets(preview(id=cancelled["visit_id"], as_planned="1")) == [2]
+    for params in ({}, {"patient": pid}, {"id": cancelled["visit_id"], "patient": pid}):
+        with pytest.raises(ValueError, match="bad_request"):
+            preview(**params)
+    assert db.total_changes == start
+
+
+def test_patient_visit_date_filters_before_paging_and_never_widens_to_the_day_list(db, world):
+    import homecare_api
+    actor, pid = world
+    values = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": "2026-12-17"}
+    earlier = homecare_visits.create(db, REGISTRY, values, actor=actor)
+    homecare_visits.create(db, REGISTRY, {**values, "visit_date": "2026-12-19"}, actor=actor)
+
+    def history(**params):
+        return homecare_api.read(db, "visits", {"patient": str(pid), **params}, registry=REGISTRY, mcs_patients=[])
+
+    selected = history(on="2026-12-17")
+    assert [row["visit_id"] for row in selected["items"]] == [earlier["visit_id"]] and not selected["more"]
+    assert history(on="2026-12-18")["items"] == []
+    assert history(on="2026-12-17", offset="1")["items"] == []
+    for query in ({"on": "2026-11-31"}, {"on": "2026-12-17", "date": "2026-12-17"},
+                  {"on": "2026-12-17", "visit": str(earlier["visit_id"])}):
+        with pytest.raises(ValueError, match="bad_request"):
+            history(**query)
+
+
 def test_visit_move_preview_reads_warnings_without_writing(db, world):
     import homecare_api
     actor, pid = world

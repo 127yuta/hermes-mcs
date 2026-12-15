@@ -218,13 +218,17 @@ def _read_free_slots(db, params, ctx):
 
 
 def _read_visit_move_preview(db, params, ctx):
-    # 移す前の警告の読取り（#694）: 書込みはしない。仮の行に既存の警告の規則をそのまま掛ける。
-    visit_id = params.get("id") or ""
-    try:
-        visit_id = int(visit_id)
-    except (TypeError, ValueError):
-        raise ValueError("bad_request") from None
-    row = visits.visit(db, visit_id)
+    """Preview a new or existing planned visit. A note or other free text never belongs in this URL."""
+    if ("id" in params) == ("patient" in params):
+        raise ValueError("bad_request")
+    creating = "patient" in params
+    if creating:
+        patient_id = _id(params["patient"])
+        records.get(db, "patient", patient_id)
+        row = {"patient_id": patient_id, "visit_id": None, "version": None, "round_id": None,
+               "status": "planned", "visit_date": None, "start_time": None, "staff_id": None}
+    else:
+        row = visits.visit(db, _id(params["id"]))
     day = params.get("visit_date") or row["visit_date"]
     if not records.calendar_date(day):
         raise ValueError("bad_request")
@@ -247,8 +251,20 @@ def _read_visit_move_preview(db, params, ctx):
     elif not records.clock_time(start_time):
         raise ValueError("bad_request")
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
-    separate = (row["visit_date"], row["staff_id"]) != (day, staff) or visits.leaves_round(row, hypothetical)
-    return {"preview": {key: hypothetical[key] for key in
+    if params.get("as_planned") == "1":
+        hypothetical["status"] = "planned"
+    separate = creating or (row["visit_date"], row["staff_id"]) != (day, staff) or visits.leaves_round(row, hypothetical)
+    if not separate and row["status"] != "planned" and hypothetical["status"] == "planned":
+        # Restoring the last cancelled or completed member adds one stop, rejoining a live round adds none.
+        separate = row["round_id"] is None or db.execute(
+            "SELECT 1 FROM visits WHERE round_id=? AND status='planned' AND staff_id=? AND visit_date=? LIMIT 1",
+            (row["round_id"], staff, day)).fetchone() is None
+    patient = row["patient_id"]
+    others = visits.for_dates(db, patient, [day])[day]
+    absence = homecare_absences.active_on(db, day, [patient]).get(patient)
+    return {"same_day": [v for v in others if v["visit_id"] != row["visit_id"]],
+            "absence_kind": absence["kind"] if absence else None,
+            "preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
             "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
 
@@ -304,7 +320,7 @@ def _read_history_batch(db, params, ctx):
 def _read_visits(db, params, ctx):
     visit_id = _id(params["visit"]) if "visit" in params else None
     if params.get("date"):
-        if visit_id is not None:
+        if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
         items = visits.for_day(db, params["date"])
         residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
@@ -320,7 +336,7 @@ def _read_visits(db, params, ctx):
     allergies = homecare_conditions.allergies_of(db, [patient_id])
 
     def _visit_page(limit, offset):
-        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id)
+        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id, on=params.get("on"))
         memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
         # Each visit shows where the patient lived on that visit's day (#787), not where they live today.
         residencies = {day: homecare_facilities.residencies_on(db, [patient_id], day).get(patient_id)

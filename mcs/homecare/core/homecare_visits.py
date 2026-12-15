@@ -146,15 +146,18 @@ def update(db, registry, visit_id, values, *, expected_version, actor):
         return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
 
 
-def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None):
+def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None, on=None):
     """A patient's visits, newest date first."""
     get(db, "patient", patient_id)
+    if on is not None and (visit_id is not None or not calendar_date(on)):
+        raise ValueError("bad_request")
     if visit_id is not None:
         row = db.execute(_LISTED + "AND v.visit_id=?", (patient_id, visit_id)).fetchone()
         return [dict(row)] if row is not None and not offset else []
+    where, args = ("AND v.visit_date=? ", (patient_id, on)) if on is not None else ("", (patient_id,))
     return [dict(row) for row in db.execute(
-        _LISTED + "ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, v.visit_id DESC "
-        "LIMIT ? OFFSET ?", (patient_id, limit, offset))]
+        _LISTED + where + "ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, v.visit_id DESC "
+        "LIMIT ? OFFSET ?", (*args, limit, offset))]
 
 
 _LISTED = "SELECT v.*, s.name AS staff_name FROM visits v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "

@@ -10,9 +10,6 @@ const KEYPERSON_ROLES = {urgent: "急ぎの連絡先", medication: "薬の受け
 const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], ["phone", "電話", "tel"],
   ["roles", "役割（複数選べます）", "keyperson-roles"], ["note", "連絡しやすい時間など"]];
 const PATIENT_STATUS = {active: "利用中", suspended: "休止", ended: "終了"};
-const visitForm = () => [["visit_date", "訪問日（必須）", "date"], ["start_time", "開始時刻", "time"],
-  ["kind", "種類", "select", hc.meta.visit_kinds], ["staff_id", "訪問する職員", "staff"],
-  ["status", "状態", "select", VISIT_STATUS], ["note", "記録・申し送り", "textarea"]];
 // The patient form is grouped by meaning; the flat spec is what is read back and sent.
 const PATIENT_GROUPS = [
   ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"]]],
@@ -1273,7 +1270,8 @@ function modulePatientTabs() {
 const patientTabs = (patientId, tab, projectId = null) => tabs([
   ...(projectId ? [["timeline", "タイムライン"]] : []),
   ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
-  ...modulePatientTabs().map(([key, label]) => [key, label])], tab, key => {if (key !== tab) showHcPatient(patientId, key);});
+  ...modulePatientTabs().map(([key, label]) => [key, label])], tab, key => {if (key !== tab) showHcPatient(patientId, key);},
+  {label: "患者情報の切り替え"});
 function patientHeading(patient, tab, projectId = null) {
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
@@ -1300,15 +1298,6 @@ async function timelineTabView(link, current) {
   if (!(data.items || []).length) box.append(el("p", "保存済みの投稿はありません。", "empty"));
   return box;
 }
-async function visitsTabView(patientId, current) {
-  const add = adder("＋ 訪問を予定する", () => recordForm("visit", visitForm(), null,
-    async () => {add.close(); await reload();}, {fixed: {patient_id: patientId}}));
-  const host = el("div");
-  const page = card("訪問・業務", [add.area, host], {wide: true, actions: [add.button]});
-  const reload = async () => patientVisits(host, patientId, reload, current);
-  await reload();
-  return page;
-}
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current) {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
@@ -1319,7 +1308,7 @@ async function drawPatient(patientId, tab, current) {
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "timeline" ? await timelineTabView(data.mcs, current)
        : tab === "sheet" ? sheetView(data, current)
-       : tab === "visits" ? await visitsTabView(patientId, current)
+       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (current()) hcMain(content);
 }
@@ -1697,10 +1686,9 @@ function registerView(patientId, data, current) {
   }, {groups: PATIENT_GROUPS})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
-  // A saved visit can change the patient's next visit, so the list's 「次 …」 chip is re-read too (it redraws only the list).
-  const withList = reload => async () => {await reload(); if (current()) await loadHcPatients();};
-  // An absence write can cancel or restore visits, so it re-reads the visit section (and through it the list) as well.
-  let reloadVisits = null, reloadAbsences = null;
+  const visits = patientVisitSection(data.patient, current, "訪問");
+  const reloadVisits = visits.reload;
+  let reloadAbsences = null;
   let periodRead = 0;
   const absences = registerSection("入院・外泊・休止", (box, reload, initial) => {
     const turn = ++periodRead;
@@ -1710,8 +1698,6 @@ function registerView(patientId, data, current) {
   const preferences = preferenceSection(data.patient, current);
   const externalVisits = externalVisitSection(data.patient, current, () => reloadVisits?.());
   const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.());
-  const visits = registerSection("訪問", (box, reload) => {reloadVisits = withList(reload); return patientVisits(box, patientId, reloadVisits, current);},
-    {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
   const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient)
@@ -1721,29 +1707,9 @@ function registerView(patientId, data, current) {
   return registerIndex([
     ["本人・連携", [basic, keypersonBody, team, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
-    ["訪問・会議", [visits, seriesSec, externalVisits, meetings]],
+    ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,
   ]);
-}
-async function patientVisits(box, patientId, reload, current) {
-  const data = await api("hc/visits", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
-  if (!current()) return;
-  if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
-  if (preserveEditors(box, reload, "訪問")) return;
-  const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
-  table.classList.add("visit-records");
-  const visitRow = visit => {
-    const memo = el("small", visit.memo?.latest ? "メモあり" : "", "memo-mark");
-    const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
-    const changed = dirty => {
-      memo.textContent = dirty ? "メモ未保存" : visit.memo?.latest ? "メモあり" : "";
-      memo.classList.toggle("memo-dirty", dirty);
-    };
-    return expandRow([key, kindLabel(visit.kind), visitChip(visit), visit.staff_name || "未定", clipped(visit.note)],
-      () => el("div", null, "visit-edit", memoEditor(visit, null, changed), recordForm("visit", visitForm(), visit, reload)), 5);
-  };
-  if (!data.items.length) body.append(emptyRow("訪問の記録はまだありません。", 5));
-  box.replaceChildren(table, historyPages(body, data, visitRow, offset => api("hc/visits", {patient: patientId, offset}), "以前の訪問を表示", current));
 }
 // CSV comes back as bytes to download; the print list comes back as rows the page lays out itself (no server-built page).
 async function hcOutput(body) {
