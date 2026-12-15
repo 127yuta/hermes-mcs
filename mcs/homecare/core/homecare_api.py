@@ -36,6 +36,7 @@ from homecare_store import read_snapshot, transaction
 # Route handlers' dependencies, hoisted to module level; none of these modules imports this api.
 import datetime
 import homecare_availability
+import homecare_check_results
 import homecare_checks
 import homecare_duties
 import homecare_external_visits as external
@@ -312,12 +313,10 @@ def _read_schedule_checks(db, params, ctx):
         raise records.InvalidFields(["start", "end"])
     if (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days >= MAX_CHECK_DAYS:
         raise ValueError("period_too_long")
-    result = homecare_checks.run(db, ctx.registry, start, end)
-    for module in ctx.registry.modules:
-        api = getattr(module, "api", None)
-        module_checks = getattr(api, "schedule_checks", None)
-        if module_checks is not None:
-            result["findings"] += module_checks(db, ctx.registry, start, end)
+    scope, actor = _ledger_scope(params)
+    patients = homecare_scope.visit_filter(db, scope, actor=actor)
+    result = homecare_checks.run(db, ctx.registry, start, end, patient_ids=patients)
+    result.update(max_days=MAX_CHECK_DAYS, overlap_minutes=homecare_checks.OVERLAP_MINUTES)
     return {"check": result}
 
 
@@ -911,20 +910,22 @@ def _write_recipient_schedule_issue(db, body, op, ctx):
         db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor)}
 
 
-def _write_check_dismiss(db, body, op, ctx):
+def _write_check_decision(db, body, op, ctx):
     actor = body.get("actor")
+    rule, key = body.get("rule") or "", body.get("target_key") or ""
+    restore = op == "check.restore"
     with transaction(db):
-        homecare_checks.dismiss(db, body.get("rule") or "", body.get("target_key") or "",
-                                body.get("fingerprint") or "", note=body.get("note") or "", actor=actor)
+        records.require_actor(db, actor)
+        # Earlier clients sent just the rule, key and fingerprint. Period-based reviews
+        # must still be in scope and match the exact schedule and decision that were shown.
+        if any(field in body for field in ("start", "end", "scope", "review_version")):
+            current = _read_schedule_checks(db, body, ctx)["check"]
+            homecare_check_results.require_current(current, body, restore=restore)
+        if restore:
+            homecare_checks.restore(db, rule, key, actor=actor)
+        else:
+            homecare_checks.dismiss(db, rule, key, body.get("fingerprint") or "", note=body.get("note") or "", actor=actor)
     return {"done": True}
-
-
-def _write_check_restore(db, body, op, ctx):
-    actor = body.get("actor")
-    with transaction(db):
-        homecare_checks.restore(db, body.get("rule") or "", body.get("target_key") or "", actor=actor)
-    return {"done": True}
-
 
 def _write_statistics_favorite(db, body, op, ctx):
     actor = body.get("actor")
@@ -1409,8 +1410,8 @@ WRITES = {
     "handover.record": homecare_registry.write(_write_handover_record),
     "handover.reverse": homecare_registry.write(_write_handover_reverse),
     "recipient-schedule.issue": homecare_registry.write(_write_recipient_schedule_issue),
-    "check.dismiss": homecare_registry.write(_write_check_dismiss),
-    "check.restore": homecare_registry.write(_write_check_restore),
+    "check.dismiss": homecare_registry.write(_write_check_decision),
+    "check.restore": homecare_registry.write(_write_check_decision),
     "statistics.favorite": homecare_registry.write(_write_statistics_favorite, idempotent=True),
     "availability.update": homecare_registry.write(_write_availability_update),
     "series.create": homecare_registry.write(_write_series_create),

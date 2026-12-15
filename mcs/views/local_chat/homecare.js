@@ -115,6 +115,13 @@ const dayOf = date => new Date(`${date}T00:00:00Z`);
 // The office works in Japan time; dates are calendar days, so they are computed in UTC to avoid the browser's zone.
 const siteToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 const shiftDay = (date, days) => {const day = dayOf(date); day.setUTCDate(day.getUTCDate() + days); return day.toISOString().slice(0, 10);};
+function monthDates(date, step = 0) {
+  const day = dayOf(date);
+  day.setUTCMonth(day.getUTCMonth() + step, 1);
+  const start = day.toISOString().slice(0, 10);
+  day.setUTCMonth(day.getUTCMonth() + 1, 0);
+  return {start, end: day.toISOString().slice(0, 10)};
+}
 // Short dates name the year only when it is not this year (in Japan time), so older records are not ambiguous.
 const dayLabel = date => {
   const day = dayOf(date), year = day.getUTCFullYear() === Number(siteToday().slice(0, 4)) ? "" : `${day.getUTCFullYear()}/`;
@@ -453,56 +460,6 @@ async function showOfficeSystem() {
   const notes = (operation.lines || []).map(line => el("p", line, "hc-quiet"));
   hcMain(officePage("system", card("システムの状態", [table], {wide: true}),
     card("運用のお知らせ", notes.length ? notes : [el("p", "運用のお知らせはありません。", "hc-quiet")], {wide: true})));
-}
-
-const CHECK_RULES = {
-  staff_time_overlap: "同じ職員の時間の重なり", patient_same_day: "同じ患者の同じ日の重複",
-  during_absence: "入院・外泊に当たる予定", staff_event_overlap: "不在・ほかの予定との重なり",
-  availability_outside_working_day: "稼働の曜日ではない予定", availability_outside_working_hours: "稼働の時間帯の外の予定",
-  availability_over_daily_target: "1日の目安を超える予定", unassigned: "担当のいない予定",
-  no_visits_in_period: "期間内に予定がない患者", pharmacy_weekly_limit: "週の回数の目安の超過",
-  pharmacy_no_coverage: "保険の別が未登録", pharmacy_spacing_medical_weekly: "訪問の間隔（医療: 週1まで・目安）",
-  pharmacy_spacing_care_six_days: "訪問の間隔（介護: 6日以上・目安）", pharmacy_spacing_six_days: "訪問の間隔（6日以上・目安）",
-  pharmacy_spacing_exception: "訪問の間隔（回数の例外: 週2まで・目安）"
-};
-async function showScheduleChecks() {
-  const current = hcScreen(); closeDetail(); markPatient(null);
-  shell.heading("予定チェック", "期間の予定の重なり・入れ忘れをまとめて確かめる");
-  officeLoading("checks");
-  const data = await api("hc/schedule-checks", {}).catch(() => null);
-  if (!current()) return;
-  if (!data?.check) {officeReadProblem("checks"); return;}
-  const check = data.check;
-  const lines = [];
-  lines.push(el("p", `${check.start} 〜 ${check.end}（既定は来月）` +
-    (check.undecidable?.no_start_time ? `。時刻の決まっていない予定 ${check.undecidable.no_start_time} 件は重なりを判定できません` : ""), "hc-quiet"));
-  if (!check.findings.length) lines.push(el("p", "該当はありません。", "state-note"));
-  const byRule = {};
-  for (const finding of check.findings) (byRule[finding.rule] = byRule[finding.rule] || []).push(finding);
-  for (const [rule, items] of Object.entries(byRule)) {
-    const rows = [];
-    for (const finding of items) {
-      const row = el("div", null, "hc-line");
-      const detail = finding.detail || {};
-      const text = [detail.date, detail.week, detail.staff_id ? `職員 ${detail.staff_id}` : "", detail.patient_id ? `患者 ${detail.patient_id}` : "",
-        detail.count ? `${detail.count}件（目安 ${detail.limit}）` : "", detail.note || ""].filter(part => part).join("・");
-      row.append(el("span", text || `対象 ${finding.target_key}`),
-        el("span", `（予定 ${finding.visits.filter(id => id).length} 件）`, "hc-quiet"));
-      const dismissButton = el("button", "このままでよい", "reply-link");
-      dismissButton.onclick = async () => {
-        dismissButton.disabled = true;
-        try {
-          await hcPost("check.dismiss", {rule: finding.rule, target_key: finding.target_key, fingerprint: finding.fingerprint, note: ""});
-          showScheduleChecks();
-        } catch (error) {dismissButton.disabled = false; fail(error);}
-      };
-      row.append(" ", dismissButton);
-      rows.push(row);
-    }
-    lines.push(card(CHECK_RULES[rule] || rule, rows));
-  }
-  lines.push(el("p", "数の根拠を一次資料で確かめるまで、職種ごとの規則は目安として出します。所要時間が決まるまでは同じ60分の枠を重なりとみなします。", "hc-quiet"));
-  hcMain(officePage("checks", ...lines));
 }
 
 function overviewCards(data) {

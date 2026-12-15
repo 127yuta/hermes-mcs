@@ -2,6 +2,53 @@
    Built on the shared kit in style.css (chips, cards, kv, tabs, .rows tables). Phones are below 700px. */
 
 .hc-page { max-width: 1320px; }
+.check-period, .check-presets, .check-period-form, .check-filter, .check-nav {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+}
+.check-period { justify-content: space-between; }
+.check-range { margin: 0; font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+.check-presets .button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent); }
+.check-period-form { align-items: end; margin-top: 10px; padding: 14px; border: 1px solid var(--line); background: var(--bg); border-radius: var(--radius); }
+.check-period-form label { min-width: 0; flex: 1 1 160px; margin: 0; }
+.check-period-form input { min-width: 0; width: 100%; }
+.check-period-form .state-note { flex-basis: 100%; }
+.check-period-form .state-note:empty { display: none; }
+.check-nav { margin: 14px 0 12px; }
+.check-nav button { flex: 1; gap: 8px; padding-inline: 6px; }
+.check-nav b { font-variant-numeric: tabular-nums; }
+.check-nav button[aria-pressed="true"] { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.check-filter :is(input, select) { flex: 1 1 230px; min-width: 0; max-width: 100%; }
+.check-count { margin-block: 6px; }
+.check-list { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 12px; }
+.check-list:empty { display: none; }
+.check-item { padding: 14px; overflow-wrap: anywhere; }
+.check-item + .check-item, .check-visits li + li { border-top: 1px solid var(--line); }
+.check-item h3 { margin: 0 0 6px; font-size: var(--fs); color: var(--accent-ink); }
+.check-item p { margin: 4px 0; }
+.check-note { padding: 6px 10px; background: var(--bg-soft); font-size: var(--fs-sm); white-space: pre-wrap; }
+.check-visits { list-style: none; padding: 0; margin: 6px 0; }
+.check-visits li { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; padding-block: 6px; }
+.check-time { display: flex; gap: 6px 12px; align-items: baseline; font-variant-numeric: tabular-nums; flex-wrap: wrap; }
+.check-person { display: flex; align-items: baseline; gap: 2px 16px; flex-wrap: wrap; flex: 1 1 240px; }
+.check-person small { font-size: var(--fs-sm); color: var(--muted); }
+.check-more summary, .check-help summary { min-height: var(--control); padding-block: 9px; color: var(--accent-ink); }
+.check-help p { margin-top: 0; }
+@media (min-width: 880px) {
+  .check-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 24%); gap: 2px 14px; align-items: center; }
+  .check-item > * { grid-column: 1; }
+  .check-item .record-operations { grid-column: 2; grid-row: 1 / span 5; }
+  .check-item .decision-actions { justify-content: end; margin: 0; }
+}
+@media (max-width: 560px) {
+  .check-presets { width: 100%; }
+  .check-presets .button { flex: 1 1 auto; padding-inline: 8px; }
+  .check-nav { flex-wrap: nowrap; gap: 4px; }
+  .check-nav .button { flex-direction: column; gap: 0; min-width: 0; font-size: var(--fs-sm); line-height: 1.4; padding: 5px 1px; }
+  .check-item { padding: 12px; }
+  .check-item .decision-actions > .button { flex: none; }
+  .check-period-form .button { flex: 1 1 auto; }
+}
+
 .suggestion-generate, .decision-actions, .suggestion-tools, .suggestion-heading {
   display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
 }

@@ -1,0 +1,249 @@
+"use strict";
+// Period, evidence and review state always travel together.
+const CHECK_RULES = {
+  staff_time_overlap: "職員の訪問時間が重なる", patient_same_day: "同じ日の同じ種類の訪問が複数",
+  during_absence: "患者の不在期間と重なる", staff_event_overlap: "開始時刻が職員の別の予定と重なる",
+  staff_meeting_overlap: "職員の会議と重なる",
+  availability_outside_working_day: "勤務曜日以外の訪問", availability_outside_working_hours: "勤務時間外の開始",
+  availability_over_daily_target: "1日の目安を超える予定", unassigned: "担当が未定",
+  availability_outside_preferred_day: "希望曜日以外の訪問", availability_before_preferred_hours: "希望時間より早い訪問",
+  availability_after_preferred_hours: "希望時間より遅い訪問",
+  no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定",
+  pharmacy_weekly_limit: "週の訪問回数が目安を超過", pharmacy_no_coverage: "保険の別が未登録",
+  pharmacy_spacing_medical_weekly: "訪問の間隔を確認（医療）", pharmacy_spacing_care_six_days: "訪問の間隔を確認（介護）",
+  pharmacy_spacing_six_days: "訪問の間隔を確認", pharmacy_spacing_exception: "例外対象者の週の回数を確認"
+};
+
+function checkLabel(item) {return CHECK_RULES[item.rule] || item.detail.label || "訪問予定の確認";}
+function checkExplanation(item, data) {
+  const d = item.detail;
+  switch (item.rule) {
+    case "staff_time_overlap": return `同じ担当者の訪問が${data.overlap_minutes}分未満の間隔で続きます。`;
+    case "staff_meeting_overlap": return "会議の時間　" + d.times.map(([start, end]) => start && end ? `${start}〜${end}` : "時刻未定").join("、");
+    case "staff_event_overlap": return `職員の不在・業務予定が${d.events.length}件あります。`;
+    case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
+    case "availability_over_daily_target": return `この日の予定 ${d.count}件 ・ 目安 ${d.target}件（巡回はまとめて1件）`;
+    case "pharmacy_weekly_limit": return `${dayLabel(d.week)}からの週に期間内で${d.count}件 ・ 目安 ${d.limit}件`;
+    case "pharmacy_no_coverage": return "期間の初日の保険の別が分からず、訪問間隔を判定できません。";
+    case "pharmacy_spacing_medical_weekly": return "週1回までが目安です。";
+    case "pharmacy_spacing_exception": return "週2回までが目安です。";
+    case "pharmacy_spacing_care_six_days": case "pharmacy_spacing_six_days": return "6日以上の間隔が目安です。";
+    case "no_start_time": return "訪問時間の重なりを判定できません。";
+    default: return "";
+  }
+}
+
+function checkVisits(rows, details = false) {
+  const list = el("ul", null, "check-visits", {"aria-label": "対象の訪問"});
+  for (const row of rows) {
+    const name = patientRef({patient_id: row.patient_id, name: row.patient_name})[1];
+    const date = el("span", null, "check-time", el("span", dayLabel(row.visit_date)), el("b", row.start_time || "時刻未定"));
+    const assignment = [kindLabel(row.kind), staffLabel(row.staff_id), VISIT_STATUS[row.status]].join(" ・ ");
+    list.append(el("li", null, "", date, el("span", null, "check-person", el("b", name), el("small", assignment))));
+  }
+  if (details && rows.length > 4) return el("details", null, "check-more", el("summary", `対象の訪問 ${rows.length}件を確認`), list);
+  return list;
+}
+
+function checkFinding(item, data, reload, saved) {
+  const visits = item.visits.map(id => data.visits[id]);
+  const title = checkLabel(item), description = checkExplanation(item, data);
+  const box = el("article", null, "check-item");
+  const patient = item.detail.patient_name ? {patient_id: item.detail.patient_id, name: item.detail.patient_name} : null;
+  const subject = patient ? patientRef(patient) : null;
+  const fields = subject ? [subject] : [];
+  fields.push(["確認する項目", title], ["期間", `${dayLabel(data.start)} 〜 ${dayLabel(data.end)}`]);
+  box.append(el("h3", title));
+  if (subject) box.append(el("strong", subject[1], "check-subject"));
+  if (description) box.append(el("p", description, "hc-quiet"));
+  if (visits.length) box.append(checkVisits(visits, true));
+  if (item.hidden) box.append(el("p", `選択範囲外の訪問がほかに${item.hidden}件あります。患者の範囲を「全体」にすると、一緒に確認できます。`, "state-note"));
+  const decision = item.decision;
+  if (decision) {
+    const by = `${staffLabel(decision.actor)} ・ ${fmt(decision.created_at, {year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"})}`;
+    const note = decision.note || "メモなし";
+    box.append(el("p", `確認済み　${by}　${note}`, "check-note"));
+    fields.push(["確認した職員", by], ["確認メモ", note]);
+  }
+  const task = recordActions(`${title}の操作`, reload);
+  task.controls.classList.add("decision-actions");
+  if (item.review_version && !item.hidden) {
+    const action = el("button", decision ? "確認を取り消す" : "内容を確認", "button", {type: "button"});
+    action.onclick = () => {
+      const controls = visits.length ? [checkVisits(visits)] : [];
+      const note = el("textarea", null, "", {rows: 2, maxLength: 200, autocomplete: "off"});
+      if (!decision) controls.push(reviewField("確認メモ（任意・200文字まで）", note));
+      const body = {rule: item.rule, target_key: item.target_key, fingerprint: item.fingerprint,
+        review_version: item.review_version, start: data.start, end: data.end};
+      const op = decision ? "check.restore" : "check.dismiss";
+      task.submit({op, body: () => scopeParams({...body, note: note.value.trim()}), review: {
+        title: decision ? "確認待ちに戻しますか" : "予定をこのままにしますか", fields, controls,
+        description: [description, decision ? "確認済みの印とメモを外します。訪問予定は変わりません。" :
+          "訪問予定は変わりません。対象の予定が変わると、再び確認待ちに表示されます。"].filter(Boolean).join(" "),
+        accept: decision ? "確認待ちに戻す" : "確認済みにする"},
+        onResult: () => saved(item, box)});
+    };
+    task.controls.append(action);
+  }
+  if (patient) task.controls.append(el("button", "患者台帳を開く", "text-button", {type: "button", onclick: () => openPatient(patient.patient_id)}));
+  const day = visits[0]?.visit_date;
+  if (day && visits.every(row => row.visit_date === day)) {
+    task.controls.append(el("button", "この日の訪問を見る", "text-button", {type: "button", onclick: () => setScreen("visits", {date: day})}));
+  }
+  if (task.controls.childElementCount) box.append(task.box);
+  return box;
+}
+
+function checkResults(target, data, filters, reload, receipt, nextIndex) {
+  const untimed = data.undecidable.visits.map(id => ({rule: "no_start_time", visits: [id], detail: {}}));
+  const groups = {findings: data.findings, undecidable: untimed, dismissed: data.dismissed};
+  const nav = el("div", null, "check-nav");
+  const labels = {findings: "確認待ち", undecidable: "時刻未定", dismissed: "確認済み"};
+  const buttons = [];
+  const toolbar = el("div", null, "check-filter");
+  const search = el("input", null, "", {type: "search", value: filters.query, "aria-label": "患者・職員を探す",
+    placeholder: "患者名・台帳ID・職員名", autocomplete: "off"});
+  const count = el("p", null, "hc-quiet check-count", {role: "status"});
+  const message = el("p", receipt, "decision-receipt", {role: "status", tabIndex: -1});
+  const list = el("div", null, "check-list", {id: "check-list"});
+  const more = el("button", "続きを表示", "button", {type: "button"});
+  let rule, matches;
+  const present = (from, focus = false) => {
+    const end = Math.min(filters.limit, matches.length);
+    let first;
+    for (const item of matches.slice(from, end)) {
+      const node = checkFinding(item, data, reload, (row, box) => {
+        const index = [...list.children].indexOf(box);
+        return reload(row.decision ? "確認待ちに戻しました。" : "確認済みにしました。", index);
+      });
+      list.append(node);
+      first ||= node;
+    }
+    if (focus && first) {first.tabIndex = -1; first.focus();}
+    more.hidden = end >= matches.length;
+    more.textContent = `さらに${Math.min(30, matches.length - end)}件を表示`;
+    const reason = filters.tab === "undecidable" ? "　時刻が決まるまで時間の重なりは判定できません。" : "";
+    const total = groups[filters.tab].length;
+    count.textContent = !total ? `${labels[filters.tab]}の項目はありません。` : matches.length ?
+      `${labels[filters.tab]} ${total}件中 ${end}件を表示${reason}` : "条件に合う項目はありません。";
+  };
+  const filter = () => {
+    filters.query = search.value; filters.rule = rule.value;
+    const keyword = directoryKey(filters.query);
+    matches = groups[filters.tab].filter(item => {
+      if (filters.rule && item.rule !== filters.rule) return false;
+      if (!keyword) return true;
+      const lines = item.visits.map(id => {
+        const row = data.visits[id];
+        return `${row.patient_name} ${row.patient_id} ${staffLabel(row.staff_id)}`;
+      });
+      if (item.detail.patient_name) lines.push(`${item.detail.patient_name} ${item.detail.patient_id}`);
+      return lines.some(text => directoryKey(text).includes(keyword));
+    });
+    list.replaceChildren(); present(0);
+  };
+  const paint = () => {
+    buttons.forEach(([key, button]) => button.setAttribute("aria-pressed", String(filters.tab === key)));
+    const totals = new Map();
+    for (const item of groups[filters.tab]) totals.set(item.rule, (totals.get(item.rule) || 0) + 1);
+    if (!totals.has(filters.rule)) filters.rule = "";
+    rule = pickList([["", "すべての項目"], ...[...totals].map(([key, n]) => [key, `${CHECK_RULES[key] || "その他"}（${n}）`])]);
+    rule.setAttribute("aria-label", "確認する項目");
+    rule.value = filters.rule;
+    rule.onchange = search.oninput = () => {filters.limit = 30; filter();};
+    rule.hidden = totals.size < 2;
+    toolbar.replaceChildren(search, rule);
+    toolbar.hidden = !groups[filters.tab].length;
+    filter();
+  };
+  for (const [key, title] of Object.entries(labels)) {
+    const button = el("button", null, "button", {type: "button", "aria-controls": list.id},
+      el("span", title), el("b", String(groups[key].length)));
+    button.onclick = () => {filters.tab = key; filters.rule = ""; filters.limit = 30; message.textContent = ""; paint();};
+    buttons.push([key, button]); nav.append(button);
+  }
+  more.onclick = () => {const from = filters.limit; filters.limit += 30; present(from, true);};
+  const foot = el("details", null, "check-help", el("summary", "判定の範囲と目安"),
+    el("p", `訪問の重なりは1件${data.overlap_minutes}分で見ます。同じ巡回の訪問はまとめて1件と数えます。時刻未定の予定は、担当や曜日の確認にも表示されることがあります。`),
+    el("p", "「期間内に訪問予定なし」は、利用中で予定状態の訪問も、期間に重なる繰り返し予定もない患者です。実施と中止だけの患者も含みます。"));
+  if (hc.meta.modules?.some(module => module.name === "pharmacy")) {
+    foot.append(el("p", "薬局の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。週は月曜日から数えます。"));
+  }
+  target.replaceChildren(nav, toolbar, count, message, list, more, foot);
+  paint();
+  if (receipt) {
+    const next = list.children[Math.max(0, Math.min(nextIndex, list.childElementCount - 1))];
+    if (next) {next.tabIndex = -1; next.focus();} else message.focus();
+  }
+}
+
+async function showScheduleChecks() {
+  const current = hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("予定チェック", "重なりや担当の未定を、訪問前に確認する");
+  const filters = {tab: "findings", rule: "", query: "", limit: 30};
+  const heading = el("h2", null, "check-range");
+  const content = el("section", null, "check-content", {"aria-label": "期間の確認結果"});
+  let turn = 0, maxDays = 93, range = hc.checkPeriod || monthDates(siteToday(), 1);
+  const start = reviewDate("開始日", range.start), end = reviewDate("終了日", range.end);
+  const apply = el("button", "指定期間を表示", "button button-primary", {type: "submit"});
+  const note = el("p", null, "state-note", {role: "alert"});
+  const form = el("form", null, "check-period-form", start.node, end.node, apply, note);
+  const trigger = el("button", "期間を指定", "button", {type: "button", "aria-controls": "check-period-form", "aria-expanded": "false"});
+  const buttons = el("div", null, "check-presets");
+  const presets = ["今月", "来月"].map((label, index) => {
+    const button = el("button", label, "button", {type: "button", onclick: () => choose(monthDates(siteToday(), index))});
+    return button;
+  });
+  const panel = el("div", null, "check-period", heading, buttons);
+  buttons.append(...presets, trigger);
+  form.id = "check-period-form"; form.hidden = true;
+  function editing(open) {
+    trigger.setAttribute("aria-expanded", String(open));
+    form.hidden = !open;
+    if (open) {
+      start.input.value = range.start; end.input.value = range.end; note.textContent = "";
+      start.input.focus();
+    }
+  }
+  trigger.onclick = () => editing(form.hidden);
+  function choose(period) {
+    range = period;
+    editing(false);
+    filters.rule = ""; filters.limit = 30;
+    return load();
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    const from = start.input.value, to = end.input.value;
+    const days = (dayOf(to) - dayOf(from)) / 86400000 + 1;
+    if (!Number.isInteger(days) || days < 1 || days > maxDays) {
+      note.textContent = days < 1 ? "終了日は開始日以降にしてください。" : `期間は最大${maxDays}日です。終了日を調整してください。`;
+      end.input.focus(); return;
+    }
+    trigger.focus(); choose({start: from, end: to});
+  };
+  form.oninput = () => {note.textContent = "";};
+  const load = async (receipt = "", next = 0) => {
+    if (!current()) return;
+    const request = ++turn;
+    heading.textContent = `${dayLabel(range.start)} 〜 ${dayLabel(range.end)}`;
+    presets.forEach((button, i) => {
+      const dates = monthDates(siteToday(), i);
+      button.setAttribute("aria-pressed", String(range.start === dates.start && range.end === dates.end));
+    });
+    content.replaceChildren(el("p", "訪問予定を確認しています…", "hc-quiet", {role: "status"}));
+    try {
+      const {check} = await api("hc/schedule-checks", scopeParams({...range}));
+      if (!current() || turn !== request) return;
+      if (check?.start !== range.start || check.end !== range.end || !Array.isArray(check.findings)) throw new Error();
+      hc.checkPeriod = {...range}; maxDays = check.max_days;
+      checkResults(content, check, filters, load, receipt, next);
+    } catch (error) {
+      if (!current() || turn !== request) return;
+      const retry = () => load(receipt, next);
+      content.replaceChildren(readProblem(`${receipt}予定チェックの結果を読み込めませんでした。`, error, retry));
+    }
+  };
+  hcMain(officePage("checks", panel, form, content));
+  await load();
+}

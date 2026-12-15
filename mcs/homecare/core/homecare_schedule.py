@@ -180,6 +180,22 @@ def event_conflicts(db, registry, event_row):
 DEFAULT_VISIT_MINUTES = 60  # 所要時間の列は #639 が決めるまでの目安
 
 
+def _meeting_windows(db, staff_id, day):
+    import homecare_meetings as meetings
+    for meeting in meetings.staff_busy_rows(db, staff_id, day):
+        if meeting["start_time"] and meeting["end_time"]:
+            yield meeting, (_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"]))
+        else:
+            yield meeting, (0, 24 * 60)
+
+
+def meeting_conflicts(db, staff_id, day, start_time):
+    """Meetings that block this slot, with the same provisional duration as the availability search."""
+    start = _minutes_of(start_time)
+    return [meeting for meeting, (begin, end) in _meeting_windows(db, staff_id, day)
+            if start < end and begin < start + DEFAULT_VISIT_MINUTES]
+
+
 def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
@@ -217,13 +233,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             if current.weekday() not in days:
                 continue
             day_text = current.isoformat()
-            busy = []
-            import homecare_meetings as meetings
-            for meeting in meetings.staff_busy_rows(db, staff_id, day_text):
-                if meeting["start_time"] and meeting["end_time"]:
-                    busy.append((_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"])))
-                else:
-                    busy.append((0, 24 * 60))
+            busy = [span for _, span in _meeting_windows(db, staff_id, day_text)]
             for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?",
                                     (staff_id, day_text)):
                 if event["all_day"]:

@@ -1,8 +1,8 @@
-"""薬局の予定チェックの規則: 週の回数・月の回数・訪問の間隔（#646 のモジュール側）。
+"""薬局の予定チェックの規則: 週の回数・訪問の間隔（#646 のモジュール側）。
 
 数の根拠は一次資料で確かめるまでの「目安」として出す。間隔の規則は保険の別で分け、
 事業所の設定「全員に6日以上あける」が入っているときは保険に関わらず先に当てる（#679 の決定）。
-回数の例外の印がある患者は週2回・月8回までで見る。保険が未登録なら規則を当てずにその旨を出す。"""
+回数の例外の印がある患者は週2回までで見る。保険の別が必要なときに未登録なら、その旨を出す。"""
 import datetime
 
 import homecare_settings
@@ -21,7 +21,7 @@ def _days(row):
 def run(db, registry, start, end):
     """start〜end の薬局の訪問（予定と実施）を週の回数・訪問の間隔で確かめる。戻り値は findings の一覧。
 
-    いずれも目安で、書込みを止めない。core の run() の findings と同じ形で返し、API で連結する。"""
+    いずれも目安で、書込みを止めない。core が予定の変更と確認記録を照合したうえで、他の結果とまとめて返す。"""
     findings = []
     visits = [dict(row) for row in db.execute(
         "SELECT * FROM visits WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
