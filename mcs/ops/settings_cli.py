@@ -216,7 +216,7 @@ def _shown(item, key=None):
     if key in _PATIENT_SCOPES:
         text = "全患者" if value == "all" else f"{value}件"
     elif key in cloud_policy.BACKLOG_KEYS and value == cloud_policy.BACKLOG_DEFAULT:
-        text = "期限なし（送信）" if item.get("spending_capped") else "送信しない（費用上限なし）"
+        text = "期限なし（費用上限あり）" if item.get("spending_capped") else "送信しない（費用上限なし）"
     elif key in cloud_policy.BACKLOG_KEYS and value is None:
         text = "停止中"
     elif value is None:

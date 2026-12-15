@@ -123,7 +123,7 @@ def report_valid(report) -> bool:
     if "false_assertion" not in report:
         return True  # an older report that did not count them
     false = report["false_assertion"]
-    return (isinstance(false, dict) and type(false.get("total")) is int
+    return (isinstance(false, dict) and type(false.get("total")) is int and false["total"] >= 0
                              and isinstance(false.get("by_field"), dict)
                              and isinstance(false.get("by_detail"), dict))
 

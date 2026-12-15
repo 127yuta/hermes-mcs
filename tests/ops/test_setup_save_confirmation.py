@@ -319,7 +319,8 @@ def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(
 
 
 @pytest.mark.parametrize("change,reextract,semantic", [
-    ("mode_off", False, False), ("no_key", False, False), ("local_judge", True, False)])
+    ("mode_off", False, False), ("no_key", False, False), ("local_judge", True, False),
+    ("context_route_only", False, False), ("no_projects", False, False)])
 def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, change, reextract, semantic):
     block = {"mode": "off" if change == "mode_off" else "on", "project_ids": [1], "provider": "anthropic",
              "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
@@ -327,6 +328,10 @@ def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, c
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
     if change == "local_judge":
         cfg["semantic"] = {"judge": "local"}
+    if change == "context_route_only":
+        block["routes"] = ["patient_context"]
+    if change == "no_projects":
+        block["project_ids"] = []
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
     setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": change != "no_key"})
     output = capsys.readouterr().out

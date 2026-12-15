@@ -134,7 +134,7 @@ def test_set_null_on_a_backlog_end_saves_a_stop_instead_of_reopening_the_default
 def test_backlog_end_display_tells_a_stop_and_an_uncapped_default_from_sending(key):
     import cloud_policy
     default = {"value": cloud_policy.BACKLOG_DEFAULT, "source": "default"}
-    assert settings_cli._shown({**default, "spending_capped": True}, key).startswith("期限なし（送信）")
+    assert settings_cli._shown({**default, "spending_capped": True}, key).startswith("期限なし（費用上限あり）")
     assert settings_cli._shown({**default, "spending_capped": False}, key).startswith("送信しない（費用上限なし）")
     assert settings_cli._shown({"value": None, "source": "config"}, key).startswith("停止中")
     assert settings_cli._shown({"value": None, "source": "config"}, "until").startswith("なし")

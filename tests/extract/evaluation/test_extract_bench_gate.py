@@ -182,6 +182,7 @@ def test_thresholds_bind_to_the_corpus_they_were_set_for(tmp_path, capsys):
     lambda r: r["fields"].update(meds=[1, 0, 0]),
     lambda r: r.pop("tag"),
     lambda r: r.update(false_assertion={"total": "1"}),
+    lambda r: r.update(false_assertion={"total": -1, "by_field": {}, "by_detail": {}}),
     lambda r: r.update(false_assertion=None),
 ])
 def test_a_broken_report_exits_2_with_or_without_thresholds(tmp_path, mutate, capsys):

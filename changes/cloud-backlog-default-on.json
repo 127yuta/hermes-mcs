@@ -9,7 +9,7 @@
     "上限が足りない導入先は送らず、budget・plan・estimate の *_backlog_blockers に spending_caps_missing と表示します（設定エラーにはせず、患者コンテキストの送信は続けます）。旧版で固定した履歴の範囲（version 1）の記録がある導入先は、その範囲を維持します。",
     "reextract_backlog_until・semantic_backlog_until は、項目なしを期限なし（費用上限が条件）、null を停止、日時をその日時までとして区別します。正規化後の設定では項目なしを項目を持たない形で保ち、新しい設定項目は追加しません。",
     "cloud-llm budget --reextract-backlog-until none と mcs settings apply --set の null 指定は、項目を削除せずに明示的な null を保存します（意味解析と同じ）。",
-    "cloud-llm budget は項目がない終了日時を default と表示します。mcs settings は、費用上限がある場合は「期限なし（送信）」、ない場合は「送信しない（費用上限なし）」、null は「停止中」と表示します。セットアップの確認画面は mode=on・APIキー・semantic.judge を反映して送信の有無を表示します。",
+    "cloud-llm budget は項目がない終了日時を default と表示します。mcs settings は、費用上限がある場合は「期限なし（費用上限あり）」、ない場合は「送信しない（費用上限なし）」、null は「停止中」と表示します。セットアップの確認画面は mode=on・APIキー・semantic.judge を反映して送信の有無を表示します。",
     "既定で送信できる導入先が初めて --semantic-backlog-until none を実行すると、項目の追加として意味解析の契約の世代が1回変わり、承認の再照合が必要になる場合があります。",
     "cloud_policy.py・cloud_history_scope.py・semantic_transport.py は意味解析の候補指紋の対象です。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
     "cloud-llm stop・resume の --confirm-human と reason、DB 復元後の自動停止、投稿の本文1つにつきクラウド再抽出1回の上限は変わりません。",
