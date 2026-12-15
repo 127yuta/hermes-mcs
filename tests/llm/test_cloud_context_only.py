@@ -118,7 +118,8 @@ def test_route_counts_skip_closed_individual_routes(cloud, monkeypatch):
 
 def _reopened(until="2999-01-01T00:00:00+09:00", **cloud):
     return {"cloud_llm": {"mode": "on", "project_ids": [1], "window_start": "2026-11-01T00:00:00+09:00",
-                          "window_budget_usd": 60, "reextract_backlog_until": until, **cloud}}
+                          "window_budget_usd": 60, "reextract_backlog_until": until,
+                          "semantic_backlog_until": None, **cloud}}
 
 
 def test_the_stored_message_backlog_reopens_only_inside_its_bounded_window(monkeypatch):

@@ -270,8 +270,13 @@ class CloudLaneAdmission(NamedTuple):
 
 
 def cloud_send_capabilities(cfg, *, settings=None) -> dict:
-    """Which semantic cloud phases this process may send, from one configuration."""
+    """Which semantic cloud phases this process may send, from one configuration.
+
+    ``semantic.judge=local`` keeps every semantic phase local, the summary stage included."""
     import cloud_policy
+    from semantic_policy import local_judge
+    if isinstance(cfg, dict) and local_judge(cfg.get("semantic")):
+        return {"worker": False, "summary": False, "any": False}
     cfg_dict = settings if isinstance(settings, dict) else cfg if isinstance(cfg, dict) else {}
     worker = cloud_policy.route_open("semantic_backlog", cfg_dict)
     summary = cloud_policy.semantic_summary_route_open(cfg if isinstance(cfg, dict) else {})

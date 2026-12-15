@@ -80,3 +80,19 @@ def test_attachment_pages_stay_closed_under_the_open_default(monkeypatch):
     cfg = _cfg(**CAPS)
     assert cloud_policy.reextract_backlog_window(cfg)
     assert attachment_extraction.requirement(cfg, 1) == (False, None)
+
+
+@pytest.mark.parametrize("worker", [False, True])
+def test_a_local_judge_keeps_every_semantic_phase_local_under_the_open_default(monkeypatch, worker):
+    import semantic_transport
+    if worker:
+        monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+    else:
+        monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
+    cfg = _cfg(**CAPS)
+    assert cloud_policy.semantic_summary_route_open(cfg)
+    assert semantic_transport.cloud_send_capabilities(cfg) == {"worker": worker, "summary": True, "any": True}
+    local = {**cfg, "semantic": {"judge": "local"}}
+    assert semantic_transport.cloud_send_capabilities(local) == {"worker": False, "summary": False, "any": False}
+    assert semantic_transport.cloud_send_capabilities(
+        local, settings=cloud_policy.cloud_config(cfg)[0]) == {"worker": False, "summary": False, "any": False}
