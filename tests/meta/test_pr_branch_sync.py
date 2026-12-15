@@ -90,6 +90,74 @@ def test_main_sync_without_priority_does_not_write_or_start_ci():
     assert fake.writes == []
 
 
+def _release(number, *labels):
+    pr = _pr(number, priority=False)
+    pr["labels"] = [{"name": name} for name in ("full-ci", *labels)]
+    return pr
+
+
+def test_auto_priority_uses_numeric_oldest_unique_stable_version():
+    fake = FakeGitHub([_release(1, "v1.10.0"), _release(2, "v1.9.0-rc.1"),
+                       _release(3, "v1.6.0", "v1.5.0"), _release(4, "v1.9.0")])
+    assert _run(fake) == 0
+    assert fake.writes[0] == ("POST", f"repos/{REPO}/issues/4/labels",
+                              ("-f", "labels[]=main-sync:priority"))
+    assert [p for m, p, _ in fake.writes if m == "PUT"] == [f"repos/{REPO}/pulls/4/update-branch"]
+
+
+def test_explicit_priority_prevents_auto_labeling():
+    fake = FakeGitHub([_pr(1), _release(2, "v1.5.0")])
+    assert _run(fake) == 0
+    assert not any(p.endswith("/labels") for _, p, _ in fake.writes)
+    assert [p for m, p, _ in fake.writes if m == "PUT"] == [f"repos/{REPO}/pulls/1/update-branch"]
+
+
+@pytest.mark.parametrize("extra", [("v1.5.0",), ("v1.6.0",)])
+def test_ambiguous_or_blocked_oldest_is_not_bypassed(extra):
+    labels = ("v1.5.0",) if extra == ("v1.5.0",) else ("v1.5.0", "要オーナー対応")
+    fake = FakeGitHub([_release(1, *labels), _release(2, *extra), _release(3, "v1.7.0")])
+    assert _run(fake) == 0
+    assert not fake.writes
+
+
+def test_auto_hold_does_not_advance_to_a_later_version():
+    fake = FakeGitHub([_release(2, "v1.5.0", "main-sync:hold"), _release(1, "v1.6.0")])
+    assert _run(fake) == 0
+    assert not fake.writes
+
+
+def test_manual_priority_added_between_reads_wins():
+    class OwnerSelected(FakeGitHub):
+        def __call__(self, *args):
+            if args[0].startswith(f"repos/{REPO}/pulls?state=open"):
+                self.lists = getattr(self, "lists", 0) + 1
+                if self.lists == 2:
+                    self.prs = [_pr(9), *self.prs]
+            return super().__call__(*args)
+    fake = OwnerSelected([_release(1, "v1.5.0")])
+    assert _run(fake) == 0
+    assert not any(p.endswith("/labels") for _, p, _ in fake.writes)
+    assert [p for m, p, _ in fake.writes if m == "PUT"] == [f"repos/{REPO}/pulls/9/update-branch"]
+
+
+def test_cancel_only_does_not_assign_priority_to_release_candidates():
+    fake = FakeGitHub([_release(1, "v1.5.0")])
+    assert _run(fake, cancel_only=True) == 0
+    assert not fake.writes
+
+
+def test_label_rejection_does_not_update_branch_or_dispatch():
+    class Denied(FakeGitHub):
+        def __call__(self, *args):
+            result = super().__call__(*args)
+            if args[0] == "-X" and args[2].endswith("/labels"):
+                raise sync.GitHubError("forbidden")
+            return result
+    fake = Denied([_release(1, "v1.5.0")])
+    assert _run(fake) == 1
+    assert [p for _, p, _ in fake.writes] == [f"repos/{REPO}/issues/1/labels"]
+
+
 def test_behind_pr_is_merged_with_its_head_pinned_and_ci_dispatched():
     fake = FakeGitHub([_pr()])
     assert _run(fake) == 0
