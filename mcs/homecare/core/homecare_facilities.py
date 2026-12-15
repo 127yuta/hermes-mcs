@@ -259,7 +259,7 @@ def _prefix(strings):
     for text in strings[1:]:
         while prefix and not text.startswith(prefix):
             prefix = prefix[:-1]
-    return prefix.rstrip(" -‐—−/・0123456789０-９")
+    return prefix.rstrip(" -‐—−/・0123456789０１２３４５６７８９")
 
 
 def candidates(db):
