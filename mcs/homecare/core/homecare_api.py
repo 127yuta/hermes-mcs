@@ -138,11 +138,18 @@ def _read_suggestions(db, params, ctx):
             "statuses": suggestions.STATUSES, "reject_reasons": suggestions.REJECT_REASONS}
 
 
+def _check_proposal_scope(db, params, ids):
+    scope, actor = _ledger_scope(params)
+    if scope != "all" and not set(ids) <= homecare_scope.scope_patients(db, scope, actor=actor):
+        raise ValueError("bad_scope")
+
+
 def _read_visit_proposal(db, params, ctx):
     origin = None
     if params.get("origin_lat") and params.get("origin_lon"):
         origin = (float(params["origin_lat"]), float(params["origin_lon"]))
     ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
+    _check_proposal_scope(db, params, ids)
     return {"proposal": proposals.propose(db, ctx.registry, params.get("day") or "", ids,
                                           _id(params.get("staff")), params.get("kind") or "",
                                           depart_time=params.get("depart_time") or "09:00", origin=origin)}
@@ -166,8 +173,17 @@ def _read_patient_preferences(db, params, ctx):
 
 
 def _read_urgent_staffing(db, params, ctx):
-    return homecare_urgent.staffing(db, ctx.registry, params.get("day") or visits.site_today(),
-                                    minutes=int(params.get("minutes") or 60))
+    day = params.get("day") or visits.site_today()
+    kind = params.get("kind") or None
+    try:
+        minutes = int(params.get("minutes") or 60)
+    except ValueError:
+        raise ValueError("bad_request") from None
+    if (not records.calendar_date(day) or minutes < 1
+            or kind is not None and kind not in ctx.registry.visit_kinds):
+        raise ValueError("bad_request")
+    return homecare_urgent.staffing(db, ctx.registry, day, minutes=minutes, kind=kind,
+                                    not_before=params.get("not_before") or None)
 
 
 def _read_organizations(db, params, ctx):
@@ -753,7 +769,13 @@ def _write_suggestion_propose(db, body, op, ctx):
 def _write_visit_proposal_confirm(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        written = proposals.confirm_tx(db, ctx.registry, body.get("proposal"), actor=actor,
+        proposal = body.get("proposal")
+        if body.get("scope", "all") != "all":
+            if not isinstance(proposal, dict) or not isinstance(proposal.get("items"), list):
+                raise records.InvalidFields(["items"])
+            _check_proposal_scope(db, body, [_id(item.get("patient_id")) for item in proposal["items"]
+                                             if isinstance(item, dict)])
+        written = proposals.confirm_tx(db, ctx.registry, proposal, actor=actor,
                                        request_key=body.get("request_key"))
     return {"batch": written["batch"], "visits": written["visits"]}
 

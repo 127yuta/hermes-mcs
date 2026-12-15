@@ -180,7 +180,7 @@ def event_conflicts(db, registry, event_row):
 DEFAULT_VISIT_MINUTES = 60  # 所要時間の列は #639 が決めるまでの目安
 
 
-def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1):
+def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability (#441); visits occupy their start plus the
@@ -190,6 +190,8 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
     import datetime
     import homecare_availability as availability
     first = datetime.date.fromisoformat(day)
+    if not_before is not None and not records.clock_time(not_before):
+        raise ValueError("bad_request")
     horizon = min(max(horizon_days, 1), 7)
     qualified = None
     if kind:
@@ -235,6 +237,8 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 busy.append((start_min, start_min + DEFAULT_VISIT_MINUTES))
             busy.sort()
             cursor = _minutes_of(availability_row["start_time"])
+            if not_before is not None and offset == 0:
+                cursor = max(cursor, _minutes_of(not_before))
             close = _minutes_of(availability_row["end_time"])
             for start_min, end_min in busy + [(close, close)]:
                 end_cap = min(start_min, close)

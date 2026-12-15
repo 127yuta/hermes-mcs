@@ -1055,10 +1055,11 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["facilities.js"][0] == "facilities.js"
     assert chat.FILES["round_planner.js"][0] == "round_planner.js"
     assert chat.FILES["staff.js"][0] == "staff.js"
+    assert chat.FILES["urgent.js"][0] == "urgent.js"
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
@@ -1767,6 +1768,15 @@ def test_resident_stamp_status_reads_only_the_published_receipt(server, tmp_path
     # a malformed id never reaches the filesystem, and there is no path traversal
     assert resident_request(server, "GET", "/api/hc/stamp-status?id=../secret", cookie=cookie)[0] == 400
     assert resident_request(server, "GET", f"/api/hc/stamp-status?id={command_id}", cookie=None)[0] == 403
+
+
+def test_visit_proposal_keeps_all_filters_without_expanding_other_queries():
+    query = "day=2027-01-18&depart_time=10%3A30&staff=2&kind=pharmacy.home_visit&patients=1,3&scope=facility%3A1&actor=1"
+    parsed = chat.hc._read_params("visit-proposal", query)
+    assert (parsed["scope"], parsed["depart_time"], parsed["patients"]) == ("facility:1", "10:30", "1,3")
+    for endpoint, extra in (("patients", ""), ("visit-proposal", "&staff=5"), ("visit-proposal", "&mystery=a")):
+        with pytest.raises(ValueError):
+            chat.hc._read_params(endpoint, query + extra)
 
 
 def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeypatch):

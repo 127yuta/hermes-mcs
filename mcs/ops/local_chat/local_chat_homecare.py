@@ -204,6 +204,18 @@ def mcs_subject(method, route, query, body, result):
     return None
 
 
+_PROPOSAL_FIELDS = frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"})
+
+
+def _read_params(route, query):
+    """A scoped visit plan includes the departure time, patient scope and acting staff."""
+    fields = _PROPOSAL_FIELDS if route == "visit-proposal" else None
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=len(fields) if fields else 5)
+    if fields and not fields.issuperset(params):
+        raise ValueError("bad_arguments")
+    return {key: one_param(params, key) for key in list(params)}
+
+
 def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
 
@@ -215,8 +227,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
     items = functools.partial(followup_item_ids, server.snapshot, server.allowed)
     try:
         if method == "GET":
-            params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
-            params = {key: one_param(params, key) for key in list(params)}
+            params = _read_params(route, query)
             if actor is not None:
                 params["actor"] = str(actor)
             return homecare_api.read(db, route, params, registry=registry,

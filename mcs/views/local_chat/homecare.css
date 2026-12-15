@@ -2,6 +2,48 @@
    Built on the shared kit in style.css (chips, cards, kv, tabs, .rows tables). Phones are below 700px. */
 
 .hc-page { max-width: 1320px; }
+.urgent-form .record-actions { min-inline-size: 0; }
+.urgent-form .card + .card { margin-top: 12px; }
+.urgent-fields, .urgent-roster { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.3fr); }
+.urgent-roster { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); margin-bottom: 10px; }
+.urgent-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.urgent-fields + .urgent-actions, .urgent-form .record-result > .urgent-actions { margin-top: 12px; }
+.urgent-summary, .urgent-status { margin: 12px 0 4px; font-weight: 650; }
+.urgent-people, .urgent-chosen { margin: 0; list-style: none; padding: 0; }
+.urgent-window, .urgent-row { display: grid; gap: 4px 12px; align-items: center; padding-block: 10px; border-top: 1px solid var(--line); }
+.urgent-window { grid-template-columns: 140px minmax(0, 1fr) auto; }
+.urgent-row { grid-template-columns: 140px minmax(0, 1fr); }
+.urgent-time { color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+.urgent-person .hc-quiet { display: block; margin: 0; }
+.urgent-plan > summary { min-height: var(--control); padding-block: 8px; font-size: var(--fs-lg); font-weight: 700; }
+.urgent-plan > .hc-field { margin-block: 8px; max-width: 440px; }
+.urgent-chosen:not(:empty) { margin-bottom: 12px; }
+.urgent-chosen > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  padding: 6px 0; gap: 0 6px; border-top: 1px solid var(--line); }
+.urgent-chosen .text-button { padding-inline: 10px; }
+.urgent-status:empty, .urgent-result:empty { display: none; }
+.urgent-preview { padding-block: 10px; }
+.urgent-preview h4 { margin: 0 0 6px; }
+.urgent-skipped { padding: 10px 12px; background: var(--warn-bg); }
+.urgent-skipped p { margin-block: 6px; }
+.urgent-skipped span { display: block; }
+@media (max-width: 760px) {
+  .urgent-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .urgent-roster { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 540px) {
+  .urgent-window { grid-template-columns: minmax(0, 1fr) auto; }
+  .urgent-window > .button { grid-column: 2; grid-row: 1 / 3; }
+  .urgent-row { grid-template-columns: minmax(0, 1fr); }
+  .urgent-fields > :is(:first-child, :last-child) { grid-column: 1 / -1; }
+  .urgent-fields { gap: 6px 10px; }
+}
+@media (max-width: 370px) {
+  .urgent-window { grid-template-columns: minmax(0, 1fr); }
+  .urgent-window > .button { grid-area: auto; justify-self: start; }
+  .urgent-actions { gap: 4px; }
+}
+
 .staff-directory { min-width: 0; }
 .staff-rows { display: grid; gap: 8px; margin-top: 10px; }
 .staff-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 6px 10px; align-items: center; }

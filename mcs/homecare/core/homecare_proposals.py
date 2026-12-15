@@ -11,11 +11,11 @@ import math
 import homecare_availability as availability
 import homecare_preferences as preferences
 import homecare_records as records
-import homecare_series  # noqa: F401  (規則の表現をそろえる参照)
+import homecare_schedule as schedule
 import homecare_visit_batches as batches
 from homecare_store import transaction
 
-VISIT_MINUTES = 60          # 所要時間は #639 が決めるまでの暫定（free_slots と同じ目安）
+VISIT_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 SPEED_KMH = 30.0            # 直線の距離からの移動の目安。道の時間ではない
 MIN_TRAVEL_MINUTES = 5
 
@@ -84,8 +84,42 @@ def check_conditions(db, registry, patient_id, day, staff_id, kind):
     return out
 
 
+def _windows(db, registry, day, staff_id, kind):
+    """Use the same work hours, visits, meetings and staff events as the open-slot search."""
+    slots = schedule.free_slots(db, registry, day, VISIT_MINUTES, kind=kind, staff_ids=[staff_id])
+    return [(_minutes(window["start"]), _minutes(window["end"])) for window in slots["staff"].get(staff_id, ())]
+
+
+def _start_in_windows(windows, earliest, pref):
+    if pref["preferred_start"]:
+        earliest = max(earliest, _minutes(pref["preferred_start"]))
+    latest = _minutes(pref["preferred_end"]) if pref["preferred_end"] else 24 * 60
+    for start, end in windows:
+        candidate = max(earliest, start)
+        if candidate + VISIT_MINUTES <= min(end, latest):
+            return candidate
+    return None
+
+
+def _review_versions(db, patient_ids, staff_id):
+    staff = db.execute("SELECT version FROM staff WHERE staff_id=? AND active=1", (staff_id,)).fetchone()
+    if not staff:
+        raise ValueError("not_found")
+    return {"staff": staff["version"], "patients": {
+        str(patient_id): version for patient_id, version in db.execute(
+            f"SELECT patient_id,version FROM patients WHERE patient_id IN ({','.join('?' for _ in patient_ids)})",
+            tuple(patient_ids))}}
+
+
 def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:00", origin=None):
     """One staff member's order and times for one day. Writes nothing; the confirm does the writing."""
+    if not records.calendar_date(day) or not records.clock_time(depart_time) or kind not in registry.visit_kinds:
+        raise ValueError("bad_request")
+    patient_ids = list(patient_ids)
+    if (not patient_ids or any(type(pid) is not int or pid < 1 for pid in patient_ids)
+            or len(patient_ids) != len(set(patient_ids))):
+        raise ValueError("bad_request")
+    versions = _review_versions(db, patient_ids, staff_id)
     unplaceable = []
     candidates = []
     for patient_id in patient_ids:
@@ -111,16 +145,8 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         ordered.append(nearest)
         remaining.remove(nearest)
         anchor = positions[nearest]
-    availability_row = availability.of_staff(db, staff_id)
-    cursor = max(_minutes(depart_time), _minutes(availability_row["start_time"]))
-    close = _minutes(availability_row["end_time"])
-    # すでに入っている訪問の時間帯は空きではない。重なりは警告ではなく配置しない（#658 は重複を作らない）。
-    busy = []
-    for row in db.execute("SELECT start_time FROM visits WHERE staff_id=? AND visit_date=? AND status='planned' "
-                          "AND start_time IS NOT NULL", (staff_id, day)):
-        begin = _minutes(row["start_time"])
-        busy.append((begin, begin + VISIT_MINUTES))
-    busy.sort()
+    windows = _windows(db, registry, day, staff_id, kind)
+    cursor = _minutes(depart_time)
     items = []
     previous = origin
     for patient_id in ordered:
@@ -129,20 +155,12 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         if previous is not None:
             tentative += max(MIN_TRAVEL_MINUTES, round(_distance_km(previous, positions[patient_id]) / SPEED_KMH * 60))
         pref = preferences.of_patient(db, patient_id)
-        start_min = tentative
-        if pref["preferred_start"]:
-            start_min = max(start_min, _minutes(pref["preferred_start"]))
-        end_min = start_min + VISIT_MINUTES
-        for begin, end in busy:
-            if start_min < end and end_min > begin:
-                start_min = end
-                end_min = start_min + VISIT_MINUTES
-        over_close = end_min > close
-        over_pref = pref["preferred_end"] and end_min > _minutes(pref["preferred_end"])
-        if over_close or over_pref:
+        start_min = _start_in_windows(windows, tentative, pref)
+        if start_min is None:
             unplaceable.append({"patient_id": patient_id, "reasons": [
                 {"code": "time_insufficient", "label": REASONS["time_insufficient"]}]})
             continue
+        end_min = start_min + VISIT_MINUTES
         items.append({"patient_id": patient_id, "start_time": _clock(start_min), "end_time": _clock(end_min)})
         cursor = end_min
         previous = positions[patient_id]
@@ -151,14 +169,49 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
     return {"proposal_id": proposal_id, "day": day, "staff_id": staff_id, "kind": kind,
             "items": items, "unplaceable": unplaceable,
-            "ordering_note": "直線の距離による並びです。道の時間ではありません",
-            "visit_minutes": VISIT_MINUTES}
+            "ordering_note": ("直線距離が近い順です。移動時間は道路状況を含まない目安です。" if origin is not None else
+                              "患者を追加した順です。訪問間の移動時間は直線距離から見積もり、道路状況は含みません。"),
+            "visit_minutes": VISIT_MINUTES, "versions": versions}
+
+
+def _still_available(db, registry, proposal):
+    """Re-read the roster and every 60-minute window within the batch write, including older clients' proposals."""
+    day, staff_id, kind = proposal["day"], proposal["staff_id"], proposal["kind"]
+    if not records.calendar_date(day) or kind not in registry.visit_kinds:
+        return False
+    versions = proposal.get("versions")
+    patient_ids = [item["patient_id"] for item in proposal["items"]]
+    if len(patient_ids) != len(set(patient_ids)):
+        return False
+    if versions is not None:
+        current = _review_versions(db, patient_ids, staff_id)
+        if (not isinstance(versions, dict) or versions.get("staff") != current["staff"]
+                or not isinstance(versions.get("patients"), dict)
+                or any(versions["patients"].get(str(pid)) != current["patients"].get(str(pid)) for pid in patient_ids)):
+            return False
+    windows = _windows(db, registry, day, staff_id, kind)
+    earliest = 0
+    for item in proposal["items"]:
+        pid, clock = item["patient_id"], item["start_time"]
+        if not records.clock_time(clock) or check_conditions(db, registry, pid, day, staff_id, kind):
+            return False
+        start = _minutes(clock)
+        if start < earliest or _start_in_windows(windows, start, preferences.of_patient(db, pid)) != start:
+            return False
+        earliest = start + VISIT_MINUTES
+    return True
 
 
 def confirm_tx(db, registry, proposal, *, actor, request_key=None):
     """Write the proposal as planned visits in one batch (#693); one failure rolls back every visit."""
     if not db.in_transaction:
         raise RuntimeError("proposal write outside transaction")
+    if (not isinstance(proposal, dict) or not isinstance(proposal.get("items"), list)
+            or not isinstance(proposal.get("proposal_id"), str) or not isinstance(proposal.get("kind"), str)
+            or type(proposal.get("staff_id")) is not int or not records.calendar_date(proposal.get("day"))
+            or any(not isinstance(row, dict) or type(row.get("patient_id")) is not int
+                   or not records.clock_time(row.get("start_time")) for row in proposal["items"])):
+        raise records.InvalidFields(["items"])
     operations = [{"op": "create", "values": {"patient_id": item["patient_id"], "staff_id": proposal["staff_id"],
                                               "kind": proposal["kind"], "visit_date": proposal["day"],
                                               "start_time": item["start_time"]}}
@@ -166,7 +219,8 @@ def confirm_tx(db, registry, proposal, *, actor, request_key=None):
     if not operations:
         raise records.InvalidFields(["items"])
     return batches.apply_tx(db, registry, "core.proposal", operations, actor=actor,
-                            source={"proposal_id": proposal["proposal_id"]}, request_key=request_key)
+                            source={"proposal_id": proposal["proposal_id"]}, request_key=request_key,
+                            recheck=lambda current: _still_available(current, registry, proposal))
 
 
 def confirm(db, registry, proposal, *, actor, request_key=None):
