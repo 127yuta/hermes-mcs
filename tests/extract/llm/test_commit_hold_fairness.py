@@ -716,3 +716,45 @@ def test_closed_backlog_cloud_attempt_with_current_local_extract_is_excluded_fro
         assert [row["message_id"] for row in ledger.db.execute(query, args)] == [1]
     finally:
         ledger.close()
+
+
+def test_local_lane_falls_back_to_local_when_closed_cloud_attempt_left_partial_chunks(routed, monkeypatch):
+    """Once a plain-backlog cloud attempt is already closed for the current body, the cloud
+    lane will never finish leftover partial chunks; a local pass hitting cloud_send_blocked
+    on an unsent remaining chunk must fall back via reset_local and complete locally."""
+    import cloud_usage_record
+    ledger, _cfg, _calls, *_ = routed
+    old(ledger, mid=1, pid=2)
+    _local_backend(monkeypatch)
+    h = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
+    now = worker.time.time()
+    with ledger.db:
+        ledger.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+            "VALUES(?,2,1,'{}',?,?,?)",
+            (cloud_usage_record.KINDS[0], worker.anthropic_client.MODEL,
+             json.dumps({"route": "reextract", "reservation_id": "b" * 32}), now - 120))
+        ledger.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+            "VALUES(?,2,1,?,'','{}',?)",
+            (worker.CLOUD_ATTEMPT_KIND,
+             json.dumps({"hash": h, "purpose": "backlog", "state": "closed"}), now - 60))
+
+    local_calls = []
+
+    def infer(body, **kwargs):
+        provider = kwargs.get('provider')
+        if provider is not None:
+            provider.possibly_sent = True
+            provider._unresolved = False
+            kwargs['chunks_out'][0] = {'symptoms': []}
+            raise cloud_inference.CloudFallback('cloud_send_blocked')
+        local_calls.append(True)
+        return {'symptoms': []}
+
+    monkeypatch.setattr(worker, 'llm_extract', infer)
+    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
+    report = worker.run_pending(ledger, limit=1, budget_s=180, background=True)
+    assert report['done'] == 1 and report['deferred'] == 0 and report['failed'] == 0
+    assert local_calls == [True]
+    assert not claim_rows(ledger)

@@ -569,6 +569,15 @@ def cloud_backlog_attempt_closed_sql(msg: str = "m") -> str:
                    AND json_extract({content},'$.state')='closed')))"""
 
 
+def cloud_backlog_attempt_closed_for_row(db, r) -> bool:
+    """Whether row ``r``'s plain stored-post cloud re-extraction already ended for its current body."""
+    row = db.execute(
+        f"SELECT {cloud_backlog_attempt_closed_sql('m')} FROM messages m "
+        "WHERE m.message_id=? AND m.project_id IS ? AND m.content_hash=?",
+        (r["message_id"], r["project_id"], r["content_hash"])).fetchone()
+    return row is not None and bool(row[0])
+
+
 def _open_attempt_values(db, r, path: str) -> list:
     """One field (JSON ``path``) of each open record of the row's resumable QC second attempt, oldest first.
 

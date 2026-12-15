@@ -102,6 +102,7 @@ from extract_llm_qc import (
     _prior_matches,
     _protected_prior_current,
     _thin_retry_content,
+    cloud_backlog_attempt_closed_for_row,
 )
 from extract_llm_selection import (
     _CloudSelectionIncomplete,
@@ -779,7 +780,16 @@ class _ExtractPass:
                     self._owner_call(lambda: _close_cloud_attempt(
                         self.ledger, r, superseded_local=True))
                 unresolved = getattr(provider, 'unresolved', provider.possibly_sent)
-                if self.cloud_only or unresolved or (str(error) == "cloud_send_blocked" and (saved or chunks_out)):
+                attempt_closed = (
+                    not self.cloud_only and not unresolved and not r.get("qc_cloud")
+                    and str(error) == "cloud_send_blocked" and not replaced
+                    and bool(saved or chunks_out)
+                    and self._owner_call(
+                        lambda: cloud_backlog_attempt_closed_for_row(self.ledger.db, r))
+                )
+                if (self.cloud_only or unresolved
+                        or (str(error) == "cloud_send_blocked" and not replaced
+                            and not attempt_closed and (saved or chunks_out))):
                     _CALL_NOTES.defer_reason = "cloud_unit_unresolved" if unresolved else "cloud_fallback"
                     return _DEFERRED
                 if str(error) == "cloud_unit_changed" and r.get("_cloud_owned"):
