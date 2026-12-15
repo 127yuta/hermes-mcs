@@ -300,6 +300,11 @@ def test_resident_arguments_come_from_the_saved_settings(tmp_path):
         view = mcs_local_chat.resident_argv({"remote_access": {"tailnet_host": HOST, "viewer": audience}}, tmp_path)
         assert "--read-only" in view and ("--my-devices" in view) == (audience == "personal")
         assert not {"--cmd-int", "--command-inbox", "--live-ledger", "--route-settings"}.intersection(view)
+    # Direct HTTPS verifies each connection's account itself: the owner's devices get the writable workspace.
+    direct = mcs_local_chat.resident_argv(
+        {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": "f" * 64}}, tmp_path)
+    assert direct == argv[:-2] + ["--my-devices", "--homecare-module", "pharmacy"]
+    assert "--read-only" not in direct
     routed = mcs_local_chat.resident_argv(
         {"remote_access": {"tailnet_host": HOST, "port": 9000, "route_settings": "/private/route.json"}}, tmp_path)
     assert "--port" not in routed and routed[-2:] == ["--route-settings", "/private/route.json"]

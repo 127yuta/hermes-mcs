@@ -43,9 +43,11 @@ def overview(cfg: dict, mode: str | None = None) -> list[str]:
     lines = ["\nアカウント初期設定の分岐:"]
     selected = mode or branch(cfg or {})
     steps = flow_lines(selected)
-    if selected == "local-staff" and (remote_access(cfg) or {}).get("viewer") == "personal":
+    remote = remote_access(cfg) or {}
+    if selected == "local-staff" and remote.get("viewer") == "personal":
         steps = [steps[0], "このMacのTailscaleアカウントで固定URLを確認する",
-                 "自分のブラウザごとに職員として登録し、閲覧専用で開く"]
+                 "自分のブラウザごとに職員として登録し、" + ("閲覧と訪問台帳の編集に使う" if remote.get("https_identity")
+                                                       else "閲覧専用で開く")]
     lines += [f"  {index}. {line}" for index, line in enumerate(steps, 1)]
     guidance = stamp_actor_guidance(cfg)
     if guidance is not None:
@@ -122,7 +124,8 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
         return 1
 
     if remote_access(current).get("viewer") == "personal":
-        out("個人用の閲覧画面です。ほかの職員の登録リンクは発行しません。")
+        out(("個人用の画面です（閲覧と訪問台帳の編集ができます）。" if remote_access(current).get("https_identity")
+             else "個人用の閲覧画面です。") + "ほかの職員の登録リンクは発行しません。")
         out("このMacで登録するには mcs setup remote-enroll --me --open を実行してください。")
         out("自分のiPhoneを追加するには mcs setup remote-enroll --me --qr を使います。")
         return mcs_result

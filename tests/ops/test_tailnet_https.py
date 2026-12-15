@@ -1,6 +1,7 @@
 """Synthetic contracts for the opt-in macOS transport. No Tailscale, DNS, non-loopback traffic or staff data."""
 from dataclasses import replace
 from email.message import Message
+import io
 import json
 import socket
 import sys
@@ -122,6 +123,75 @@ def test_direct_authentication_refuses_headers_wrong_origin_or_unverified_socket
     assert status(login=None, host=HOST, path="/mcs-setup-probe/personal-https") == (403, chat.UNREGISTERED)
 
 
+def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_header(monkeypatch):
+    """A writable personal workspace still refuses every write without the pinned account, a session and CSRF."""
+    server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity, viewer_login=LOGIN,
+                             read_only=False, access_log_dir=None, csrf="synthetic-csrf")
+    sessions = {"synthetic-session": {"staff_id": 7, "name": "合成 職員"}}
+    monkeypatch.setattr(chat.hc, "session_user", lambda _server, token, _login: sessions.get(token))
+    written = []
+    monkeypatch.setattr(chat.hc, "handle", lambda handler, method, route, query=None, body=None:
+                        written.append((method, route, body)) or handler._send(200))
+    authority = f"{HOST}:8443"
+    body = json.dumps({"actor": 99, "note": "合成"}).encode()
+
+    def post(login=LOGIN, origin="https://" + authority, cookie="synthetic-session", csrf="synthetic-csrf",
+             path="/api/hc/visit.create"):
+        req = chat.ChatHandler.__new__(chat.ChatHandler)
+        req.server, req.path, req.headers = server, path, Message()
+        req.verified_login, req.serve_peer = login, False
+        req.rfile = io.BytesIO(body)
+        for name, value in (("Host", authority), ("Origin", origin), ("Sec-Fetch-Site", "same-origin"),
+                            ("Cookie", f"{chat.hc.SESSION_COOKIE}={cookie}" if cookie else None),
+                            ("Content-Type", "application/json"), ("Content-Length", str(len(body))),
+                            ("X-MCS-CSRF", csrf)):
+            if value is not None:
+                req.headers[name] = value
+        sent = []
+        req._send = lambda *args: sent.append(args)
+        req.do_POST()
+        return sent[0][0]
+
+    assert post(login=None) == 403             # the private socket or an unverified TCP peer
+    assert post(login="other@example.invalid") == 403   # another Tailscale account
+    assert post(cookie=None) == 403             # no staff session
+    assert post(cookie="revoked") == 403
+    assert post(csrf=None) == 403 and post(csrf="other") == 403
+    assert post(origin=None) == 403 and post(origin="https://" + HOST) == 403
+    assert written == []
+    assert post() == 200
+    # Who writes is the session's staff member, never what the page sends.
+    assert written == [("POST", "visit.create", {"actor": 7, "note": "合成"})]
+
+
+def test_writable_personal_https_keeps_the_setup_probe_and_the_code_entry(monkeypatch):
+    server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity, viewer_login=LOGIN,
+                             read_only=False, access_log_dir=None)
+    monkeypatch.setattr(chat.hc, "session_user", lambda *a: None)
+
+    def get(path, login=LOGIN, host=f"{HOST}:8443"):
+        req = chat.ChatHandler.__new__(chat.ChatHandler)
+        req.server, req.path, req.headers = server, path, Message()
+        req.verified_login, req.serve_peer = login, False
+        req.headers["Host"] = host
+        sent = []
+        req._send = lambda *args: sent.append(args)
+        req.do_GET()
+        return sent[0][:2]
+
+    assert get("/mcs-setup-probe/personal-https", login=None, host=HOST) == (403, chat.UNREGISTERED)
+    assert get("/mcs-setup-probe/personal", login=None, host=HOST) == (403, b"")
+    assert get("/") == (403, chat.ENROLL_PAGE)
+    assert get("/api/patients") == (403, chat.UNREGISTERED)
+
+
+def test_my_devices_without_direct_tls_stays_read_only():
+    with pytest.raises(ValueError):
+        chat.ChatServer("unused.db", None, tailnet_host=HOST, viewer_login=LOGIN)
+    with pytest.raises(SystemExit):
+        chat.main(["--snapshot", "unused.db", "--all-patients", "--tailnet-host", HOST, "--my-devices"])
+
+
 def test_direct_tls_never_bypasses_personal_mode_or_serves_other_apps(monkeypatch):
     server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=True, viewer_login=LOGIN)
     monkeypatch.setattr(tls, "certificate", lambda *a: pytest.fail("no request for a certificate"))
@@ -133,8 +203,14 @@ def test_direct_tls_never_bypasses_personal_mode_or_serves_other_apps(monkeypatc
     with pytest.raises(ValueError):
         tls.Gateway("stub", server, replace(LOCAL, node_id="another"), None)
     server.read_only = False
-    with pytest.raises(ValueError):
-        tls.Gateway("stub", server, LOCAL, None)
+    for login in (None, "other@example.invalid"):
+        server.viewer_login = login
+        with pytest.raises(ValueError):
+            tls.Gateway("stub", server, LOCAL, None)
+    # The owner's writable workspace is served: the pinned account, not read-only mode, is the boundary.
+    server.viewer_login = LOGIN
+    monkeypatch.setattr(tls, "certificate", lambda *a: "synthetic-context")
+    assert tls.Gateway("stub", server, LOCAL, None).context == "synthetic-context"
 
 
 def test_dns_may_offer_one_family_but_never_an_alternative_target(monkeypatch):

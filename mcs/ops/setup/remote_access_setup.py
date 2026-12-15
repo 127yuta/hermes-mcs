@@ -393,7 +393,7 @@ def _publish(cli, host, target, legacy):
     published = _serve(cli, target) if state == "free" else True
     if published is None:
         print("このMacのTailscaleアプリはUnix socketへの転送に対応していません。"
-              "自分の端末で閲覧だけを行う場合は mcs setup remote --tailnet-https を使えます。"
+              "自分の端末だけで使う場合は mcs setup remote --tailnet-https を使えます。"
               "職員で共有する場合は、Unix socketに対応するTailscaleが必要です。")
         return 1
     if not published:
@@ -507,7 +507,10 @@ def command(args, *, services) -> int:
     print(f"固定URL　{_bookmark(host, local.identity if direct else None)}")
     print("URLの再表示は mcs setup remote --url で行えます。")
     if viewer == "personal":
-        print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧できます。")
+        if direct:
+            print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧と訪問台帳の編集を行えます。")
+        else:
+            print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧できます。職員認証後も閲覧専用です。")
         print("iPhoneで開くには、このMacで mcs setup remote-enroll --me --qr を実行します。")
         print("ほかのMacは mcs setup remote-enroll --me で、端末ごとの登録リンクを発行します。")
         print("同じ職員で複数の端末を使えます。1台目の登録後に、端末・ブラウザごとに新しいコードを発行してください。")
@@ -640,9 +643,9 @@ def add_parser(sub, services) -> None:
     p.add_argument("--route-settings", help="訪問ルートの設定ファイル（所有者だけが読めるJSON）")
     p.add_argument("--read-only", action="store_true", help="職員認証でMCSの保存済み情報だけを閲覧できます")
     p.add_argument("--my-devices", action="store_true",
-                   help="このMacと同じTailscaleアカウントの端末に絞り、閲覧専用にします")
+                   help="このMacと同じTailscaleアカウントの端末に絞ります。--tailnet-https を使わない場合は閲覧専用です")
     p.add_argument("--tailnet-https", action="store_true",
-                   help=f"このMacのTailscale専用IPでHTTPS（{TAILNET_HTTPS_PORT}番）を有効にします。自分の端末での閲覧専用です。"
+                   help=f"このMacのTailscale専用IPでHTTPS（{TAILNET_HTTPS_PORT}番）を有効にします。自分の端末から閲覧と訪問台帳の編集ができます。"
                         "証明書の発行時に端末名とtailnetのDNS名が公開されます")
     action = p.add_mutually_exclusive_group()
     action.add_argument("--url", action="store_true", help="公開範囲と常駐画面を確認し、固定URLを表示します")

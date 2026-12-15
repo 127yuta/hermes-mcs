@@ -1,4 +1,4 @@
-"""Serve only the pinned, read-only personal workspace on the Mac's Tailscale addresses over TLS."""
+"""Serve only the pinned personal workspace on the Mac's Tailscale addresses over TLS."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -92,7 +92,8 @@ class Gateway:
     """One identity and certificate for both families. The peer is looked up on every connection."""
 
     def __init__(self, cli, workspace, local, handler):
-        if (not workspace.read_only or not local or not workspace.https_identity
+        # The owner's own devices may write here: every connection is matched to the pinned account below.
+        if (not local or not workspace.https_identity
                 or workspace.https_identity != local.identity or workspace.tailnet_host != local.host
                 or workspace.viewer_login != local.login or not dedicated(cli)):
             raise ValueError("unavailable_personal_https")
