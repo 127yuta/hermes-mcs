@@ -103,7 +103,7 @@ def _priority_selection(prs: list[dict]) -> tuple[list[dict], bool]:
     releases = []
     for pr in ready:
         labels = _label_names(pr)
-        if "full-ci" not in labels:
+        if not {"release", "full-ci"} <= labels:
             continue
         versions = [tuple(map(int, match.groups())) for label in labels
                     if (match := RELEASE_VERSION.fullmatch(label))]

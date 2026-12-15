@@ -92,7 +92,7 @@ def test_main_sync_without_priority_does_not_write_or_start_ci():
 
 def _release(number, *labels):
     pr = _pr(number, priority=False)
-    pr["labels"] = [{"name": name} for name in ("full-ci", *labels)]
+    pr["labels"] = [{"name": name} for name in ("release", "full-ci", *labels)]
     return pr
 
 
@@ -103,6 +103,18 @@ def test_auto_priority_uses_numeric_oldest_unique_stable_version():
     assert fake.writes[0] == ("POST", f"repos/{REPO}/issues/4/labels",
                               ("-f", "labels[]=main-sync:priority"))
     assert [p for m, p, _ in fake.writes if m == "PUT"] == [f"repos/{REPO}/pulls/4/update-branch"]
+
+
+def test_auto_priority_excludes_ordinary_pr_even_when_its_version_is_older():
+    ordinary = _release(1, "v1.5.0")
+    ordinary["labels"] = [label for label in ordinary["labels"] if label["name"] != "release"]
+    fake = FakeGitHub([ordinary, _release(2, "v1.6.0")])
+    assert _run(fake) == 0
+    assert [p for _, p, _ in fake.writes if p.endswith("/labels")] == [f"repos/{REPO}/issues/2/labels"]
+    assert [p for m, p, _ in fake.writes if m == "PUT"] == [f"repos/{REPO}/pulls/2/update-branch"]
+    no_release = FakeGitHub([ordinary])
+    assert _run(no_release) == 0
+    assert not no_release.writes
 
 
 def test_explicit_priority_prevents_auto_labeling():
