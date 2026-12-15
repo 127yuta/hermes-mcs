@@ -339,14 +339,18 @@ def source_facts(source, items, *, workday_id, discovery, found_at, offset=0, ch
 
 
 def validated_source_facts(source, facts):
-    if not source_usable(source) or not isinstance(facts, list):
+    # A length-only source is enough for planning, never for checking quotes.
+    if not isinstance(source.get("body_text"), str) or not source_usable(source) or not isinstance(facts, list):
         return []
     valid = []
     body = source["body_text"]
     for fact in facts:
         if not isinstance(fact, dict):
             continue
-        if any(fact.get(k) != source.get(k) for k in ("project_id", "message_id", "content_hash", "source")):
+        if any(type(fact.get(k)) is not type(source.get(k)) or fact.get(k) != source.get(k)
+               for k in ("project_id", "message_id", "content_hash", "source")):
+            continue
+        if type(fact.get("source_key")) is not type(source_key(source)):
             continue
         span = fact.get("evidence_span")
         if (not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)
