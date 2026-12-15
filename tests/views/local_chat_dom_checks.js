@@ -1266,6 +1266,65 @@ async function checkRouteStaffRace() {
 }
 
 // ---------- Day screen: staff events, failed rounds, saved warnings and the print list (schedule.js and homecare.js) ----------
+async function checkVisitMove() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  run('hc.actor = 1; hc.staff = [{staff_id: 1, name: "合成 一", active: true}]');
+  const visit = {visit_id: 11, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
+    staff_id: 9, staff_name: "合成 旧担当", start_time: "13:00", version: 2, status: "planned", kind: "visit"};
+  const wrap = () => run("visitMoveWrap")(visit, () => {});
+  const checks = [], writes = [];
+  let stale = false, back = true, unknown = false;
+  sandbox.api = async (path, query) => {
+    assert.equal(path, "hc/visit-move-preview");
+    checks.push(query);
+    return {preview: {...visit, version: stale ? 3 : 2, start_time: query.start_time === "none" ? null : query.start_time,
+      staff_id: query.staff_id === "none" ? null : query.staff_id}, warnings: [{code: "outside_working_hours", label: "稼働の時間帯の外です"}]};
+  };
+  sandbox.reviewAction = async ({collect, controls}) => {
+    if (!collect) {
+      assert.match(content(controls[0]), /稼働の時間帯の外です/);
+      if (back) {back = false; return null;}
+      return true;
+    }
+    const box = controls[0], staff = box.querySelector("select"), time = box.querySelector('[name="start_time"]');
+    if (back) {
+      assert.equal(staff.value, "9", "the current assignee remains selected even if absent from the active list");
+      assert.equal(collect(), null, "an unchanged visit cannot be saved");
+      time.value = ""; staff.value = "";
+    } else {
+      if (checks.length === 1) assert.equal(time.value, "", "returning from the review retains the edit");
+      time.value = "08:00"; staff.value = "1";
+    }
+    return collect();
+  };
+  sandbox.hcPost = async (op, body) => {
+    writes.push({op, body});
+    if (unknown) throw Object.assign(new Error("結果不明"), {code: "outcome_unknown"});
+    return {record: body.values, warnings: []};
+  };
+  try {
+    await button(wrap(), "変更").onclick();
+    assert.equal(checks[0].staff_id, "none"); assert.equal(checks[0].start_time, "none");
+    assert.equal(checks.length, 2, "the corrected appointment needs a fresh preview");
+    assert.equal(writes.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[0])), {op: "visit.update", body: {id: 11, expected_version: 2,
+      values: {visit_date: "2026-12-04", staff_id: 1, start_time: "08:00"}}});
+    stale = true;
+    const conflict = wrap();
+    await button(conflict, "変更").onclick();
+    assert.equal(writes.length, 1);
+    assert.ok(button(conflict, "変更").disabled && button(conflict, "予定を読み直す"));
+    stale = false; unknown = true;
+    const lost = wrap();
+    await button(lost, "変更").onclick(); await button(lost, "変更").onclick();
+    assert.equal(writes.length, 2, "no automatic retry after an unknown write");
+    assert.ok(button(lost, "予定を読み直す"));
+  } finally {
+    Object.assign(sandbox, previous);
+    run("hc.notice = null");
+  }
+}
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
@@ -2788,7 +2847,7 @@ async function checkRoundFailures() {
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
   overlay.remove();
 }
-async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
+async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkVisitMove(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();

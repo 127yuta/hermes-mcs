@@ -88,19 +88,25 @@ const WARNING_TEXT = {
   visit_overlap: row => `${row.start_time || "時刻未定"}の訪問（${row.title}・${row.label}）と重なります`,
   staff_unavailable: row => `担当職員に「${row.title}」（${row.label}）が入っています`,
   patient_has_visit: row => `${row.patient_name}には、この日にほかの訪問も登録されています`};
+function visitWarning(row) {
+  if (Object.hasOwn(WARNING_TEXT, row.code)) return WARNING_TEXT[row.code](row);
+  if (row.code === "over_daily_target") return `1日の目安${row.target}件に対し、予定が${row.count}件あります`;
+  return row.label;
+}
 function warningText(record, warnings) {
   const day = record?.visit_date || record?.event_date || record?.round_date;
-  const parts = warnings.filter(row => WARNING_TEXT[row.code]).map(row => WARNING_TEXT[row.code](row));
+  const parts = warnings.map(visitWarning).filter(Boolean);
   return parts.length ? `${day ? dayLabel(day) + "の予定を" : ""}保存しました。${parts.join("。")}。時間を確かめてください。` : null;
 }
 function noticeBar() {
   const box = el("div", null, "hc-notice state-note"), close = el("button", "閉じる", "text-button"); close.type = "button";
+  box.dataset.tone = hc.notice.tone;
   box.setAttribute("role", "status"); close.onclick = () => {hc.notice = null; box.remove();};
-  box.append(el("span", hc.notice), close);
+  box.append(el("span", hc.notice.text), close);
   return box;
 }
-function showNotice(text) {
-  hc.notice = text;
+function showNotice(text, tone = "warn") {
+  hc.notice = text ? {text, tone} : null;
   hc.page?.querySelector(".hc-notice")?.remove();
   if (text) hc.page?.prepend(noticeBar());
 }
@@ -169,7 +175,12 @@ function field([key, label, type, option], value, form) {
   let input;
   if (type === "staff") {
     input = el("select"); input.append(el("option", "未定")); input.firstChild.value = "";
-    for (const person of hc.staff.filter(s => s.active || s.staff_id === value)) {const node = el("option", person.name); node.value = String(person.staff_id); input.append(node);}
+    for (const person of hc.staff.filter(s => s.active || s.staff_id === value)) {
+      input.append(el("option", person.active ? person.name : `${person.name}（非稼働）`, "", {value: String(person.staff_id)}));
+    }
+    if (value != null && !hc.staff.some(person => person.staff_id === value)) {
+      input.append(el("option", `職員 ${value}（現在の担当）`, "", {value: String(value)}));
+    }
     input.value = value == null ? "" : String(value);
   } else if (type === "select") {
     input = el("select");

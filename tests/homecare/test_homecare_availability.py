@@ -91,6 +91,29 @@ def test_weekdays_and_clock_times_are_checked_as_a_whole(db, world, values, fiel
     assert error.value.fields == [field]
 
 
+def test_move_checks_the_destination_load_before_writing_once(db, world):
+    import homecare_api
+    actor, pid = world
+    with homecare_store.transaction(db):
+        availability.set_tx(db, actor, {**availability.DEFAULTS, "daily_target": 1},
+                            expected_version=0, actor=actor)
+    day = datetime.date.today() + datetime.timedelta(days=7)
+    original, target = day.isoformat(), (day + datetime.timedelta(days=1)).isoformat()
+    for when in (target, original):
+        visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor,
+                                                      "kind": "pharmacy.home_visit", "visit_date": when,
+                                                      "start_time": "11:00"}, actor=actor)
+
+    def load(date):
+        answer = homecare_api.read(db, "visit-move-preview", {"id": str(visit["visit_id"]), "visit_date": date},
+                                   registry=REGISTRY, mcs_patients=[])
+        return [w["count"] for w in answer["warnings"] if w["code"] == "over_daily_target"]
+
+    assert load(original) == []
+    assert load(target) == [2]
+    assert homecare_visits.visit(db, visit["visit_id"])["version"] == visit["version"]
+
+
 def test_writing_availability_needs_an_active_actor(db, world):
     actor, _ = world
     with pytest.raises(ValueError, match="actor_required"):
@@ -121,6 +144,16 @@ def test_visit_move_preview_reads_warnings_without_writing(db, world):
     answer = homecare_api.read(db, "visit-move-preview", {"id": str(created["visit_id"])},
                                registry=REGISTRY, mcs_patients=[])
     assert "outside_working_day" not in [w["code"] for w in answer["warnings"]]
+    assert answer["preview"]["start_time"] == "10:00"
+    assert answer["preview"]["staff_id"] == actor
+    # The real HTTP route drops empty query values. A cleared time and staff are explicit.
+    cleared = homecare_api.read(db, "visit-move-preview",
+                                {"id": str(created["visit_id"]), "visit_date": tuesday.isoformat(),
+                                 "staff_id": "none", "start_time": "none"},
+                                registry=REGISTRY, mcs_patients=[])
+    assert cleared["preview"] == {"visit_id": created["visit_id"], "patient_id": pid, "version": created["version"],
+                                  "visit_date": tuesday.isoformat(), "staff_id": None, "start_time": None}
+    assert "outside_working_day" not in [w["code"] for w in cleared["warnings"]]
 
     # 担当なし（空）で確かめると元の担当の稼働は警告に出ない — 担当を外す移動の確認は担当なしで判定する
     answer = homecare_api.read(db, "visit-move-preview",

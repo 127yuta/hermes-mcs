@@ -267,77 +267,157 @@ function roundInScope(round) {
   if (hc.scope.startsWith("unit:")) return Number(round.unit_id) === Number(hc.scope.slice(5));
   return round.visits.length > 0;
 }
-// 予定の移動（#694）: 空きの検索と警告の読取りを確かめてから、版つきで書き込む
-function visitMoveWrap(visit, reload) {
-  const wrap = el("div", null, "visit-wrap");
-  wrap.append(visitCard(visit));
-  if (visit.status !== "planned") return wrap;
-  const toggle = el("button", "移す", "text-button visit-move-toggle"); toggle.type = "button";
-  const formBox = el("div", null, "visit-move"); formBox.hidden = true;
-  toggle.onclick = event => {event.stopPropagation(); formBox.hidden = !formBox.hidden;};
-  wrap.append(toggle, formBox);
-  const dayInput = el("input"); dayInput.type = "date"; dayInput.value = visit.visit_date;
-  const timeInput = el("input"); timeInput.type = "time"; timeInput.value = visit.start_time || "";
-  const staffPick = el("select");
-  const none = el("option", "（担当なし）"); none.value = ""; staffPick.append(none);
-  for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); staffPick.append(node);}
-  if (visit.staff_id && !hc.staff.some(s => s.active && String(s.staff_id) === String(visit.staff_id))) {
-    // 非稼働の職員が現在の担当でも、日付だけの移動で担当が消えないよう選択肢に残す
-    const held = hc.staff.find(s => String(s.staff_id) === String(visit.staff_id));
-    const node = el("option", held ? `${held.name}（非稼働）` : `職員 ${visit.staff_id}`);
-    node.value = String(visit.staff_id);
-    staffPick.append(node);
-  }
-  if (visit.staff_id) staffPick.value = String(visit.staff_id);
-  const slotsButton = el("button", "空きを検索", "btn"); slotsButton.type = "button";
-  const checkButton = el("button", "警告を確かめる", "btn"); checkButton.type = "button";
-  const moveButton = el("button", "この先に移す", "btn primary"); moveButton.type = "button"; moveButton.disabled = true;
-  const state = el("span", "", "hc-quiet");
-  const slotsBox = el("div", null, "visit-move-slots");
-  const warningsBox = el("div", null);
-  slotsButton.onclick = async () => {
-    state.textContent = "";
-    const data = await api("hc/free-slots", {day: dayInput.value, minutes: 60, kind: visit.kind}).catch(() => null);
-    if (!data) {state.textContent = "空きを読み込めませんでした。"; return;}
-    const buttons = [];
-    for (const [staffId, windows] of Object.entries((data.slots && data.slots.staff) || {})) {
-      const person = hc.staff.find(s => String(s.staff_id) === String(staffId));
-      for (const window of windows) {
-        const pick = el("button", `${person ? person.name : staffId} ${window.start}〜`, "btn"); pick.type = "button";
-        pick.onclick = () => {staffPick.value = String(staffId); timeInput.value = window.start; state.textContent = "";};
-        buttons.push(pick);
-      }
-    }
-    slotsBox.replaceChildren(...(buttons.length ? buttons : [el("span", "入る時間帯はありませんでした。", "hc-quiet")]));
+// A preview describes the proposed appointment only. Lookups never update the visit.
+const moveFields = [["visit_date", "変更後の日付（必須）", "date"], ["start_time", "開始時刻", "time"], ["staff_id", "担当", "staff"]];
+const moveValues = box => {
+  const values = formValues(box, moveFields);
+  values.start_time ||= null;
+  return values;
+};
+const sameMove = (a, b) => moveFields.every(([key]) => a[key] === b[key]);
+const assignedName = id => !id ? "未定" : hc.staff.find(person => person.staff_id === id)?.name || `職員 ${id}`;
+const moveWhen = data => `${longDay(data.visit_date)} ${data.start_time || "時刻未定"}`;
+
+function moveEditor(visit) {
+  const box = el("div", null, "visit-move");
+  for (const spec of moveFields) box.append(field(spec, visit[spec[0]], `move-${visit.visit_id}`));
+  const date = box.querySelector('[name="visit_date"]'), time = box.querySelector('[name="start_time"]');
+  const staff = box.querySelector("select");
+  date.required = true;
+  const search = el("button", "空き時間を探す", "button", {type: "button"});
+  const status = el("p", null, "hc-quiet", {role: "status"}), slots = el("div", null, "visit-move-slots");
+  const tools = el("div", null, "visit-slot-tools", search,
+    el("p", "1件60分として空きを調べます。移動時間は含みません。時刻は空欄で未定にできます。", "hc-quiet"));
+  box.append(tools, status, slots);
+  let request = 0;
+  date.oninput = () => {request++; slots.replaceChildren(); search.disabled = false; status.textContent = "";};
+  const choose = (person, slot) => {
+    const pick = el("button", `${person.name}　${slot.start}〜${slot.end}`, "button", {type: "button"});
+    pick.onclick = () => {
+      if (date.value !== slot.date) return;
+      staff.value = String(person.staff_id);
+      time.value = slot.start;
+      status.textContent = `${person.name}の空き時間から、開始時刻を${slot.start}にしました。`;
+      time.focus();
+    };
+    return pick;
   };
-  checkButton.onclick = async () => {
-    state.textContent = "";
-    const data = await api("hc/visit-move-preview", {id: visit.visit_id, visit_date: dayInput.value,
-      staff_id: staffPick.value, start_time: timeInput.value}).catch(() => null);
-    if (!data) {state.textContent = "警告を読み込めませんでした。"; return;}
-    const notes = (data.warnings || []).map(w => el("p", w.label || w.code, "hc-caution"));
-    warningsBox.replaceChildren(...(notes.length ? notes : [el("p", "警告はありません。", "hc-quiet")]));
-    moveButton.disabled = false;
-  };
-  moveButton.onclick = async () => {
-    moveButton.disabled = true;
+  search.onclick = async () => {
+    if (search.disabled || !date.reportValidity()) return;
+    const turn = ++request, day = date.value;
+    const current = () => turn === request && box.isConnected && date.value === day;
+    search.disabled = true;
+    slots.replaceChildren();
+    status.textContent = "空き時間を調べています…";
     try {
-      const answer = await hcPost("visit.update", {id: visit.visit_id, expected_version: visit.version,
-        values: {visit_date: dayInput.value, start_time: timeInput.value || null, staff_id: staffPick.value ? Number(staffPick.value) : null}});
-      state.textContent = "移しました。";
-      const notes = (answer.warnings || []).map(w => el("p", w.label || w.code, "hc-caution"));
-      if (notes.length) warningsBox.replaceChildren(...notes);
-      setTimeout(() => reload(), 600);
-    } catch (error) {
-      state.textContent = error.code === "version_conflict"
-        ? "先に変わりました。面を読み直して、もう一度確かめてください。"
-        : error.message;
-      moveButton.disabled = false;
+      const response = await api("hc/free-slots", {day, minutes: 60, kind: visit.kind});
+      if (!current()) return;
+      if (response.slots.day !== day || response.slots.minutes !== 60) throw new Error("snapshot_changed");
+      const choices = [];
+      for (const [key, windows] of Object.entries(response.slots.staff)) {
+        const person = hc.staff.find(row => row.active && String(row.staff_id) === key);
+        if (!person) continue;
+        for (const slot of windows) if (slot.date === day) choices.push(choose(person, slot));
+      }
+      status.textContent = choices.length ? `${choices.length}件の候補があります。選ぶと開始時刻と担当が入ります。` : "この日に60分以上の空きは見つかりませんでした。";
+      slots.replaceChildren(...choices);
+    } catch {
+      if (current()) status.textContent = "空き時間を取得できませんでした。日付を確認してもう一度お試しください。";
+    } finally {
+      if (turn === request) search.disabled = false;
     }
   };
-  formBox.append(el("div", null, "hc-inline", dayInput, timeInput, staffPick),
-                 el("div", null, "hc-actions", slotsButton, checkButton, moveButton),
-                 slotsBox, warningsBox, el("div", null, "hc-inline", state));
+  return {box, collect() {
+    const values = moveValues(box);
+    if (!sameMove(values, visit)) {
+      request++; search.disabled = false; slots.replaceChildren(); status.textContent = "";
+      return values;
+    }
+    status.textContent = "日付、開始時刻、担当のいずれかを変更してください。";
+    date.focus();
+    return null;
+  }};
+}
+
+function visitReview(visit, values, warnings) {
+  const fields = [["患者", `${visit.patient_name}（台帳ID ${visit.patient_id}）`], ["変更前", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`],
+    ["変更後", `${moveWhen(values)}　担当 ${assignedName(values.staff_id)}`]];
+  const controls = [];
+  if (visit.round_id) controls.push(el("p", "この訪問は施設の巡回から外れます。", "state-note"));
+  if (warnings.length) {
+    const list = el("ul", null, "move-warnings");
+    for (const row of warnings) list.append(el("li", visitWarning(row) || "内容を特定できない注意事項があります。予定表を確認してください。"));
+    controls.push(list);
+  } else controls.push(el("p", "職員の会議・稼働条件、患者の希望に関する警告はありません。", "hc-quiet"));
+  controls.push(el("p", "ほかの訪問との重なりや移動時間は、予定表で確認してください。", "hc-quiet"));
+  return reviewAction({title: "訪問予定を変更しますか", fields, controls, accept: "変更を保存"});
+}
+
+async function changeVisit(visit, button, status, reload) {
+  if (button.disabled) return;
+  if (!hc.actor) {
+    status.textContent = HC_ERRORS.actor_required;
+    $("hc-actor").focus();
+    return;
+  }
+  const {box, collect} = moveEditor(visit);
+  const actor = hc.actor, current = () => button.isConnected && actor === hc.actor;
+  button.disabled = true;
+  let locked = false;
+  try {
+    while (current()) {
+      status.textContent = "";
+      const values = await reviewAction({title: "訪問予定を変更", fields: [
+        ["患者", `${visit.patient_name}（台帳ID ${visit.patient_id}）`],
+        ["現在の予定", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`]],
+        controls: [box], accept: "変更内容を確認", collect});
+      if (!values || !current()) return;
+      status.textContent = "変更後の予定を確認しています…";
+      const {preview, warnings} = await api("hc/visit-move-preview", {id: visit.visit_id,
+        visit_date: values.visit_date, staff_id: values.staff_id ?? "none", start_time: values.start_time ?? "none"});
+      if (!current()) return;
+      if (!preview || preview.visit_id !== visit.visit_id || preview.patient_id !== visit.patient_id
+          || preview.version !== visit.version || !sameMove(preview, values) || !Array.isArray(warnings)) {
+        throw Object.assign(new Error(HC_ERRORS.version_conflict), {code: "version_conflict"});
+      }
+      const accepted = await visitReview(visit, values, warnings);
+      if (!current()) return;
+      if (!accepted) continue;
+      status.textContent = "変更を保存しています…";
+      const response = await hcPost("visit.update", {id: visit.visit_id, expected_version: preview.version, values}, {quiet: true});
+      locked = true;
+      if (!current()) return;
+      const note = warningText(response.record, response.warnings || []);
+      showNotice(note || `訪問予定を変更しました。${moveWhen(values)}　担当 ${assignedName(values.staff_id)}`, note ? "warn" : "done");
+      await refreshAfterWrite(reload);
+      return;
+    }
+  } catch (error) {
+    if (!current()) return;
+    locked = error.code === "outcome_unknown" || error.code === "version_conflict";
+    status.textContent = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。最新の予定を読み直してください。" : error.message;
+    if (locked) status.append(el("button", "予定を読み直す", "text-button", {type: "button", onclick: reload}));
+  } finally {
+    button.disabled = locked;
+    if (button.isConnected && actor !== hc.actor) {
+      status.textContent = locked ? "操作者が変わりました。予定を更新して結果を確認してください。" :
+        "操作者が変わったため、変更を中止しました。もう一度確認してください。";
+    }
+    if (button.isConnected && document.activeElement === document.body) {
+      if (locked) status.querySelector("button")?.focus();
+      else button.focus();
+    }
+  }
+}
+function visitMoveWrap(visit, reload) {
+  const wrap = el("div", null, "visit-wrap", visitCard(visit));
+  if (visit.status !== "planned" || hc.readOnly) return wrap;
+  const button = el("button", "変更", "button visit-move-toggle", {type: "button"});
+  button.setAttribute("aria-label", `変更（${visit.patient_name}の訪問日時・担当）`);
+  button.setAttribute("aria-haspopup", "dialog");
+  const status = el("div", null, "visit-result", {role: "status"});
+  button.onclick = () => changeVisit(visit, button, status, reload);
+  wrap.append(button, status);
   return wrap;
 }
 // 時間の軸（#694）: 30分刻みの表に職員ごとの列。時刻のない予定は下の行にまとめる

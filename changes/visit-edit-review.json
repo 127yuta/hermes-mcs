@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "訪問日時や担当を変更する前に、患者と変更前後の予定を確認できます",
+  "summary": "時刻と担当を未定にする場合も、変更後の条件で警告を確かめられます。確認後の修正は再確認し、別の職員による更新や通信断では再送を止めます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "空き時間の候補には担当と開始・終了時刻を表示します。所要時間は従来どおり1件60分と見積もり、移動時間を含みません。",
+    "別の日や担当に移す場合は、移動後の件数で1日の目安を超えるかを表示します。",
+    "予定の変更には、従来の職員・資格・版の確認が適用されます。記録方法、通知、既読化は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/schedule.js",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_availability.py",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/homecare/test_homecare_availability.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

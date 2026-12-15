@@ -239,11 +239,17 @@ def _read_visit_move_preview(db, params, ctx):
     start_time = params.get("start_time")
     if start_time in (None, ""):
         start_time = row["start_time"]
+    elif start_time == "none":
+        # The HTTP query drops empty values. An explicit clearing must differ from omission.
+        start_time = None
     elif not records.clock_time(start_time):
         raise ValueError("bad_request")
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
-    return {"warnings": _event_warnings(db, ctx.registry, hypothetical)
-            + homecare_availability.warnings_for_visit(db, hypothetical)
+    moving_in = (row["visit_date"], row["staff_id"]) != (day, staff)
+    return {"preview": {key: hypothetical[key] for key in
+                        ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
+            "warnings": _event_warnings(db, ctx.registry, hypothetical)
+            + homecare_availability.warnings_for_visit(db, hypothetical, moving_in=moving_in)
             + homecare_preferences.warnings_for_visit(db, hypothetical)}
 
 

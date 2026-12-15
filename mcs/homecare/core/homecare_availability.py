@@ -53,7 +53,7 @@ def set_tx(db, staff_id, values, *, expected_version, actor):
           {"weekdays": weekdays, "start_time": start, "end_time": end, "daily_target": target})
 
 
-def warnings_for_visit(db, visit):
+def warnings_for_visit(db, visit, *, moving_in=False):
     """Availability warnings for one planned visit: outside the member's working days or hours, or the day
     already carries more than the member's target. Never refuses a write; unassigned visits have none."""
     staff_id = visit.get("staff_id")
@@ -74,6 +74,9 @@ def warnings_for_visit(db, visit):
     rounds = db.execute(
         "SELECT count(*) AS n FROM visit_rounds WHERE staff_id=? AND round_date=? AND status='planned'",
         (staff_id, visit["visit_date"])).fetchone()["n"] if _has_rounds(db) else 0
+    # The preview still sees the old staff/day in storage. Saved visits already count themselves.
+    if moving_in:
+        count += 1
     # 施設の訪問は1ユニットを1件と数える（所有者の決定 2026-12-07）
     if count + rounds > availability["daily_target"]:
         out.append({"code": "over_daily_target", "label": "1日の目安の件数を超えています", "count": count + rounds,
