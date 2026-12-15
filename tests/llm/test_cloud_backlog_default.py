@@ -40,6 +40,33 @@ def test_backlog_end_and_spending_caps_decide_the_window(monkeypatch, route, key
     assert not cloud_policy.eligible(cfg, route, 2)                   # project scope still applies
 
 
+@pytest.mark.parametrize("route,key,window", ROUTES)
+def test_auto_with_one_provider_capped_keeps_the_default_closed_after_selection(route, key, window):
+    import cloud_budget_cli
+    one = {"daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+           "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+    every = {**one, "provider_budgets": {**one["provider_budgets"],
+                                         "openai": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+
+    def keys(name):
+        return True
+
+    def allow():
+        return {"state": "absent", "auto_enable": True}
+
+    for block, opened in ((one, False), (every, True), ({**one, "provider": "anthropic"}, True)):
+        cfg = _cfg(provider_order=["anthropic", "openai"], **block)
+        settings, errors, _held = cloud_policy.select_settings(cfg, keys, allow)
+        assert errors == [] and settings["provider"] == "anthropic"
+        # The raw config, the selected settings and their re-normalization agree.
+        assert window(cfg) is opened and window(settings) is opened
+        assert window(cloud_policy.cloud_config({"cloud_llm": settings})[0]) is opened
+        if route == "reextract":
+            assert cloud_policy.reextract_planned(settings) is opened
+        blockers = cloud_budget_cli._backlog_setting_blockers(settings, route, cfg)
+        assert ("spending_caps_missing" in blockers) is (not opened)
+
+
 @pytest.mark.parametrize("key", ["reextract_backlog_until", "semantic_backlog_until"])
 def test_the_shown_default_is_not_a_value_a_config_may_hold(key):
     settings = cloud_policy.cloud_config(_cfg(**CAPS))[0]

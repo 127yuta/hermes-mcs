@@ -11,19 +11,23 @@ import cloud_policy as policy
 import mcs_util
 
 
-def _backlog_setting_blockers(settings, route, cfg=None):
+def _backlog_setting_blockers(settings, route, cfg):
     """Report settings-only blockers, without claiming accounting or key availability.
 
-    ``cfg``, the whole config, names a semantic.judge=local that keeps semantic work local."""
+    ``cfg``, the whole config, tells an owner's stop from an omitted end that resolved
+    settings close for missing caps, and names a semantic.judge=local that keeps semantic
+    work local."""
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
-    if key in settings and settings[key] is None:
+    block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+    configured = isinstance(block, dict) and key in block
+    if configured and block[key] is None:
         return []  # explicitly stopped
     window = policy.semantic_backlog_window if route == "semantic_backlog" else policy.reextract_backlog_window
     reasons = [code for code, blocked in (
         ("cloud_mode_not_on", settings["mode"] != "on"),
         ("route_missing", route not in settings["routes"]),
         # An omitted end is open by default, closed only without spending caps.
-        ("window_ended" if key in settings else "spending_caps_missing", not window(settings)),
+        ("window_ended" if configured else "spending_caps_missing", not window(settings)),
         ("project_scope_empty", settings["project_ids"] == []),
         ("semantic_judge_local", route == "semantic_backlog" and policy.semantic_kept_local(cfg))) if blocked]
     reason = policy.setting_block_reason(settings)
@@ -237,7 +241,7 @@ def budget_command(args):
                       "period_start": settings["window_start"], "until": settings["until"],
                       **{key: policy.backlog_until(settings, key) for key in policy.BACKLOG_KEYS},
                       "provider_budgets": settings["provider_budgets"],
-                      "reextract_backlog_blockers": _backlog_setting_blockers(blocker_settings, "reextract"),
+                      "reextract_backlog_blockers": _backlog_setting_blockers(blocker_settings, "reextract", cfg),
                       "semantic_backlog_blockers": _backlog_setting_blockers(blocker_settings, "semantic_backlog", cfg),
                       "saved": bool(changes), **_limit_audit(cfg, history)}, ensure_ascii=False))
     return 0

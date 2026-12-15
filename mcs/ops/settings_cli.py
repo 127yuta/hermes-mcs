@@ -85,9 +85,10 @@ def _cloud_state(cfg, root):
               for key, value in settings.items()}
     # An omitted backlog end is absent from normalized settings; show its default, which
     # sends only under spending caps.
-    capped = cloud_policy.backlog_spending_capped(settings)
-    fields.update({key: {**_sourced(cloud_policy.backlog_until(settings, key), "default"), "spending_capped": capped}
-                   for key in cloud_policy.BACKLOG_KEYS if key not in settings})
+    # The caps are judged on the configured provider choice, as the sending path does.
+    capped = cloud_policy.backlog_spending_capped(cloud_policy.cloud_config(cfg)[0])
+    fields.update({key: {**_sourced(cloud_policy.BACKLOG_DEFAULT, "default"), "spending_capped": capped}
+                   for key in cloud_policy.BACKLOG_KEYS if key not in block})
     return {**fields, "decision": {"mode": mode, "stops": stops}, "config_errors": sorted(set(errors))}
 
 

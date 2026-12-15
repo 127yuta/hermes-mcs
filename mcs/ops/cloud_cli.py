@@ -767,7 +767,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         **({"source_repair_evidence_holds": evidence_holds} if evidence_holds_wanted else {}),
         **({"retained_records_observation": retained_observation} if retained_observation is not None else {}),
         "period_budget": period, "until": settings["until"],
-        "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract"),
+        "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract", cfg),
         "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
         "days": days, "history_days_observed": len(counts),
         "new_posts": sum(row["posts"] for row in counts.values()),
@@ -842,7 +842,7 @@ def _incomplete_report(settings, *, cfg, key, error, interrupted, completed, acc
                   "settled_cost_usd": None, "max_reserved_cost_usd": None,
                   "unresolved_requests": None, "pricing_unverified": True},
               "period_budget": period if 'period_budget' in completed else None,
-              "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract"),
+              "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract", cfg),
               "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
               "block_reason": reason if 'block_reason' in completed else None,
               "usage_calibration": ({key: str(value) if isinstance(value, Decimal) else value

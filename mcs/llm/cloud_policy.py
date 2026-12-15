@@ -441,6 +441,12 @@ def select_settings(cfg, key_present, transfer_status, *, pinned=None):
         held = provider if keyed(provider) and not on else None
     elif wanted and not allowed(provider):
         c["mode"], held = "off", provider
+    if not backlog_spending_capped(c):
+        # An omitted end is judged on the configured choice, as route_open judges the raw
+        # config: auto needs every provider_order cap, so narrowing to the picked provider
+        # must not open a window that the sending path keeps closed.
+        for key in BACKLOG_KEYS:
+            c.setdefault(key, None)
     c["provider"] = provider
     if isinstance(block, dict) and "model" in block:
         try:

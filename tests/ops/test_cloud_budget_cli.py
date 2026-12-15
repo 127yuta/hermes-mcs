@@ -331,26 +331,29 @@ def test_backlog_setting_blockers_do_not_claim_live_key_or_accounting_status(mon
         key: "2999-01-01T00:00:00+09:00"}}
     monkeypatch.setattr(cloud_policy, "provider_key", lambda *a: pytest.fail("not a key observation"))
     settings = cloud_policy.cloud_config(cfg)[0]
-    assert cloud_budget_cli._backlog_setting_blockers(settings, route) == []
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route, cfg) == []
     settings.update(mode="off", routes=[], project_ids=[])
-    assert cloud_budget_cli._backlog_setting_blockers(settings, route) == [
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route, cfg) == [
         "cloud_mode_not_on", "route_missing", "project_scope_empty"]
     settings[key] = "2000-01-01T00:00:00+09:00"
-    assert "window_ended" in cloud_budget_cli._backlog_setting_blockers(settings, route)
+    assert "window_ended" in cloud_budget_cli._backlog_setting_blockers(settings, route, cfg)
 
 
 @pytest.mark.parametrize("route", ["reextract", "semantic_backlog"])
 def test_an_omitted_backlog_end_names_missing_spending_caps_and_an_explicit_stop_names_nothing(route):
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     block = {"mode": "on", "project_ids": [1], "provider": "anthropic"}
-    settings = cloud_policy.cloud_config({"cloud_llm": block})[0]
+    cfg = {"cloud_llm": block}
+    settings = cloud_policy.cloud_config(cfg)[0]
     assert key not in settings and cloud_policy.backlog_until(settings, key) == cloud_policy.BACKLOG_DEFAULT
-    assert cloud_budget_cli._backlog_setting_blockers(settings, route) == ["spending_caps_missing"]
+    assert cloud_budget_cli._backlog_setting_blockers(settings, route, cfg) == ["spending_caps_missing"]
     capped = {**block, "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
               "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
-    assert cloud_budget_cli._backlog_setting_blockers(cloud_policy.cloud_config({"cloud_llm": capped})[0], route) == []
-    stopped = cloud_policy.cloud_config({"cloud_llm": {**capped, key: None}})[0]
-    assert stopped[key] is None and cloud_budget_cli._backlog_setting_blockers(stopped, route) == []
+    capped_cfg = {"cloud_llm": capped}
+    assert cloud_budget_cli._backlog_setting_blockers(cloud_policy.cloud_config(capped_cfg)[0], route, capped_cfg) == []
+    stopped_cfg = {"cloud_llm": {**capped, key: None}}
+    stopped = cloud_policy.cloud_config(stopped_cfg)[0]
+    assert stopped[key] is None and cloud_budget_cli._backlog_setting_blockers(stopped, route, stopped_cfg) == []
 
 
 def test_budget_show_reports_an_omitted_backlog_end_as_the_default(conf, capsys):
