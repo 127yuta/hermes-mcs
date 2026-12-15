@@ -1096,7 +1096,8 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
                                                transfer_status()))
     else:
         print(f"  外部AI追加処理: {cloud['mode']} / キー未登録・off・dry_runの場合は外部送信しません。")
-    open_windows = [f"{label} {cloud[key]} まで" for label, key, window in (
+    open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
+                    for label, key, window in (
         ("保存済み投稿の再抽出", "reextract_backlog_until", cloud_policy.reextract_backlog_window),
         ("意味解析の滞留分", "semantic_backlog_until", cloud_policy.semantic_backlog_window)) if window(cfg)]
     if open_windows:

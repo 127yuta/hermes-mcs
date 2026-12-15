@@ -1126,9 +1126,9 @@ def add_parsers(sub):
     q.add_argument("--from", dest="window_from", help="期間の開始（2026-10-28 または時差付きISO時刻）")
     q.add_argument("--until", help="送信の終了（2026-10-30 はその日の23:59:59）。AnthropicとOpenAIに設定。Jevの期限は変更しません。none で解除")
     q.add_argument("--reextract-backlog-until", dest="reextract_backlog_until",
-                   help="保存済み投稿の再抽出に限り、この日時までクラウド送信を再開。期間上限、または全体と提供元別の日額・月額上限が必要。none で終了")
+                   help="保存済み投稿の再抽出のクラウド送信をこの日時までにする。未設定の既定は、期間上限か全体と提供元別の日額・月額上限がある間は期限なしで送信。none で停止")
     q.add_argument("--semantic-backlog-until", dest="semantic_backlog_until",
-                   help="意味解析の未処理分に限り、この日時までクラウド送信を再開。同じ費用上限が必要。none で終了")
+                   help="意味解析の未処理分のクラウド送信をこの日時までにする。未設定の既定と費用上限の条件は再抽出と同じ。none で停止")
     q.add_argument("--history", type=int, metavar="N",
                    help=f"上限の変更記録を新しい順にN件（1〜{cloud_budget_cli._LIMIT_HISTORY_MAX}）表示。記録はこの版以降の分割形式の保存だけ")
     q.set_defaults(fn=cloud_budget_cli.budget_command, cloud_action="budget")

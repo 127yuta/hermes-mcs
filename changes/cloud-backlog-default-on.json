@@ -1,0 +1,23 @@
+{
+  "category": "breaking",
+  "title": "保存済み投稿の再抽出と意味解析の未処理分を費用上限の範囲で既定でクラウドへ送る",
+  "summary": "AnthropicまたはOpenAIの送信が有効な導入先では、期間予算か、全体と提供元別の日額・月額上限がある間、保存済み投稿の再抽出と意味解析の未処理分でも患者名を含む投稿本文を既定で外部APIへ送ります（従来は終了日時を設定した間だけ）。施設確認・対象患者・cloud-llm stop・費用上限の条件は従来どおりです。止めるには --reextract-backlog-until none・--semantic-backlog-until none か cloud-llm stop を使います。",
+  "upgrade": "設定の変更なしで更新後から送ります。対象は reextract_backlog_until・semantic_backlog_until の項目がなく、期間予算か、全体の日額・月額上限と provider_order の全提供元の provider_budgets を持つ導入先です。以前に --reextract-backlog-until none で再開を終えた導入先も項目が削除されているため送ります。送らない場合は更新前に --reextract-backlog-until none と --semantic-backlog-until none を実行してください。cloud_policy.py と cloud_history_scope.py は意味解析の候補指紋の対象のため候補指紋が変わり、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "送る条件は従来と同じで、mode=on、APIキー、外部AI送信の施設確認、project_ids・exclude_project_ids の範囲、cloud-llm stop をしていないこと、日・月・期間・提供元別の費用上限の範囲内であることです。新着から10分未満の投稿、添付ページ、旧抽出を保持する保留中の投稿は送りません。semantic.judge=local の間は意味解析の未処理分を送りません。",
+    "cloud-llm resume --confirm-human で記録する履歴の範囲は、記録が一度もない導入先では、保存済みの投稿とその後に保存・変更された内容を継続して対象にします。読めない記録・検証できない継続の記録は従来どおり何も対象にしません。",
+    "上限が足りない導入先は送らず、budget・plan・estimate の *_backlog_blockers に spending_caps_missing と表示します（設定エラーにはせず、患者コンテキストの送信は続けます）。旧版で固定した履歴の範囲（version 1）の記録がある導入先は、その範囲を維持します。",
+    "reextract_backlog_until・semantic_backlog_until は、項目なしを期限なし（費用上限が条件）、null を停止、日時をその日時までとして区別します。正規化後の設定では項目なしを項目を持たない形で保ち、新しい設定項目は追加しません。",
+    "cloud-llm budget --reextract-backlog-until none は、項目を削除せずに明示的な null を保存します（意味解析と同じ）。",
+    "cloud-llm budget は項目がない終了日時を default と表示し、mcs settings は「期限なし（費用上限がある間は送信）」と表示します。",
+    "cloud-llm stop・resume の --confirm-human と reason、DB 復元後の自動停止、投稿の本文1つにつきクラウド再抽出1回の上限は変わりません。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_policy.py",
+    "mcs/llm/cloud_history_scope.py",
+    "mcs/ops/diagnostics/cloud_budget_cli.py",
+    "mcs/ops/cloud_cli.py",
+    "mcs/ops/settings_cli.py",
+    "mcs/ops/setup/setup_wizard.py"
+  ]
+}

@@ -83,6 +83,9 @@ def _cloud_state(cfg, root):
     fields = {key: _sourced(("all" if value is None else len(value)) if key in _PATIENT_SCOPES else value,
                             _config_source(block, key))
               for key, value in settings.items()}
+    # An omitted backlog end is absent from normalized settings; show its default.
+    fields.update({key: _sourced(cloud_policy.backlog_until(settings, key), "default")
+                   for key in cloud_policy.BACKLOG_KEYS if key not in settings})
     return {**fields, "decision": {"mode": mode, "stops": stops}, "config_errors": sorted(set(errors))}
 
 
@@ -205,9 +208,12 @@ _STOP_TEXT = {None: "なし", "paused": "手動で停止中（cloud-llm resume �
 
 
 def _shown(item, key=None):
+    import cloud_policy
     value = item["value"]
     if key in _PATIENT_SCOPES:
         text = "全患者" if value == "all" else f"{value}件"
+    elif key in cloud_policy.BACKLOG_KEYS and value == cloud_policy.BACKLOG_DEFAULT:
+        text = "期限なし（費用上限がある間は送信）"
     elif value is None:
         text = "なし"
     elif isinstance(value, bool):

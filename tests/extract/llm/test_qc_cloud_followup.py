@@ -198,7 +198,8 @@ def test_flag_without_a_local_fix_stays_local_work(qc_window):
 
 
 def _no_window(ledger, cfg, monkeypatch):
-    cfg['cloud_llm'].pop('reextract_backlog_until')
+    # `--reextract-backlog-until none` saves null; an omitted end would be the open default.
+    cfg['cloud_llm']['reextract_backlog_until'] = None
 
 
 def _expired_window(ledger, cfg, monkeypatch):

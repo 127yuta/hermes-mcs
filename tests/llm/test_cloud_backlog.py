@@ -1674,13 +1674,14 @@ def test_ocr_failure_yields_the_next_extract_turn_to_chat(carry_worker, monkeypa
 
 
 def test_worker_runs_only_message_extraction_while_the_backlog_is_reopened(carry_worker, monkeypatch, capsys):
-    """The owner's bounded reopening covers stored messages: never a semantic turn."""
+    """A stopped semantic backlog keeps the reopened worker to stored messages: never a semantic turn."""
     import extract_llm
     import mcs_util
     import semantic_drain
     state, _ = carry_worker
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "window_start": "2026-11-01T00:00:00+09:00",
-                         "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00"}}
+                         "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00",
+                         "semantic_backlog_until": None}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
     monkeypatch.setenv(extract_llm.cloud_policy.BACKLOG_WORKER_ENV, "1")
     passes = []
@@ -1723,7 +1724,8 @@ def test_worker_revisits_owned_attachment_pages_while_the_backlog_is_reopened(ca
     import mcs_util
     state, _ = carry_worker
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "window_start": "2026-11-01T00:00:00+09:00",
-                         "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00"},
+                         "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00",
+                         "semantic_backlog_until": None},
            "attachment_ocr": {"enabled": True}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
     monkeypatch.setenv(extract_llm.cloud_policy.BACKLOG_WORKER_ENV, "1")
@@ -1750,7 +1752,7 @@ def test_worker_runs_only_semantic_when_only_its_window_is_open(carry_worker, mo
     import semantic_drain
     state, _ = carry_worker
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
-        "semantic_backlog_until": "2999-01-01T00:00:00+09:00",
+        "semantic_backlog_until": "2999-01-01T00:00:00+09:00", "reextract_backlog_until": None,
         "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
         "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}}
     monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
@@ -1798,8 +1800,10 @@ def test_the_backlog_workers_spawn_only_while_the_stored_message_backlog_is_reop
 
     monkeypatch.setattr(cloud_backlog_pool.subprocess, "Popen", Child)
     closed = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic", "max_concurrency": 4}}
+    # The semantic backlog stays stopped, so ending the stored-message window closes both.
     reopened = {"cloud_llm": {**closed["cloud_llm"], "window_start": "2026-11-01T00:00:00+09:00",
-                              "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00"}}
+                              "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00",
+                              "semantic_backlog_until": None}}
     ended = {"cloud_llm": {**reopened["cloud_llm"], "reextract_backlog_until": "2026-11-02T00:00:00+09:00"}}
     # the resident owns one context pool; the stored-message workers hang off it
     owner = cloud_backlog_pool.CloudBacklogPool(tmp_path, context_only=True)
