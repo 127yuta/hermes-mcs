@@ -60,6 +60,8 @@ def _read_requirements(db, params, ctx):
 
 
 def _read_building_candidates(db, params, ctx):
+    if "candidate" in params:
+        return {"pair": requirements.building_pair(db, _id(params.get("patient")), _id(params["candidate"]))}
     return {"candidates": requirements.building_candidates(db, _id(params.get("patient")))}
 
 
@@ -317,6 +319,7 @@ def _write_building_confirm(db, body, op, ctx):
     with transaction(db):
         requirements.confirm_building_tx(db, _id(body.get("patient_a")), _id(body.get("patient_b")),
                                          body.get("same_building"), body.get("note"), actor=actor,
+                                         expected_patient_versions=body.get("expected_patient_versions"),
                                          expected_version=body.get("expected_version"))
     return {"done": True}
 

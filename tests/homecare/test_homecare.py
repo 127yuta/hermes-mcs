@@ -1087,7 +1087,7 @@ def test_register_script_is_served_and_never_builds_html():
     # the binary upload is the one place raw fetch is allowed, and it must carry the same two protections
     assert js.count("fetch(") == 1 and "X-MCS-CSRF" in js and 'credentials: "same-origin"' in js
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy.js")
+    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy.js")
     for name in pharmacy_scripts:
         assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
         module_js = (chat.ASSETS / name).read_text()

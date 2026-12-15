@@ -141,120 +141,31 @@ hcScreens.register("pharmacy.episode", {
   }
 });
 
-const COVERAGE_METHODS = {card: "被保険者証", online: "オンラインの資格確認", hearing: "本人や家族から聞いた", facility: "施設からの情報", other: "その他"};
-function coverageForm(patientId, onSaved) {
-  // Clerk-level staff register it; the kind and period decide the insurance of each day, never an assumption.
-  const form = el("form", null, "hc-form"), message = el("p", null, "state-note");
-  const kind = el("select", null, null, {name: "kind"});
-  kind.append(el("option", "医療保険", null, {value: "medical"}), el("option", "介護保険", null, {value: "care"}));
-  kind.value = "care";
-  const level = el("select", null, null, {name: "care_level"});
-  for (const value of ["", "要支援1", "要支援2", "要介護1", "要介護2", "要介護3", "要介護4", "要介護5"])
-    level.append(el("option", value || "（介護の区分なし）", null, {value}));
-  const method = el("select", null, null, {name: "confirmed_method"});
-  for (const [value, label] of Object.entries(COVERAGE_METHODS)) method.append(el("option", label, null, {value}));
-  const fields = [["started_on", "適用の開始日（必須）", "date"], ["ended_on", "適用の終了日（続いているなら空）", "date"],
-                  ["cert_valid_until", "認定の有効期間の終了日（任意）", "date"], ["confirmed_on", "確認した日（必須）", "date"]];
-  const inputs = {};
-  form.append(el("h4", "保険の登録"));
-  const row1 = el("div", null, "hc-inline");
-  row1.append(el("label", "保険の別"), kind, el("label", "介護の区分"), level, el("label", "確認の方法"), method);
-  form.append(row1);
-  for (const [name, label, type] of fields) {
-    const input = el("input", null, null, {type, name}); inputs[name] = input;
-    form.append(el("label", label), input);
-  }
-  const note = el("input", null, null, {type: "text", name: "note", maxlength: 200, placeholder: "メモ（任意）"});
-  form.append(note);
-  const save = el("button", "登録", "button button-primary"); save.type = "submit";
-  form.append(save, message);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    save.disabled = true;
+// Independent register reads. An unavailable part must not turn into an empty list or erase a sibling draft.
+function pharmacyPart(title, current, read, render) {
+  const box = el("div", null, "pharmacy-part");
+  let generation = 0;
+  async function load(focus) {
+    if (preserveEditors(box, reload, title)) return;
+    const turn = ++generation;
+    box.replaceChildren(el("p", `${title}を読み込んでいます…`, "state-note"));
     try {
-      const values = {patient_id: patientId, kind: kind.value, care_level: kind.value === "care" ? level.value : "",
-                      confirmed_method: method.value, note: note.value.trim()};
-      for (const name of Object.keys(inputs)) values[name] = inputs[name].value;
-      await hcPost("pharmacy/coverage.create", {values});
-      form.remove();
-      if (onSaved) await onSaved();
-    } catch (error) { fail(error); message.textContent = error.message; save.disabled = false; }
-  };
-  return form;
-}
-async function coverageBlock(patientId, reload, current) {
-  const box = el("div", null, "hc-coverage");
-  const data = await api("hc/pharmacy/coverages", {patient: patientId}).catch(() => null);
-  if (!current() || !data) return box;
-  box.append(el("h4", "保険"));
-  if (!data.items.length) box.append(el("p", "保険の登録はまだありません。登録がない日は「未登録」のまま出し、決め込みません。", "hc-quiet"));
-  for (const row of data.items) {
-    const line = el("div", null, "hc-inline");
-    const period = `${row.started_on} 〜 ${row.ended_on || "（続いている）"}`;
-    const level = row.care_level ? `・${row.care_level}` : "";
-    line.append(el("span", `${data.kinds[row.kind] || row.kind}${level}：${period}`));
-    if (row.cert_valid_until) line.append(el("span", `認定は${row.cert_valid_until}まで`, "hc-quiet"));
-    if (!row.ended_on) {
-      const end = el("button", "終了日を入れる", "text-button"); end.type = "button";
-      end.onclick = async () => {
-        const day = prompt("適用の終了日（YYYY-MM-DD）");
-        if (day === null) return;
-        end.disabled = true;
-        try {
-          await hcPost("pharmacy/coverage.update", {id: row.coverage_id, values: {ended_on: day.trim()}, expected_version: row.version});
-          await reload();
-        } catch (error) { fail(error); end.disabled = false; }
-      };
-      line.append(end);
+      const data = await read();
+      if (!current() || turn !== generation) return;
+      box.replaceChildren(render(data, reload));
+    } catch (error) {
+      if (!current() || turn !== generation) return;
+      box.replaceChildren(readProblem(`${title}を読み込めませんでした。`, error, reload));
     }
-    box.append(line);
-  }
-  const add = el("button", "＋ 保険の期間を登録する", "text-button"); add.type = "button";
-  add.onclick = () => { add.replaceWith(coverageForm(patientId, reload)); };
-  box.append(add);
-  box.append(await countExceptionBlock(patientId, reload, current));
-  return box;
-}
-
-// 「回数の例外: あり」の印（末期の悪性腫瘍等で医療保険の週2回・月8回の例外がある人）。病名からは判定しない。
-async function countExceptionBlock(patientId, reload, current) {
-  const box = el("div");
-  const data = await api("hc/pharmacy/count-exceptions", {patient: patientId}).catch(() => null);
-  if (!current() || !data) return box;
-  box.append(el("h4", "回数の例外"));
-  const open = data.items.filter(row => !row.ended_on);
-  if (!open.length) box.append(el("p", "回数の例外の印はありません。", "hc-quiet"));
-  for (const row of data.items) {
-    const line = el("div", null, "hc-inline");
-    line.append(el("span", `回数の例外: あり（${row.started_on} 〜 ${row.ended_on || "（続いている）"}）${row.note ? ` — ${row.note}` : ""}`));
-    if (!row.ended_on) {
-      const end = el("button", "終了日を入れる", "text-button"); end.type = "button";
-      end.onclick = async () => {
-        const day = prompt("例外の終了日（YYYY-MM-DD）");
-        if (day === null) return;
-        end.disabled = true;
-        try {
-          await hcPost("pharmacy/count-exception.end", {id: row.exception_id, ended_on: day.trim(), expected_version: row.version});
-          await reload();
-        } catch (error) { fail(error); end.disabled = false; }
-      };
-      line.append(end);
+    if (focus && box.isConnected) {
+      box.tabIndex = -1;
+      box.focus({preventScroll: true});
+      box.scrollIntoView({block: "nearest"});
     }
-    box.append(line);
   }
-  const add = el("button", "＋ 回数の例外を付ける", "text-button"); add.type = "button";
-  add.onclick = async () => {
-    const started = prompt("例外の開始日（YYYY-MM-DD）。末期の悪性腫瘍・麻薬注射・中心静脈栄養など、医療保険で週2回かつ月8回までの例外がある人だけに付けます");
-    if (started === null) return;
-    const note = prompt("根拠のメモ（任意）") || "";
-    add.disabled = true;
-    try {
-      await hcPost("pharmacy/count-exception.create", {patient: patientId, values: {started_on: started.trim(), ended_on: "", note: note.trim()}});
-      await reload();
-    } catch (error) { fail(error); add.disabled = false; }
-  };
-  box.append(add);
-  return box;
+  const reload = () => load(true);
+  load(false);
+  return {box, refresh: () => load(false)};
 }
 
 hc.modules.pharmacy = {
@@ -283,46 +194,8 @@ hc.modules.pharmacy = {
       box.replaceChildren(...nodes);
     });
     const prescriptions = rxHistory(patientId, current);
-    const coverage = registerSection("保険・回数の例外", async (box, reload) => {
-      const content = await coverageBlock(patientId, reload, current);
-      if (current()) box.replaceChildren(content);
-    });
-    const requirements = registerSection("算定の確認", async (box, reload) => {
-      const month = siteToday().slice(0, 7);
-      const data = await api("hc/pharmacy/requirements", {patient: patientId, month}).catch(() => null);
-      if (!current()) return;
-      if (!data) {box.replaceChildren(el("p", "算定の確認を読み込めませんでした。", "state-note")); return;}
-      const req = data.requirements, nodes = [];
-      nodes.push(el("p", `${month} の確認の目安です。回数の数え方や届出の要否は、一次資料で確かめるまで目安として出します。`, "hc-quiet"));
-      if (!req.items.length) nodes.push(el("p", "確認することがありません。", "state-note"));
-      for (const item of req.items)
-        nodes.push(el("p", item.label, item.level === "confirm" ? "hc-caution" : "hc-quiet"));
-      const candidates = req.building_candidates || [];
-      const open = candidates.filter(candidate => candidate.confirmed === null);
-      if (open.length) {
-        nodes.push(el("h4", "同じ建物の可能性のある患者"));
-        for (const candidate of open) {
-          const row = el("div", null, "hc-inline");
-          row.append(el("span", candidate.name));
-          const yes = el("button", "同じ建物", "text-button"); yes.type = "button";
-          const no = el("button", "別の建物", "text-button"); no.type = "button";
-          const answer = answerValue => async () => {
-            if (!confirm(`${candidate.name} はこの患者と${answerValue ? "同じ" : "別の"}建物にいる、で合っていますか？`)) return;
-            try {
-              await hcPost("pharmacy/building.confirm", {patient_a: Math.min(patientId, candidate.patient_id),
-                patient_b: Math.max(patientId, candidate.patient_id), same_building: answerValue, note: "",
-                expected_version: candidate.confirmation_version || 0});
-              await reload();
-            } catch (error) {fail(error);}
-          };
-          yes.onclick = answer(true); no.onclick = answer(false);
-          row.append(yes, no);
-          nodes.push(row);
-        }
-      }
-      nodes.push(el("p", "確かめるだけで、請求の判断は人が行います。", "hc-quiet"));
-      box.replaceChildren(...nodes);
-    });
+    const requirements = pharmacyRequirements(patientId, current);
+    const coverage = coveragePeriods(patientId, current, requirements.refresh);
     const RECORD_LABELS = {adherence: "服用の状況", storage: "保管の状況", leftover: "残薬", concurrent: "併用している薬・食品",
       condition_change: "体調の変化", interactions: "相互作用の確かめ", support: "服用の支援", guidance: "指導の内容",
       consultation: "相談・連絡", points: "留意点", patient_specific: "患者個別の確認結果（確定に必須）"};
@@ -502,7 +375,7 @@ hc.modules.pharmacy = {
       if (!data.plans || !data.plans.length) rows.push(el("p", "計画はまだありません。確定は薬剤師だけができます。", "state-note"));
       box.replaceChildren(...rows);
     }, {label: "＋ 計画を作る", form: added => carePlanForm(patientId, null, added)});
-    return [previsit, prescriptions, coverage, requirements, visitRecords, reports, carePlans];
+    return [previsit, prescriptions, coverage, requirements.node, visitRecords, reports, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {

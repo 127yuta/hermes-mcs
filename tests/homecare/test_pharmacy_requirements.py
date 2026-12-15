@@ -33,9 +33,17 @@ def test_monthly_count_over_limit_without_exception(world):
         _done_visit(db, actor, pid, day)
     result = requirements.check(db, REGISTRY, pid, "2026-01")
     assert result["monthly_count"] == 5
+    assert "pharmacy.home_visit" in result["monthly_kinds"] and "pharmacy.delivery" not in result["monthly_kinds"]
     codes = [item["code"] for item in result["items"]]
     assert "monthly_over" in codes and "over_without_reason" in codes
     assert result["note"]
+
+
+def test_invalid_month_is_a_field_error(world):
+    db, actor, pid = world
+    for month in ("", "0000-01", "2026-13"):
+        with pytest.raises(homecare_records.InvalidFields):
+            requirements.check(db, REGISTRY, pid, month)
 
 
 def test_exception_raises_limit(world):
@@ -69,6 +77,38 @@ def test_building_candidates_normalization_and_confirmation(world):
     assert candidates[0]["confirmed"] is True
     result = requirements.check(db, REGISTRY, pid, "2026-01")
     assert "building_unconfirmed" not in [i["code"] for i in result["items"]]
+
+
+def test_reviewed_building_pair_checks_both_patient_versions_and_latest_answer(world):
+    db, actor, pid = world
+    other = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0",
+                                                    "address": "合成市合成町1-2-3 201号室"},
+                                    actor=actor, registry=REGISTRY)["patient_id"]
+    pair = requirements.building_pair(db, other, pid)
+
+    def confirm(reviewed):
+        with homecare_store.transaction(db):
+            requirements.confirm_building_tx(db, other, pid, False, "合成の理由", actor=actor,
+                                             expected_version=reviewed["version"],
+                                             expected_patient_versions=[reviewed[key]["version"] for key in ("patient", "other")])
+
+    assert pair["version"] == 0 and pair["patient"]["patient_id"] == other and pair["other"]["patient_id"] == pid
+    confirm(pair)
+    assert requirements.building_candidates(db, pid)[0]["confirmed"] is False
+    with pytest.raises(homecare_store.Conflict):
+        confirm(pair)
+    pair = requirements.building_pair(db, other, pid)
+    assert pair["note"] == "合成の理由"
+    homecare_records.update(db, "patient", pid, {"name": "合成の訂正"},
+                            expected_version=pair["other"]["version"], actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict):
+        confirm(pair)
+    pair = requirements.building_pair(db, other, pid)
+    homecare_records.update(db, "patient", other, {"address": "合成市別町"},
+                            expected_version=pair["patient"]["version"], actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict):
+        confirm(pair)
+    assert not requirements.building_candidates(db, pid)
 
 
 def test_distance_and_unknown(world):

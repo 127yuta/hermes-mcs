@@ -3077,8 +3077,15 @@ async function checkElementAttributes() {
     assert.equal(voided.querySelector("select").options[0].value, "", "a reason must be chosen deliberately");
     assert.deepEqual(voided.querySelector("select").options.map(item => item.value),
       ["", "wrong_patient", "entry_error", "reissued", "duplicate", "other"], "void kind posts the enum, not the Japanese label");
-    const coverage = run("coverageForm(1, () => {})");
-    assert.deepEqual(coverage.querySelector('[name="kind"]').options.map(option => option.value), ["medical", "care"]);
+    const coverage = run(`periodEditor(1, () => {}, {kinds: {medical: "医療保険", care: "介護保険"},
+      care_levels: [""], methods: {card: "被保険者証", online: "オンライン"}, items: []}, {insurance: true})`);
+    assert.equal(coverage.querySelector('[name="confirmed_method"]').options[0].value, "");
+    assert.equal(run("periodStatus({started_on: '2026-12-01', ended_on: '2026-12-15'}, '2026-12-15')"), "適用中");
+    assert.equal(run("periodStatus({started_on: '2026-12-16', ended_on: ''}, '2026-12-15')"), "開始前");
+    assert.equal(run("periodStatus({started_on: '2026-12-01', ended_on: '2026-12-14'}, '2026-12-15')"), "終了");
+    assert.ok(run("periodConflict([{started_on:'2026-12-10',ended_on:'2026-12-12'}],null,'2026-12-12','')"));
+    assert.equal(run("periodConflict([{started_on:'2026-12-10',ended_on:'2026-12-12'}],null,'2026-12-13','')"), undefined);
+    assert.deepEqual(coverage.querySelector('[name="kind"]').options.map(option => option.value), ["", "medical", "care"]);
     assert.equal(coverage.querySelector('[name="started_on"]').type, "date");
   }
 }

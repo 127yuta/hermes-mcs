@@ -453,6 +453,34 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .brief-item .panel h2 { margin: 0 0 6px; font-size: var(--fs); }
 
 /* ---------- Pharmacy on the sheet ---------- */
+.hc-inline.requirement-month { align-items: end; margin-bottom: 16px; }
+.requirement-month label { display: grid; min-width: 0; gap: 5px; }
+.requirement-list, .building-person { display: grid; gap: 8px; }
+.requirement-list :is(p, h4) { margin: 0; }
+.requirement-summary { padding: 10px 14px; border-radius: var(--radius-sm); background: var(--bg-soft); }
+.requirement-summary dl { margin-block: 6px; }
+.requirement-counts summary, .building-history summary { padding: 12px 0; cursor: pointer; font-weight: 700; color: var(--accent); }
+.building-candidates { margin-top: 8px; }
+.building-candidates h4 { margin-bottom: 6px; }
+.building-candidates .record-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; min-width: 0; padding: 12px 0; border-top: 1px solid var(--line); margin-top: 8px; }
+.building-candidates .hc-caution { justify-self: start; }
+
+.coverage-periods, .period-fields { display: grid; align-items: start; gap: 14px; }
+.coverage-periods { grid-template-columns: repeat(auto-fit, minmax(min(23rem, 100%), 1fr)); gap: 18px 28px; }
+.pharmacy-part, .period-list, .period-form .record-actions { min-inline-size: 0; overflow-wrap: anywhere; }
+.period-list, .period-form, .period-form .record-actions { display: grid; gap: 10px; }
+.period-list > button { justify-self: start; }
+.period-current, .period-range, .period-ops { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.period-current { padding: 12px; background: var(--bg-soft); border-radius: var(--radius-sm); }
+.period-list :is(h4, h5, p) { margin: 0; }
+.period-list h5 { font-size: 1rem; }
+.period-entry { display: grid; gap: 5px; padding-top: 12px; border-top: 1px solid var(--line); }
+.period-active, .period-current strong { color: var(--accent); font-weight: 700; }
+.period-editor:empty { display: none; }
+.period-form { padding: 12px; border: 1px solid var(--accent); border-radius: var(--radius-sm); }
+.period-fields { gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); }
+.period-fields .hc-field:has(textarea) { grid-column: 1 / -1; }
+
 .rx-summary + .rx-summary { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .rx-record { border-top: 1px solid var(--line); }
 .rx-headline, .rx-source-tasks > summary {
