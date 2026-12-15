@@ -16,8 +16,7 @@ from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
 from .cards import render, validate
-from .channel_kind import conversation_kind
-from .channel_kind_store import write_channel_kinds
+from .channel_kind import classify_channels, is_channel_id
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -176,29 +175,19 @@ class SlackCardAdapter:
 
 
     async def _classify_channels(self):
-        """One conversations.info per route channel, cached until re-bind.
+        """One conversations.info per route/diagnostic channel, cached until re-bind.
 
         External/cross-workspace shared channels are the only kind that
         holds sends; public and unverified are recorded for diagnostics
         but never stop delivery. Failures of any single lookup — including
         a client without conversations_info — leave that channel
         unverified and never affect bind or the other channels."""
-        kinds = {}
-        client = self.single_attempt()
-        for channel_id in sorted(routes.channel_ids(self._settings, "slack")):
-            kind = "unverified" if client is None else await conversation_kind(client, channel_id)
-            kinds[channel_id] = kind
-            if kind in ("public", "unverified"):
-                # operator-actionable diagnostic: kind + opaque ID only.
-                # record-only for now — the setup check does not read these
-                # back yet (that surface is a separate work unit)
-                _log("slack_route_channel_" + kind,
-                     channel_id=channel_id, channel_kind=kind)
-        self._channel_kinds = kinds
-        try:
-            write_channel_kinds(self._root, kinds)
-        except OSError:
-            pass
+        extra = self._settings.get("diagnostic_channel_ids") or ()
+        diagnostic = {cid for cid in extra if is_channel_id(cid)}
+        self._channel_kinds = await classify_channels(
+            self.single_attempt(), self._root,
+            routes.channel_ids(self._settings, "slack") | diagnostic,
+            log=_log)
 
     def channel_hold(self, channel_id) -> bool:
         """Whether sends to this channel are held as externally shared."""

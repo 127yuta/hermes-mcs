@@ -91,6 +91,7 @@ CURRENT_PRICE_VERSIONS = MappingProxyType({MODEL: PRICE_VERSION, SONNET_MODEL: S
 # Haiku contract: effort None on the record, "low" on the wire.
 PROFILE_DEFINITIONS = MappingProxyType({
     "haiku-medium": (MODEL, "medium"),
+    "sonnet-medium": (SONNET_MODEL, "medium"),
     "sonnet-high": (SONNET_MODEL, "high"),
 })
 PROFILE_PURPOSES = frozenset({"backlog", "patient_context", "quality_repair"})
@@ -101,7 +102,8 @@ VALID_MODEL_EFFORTS = frozenset({ORIGINAL_CONTRACT, *PROFILE_DEFINITIONS.values(
 # Per-attempt wait of each request shape (non-streaming). The named profiles' values are
 # initial settings without measurements, and the unit deadline still caps every attempt.
 ATTEMPT_TIMEOUTS = MappingProxyType({
-    ORIGINAL_CONTRACT: 120.0, (MODEL, "medium"): 300.0, (SONNET_MODEL, "high"): 600.0})
+    ORIGINAL_CONTRACT: 120.0, (MODEL, "medium"): 300.0,
+    (SONNET_MODEL, "medium"): 600.0, (SONNET_MODEL, "high"): 600.0})
 DISPLAY_NAME = "Anthropic"
 # The request field that carries the output limit.
 MAX_TOKENS_FIELD = "max_tokens"

@@ -105,7 +105,7 @@ def provider_dialog(root, *, admission=None, on_saved=None):
         return 2
     try:
         print("AI利用先: 1) Anthropicのみ  2) OpenAIのみ  3) Anthropic優先  4) OpenAI優先  0) 戻る")
-        print("優先モードは登録済みの最優先APIを使います。上限・エラー時は停止し、送信結果が不明な処理を別APIへ再送しません。")
+        print("優先モードは複数APIが使える間は患者・処理単位ごとに振り分けて併用します。上限・障害時は送信結果が不明な処理を除き別APIへ引き継ぎます。")
         choice = input("選択 [0]: ").strip() or "0"
         if choice == "0":
             return 0

@@ -41,7 +41,7 @@ def test_original_haiku_contract_keeps_its_exact_wire_body():
                     "messages": [{"role": "user", "content": "synthetic prompt"}]}
 
 
-@pytest.mark.parametrize("profile", ["haiku-medium", "sonnet-high"])
+@pytest.mark.parametrize("profile", ["haiku-medium", "sonnet-medium", "sonnet-high"])
 def test_profiles_send_their_model_and_effort(profile):
     model, effort = a.PROFILE_DEFINITIONS[profile]
     body = a.AnthropicClient("synthetic", model=model, effort=effort).body("p", 100, None)
@@ -49,7 +49,7 @@ def test_profiles_send_their_model_and_effort(profile):
 
 
 @pytest.mark.parametrize("model,effort", [
-    (a.MODEL, "low"), (a.MODEL, "high"), (a.SONNET_MODEL, None), (a.SONNET_MODEL, "medium"),
+    (a.MODEL, "low"), (a.MODEL, "high"), (a.SONNET_MODEL, None), (a.SONNET_MODEL, "low"),
     ("claude-unknown", "high"), (a.MODEL, 1),
 ])
 def test_unknown_model_effort_combinations_are_refused(model, effort):
@@ -89,10 +89,12 @@ def test_sonnet_prices_have_one_tier_and_their_own_cache_rates():
     ("anthropic", a.MODEL, None, None, None, True),
     ("anthropic", a.MODEL, None, None, 8192, True),
     ("anthropic", a.MODEL, "medium", "haiku-medium", 8192, True),
+    ("anthropic", a.SONNET_MODEL, "medium", "sonnet-medium", 32768, True),
     ("anthropic", a.SONNET_MODEL, "high", "sonnet-high", 16384, True),
     ("anthropic", a.SONNET_MODEL, "high", "haiku-medium", 16384, False),
+    ("anthropic", a.SONNET_MODEL, "medium", "sonnet-high", 32768, False),
     ("anthropic", a.SONNET_MODEL, "high", None, 16384, False),
-    ("anthropic", a.SONNET_MODEL, None, None, None, False),    # Sonnet only through sonnet-high
+    ("anthropic", a.SONNET_MODEL, None, None, None, False),    # Sonnet only through a sonnet profile
     ("anthropic", "synthetic-rotated-haiku", None, None, None, True),   # the caller checks the price
 
     ("anthropic", a.MODEL, "medium", "haiku-medium", 100, False),
@@ -138,6 +140,18 @@ def test_opted_in_anthropic_profiles_follow_the_owner_defaults(route, purpose, m
     assert (selection["model"], selection["effort"], selection["max_tokens"]) == (model, effort, limit)
     contract = cloud_inference.cloud_provider_contract(selection=selection)
     assert contract != cloud_inference._CLOUD_CONTRACT and cloud_inference.is_supported_cloud_contract(contract)
+
+
+def test_anthropic_sonnet_medium_profile_is_selectable_for_quality_repair():
+    cfg = _cfg(provider_profiles={"anthropic": {"quality_repair": "sonnet-medium"}})
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="quality_repair")
+    assert not errors
+    assert (selection["model"], selection["effort"], selection["profile"], selection["max_tokens"]) == (
+        a.SONNET_MODEL, "medium", "sonnet-medium", 32768)
+    assert accounting.profile_contract_valid(
+        selection["provider"], selection["model"], selection["effort"], selection["profile"],
+        selection["max_tokens"])
+    assert a.ATTEMPT_TIMEOUTS[(a.SONNET_MODEL, "medium")] == 600.0
 
 
 def test_invalid_or_conflicting_profiles_fail_closed():

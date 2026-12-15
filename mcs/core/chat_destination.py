@@ -14,6 +14,12 @@ import re
 
 TRANSPORTS = ("slack", "discord", "lineworks")
 _DIGITS = re.compile(r"[0-9]+")
+_SLACK_CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9_]+$")
+
+
+def is_slack_channel_id(channel) -> bool:
+    """Whether ``channel`` is an opaque Slack channel ID (not a channel name like ``#ch``)."""
+    return isinstance(channel, str) and _SLACK_CHANNEL_ID.fullmatch(channel) is not None
 
 
 def identity(transport, channel) -> tuple[str, str] | None:
@@ -57,3 +63,30 @@ def route_identities(notify) -> dict[tuple[str, str], str]:
             route_id = entry.get("route_id")
             found.setdefault(key, route_id.strip() if isinstance(route_id, str) else str(index))
     return found
+
+
+def configured_channels(cfg, transport: str) -> tuple[frozenset[str], frozenset[str]]:
+    """``(all_channels, patient_bearing_channels)`` configured for ``transport``.
+
+    Covers text targets (``notify_target``, ``notify_system_target``,
+    ``periodic_summary.target``) and card routes (``notify``) with one shared
+    definition so diagnostics and gateway classification inspect the same set.
+    """
+    if not isinstance(cfg, dict) or transport not in TRANSPORTS:
+        return frozenset(), frozenset()
+    import summary_schedule
+
+    expected, patient_bearing = set(), set()
+    for value, bearing in ((cfg.get("notify_target"), True),
+                           (cfg.get("notify_system_target"), False),
+                           (summary_schedule.configured_target(cfg), True)):
+        key = target_identity(value)
+        if key is not None and key[0] == transport:
+            expected.add(key[1])
+            if bearing:
+                patient_bearing.add(key[1])
+    for key in route_identities(cfg.get("notify")):
+        if key is not None and key[0] == transport:
+            expected.add(key[1])
+            patient_bearing.add(key[1])
+    return frozenset(expected), frozenset(patient_bearing)
