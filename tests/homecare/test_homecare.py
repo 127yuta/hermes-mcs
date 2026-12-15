@@ -1090,6 +1090,28 @@ def test_days_count_a_week_of_visits_by_status_in_one_read(db, monkeypatch):
             homecare_api.read(db, "days", bad, registry=REGISTRY, mcs_patients=lambda: [])
 
 
+def test_week_counts_follow_the_patient_scope_including_an_empty_scope(db):
+    actor = first_staff(db)["staff_id"]
+    day = visits.site_today()
+    ids = [patient(db, actor, name=name)["patient_id"] for name in ("合成 一", "合成 二", "合成 三")]
+    for i, status in ((0, "planned"), (1, "planned"), (1, "done"), (2, "cancelled")):
+        visits.create(db, REGISTRY, visit_values(ids[i], visit_date=day, status=status, staff_id=actor), actor=actor)
+    with db:
+        for target in ids[:2]:
+            db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
+                       (target, actor, "pharmacy.primary_pharmacist", actor))
+
+    def first_day(scope, **kwargs):
+        params = {"from": day, "scope": scope, **kwargs}
+        return homecare_api.read(db, "days", params, registry=REGISTRY, mcs_patients=lambda: [])["days"][0]
+
+    assert first_day("home") == {"date": day, "planned": 2, "done": 1, "cancelled": 1}
+    assert first_day("mine", actor=str(actor)) == {"date": day, "planned": 2, "done": 1, "cancelled": 0}
+    assert first_day("facility:1") == {"date": day, "planned": 0, "done": 0, "cancelled": 0}
+    with pytest.raises(ValueError, match="actor_required"):
+        first_day("mine")
+
+
 def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monkeypatch):
     me = first_staff(db)
     busy, idle, lapsed = (patient(db, me["staff_id"], name=name, kana=kana)

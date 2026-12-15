@@ -281,7 +281,7 @@ function rememberedId() {
   const value = hashParams().get("project"), id = Number(value);
   return /^\d+$/.test(value || "") && Number.isSafeInteger(id) && id > 0 ? id : null;
 }
-function mcsScopeParams(values = {}) {
+function scopeParams(values = {}) {
   if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
     values.scope = hc.scope;
     if (hc.actor != null) values.actor = hc.actor;
@@ -296,7 +296,7 @@ async function rememberedPatient(id = rememberedId(), current = () => true) {
   if (listed) return listed;
   let cursor = null;
   do {
-    const data = await api("patients", mcsScopeParams({q: String(id), cursor}));
+    const data = await api("patients", scopeParams({q: String(id), cursor}));
     if (!current()) return null;
     const patient = data.items.find(row => row.project_id === id);
     if (patient) return patient;
@@ -325,7 +325,7 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
   if (!params.filter) delete params.filter;
   if (!params.station) delete params.station;
   try {
-    const data = await api("patients", mcsScopeParams(params));
+    const data = await api("patients", scopeParams(params));
     if (!current()) return;
     state.patientListError = "";
     const rows = data.items.filter(row => scopeAllowsProject(row.project_id));

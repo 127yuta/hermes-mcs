@@ -319,8 +319,16 @@ def _read_visits(db, params, ctx):
     return records.page(_visit_page, params, size=50)
 
 
+def _ledger_scope(params):
+    scope = params.get("scope", "all")
+    actor = params.get("actor")
+    return scope, None if actor in (None, "") else _id(actor)
+
+
 def _read_days(db, params, ctx):
-    return {"days": visits.week(db, params.get("from"))}
+    scope, actor = _ledger_scope(params)
+    patients = None if scope == "all" else homecare_scope.scope_patients(db, scope, actor=actor)
+    return {"days": visits.week(db, params.get("from"), patients=patients)}
 
 
 def _read_sheet(db, params, ctx):
@@ -393,10 +401,9 @@ def _read_visit_batch(db, params, ctx):
 
 def _read_scope(db, params, ctx):
     # ``mine`` needs the member it belongs to; the resident server puts its session's staff id in ``actor``.
-    scope, actor = params.get("scope", "all"), params.get("actor")
+    scope, actor = _ledger_scope(params)
     projects = {row["project_id"] for row in ctx.mcs_patients() if row.get("project_id") is not None}
-    resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects,
-                                             actor=None if actor in (None, "") else _id(actor))
+    resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects, actor=actor)
     return {"scope": scope, "projects": sorted(resolved["projects"]), "patients": sorted(resolved["patients"]),
             "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
 

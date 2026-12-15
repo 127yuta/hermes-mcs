@@ -1961,6 +1961,56 @@ async function checkSummaryScreen() {
     await find(brief, cls("summary-who")).onclick(); assert.deepEqual(opened, [[2, 11], [1]]);
   } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage;}
 }
+async function checkPatientScope() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const select = byId("hc-scope"), outside = byId("scope-outside");
+  select.replaceChildren(new Option("全体", "all"), new Option("担当", "mine"), new Option("個人宅", "home"));
+  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.patient = 2; state.lastProject = 12; hc.actor = 8');
+  let release;
+  sandbox.api = async (kind, {scope}) => {
+    if (kind === "hc/scope") {
+      if (scope === "home") return new Promise(resolve => {release = resolve;});
+      return {scope: "mine", projects: [11], patients: [1]};
+    }
+    if (kind === "followups") return {items: [{project_id: 11}], not_counted: [{project_id: 12}]};
+  };
+  const late = run('applyScope("home")');
+  assert.equal(await run('applyScope("mine")'), true);
+  release({scope: "home", projects: [12], patients: [2]});
+  assert.equal(await late, false);
+  assert.equal(byId("scope-name").textContent, "担当");
+  assert.match(outside.textContent, /未確定（1人は取得未完了）/);
+  assert.equal(run('hc.patient == null && state.lastProject == null'), true);
+  assert.equal(run('scopeParams().scope'), "mine");
+  assert.equal(run('scopeParams().actor'), 8);
+  sandbox.api = async () => {throw new Error("synthetic");};
+  select.value = "home";
+  assert.equal(await run('applyScope("home")'), false);
+  assert.equal(select.value, "mine");
+  assert.match(outside.textContent, /切り替えられません/);
+  sandbox.api = async () => ({items: [], next_cursor: "more"});
+  await run("countOutsideUrgent(scopeRequest)");
+  assert.match(outside.textContent, /集計途中/);
+  sandbox.api = async () => ({computed: false, items: []});
+  await run("countOutsideUrgent(scopeRequest)");
+  assert.match(outside.textContent, /集計されていません/);
+  const visit = patient => ({visit_id: patient, patient_id: patient, patient_name: "合成患者" + patient, round_id: 12, staff_id: 8, status: "planned"});
+  const visits = [visit(1), visit(2)];
+  const board = run("dayBoard")("2026-06-16", {items: visits}, {items: [{round_id: 12, visits}]});
+  assert.match(content(board), /一部の患者だけ/);
+  assert.match(content(board), /合成患者1/);
+  assert.doesNotMatch(content(board), /合成患者2/);
+  assert.equal(board.querySelectorAll(".visit-card").length, 1);
+  assert.equal(board.querySelectorAll(".visit-move-toggle").length, 0);
+  const notices = new Element("div");
+  sandbox.api = async () => ({items: visits, acked_items: [visits[1]]});
+  run("loadNotices")(notices); await tick();
+  assert.match(content(notices), /台帳のお知らせ 1件/);
+  assert.doesNotMatch(content(notices), /確認済みのお知らせ|合成患者2/);
+  await run('applyScope("all")');
+  run('hc.actor = null; hc.enabled = false');
+}
+
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
@@ -2469,7 +2519,7 @@ async function checkRoundFailures() {
 }
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures();

@@ -1108,7 +1108,8 @@ async function loadUnifiedPatients() {
   const request = ++hc.request;
   const data = await api("people", {q: $("patient-search").value.trim()});
   if (request !== hc.request) return;
-  hc.people = data.items;
+  // In a shared room, belonging to one resident's scope does not include every resident.
+  hc.people = data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
   $("patients").replaceChildren();
   for (const person of hc.people) {
     const picked = person.patient_id != null && person.patient_id === hc.patient;
@@ -1134,7 +1135,8 @@ async function loadUnifiedPatients() {
   $("more-patients").hidden = true;
 }
 // The ledger patients the sidebar has listed: the register list, or the unified list's ledger-backed rows.
-const ledgerPatients = () => hc.patients.length ? hc.patients : hc.people.filter(person => person.patient_id != null);
+const ledgerPatients = () => hc.mode === "patients" && hc.patientView === "unified"
+  ? hc.people.filter(person => person.patient_id != null) : hc.patients;
 // Screens whose patient is a ledger patient: the register and unified views, and the patient-bound module screens.
 const ledgerPatientScreen = () => hc.mode.includes(".") || (hc.mode === "patients" && hc.patientView !== "mcs");
 function selectUnifiedPatient(person) {
@@ -1180,7 +1182,16 @@ function openNewHcPatient() {
 }
 // A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
 function showHcPatient(patientId, tab = "sheet") {
-  const current = hcScreen(); hc.patient = patientId; hc.patientSection = null; closeDetail(); markPatient(patientId);
+  const current = hcScreen();
+  if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
+    hc.patient = null; closeDetail(); markPatient(null);
+    shell.heading("患者を確認できません");
+    const open = el("button", "患者の一覧を開く", "button hc-phone-only");
+    open.type = "button"; open.onclick = () => shell.openList(true);
+    hcMain(el("p", "指定された患者は選んだ範囲に見つかりません。患者の範囲を確かめるか、一覧から選び直してください。", "state-note"), open);
+    return;
+  }
+  hc.patient = patientId; hc.patientSection = null; closeDetail(); markPatient(patientId);
   if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
@@ -2290,7 +2301,7 @@ async function showDay(date) {
   if (hc.mode === "visits") writeScreenHash();
   shell.heading("訪問予定", longDay(date), date === siteToday() ? [chip("今日", "info")] : []);
   hcMain(dayNav(date), el("p", "読込中…", "empty"));
-  const [scheduleData, week, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null), api("hc/days", {from: date}).catch(() => null), api("hc/rounds", {date}).catch(() => null)]);
+  const [scheduleData, week, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null), api("hc/days", scopeParams({from: date})).catch(() => null), api("hc/rounds", {date}).catch(() => null)]);
   const data = scheduleData?.visits ? {items: scheduleData.visits, events: scheduleData.events} : null;
   if (!current()) return;
   hcMain(dayNav(date), weekStrip(date, week), dayBoard(date, data, rounds));
@@ -2554,10 +2565,12 @@ function eventCard(event, date) {
   return box;
 }
 function roundInScope(round) {
-  if (!hc.enabled || hc.scope === "all" || !hc.scopeResolved) return true;
+  if (!hc.enabled || hc.scope === "all") return true;
+  // Never present a batch action as applying only to the visible part of a round.
+  if (!hc.scopeResolved || !round.visits?.every(visit => scopeAllowsPatient(visit.patient_id))) return false;
   if (hc.scope.startsWith("facility:")) return Number(round.facility_id) === Number(hc.scope.slice(9));
   if (hc.scope.startsWith("unit:")) return Number(round.unit_id) === Number(hc.scope.slice(5));
-  return (round.visits || []).some(visit => scopeAllowsPatient(visit.patient_id));
+  return round.visits.length > 0;
 }
 // 予定の移動（#694）: 空きの検索と警告の読取りを確かめてから、版つきで書き込む
 function visitMoveWrap(visit, reload) {
@@ -2724,21 +2737,26 @@ function dayBoard(date, data, roundsData) {
       people.append(pick);
     }
     if (data.items.length || events.length) bar.append(counts, people);
-    const rounds = roundsData?.items?.filter(round => who === "all" || (round.staff_id ?? "none") === who) || [];
+    const rounds = roundsData?.items?.filter(round => who === "all" || ((round.staff_id ?? "none") === who &&
+      round.visits?.every(visit => (visit.staff_id ?? "none") === who))) || [];
     const shownEvents = events.filter(event => who === "all" || event.staff_id === who);
+    const roundIds = new Set(rounds.map(round => round.round_id));
+    const separate = shown.filter(visit => !visit.round_id || !roundIds.has(visit.round_id));
+    const partial = !roundsFailed && separate.some(visit => visit.round_id);
     // One order with the server's events: all-day first (""), then by time, untimed last.
     const entries = [
       ...rounds.map(round => ({time: round.start_time, card: roundCard(round)})),
-      ...shown.filter(visit => roundsFailed || !visit.round_id).map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => showDay(date))})),
+      ...separate.map(visit => ({time: visit.start_time, card: visit.round_id && partial ? visitCard(visit) : visitMoveWrap(visit, () => showDay(date))})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)}))];
     entries.sort((a, b) => (a.time ?? "99:99").localeCompare(b.time ?? "99:99"));
     const cards = entries.map(entry => entry.card);
     const axisDetails = el("details", null, "card");
     axisDetails.append(el("summary", "時間の軸"));
-    const grid = timeGrid({items: shown}, roundsData ? {items: rounds} : null, shownEvents, "all");
+    const grid = timeGrid({items: separate}, roundsData ? {items: rounds} : null, shownEvents, "all");
     if (grid) axisDetails.append(grid);
     else axisDetails.append(el("p", "この日の予定はありません。", "hc-quiet"));
-    list.replaceChildren(bar, ...roundNote, axisDetails, addEvent, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
+    const split = partial ? [el("p", "一部の患者だけが該当する巡回は、訪問ごとに表示します。一括操作には全員が見える範囲を選んでください。", "state-note")] : [];
+    list.replaceChildren(bar, ...roundNote, ...split, axisDetails, addEvent, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
   };
   draw();
   return board;
@@ -3134,7 +3152,7 @@ function renderNoticeRows(card, data, showAcked) {
     head.type = "button";
     head.append(el("span", row.priority === "high" ? "要対応" : "要確認", "chip"), " ",
       el("strong", row.patient || `患者${row.patient_id}`));
-    head.onclick = () => showHcPatient(row.patient_id);
+    head.onclick = () => openPatient(row.patient_id);
     line.append(head,
       el("p", `${row.label}: ${row.detail}`, "hc-quiet"),
       row.due ? el("p", `予定日: ${row.due}`, "hc-quiet") : "");
@@ -3175,18 +3193,21 @@ function renderNoticeRows(card, data, showAcked) {
 function loadNotices(card) {
   api("hc/notices", {acked: "1"}).then(data => {
     card.replaceChildren();
-    const total = data.counts.high + data.counts.normal;
-    if (!total && !data.counts.acked) {card.hidden = true; return;}
+    if (!Array.isArray(data.items) || !Array.isArray(data.acked_items)) throw new Error("invalid_notices");
+    const items = scopedRows(data.items, "patient"), acked = scopedRows(data.acked_items, "patient");
+    const total = items.length;
+    data = {...data, items, acked_items: acked};
+    if (!total && !acked.length) {card.hidden = true; return;}
     card.hidden = false;
     card.append(el("h3", `台帳のお知らせ ${total}件`));
     if (!total) card.append(el("p", "いま出ているお知らせはありません。", "hc-quiet"));
     else card.append(renderNoticeRows(card, data, false));
-    if (data.counts.acked) {
+    if (acked.length) {
       const toggle = el("button", null, "text-button hc-quiet");
       toggle.type = "button";
       let open = false;
       const render = () => {
-        toggle.textContent = open ? "確認済みのお知らせを閉じる" : `確認済みのお知らせ ${data.counts.acked}件`;
+        toggle.textContent = open ? "確認済みのお知らせを閉じる" : `確認済みのお知らせ ${acked.length}件`;
         for (const node of card.querySelectorAll(".hc-acked-notices")) node.remove();
         if (open) {
           const box = el("div", null, "hc-acked-notices");
@@ -3347,11 +3368,7 @@ async function showToday() {
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
-    if (hc.scope !== "all") {
-      params.scope = hc.scope;
-      if (hc.actor != null) params.actor = hc.actor;
-    }
-    const data = await api("followups", params);
+    const data = await api("followups", scopeParams(params));
     if (!cursor && data.counts) {
       const total = Object.values(data.counts).reduce((sum, count) => sum + count, 0);
       filter.options[0].textContent = `すべて（${total}件）`;
@@ -3828,12 +3845,13 @@ async function refreshNavBadges() {
   const updates = {today: null, visits: null};  // a count that could not be read is no number, not the last one
   try {
     // data.counts: open follow-ups per kind, whatever the page of items holds.
-    const followups = await api("followups", mcsScopeParams());
-    if (followups.counts && typeof followups.counts === "object") updates.today = Object.values(followups.counts).reduce((sum, count) => sum + count, 0);
+    const followups = await api("followups", scopeParams());
+    if (request !== hc.navRequest) return;
+    if (followups.computed !== false && followups.counts && typeof followups.counts === "object") updates.today = Object.values(followups.counts).reduce((sum, count) => sum + count, 0);
   } catch {}
   if (hc.enabled) {
     try {
-      const days = await api("hc/days", {from: siteToday()});
+      const days = await api("hc/days", scopeParams({from: siteToday()}));
       const today = days.days?.[0];
       if (Number.isInteger(today?.planned) && Number.isInteger(today.done)) updates.visits = today.planned + today.done;
     } catch {}
@@ -3861,64 +3879,120 @@ function renderPatientViewSwitch() {
     box.append(button);
   }
 }
-function validScope(value) {
-  return value === "all" || value === "mine" || value === "home" || /^facility:\d+$/.test(value || "") || /^unit:\d+$/.test(value || "");
+let scopeRequest = 0;
+function scopeNote(text = "", quiet = false) {
+  const note = $("scope-outside");
+  note.textContent = text;
+  if (quiet) note.dataset.quiet = "1"; else delete note.dataset.quiet;
+  note.hidden = !text;
+}
+function invalidateNavBadges() {
+  ++hc.navRequest;
+  hc.navLoaded = false;
+  hc.navCounts = {today: null, visits: null};
 }
 async function loadScopeBar() {
-  const select = $("hc-scope");
-  $("hc-scope-bar").hidden = !hc.enabled;
-  if (!hc.enabled) return;
-  const startup = hashParams().get("scope");
-  if (validScope(startup)) hc.scope = startup;
-  let facilities = [];
-  try {facilities = (await api("hc/facilities")).items || [];} catch {}
+  const select = $("hc-scope"), params = hashParams(), requested = params.get("scope") ?? "all";
+  $("hc-scope-bar").hidden = !hc.enabled && requested === "all";
+  if (!hc.enabled && requested === "all") return true;
   const options = [new Option("全体", "all")];
-  if (hc.user) options.push(new Option("自分の担当", "mine"));
-  options.push(new Option("個人宅", "home"));
+  let unavailable = false;
+  if (hc.enabled) {
+    if (hc.user?.staff_id != null) options.push(new Option("自分の担当", "mine"));
+    options.push(new Option("個人宅", "home"));
+    try {
+      for (const facility of (await api("hc/facilities")).items || []) {
+        options.push(new Option(`施設: ${facility.name}`, `facility:${facility.facility_id}`));
+        for (const unit of facility.units || []) if (unit.active) options.push(
+          new Option(`ユニット: ${facility.name} ${unit.name}`, `unit:${unit.unit_id}`));
+      }
+    } catch {unavailable = true;}
+  }
   select.replaceChildren(...options);
-  for (const facility of facilities) {
-    select.append(new Option(`施設: ${facility.name}`, `facility:${facility.facility_id}`));
-    for (const unit of facility.units || []) if (unit.active) select.append(new Option(`ユニット: ${facility.name} ${unit.name}`, `unit:${unit.unit_id}`));
+  $("scope-name").textContent = options.find(option => option.value === requested)?.textContent || "範囲を選択";
+  if (!options.some(option => option.value === requested) || !await applyScope(requested)) {
+    // A missing option (including an unavailable ledger or staff session) must not
+    // turn a narrowed deep link into an all-patient view.
+    const missing = new Option("範囲を選択", ""); missing.disabled = true;
+    select.prepend(missing); select.value = "";
+    $("scope-name").textContent = missing.textContent;
+    shell.setMode("scope"); document.body.dataset.listKind = "none";
+    select.onchange = () => {
+      if (!select.value) return;
+      params.set("scope", select.value);
+      writeHashParams(params);
+      location.reload();
+    };
+    scopeNote();
+    shell.heading("範囲を選んでください");
+    hcMain(el("p", "リンクの範囲を確認できませんでした。「更新」で読み直すか、表示する患者の範囲を選び直してください。", "state-note"));
+    return false;
   }
-  if (![...select.options].some(option => option.value === hc.scope)) hc.scope = "all";
-  select.value = hc.scope;
-  select.onchange = () => {hc.scope = select.value; applyScope().then(() => setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {})).catch(fail);};
-  await applyScope();
+  if (unavailable) scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
+  select.onchange = async () => {
+    if (!await applyScope(select.value)) return;
+    await setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {});
+  };
+  return true;
 }
-async function applyScope() {
-  if (!hc.enabled || hc.scope === "all") {hc.scopeResolved = null; $("scope-outside").hidden = true; return;}
-  if (hc.scope === "mine" && hc.actor == null) {
-    hc.scopeResolved = {projects: [], patients: [], unlinked: [], unlinked_mcs: [], as_of: null};
-    $("scope-outside").hidden = false;
-    $("scope-outside").textContent = "自分の担当を表示するには操作者を選んでください";
-    return;
+// Resolve before changing the displayed scope. A late lookup or a failed read
+// cannot relabel a previous list. The outside count is advisory and never blocks navigation.
+async function applyScope(scope) {
+  const request = ++scopeRequest, select = $("hc-scope");
+  let resolved = null;
+  if (scope !== "all") {
+    scopeNote("切り替え中です。表示は変更前の範囲です。");
+    try {
+      resolved = await api("hc/scope", {scope, actor: hc.actor});
+      if (!Array.isArray(resolved.patients) || !Array.isArray(resolved.projects) || resolved.scope !== scope) throw new Error();
+    } catch {
+      if (request === scopeRequest) {
+        select.value = hc.scope;
+        scopeNote("範囲を切り替えられませんでした。選び直してください。");
+      }
+      return false;
+    }
   }
-  hc.scopeResolved = await api("hc/scope", {scope: hc.scope, actor: hc.actor ?? ""});
-  $("scope-outside").hidden = false;
-  $("scope-outside").textContent = "範囲外の緊急を数えています…";
-  let outside = 0, cursor = null, truncated = false, failed = false;
+  if (request !== scopeRequest) return false;
+  hc.scope = scope; hc.scopeResolved = resolved;
+  select.value = scope;
+  $("scope-name").textContent = [...select.options].find(option => option.value === scope)?.textContent || "全体";
+  if (hc.patient != null && !scopeAllowsPatient(hc.patient)) hc.patient = null;
+  if (state.lastProject != null && !scopeAllowsProject(state.lastProject)) state.lastProject = null;
+  hc.patients = []; hc.people = [];
+  invalidateNavBadges();
+  if (resolved) countOutsideUrgent(request);
+  else scopeNote();
+  return true;
+}
+async function countOutsideUrgent(request) {
+  scopeNote("範囲外の緊急を数えています…");
+  let outside = 0, cursor = null, incomplete = 0;
   try {
     for (let pages = 0; pages < 20; pages += 1) {
-      const params = {kinds: "urgent"};
-      if (cursor) params.cursor = cursor;
-      const data = await api("followups", params);
-      outside += (data.items || []).filter(item => !scopeAllowsProject(item.project_id)).length;
+      const data = await api("followups", {kinds: "urgent", cursor});
+      if (request !== scopeRequest) return;
+      if (data.computed === false) {scopeNote("範囲外の緊急はまだ集計されていません"); return;}
+      if (!cursor) incomplete = (data.not_counted || []).filter(row => !scopeAllowsProject(row.project_id)).length;
+      outside += data.items.filter(item => !scopeAllowsProject(item.project_id)).length;
       cursor = data.next_cursor;
       if (!cursor) break;
-      if (pages === 19) truncated = true;
     }
-  } catch {failed = true;}
-  $("scope-outside").textContent = failed ? "範囲外の緊急は数えられませんでした"
-    : outside ? `範囲外に緊急 ${outside}${truncated ? "件以上" : "件"}` : "範囲外の緊急はありません";
+    const count = cursor ? (outside ? `${outside}件以上` : "集計途中") : `${outside}件`;
+    if (!outside && incomplete) scopeNote(`範囲外の緊急は未確定（${incomplete}人は取得未完了）`);
+    else scopeNote(`範囲外の緊急 ${count}` + (incomplete ? `（${incomplete}人は取得未完了）` : ""), !outside && !cursor);
+  } catch {
+    if (request === scopeRequest) scopeNote("範囲外の緊急は数えられませんでした");
+  }
 }
 function scopeAllowsProject(project) {
-  return !hc.enabled || hc.scope === "all" || !hc.scopeResolved || hc.scopeResolved.projects.includes(Number(project));
+  return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.projects.includes(Number(project)));
 }
 function scopeAllowsPatient(patient) {
-  return !hc.enabled || hc.scope === "all" || !hc.scopeResolved || hc.scopeResolved.patients.includes(Number(patient));
+  return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.patients.includes(Number(patient)));
 }
 function scopedRows(rows, key) {
-  if (!hc.enabled || hc.scope === "all" || !hc.scopeResolved) return rows;
+  if (!hc.enabled || hc.scope === "all") return rows;
   return rows.filter(row => key === "project" ? scopeAllowsProject(row.project_id) : scopeAllowsPatient(row.patient_id));
 }
 async function showLinkReview() {
@@ -4150,6 +4224,7 @@ async function showPatientsScreen(options = {}) {
 }
 function setScreen(key, options = {}) {
   const resolved = screenRequest(key, options);
+  if (pendingSnapshotGeneration) invalidateNavBadges();
   usePendingSnapshot();
   key = resolved.screen; options = resolved.options;
   const definition = resolved.definition || hcScreens.definition(key);
@@ -4267,7 +4342,7 @@ async function initHomecare() {
       hc.patientView = "mcs";
       const actor = $("hc-actor").closest("label");
       if (actor) actor.hidden = true;
-      await loadScopeBar();
+      if (!await loadScopeBar()) return;
       $("hc-tools").hidden = !hc.summary;
       const params = hashParams();
       if (!params.has("item") && !params.has("project") && (params.has("patient") || params.has("id"))) {
@@ -4280,12 +4355,11 @@ async function initHomecare() {
     // The toolbar appears only once the modules and staff it relies on have loaded.
     hc.meta = await api("hc/meta");
     await loadStaff();
-    await loadScopeBar();
+    if (!await loadScopeBar()) return;
     $("hc-tools").hidden = false;
     $("hc-actor").onchange = () => {
       hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;
       if (hc.mode === "office") showOffice();
-      if (hc.scope !== "all") applyScope().then(() => setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {})).catch(fail);
     };
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => {

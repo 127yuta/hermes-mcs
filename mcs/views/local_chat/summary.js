@@ -193,7 +193,7 @@ async function showSummaries() {
     const held = document.activeElement === more;
     more.disabled = true;
     let data;
-    const query = mcsScopeParams({cursor});
+    const query = scopeParams({cursor});
     try {data = await api("summaries", query);} catch (error) {
       if (!current()) return;
       const target = cursor ? pageError : status;

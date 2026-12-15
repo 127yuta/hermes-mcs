@@ -54,8 +54,15 @@
     <div class="scope-row">
       <p class="workspace-notice"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><strong>MCS 訪問薬剤管理</strong> 現時点では利用を推奨していません。</p>
       <div id="hc-scope-bar" class="hc-scope-bar" hidden>
-        <label class="hc-scope"><span>範囲</span><select id="hc-scope"></select></label>
-        <span id="scope-outside" class="scope-outside" hidden></span>
+        <label class="hc-scope">
+          <span>患者の範囲</span>
+          <span class="scope-choice">
+            <span id="scope-name" aria-hidden="true"></span>
+            <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+            <select id="hc-scope"></select>
+          </span>
+        </label>
+        <span id="scope-outside" class="scope-outside" role="status" hidden></span>
       </div>
     </div>
   </header>
