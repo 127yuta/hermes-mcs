@@ -1019,14 +1019,17 @@ def _write_condition_set_primary(db, body, op, ctx):
     actor = body.get("actor")
     target = body.get("id")
     return {"record": homecare_conditions.set_primary(db, _id(body.get("patient")),
-                                                      None if target in (None, "") else _id(target), actor=actor)}
+                                                      None if target in (None, "") else _id(target), actor=actor,
+                                                      expected_primary=body.get("expected_primary"),
+                                                      expected_version=body.get("expected_version"))}
 
 
 def _write_allergy_create(db, body, op, ctx):
     actor = body.get("actor")
     values = dict(body.get("values") or {})
     patient = body.get("patient") or values.pop("patient_id", None)
-    return {"record": homecare_conditions.create_allergy(db, _id(patient), values, actor=actor)}
+    return {"record": homecare_conditions.create_allergy(db, _id(patient), values, actor=actor,
+                                                         expected_none=body.get("expected_none"))}
 
 
 def _write_allergy_update(db, body, op, ctx):
@@ -1044,7 +1047,8 @@ def _write_allergy_end(db, body, op, ctx):
 def _write_allergy_none(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_conditions.record_none(db, _id(body.get("patient")), body.get("kind"),
-                                                      body.get("confirmed_on"), body.get("note", ""), actor=actor)}
+                                                      body.get("confirmed_on"), body.get("note", ""), actor=actor,
+                                                      expected_none=body.get("expected_none"))}
 
 
 def _write_keyperson_create(db, body, op, ctx):

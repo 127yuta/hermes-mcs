@@ -114,7 +114,7 @@ function meetingEntry(patient, meeting, refresh) {
   actions.controls.append(edit.button);
   const key = {id: meeting.meeting_id, expected_version: meeting.version};
   const fields = () => [
-    ["患者", `${$("patient-name")?.textContent || patient.name}（台帳ID ${patient.patient_id}）`],
+    patientRef(patient),
     ["会議", `${kind}　${subtitle}`],
   ];
   const action = (label, decide, check = false) => {

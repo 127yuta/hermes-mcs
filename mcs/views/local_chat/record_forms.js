@@ -186,7 +186,7 @@ function formValues(form, spec, prefix = "") {
   }
   return values;
 }
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null} = {}) {
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, prepare = null, onConflict = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const problems = formProblems(form);
@@ -222,13 +222,26 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       form.setAttribute("aria-busy", String(busy));
       for (const node of fields) node.inert = busy;
     };
-    save.disabled = true; save.textContent = "保存中…"; lock(true);
+    const actor = hc.actor;
+    save.disabled = true; lock(true);
     try {
+      const extra = prepare && creating ? await prepare(values) : {};
+      if (!extra || actor !== hc.actor || (prepare && !form.isConnected)) {
+        save.disabled = false; lock(false);
+        if (actor !== hc.actor) message.textContent = "操作者が変わったため、登録を中止しました。";
+        if (form.isConnected) save.focus();
+        return;
+      }
+      save.textContent = "保存中…";
       data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
-                     : await hcPost(`${kind}.create`, {values});
+                     : await hcPost(`${kind}.create`, {values, ...extra});
     } catch (error) {
       lock(false); save.textContent = creating ? "登録" : "保存";
       saveFailed(error, save, message, creating);
+      if (onConflict && error.code === "version_conflict") {
+        save.disabled = true;
+        try {await onConflict();} finally {save.disabled = false;}
+      }
       if (problems.show(recordProblems(form, spec, error, keypersons))) message.textContent = "";
       else message.focus();
       return;

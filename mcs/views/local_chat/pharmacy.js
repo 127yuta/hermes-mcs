@@ -261,12 +261,7 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
     const notice = el("p", "処方の内容を写した下書きです。交付日は空いています。保存を押すまで台帳には何も書かれません。", "state-note");
     form.append(notice);
   }
-  // The prescription input carries the patient's allergy causes where the entry happens.
-  const notice = el("p", null, "hc-caution"); notice.hidden = true; form.append(notice);
-  api("hc/patient", {patient: patientId}).then(data => {
-    const lines = allergyLines(data.patient.allergies);
-    if (lines.length) { notice.textContent = lines.join("　／　"); notice.hidden = false; }
-  }).catch(() => {});
+  form.append(prescriptionAllergies(patientId));
   // Picking a source the office already knows keeps spellings folded; free input still works.
   const wrap = el("div", null, "hc-field"), picked = el("div", null, "hc-inline");
   wrap.append(el("span", "過去の処方元から選ぶ", "hc-quiet"), picked); wrap.hidden = true;

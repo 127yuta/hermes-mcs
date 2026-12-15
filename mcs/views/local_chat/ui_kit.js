@@ -73,6 +73,12 @@ function reviewField(label, control, hint = "") {
   return row;
 }
 
+function reviewDate(label, day, {min = "", max = ""} = {}) {
+  const input = el("input", null, "", {type: "date", value: day, required: true});
+  if (min) input.min = min;
+  if (max) input.max = max;
+  return {input, node: reviewField(`${label}（必須）`, input)};
+}
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
 function reviewAction({title, fields, description = "", accept, reason = null, controls = [], collect = null}) {

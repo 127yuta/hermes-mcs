@@ -207,6 +207,16 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-adder > .text-button { margin-top: 6px; }
 .hc-adder { margin-bottom: 12px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .hc-more .load-more { margin: 10px 0 0; }
+.clinical-entry, .allergy-group { display: grid; gap: 10px; min-width: 0; padding-block: 14px; border-top: 1px solid var(--line); }
+.clinical-entry:first-child, .allergy-group:first-child { padding-top: 0; border: 0; }
+.clinical-entry:last-child, .allergy-group:last-child { padding-bottom: 0; }
+.clinical-entry :is(h4, h5), .allergy-group > h4 { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; color: var(--ink); font-size: var(--fs); margin: 0; overflow-wrap: anywhere; }
+.clinical-entry .record-actions { flex-wrap: wrap; }
+.clinical-history { border-top: 1px solid var(--line); margin-top: 12px; }
+.clinical-history summary { cursor: pointer; padding-block: 10px; min-height: 44px; color: var(--accent-ink); font-weight: 600; }
+.rx-allergies { grid-column: 1 / -1; display: grid; align-items: start; gap: 6px; }
+.rx-allergies .hc-caution { background: var(--warn-bg); border-inline-start: 4px solid var(--warn-ink); padding: 8px 12px; }
+.rx-allergies p { margin: 0; }
 .meeting-entry { display: grid; gap: 10px; padding-block: 14px; border-top: 1px solid var(--line); }
 .meeting-entry:first-child { border: 0; }
 .meeting-entry > h4 { margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs); color: var(--ink); }

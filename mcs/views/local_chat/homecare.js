@@ -7,13 +7,6 @@ const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: 
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
 const CONTACTS = {patient: "本人", keyperson: "キーパーソン", facility: "施設", other: "その他"};
 const KEYPERSON_ROLES = {urgent: "急ぎの連絡先", medication: "薬の受け取り・管理", payment: "支払い", cohabiting: "同居", contract: "契約や同意の相手"};
-// Condition names are plain text (never diagnoses); the source of every registration is required so that stays visible.
-const CONDITION_SOURCES = {prescription: "処方箋", doctor_document: "医師の指示・情報提供の文書", patient_family: "本人や家族", mcs_post: "MCS の投稿", other: "その他"};
-const ALLERGY_KINDS = {allergy: "アレルギー", side_effect: "副作用"};
-const CONDITION_FORM = [["name", "病名（必須）"], ["source", "出どころ（必須）", "select", CONDITION_SOURCES], ["confirmed_on", "確かめた日", "date"],
-  ["started_on", "始まり", "date"], ["note", "メモ", "textarea"]];
-const ALLERGY_FORM = [["kind", "種類（必須）", "select", ALLERGY_KINDS], ["cause", "原因（必須）"], ["symptom", "症状", "textarea"],
-  ["timing", "時期"], ["source", "出どころ（必須）", "select", CONDITION_SOURCES], ["confirmed_on", "確かめた日", "date"], ["note", "メモ", "textarea"]];
 const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], ["phone", "電話", "tel"],
   ["roles", "役割（複数選べます）", "keyperson-roles"], ["note", "連絡しやすい時間など"]];
 const PATIENT_STATUS = {active: "利用中", suspended: "休止", ended: "終了"};
@@ -69,7 +62,7 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   keyperson_required: "優先連絡先がキーパーソンの患者では、連絡の順が1番の人に電話番号が要ります。先にキーパーソンを登録するか、優先連絡先を変えてください。",
-  allergy_rows_exist: "アレルギー・副作用歴の登録があるので「確認してなし」にはできません。先に登録の方を登録終了にしてください。",
+  allergy_rows_exist: "この種類に登録があります。「確認してなし」は保存していません。最新の内容を読み直してください。",
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
@@ -153,6 +146,7 @@ function withPhone(text, phone) {
   node.append(el("span", text), phone ? telLink(phone) : el("span", "電話未登録", "hc-quiet"));
   return node;
 }
+function patientRef(patient) {return ["患者", `${patient.name}（台帳ID ${patient.patient_id}）`];}
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
 
 async function refreshAfterWrite(reload, saved = true) {
@@ -202,7 +196,7 @@ function recordActions(label, reload) {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true});
       } catch (error) {
         if (!box.isConnected || actor !== hc.actor) return;
-        const stale = ["version_conflict", "round_not_planned", "not_found"].includes(error.code);
+        const stale = ["version_conflict", "round_not_planned", "not_found", "allergy_rows_exist"].includes(error.code);
         message.textContent = stale ? "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack();
@@ -1470,102 +1464,6 @@ function keypersonSection(patientId, keypersons, reload) {
   return card("キーパーソン", [body], {wide: true});
 }
 
-// ---------- 病名・既往歴とアレルギー ----------
-function conditionText(row) {
-  const period = row.started_on || row.ended_on ? `（${row.started_on ? dayLabel(row.started_on) : ""}〜${row.ended_on ? dayLabel(row.ended_on) : ""}）` : "";
-  return `${row.primary_flag ? "主な病名：" : ""}${row.name}${period}`;
-}
-function allergyText(row) {
-  return [ALLERGY_KINDS[row.kind] || row.kind, row.cause, row.symptom].filter(Boolean).join("：");
-}
-// What visiting staff must see without opening anything: the causes of active rows, or the checked-and-none marks.
-// Rows never say 病名なし; a patient without registrations is simply unregistered.
-function allergyLines(allergies) {
-  if (!allergies) return [];
-  const lines = (allergies.items || []).map(allergyText);
-  for (const kind of ["allergy", "side_effect"]) if (!lines.some((_, index) => allergies.items[index]?.kind === kind) && allergies.none?.[kind])
-    lines.push(`${ALLERGY_KINDS[kind]}：確認してなし（${dayLabel(allergies.none[kind].confirmed_on)}確かめ）`);
-  return lines;
-}
-function allergyNotice(allergies, cls = "hc-caution") {
-  const lines = allergyLines(allergies);
-  return lines.length ? el("p", lines.join("　／　"), cls) : null;
-}
-function conditionSection(patientId, conditions, refresh) {
-  const box = el("div");
-  const current = conditions.filter(row => !row.ended_on), ended = conditions.filter(row => row.ended_on);
-  const {table, body} = rowTable(["病名", "出どころ", "確かめた日", "期間", ""]);
-  for (const row of current) {
-    const tools = el("div", null, "hc-inline");
-    const primary = el("button", row.primary_flag ? "主な病名をはずす" : "主な病名にする", "text-button"); primary.type = "button";
-    primary.onclick = async () => {
-      primary.disabled = true;
-      try { await hcPost("condition.set-primary", {patient: patientId, id: row.primary_flag ? "" : row.condition_id}); await refresh(); }
-      catch (error) { fail(error); primary.disabled = false; }
-    };
-    const end = el("button", "終了する", "text-button"); end.type = "button";
-    end.onclick = async () => {
-      const day = prompt("終わった日（この日を含む。例 2026-12-11）", todayLocal());
-      if (day === null) return;
-      end.disabled = true;
-      try { await hcPost("condition.end", {id: row.condition_id, ended_on: day, expected_version: row.version}); await refresh(); }
-      catch (error) { fail(error); end.disabled = false; }
-    };
-    tools.append(primary, end);
-    body.append(expandRow([el("span", `${row.primary_flag ? "◆ " : ""}${row.name}`, "hc-clip"), CONDITION_SOURCES[row.source] || row.source,
-      row.confirmed_on ? dayLabel(row.confirmed_on) : "未記入",
-      row.started_on ? dayLabel(row.started_on) : "未記入", tools],
-      () => recordForm("condition", CONDITION_FORM, {...row, ended_on: undefined}, refresh), 5));
-  }
-  if (!current.length) body.append(emptyRow("病名はまだ登録されていません。", 5));
-  box.append(table);
-  if (ended.length) {
-    const list = el("details", null, "hc-note");
-    list.append(el("summary", `既往歴（終わった病名）${ended.length}件`));
-    for (const row of ended) list.append(el("p", `${conditionText(row)} ${CONDITION_SOURCES[row.source] || ""}`));
-    box.append(list);
-  }
-  const added = adder("＋ 病名を登録する", () => recordForm("condition", CONDITION_FORM, null, async () => {added.close(); await refresh();}, {fixed: {patient_id: patientId}}));
-  box.append(added.button, added.area);
-  return card("病名", [box], {wide: true});
-}
-function allergySection(patientId, allergies, refresh) {
-  const box = el("div");
-  const {table, body} = rowTable(["種類", "原因", "症状", "出どころ", ""]);
-  for (const row of allergies.items || []) {
-    const tools = el("div", null, "hc-inline");
-    const end = el("button", "登録終了", "text-button"); end.type = "button";
-    end.onclick = async () => {
-      if (!confirm(`${allergyText(row)} を登録終了にしますか？記録は残ります。`)) return;
-      end.disabled = true;
-      try { await hcPost("allergy.end", {id: row.allergy_id, expected_version: row.version}); await refresh(); }
-      catch (error) { fail(error); end.disabled = false; }
-    };
-    tools.append(end);
-    body.append(expandRow([ALLERGY_KINDS[row.kind] || row.kind, el("span", row.cause, "hc-clip"), clipped(row.symptom), CONDITION_SOURCES[row.source] || row.source, tools],
-      () => recordForm("allergy", ALLERGY_FORM, row, refresh), 5));
-  }
-  if (!(allergies.items || []).length) body.append(emptyRow("アレルギー・副作用歴はまだ登録されていません。", 5));
-  box.append(table);
-  const noneBox = el("div", null, "hc-inline");
-  for (const kind of ["allergy", "side_effect"]) {
-    const marker = allergies.none?.[kind];
-    const note = el("span", marker ? `${ALLERGY_KINDS[kind]}は「確認してなし」（${dayLabel(marker.confirmed_on)}確かめ）` : `${ALLERGY_KINDS[kind]}：未確認`, marker ? "hc-quiet" : "hc-none");
-    const set = el("button", marker ? "確かめた日を更新" : "「確認してなし」にする", "text-button"); set.type = "button";
-    set.onclick = async () => {
-      const day = prompt(`${ALLERGY_KINDS[kind]}を確認した日（例 2026-12-11）`, todayLocal());
-      if (day === null) return;
-      set.disabled = true;
-      try { await hcPost("allergy.none", {patient: patientId, kind, confirmed_on: day}); await refresh(); }
-      catch (error) { fail(error); set.disabled = false; }
-    };
-    noneBox.append(note, set);
-  }
-  box.append(noneBox);
-  const added = adder("＋ アレルギー・副作用歴を登録する", () => recordForm("allergy", ALLERGY_FORM, null, async () => {added.close(); await refresh();}, {fixed: {patient_id: patientId}}));
-  box.append(added.button, added.area);
-  return card("アレルギー・副作用歴", [box], {wide: true});
-}
 // ---------- 訪問時の情報 ----------
 function contactPairs(patient) {
   const preferred = patient.preferred_contact;
@@ -2140,7 +2038,7 @@ function registerView(patientId, data, current) {
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
     if (!current()) return;
     await loadHcPatients();
-    if (current()) patientHeading(saved, "edit");
+    if (current()) {data.patient.name = saved.name; patientHeading(saved, "edit");}
   }, {groups: PATIENT_GROUPS})], {wide: true});
   // Team and link actions redraw only their own sections, so unsaved edits in the record form stay.
   const teamBody = el("div"), linkBody = el("div");
@@ -2179,20 +2077,7 @@ function registerView(patientId, data, current) {
     keypersonBody.replaceChildren(keypersonSection(patientId, fresh.patient.keypersons || [], drawKeypersons));
   };
   keypersonBody.append(keypersonSection(patientId, data.patient.keypersons || [], drawKeypersons));
-  const conditionBody = el("div");
-  const drawConditions = async () => {
-    const fresh = await api("hc/patient", {patient: patientId});
-    if (!current()) return;
-    conditionBody.replaceChildren(conditionSection(patientId, fresh.patient.conditions || [], drawConditions));
-  };
-  conditionBody.append(conditionSection(patientId, data.patient.conditions || [], drawConditions));
-  const allergyBody = el("div");
-  const drawAllergies = async () => {
-    const fresh = await api("hc/patient", {patient: patientId});
-    if (!current()) return;
-    allergyBody.replaceChildren(allergySection(patientId, fresh.patient.allergies || {items: [], none: {}}, drawAllergies));
-  };
-  allergyBody.append(allergySection(patientId, data.patient.allergies || {items: [], none: {}}, drawAllergies));
+  const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   const team = card("ケアチーム（この事業所の担当）", [teamBody], {wide: true});
   const link = card("MCS の患者", [linkBody], {wide: true});
   return registerIndex([

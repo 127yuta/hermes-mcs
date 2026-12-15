@@ -2711,6 +2711,29 @@ async function checkConditionAllergyDisplay() {
   assert.match(lines.join(" "), /副作用：確認してなし/);
   const empty = run("allergyLines({items: [], none: {}})");
   assert.equal(empty.length, 0, "unregistered never claims なし");
+  const patient = {name: "合成 恵", patient_id: 12};
+  const groups = run("renderAllergies")(patient, allergies, () => {});
+  assert.match(content(groups[0]), /合成ペニシリン/);
+  assert.doesNotMatch(content(groups[0]), /確認してなし/);
+  assert.match(content(groups[1]), /確認してなし/);
+  const prior = sandbox.api;
+  let resolve;
+  try {
+    sandbox.api = () => new Promise(done => {resolve = done;});
+    const notice = run("prescriptionAllergies(12)");
+    notice.updateFor(13, allergies);
+    assert.doesNotMatch(content(notice), /合成ペニシリン/, "copying to another patient never shares the original warning");
+    notice.updateFor(12, allergies);
+    resolve({patient: {allergies: {items: [], none: {}}}});
+    await settle();
+    assert.match(content(notice), /合成ペニシリン/, "a slower initial read cannot erase a saved cause");
+    notice.updateFor(12, undefined);
+    assert.match(content(notice), /読み込めません/);
+    assert.doesNotMatch(content(notice), /確認してなし/);
+    notice.updateFor(12, {items: [], none: {}});
+    assert.match(content(notice), /アレルギー：確認の記録なし/);
+    assert.doesNotMatch(content(notice), /合成ペニシリン/);
+  } finally {sandbox.api = prior;}
   // The visit card carries the primary condition and the allergy causes where staff look first.
   const card = run(`visitCard({patient_id: 1, patient_name: "合成 花子", kind: "pharmacy.home_visit", status: "planned",
     staff_name: "", start_time: "10:00", primary_condition: "合成型糖尿病",
