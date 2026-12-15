@@ -108,6 +108,10 @@ const requestOutcomes = {
 };
 const requestErrors = {
   no_changes: "変更がありません。",
+  bad_title: "件名を1,000文字以内で入力してください。",
+  bad_assignee: "担当を120文字以内で入力してください。",
+  bad_due_date: "期限の日付を確かめてください。",
+  request_changed: "他の人が先に更新しています。一覧を開き直してください。",
   reason_required: "理由は必須です。", bad_reason: "理由を正しく入力してください。",
   revision_conflict: "他の人が先に更新しています。一覧を開き直してください。",
   source_changed: "起点の投稿が変わっています。内容を確かめてからやり直してください。",
@@ -137,14 +141,19 @@ async function opsPost(route, body) {
 
 function requestCreateButton(row) {
   if (!opsAvailable() || row.body_state !== "full" || state.project == null) return null;
-  const button = el("button", "依頼", "stamp-button");
+  const button = el("button", "依頼を作成", "text-button request-create");
   button.type = "button";
-  button.onclick = () => {closeDetail(); requestFormPanel({mode: "create", project: state.project, sourceMessageId: row.message_id});};
+  button.setAttribute("aria-label", `依頼を作成（${row.parent_id ? "返信" : "投稿"} ${row.message_id}）`);
+  button.onclick = () => {
+    if (row.project_id !== state.project) return;
+    closeDetail();
+    requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id});
+  };
   return button;
 }
 
 function requestRow(project, item) {
-  const row = el("div", null, "request-row");
+  const row = el("article", null, "request-row");
   const head = el("div", null, "request-head");
   head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
   row.append(head);
@@ -155,36 +164,41 @@ function requestRow(project, item) {
   row.append(el("div", meta.join(" · "), "request-meta"));
   if (item.source_state === "stale") row.append(chip("起点の投稿は変更されています", "warn"));
   if (item.source_state === "source_missing") row.append(chip("起点の投稿が見つかりません", "warn"));
-  const edit = el("button", "編集", "stamp-button");
+  const edit = el("button", "編集", "button request-edit");
+  edit.setAttribute("aria-label", `編集（${item.title}）`);
   edit.type = "button";
   edit.onclick = () => requestFormPanel({mode: "edit", project, item});
   row.append(edit);
   return row;
 }
 
-async function openRequestsPanel(project, status = "open") {
-  if (!opsAvailable()) return;
-  shell.main(el("p", "依頼を読込中…", "context-empty"));
-  // Each shell.main is a new turn of the main area: an answer for an older turn or another patient is dropped.
+function requestPage(title, ...nodes) {
+  state.panel = requestsTab;
+  viewTabs();
+  const heading = el("h2", title);
+  heading.tabIndex = -1;
+  shell.main(el("section", null, "request-page", heading, ...nodes));
+  heading.focus({preventScroll: true});
+  heading.scrollIntoView({block: "start"});
+}
+
+async function openRequestsPanel(project, status = "open", focusTab = false) {
+  if (!opsAvailable() || project !== state.project) return;
+  const loading = el("p", "依頼を読み込んでいます…", "context-empty");
+  loading.setAttribute("role", "status");
+  shell.main(loading);
   let turn = state.mainRequest;
   const current = () => turn === state.mainRequest && state.project === project;
-  const page = async cursor => {
-    const query = new URLSearchParams({project});
-    if (status) query.set("status", status);
-    if (cursor) query.set("cursor", cursor);
-    const data = await (await fetch(`api/requests?${query}`, {credentials: "same-origin"})).json();
-    if (data.error) throw new Error(data.error);
-    return data;
-  };
+  const page = cursor => api("requests", {project, status, cursor});
   let data;
-  try {data = await page(null);} catch {
-    if (current()) shell.main(el("p", "依頼を読み込めませんでした。", "context-empty"));
+  try {data = await page(null);} catch (error) {
+    if (current()) requestPage("依頼一覧", readProblem("依頼を読み込めませんでした。", error, () => openRequestsPanel(project, status)));
     return;
   }
   if (!current()) return;
   const strip = tabs(Object.entries(requestStatuses()), status,
-    key => openRequestsPanel(project, key));
-  const list = el("div", null, "requests-list");
+    key => openRequestsPanel(project, key, true), {label: "依頼の状態"});
+  const list = el("div", null, "requests-list"), feedback = el("div");
   const items = data.items || [];
   if (!items.length) list.append(el("p", "この状態の依頼はありません。", "context-empty"));
   list.append(...items.map(item => requestRow(project, item)));
@@ -192,59 +206,86 @@ async function openRequestsPanel(project, status = "open") {
   more.type = "button";
   let cursor = data.next_cursor;
   more.onclick = async () => {
-    more.disabled = true;
+    more.disabled = true; feedback.replaceChildren();
     let next;
-    try {next = await page(cursor);} catch {
-      if (current()) {more.disabled = false; fail({message: "続きの依頼を読み込めませんでした。"});}
+    try {next = await page(cursor);} catch (error) {
+      if (current()) {
+        feedback.append(readProblem("続きの依頼を読み込めませんでした。", error));
+        more.disabled = false; more.focus();
+      }
       return;
     }
     if (!current()) return;
-    list.append(...(next.items || []).map(item => requestRow(project, item)));
+    const added = (next.items || []).map(item => requestRow(project, item));
+    list.append(...added);
+    added[0]?.querySelector("button")?.focus();
     cursor = next.next_cursor;
     if (cursor) more.disabled = false; else more.remove();
   };
-  shell.main(el("h2", "依頼"), strip, list, ...(cursor ? [more] : []));
+  requestPage("依頼一覧", strip, list, feedback, ...(cursor ? [more] : []));
+  if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
   turn = state.mainRequest;
 }
 
 function requestFormPanel({mode, project, sourceMessageId = null, item = null}) {
+  if (!opsAvailable() || state.project !== project) return;
   const form = el("form", null, "request-form");
+  form.autocomplete = "off";
   const title = el("textarea");
   title.required = true; title.maxLength = 1000; title.rows = 2;
-  title.value = item ? item.title : "";
+  title.defaultValue = title.value = item ? item.title : "";
   const assignee = el("input");
   assignee.maxLength = 120;
-  assignee.value = item?.assignee || "";
+  assignee.defaultValue = assignee.value = item?.assignee || "";
   const due = el("input");
   due.type = "date";
-  due.value = item?.due_date || "";
+  due.defaultValue = due.value = item?.due_date || "";
   const reason = el("textarea");
-  reason.required = true; reason.rows = 2;
+  reason.required = true; reason.rows = 3; reason.maxLength = 2000;
   const status = el("select");
   for (const [key, label] of Object.entries(requestStatuses())) status.append(new Option(label, key));
-  if (item) status.value = item.status;
+  if (item) {
+    status.value = item.status;
+    for (const option of status.options) option.defaultSelected = option.value === item.status;
+  }
   const labeled = (label, input) => {
     const box = el("label", null, "request-field");
     box.append(el("span", label), input);
     return box;
   };
-  form.append(labeled("件名（必須）", title), labeled("担当", assignee), labeled("期限", due));
-  if (mode === "edit") form.append(labeled("状態", status));
-  form.append(labeled("理由（必須・記録に残ります）", reason));
-  const submit = el("button", mode === "create" ? "依頼を作成" : "依頼を更新", "stamp-button");
+  const fields = el("div", null, "request-options", labeled("担当", assignee), labeled("期限", due));
+  if (mode === "edit") fields.append(labeled("状態", status));
+  const source = sourceMessageId || item?.source_message_id;
+  const target = el("div", null, "request-target");
+  target.append(el("strong", patientIdentity(project)));
+  if (source) {
+    const show = openPostButton(source);
+    show.textContent = `起点の投稿 ${source} を開く`;
+    target.append(show);
+  }
+  form.append(labeled("件名（必須）", title), fields, labeled("理由（必須・記録に残ります）", reason));
+  const submit = el("button", "内容を確認", "button button-primary");
   submit.type = "submit";
   const outcome = el("p", null, "request-outcome");
-  form.append(submit, outcome);
+  outcome.setAttribute("role", "status");
+  for (const field of [title, reason]) {
+    field.oninput = () => field.setCustomValidity(field.value.trim() ? "" : "空白以外の文字を入力してください。");
+  }
+  const check = el("button", "処理結果を確認", "button");
+  check.hidden = true; check.type = "button";
+  form.append(submit, outcome, check);
   // `unconfirmed` holds a confirmed payload whose answer was lost; only it may be sent again.
-  const request = {mode, project, sourceMessageId, item, title, assignee, due, reason, status, submit, outcome, unconfirmed: null};
+  const request = {mode, project, sourceMessageId, item, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null};
   form.onsubmit = event => {
     event.preventDefault();
     return submitRequest(request);
   };
-  const back = el("button", "依頼一覧へ戻る", "reply-link");
+  const back = el("button", "依頼一覧へ戻る", "text-button");
   back.type = "button";
-  back.onclick = () => openRequestsPanel(project);
-  shell.main(el("h2", mode === "create" ? "依頼の作成" : "依頼の編集"), back, form);
+  back.onclick = () => openRequestsPanel(project, outcome.dataset.state === "applied" && item ? status.value : item?.status || "open");
+  requestPage(mode === "create" ? "依頼の作成" : "依頼の編集", target, form, back);
+  const turn = state.mainRequest, user = hc.user;
+  request.current = () => turn === state.mainRequest && state.project === project && hc.user === user && form.isConnected;
 }
 
 function requestBody({mode, project, sourceMessageId, item, title, assignee, due, reason, status}) {
@@ -266,55 +307,77 @@ function requestBody({mode, project, sourceMessageId, item, title, assignee, due
           reason: reason.value};
 }
 
-// What the staff member approves: the patient, and for an update every field it changes.
-function requestConfirmText({mode, project, item, reason}, payload) {
-  const patient = state.openPatient?.project_id === project ? patientTitle(state.openPatient) : `ID ${project}`;
-  const lines = [mode === "create" ? "依頼を作成します。" : "依頼を更新します。", `患者: ${patient}`];
-  if (mode === "create") lines.push(`件名: ${payload.title}`);
-  else {
-    const patch = payload.patch || {}, shown = value => value || "なし";
-    lines.push(`件名: ${item.title}`);
-    if ("title" in patch) lines.push(`件名の変更: ${item.title} → ${patch.title}`);
-    if ("assignee" in patch) lines.push(`担当: ${shown(item.assignee)} → ${shown(patch.assignee)}`);
-    if ("due_date" in patch) lines.push(`期限: ${shown(item.due_date)} → ${shown(patch.due_date)}`);
-    if ("status" in patch) lines.push(`状態: ${requestStatusLabel(item.status)} → ${requestStatusLabel(patch.status)}`);
-  }
-  lines.push(`理由: ${reason.value}`);
-  return `${lines.join("\n")}\n\nこの内容で送信しますか？`;
+function patientIdentity(project) {
+  const name = state.openPatient?.project_id === project ? patientTitle(state.openPatient) : "";
+  return [name, `MCS ID ${project}`].filter(Boolean).join("　");
 }
 
-function lockRequestForm(request) {
-  for (const input of [request.title, request.assignee, request.due, request.reason, request.status]) input.disabled = true;
+// Show all optional fields as they will be sent, including any removal of a due date or assignee.
+function reviewRequest({mode, project, item}, payload) {
+  const create = mode === "create";
+  const fields = [["患者", patientIdentity(project)], ["起点の投稿", payload.source_message_id || item?.source_message_id],
+    ["件名", create ? payload.title : item.title]];
+  if (create) fields.push(["担当", payload.assignee || "未定"], ["期限", payload.due_date || "未設定"]);
+  else {
+    const patch = payload.patch || {};
+    for (const [key, label] of [["title", "件名の変更"], ["assignee", "担当"], ["due_date", "期限"], ["status", "状態"]]) {
+      if (!(key in patch)) continue;
+      const show = value => key === "status" ? requestStatusLabel(value) : value || "なし";
+      fields.push([label, `${show(item[key])} → ${show(patch[key])}`]);
+    }
+  }
+  fields.push(["理由", payload.reason]);
+  return reviewAction({title: create ? "依頼の作成内容" : "依頼の変更内容", fields,
+    description: "理由と操作者が記録に残ります。", accept: create ? "依頼を作成" : "依頼を更新"});
+}
+
+function lockRequestForm(request, locked = true) {
+  for (const input of [request.title, request.assignee, request.due, request.reason, request.status]) input.disabled = locked;
 }
 
 async function submitRequest(request) {
-  const {submit, outcome} = request;
-  submit.disabled = true;
+  const {submit, outcome, current, check} = request;
+  if (submit.disabled || !current()) return;
+  submit.disabled = true; check.hidden = true;
   outcome.textContent = "";
+  const edit = message => {
+    outcome.textContent = message;
+    lockRequestForm(request, false);
+    submit.disabled = false;
+    submit.focus({preventScroll: true});
+  };
   let sent = request.unconfirmed;
   if (!sent) {
-    let preview;
+    lockRequestForm(request);
+    outcome.textContent = "送信内容を確認しています…";
     try {
-      preview = await opsPost("api/ops/request.preview", requestBody(request));
+      const body = requestBody(request);
+      const {payload, payload_hash} = await opsPost("api/ops/request.preview", body);
+      if (!current()) return;
+      if (payload?.project_id !== body.project_id || payload.cmd !== `request.${body.action}` ||
+          (body.action === "create" ? payload.source_message_id !== body.source_message_id : payload.request_id !== body.request_id)) {
+        edit("確認対象が一致しません。一覧を開き直してください。");
+        return;
+      }
+      const approved = await reviewRequest(request, payload);
+      if (!current()) return;
+      if (!approved) {edit("送信していません。内容を修正できます。"); return;}
+      sent = {payload, payload_hash};
     } catch (error) {
-      // A preview changes nothing, so every failure here can simply be tried again.
-      outcome.textContent = requestErrorText(error);
-      submit.disabled = false;
+      // A preview changes nothing. Cancellation or failure leaves every field editable.
+      if (current()) edit(requestErrorText(error));
       return;
     }
-    if (!globalThis.confirm(requestConfirmText(request, preview.payload))) {
-      submit.disabled = false;
-      return;
-    }
-    sent = {payload: preview.payload, payload_hash: preview.payload_hash};
   }
+  outcome.textContent = "送信結果を確認しています…";
+  outcome.tabIndex = -1;
+  outcome.focus();
   let receipt;
   try {
     receipt = (await opsPost("api/ops/request.confirm", sent)).receipt;
   } catch (error) {
     if (!error.unknown && !request.unconfirmed) {
-      outcome.textContent = requestErrorText(error);
-      submit.disabled = false;
+      if (current()) edit(requestErrorText(error));
       return;
     }
     receipt = null;
@@ -322,7 +385,7 @@ async function submitRequest(request) {
       // The earlier send may already have created it: a refusal of the resend does not settle that, and the same
       // command id stays safe to send again.
       outcome.textContent = `${requestOutcomes.unknown}。再送は受け付けられませんでした（${requestErrorText(error)}）依頼一覧で確かめてください。`;
-      submit.disabled = false;
+      submit.disabled = false; check.hidden = false;
       return;
     }
   }
@@ -332,23 +395,62 @@ async function submitRequest(request) {
     lockRequestForm(request);
     submit.textContent = "同じ内容で再送";
     submit.disabled = false;
-    const check = request.mode === "create" ? "見つからなければ" : "変更されていなければ";
-    outcome.textContent = `${requestOutcomes.unknown}。送信できたか確認できませんでした。依頼一覧で確かめ、${check}「同じ内容で再送」を押してください（同じ操作は二重に適用されません）。`;
+    outcome.textContent = "結果不明。すでに登録されている可能性があります。「処理結果を確認」で照合できます。再送する場合は同じ操作番号を使います。";
+    offerReceiptCheck(request, {command_id: sent.payload.command_id, payload_hash: sent.payload_hash}, false);
     return;
   }
   lockRequestForm(request);
+  request.unconfirmed = null;
+  submit.textContent = "処理結果を確認中";
   const accepted = receipt.outcome === "queued";
   outcome.textContent = accepted ? `受理されました。${requestOutcomes.queued}` : `${requestOutcomes.unknown}。登録できたか確認しています。`;
-  pollOpsReceipt(receipt.command_id, receipt.payload_hash, outcome, accepted);
+  awaitOpsReceipt(receipt).then(result => showRequestReceipt(request, receipt, result, accepted));
+}
+
+async function readOpsReceipt({command_id, payload_hash}) {
+  try {return (await api("ops/receipt", {command_id, payload_hash})).receipt || {};}
+  catch {return {};}
+}
+// After an uncertain response, a receipt read is safe and leaves any replay bound to the same approval.
+function offerReceiptCheck(request, receipt, accepted) {
+  const {submit, check, outcome} = request;
+  check.hidden = false;
+  check.onclick = async () => {
+    if (check.disabled || !request.current()) return;
+    check.disabled = submit.disabled = true;
+    outcome.textContent = "記録を照合しています…";
+    const result = await readOpsReceipt(receipt);
+    check.disabled = false;
+    if (!request.current()) return;
+    showRequestReceipt(request, receipt, result, accepted);
+    if (!check.hidden && request.unconfirmed) submit.disabled = false;
+  };
+}
+function showRequestReceipt(request, receipt, result, accepted) {
+  if (!request.current()) return;
+  const {submit, check, outcome} = request;
+  if (result.outcome === "applied" || result.outcome === "rejected") {
+    const applied = result.outcome === "applied";
+    outcome.textContent = applied ? "適用されました。一覧に反映されます。" :
+      `拒否されました（${requestErrors[result.error] || "理由を判別できません"}）。`;
+    outcome.dataset.state = result.outcome;
+    if (applied) navBadgesStale();
+    if (document.activeElement === check) {outcome.tabIndex = -1; outcome.focus();}
+    submit.disabled = true; submit.hidden = true;
+    check.hidden = true;
+    return;
+  }
+  const last = accepted ? requestOutcomes[result.last || result.outcome] || requestOutcomes.unknown : requestOutcomes.unknown;
+  if (!request.unconfirmed) submit.hidden = true;
+  outcome.textContent = `${last}。再送せず、あとでもう一度処理結果を確認してください。`;
+  offerReceiptCheck(request, receipt, accepted);
 }
 
 // Waits for an accepted command's receipt, for five minutes (processing can take that long; see changes/v133-local-request-ops.json).
 // Resolves to {outcome: "applied" | "rejected" | "unknown", error, last}: `last` is the newest outcome the server reported.
 function awaitOpsReceipt(receipt) {
   return new Promise(resolve => pollUntil(async attempt => {
-    let found = {};
-    try {found = (await api("ops/receipt", {command_id: receipt.command_id, payload_hash: receipt.payload_hash})).receipt || {};}
-    catch { /* a failed lookup is no answer: the next attempt decides */ }
+    const found = await readOpsReceipt(receipt);
     if (found.outcome === "applied" || found.outcome === "rejected") {resolve({outcome: found.outcome, error: found.error, last: found.outcome}); return true;}
     if (attempt < 75) return false;
     resolve({outcome: "unknown", last: found.outcome});
@@ -366,16 +468,4 @@ async function runOpsCommand(kind, body, approve = null) {
   const receipt = awaitOpsReceipt(answer.receipt);
   receipt.then(result => {if (result.outcome === "applied") navBadgesStale();});
   return {preview, answer, receipt};
-}
-
-function pollOpsReceipt(commandId, digest, target, accepted) {
-  awaitOpsReceipt({command_id: commandId, payload_hash: digest}).then(result => {
-    if (result.outcome === "applied") target.textContent = "適用されました。一覧に反映されます。";
-    else if (result.outcome === "rejected") target.textContent = `拒否されました（${requestErrors[result.error] || "理由を判別できません"}）。`;
-    else {
-      // Only an enqueue the server confirmed is 受理; otherwise the last word stays 結果不明.
-      const last = accepted ? requestOutcomes[result.last] || requestOutcomes.unknown : requestOutcomes.unknown;
-      target.textContent = `${last}。再送せず、あとで依頼一覧で確かめてください。`;
-    }
-  });
 }

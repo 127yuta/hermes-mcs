@@ -7,7 +7,7 @@ async function loadSections() {
     viewTabs();
   } catch (error) {fail(error);}
 }
-const searchTab = "@search";
+const searchTab = "@search", requestsTab = "@requests";
 function clearPostSearch() {
   clearSearchError();
   state.query = ""; state.search = null;
@@ -24,6 +24,7 @@ function showView(key) {
 }
 function viewTabs() {
   const sections = state.sections.slice();
+  if (state.project && opsAvailable()) sections.splice(1, 0, [requestsTab, "依頼一覧"]);
   if (state.query) sections.splice(1, 0, [searchTab, "検索結果"]);
   const current = state.panel || (state.query ? searchTab : "");
   const strip = tabs(sections, current, showView, {label: "患者の記録", controls: "view-content"});
@@ -79,6 +80,7 @@ function loadMain() {
   for (const id of ["timeline-tools", "timeline", "timeline-status"]) if (!timeline) $(id).hidden = true;
   $("panel-view").hidden = timeline;
   if (timeline) {$("timeline").hidden = false; loadTimeline();}
+  else if (state.panel === requestsTab) openRequestsPanel(state.project);
   else if (state.panel === "registered") loadRegistered();
   else if (state.panel) loadPanel();
   else loadSearch();

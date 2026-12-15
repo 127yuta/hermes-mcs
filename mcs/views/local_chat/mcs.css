@@ -333,6 +333,30 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   #timeline-tools .button { padding-inline: 8px; }
   .reply-link { min-height: 44px; }
 }
+/* Staff actions stay attached to a fully identified patient and source post. */
+.request-page { max-width: 48rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; overflow-wrap: anywhere; padding-bottom: 16px; }
+.request-page h2 { margin: 0; font-size: var(--fs-lg); }
+.request-page > .text-button { justify-self: start; }
+.request-target { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; border-block: 1px solid var(--line); padding-block: 6px; }
+.request-target strong { font-size: var(--fs-sm); }
+.request-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; justify-items: start; border-bottom: 1px solid var(--line); padding: 12px 0; }
+.request-row:first-child { padding-top: 0; }
+.request-row > :not(.request-edit) { grid-column: 1; }
+.request-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.request-head strong { white-space: pre-wrap; }
+.request-meta { font-size: var(--fs-sm); color: var(--muted); }
+.request-edit { grid-column: 2; grid-row: 1 / 3; align-self: center; }
+.request-form { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 16px; }
+.request-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; width: 100%; }
+.request-field span { font-size: var(--fs-sm); font-weight: 600; }
+.request-field :is(input, select, textarea) { width: 100%; }
+.request-options { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11.5rem, 100%), 1fr)); align-items: end; gap: 12px; }
+.request-outcome { margin: 0; font-size: var(--fs-sm); }
+.request-outcome:not(:empty) { width: 100%; padding: 10px 12px; border-left: 3px solid var(--line-strong); background: var(--bg-soft); }
+.request-outcome:empty { display: none; }
+.request-outcome[data-state="applied"] { background: var(--done-bg); border-left-color: var(--done-ink); color: var(--done-ink); }
+.request-outcome[data-state="rejected"] { background: var(--warn-bg); border-left-color: var(--warn-ink); color: var(--warn-ink); }
+.request-create { min-height: var(--control); }
 .stamp-controls { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .stamp-button { font-size: 0.85em; padding: 2px 8px; border: 1px solid #999; border-radius: 10px; background: #fff; cursor: pointer; }
 .stamp-button:disabled { opacity: 0.5; cursor: default; }

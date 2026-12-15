@@ -1515,9 +1515,11 @@ async function checkRequestCreate() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
   run('state.project = 101; state.openPatient = {project_id: 101, heading: "合成 花子"}');
-  const payload = {cmd: "request.create", command_id: "22222222-2222-4222-8222-222222222222", title: "合成の依頼"};
+  const payload = {cmd: "request.create", command_id: "22222222-2222-4222-8222-222222222222",
+    project_id: 101, source_message_id: 5, title: "合成の依頼", reason: "合成の理由"};
   let calls = [], confirmAnswer, dialog = "";
-  sandbox.confirm = text => {dialog = text; return true;};
+  const previousReview = sandbox.reviewAction;
+  sandbox.reviewAction = async ({fields}) => {dialog = fields.map(([label, value]) => label + ": " + value).join("\n"); return true;};
   sandbox.fetch = async (route, options) => {
     calls.push([route, options?.body && JSON.parse(options.body)]);
     if (route === "api/ops/request.preview") return reply({payload, payload_hash: "a".repeat(64)});
@@ -1527,6 +1529,16 @@ async function checkRequestCreate() {
   run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
   let page = requestForm();
   page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
+  // A stale preview has no path to a dialog. Its form was replaced before it arrived.
+  let finish;
+  const normalFetch = sandbox.fetch;
+  sandbox.fetch = async () => new Promise(resolve => {finish = resolve;});
+  const late = page.send();
+  assert.equal(page.title.disabled, true, "preview keeps displayed and sent values together");
+  run("shell.main()");
+  finish(reply({payload, payload_hash: "a".repeat(64)})); await late;
+  assert.equal(dialog, "");
+  sandbox.fetch = normalFetch;
   // The confirm answer is lost: the outcome is unknown, never "not sent", and only the same payload may go again.
   for (const lost of lostAnswers().slice(1)) {
     run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
@@ -1534,9 +1546,26 @@ async function checkRequestCreate() {
     confirmAnswer = lost;
     await other.send();
     assert.match(other.outcome.textContent, /結果不明/); assert.equal(other.title.disabled, true);
+    const check = button(other.form, "処理結果を確認");
+    assert.equal(check.hidden, false);
+    const previousApi = sandbox.api, before = calls.length;
+    sandbox.api = async (kind, data) => {
+      assert.equal(kind, "ops/receipt");
+      assert.equal(data.command_id, payload.command_id);
+      assert.equal(data.payload_hash, "a".repeat(64));
+      return {receipt: {outcome: "applied"}};
+    };
+    await check.onclick();
+    sandbox.api = previousApi;
+    assert.match(other.outcome.textContent, /適用されました/);
+    assert.equal(check.hidden, true); assert.equal(other.submit.disabled, true);
+    assert.equal(calls.length, before, "reading a receipt never submits or confirms again");
   }
+  run('requestFormPanel({mode: "create", project: 101, sourceMessageId: 5})');
+  page = requestForm(); page.title.value = "合成の依頼"; page.reason.value = "合成の理由";
   confirmAnswer = async () => {throw new TypeError("Failed to fetch");};
   await page.send();
+  assert.match(dialog, /MCS ID 101[\s\S]*起点の投稿: 5[\s\S]*担当: 未定[\s\S]*期限: 未設定[\s\S]*理由: 合成の理由/);
   assert.match(dialog, /合成 花子/, "the confirmation names the patient");
   assert.doesNotMatch(page.outcome.textContent, /送信できませんでした/);
   assert.match(page.outcome.textContent, /結果不明/);
@@ -1578,7 +1607,7 @@ async function checkRequestCreate() {
   await page.send();
   assert.match(page.outcome.textContent, /依頼の操作は今は使えません/);
   assert.ok(!page.title.disabled); assert.equal(page.submit.disabled, false);
-  sandbox.confirm = () => false;
+  sandbox.reviewAction = previousReview;
 }
 async function checkRequestUpdateAndReceipt() {
   const run = code => vm.runInContext(code, sandbox);
@@ -1587,10 +1616,11 @@ async function checkRequestUpdateAndReceipt() {
   const item = {request_id: 7, title: "合成の依頼", status: "open", revision: 3, current_source_hash: "b".repeat(64), assignee: null, due_date: null};
   sandbox.item = item;
   let dialog = "", receipts = [];
-  sandbox.confirm = text => {dialog = text; return true;};
+  const previousReview = sandbox.reviewAction;
+  sandbox.reviewAction = async ({fields}) => {dialog = fields.map(([label, value]) => label + ": " + value).join("\n"); return true;};
   sandbox.fetch = async (route, options) => {
     const body = options?.body && JSON.parse(options.body);
-    if (route === "api/ops/request.preview") return reply({payload: {cmd: "request.update", command_id: "33333333-3333-4333-8333-333333333333", patch: body.patch}, payload_hash: "c".repeat(64)});
+    if (route === "api/ops/request.preview") return reply({payload: {cmd: "request.update", project_id: 101, request_id: 7, reason: body.reason, command_id: "33333333-3333-4333-8333-333333333333", patch: body.patch}, payload_hash: "c".repeat(64)});
     if (route === "api/ops/request.confirm") return reply({receipt: {command_id: "33333333-3333-4333-8333-333333333333", payload_hash: "c".repeat(64), outcome: "queued"}});
     const next = receipts.shift();
     if (next instanceof Error) throw next;
@@ -1615,7 +1645,7 @@ async function checkRequestUpdateAndReceipt() {
   await page.send();
   assert.match(page.outcome.textContent, /他の人が先に更新しています/);
   assert.doesNotMatch(page.outcome.textContent, /revision_conflict/);
-  sandbox.confirm = () => false;
+  sandbox.reviewAction = previousReview;
 }
 async function checkRequestListFollowsPatient() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
@@ -1623,7 +1653,7 @@ async function checkRequestListFollowsPatient() {
   run('state.project = 101');
   const answers = [];
   sandbox.fetch = () => new Promise(resolve => answers.push(resolve));
-  sandbox.api = () => new Promise(() => {});
+  sandbox.api = kind => kind === "requests" ? new Promise(resolve => answers.push(response => resolve(response.json()))) : new Promise(() => {});
   const old = run("openRequestsPanel")(101);
   run("selectPatient")({project_id: 102, heading: "合成 太郎", message_count: 1, fetch_state: "complete"});
   answers.shift()(reply({items: [{request_id: 1, title: "前の患者の合成依頼", status: "open", revision: 1, updated_at: 1793491200}]}));

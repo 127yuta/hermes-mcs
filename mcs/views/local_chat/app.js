@@ -132,6 +132,7 @@ function markSnapshotInput(event) {
 document.addEventListener?.("input", markSnapshotInput, true);
 document.addEventListener?.("change", markSnapshotInput, true);
 function snapshotEditing() {
+  if (document.querySelector?.(".action-review") || (!$("panel-view").hidden && $("panel-view").querySelector(".request-form"))) return true;
   return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
     .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
 }
@@ -391,9 +392,9 @@ function selectPatient(patient) {
   state.countBox = el("span", null, "count-chips");
   const actions = [];
   if (typeof hc !== "undefined" && hc.resident && hc.user) {
-    const requestsButton = el("button", "依頼", "chip chip-link");
+    const requestsButton = el("button", "依頼一覧", "chip chip-link");
     requestsButton.type = "button";
-    requestsButton.onclick = () => openRequestsPanel(patient.project_id);
+    requestsButton.onclick = () => showView(requestsTab);
     actions.push(requestsButton);
   }
   shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, `MCS ID ${patient.project_id}`);

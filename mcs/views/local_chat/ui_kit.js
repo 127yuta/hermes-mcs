@@ -67,6 +67,48 @@ function setModal(panel, open) {
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-modal", "true");
 }
+// A native dialog keeps focus on the decision even when opened above another panel.
+// Return the entered reason or true only on an explicit submit. Esc always cancels.
+function reviewAction({title, fields, description = "", accept, reason = null}) {
+  const dialog = el("dialog", null, "action-review"), form = el("form");
+  const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
+  heading.id = "action-review-title";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const details = el("div", null, "review-details", kv(fields));
+  if (description) details.append(el("p", description));
+  form.append(heading, details);
+  const input = reason && el("textarea");
+  if (input) {
+    input.required = true; input.rows = 3; input.maxLength = reason.limit;
+    input.autocomplete = "off";
+    input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "理由を入力してください。");
+    details.append(el("label", null, "review-reason", el("span", reason.label), input));
+  }
+  cancel.type = "button"; send.type = "submit";
+  cancel.onclick = () => dialog.close();
+  heading.tabIndex = -1;
+  heading.autofocus = true;
+  form.append(el("div", null, "review-actions", cancel, send));
+  dialog.append(form);
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    let choice = null;
+    dialog.onclose = () => {dialog.remove(); resolve(choice);};
+    dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (input && !input.value.trim()) {input.oninput(); input.reportValidity(); return;}
+      choice = input ? input.value.trim() : true;
+      dialog.close();
+    };
+    dialog.showModal();
+    if (details.scrollHeight > details.clientHeight) {
+      details.tabIndex = 0;
+      details.setAttribute("role", "region");
+      details.setAttribute("aria-label", "確認内容");
+    }
+  });
+}
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
