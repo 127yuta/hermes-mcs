@@ -1564,6 +1564,12 @@ async function checkDayScheduleAndOutput() {
   assert.equal(document.activeElement, week[6]);
   week[6].onkeydown({key: "ArrowLeft", preventDefault() {}});
   assert.equal(document.activeElement, week[5]);
+  week[5].onkeydown({key: "ArrowUp", preventDefault() {}});
+  assert.equal(document.activeElement, week[4]);
+  week[4].onkeydown({key: "ArrowDown", preventDefault() {}});
+  assert.equal(document.activeElement, week[5]);
+  const missing = run("weekStrip")("2026-11-23", [{date: "2026-11-23", planned: null, done: 0}], () => {});
+  assert.match(missing.querySelector(".week-day").getAttribute("aria-label"), /予定未取得 実施0件/);
   const axis = page().querySelector(".day-tools").querySelectorAll("button")[0];
   axis.onclick();
   assert.equal(axis.getAttribute("aria-expanded"), "true");

@@ -300,8 +300,8 @@
 .card h4 { margin: 10px 0 4px; font-size: var(--fs-xs); font-weight: 550; color: var(--muted); }
 .card h4:first-of-type { margin-top: 0; }
 .card .card-actions .button { padding: 4px 12px; }
-a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
-.hc-contact { display: inline-flex; flex-wrap: wrap; gap: 0 10px; }
+a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space: normal; overflow-wrap: anywhere; }
+.hc-contact { display: inline-flex; flex-wrap: wrap; gap: 0 10px; max-width: 100%; }
 
 /* Patient follow-ups and ledger reminders have independent counts and filters. */
 .hc-today { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
@@ -380,6 +380,7 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .hc-side-chips .chip { line-height: 1.55; }
 .patient-go { display: none; }
 body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
+.directory { container: patient-directory / inline-size; }
 .directory-filter select, .directory-actions .short-action { display: none; }
 .directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(13rem, 1fr) auto; align-items: center; gap: 14px 20px; }
 .directory .hc-patient-view button { min-height: 38px; }
@@ -406,18 +407,21 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .directory .patient-go { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-size: var(--fs-sm); font-weight: 600; }
 .patient-go .icon { transform: rotate(-90deg); width: 16px; }
 @media (max-width: 999px) {
+  body[data-directory] .page-meta { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; overflow: hidden; }
+}
+@container patient-directory (max-width: 60rem) {
   .directory .patient-browser { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; }
   .directory-filter { grid-column: 2; justify-content: end; }
-  .directory-filter select { display: block; width: min(100%, 14rem); font-size: 1rem; }
+  .directory-filter select { display: block; min-width: 0; width: min(100%, 14rem); font-size: 1rem; }
   .directory-filter .directory-choice, .directory-actions .button > span:first-child { display: none; }
   .directory-actions .short-action { display: inline; }
   .directory-count { grid-column: 2; }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 12px 16px; }
-  body[data-directory] .page-meta, .directory-filter:not(:empty) + .directory-count {
+  .directory-filter:not(:empty) + .directory-count {
     position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; overflow: hidden;
   }
 }
-@media (max-width: 699px) {
+@container patient-directory (max-width: 42rem) {
   .directory .patient-browser { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
   .directory .hc-patient-view, .directory #patient-form { grid-column: 1 / -1; }
   .directory-actions .button { padding-inline: 10px; }
@@ -428,9 +432,14 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   .directory .hc-patient .hc-side-chips { grid-column: 1 / -1; }
   .directory .patient-go { grid-column: 2; grid-row: 1; gap: 2px; font-size: var(--fs-xs); }
 }
-@media (max-width: 379px) {
+@container patient-directory (max-width: 22.5rem) {
   .directory-actions .button { padding-inline: 7px; }
   .directory-filter select { padding-inline: 4px; }
+}
+@container patient-directory (max-width: 18.5rem) {
+  .directory .patient-browser { grid-template-columns: minmax(0, 1fr); }
+  .directory-filter, .directory-count { grid-column: 1; }
+  .directory-filter select { width: 100%; }
 }
 
 /* ---------- 訪問時の情報 ---------- */
@@ -438,6 +447,11 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .sheet-overview {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 288px), 1fr));
   gap: 12px; align-items: start; container: sheet-overview / inline-size;
+}
+.sheet-overview > .card { min-width: 0; container: sheet-card / inline-size; }
+@container sheet-card (max-width: 16rem) {
+  .sheet-overview > .card > .kv { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .sheet-overview > .card > .kv dt { margin-top: 6px; }
 }
 .sheet-people { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 @container sheet-overview (min-width: 588px) and (max-width: 887px) {
@@ -625,7 +639,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .ledger-back { display: none; }
 @media (max-width: 699px), (max-height: 600px) {
   .ledger-index { position: static; max-height: none; overflow: visible; }
-  .ledger-index, .ledger-section :is(h3, button, summary, input, select, textarea, a, [tabindex]) { scroll-margin-block-start: 8rem; }
+  .ledger-index, .ledger-section :is(h3, button, summary, input, select, textarea, a, [tabindex]) { scroll-margin-block-start: calc(var(--patient-heading) + 6px); }
   .ledger-links { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 6px 8px 12px; }
   .ledger-section:has(> .ledger-back) > .card > .card-head, .ledger-section > div > .card > .card-head { padding-right: 68px; min-height: 44px; }
   .ledger-back { position: absolute; right: 8px; top: 12px; display: inline-flex; min-height: 44px; font-size: var(--fs-sm); }
@@ -1057,17 +1071,17 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .day-nav .button { min-width: 3.5rem; min-height: 44px; }
 .day-nav input { width: 11rem; min-width: 0; min-height: 44px; padding: 5px 8px; font-size: 1rem; }
 .day-nav .day-week { display: none; }
+.day-week-content { container: visit-week / inline-size; }
 .week-strip {
-  container: visit-week / inline-size;
   display: grid;
-  grid-template-columns: auto repeat(7, minmax(0, 1fr));
+  grid-template-columns: auto repeat(7, minmax(min-content, 1fr));
   gap: 5px;
   margin-bottom: 8px;
 }
 .week-key, .week-day {
   display: grid;
-  grid-template-rows: 1.6rem;
-  grid-auto-rows: 1.3rem;
+  grid-template-rows: minmax(1.6rem, auto);
+  grid-auto-rows: minmax(1.3rem, auto);
   justify-items: center;
   align-items: center;
   min-width: 0;
@@ -1089,16 +1103,28 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .week-done { color: var(--done-ink); font-weight: 650; }
 .week-cancelled { color: var(--cancelled-ink); font-weight: 650; }
 .week-zero, .week-wd { color: var(--muted); font-size: var(--fs-xs); }
-@container visit-week (max-width: 900px) {
-  .week-key, .week-day { grid-template-rows: 2.3rem; grid-auto-rows: 1.2rem; padding: 3px 0; }
+@container visit-week (max-width: 56.25rem) {
+  .week-key, .week-day { grid-template-rows: minmax(2.3rem, auto); grid-auto-rows: minmax(1.2rem, auto); padding: 3px 0; }
   .week-date { display: none; }
   .week-compact { display: grid; justify-items: center; gap: 1px; }
   .week-md { font-size: var(--fs-xs); white-space: nowrap; }
 }
-@container visit-week (max-width: 350px) {
+@container visit-week (max-width: 28rem) {
   .week-month { display: none; }
 }
+/* Show a row per day when enlarged dates no longer fit in seven columns. */
+@container visit-week (max-width: 18.5rem) {
+  .week-strip { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .week-day, .week-key {
+    grid-template-columns: minmax(0, 36%); grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+    grid-template-rows: auto; grid-auto-rows: auto; min-height: 44px;
+  }
+  .week-day > span, .week-key > span { min-width: 0; max-width: 100%; }
+  .week-compact { display: flex; flex-wrap: wrap; gap: 0 .2em; justify-content: center; }
+  .week-md .week-month { display: inline; }
+}
 .day-board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: 16px; align-items: start; }
+.day-entries { container: day-entries / inline-size; }
 .day-visits, .day-entries { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
 .day-tools { display: grid; grid-template-columns: minmax(5.5rem, 1fr) minmax(0, 2fr); gap: 6px; }
 .day-tools > .button { grid-row: 1; min-height: 44px; padding-inline: 8px; white-space: normal; }
@@ -1114,12 +1140,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .day-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px; }
 .chip-filter { border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink-2); }
 .chip-filter[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #fff; }
-.visit-card { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 12px; width: 100%; padding: 10px 14px; border: 1px solid var(--line); border-left: 4px solid var(--planned-line); border-radius: var(--radius); background: var(--bg); text-align: left; }
+.visit-card { display: grid; grid-template-columns: max(76px, 4.2rem) minmax(0, 1fr); gap: 12px; width: 100%; padding: 10px 14px; border: 1px solid var(--line); border-left: 4px solid var(--planned-line); border-radius: var(--radius); background: var(--bg); text-align: left; }
 button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-strong); }
 .visit-done { border-left-color: var(--done-line); }
 .visit-cancelled { border-left-color: var(--cancelled-line); background: var(--bg-soft); }
 .visit-cancelled .visit-name { color: var(--muted); }
-.visit-time { white-space: nowrap; font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.visit-time { white-space: nowrap; font-size: max(22px, 1.25rem); font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .visit-time-none { font-size: var(--fs-xs); font-weight: 550; color: var(--muted); padding-top: 4px; white-space: nowrap; }
 .visit-body { display: grid; gap: 1px; min-width: 0; }
 .visit-top { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
@@ -1220,12 +1246,11 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
   .hc-table tr.hc-form-row[hidden] { display: none; }
   .hc-form-row > td { padding: 8px 4px 16px; }
 
-  /* All seven days fit as equal columns: 11/23 over 月, then 予 and 実 counts (中止 stays in the label and the day's chips). */
   .week-strip { gap: 3px; }
   .day-tools { grid-template-columns: minmax(0, 2fr) minmax(0, 5fr); }
-  .day-nav { display: grid; gap: 4px; grid-template-columns: repeat(3, minmax(44px, 1fr)) minmax(0, 3.5fr); }
-  .day-nav .button { min-width: 0; padding-inline: 3px; }
-  .day-nav input { width: 100%; padding-inline: 4px; }
+  .day-nav { gap: 4px; }
+  .day-nav .button { flex: 1 0 max(44px, 2.7em); min-width: 0; padding-inline: 3px; }
+  .day-nav input { flex: 3.5 0 9em; max-width: 100%; padding-inline: 4px; }
   .visit-card { grid-template-columns: 4.2rem minmax(0, 1fr); gap: 10px; padding: 10px 12px; }
   .visit-time:not(.visit-time-none) { font-size: 1.25rem; }
 }
@@ -1512,10 +1537,13 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .time-grid-visit.visit-cancelled { color: var(--cancelled-ink); background: var(--cancelled-bg); }
 .time-grid-visit:hover { border-color: var(--accent); }
 .time-grid-event { color: var(--ink-2); background: var(--bg-soft); }
-.visit-wrap { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.visit-wrap { --move-button: max(68px, 3rem); display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .visit-wrap > .visit-card, .visit-move-toggle { grid-area: 1 / 1; }
 .visit-wrap > .visit-card { align-items: start; }
-.visit-move-toggle { position: relative; justify-self: start; align-self: start; margin: 46px 0 10px 16px; padding-inline: 10px; width: 68px; min-height: 44px; color: var(--accent-ink); }
+.visit-move-toggle {
+  position: relative; justify-self: start; align-self: start; min-height: 44px; width: var(--move-button);
+  margin: max(46px, calc(17px + 1.875rem)) 0 10px 16px; padding-inline: 10px; color: var(--accent-ink);
+}
 .visit-result:not(:empty) { padding: 6px 10px; color: var(--ink-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .visit-result button { margin-inline: 6px; }
 .visit-move { display: grid; gap: 12px; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
@@ -1531,7 +1559,15 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .visit-move-slots .button { white-space: normal; }
 .move-warnings { padding: 12px 16px 12px 32px; margin: 0; background: var(--warn-bg); color: var(--warn-ink); overflow-wrap: anywhere; }
 @media (max-width: 699px) {
-  .visit-move-toggle { width: 60px; margin-left: 15px; }
+  .visit-wrap { --move-button: max(60px, 3rem); }
+  .visit-move-toggle { margin-left: 15px; }
+}
+@container day-entries (max-width: 18.5rem) {
+  .visit-card { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .visit-move-toggle { justify-self: end; margin: 10px 12px 0 0; }
+  .visit-card:has(+ .visit-move-toggle) .visit-time {
+    margin-inline-end: calc(var(--move-button) + 8px); min-height: max(44px, 2rem); align-content: center;
+  }
 }
 @media (max-width: 369px) {
   .visit-move { grid-template-columns: minmax(0, 1fr); gap: 8px; }

@@ -85,14 +85,17 @@ function weekStrip(date, days, navigate) {
     const prefix = el("span", `${month}/`, when.getUTCDate() === 1 ? "" : "week-month");
     compact.append(el("span", null, "week-md", prefix, String(when.getUTCDate())), el("span", WEEKDAYS[when.getUTCDay()], "week-wd"));
     button.append(el("span", dayLabel(day.date), "week-date"), compact);
-    for (const [key] of counts) {
+    const totals = [];
+    for (const [key, label] of counts) {
       const value = day[key];
       button.append(el("span", value ?? "未取得", value ? `week-${key}` : "week-zero"));
+      totals.push(label + (value == null ? "未取得" : `${value}件`));
     }
-    button.setAttribute("aria-label", `${longDay(day.date)}${day.date === today ? "（今日）" : ""} 予定${day.planned}件 実施${day.done}件${day.cancelled ? ` 中止${day.cancelled}件` : ""}`);
+    button.setAttribute("aria-label", `${longDay(day.date)}${day.date === today ? "（今日）" : ""} ${totals.join(" ")}`);
     button.onclick = () => {if (!selected) return navigate(day.date, "week-day");};
     button.onkeydown = event => {
-      const next = {ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: days.length - 1}[event.key];
+      const next = {ArrowRight: index + 1, ArrowDown: index + 1, ArrowLeft: index - 1,
+        ArrowUp: index - 1, Home: 0, End: days.length - 1}[event.key];
       if (!buttons[next]) return;
       event.preventDefault(); button.tabIndex = -1; buttons[next].tabIndex = 0; buttons[next].focus();
     };
@@ -115,6 +118,14 @@ function visitReviewList(rows, label) {
 
 function visitCard(visit) {
   const box = el("button", null, `visit-card visit-${visit.status}`); box.type = "button";
+  // When a whole visit is taller than the reading area, Tab may center its
+  // notes and hide the patient and time behind the pinned date.
+  box.onfocus = () => {
+    if (!box.matches(":focus-visible")) return;
+    const header = $("page-head");
+    if (getComputedStyle(header).position === "sticky" && box.getBoundingClientRect().top < header.getBoundingClientRect().bottom)
+      box.scrollIntoView({block: "start", inline: "nearest"});
+  };
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
   top.append(el("b", visit.patient_name, "visit-name"), el("span", kindLabel(visit.kind), "visit-kind"), visitChip(visit));
   body.append(top, el("span", `担当 ${visit.staff_name || "未定"}`, "visit-line"));

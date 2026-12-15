@@ -62,6 +62,8 @@ if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
   function fitReadingArea() {
     const body = document.body;
+    const navHeight = $("hc-modes").offsetHeight + "px";
+    if (body.style.getPropertyValue("--mobile-nav-height") !== navHeight) body.style.setProperty("--mobile-nav-height", navHeight);
     const heading = $("page-head").offsetHeight + "px";
     if (body.style.getPropertyValue("--patient-heading") !== heading) body.style.setProperty("--patient-heading", heading);
     const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
@@ -86,7 +88,7 @@ if (globalThis.ResizeObserver) {
     pendingFit = setTimeout(() => {pendingFit = null; fitReadingArea();}, 0);
   };
   const readingArea = new ResizeObserver(scheduleFit);
-  for (const block of blocks) readingArea.observe(block);
+  for (const block of [...blocks, $("hc-modes")]) readingArea.observe(block);
   window.addEventListener("resize", scheduleFit);
 }
 function clearSearchError() {

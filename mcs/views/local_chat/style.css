@@ -55,6 +55,7 @@
   --patient-heading: var(--head-h);
   --aside-w: min(30vw, clamp(19rem, 25vw, 25rem));
   --bar-h: max(70px, calc(22px + 2.7rem));
+  --mobile-nav-height: calc(var(--bar-h) + env(safe-area-inset-bottom));
   --gutter: clamp(16px, 2vw, 32px);
   --control: 38px;
 
@@ -376,7 +377,8 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .page-head { position: sticky; top: 0; z-index: 10; max-height: 50dvh; overflow: auto; }
   .content, main { display: block; overflow: visible; }
   main { padding-block-start: 14px; }
-  :where(button, select, input, textarea, summary, a, [tabindex]) { scroll-margin-block: 8rem 6rem; }
+  :where(button, select, input, textarea, summary, a, [tabindex]) { scroll-margin-block: calc(var(--patient-heading) + 6px) 8px; }
+  .page-head :where(button, select, input, textarea, summary, a, [tabindex]) { scroll-margin-block-start: 6px; }
   #sidebar *, #detail *, [aria-modal="true"] * { scroll-margin-block: 10px; }
 }
 @media (max-height: 600px) and (min-width: 900px) {
@@ -389,7 +391,8 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 @media (max-width: 699px) {
   :root { --head-h: 56px; --gutter: 14px; }
-  body:has(#hc-tools:not([hidden])) { padding-bottom: calc(var(--bar-h) + env(safe-area-inset-bottom)); }
+  body:has(#hc-tools:not([hidden])) { padding-bottom: var(--mobile-nav-height); }
+  :where(button, select, input, textarea, summary, a, [tabindex]) { scroll-margin-block-end: calc(var(--mobile-nav-height) + 6px); }
   .brand span { display: inline; }
   .brand-mark { width: 26px; height: 26px; }
   .brand { font-size: var(--fs); gap: 6px; }
@@ -441,8 +444,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-actor { flex: 1; }
 }
 @container app-bar (max-width: 17rem) {
-  .hc-modes > button, .nav-other { flex-basis: auto; }
-  .hc-modes > button, .nav-other > summary { justify-content: flex-start; padding-top: 10px; }
+  .hc-modes:has(> :nth-child(4)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
+  .hc-modes > button, .nav-other > summary { justify-content: center; min-height: 44px; padding: 3px 1px; flex-direction: row; flex-wrap: wrap; }
+  .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
+  .hc-modes > button .nav-badge { position: static; }
 }
 @container patient-bar (max-width: 16rem) {
   .patients-toggle > span, #refresh-label, #toggle-search > span {
