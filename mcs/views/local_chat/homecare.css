@@ -509,6 +509,13 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .round-actions { justify-content: center; padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .round-actions .button { min-height: 44px; white-space: normal; }
 .round-actions .round-batch { flex-basis: 100%; }
+.round-last { display: flex; align-items: center; justify-content: flex-end; gap: 8px; grid-column: 1 / -1; min-width: 0; }
+.round-last span { overflow-wrap: anywhere; font-size: var(--fs-xs); color: var(--ink-2); }
+.round-last button { flex: none; }
+.round-summary { padding: 0; list-style: none; }
+.round-summary li { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 12px 0; overflow-wrap: anywhere; }
+.round-summary strong { color: var(--accent-ink); }
+.round-screen .thread-list { display: grid; gap: 10px; }
 .round-evidence > h3, .round-evidence > .detail-section { margin: 0; }
 .round-evidence > h3 { color: var(--ink-2); font-size: var(--fs-sm); }
 .round-body > p { margin: 0; }
@@ -524,7 +531,7 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .round-head .button { padding-inline: 8px; }
   .round-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .round-actions .button { padding-inline: 5px; }
-  .round-actions .round-batch { grid-column: 1 / -1; }
+  .round-actions :is(.round-batch, .round-finish) { grid-column: 1 / -1; }
   .round-actions .round-undo { grid-column: 1 / -1; }
   .round-actions .round-undo:disabled { display: none; }
   .round-evidence { gap: 5px; margin-top: 8px; }
@@ -544,6 +551,7 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .round-body { grid-column: 1; grid-row: 2; }
   .round-actions { grid-column: 2; grid-row: 2; display: flex; align-content: flex-start; overflow: auto; padding-top: 5px; border-top: 0; gap: 5px; }
   .round-actions .button { width: 100%; padding: 4px; font-size: var(--fs-sm); }
+  .round-last { display: grid; gap: 2px; width: 100%; justify-content: stretch; }
   .round-status { max-height: 25vh; overflow-y: auto; }
 }
 @media (max-width: 479px) and (max-height: 500px) {

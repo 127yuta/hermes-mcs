@@ -147,7 +147,7 @@ async function submitRoundBatch(batchItems, button, frame) {
   const body = {project_id: first.project_id, item_ids: batchItems.map(item => item.item_id)};
   const approve = async ({payload}) => {
     if (payload.project_id !== first.project_id || payload.entries?.length !== count
-        || payload.entries.some((entry, i) => entry.message_id !== batchItems[i].message_id)) throw new Error("item_not_found");
+        || payload.entries.some((entry, i) => !entry.entry_command_id || entry.message_id !== batchItems[i].message_id)) throw new Error("item_not_found");
     const posts = [];
     for (let at = 0; at < count; at += 4) {
       if (!frame.current()) return false;
@@ -272,7 +272,7 @@ function stepScreen(title, count, draw, closed) {
     const head = el("header", null, "round-head");
     const exit = el("button", `${title}を終える`, "button");
     exit.onclick = () => {if (!state.locked) close();};
-    head.append(exit, el("strong", `残り ${state.count - state.index} 件（${state.index + 1}/${state.count}）`));
+    head.append(exit, el("strong", state.count ? `残り ${state.count - state.index} 件（${state.index + 1}/${state.count}）` : "残り 0 件"));
     const body = el("div", null, "round-body");
     const status = el("div", null, "hc-quiet round-status", {role: "status"});
     const actions = el("footer", null, "round-actions");
@@ -283,7 +283,7 @@ function stepScreen(title, count, draw, closed) {
     next.disabled = state.index >= state.count - 1;
     next.onclick = forward;
     const navigation = el("div", null, "round-navigation", previous, next);
-    head.append(navigation);
+    if (state.count) head.append(navigation);
     overlay.append(head, body, status, actions);
     const api = {body, status, actions, close, back, forward, go, render, guard, locked: () => state.locked,
                  current: () => turn === state.turn && overlay.isConnected && !state.closed,
@@ -315,12 +315,102 @@ function stepScreen(title, count, draw, closed) {
   return {close, forward, back};
 }
 
+async function roundEvidence(item, frame, evidence) {
+  const project = item.project_id, current = frame.current;
+  const source = await api("evidence", {project, message: item.message_id});
+  if (!current()) return;
+  const message = roundMessage(item, source);
+  const reply = Boolean(message.parent_id);
+  evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), post(message, true, item));
+  const complete = message.body_state === "full" && message.body_complete !== false;
+  if (!complete) evidence.prepend(el("p", "本文をすべて取得できていないため、確認は記録できません。", "state-note"));
+  const ready = loaded => {
+    for (const button of frame.actions.querySelectorAll("button")) {
+      if (!button.dataset.evidence) continue;
+      if (loaded && complete) delete button.dataset.hold;
+      else button.dataset.hold = "loading";
+      button.disabled = Boolean(button.dataset.hold) || frame.locked();
+    }
+  };
+  if (reply && message.parent_available === false) {
+    evidence.append(el("p", "元の投稿は未取得です。保存済みの返信だけを表示しています。", "state-note"));
+    ready(true);
+    return;
+  }
+  let root = message;
+  if (reply) {
+    const parent = await api("evidence", {project, message: message.parent_id});
+    if (!current()) return;
+    root = roundMessage({message_id: message.parent_id, project_id: project}, parent);
+    evidence.append(el("h3", `元の投稿 · #${root.message_id}`), post(root, true, item));
+  }
+  const {thread, readReplies} = replySection({source: root, project, current, ready,
+    selectedId: reply ? message.message_id : null, render: row => post(row, true, item)});
+  evidence.append(thread);
+  await readReplies();
+}
+
+// Keep the final item reversible until the user explicitly leaves this round.
+// Restore the original order even when several nonadjacent items were recorded in one batch.
+function roundProgress(items, queue) {
+  const recorded = [];
+  const advance = (frame, current, entries) => {
+    const position = queue.indexOf(current);
+    const removedBefore = queue.slice(0, position).filter(item => entries.some(entry => entry.item === item)).length;
+    for (const entry of entries) {
+      recorded.push(entry);
+      queue.splice(queue.indexOf(entry.item), 1);
+    }
+    frame.syncCount(queue.length);
+    if (!queue.length) frame.render();
+    else frame.go(Math.min(position - removedBefore, queue.length - 1));
+  };
+  const controls = frame => {
+    const last = recorded.findLast(entry => entry.action !== "external_done");
+    if (!queue.length) {
+      const summary = el("ul", null, "round-summary");
+      for (const {item, action} of recorded) {
+        summary.append(el("li", null, "", el("span", `${item.patient_name || "患者名未取得"} · MCS ID ${item.project_id} · 投稿 #${item.message_id}`),
+          el("strong", recordedLabels[action])));
+      }
+      frame.body.append(el("h2", `今回の巡回で${recorded.length}件を記録しました`),
+        el("p", "この巡回で開いた分の結果です。一覧に戻ると最新の状態を読み込みます。", "hc-quiet"), summary);
+      if (recorded.some(entry => entry.action === "external_done")) {
+        frame.body.append(el("p", "MCSの外での対応記録は、ここから取り消せません。", "state-note"));
+      }
+      frame.actions.append(el("button", "一覧に戻る", "button button-primary round-finish", {onclick: frame.close}));
+    }
+    const undo = el("button", "やり直す", "button round-undo");
+    undo.disabled = !last;
+    if (!last) {
+      if (queue.length) frame.actions.append(undo);
+      return;
+    }
+    const {item, action, commandId} = last;
+    const target = el("span", `${recordedLabels[action]} · ${item.patient_name || "患者名未取得"}（${item.project_id}）#${item.message_id}`);
+    target.id = "round-undo-target";
+    undo.setAttribute("aria-describedby", target.id);
+    undo.onclick = () => frame.guard(async () => {
+      const withdrawn = await withdrawRoundAction(item, commandId, undo, frame);
+      if (!withdrawn?.applied) return;
+      recorded.splice(recorded.indexOf(last), 1);
+      const position = items.indexOf(item), next = queue.findIndex(candidate => items.indexOf(candidate) > position);
+      queue.splice(next < 0 ? queue.length : next, 0, item);
+      frame.syncCount(queue.length);
+      frame.go(queue.indexOf(item));
+    });
+    frame.actions.append(el("div", null, "round-last", target, undo));
+  };
+  return {advance, controls};
+}
+
 async function showRoundScreen(items, labels, actionLabels) {
   const queue = items.filter(item => item.message_id);
   if (!queue.length) return;
-  const undoStack = [];
+  const progress = roundProgress(items, queue);
   const batchableKinds = new Set(["mention"]);
   stepScreen("巡回", queue.length, async (index, frame) => {
+    if (!queue.length) {progress.controls(frame); return;}
     const item = queue[index];
     frame.body.append(el("h2", `${item.patient_name || `患者ID ${item.project_id}`} — ${labels[item.kind] || item.kind}`));
     frame.body.append(el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
@@ -341,16 +431,8 @@ async function showRoundScreen(items, labels, actionLabels) {
       batch.onclick = () => frame.guard(async () => {
         const result = await submitRoundBatch(batchItems, batch, frame);
         if (result?.applied) {
-          const position = queue.indexOf(item);
-          const removedBefore = batchItems.filter(candidate => queue.indexOf(candidate) < position).length;
-          for (const entry of result.entries || []) {
-            const done = batchItems.find(candidate => candidate.message_id === entry.message_id);
-            if (done) undoStack.push({item: done, commandId: entry.entry_command_id, position: queue.indexOf(done)});
-          }
-          for (const done of batchItems) queue.splice(queue.indexOf(done), 1);
-          frame.syncCount(queue.length);
-          if (!queue.length) frame.close();
-          else frame.go(Math.min(position - removedBefore, queue.length - 1));
+          progress.advance(frame, item, result.entries.map((entry, i) =>
+            ({item: batchItems[i], commandId: entry.entry_command_id, action: "confirmed"})));
         }
       });
     }
@@ -364,55 +446,15 @@ async function showRoundScreen(items, labels, actionLabels) {
           ? await submitExternalDoneAction(item, button, frame)
           : await submitRoundAction(item, action, button, frame.status, frame);
         if (result?.applied) {
-          const position = queue.indexOf(item);
-          // 外部対応の記録（handled_outside）には取消しの経路がないので、やり直しの積み残しは巡回確認だけ
-          if (action !== "external_done") undoStack.push({item, commandId: result.commandId, position});
-          queue.splice(position, 1);
-          frame.syncCount(queue.length);
-          if (!queue.length) frame.close();
-          else frame.go(Math.min(position, queue.length - 1));
+          progress.advance(frame, item, [{item, action, commandId: result.commandId}]);
         }
       });
       frame.actions.append(button);
     }
     if (batch) frame.actions.append(batch);
-    const undo = el("button", "やり直す", "button round-undo");
-    undo.disabled = !undoStack.length;
-    undo.onclick = () => frame.guard(async () => {
-      // The entry leaves the stack only once the withdrawal is applied, so a failure can be tried again.
-      const last = undoStack.at(-1);
-      if (!last) return;
-      const withdrawn = await withdrawRoundAction(last.item, last.commandId, undo, frame);
-      if (!withdrawn?.applied) return;
-      undoStack.pop();
-      if (!queue.includes(last.item)) queue.splice(Math.min(last.position ?? queue.length, queue.length), 0, last.item);
-      frame.syncCount(queue.length);
-      frame.go(queue.indexOf(last.item));
-    });
-    frame.actions.append(undo);
+    progress.controls(frame);
     try {
-      const [source, replies] = await Promise.all([
-        api("evidence", {project: item.project_id, message: item.message_id}),
-        api("thread", {project: item.project_id, message: item.message_id})
-      ]);
-      if (!frame.current() || queue[index] !== item) return;
-      const message = roundMessage(item, source);
-      evidence.replaceChildren(el("h3", "本文と根拠"), post(message, true, item));
-      const thread = section("前後の投稿・返信");
-      if (replies.items?.length) for (const reply of chronological(replies.items).slice(-5)) thread.append(post(reply, true, item));
-      else thread.append(el("p", "保存済みの返信はありません。"));
-      if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
-      evidence.append(thread);
-      if (message.body_state !== "full" || message.body_complete === false) {
-        evidence.prepend(el("p", "本文をすべて取得できていないため、確認は記録できません。", "state-note"));
-        return;
-      }
-      for (const button of frame.actions.querySelectorAll("button")) {
-        if (button.dataset.hold === "loading") {
-          delete button.dataset.hold;
-          button.disabled = frame.locked();
-        }
-      }
+      await roundEvidence(item, frame, evidence);
     } catch (error) {
       if (!frame.current() || queue[index] !== item) return;
       const reason = error.message === "item_not_found" ? new Error("対象の投稿を確認できません。") : error;

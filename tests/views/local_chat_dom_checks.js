@@ -2205,6 +2205,32 @@ async function checkTodayScreen() {
   await tick(); await tick(); await tick();
   round = document.body.querySelector(".round-screen");
   assert.match(content(round), /残り 2 件（1\/2）/);
+  // The last item remains reversible. A targeted reply shows its root and the other replies only.
+  const regular = sandbox.api;
+  sandbox.api = async (kind, params) => {
+    if (kind === "evidence" && params.message === second.message_id) {
+      const answer = await regular(kind, params);
+      Object.assign(answer.message, {parent_id: 700, parent_available: true});
+      return answer;
+    }
+    if (kind === "thread" && params.message === 700) {
+      const row = id => ({message_id: id, parent_id: 700, project_id: params.project, body_state: "full", body_text: "合成の返信" + id});
+      return params.cursor ? {items: [row(701), row(second.message_id)]} : {items: [row(707)], next_cursor: "more"};
+    }
+    return regular(kind, params);
+  };
+  await button(round, "確認した").onclick(); await tick();
+  assert.match(content(round), /確認する返信 · #101[\s\S]*元の投稿 · #700/);
+  await button(round, "以前の返信を表示").onclick();
+  assert.match(content(round), /合成の返信701[\s\S]*合成の返信707/);
+  assert.doesNotMatch(content(round), /合成の返信101/);
+  await button(round, "確認した").onclick(); await tick();
+  assert.match(content(round), /残り 0 件[\s\S]*今回の巡回で2件を記録しました/);
+  assert.doesNotMatch(content(round), /1\/0/);
+  assert.ok(content(round.querySelector(".round-last")).includes("#101"));
+  await button(round, "やり直す").onclick(); await tick();
+  assert.match(content(round), /残り 1 件（1\/1）[\s\S]*確認する返信 · #101/);
+  sandbox.api = regular;
   button(round, "巡回を終える").onclick();
   assert.equal(document.body.querySelector(".round-screen"), null);
   run('hc.resident = false; hc.user = null; hc.enabled = false');

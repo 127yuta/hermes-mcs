@@ -937,6 +937,54 @@ function detailReply(row, request, info, selected) {
   if (selected) {box.dataset.selected = "true"; box.tabIndex = -1;}
   return box;
 }
+// The room and the round read the same paged, newest-first thread.
+// A selected reply is shown exactly once even when it lives on an older page.
+function replySection({source, project, current, render, selected = null, selectedId = null, ready = null}) {
+  const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
+  const list = el("div", null, "thread-list");
+  const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
+  if (selected) thread.append(selected);
+  older.type = "button"; older.hidden = true;
+  thread.append(older, feedback, list);
+  if (source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  const readReplies = async (cursor = null) => {
+    if (!current() || older.disabled) return;
+    older.disabled = true;
+    ready?.(false);
+    feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+    try {
+      const page = await api("thread", {project, message: source.message_id, cursor});
+      if (!current()) return;
+      const fragment = document.createDocumentFragment();
+      let first;
+      for (const reply of chronological(page.items)) {
+        if (reply.project_id !== project || reply.parent_id !== source.message_id) throw new Error("item_not_found");
+        if (reply.message_id === selectedId) continue;
+        const entry = render(reply);
+        first ||= entry;
+        fragment.append(entry);
+      }
+      list.prepend(fragment);
+      feedback.replaceChildren();
+      older.hidden = !page.next_cursor;
+      older.onclick = () => readReplies(page.next_cursor);
+      if (!list.children.length && !selected && !page.next_cursor) {
+        feedback.append(el("p", selectedId ? "ほかに保存済みの返信はありません。" : "保存済みの返信はありません。"));
+      }
+      if (cursor && (document.activeElement === document.body || document.activeElement === older)) {
+        const target = first || thread;
+        target.tabIndex = -1;
+        target.focus();
+      }
+      ready?.(true);
+    } catch (error) {
+      if (!current()) return;
+      older.hidden = true;
+      feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+    } finally {older.disabled = false;}
+  };
+  return {thread, readReplies};
+}
 async function openDetail(row, {fromEvidence = false} = {}) {
   const project = state.project;
   if (row.project_id != null && row.project_id !== project) return;
@@ -954,37 +1002,9 @@ async function openDetail(row, {fromEvidence = false} = {}) {
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;
     original.append(post(source, true), detailTools(source, request, info, root === row.message_id));
-    const thread = section("返信"), list = el("div", null, "thread-list");
-    const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div");
     const selected = row.message_id !== root ? detailReply(row, request, info, true) : null;
-    // A linked reply may be older than the first page. Keep it next to its parent, and skip it in the pages.
-    if (selected) thread.append(selected);
-    older.type = "button"; older.hidden = true;
-    thread.append(older, feedback, list);
-    if (source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
-    const readReplies = async (cursor = null) => {
-      if (!current()) return;
-      older.disabled = true;
-      feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
-      try {
-        const page = await api("thread", {project, message: root, cursor});
-        if (!current()) return;
-        const fragment = document.createDocumentFragment();
-        for (const reply of chronological(page.items)) {
-          if (selected && reply.message_id === row.message_id) continue;
-          fragment.append(detailReply(reply, request, info, false));
-        }
-        list.prepend(fragment);
-        feedback.replaceChildren();
-        older.hidden = !page.next_cursor;
-        older.onclick = () => readReplies(page.next_cursor);
-        if (!list.children.length && !selected && !page.next_cursor) feedback.append(el("p", "保存済みの返信はありません。"));
-      } catch (error) {
-        if (!current()) return;
-        older.hidden = true;
-        feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
-      } finally {older.disabled = false;}
-    };
+    const {thread, readReplies} = replySection({source, project, current, selected, selectedId: selected ? row.message_id : null,
+      render: reply => detailReply(reply, request, info, false)});
     content.replaceChildren(original, thread);
     const jump = $("detail-replies");
     jump.hidden = false;
