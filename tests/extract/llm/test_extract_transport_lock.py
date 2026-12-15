@@ -12,6 +12,21 @@ import extract_llm
 from extract_testkit import _ledger, _message
 import writer_lock
 
+def _acquire_within(path, timeout_s=5.0):
+    """Poll for the borrowed lock: transport must release it within a bounded window.
+
+    A one-shot acquire is flaky on a descheduled runner — the release ordering
+    (LOCK_UN before transport) is the invariant, not the instant it becomes
+    visible to a competing opener."""
+    until = time.monotonic() + timeout_s
+    while True:
+        fd = writer_lock.acquire_run_lock(path)
+        if fd is not None:
+            return fd
+        if time.monotonic() >= until:
+            return None
+        time.sleep(0.05)
+
 
 @pytest.fixture
 def locked(tmp_path, monkeypatch):
@@ -71,7 +86,7 @@ def test_lock_reacquire_can_outlive_the_inference_budget(locked, monkeypatch):
     timers = []
 
     def request(_endpoint, _method, _body, _timeout, _deadline):
-        other = writer_lock.acquire_run_lock(path)
+        other = _acquire_within(path)
         assert other is not None, "the borrowed lock is released for transport"
         timer = threading.Timer(0.5, os.close, args=(other,))
         timer.start()
@@ -87,8 +102,13 @@ def test_lock_reacquire_can_outlive_the_inference_budget(locked, monkeypatch):
     monkeypatch.setattr(extract_llm, "llm_extract", infer)
     monkeypatch.setattr(extract_llm_runner, 'llm_extract', extract_llm.llm_extract)
     try:
+        # budget must outlast unit startup yet expire during the reacquire
+        # wait: the borrowed fd stays held for 0.5s and reacquire polls at
+        # 0.2s granularity, so the write never lands before ~0.5s. 0.3s sits
+        # in that window with slack on both sides; 0.05s raced unit startup
+        # itself and flaked with defer_reasons={'deadline': 1}.
         outcome = extract_llm.run_pending(
-            ledger, limit=1, budget_s=0.05, admitted_ids={1}, allow_cloud=False,
+            ledger, limit=1, budget_s=0.3, admitted_ids={1}, allow_cloud=False,
             run_lock_fd=fd, lock_deadline=time.monotonic() + 2.0)
         assert outcome["done"] == 1
         assert ledger.artifacts(extract_llm.KIND, message_id=1)
