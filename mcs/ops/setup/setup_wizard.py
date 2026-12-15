@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import re
 
+from cli_args import terminal_text, terminal_value
 from mcs_config import positive_number_problem, transport_enabled
 from summary_schedule import configured_target as _summary_target
 
@@ -109,13 +110,13 @@ def _urgency_on(cfg):
 WIZARD = [
     ("使い方とMCSのアカウント", [
         ("runtime_mode", "choice:hermes,standalone", "hermes",
-         "どの方法で使いますか？ hermes=Hermesと連携 / standalone=MCSだけで動かす", None),
+         "MCSの実行方法を選んでください", None),
         ("mcs_login_id", "req", None,
          "MCS のログインID", None),
     ]),
     ("通知の形式を選ぶ", [
         ("notify.interactive", "choice:off,slack,discord,lineworks", "off",
-         "どの形式で通知しますか？ slack/discord/lineworks=ボタン付き通知 / off=文章のみ", None),
+         "通知画面の形式を選んでください", None),
     ]),
     ("通知の送り先", [
         ("notify_target", "opt", None,
@@ -194,13 +195,13 @@ WIZARD = [
     ]),
     ("通知のまとめ方と対象期間", [
         ("notify.card_thread", "bool", True,
-         "同じ患者の通知を1つのスレッドにまとめますか？", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
+         "カードの詳細をスレッドに表示しますか？", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
         ("notify.reply_cards", "bool", True,
          "後から届いた返信を1件ずつ別のカードで表示しますか？", _reply_cards_apply),
         ("notify.card_thread_archive_min", "int", 10080,
-         "スレッドをアーカイブするまでの時間（分。10080分=7日）", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
+         "アーカイブ時間（分。10080分=7日）。値を保存するだけで、自動アーカイブは行いません", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
         ("notify.preview_privacy", "choice:full,initial,minimal", "full",
-         "ロック画面などの通知プレビューに出す患者情報（full=氏名、initial=氏名の1文字目だけ、minimal=患者情報なし）", _cards_on),
+         "ロック画面などに出る通知プレビューを選んでください。カードの本文は変わりません", _cards_on),
         ("notify.route_epoch", "int", 1,
          "通知先の変更を区別する番号（通常はそのまま。通知先を変更する場合のみ1増やす）", _cards_on),
         ("notify_bot_profile", "opt", None,
@@ -335,8 +336,8 @@ FEATURES = {
         "閲覧・操作を許可する患者グループを、公開済みの対象範囲の記録から自動で決めます。オフでは次の項目でIDを指定します。"),
     "notify.discord.project_ids_auto": ("Discordの対象の自動解決",
         "閲覧・操作を許可する患者グループを、公開済みの対象範囲の記録から自動で決めます。オフでは次の項目でIDを指定します。"),
-    "notify.card_thread": ("患者ごとのスレッド",
-        "患者ごとにスレッドを作り、投稿の本文と添付をその中にまとめます。オフでは通知がチャンネルに直接並びます。"),
+    "notify.card_thread": ("カードのスレッド",
+        "Discordなどで詳細をスレッドにまとめます。Slackの投稿にはオフでも投稿ごとにスレッドが付きます。"),
     "notify.reply_cards": ("返信ごとのカード（Discord）",
         "Discordで、後から届いた返信を1件ずつ別のカードにして元の投稿のスレッドに表示します。オフでは1枚のカードにまとめます。"),
     "notify_all_replies": ("既読の返信も通知",
@@ -555,12 +556,16 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     return None
 
 
+def _tell(text: str) -> None:
+    print(terminal_text(text))
+
+
 def _fmt(v) -> str:
     if type(v) is bool:
         return "オン" if v else "オフ"
     if isinstance(v, list):
-        return ",".join(str(x) for x in v)
-    return str(v)
+        return ",".join(terminal_value(x) for x in v)
+    return terminal_value(v)
 
 
 def parse_answer(kind: str, raw: str):
@@ -611,6 +616,10 @@ _CHOICE_LABELS = {
     "detailed": "すべての設定を一つずつ確認する",
     "hermes": "Hermes と連携する（Hermes を導入済みの方）",
     "standalone": "MCS だけで動かす（Hermes が不要）",
+    "notify.preview_privacy=full": "患者名・発信者名を表示。要約や原文の一部も表示（full）",
+    "notify.preview_privacy=initial": "患者名の各部分の先頭だけを残し、発信者名を省略（initial）。"
+                                      "所属・要約や原文の一部は表示。本文中の氏名は伏せません",
+    "notify.preview_privacy=minimal": "患者名と本文を省略。緊急度・依頼の有無・確認候補の件数などは表示（minimal）",
     "notify.interactive=off": "カードを使わない（文字だけの通知）",
     "update.mode=off": "新しい版を確認しない",
     "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
@@ -632,7 +641,7 @@ _CHOICE_LABELS = {
 
 def _choice_label(key: str, option: str) -> str:
     """The label for this item's option, else the label shared by every item."""
-    return _CHOICE_LABELS.get(f"{key}={option}") or _CHOICE_LABELS.get(option, option)
+    return _CHOICE_LABELS.get(f"{key}={option}") or _CHOICE_LABELS.get(option, terminal_value(option))
 
 
 # optional feature -> (what the guidance is about, where it is explained)
@@ -649,22 +658,29 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     # semantic.project_ids: null = all projects) — Enter keeps it
     keep_null = present and cur is None and key == "semantic.project_ids"
     marks = []
-    default_label = "初期値" if key == "notify.interactive" else "推奨"
+    initial = {"runtime_mode", "notify.interactive", "notify.preview_privacy", "setup.save"}
+    default_label = "初期値" if key in initial or kind.startswith("req") else "推奨"
     def label(value):
         return ("はい" if value else "いいえ") if kind == "bool" and isinstance(value, bool) else _fmt(value)
-    value_label = label(eff)
+    value_label = ("登録済み（非表示）" if key == "mcs_login_id" and cur is not None
+                   else "MCS のログインID（非表示）" if key == "drug_map.confirmed_by" and eff
+                   else label(eff))
     if keep_null:
-        marks.append("現在: null（全対象）")
+        marks.append("現在: null（全対象） / Enter で保持")
     if cur is not None:
         marks.append(f"現在: {value_label}")
-        if default is not None and not kind.startswith(("req", "choice:")):
+        if default is not None and kind == "bool" and cur != default:
             marks.append(f"{default_label}: {label(default)}")
-    elif eff is not None:
+        if not kind.startswith("choice:"):
+            marks.append("Enter で保持")
+    elif default is not None and not kind.startswith("choice:"):
         marks.append(f"{default_label}: {value_label}（Enter で選択）")
+    elif kind.startswith("req") and not present:
+        marks.append("必須")
     if kind == "bool":
         marks.append("1=はい / 2=いいえ")
     elif kind.startswith("choice:"):
-        print(f"\n  {desc}")
+        _tell(f"\n  {desc}")
         for number, option in enumerate(kind.split(":", 1)[1].split(","), 1):
             label = _choice_label(key, option)
             suffix = "（現在の設定・Enter で保持）" if option == cur else (
@@ -672,19 +688,18 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
                 else f"（{default_label}）" if option == default else "")
             if option == cur == default:
                 suffix = f"（現在の設定・{default_label}・Enter で保持）"
-            print(f"    {number}. {label}{suffix}")
-        marks.append("番号または設定名")
+            _tell(f"    {number}. {label}{suffix}")
     if cur is not None and kind in ("opt", "num", "csv", "intlist"):
         marks.append("`-` で削除")
-    question = "番号を選んでください" if kind.startswith("choice:") else desc
-    prompt = (f"  {question}\n    設定項目: {key}"
-              + (f" [{' / '.join(marks)}]" if marks else "") + ": ")
+    question = "番号を選んでください（設定名でも可）" if kind.startswith("choice:") else desc
+    info = f"    {' / '.join(marks)}\n" if marks else ""
+    prompt = terminal_text(f"  {question}\n{info}    設定項目: {key}") + ": "
     while True:
         try:
             raw = input(prompt).strip()
             raw.encode("utf-8")
         except UnicodeError:
-            print("    読み取れない文字が含まれています。もう一度入力してください。")
+            _tell("    読み取れない文字が含まれています。もう一度入力してください。")
             continue
         if allow_back and (raw.lower() in ("b", "back") or raw == "戻る"):
             return BACK
@@ -692,22 +707,22 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
             raise KeyboardInterrupt
         if raw in ("?", "わからない"):
             if key in ("notify_target", "notify_system_target"):
-                print("    Slack は投稿先チャンネルを開き、チャンネル名 → 詳細の最下部でIDを確認します。"
+                _tell("    Slack は投稿先チャンネルを開き、チャンネル名 → 詳細の最下部でIDを確認します。"
                       "\n    slack: に続けてそのIDを入力します（入力形式の例: slack:C0123456789）。"
                       "\n    新しいSlackチャンネルを患者情報の送り先に作る場合は slack:new と入力します。"
                       "\n    Discord / LINE WORKS は担当者に通知先のIDを確認してください。"
                       "\n    手順: docs/guides/EASY_SETUP.md、詳しいIDの調べ方: docs/guides/INSTALLATION.md")
             if kind.startswith("req") and eff is None:
-                print("    この項目は施設ごとに異なるため、自動で決められません。"
+                _tell("    この項目は施設ごとに異なるため、自動で決められません。"
                       "管理者に確認してください。q で保存せず中止できます。")
                 continue
-            print("    Enter で現在の設定を保持します。未設定なら表示された推奨設定を使います。")
+            _tell("    Enter で現在の設定を保持します。未設定なら表示した初期値や推奨値を使います。")
             continue
         if not raw:
             if keep_null:
                 return None
             if kind.startswith("req") and eff is None:
-                print("    必須項目です — 値を入力してください。わからない場合は ?、中止は q。")
+                _tell("    必須項目です — 値を入力してください。わからない場合は ?、中止は q。")
                 continue
             return eff if eff is not None else UNSET
         if raw == "-" and cur is not None and not kind.startswith("req"):
@@ -715,7 +730,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
         ok, val = parse_answer(kind, raw)
         if ok:
             return val
-        print(f"    {val}")
+        _tell(f"    {val}")
 
 
 def wizard(cfg: dict):
@@ -724,11 +739,11 @@ def wizard(cfg: dict):
     Recommended setup skips advanced items while retaining existing values.
     Items whose feature is off are skipped via their gate. ``b`` backs up
     one answered item and restores the config as it was before that answer."""
-    print("\nMCS の設定を順番にご案内します。番号を入力して Enter を押してください。"
-          "\n空欄で Enter を押すと、現在の設定を保持します。未設定なら推奨設定を使います。"
+    _tell("\nMCS の設定を始めます。番号や値を入力し、Enter で進みます。"
+          "\n空欄のまま Enter で現在の設定を保持します。未設定なら表示した初期値や推奨値を使います。"
           "\n1つ前の項目へ戻るときは b、説明は ?、中止は q または Ctrl+C です。"
           "\n必須のIDは施設の管理者に確認してください。"
-          "\n総数はここで入力する設定項目の質問部分だけの段階数です。通知形式などを変えると増減します。"
+          "\n総数はここで入力する設定項目の質問部分だけの段階数です。選択に応じて変わります。"
           "\nこの後にも追加機能の選択、保存前の確認、必要に応じた辞書・接続設定、診断があります。")
     detailed = ask("setup_detail", "choice:recommended,detailed", "recommended",
                     "設定の進め方", None) == "detailed"
@@ -749,7 +764,7 @@ def wizard(cfg: dict):
     if not detailed and cfg.get("runtime_mode") in ("hermes", "standalone"):
         # the installer already built this runtime; switching it here alone
         # would leave the jobs and connections on the other one
-        print(f"\n  実行方法: {_CHOICE_LABELS[cfg['runtime_mode']]}（導入時に選択済み）"
+        _tell(f"\n  実行方法: {_CHOICE_LABELS[cfg['runtime_mode']]}（導入時に選択済み）"
               "\n  変更する場合は、導入コマンドを --mode を付けて実行し直します。")
     else:
         basic.add("runtime_mode")
@@ -774,9 +789,9 @@ def wizard(cfg: dict):
             visited = {entries[pos][0] for pos, *_ in history}
             step = len(visited | {title})
             total = len(visited | {section for section, item in entries[index:] if visible(item)})
-            print(f"\n【手順 {step}】{title}（現在の選択では全{total}段階）")
-            if not detailed:
-                print("  質問しない設定は現在の値を保持し、未設定ならその版の既定に従います。")
+            _tell(f"\n【手順 {step}】{title}（現在の選択では全{total}段階）")
+            if not detailed and step == 1:
+                _tell("  質問しない設定は現在の値を保持し、未設定ならその版の既定に従います。")
             last_title = title
         if key == "semantic.project_ids" and get_key(cfg, "semantic.mode") in ("shadow", "assist", "enforce"):
             kind = "reqintlist"
@@ -801,12 +816,12 @@ def wizard(cfg: dict):
                         default = channel
                         break
         if key in FEATURES:
-            print(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
+            _tell(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
         while True:
             answer = ask(stored, kind, default, desc, current, present, allow_back=True)
             if answer is BACK:
                 if not history:
-                    print("    これ以上前の項目はありません。")
+                    _tell("    これ以上前の項目はありません。")
                     continue
                 # Restore the whole earlier structure in place: undoing only the
                 # answered key would also drop a block that was already empty
@@ -820,11 +835,11 @@ def wizard(cfg: dict):
                 transport = key.split(".")[1]
                 automatic = get_key(cfg, f"notify.{transport}.project_ids_auto") is True
                 if not automatic and (answer is UNSET or answer == []):
-                    print("    自動解決がオフのため、1件以上のプロジェクトIDを入力してください。")
+                    _tell("    自動解決がオフのため、1件以上のプロジェクトIDを入力してください。")
                     continue
             problem = item_problem(cfg, stored, answer)
             if problem:
-                print(f"    {problem}")
+                _tell(f"    {problem}")
                 continue
             history.append((index, copy.deepcopy(cfg)))
             if key in FOLLOWS_RELEASE_DEFAULT and not old_present and answer == default:
@@ -851,11 +866,11 @@ def wizard_optional_features(cfg: dict, *, interactive: bool | None = None) -> N
         current = current if type(current) is bool else None
         default = "表示" if OPTIONAL_FEATURE_DEFAULTS[name] else "省略"
         state = {None: "既定に従う", True: "案内を表示する", False: "案内を省略する"}[current]
-        print(f"\n【任意機能】{label}（説明: {guide}）"
+        _tell(f"\n【任意機能】{label}（説明: {guide}）"
               f"\n  この版の既定: 案内を{default}。現在の選択: {state}。"
               "ここで選ぶのは案内の表示だけで、登録・同意・送信は行いません。")
         if not interactive:
-            print("  変更する場合は端末で mcs setup features（PATH未設定なら ~/.local/bin/mcs setup features）を実行してください。")
+            _tell("  変更する場合は端末で mcs setup features（PATH未設定なら ~/.local/bin/mcs setup features）を実行してください。")
             continue
         choice = ask(f"optional_features.{name}", "choice:follow,show,omit", "follow",
                      label, {None: None, True: "show", False: "omit"}[current])
@@ -902,23 +917,25 @@ def offer_sdc_enrollment(cfg: dict) -> None:
               '認証済みConsoleから受け取ったmonitor配布を --import-provision で確認・保存した後に登録できます。'
               '各操作には同じ --state-root を指定し、保存には --confirm-human と --reason が必要です。既存領域や復元元は作り直しません。')
         return
-    print('任意の状態監視: 版とプロセス状態だけを中央へ送ります。患者情報・投稿本文は送りません。'
-          '登録コードと管理者の承認が必要です。登録時に送信内容を別途確認します。')
+    _tell('\n【任意】CSDCの状態監視を登録しますか？')
+    sdc_cli.show_monitor_scope()
+    _tell('  登録コードと管理者の承認が必要です。登録時に送信内容を別途確認します。')
     try:
         argv = ['connect', '--state-root', str(Path(selected))]
         if kind == 'new':
-            choice = input('状態監視をどの用途で登録しますか？ 1: 顧客として登録（Keychain保存） / 2: 自社検証として登録 / 3: 今は登録しない [3]: ').strip()
+            _tell('  1. 顧客として登録（Keychainに保存）\n  2. 自社検証として登録\n  3. 今は登録しない（Enter）')
+            choice = input('用途の番号 [3]: ').strip()
             if choice == '1':
                 kind = 'customer'
             elif choice != '2':
                 return
-        elif input('現在の登録用途を保持して状態監視の登録へ進みますか？ 1: 進む / 2: 今はしない [2]: ').strip() != '1':
+        elif input('現在の登録用途を保持します。\n1: 登録へ進む / 2: 今はしない [2]: ').strip() != '1':
             return
         if kind == 'customer':
             # A menu choice is not the credential-change confirmation; the operator gives it explicitly.
             import shlex
             print('本体設定は保存済みです。顧客の状態監視の登録は保留しています（Keychainへの保存は本人の明示確認が必要です）。'
-                  '次の操作で登録を再開してください。登録コードは実行時に入力します: '
+                  '\n次の操作で登録を再開してください。登録コードは実行時に入力します。\n'
                   'mcs connect --customer --state-root ' + shlex.quote(str(Path(selected)))
                   + " --confirm-human --reason '<秘密を含まない半角の理由>'")
             return
@@ -945,7 +962,7 @@ _TAKES_EFFECT_WHEN = {"stamps.enabled": _stamps_waiting}
 
 
 def feature_summary(cfg: dict) -> list[str]:
-    """One line per wizard section: each on/off feature that applies, its value and the recommended one."""
+    """One block per wizard section: each on/off feature that applies, its value and the recommended one."""
     def shown(key, kind, value):
         if value is None:
             return "未設定（その版の既定）"
@@ -968,7 +985,7 @@ def feature_summary(cfg: dict) -> list[str]:
                          + (f"（{waiting}）" if waiting else "")
                          + f"（推奨: {shown(key, kind, default)}）")
         if parts:
-            lines.append(f"  ［{title}］" + " / ".join(parts))
+            lines.append(f"  ［{title}］\n    " + "\n    ".join(parts))
     return lines
 
 
@@ -990,7 +1007,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     def shown(value):
         if value is None or value == "":
             return "未設定"
-        return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(value))[:300]
+        return terminal_value(value)[:300]
 
     ntf = cfg.get("notify") or {}
     mode = cfg.get("runtime_mode", "hermes")
@@ -1013,40 +1030,45 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         cfg, lambda name: key_presence.get(name) is True, transfer_status)
     provider = cloud["provider"]
     cloud_key = key_presence.get(provider) is True
-    print("\n【保存前の確認】設定した送り先と、この後に保存する内容を確認してください。"
-          "\n  ここで中止すると、今回の設定・認証情報・辞書は保存しません。")
+    _tell("\n【保存前の確認】この設定で保存するか、最後に選んでください。"
+          "\n  中止した場合、今回の設定・認証情報・辞書は保存しません。")
     import notify_sender
     system_target = notify_sender.target(cfg, 'run_failed')
-    print(f"  実行方法: {shown(mode)}"
+    _tell("\n1. 実行方法と通知先")
+    _tell(f"  実行方法: {shown(mode)}"
           f"\n  通常通知先: {shown(cfg.get('notify_target'))}"
           f"\n  動作状況・エラー通知先: {shown(system_target) if system_target else 'なし'}")
     if mode == "hermes":
-        print("  通知送信に使うHermes設定名: "
+        _tell("  通知送信に使うHermes設定名: "
               + shown(cfg.get("notify_bot_profile") or "未指定（実行環境の既定を使用）"))
-    print("  通知する情報: 患者名・施設、投稿者・日時、要約・投稿本文・送信対象の添付。"
-          "通知先の参加者が閲覧できるため、送り先を確認してください。")
+    _tell("  通知する情報: 患者名・施設、投稿者・日時、要約・投稿本文・送信対象の添付。"
+          "\n  通知先の参加者が閲覧できます。送り先を確認してください。")
     if interactive in ("slack", "discord", "lineworks"):
-        print(f"  ボタン付き通知: {shown(interactive)} / 接続設定名 {shown(scope.get('profile'))}"
+        _tell(f"  ボタン付き通知: {shown(interactive)} / 接続設定名 {shown(scope.get('profile'))}"
               f" / チャンネルID {shown(scope.get('channel_id'))}")
+        from notify_preview import preview_privacy
+        privacy = _choice_label("notify.preview_privacy", preview_privacy(cfg))
+        _tell(f"  通知プレビュー: {privacy}。\n  カードの本文は変わりません。")
     else:
-        print("  ボタン付き通知: 使いません（文章のみの通知）")
+        _tell("  ボタン付き通知: 使いません（文章のみの通知）")
     if digest.get("enabled") is True:
-        print("  朝のまとめ通知: 有効 / 一覧の患者名: "
+        _tell("  朝のまとめ通知: 有効 / 一覧の患者名: "
               + ("表示する" if digest.get("include_names") is True else "表示しない"))
     else:
-        print("  朝のまとめ通知: 無効")
-    print("  機能のオン・オフ（ジャンル別。かっこ内は推奨）:")
-    for line in feature_summary(cfg):
-        print("  " + line)
+        _tell("  朝のまとめ通知: 無効")
     summary = cfg.get("periodic_summary") or {}
     if summary.get("enabled") is True:
-        print("  まとめ配信: 有効（患者名と要約を含みます） / 専用の送り先: "
+        _tell("  まとめ配信: 有効（患者名と要約を含みます） / 専用の送り先: "
               + ("Slackに専用チャンネル #mcs-matome を作成" if summary.get("target") == "slack:new"
                  else shown(summary.get("target") or "なし（記録だけ残す）")))
     else:
-        print("  まとめ配信: 無効")
+        _tell("  まとめ配信: 無効")
+    _tell("\n2. 機能ごとの設定と推奨値")
+    for line in feature_summary(cfg):
+        _tell(line)
+    _tell("\n3. このMacでの処理と外部送信・費用")
     endpoint, _model = local_llm.resolve(cfg)
-    print("  通常の要約・抽出: このMacのAIで処理します。接続先: "
+    _tell("  通常の要約・抽出: このMacのAIで処理します。接続先: "
           + shown(endpoint))
     scope_policy, _ = semantic_policy.jev_scope_policy(cfg)
     project_scope = "全対象" if scope_policy["project_ids"] is None else shown(scope_policy["project_ids"])
@@ -1056,78 +1078,87 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
                        or semantic["extract_qc"] != "off")
     active_mode = semantic["mode"] != "off"
     if semantic_policy.primary_verdicts_consumed(semantic):
-        print(f"  意味解析: 対象プロジェクト {project_scope} の投稿本文をこのMacのAIで解析します。")
+        _tell(f"  意味解析: 対象プロジェクト {project_scope} の投稿本文をこのMacのAIで解析します。")
     if local_judge and active_mode and active_features:
-        print(f"  ローカルJev形式追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
+        _tell(f"  ローカルJev形式追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
               "機能ごとの許可条件がそろった場合にこのMacのAIで評価します。TypeSafeへは送りません。")
     elif local_judge:
-        print("  ローカルJev形式追加解析: 無効（有効なmodeと機能が必要です）")
+        _tell("  ローカルJev形式追加解析: 無効（有効なmodeと機能が必要です）")
     elif jev_held:
-        print("  外部Jev追加解析: 無効。" + external_transfer.hold_message("Jev", transfer_status()))
+        _tell("  外部Jev追加解析: 無効。" + external_transfer.hold_message("Jev", transfer_status()))
     elif active_mode and active_features and semantic["daily_request_budget"] > 0 and not jev_key:
-        print("  外部Jev追加解析: 未導入（Jevへの送信は行いません。意味解析はこのMacで継続します）")
+        _tell("  外部Jev追加解析: 未導入（Jevへの送信は行いません。意味解析はこのMacで継続します）")
     elif (active_mode and active_features and semantic["daily_request_budget"] > 0):
-        print(f"  外部Jev追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
+        _tell(f"  外部Jev追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
               "機能ごとの許可条件がそろった場合にJev APIへ送ります。患者名を含む本文は匿名化しません。")
     else:
-        print("  外部Jev追加解析: 無効（有効な機能と送信予算が必要です）")
-    print("  意味解析判定器: " + shown(semantic["judge"]) + " / Jev設定: "
+        _tell("  外部Jev追加解析: 無効（有効な機能と送信予算が必要です）")
+    _tell("  意味解析判定器: " + shown(semantic["judge"]) + " / Jev設定: "
           + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
           + f" / 1日の外部Jev要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
-    print(f"  AI利用先: {cloud['provider']} / モデル {cloud['model']} / API別上限 {cloud['provider_budgets']}")
+    budgets = cloud["provider_budgets"]
+    caps = " / ".join(
+        f"{shown(name)} 1日 {shown(limit['daily_cost_limit_usd'])} USD・1か月 {shown(limit['monthly_cost_limit_usd'])} USD"
+        for name, limit in budgets.items()) or "個別の指定なし"
+    _tell(f"  AI利用先: {shown(cloud['provider'])} / モデル {shown(cloud['model'])}\n  API別上限: {caps}")
     if provider in provider_registry.CLOUD_PROVIDERS:
         for label, route, purpose in (("患者コンテキスト", "patient_context", "patient_context"),
                                       ("同じ患者コンテキストの品質修復", "patient_context", "quality_repair")):
             selection, profile_errors = cloud_profile_contract.profile_for_settings(cfg, cloud, route=route, purpose=purpose)
             if profile_errors:
-                print(f"  {label}: 設定を確認できません")
+                _tell(f"  {label}: 設定を確認できません")
             else:
-                print(f"  {label}: {selection['model']} / 推論 {selection['effort']}")
+                _tell(f"  {label}: {shown(selection['model'])} / 推論 {shown(selection['effort'])}")
     cloud_scope = "全対象" if cloud["project_ids"] is None else shown(cloud["project_ids"])
     if cloud["mode"] in ("on", "shadow") and cloud_key:
-        print(f"  外部AI追加処理: {cloud['mode']} / 対象 {cloud_scope}。患者コンテキストの作成・更新と同じコンテキストの品質修復で、"
+        _tell(f"  外部AI追加処理: {cloud['mode']} / 対象 {cloud_scope}。患者コンテキストの作成・更新と同じコンテキストの品質修復で、"
               f"患者名を含む投稿本文・参考文脈を匿名化せず選択した{provider_registry.display_name(provider)}のAPIへ送信します。通常のAPI保持条件が適用されます。"
               "キー登録だけではZDRやHIPAAに関する契約は確認できません。保持条件と契約を利用者側で確認してください。"
               "詳細: docs/guides/CLOUD_LLM.md")
     elif cloud_held:
-        print(f"  外部AI追加処理: {cloud['mode']}。"
+        _tell(f"  外部AI追加処理: {cloud['mode']}。"
               + external_transfer.hold_message(provider_registry.display_name(
                                                    cloud_held, provider_registry.display_name(provider_registry.DEFAULT_PROVIDER)),
                                                transfer_status()))
     else:
-        print(f"  外部AI追加処理: {cloud['mode']} / キー未登録・off・dry_runの場合は外部送信しません。")
+        reason = ("この設定では外部へ送りません" if cloud["mode"] in ("off", "dry_run")
+                  else "選択したサービスのキーを確認できないため、現在は外部へ送りません")
+        _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。")
     open_windows = [f"{label} {cloud[key]} まで" for label, key, window in (
         ("保存済み投稿の再抽出", "reextract_backlog_until", cloud_policy.reextract_backlog_window),
         ("意味解析の滞留分", "semantic_backlog_until", cloud_policy.semantic_backlog_window)) if window(cfg)]
     if open_windows:
-        print("  OpenAI・Anthropicへの個別の投稿・意味解析の送信: " + "、".join(open_windows)
-              + "、上記の費用上限の範囲で行います。添付OCRの新規送信は行いません。"
+        _tell("  OpenAI・Anthropicへの個別の投稿・意味解析の送信期間: " + "、".join(open_windows)
+              + "。送信条件と費用上限を満たす場合に限ります。添付OCRの新規送信は行いません。"
               "過去の課金済み回答や送信結果不明の回復・保留は維持します。")
     else:
-        print("  OpenAI・Anthropicへの個別の投稿・添付OCR・意味解析の新規送信は行いません。"
+        _tell("  OpenAI・Anthropicへの個別の投稿・添付OCR・意味解析の新規送信は行いません。"
               "過去の課金済み回答や送信結果不明の回復・保留は維持します。")
     daily_cap, monthly_cap = ("上限なし" if cloud[key] is None else f"{cloud[key]:g} USD"
                               for key in ("daily_cost_limit_usd", "monthly_cost_limit_usd"))
-    print(f"  外部AI合計費用上限: 1日 {daily_cap} / 1か月 {monthly_cap}（両方の上限を適用）")
-    print("  公開薬情報の照会: 同梱公開マスターで照合した薬品名・一般疾患名・公式URLを"
-          "このMacのTinyFishゲートウェイへ送ります。トークンがない場合は照会を止め、ほかへは送りません。患者本文は送りません。"
+    _tell(f"  外部AI合計費用上限: 1日 {daily_cap} / 1か月 {monthly_cap}（両方の上限を適用）")
+    _tell("  公開薬情報の照会: 同梱公開マスターで照合した薬品名・一般疾患名・公式URLを"
+          "\n    このMacのTinyFishゲートウェイへ送ります。患者本文は送りません。"
+          "\n    トークンがない場合は照会を止め、ほかへは送りません。"
           "\n  定期的な薬情報更新確認: "
           + ("無効" if cfg.get("drug_info_watch") is False else "有効（強制再取得できるTinyFish経路のみ）"))
-    print("  MCSの既読: 定期収集には、取得完了と取得時刻を確認した対象を既読にする経路があります。"
+    _tell("\n4. MCSへの操作と保存する内容")
+    _tell("  MCSの既読: 定期収集には、取得完了と取得時刻を確認した対象を既読にする経路があります。"
           "\n  MCSスタンプ送信: "
           + ("設定上は利用可能。操作者の個別操作と承認記録を経て送信します。"
              if stamp_write.enabled(cfg) else "現在の設定では無効。"))
-    print("  保存する操作: config.json、入力・環境で渡されたMCSパスワードのKeychainと本人用.env、"
+    _tell("  保存する操作: config.json、入力・環境で渡されたMCSパスワードのKeychainと本人用.env、"
           "渡された追加解析キーの.env保存。辞書は続く専用手順で選択・承認後に作成します。")
     if mode == "hermes" and interactive in ("slack", "discord"):
         profile = "未確定（接続設定を確認してください）" if plugin_profile is None else plugin_profile or "既定"
-        print(f"  Hermesへの接続設定・認証情報の保存先: {shown(profile)}"
+        _tell(f"  Hermesへの接続設定・認証情報の保存先: {shown(profile)}"
               "。利用条件がそろった場合は通知gateway設定も反映します。")
     elif mode == "standalone":
-        print("  独立接続: Slack・Discord・LINE WORKSの認証情報と接続設定は、利用する接続について本人用の保存先へ保存します。")
-    print("  保存後に接続設定を中断した場合、保存済みの内容は残り、同じ手順で再開できます。"
+        _tell("  独立接続: Slack・Discord・LINE WORKSの認証情報と接続設定は、"
+              "\n    利用する接続について本人用の保存先へ保存します。")
+    _tell("  接続設定を中断しても保存内容は残ります。同じ手順で再開できます。"
           "\n  この確認は個別のスタンプ操作の承認や、別サービスへの登録同意を作成しません。"
-          "\n  空欄のまま進むと中止します。保存する場合だけ「はい」または1を選んでください。")
+          "\n\n  空欄のまま Enter で中止します。保存するときだけ「はい」か 1 を入力します。")
     return ask("setup.save", "bool", False, "表示した送り先と保存内容で続ける", None) is True
 
 
@@ -1144,16 +1175,16 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
     try:
         manifest, _ = mcs_drug.load_bundled_master(mcs_drug.BUNDLE)
     except (ValueError, OSError):
-        print(f"\n【手順 {step}】医薬品辞書\n  同梱の公式医薬品マスターを読めないため、辞書の設定は省略します。")
+        _tell(f"\n【手順 {step}】医薬品辞書\n  同梱の公式医薬品マスターを読めないため、辞書の設定は省略します。")
         return
-    print(f"\n【手順 {step}】医薬品辞書（同梱の公式医薬品マスターで薬剤名を照合）"
+    _tell(f"\n【手順 {step}】医薬品辞書（同梱の公式医薬品マスターで薬剤名を照合）"
           f"\n  同梱の公式医薬品マスター（版 {manifest['edition']}）から私有辞書を作成し、"
           "投稿に書かれた薬剤名を辞書と照合して候補を表示します。"
           "\n  利用条件の確認と採用の承認は運用者の入力として記録します。自動では埋めません。"
           f"\n  利用条件: {manifest['terms']['url']}")
     if not ask("drug_map.bundled", "bool", True,
                 "同梱の公式医薬品マスターで薬剤名を照合する", None):
-        print("  辞書は設定しません。後から mcs_drug.py install-bundled と init --set drug_map=... で設定できます。")
+        _tell("  辞書は設定しません。後から ~/.local/bin/mcs setup init で辞書の設定を選べます。")
         return
     today = date.today()
     while True:
@@ -1164,28 +1195,28 @@ def wizard_drug_map(cfg: dict, step: int, *, home) -> None:
                 break
         except ValueError:
             pass
-        print("    YYYY-MM-DD 形式で、今日以前の日付を入力してください")
-    print("  採用方針（install-bundled と同じ）: 変更区分 0/3/5 の行だけを候補にし、抹消 1・廃止 9 と"
+        _tell("    YYYY-MM-DD 形式で、今日以前の日付を入力してください")
+    _tell("  採用方針（install-bundled と同じ）: 変更区分 0/3/5 の行だけを候補にし、抹消 1・廃止 9 と"
           "\n    収載日・変更日が今日より後の行は除外します。終了日 0・廃止日 99999999 は期限なしです。"
           "\n    辞書は薬剤名の照合候補を示すだけで、成分や治療上の同等性は確定しません。")
     confirmed = ask("drug_map.confirmed_by", "req", cfg.get("mcs_login_id"),
-                     "利用条件と採用方針を確認した人（氏名またはID・表示の値は Enter で採用）", None)
+                     "利用条件と採用方針を確認した人（氏名またはID）。次の質問で承認者を確認します", None)
     approve = ask("drug_map.approve", "bool", True,
-                   f"辞書の照合を有効にする（承認者として「{confirmed}」を記録。いいえなら参照のみで照合しない）",
+                   f"辞書の照合を有効にする（承認者として「{terminal_value(confirmed)}」を記録。いいえなら参照のみで照合しない）",
                    None)
     args = SimpleNamespace(terms_checked_on=checked, confirmed_by=confirmed,
                            approved_by=confirmed if approve else None, terms_record=None)
     try:
         out = mcs_drug.install_bundled(args, directory=mcs_drug.BUNDLE, home=home)
     except (ValueError, OSError) as error:
-        print(f"  辞書を作成できませんでした（{error}）。照合は有効になっていません。"
+        _tell(f"  辞書を作成できませんでした（{error}）。照合は有効になっていません。"
               "\n  設定は変更せず続行します。原因を確認してから mcs_drug.py install-bundled で再作成してください。")
         return
     if out["path"] is None:
-        print(f"  辞書の作成を保留しました（{out['held']}）。照合は有効になっていません。"
+        _tell(f"  辞書の作成を保留しました（{out['held']}）。照合は有効になっていません。"
               "\n  設定は変更せず続行します。保留理由を解消してから mcs_drug.py install-bundled で再作成してください。")
         return
     cfg["drug_map"] = {"path": out["path"], "sha256": out["sha256"]}
-    print(f"  辞書を{'作成' if out['state'] == 'written' else '再利用'}しました: {out['path']}（{out['entries']}件）"
+    _tell(f"  辞書を{'作成' if out['state'] == 'written' else '再利用'}しました: {out['path']}（{out['entries']}件）"
           + ("。照合は設定を保存した後の定期処理で有効になります。" if approve
              else "。承認者なしのため参照のみで、照合は行いません。"))
