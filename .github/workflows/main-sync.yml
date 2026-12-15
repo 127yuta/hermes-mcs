@@ -4,7 +4,7 @@ name: main sync
 # 1. dev-doc: DEVELOPMENT.md の生成表を main で作り直して commit する。PR はこの表を含めない
 #    （ci.yml の hygiene が検査）。push は environment main-docs の deploy key で行い、
 #    main-protect はこの deploy key だけを迂回させる。鍵が未設定なら何もしない。
-# 2. update-prs: main より遅れている同一リポジトリの PR へ main を merge（GitHub の Update branch）し、
+# 2. update-prs: main-sync:priority を付けた同一リポジトリの PR 最大2件に、必要なら main を merge し、
 #    CI を workflow_dispatch で起動する。衝突などで取り込めない PR には手順をコメントする。
 #    environment main-sync の SYNC_PUSH_TOKEN（所有者のトークン）があれば取り込みだけをそれで行い、
 #    PR のワークフローは承認待ちにならず通常どおり動く（workflow_dispatch はしない）。

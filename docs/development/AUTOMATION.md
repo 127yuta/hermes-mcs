@@ -273,7 +273,9 @@ PR どうしの衝突を減らすため、`.github/workflows/main-sync.yml` が 
   main に入ったあと、このジョブが `update_readme.py --dev-doc` で作り直して main に commit します。
   PR 側の `hygiene` は、生成器が動くことと、PR が生成表を main（merge base）のまま残していることだけを確かめます。
   手書き部分の変更は PR に含めてかまいません。`README.md` の `GENERATED:release` はこれまでどおり PR で作り直します。
-- **PR への main の取り込み（`update-prs`）**: main より遅れている、このリポジトリのブランチの PR へ、GitHub の Update branch で main を merge します。
+- **PR への main の取り込み（`update-prs`）**: 所有者は取り込み順が決まった同一リポジトリの PR に `main-sync:priority` を付けます。候補は下書き以外で、1回の実行につき PR 番号の小さい順に最大2件です。対象がなければ自動で main を取り込まず、対象が main より遅れている場合のみ GitHub の Update branch で取り込みます。
+  ラベルを付けるだけでは CI は起動しません。次の main 更新まで待つか、所有者が main の `main-sync` を手動実行してください。取り込み順が変わったら不要なラベルを外します。
+  他の PR の新規 push による通常の CI、古い CI の整理、必須テスト、マージ条件は変わりません。マージ直前には最新 main への追従と現在の head の必須チェックを引き続き確認してください。
   rebase や force-push はしません。GITHUB_TOKEN で作った commit では PR の CI が起動しないため、続けて CI と、`release-notes.yml` の読み取りだけの PR 検査（`action=pr_check`、変更記録の検査を含む）を `workflow_dispatch` で起動し、
   CI の最後のジョブ（`merge-gate-request`）が `agent-control.yml` を `workflow_dispatch` で起動して、`merge-gate` を出します。
   GITHUB_TOKEN で起動した実行は、完了しても `workflow_run` を起こさないためです。人が起動した CI は、これまでどおり `workflow_run` で判定します。
