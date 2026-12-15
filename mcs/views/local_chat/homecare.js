@@ -240,23 +240,7 @@ async function refreshAfterWrite(reload, saved = true) {
 }
 
 // ---------- Shared layout: expandable record tables and "＋ …" forms ----------
-function rowTable(headers) {
-  const table = el("table", null, "rows hc-table"), head = el("tr"), body = el("tbody");
-  for (const text of headers) head.append(el("th", text));
-  const thead = el("thead"); thead.append(head); table.append(thead, body);
-  return {table, body};
-}
 const emptyRow = (text, span) => {const row = el("tr", null, "hc-empty"), cell = el("td", text); cell.colSpan = span; row.append(cell); return row;};
-// A row that only reads: no form behind it.
-function plainRow(cells) {
-  const row = el("tr");
-  for (const value of cells) {
-    const cell = el("td");
-    if (value instanceof Node) cell.append(value); else cell.textContent = value == null || value === "" ? "—" : String(value);
-    row.append(cell);
-  }
-  return row;
-}
 // One record per row; opening it shows its edit form on the row below, built when first opened.
 function expandRow(cells, makeForm, span, onToggle) {
   const row = el("tr", null, "hc-open"), formRow = el("tr", null, "hc-form-row"), holder = el("td");

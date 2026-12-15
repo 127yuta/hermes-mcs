@@ -204,7 +204,9 @@ async function checkPanel() {
   const empty = content(vm.runInContext("renderPanel", sandbox)({title:"合成", items:[], empty:"記録の有無は未確認です"}));
   assert.match(empty, /記録の有無は未確認です/);
   const summary = vm.runInContext("renderPanel", sandbox)({title:"まとめ", body:"■ 未完了タスク: なし\n履歴取得: 未完了"});
-  assert.deepEqual(summary.children.slice(1).map(child => child.className), ["panel-group", "panel-line"]);
+  assert.deepEqual(summary.children.slice(1).map(child => child.className), ["panel-group-head", "panel-line"]);
+  assert.equal(summary.children[1].tagName, "h3");
+  assert.equal(summary.children[1].textContent, "未完了タスク: なし");
 }
 async function checkMedsOutOfOrder() {
   // Two presses on one panel: the first answer arriving last must not replace the second.
@@ -721,11 +723,24 @@ async function checkMcsData() {
   const pendingText = content(pending);
   assert.match(pendingText, /観測値（未取得の項目）[\s\S]*未取得 2項目[\s\S]*合成値B[\s\S]*mmHg[\s\S]*〜9[\s\S]*未取得[\s\S]*合成値C[\s\S]*未取得/);
   assert.equal(find(pending, node => node.className === "cards").children.length, 2, "unfetched items share one card");
+  const values = run("registeredCard")({dataset: "observation_values", label: "観測値", state: "complete", state_label: "取得済み", item: {name: "合成値", unit: "mmHg"}, rows: [
+    {issued_at: "2026-01-02", max: 102, min: 60, left: 0, right: null}, {issued_at: "2026-01-01", max: 100, min: 62, left: null, right: 35}]});
+  assert.equal(values.querySelector("table")["aria-label"], "観測値　合成値 mmHg");
+  assert.ok(values.querySelectorAll("th").every(cell => cell.scope === "col"));
+  const first = values.querySelector("tbody").firstElementChild;
+  assert.equal(first.children[3].textContent, "0");
+  assert.equal(first.children[4].textContent, "—");
+  assert.equal(first.children[4]["aria-label"], "表示できる値なし");
+  assert.equal(first.children[1].firstElementChild.textContent, "最高");
   const listed = run("renderRegistered")({state: "listed", collection_enabled: true, datasets: [
     {dataset: "medication_periods", label: "合成の服薬期間", state: "complete", state_label: "取得済み", rows: [{begin_date: "2026-01-01", end_date: null, medicines: ["合成薬A"]}], rows_total: 3},
     {dataset: "observation_values", label: "合成の測定値", state: "failed", state_label: "取得失敗", reason: "http_error", rows: [], rows_total: 0},
     {dataset: "observation_items", label: "合成の項目", state: "unknown", state_label: "未確認", reason: "synthetic_new_reason", rows: [], rows_total: 0}]});
   const listedText = content(listed);
+  const chooser = listed.querySelector("select"); chooser.value = "1"; chooser.onchange();
+  assert.equal(chooser.closest("form").querySelector("button").disabled, false);
+  chooser.closest("form").onsubmit({preventDefault() {}});
+  assert.equal(document.activeElement.textContent, "合成の測定値");
   assert.match(listedText, /合成の服薬期間[\s\S]*取得済み[\s\S]*開始[\s\S]*2026-01-01[\s\S]*未記録[\s\S]*合成薬A[\s\S]*他2件（先頭 1 件を表示）/);
   assert.match(listedText, /合成の測定値[\s\S]*取得失敗[\s\S]*行を表示できません（取得失敗）/);
   assert.ok(find(listed, node => node.tagName === "table"));

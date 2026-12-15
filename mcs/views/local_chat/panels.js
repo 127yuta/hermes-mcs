@@ -83,11 +83,23 @@ function loadMain() {
   else if (state.panel) loadPanel();
   else loadSearch();
 }
+function panelNotes(notes) {
+  const box = el("div", null, "panel-notes");
+  for (const note of notes) box.append(el("p", note, "state-note"));
+  return box;
+}
 function renderPanel(view, onPage) {
   const box = el("div", null, "panel");
   box.append(el("h2", view.title || ""));
-  for (const line of view.head || []) box.append(el("p", line, "panel-head"));
-  if (view.body != null) for (const line of view.body.split("\n")) box.append(el("p", line, line.startsWith("■") ? "panel-group" : "panel-line"));
+  if (view.head?.length) {
+    const context = el("div", null, "panel-intro");
+    for (const line of view.head) context.append(el("p", line, "panel-head"));
+    box.append(context);
+  }
+  if (view.body != null) for (const line of view.body.split("\n")) {
+    if (line.startsWith("■")) box.append(el("h3", line.slice(1).trim(), "panel-group-head"));
+    else if (line) box.append(el("p", line, "panel-line"));
+  }
   let group;
   for (const item of view.items || []) {
     if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
@@ -95,9 +107,10 @@ function renderPanel(view, onPage) {
   }
   if (!view.items?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
   if (view.more) box.append(el("p", `他${view.more}件`, "panel-head"));
-  for (const note of view.notes || []) box.append(el("p", note, "state-note"));
+  if (view.notes?.length) box.append(panelNotes(view.notes));
   if (onPage && view.pages > 1) {
-    const pager = el("div", null, "panel-pager");
+    const pager = el("nav", null, "panel-pager");
+    pager.setAttribute("aria-label", `${view.title || "記録"}のページ`);
     if (view.page > 0) {const back = el("button", "前のページ", "text-button"); back.onclick = () => onPage(view.page - 1); pager.append(back);}
     pager.append(el("span", `${view.page + 1} / ${view.pages}`));
     if (view.page + 1 < view.pages) {const next = el("button", "次のページ", "text-button"); next.onclick = () => onPage(view.page + 1); pager.append(next);}
@@ -163,12 +176,12 @@ function sideCard(key, title, request, project) {
     }
     if (!items.length) body.append(el("p", view.empty || "表示できる記録はありません。", "side-note"));
     if (items.length > sideLimit || view.more || view.pages > 1) body.append(el("p", "続きは「すべて見る」で表示します。", "side-note"));
-    for (const note of view.notes || []) body.append(el("p", note, "state-note"));
+    if (view.notes?.length) body.append(panelNotes(view.notes));
   }, () => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」で読み直してください。", "state-note"));});
   return [card(title, [body], {actions: [all]}), loaded];
 }
 wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.project && state.sideProject !== state.project) loadSideStatus();});
-async function loadPanel() {
+async function loadPanel(focusHeading = false) {
   if (!state.project) return;
   const request = ++state.mainRequest, project = state.project, section = state.panel;
   $("error").hidden = true;
@@ -176,8 +189,14 @@ async function loadPanel() {
   try {
     const data = await api("panel", {project, section, page: state.panelPage || null});
     if (request !== state.mainRequest) return;
-    $("panel-view").replaceChildren(renderPanel(data.panel, page => {state.panelPage = page; loadPanel();}));
+    const view = renderPanel(data.panel, page => {state.panelPage = page; return loadPanel(true);});
+    $("panel-view").replaceChildren(view);
     showPanelStart();
+    if (focusHeading && document.activeElement === document.body) {
+      const heading = view.querySelector("h2");
+      heading.tabIndex = -1;
+      heading.focus({preventScroll: true});
+    }
   } catch (error) {if (request === state.mainRequest) {$("panel-view").replaceChildren(readProblem("記録を表示できませんでした。", error, loadPanel)); showPanelStart();}}
 }
 function searchResults(query, data, senders) {
@@ -367,6 +386,29 @@ function renderRegistered(data) {
   const unfetched = data.datasets.filter(dataset => dataset.dataset === "observation_values" && dataset.state === "unknown" && !dataset.rows?.length && dataset.item);
   for (const dataset of data.datasets) if (!unfetched.includes(dataset)) cards.append(registeredCard(dataset));
   if (unfetched.length) cards.append(unfetchedValues(unfetched));
+  if (cards.children.length >= 3) {
+    const nav = el("form", null, "dataset-picker"), label = el("label", "登録項目"), picker = el("select");
+    const go = el("button", "移動", "button");
+    go.type = "submit";
+    go.disabled = true;
+    picker.append(new Option("項目を選択", ""));
+    for (const [index, section] of [...cards.children].entries()) {
+      const title = section.querySelector("h3").textContent;
+      const state = section.querySelector(".chip")?.textContent || "";
+      picker.append(new Option(`${title}（${state}）`, String(index)));
+    }
+    picker.onchange = () => {go.disabled = picker.value === "";};
+    nav.onsubmit = event => {
+      event.preventDefault();
+      if (!picker.value) return;
+      const target = cards.children[Number(picker.value)];
+      const heading = target.querySelector("h3");
+      heading.tabIndex = -1;
+      heading.focus({preventScroll: true});
+      target.scrollIntoView({block: "start"});
+    };
+    label.append(picker); nav.append(label, go); box.append(nav);
+  }
   box.append(cards);
   return box;
 }
@@ -388,40 +430,96 @@ const registeredReasons = {
   association_unverified: "MCS の医療記録との対応付けを確認できません", cached_session_required: "ログイン情報がないため取得していません",
   definition_mapping_changed: "検査項目の定義が変わりました", run_lock_busy: "別の取得処理が実行中でした", restore_in_progress: "復元処理の実行中でした",
 };
+function registeredTable(label, headers, rows, type, unit = "") {
+  const {table, body} = rowTable(headers, {label, className: type});
+  const wide = type === "measurements" && headers.length > 3;
+  if (wide) {table.classList.add("split-values"); table.dataset.values = String(headers.length - 1);}
+  for (const cells of rows) {
+    const row = plainRow(cells);
+    // Visible labels on narrow screens supplement (never replace) the table's column headers.
+    if (wide) for (const [index, cell] of [...row.children].entries()) {
+      if (!index && !unit) continue;
+      const hint = el("span", index ? headers[index] : unit, "measurement-label");
+      hint.setAttribute("aria-hidden", "true");
+      if (index) cell.prepend(hint); else cell.append(hint);
+    }
+    body.append(row);
+  }
+  const wrap = el("div", null, "table-wrap");
+  wrap.append(table);
+  if (type === "measurements") wrap.classList.add("table-scroll");
+  const area = el("div", null, "registered-table"), hint = el("p", null, "scroll-help");
+  hint.hidden = true;
+  area.append(hint, wrap);
+  if (body.querySelector(".value-absent")) area.append(el("p", "— は表示できる値がない欄です。", "panel-head"));
+  if (globalThis.ResizeObserver) {
+    const observer = new ResizeObserver(() => {
+      const across = wrap.scrollWidth > wrap.clientWidth + 1, down = wrap.scrollHeight > wrap.clientHeight + 1;
+      if (across || down) {
+        wrap.tabIndex = 0;
+        wrap.setAttribute("role", "region");
+        wrap.setAttribute("aria-label", `${label}の表をスクロール`);
+      } else {
+        wrap.removeAttribute("tabindex");
+        wrap.removeAttribute("role");
+        wrap.removeAttribute("aria-label");
+      }
+      hint.hidden = !across;
+      hint.textContent = across ? "残りの列は表を左右に動かして確認できます。" : "";
+    });
+    observer.observe(wrap); observer.observe(table);
+  } else wrap.tabIndex = 0;
+  return area;
+}
 function unfetchedValues(datasets) {
-  const box = card(`観測値（${acquisitionLabel("not_fetched")}の項目）`, [], {wide: true, actions: [chip(`${acquisitionLabel("not_fetched")} ${datasets.length}項目`, "warn")]});
+  const title = `観測値（${acquisitionLabel("not_fetched")}の項目）`;
+  const box = card(title, [], {wide: true, actions: [chip(`${acquisitionLabel("not_fetched")} ${datasets.length}項目`, "warn")]});
   box.append(el("p", "観測項目の一覧にありますが、値をまだ取得していません。", "panel-head"));
-  const table = el("table", null, "rows"), thead = el("thead"), head = el("tr"), body = el("tbody");
-  head.append(...["項目", "単位", "基準", "値"].map(title => el("th", title))); thead.append(head);
-  for (const {item} of datasets) {const tr = el("tr"); tr.append(el("td", item.name || "項目名未記録"), el("td", item.unit || ""), el("td", referenceText(item.reference)), el("td", acquisitionLabel("not_fetched"))); body.append(tr);}
-  table.append(thead, body);
-  const wrap = el("div", null, "table-wrap"); wrap.append(table); box.append(wrap);
+  box.append(registeredTable(title, ["項目", "単位", "基準", "値"], datasets.map(({item}) =>
+    [item.name || "項目名未記録", item.unit, referenceText(item.reference), acquisitionLabel("not_fetched")]), "unfetched"));
   return box;
+}
+function registeredPeriod(row) {
+  const dates = el("dl", null, "medication-dates");
+  for (const [label, date] of [["開始", row.begin_date], ["終了", row.end_date]]) {
+    dates.append(el("dt", label), el("dd", date || "未記録"));
+  }
+  const names = (row.medicines || []).filter(Boolean);
+  const medicines = el("ul", null, "medication-names");
+  for (const name of names) medicines.append(el("li", name));
+  return [dates, names.length ? medicines : "薬剤名未記録"];
 }
 const registeredDate = value => typeof value === "number" ? postTime(value) : value || "日付未記録";
 function registeredCard(dataset) {
   const actions = [chip(dataset.state_label || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
-  const box = card(dataset.label, [], {wide: true, actions});
+  const title = dataset.item ? `${dataset.label}　${dataset.item.name || "項目名未記録"}` : dataset.label;
+  const box = card(title, [], {wide: true, actions});
   const meta = [dataset.last_complete_at != null && `最終取得 ${postTime(dataset.last_complete_at)}`,
     dataset.attempted_at != null && dataset.attempted_at !== dataset.last_complete_at && `最終試行 ${postTime(dataset.attempted_at)}`,
     dataset.reason && `理由: ${registeredReasons[dataset.reason] || "理由を判別できません"}`].filter(Boolean);
   if (meta.length) box.append(el("p", meta.join(" · "), "panel-head"));
-  if (dataset.item) box.append(el("p", [dataset.item.name || "項目名未記録", dataset.item.unit && `単位 ${dataset.item.unit}`, referenceText(dataset.item.reference) && `基準 ${referenceText(dataset.item.reference)}`].filter(Boolean).join(" · ")));
+  if (dataset.item) {
+    const unit = dataset.item.unit ? `単位 ${dataset.item.unit}` : "単位未記録";
+    const ref = referenceText(dataset.item.reference);
+    box.append(el("p", ref ? `${unit} · 基準 ${ref}` : unit, "registered-unit"));
+  }
   const rows = dataset.rows || [];
-  const columns = {
-    medication_periods: [["開始", row => row.begin_date || "未記録"], ["終了", row => row.end_date || "未記録"], ["薬剤", row => (row.medicines || []).filter(Boolean).join("、") || "薬剤名未記録"]],
-    observation_items: [["項目", row => row.name || "未記録"], ["単位", row => row.unit || ""], ["基準", row => referenceText(row.reference)]],
-    observation_values: [["日時", row => registeredDate(row.issued_at)], ...["scalar", "max", "min", "left", "right"]
-      .filter(key => rows.some(row => row[key] != null)).map(key => [referenceParts[key] || "値", row => row[key] ?? ""])],
-  }[dataset.dataset];
-  if (rows.length && columns) {
-    const table = el("table", null, "rows"), head = el("tr"), body = el("tbody"), thead = el("thead");
-    head.append(...columns.map(([title]) => el("th", title)));
-    thead.append(head);
-    for (const row of rows) {const tr = el("tr"); tr.append(...columns.map(([, value]) => el("td", String(value(row))))); body.append(tr);}
-    table.append(thead, body);
-    const wrap = el("div", null, "table-wrap"); wrap.append(table); box.append(wrap);
-  } else if (!rows.length && dataset.state !== "empty") box.append(el("p", `行を表示できません（${dataset.state_label || "状態不明"}）。`, "state-note"));
+  if (!rows.length) {
+    if (dataset.state === "empty") box.append(el("p", "取得した範囲に登録はありません。", "panel-head"));
+    else box.append(el("p", `行を表示できません（${dataset.state_label || "状態不明"}）。`, "state-note"));
+  } else if (dataset.dataset === "medication_periods") {
+    box.append(registeredTable(title, ["期間", "薬剤"], rows.map(registeredPeriod), "medications"));
+  } else if (dataset.dataset === "observation_items") {
+    box.append(registeredTable(title, ["項目", "単位", "基準"], rows.map(row =>
+      [row.name || "未記録", row.unit, referenceText(row.reference)]), "observations"));
+  } else if (dataset.dataset === "observation_values") {
+    const keys = Object.keys(referenceParts).filter(key => rows.some(row => row[key] != null));
+    if (!keys.length) keys.push("scalar");
+    const label = [title, dataset.item?.unit].filter(Boolean).join(" ");
+    const headings = ["日時", ...keys.map(key => referenceParts[key] || "値")];
+    box.append(registeredTable(label, headings, rows.map(row =>
+      [registeredDate(row.issued_at), ...keys.map(key => row[key])]), "measurements", dataset.item?.unit));
+  }
   if (dataset.rows_total > rows.length) box.append(el("p", `他${dataset.rows_total - rows.length}件（先頭 ${rows.length} 件を表示）`, "panel-head"));
   return box;
 }

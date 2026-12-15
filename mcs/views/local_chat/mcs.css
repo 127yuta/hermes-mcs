@@ -157,9 +157,58 @@ button.chip-urgent:hover { background: #82241d; }
 .sender-matches { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
 .sender-matches h3 { margin: 0 0 6px; font-size: var(--fs-sm); }
 .search-results .search-earlier { padding-left: 10px; }
-.registered .cards { margin-top: 8px; }
-.table-wrap { overflow-x: auto; }
-.registered .rows td, .registered .rows th { padding: 4px 8px; font-size: var(--fs-sm); }
+.registered .cards { margin-top: 12px; gap: 16px; }
+.registered .card { scroll-margin-block-start: 14px; }
+.registered .card-head h3 { margin: 0; padding: 0; font-size: var(--fs); color: var(--ink); border: none; }
+.dataset-picker { display: flex; align-items: end; gap: 8px; margin-top: 16px; }
+.dataset-picker label { flex: 0 1 30rem; min-width: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 5px 10px; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 600; }
+.dataset-picker button { flex-shrink: 0; }
+.dataset-picker select { min-width: 0; width: 100%; font-weight: 500; }
+.scroll-help { display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-xs); color: var(--ink-2); }
+.scroll-help::before { content: "↔"; color: var(--accent); font-size: var(--fs-lg); }
+.registered-unit { margin-top: 0; color: var(--ink-2); font-size: var(--fs-sm); }
+.registered-table { container: registered / inline-size; }
+.table-wrap { margin-top: 10px; overflow-x: auto; }
+.table-scroll { max-height: max(16rem, 50dvh); border-bottom: 1px solid var(--line); }
+.table-scroll:focus-visible { outline-offset: 1px; }
+.table-wrap .rows { border-spacing: 0; border-collapse: separate; }
+.table-wrap .rows th { background: var(--bg-soft); color: var(--ink-2); position: sticky; top: 0; z-index: 2; }
+.table-wrap .rows :is(td, th) { padding: 8px; font-size: var(--fs-sm); }
+.table-wrap .rows td { color: var(--ink); }
+.table-wrap .measurements td:not(:first-child) { font-size: var(--fs); }
+.table-wrap .measurements :is(td, th):not(:first-child) { text-align: right; white-space: nowrap; min-width: 3.4rem; }
+.table-wrap .measurements :is(td, th):first-child { white-space: nowrap; border-inline-end: 1px solid var(--line); }
+.measurement-label { display: none; }
+@container registered (width < 30rem) {
+  .table-wrap .split-values, .table-wrap .split-values tbody { display: block; }
+  .table-wrap .split-values thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table-wrap .split-values tr { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 4.8rem), 1fr)); }
+  .table-wrap .split-values tr td:first-child { position: sticky; top: 0; z-index: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; background: var(--bg-soft); color: var(--ink); border: 0; font-weight: 600; white-space: normal; }
+  .table-wrap .split-values tr td:not(:first-child) { min-width: 0; white-space: normal; text-align: left; border: 0; }
+  .measurement-label { display: block; font-size: var(--fs-xs); color: var(--muted); }
+}
+@container registered (width >= 15rem) and (width < 24rem) {
+  .table-wrap .split-values[data-values="5"] tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container registered (width >= 11rem) and (width < 19.2rem) {
+  .table-wrap .split-values[data-values="4"] tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.table-wrap .rows .value-absent { color: var(--muted); }
+.table-wrap .medications td:first-child { width: 10rem; }
+.medication-dates { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; white-space: nowrap; margin: 0; }
+.medication-dates dt { color: var(--muted); }
+.medication-dates dd, .medication-names { margin: 0; }
+.medication-names { padding: 0; list-style: none; }
+.medication-names li + li { margin-top: 4px; }
+@media (max-width: 699px) {
+  .registered .card { scroll-margin-top: 10rem; }
+  .dataset-picker label { grid-template-columns: minmax(0, 1fr); }
+  .dataset-picker select { font-size: 1rem; }
+  .table-wrap .medications td:first-child { width: 6.8rem; }
+  .medication-dates { grid-template-columns: 1fr; gap: 0; }
+  .medication-dates dt { font-size: var(--fs-xs); }
+  .medication-dates dt:not(:first-child) { margin-top: 4px; }
+}
 
 .side-status { padding: 12px; }
 .side-status > h2 { margin: 2px 4px 10px; font-size: var(--fs); }
@@ -219,22 +268,30 @@ button.chip-urgent:hover { background: #82241d; }
 /* ---------- Section panels (記録のまとめ ほか、訪問時の情報の MCS 欄でも使う) ---------- */
 body[data-view="mcs"] .panel-view { max-width: 920px; }
 .panel h2 { margin: 0 0 6px; font-size: var(--fs-lg); }
-.panel h3 { margin: 14px 0 4px; padding-bottom: 2px; font-size: var(--fs-sm); color: var(--ink-2); border-bottom: 1px solid var(--line-strong); }
+.panel .panel-group-head { margin: 18px 0 6px; padding-bottom: 5px; font-size: var(--fs); color: var(--ink); border-bottom: 1px solid var(--line); }
+.panel-intro { margin: 10px 0 14px; padding: 8px 12px; background: var(--bg-soft); border-radius: var(--radius-sm); }
+.panel-intro .panel-head { font-size: var(--fs-sm); color: var(--ink-2); }
+.panel-notes { margin-top: 12px; padding: 6px 12px; border-left: 3px solid var(--warn-ink); background: var(--warn-bg); }
+.panel-notes .state-note { margin: 4px 0; }
+.panel-notes .state-note + .state-note { margin-top: 6px; }
+.side-body .panel-notes { padding: 4px 8px; margin-top: 8px; }
+.side-body .panel-notes .state-note { font-size: var(--fs-xs); }
+.panel:not(.search-results) > .empty { padding-block: 16px; text-align: left; font-size: var(--fs); color: var(--ink-2); }
 .panel-head { margin: 2px 0; font-size: var(--fs-xs); color: var(--muted); }
-.panel-group { margin: 12px 0 2px; font-size: var(--fs); font-weight: 650; }
 .panel-line { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.panel-item { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.panel-item { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .panel-item p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .panel-item blockquote { margin: 2px 0; padding-left: 10px; border-left: 2px solid var(--line-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
 .panel-item-meta { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; margin-top: 2px; }
 .panel-item-meta small { font-size: var(--fs-xs); color: var(--muted); }
-.panel-item-meta .text-button { padding: 0 2px; font-size: var(--fs-xs); }
+.panel-item-meta .text-button { padding: 0 2px; font-size: var(--fs-sm); }
+.panel-view .panel-item-meta .text-button { margin-left: auto; }
 .panel > .state-note { margin: 4px 0; }
 /* A panel inside a card (the visit sheet's MCS views): the card frames it, so title and empty text stay small. */
 .card .panel h2 { margin: 0 0 4px; font-size: var(--fs-sm); color: var(--ink-2); }
 .card .panel .empty { padding: 4px 0; text-align: left; }
 .card .panel h3 { margin-top: 8px; }
-.panel-pager { display: flex; align-items: center; gap: 12px; margin-top: 10px; font-size: var(--fs-sm); }
+.panel-pager { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; font-size: var(--fs-sm); }
 
 /* ---------- Narrower screens ---------- */
 @media (max-width: 1199px) {

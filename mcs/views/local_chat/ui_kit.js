@@ -77,6 +77,37 @@ function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
   box.append(head, ...nodes);
   return box;
 }
+// The same column headers and missing-value rules apply to MCS data and editable registers.
+function rowTable(headers, {label = "", className = "hc-table"} = {}) {
+  const table = el("table", null, `rows ${className}`), head = el("tr"), body = el("tbody");
+  // Keep the table's semantics when narrow layouts use a grid for its rows.
+  table.setAttribute("role", "table");
+  if (label) table.setAttribute("aria-label", label);
+  head.setAttribute("role", "row");
+  for (const text of headers) {
+    const cell = el("th", text);
+    cell.scope = "col"; cell.setAttribute("role", "columnheader");
+    if (!text) cell.setAttribute("aria-label", "操作");
+    head.append(cell);
+  }
+  const thead = el("thead"); thead.append(head); table.append(thead, body);
+  for (const group of [thead, body]) group.setAttribute("role", "rowgroup");
+  return {table, body};
+}
+function plainRow(cells) {
+  const row = el("tr"); row.setAttribute("role", "row");
+  for (const value of cells) {
+    const cell = el("td"); cell.setAttribute("role", "cell");
+    if (value?.nodeType || value?.tagName) cell.append(value);
+    else if (value == null || value === "") {
+      cell.textContent = "—";
+      cell.className = "value-absent";
+      cell.setAttribute("aria-label", "表示できる値なし");
+    } else cell.textContent = String(value);
+    row.append(cell);
+  }
+  return row;
+}
 function kv(pairs) {
   const list = el("dl", null, "kv");
   for (const [label, value] of pairs) {
