@@ -1,4 +1,6 @@
 """施設・ユニットごとの巡回と、そこに含まれる複数患者の訪問を1つの記録として扱う。"""
+import hashlib
+import json
 import time
 
 import homecare_absences
@@ -164,10 +166,23 @@ def _planned(db, round_id, expected_version):
     return before
 
 
-def _children(db, round_id):
-    return [dict(row) for row in db.execute(
+def _review_digest(db, day, children):
+    """Bind the review to the visits and the absence flags displayed alongside them, in stable ID order."""
+    absences = homecare_absences.active_on(db, day, [visit["patient_id"] for visit in children])
+    for visit in children:
+        visit["absence_kind"] = absences.get(visit["patient_id"], {}).get("kind")
+    rows = sorted((v["visit_id"], v["version"], v["absence_kind"]) for v in children)
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
+
+
+def _children(db, before, expected_digest):
+    children = [dict(row) for row in db.execute(
         "SELECT visit_id,patient_id,kind,staff_id,start_time,status,version FROM visits WHERE round_id=? "
-        "ORDER BY visit_id", (round_id,))]
+        "ORDER BY visit_id", (before["round_id"],))]
+    # A single visit can change independently without a new version of the parent round.
+    if expected_digest is not None and _review_digest(db, before["round_date"], children) != expected_digest:
+        raise homecare_store.Conflict("version_conflict")
+    return children
 
 
 def _bump(db, round_id, version, sets="", args=()):
@@ -184,7 +199,7 @@ def _refuse_duplicate(db, place, start_time, *, own=None):
         raise homecare_store.Conflict("round_already_planned")
 
 
-def update(db, registry, round_id, values, *, expected_version, actor):
+def update(db, registry, round_id, values, *, expected_version, actor, expected_digest=None):
     """Change a planned round's staff, start time or note; its planned visits follow the new staff and time."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -200,8 +215,9 @@ def update(db, registry, round_id, values, *, expected_version, actor):
         _require_staff(db, row["staff_id"], held=before["staff_id"])
         if row["start_time"] != before["start_time"]:
             _refuse_duplicate(db, before, row["start_time"], own=round_id)
+        children = _children(db, before, expected_digest)
         _bump(db, round_id, expected_version, "staff_id=?,start_time=?,note=?,", tuple(row.values()))
-        for child in _children(db, round_id):
+        for child in children:
             if child["status"] == "planned" and (child["staff_id"], child["start_time"]) != (row["staff_id"], row["start_time"]):
                 visits.update_tx(db, registry, child["visit_id"], {"staff_id": row["staff_id"], "start_time": row["start_time"]},
                                  expected_version=child["version"], actor=actor, in_round=True)
@@ -210,7 +226,7 @@ def update(db, registry, round_id, values, *, expected_version, actor):
     return after
 
 
-def add(db, registry, round_id, values, *, expected_version, actor):
+def add(db, registry, round_id, values, *, expected_version, actor, expected_digest=None):
     """Add one more resident of the round's place to a planned round as a visit of its own."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
@@ -224,7 +240,7 @@ def add(db, registry, round_id, values, *, expected_version, actor):
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         before = _planned(db, round_id, expected_version)
-        children = _children(db, round_id)
+        children = _children(db, before, expected_digest)
         if patient_id not in facilities.residents(db, today=before["round_date"], facility_id=before["facility_id"],
                                                   unit_id=before["unit_id"]) \
                 or any(child["patient_id"] == patient_id and child["status"] != "cancelled" for child in children):
@@ -287,13 +303,11 @@ def for_day(db, round_date, *, facility_id=None):
             "AND (r.ended_on IS NULL OR r.ended_on>=v.visit_date) "
             "WHERE v.round_id=? ORDER BY r.round_order IS NULL,r.round_order,r.room_label,p.kana,p.name,v.visit_id",
             (row["round_id"],))]
-        absent = homecare_absences.active_on(db, round_date, [visit["patient_id"] for visit in row["visits"]])
-        for visit in row["visits"]:
-            visit["absence_kind"] = absent[visit["patient_id"]]["kind"] if visit["patient_id"] in absent else None
+        row["visits_digest"] = _review_digest(db, round_date, row["visits"])
     return rows
 
 
-def set_status(db, registry, round_id, status, *, expected_version, actor):
+def set_status(db, registry, round_id, status, *, expected_version, actor, expected_digest=None):
     """Complete or cancel a planned round and its unchecked child visits in one transaction.
 
     Completion needs the round's staff and at least one visit that is not cancelled; when any visit cannot be
@@ -304,7 +318,7 @@ def set_status(db, registry, round_id, status, *, expected_version, actor):
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         before = _planned(db, round_id, expected_version)
-        children = _children(db, round_id)
+        children = _children(db, before, expected_digest)
         if status == "done":
             if before["staff_id"] is None:
                 raise records.InvalidFields(["staff_id"])

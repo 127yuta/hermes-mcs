@@ -202,6 +202,34 @@ def test_a_moved_child_leaves_the_round_and_an_all_cancelled_round_cannot_be_com
     assert db.execute("SELECT status FROM visits WHERE visit_id=?", (other["visit_id"],)).fetchone()[0] == "cancelled"
 
 
+def test_round_review_refuses_changes_to_individual_visits_and_absences(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    first, second = _residents(db, actor, facility, unit, 2)
+    made = _round(db, actor, facility, unit, staff_id=actor)["record"]
+
+    def review():
+        row = _read(db, "rounds", {"date": DAY})["items"][0]
+        return {"id": row["round_id"], "expected_version": row["version"], "expected_digest": row["visits_digest"]}
+
+    old = review()
+    changed = next(v for v in made["visits"] if v["patient_id"] == second)
+    _write(db, "visit.update", {"id": changed["visit_id"], "expected_version": changed["version"],
+                                "values": {"status": "cancelled"}}, actor)
+    for op, values in (("round.complete", {}), ("round.cancel", {}), ("round.update", {"start_time": "11:30"})):
+        with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+            _write(db, op, {**old, "values": values}, actor)
+    current = review()
+    assert current["expected_version"] == old["expected_version"]
+    assert current["expected_digest"] != old["expected_digest"]
+    _write(db, "absence.start", {"values": {"patient_id": first, "kind": "hospital", "started_on": DAY}}, actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "round.complete", current, actor)
+    _write(db, "round.complete", review(), actor)
+    assert {row["patient_id"]: row["status"] for row in _read(db, "rounds", {"date": DAY})["items"][0]["visits"]} == {
+        first: "done", second: "cancelled"}
+
+
 def test_daily_warning_counts_each_active_round_once_even_when_detaching_its_last_member(db):
     actor = _staff(db)
     facility, (unit,) = _facility(db, actor)

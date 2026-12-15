@@ -1417,12 +1417,22 @@ async function checkDayScheduleAndOutput() {
   await overnight.onsubmit({preventDefault() {}}); await settle();
   assert.match(content(overnight), /日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。/);
   // eventCard deletes at the version it shows, after confirmation.
-  sandbox.window = {confirm: () => true, print: () => printed++};
+  sandbox.window = {print: () => printed++};
   let printed = 0;
   posted = [];
   sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply({deleted: events[0]});};
   const card = run("eventCard")(events[0], "2026-06-16");
-  await card.querySelectorAll("button").find(node => node.textContent === "予定を削除").onclick();
+  const remove = card.querySelectorAll("button").find(node => node.textContent === "予定を削除");
+  const priorReview = sandbox.reviewAction;
+  let removal;
+  sandbox.reviewAction = async options => {removal = options; return false;};
+  await remove.onclick();
+  assert.equal(posted.length, 0);
+  assert.match(JSON.stringify(removal.fields), /合成の休み.*2026年6月16日.*終日.*合成 二/);
+  sandbox.reviewAction = async () => true;
+  await remove.onclick();
+  sandbox.reviewAction = priorReview;
+  run("hc.notice = null");
   assert.deepEqual(posted[0], ["api/hc/staff-event.delete", {id: 9, expected_version: 1, actor: 1}]);
   // The print list is built on the page from rows, follows the staff filter, and opens the browser's print.
   const output = run('dayOutputForm("2026-06-16")');
@@ -1486,7 +1496,7 @@ async function checkFacilityRounds() {
   run("hc.navLoaded = false");  // the badge read after a write is checked in checkNavBadges
   const answer = data => async (url, options) => {sent.push({url, body: options?.body ? JSON.parse(options.body) : null}); return typeof data === "function" ? data(url) : data;};
   // The round card shows a child's absence and sends the version it shows; a refusal names the resident.
-  sandbox.round = {round_id: 7, version: 3, status: "planned", facility_id: 2, unit_id: 5, round_date: "2026-11-24", staff_id: null, start_time: "10:00",
+  sandbox.round = {round_id: 7, version: 3, visits_digest: "a".repeat(64), status: "planned", facility_id: 2, unit_id: 5, round_date: "2026-11-24", staff_id: null, start_time: "10:00",
     facility_name: "見本ホーム", unit_name: "北棟", note: "", visits: [
       {visit_id: 1, patient_id: 11, patient_name: "合成 花子", kind: "pharmacy.home_visit", status: "planned", room_label: "201", absence_kind: "hospital"},
       {visit_id: 2, patient_id: 12, patient_name: "合成 太郎", kind: "pharmacy.home_visit", status: "planned", room_label: "202", absence_kind: null}]};
@@ -1494,11 +1504,24 @@ async function checkFacilityRounds() {
   assert.match(content(roundBox), /合成 花子[\s\S]*入院中/);
   const buttons = roundBox.querySelectorAll("button").map(node => node.textContent);
   assert.ok(buttons.includes("巡回を実施済みにする") && buttons.includes("巡回を取り消す") && buttons.includes("巡回を保存"));
-  sandbox.confirm = () => true;
+  const priorReview = sandbox.reviewAction;
+  let decision;
+  const finish = roundBox.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする");
+  sandbox.reviewAction = async options => {decision = options; return false;};
+  await finish.onclick();
+  assert.equal(sent.length, 0);
+  assert.match(JSON.stringify(decision.fields), /見本ホーム.*北棟.*2026年11月24日.*2件/);
+  assert.match(decision.controls.map(content).join(" "), /不在[\s\S]*合成 花子[\s\S]*台帳ID 11[\s\S]*入院中[\s\S]*合成 太郎/);
+  sandbox.reviewAction = async () => {run("hc.actor = 2"); return true;};
+  await finish.onclick();
+  assert.equal(sent.length, 0, "do not submit for a different actor");
+  run("hc.actor = 1");
+  sandbox.reviewAction = async () => true;
   sandbox.fetch = answer({ok: false, status: 400, json: async () => ({error: "visit_not_qualified", fields: ["patient:12"]})});
   roundBox.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする").onclick();
   await tick();
   assert.deepEqual([sent.at(-1).url, sent.at(-1).body.id, sent.at(-1).body.expected_version], ["api/hc/round.complete", 7, 3]);
+  assert.equal(sent.at(-1).body.expected_digest, sandbox.round.visits_digest);
   assert.match(content(roundBox), /必要な資格[\s\S]*（合成 太郎）/);
   sandbox.fetch = answer({ok: false, status: 400, json: async () => ({error: "invalid_fields", fields: ["staff_id"]})});
   roundBox.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする").onclick();
@@ -1515,7 +1538,16 @@ async function checkFacilityRounds() {
   assert.equal(run('warningText({round_date: "2026-12-07"}, [{code: "patient_has_visit", patient_name: "合成 花子"}, {code: "unknown"}])'),
     `${run('dayLabel("2026-12-07")')}の予定を保存しました。合成 花子には、この日にほかの訪問も登録されています。時間を確かめてください。`);
   assert.equal(run('warningText({}, [{code: "unknown"}])'), null);
-  sandbox.confirm = () => false;
+  const savedWrites = sent.length;
+  await finish.onclick();
+  assert.equal(sent.length, savedWrites, "an old version cannot be reused after saving");
+  sandbox.fetch = async () => {sent.push({url: "unknown"}); throw new Error("offline");};
+  const uncertain = run("roundCard(round)");
+  const stop = uncertain.querySelectorAll("button").find(node => node.textContent === "巡回を取り消す");
+  await stop.onclick(); await stop.onclick();
+  assert.equal(sent.length, savedWrites + 1);
+  assert.match(content(uncertain), /結果を確認できませんでした[\s\S]*画面を読み直す/);
+  sandbox.reviewAction = priorReview;
   // The round form lists the chosen unit's residents on the chosen day and re-reads them when the unit changes.
   sandbox.facility = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 3, absent: 1, units: [
     {unit_id: 5, name: "北棟", active: 1}, {unit_id: 6, name: "南棟", active: 1}, {unit_id: 9, name: "旧棟", active: 0}],

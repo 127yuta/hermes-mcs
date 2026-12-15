@@ -204,74 +204,132 @@ function roundNotes(data) {
   if (events.length) notes.push(`担当には${events.map(row => `「${row.title}」（${row.label}）`).join("・")}があるため、時間を確かめてください。`);
   return notes.join("");
 }
+const roundPlace = round => [round.facility_name, round.unit_name].filter(Boolean).join(" / ");
+function roundDecision(round, op, values, candidate) {
+  const planned = round.visits.filter(v => v.status === "planned");
+  const details = [["施設", roundPlace(round)], ["巡回", `${longDay(round.round_date)} ${round.start_time || "時刻未定"}`],
+    ["担当", round.staff_name || assignedName(round.staff_id)]];
+  if (op === "round.add") {
+    details.push(["追加する方", candidate]);
+    return {title: "この巡回に追加しますか", fields: details, accept: "1件を追加"};
+  }
+  const edit = op === "round.update", complete = op === "round.complete";
+  if (edit) details.push(["変更後", `${values.start_time || "時刻未定"}　担当 ${assignedName(values.staff_id)}`],
+    ["巡回メモ", values.note || "なし"]);
+  const untouched = round.visits.length - planned.length;
+  details.push(["予定の訪問", `${planned.length}件`]);
+  if (untouched) details.push(["変更対象外", `実施済み・中止 ${untouched}件`]);
+  const controls = [];
+  const absent = planned.filter(visit => visit.absence_kind).length;
+  if (absent) controls.push(el("p", `対象のうち${absent}名に不在の記録があります。一覧で状況を確認してください。`, "round-alert"));
+  if (planned.length) {
+    const list = el("ol", null, "round-confirm");
+    for (const visit of planned) {
+      const entry = el("li", null, null, el("strong", visit.patient_name),
+        el("span", [visit.room_label, `台帳ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean).join("・")));
+      if (visit.absence_kind) entry.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
+      list.append(entry);
+    }
+    controls.push(list);
+  }
+  const title = edit ? "巡回の変更を保存しますか" : complete ? "巡回を実施済みにしますか" : "巡回を取り消しますか";
+  const accept = edit ? "変更を保存" : complete ? "実施済みにする" : "巡回を取り消す";
+  const description = edit ? "予定のままの訪問も、変更後の時刻と担当にそろえます。" :
+    complete ? "実施した訪問だけが対象になっていることを確認してください。" : "巡回と、予定のままの訪問を中止にします。";
+  return {title, fields: details, description, accept, controls};
+}
 function roundCard(round) {
   const box = el("article", null, `visit-card visit-${round.status} round-card`);
-  const head = el("div", null, "visit-body"), title = el("span", null, "visit-top");
-  title.append(el("b", [round.facility_name, round.unit_name].filter(Boolean).join(" / "), "visit-name"), el("span", "巡回", "visit-kind"));
-  if (round.status !== "planned") title.append(visitChip(round));
-  head.append(title, el("span", `担当 ${round.staff_name || "未定"}${round.start_time ? `・${round.start_time}` : "・時刻未定"}`, "visit-line"));
-  if (round.note) head.append(el("span", round.note.split("\n")[0], "visit-note"));
+  const head = el("div", null, "visit-body"), title = el("div", null, "visit-top");
+  title.append(el("b", roundPlace(round), "visit-name"), el("span", "巡回", "visit-kind"), visitChip(round));
+  head.append(title, el("span", `担当 ${round.staff_name || "未定"}`, "visit-line"));
+  if (round.note) head.append(el("span", round.note, "visit-note"));
   const rows = el("ol", null, "round-visits"), names = new Map(round.visits.map(visit => [visit.patient_id, visit.patient_name]));
   for (const visit of round.visits) {
-    const item = el("li"), link = el("button", null, "text-button round-patient"); link.type = "button";
-    link.append(el("b", visit.patient_name), el("span", [visit.room_label, kindLabel(visit.kind), VISIT_STATUS[visit.status] || visit.status].filter(Boolean).join("・"), "hc-quiet"));
+    const item = el("li"), link = el("button", null, "round-patient", {type: "button"});
+    const where = [visit.room_label, `台帳ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean);
+    link.append(el("span", null, "round-person", el("b", visit.patient_name), el("small", where.join("・"))));
     if (visit.absence_kind) link.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
+    link.append(visitChip(visit));
     link.onclick = () => openPatient(visit.patient_id);
     item.append(link); rows.append(item);
   }
-  box.append(head, rows);
+  box.append(el("span", round.start_time || "時刻未定", round.start_time ? "visit-time" : "visit-time visit-time-none"), head, rows);
   if (round.status !== "planned") return box;
-  const message = el("p", null, "state-note"), reload = () => showDay(round.round_date);
-  // Every round write carries the version this card shows; a write that leaves something to check keeps the card until 読み直す.
-  const send = async (op, extra = {}) => {
-    message.replaceChildren();
-    let data;
-    const again = el("button", "画面を読み直す", "text-button"); again.type = "button"; again.onclick = () => refreshAfterWrite(reload);
-    try {data = await hcPost(op, {id: round.round_id, expected_version: round.version, ...extra}, {quiet: true});}
-    catch (error) {message.append(el("span", roundFailure(error, names)), ...(error.code === "version_conflict" ? [again] : [])); return;}
-    const notes = roundNotes(data);
-    if (!notes) return refreshAfterWrite(reload);
-    message.append(el("span", `保存しました。${notes}`), again);
+  const actions = recordActions("巡回の操作", () => showDay(round.round_date));
+  const send = (op, values, candidate) => {
+    if (!round.visits_digest) {actions.message.textContent = "巡回の対象を確認できません。画面を更新してください。"; return;}
+    const body = {id: round.round_id, expected_version: round.version, expected_digest: round.visits_digest};
+    if (values) body.values = values;
+    const saved = {"round.complete": "巡回を実施済みにしました。", "round.cancel": "巡回を取り消しました。",
+      "round.update": "巡回を変更しました。", "round.add": "巡回に追加しました。"}[op];
+    return actions.submit({op, body, review: roundDecision(round, op, values, candidate), saved,
+      warning: roundNotes, failure: error => roundFailure(error, names)});
   };
-  const complete = el("button", "巡回を実施済みにする", "button"); complete.type = "button";
-  complete.onclick = () => {if (globalThis.confirm("取り消されていない入居者の訪問をまとめて実施済みにします。")) send("round.complete");};
-  const cancel = el("button", "巡回を取り消す", "text-button"); cancel.type = "button";
-  cancel.onclick = () => {if (globalThis.confirm("この巡回と、まだ予定の入居者の訪問をまとめて中止にします。")) send("round.cancel");};
-  const edit = el("details", null, "round-edit"), form = el("form", null, "hc-inline");
-  const time = el("input"); time.type = "time"; time.value = round.start_time || ""; time.setAttribute("aria-label", "開始時刻");
-  const staff = field(["staff_id", "担当", "staff"], round.staff_id, `round-edit-${round.round_id}`);
-  const note = el("input"); note.value = round.note || ""; note.maxLength = 500; note.placeholder = "巡回メモ"; note.setAttribute("aria-label", "巡回メモ");
-  const save = el("button", "巡回を保存", "button"); save.type = "submit";
-  form.append(staff, time, note, save);
+  const complete = el("button", "巡回を実施済みにする", "button", {type: "button", "aria-haspopup": "dialog"});
+  complete.onclick = () => send("round.complete");
+  const cancel = el("button", "巡回を取り消す", "text-button", {type: "button", "aria-haspopup": "dialog"});
+  cancel.onclick = () => send("round.cancel");
+  if (!round.visits.some(v => v.status !== "cancelled")) {
+    complete.disabled = true;
+    actions.controls.append(el("p", "実施できる訪問がありません。", "hc-quiet"));
+  }
+  if (round.visits.some(v => v.status === "done")) {
+    cancel.disabled = true;
+    actions.controls.append(el("p", "実施済みの訪問があるため、巡回を取り消せません。", "hc-quiet"));
+  }
+  const edit = el("details", null, "round-edit"), form = el("form", null, "round-fields");
+  const spec = [["staff_id", "担当", "staff"], ["start_time", "開始時刻", "time"], ["note", "巡回メモ", "textarea"]];
+  for (const item of spec) form.append(field(item, round[item[0]], `round-edit-${round.round_id}`));
+  form.querySelector("textarea").maxLength = 500;
+  const save = el("button", "巡回を保存", "button", {type: "submit", "aria-haspopup": "dialog"});
+  form.append(save);
   form.onsubmit = event => {
     event.preventDefault();
-    const picked = staff.querySelector("select").value;
-    send("round.update", {values: {staff_id: picked ? Number(picked) : null, start_time: time.value || null, note: note.value}});
+    const values = formValues(form, spec);
+    return send("round.update", {...values, start_time: values.start_time || null});
   };
   edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
-  box.append(complete, cancel, edit, roundAdder(round, send), message);
+  actions.controls.append(el("div", null, "schedule-buttons", complete, cancel), edit, roundAdder(round, send));
+  box.append(actions.box);
   return box;
 }
 // A late resident joins a planned round as one more visit; the list is that day's residents not yet in it.
 function roundAdder(round, send) {
-  const area = el("details", null, "round-add"), form = el("form", null, "hc-inline"), who = el("select"), status = el("p", null, "hc-quiet");
-  who.setAttribute("aria-label", "追加する入居者");
-  const add = el("button", "巡回に追加", "button"); add.type = "submit"; add.disabled = true;
-  form.append(who, add);
+  const area = el("details", null, "round-add"), form = el("form", null, "round-fields");
+  const who = el("select", null, null, {required: true, "aria-label": "追加する入居者"});
+  const status = el("div", null, "hc-quiet", {role: "status"});
+  const add = el("button", "巡回に追加", "button", {type: "submit", disabled: true, "aria-haspopup": "dialog"});
+  form.append(el("label", "追加する入居者", "hc-field", who), add);
   area.append(el("summary", "入居者を巡回に追加"), status, form);
-  area.addEventListener("toggle", async () => {
-    if (!area.open || add.dataset.loaded) return;
-    status.textContent = "入居者を読込中…";
-    let data;
-    try {data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date});}
-    catch {status.textContent = "この日の入居者を読み込めませんでした。"; return;}
+  let turn = 0;
+  const load = async () => {
+    const request = ++turn, scope = hc.scope;
+    if (!area.open) return;
+    status.textContent = "入居者を読み込んでいます…";
+    who.disabled = add.disabled = true;
+    who.replaceChildren(new Option("入居者を選択", ""));
+    const data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date}).catch(() => null);
+    if (turn !== request || !area.isConnected || scope !== hc.scope) return;
+    if (!data) {status.replaceChildren(readProblem("この日の入居者を読み込めませんでした。", null, load)); return;}
     const inRound = new Set(round.visits.filter(visit => visit.status !== "cancelled").map(visit => visit.patient_id));
-    const left = data.items.filter(row => !inRound.has(row.patient_id)), name = residentNamer(data.items);
-    who.replaceChildren(...left.map(row => {const option = el("option", `${name(row)}${row.absence_kind ? `（${absentLabel(row.absence_kind)}）` : ""}`); option.value = String(row.patient_id); return option;}));
-    status.textContent = left.length ? "" : "この巡回に入っていない入居者はいません。";
-    add.dataset.loaded = "1"; add.disabled = !left.length;
-  });
-  form.onsubmit = event => {event.preventDefault(); if (who.value) send("round.add", {values: {patient_id: Number(who.value)}});};
+    const left = scopedRows(data.items, "patient").filter(row => !inRound.has(row.patient_id)), name = residentNamer(left);
+    for (const row of left) {
+      const label = [name(row), row.room_label, `台帳ID ${row.patient_id}`];
+      if (row.absence_kind) label.push(absentLabel(row.absence_kind));
+      if (row.patient_status && row.patient_status !== "active") label.push(`利用${PATIENT_STATUS[row.patient_status] || row.patient_status}`);
+      who.append(new Option(label.filter(Boolean).join("・"), String(row.patient_id)));
+    }
+    status.textContent = left.length ? "" : "この範囲で追加できる入居者はいません。";
+    who.disabled = !left.length;
+  };
+  area.addEventListener("toggle", load);
+  who.onchange = () => {add.disabled = !who.value;};
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (add.disabled || !who.value || !scopeAllowsPatient(Number(who.value))) return;
+    return send("round.add", {patient_id: Number(who.value)}, who.options[who.selectedIndex].textContent);
+  };
   return area;
 }
 
@@ -297,23 +355,31 @@ function staffEventForm(date, record, saved) {
 function eventCard(event, date) {
   const box = el("article", null, "visit-card event-card");
   const body = el("div", null, "visit-body"), top = el("span", null, "visit-top");
-  top.append(el("b", event.title, "visit-name"), el("span", (hc.meta.event_kinds || {})[event.kind] || event.kind, "visit-kind"));
-  body.append(top, el("span", `${event.staff_name}${event.all_day ? "・終日" : `・${event.start_time}〜${event.end_time}`}`, "visit-line"));
-  if (event.note) body.append(el("span", event.note.split("\n")[0], "visit-note"));
-  const edit = el("button", "予定を編集", "text-button"), remove = el("button", "予定を削除", "text-button");
-  edit.type = remove.type = "button";
-  const holder = el("div"); holder.hidden = true;
-  edit.onclick = () => {holder.hidden = !holder.hidden;};
-  // Removing a wrongly entered event names the version it saw; a changed row is refused, not removed.
-  remove.onclick = async () => {
-    if (!window.confirm(`「${event.title}」を削除します。`)) return;
-    remove.disabled = true;
-    try {await hcPost("staff-event.delete", {id: event.event_id, expected_version: event.version});}
-    catch (error) {fail(error); remove.disabled = false; return;}
-    await refreshAfterWrite(() => showDay(date));
+  const kind = (hc.meta.event_kinds || {})[event.kind] || event.kind;
+  const time = event.all_day ? "終日" : `${event.start_time}〜${event.end_time}`;
+  top.append(el("b", event.title, "visit-name"), el("span", kind, "visit-kind"));
+  body.append(top, el("span", `${event.staff_name}・${time}`, "visit-line"));
+  if (event.note) body.append(el("span", event.note, "visit-note"));
+  const actions = recordActions("職員の予定の操作", () => showDay(date));
+  const id = `event-form-${event.event_id}`;
+  const edit = el("button", "予定を編集", "text-button", {type: "button", "aria-expanded": "false", "aria-controls": id});
+  const remove = el("button", "予定を削除", "text-button", {type: "button", "aria-haspopup": "dialog"});
+  const holder = el("div", null, "event-editor", {hidden: true, id});
+  edit.onclick = () => {
+    holder.hidden = !holder.hidden;
+    edit.setAttribute("aria-expanded", String(!holder.hidden));
+    edit.textContent = holder.hidden ? "予定を編集" : "編集欄を閉じる";
   };
-  holder.append(staffEventForm(date, event, async () => showDay(date)));
-  box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, edit, remove, holder);
+  remove.onclick = () => actions.submit({
+    op: "staff-event.delete", body: {id: event.event_id, expected_version: event.version},
+    review: {title: "この予定を削除しますか", fields: [["予定", event.title], ["種類", kind],
+      ["日時", `${longDay(event.event_date || date)} ${time}`], ["職員", event.staff_name]],
+    description: "職員の予定表からこの1件を削除します。", accept: "予定を削除"},
+    saved: "職員の予定を削除しました。"
+  });
+  holder.append(staffEventForm(date, event, () => showDay(date)));
+  actions.controls.append(el("div", null, "schedule-buttons", edit, remove), holder);
+  box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, actions.box);
   return box;
 }
 function roundInScope(round) {

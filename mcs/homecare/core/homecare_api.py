@@ -923,21 +923,22 @@ def _write_round_update(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.update(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor))
+        actor=actor, expected_digest=body.get("expected_digest")))
 
 
 def _write_round_add(db, body, op, ctx):
     actor = body.get("actor")
     return _round_answer(db, ctx.registry, homecare_rounds.add(
         db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-        actor=actor))
+        actor=actor, expected_digest=body.get("expected_digest")))
 
 
 def _write_round_complete(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_rounds.set_status(db, ctx.registry, _id(body.get("id")),
                                                  "done" if op == "round.complete" else "cancelled",
-                                                 expected_version=body.get("expected_version"), actor=actor)}
+                                                 expected_version=body.get("expected_version"), actor=actor,
+                                                 expected_digest=body.get("expected_digest"))}
 
 
 def _write_absence_start(db, body, op, ctx):

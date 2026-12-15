@@ -250,6 +250,59 @@ async function refreshAfterWrite(reload, saved = true) {
   try {await reload();} catch (error) {fail(saved ? {message: "保存しました。画面を読み直せませんでした。更新して確認してください。"} : error);}
 }
 
+// One write per decision. A lost response or stale version leaves only the read-back action available.
+function recordActions(label, reload) {
+  const controls = el("fieldset", null, "record-actions", {"aria-label": label});
+  const message = el("div", null, "record-result", {role: "status", tabIndex: -1});
+  const box = el("div", null, "record-operations", controls, message);
+  const readBack = () => {
+    message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)}));
+    message.focus();
+  };
+  let busy = false;
+  const submit = async ({op, body, review, saved, warning, failure}) => {
+    if (busy || controls.disabled || !box.isConnected) return;
+    if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
+    const actor = hc.actor;
+    busy = true;
+    try {
+      const choice = await reviewAction(review);
+      if (!choice || !box.isConnected || actor !== hc.actor) return;
+      controls.disabled = true;
+      message.textContent = "保存しています…";
+      let data;
+      try {
+        data = await hcPost(op, body, {quiet: true});
+      } catch (error) {
+        if (!box.isConnected || actor !== hc.actor) return;
+        const stale = ["version_conflict", "round_not_planned", "not_found"].includes(error.code);
+        message.textContent = stale ? "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
+          failure ? failure(error) : error.message;
+        if (stale || error.code === "outcome_unknown") readBack();
+        else controls.disabled = false;
+        return;
+      }
+      if (!box.isConnected || actor !== hc.actor) return;
+      const note = warning?.(data);
+      if (note) {
+        message.textContent = `保存しました。${note}`;
+        readBack();
+        return;
+      }
+      showNotice(saved, "done");
+      await refreshAfterWrite(reload);
+    } finally {
+      busy = false;
+      if (box.isConnected && actor !== hc.actor) {
+        message.textContent = controls.disabled ? "操作者が変わりました。最新の記録を読み直して結果を確認してください。" :
+          "操作者が変わったため、変更を中止しました。";
+        if (controls.disabled) readBack();
+      }
+    }
+  };
+  return {box, controls, message, submit};
+}
+
 // ---------- Shared layout: expandable record tables and "＋ …" forms ----------
 const emptyRow = (text, span) => {const row = el("tr", null, "hc-empty"), cell = el("td", text); cell.colSpan = span; row.append(cell); return row;};
 // One record per row; opening it shows its edit form on the row below, built when first opened.
