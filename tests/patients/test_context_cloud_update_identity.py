@@ -185,14 +185,13 @@ def test_a_profile_change_never_rebuilds_a_finished_context(runtime, real_cloud)
     cfg, posts = real_cloud
     import cloud_profile_contract
     settings = cfg['cloud_llm']
-    settings['provider_profiles'] = {'anthropic': {'patient_context': 'haiku-medium'}}
     chosen, errors = cloud_profile_contract.profile_for_settings(
         cfg, settings, route='patient_context', purpose='patient_context')
     assert not errors and chosen['model'] == 'claude-haiku-5-5'
     finish(runtime, cfg)
     before, saved, count = receipts(ledger), document(ledger), len(posts)
     assert count and not local_calls
-    del settings['provider_profiles']
+    settings['provider_profiles'] = {'anthropic': {'patient_context': 'sonnet-high'}}
     chosen, errors = cloud_profile_contract.profile_for_settings(
         cfg, settings, route='patient_context', purpose='patient_context')
     assert not errors and chosen['model'] == 'claude-sonnet-5-5'

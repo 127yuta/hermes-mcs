@@ -94,7 +94,7 @@ PROFILE_DEFINITIONS = MappingProxyType({
     "sonnet-high": (SONNET_MODEL, "high"),
 })
 PROFILE_PURPOSES = frozenset({"backlog", "patient_context", "quality_repair"})
-DEFAULT_PROFILES = MappingProxyType({"backlog": "haiku-medium", "patient_context": "sonnet-high",
+DEFAULT_PROFILES = MappingProxyType({"backlog": "haiku-medium", "patient_context": "haiku-medium",
                                      "quality_repair": "sonnet-high"})
 ORIGINAL_CONTRACT = (MODEL, None)
 VALID_MODEL_EFFORTS = frozenset({ORIGINAL_CONTRACT, *PROFILE_DEFINITIONS.values()})
