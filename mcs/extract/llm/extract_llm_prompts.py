@@ -125,6 +125,74 @@ _BASE_PROMPT_SPEC = _PROMPT_SPEC
 _PROMPT_HEAD = _PROMPT_SPEC + _PROMPT_EXAMPLES
 
 
+# Optional few-shot selection (off unless a caller passes example ids). Each
+# _PROMPT_EXAMPLES block keeps its exact bytes and label; a selected head is
+# _PROMPT_SPEC followed by the chosen blocks in their original order, so the
+# fixed instructions always lead (provider prefix cache) and the same selection
+# always yields the same bytes. The head text itself is the identity to bind.
+FEWSHOT_SELECTION_VERSION = 1
+
+_EXAMPLE_BLOCKS = tuple(re.split(r"(?m)^(?=例\d+:\n)", _PROMPT_EXAMPLES)[1:])
+
+if "".join(_EXAMPLE_BLOCKS) != _PROMPT_EXAMPLES:
+    raise ValueError("prompt_examples_split")
+
+
+def _example_topics(block: str) -> frozenset:
+    """Output keys one synthetic example demonstrates, read from its own JSON."""
+    document = json.loads(block.split("\nJSON:", 1)[1])
+    # symptoms ride in nearly every example and in the anchor, so they select nothing.
+    topics = {key for key in document if key not in ("symptoms", "summary", "points", "urgency")}
+    if document.get("urgency") == "high":
+        topics.add("urgency_high")
+    topics.discard("urgency_evidence")
+    return frozenset(topics)
+
+
+_EXAMPLE_TOPICS = tuple(_example_topics(block) for block in _EXAMPLE_BLOCKS)
+
+
+# Example 1 (negation, past/family subjects) always rides as the general anchor.
+_FEWSHOT_ANCHOR = (1,)
+
+
+# Rule-hint keys (rules_message.extract_message) -> example topics they ask for.
+_HINT_TOPICS = {
+    "medications": ("meds",), "rx_actions": ("meds",), "med_periods": ("meds",),
+    "adherence_flags": ("meds", "patient_context"),
+    "events": ("events",), "event_records": ("events",), "event_mentions": ("events",),
+    "visit_date": ("events",), "next_planned": ("events", "patient_context"),
+    "requests": ("requests",),
+    "vitals": ("labs",), "vital_mentions": ("labs",),
+    "urgency": ("urgency_high",),
+    "patient_context": ("patient_context",),
+}
+
+
+def select_examples(hints) -> tuple | None:
+    """1-based example ids whose topics match the rule candidates, in stable order.
+
+    None (keep every example) when the rule parse is unavailable; otherwise the
+    anchor plus each example demonstrating a key the rule candidates name."""
+    if not isinstance(hints, dict):
+        return None
+    wanted = {topic for key, value in hints.items() if value not in (None, "", [], {})
+              for topic in _HINT_TOPICS.get(key, ())}
+    return tuple(i for i, topics in enumerate(_EXAMPLE_TOPICS, 1)
+                 if i in _FEWSHOT_ANCHOR or topics & wanted)
+
+
+def _prompt_head(example_ids=None) -> str:
+    """The extraction head: every example by default, else the fixed spec and the chosen blocks."""
+    if example_ids is None:
+        return _PROMPT_HEAD
+    ids = tuple(example_ids)
+    if (not ids or any(type(i) is not int or not 1 <= i <= len(_EXAMPLE_BLOCKS) for i in ids)
+            or list(ids) != sorted(set(ids))):
+        raise ValueError("prompt_example_ids")
+    return _PROMPT_SPEC + "".join(_EXAMPLE_BLOCKS[i - 1] for i in ids)
+
+
 # Completely synthetic examples for the generation selected in X9.
 _GEN12_PROMPT_EXAMPLES = """例1:
 対象本文:
@@ -469,8 +537,8 @@ def _response_has_required_fields(document):
         key in document for key in extract_schema.SCHEMA["schema"]["required"])
 
 
-def _extract_prompt_context(context, references, feedback):
-    prompt = _PROMPT_HEAD
+def _extract_prompt_context(context, references, feedback, *, example_ids=None):
+    prompt = _prompt_head(example_ids)
     if context and context.startswith(_KARTE_HEAD):
         end = context.find(_KARTE_TAIL, len(_KARTE_HEAD))
         if end >= 0:

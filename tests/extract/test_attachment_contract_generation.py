@@ -103,7 +103,7 @@ REVIEWED = {
     'extract_evidence_checks': 'be01bb9ca3054380fa511c23e9e883bfc8adda7d9720a675afb17b49f1afa6e3',
     'extract_field_validator': '9bab54c69bd6edfbc469b7ee0f12b77afbc8d9b98fba38effd058778c96c7d0b',
     'extract_llm_engine': '2d724ae26e708a49bf01c6d09505e68be85d1ff259fbe693eab381a4d4e641b6',
-    'extract_llm_prompts': 'b1ebb8c8536db15e6d87918526bb9893e595cb02c14cf4b971fac33d071d5ba1',
+    'extract_llm_prompts': '3c0b8aadf85c962e5b3250aa1d39fe9ba4992b632a76da5d37eabe31aee4dae1',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': 'f06d8523b704b93948d7d67c8c0858307a473e1b6cda5b3349f1bea418b01757',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
