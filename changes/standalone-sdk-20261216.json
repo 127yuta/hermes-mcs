@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "Slack 接続のSDKを slack-sdk 3.50.0・slack-bolt 1.31.1 へ更新",
+  "summary": "独立接続で使う Slack のSDKを更新します。通知・収集の動作は変わりません。上流の修正には、添付に fallback がなく本文もない投稿で送信に失敗することがある不具合の修正が含まれます。",
+  "upgrade": "独立接続の既存環境では、通常の更新メニュー（`mcs update`）で計画に表示される再導入を確認してから実行してください。再導入までは旧版が使われます。",
+  "details": [
+    "slack-sdk は 3.49.0 から 3.50.0、slack-bolt は 1.31.0 から 1.31.1 へ更新します。",
+    "上流の変更は API メソッドの追加と不具合の修正だけで、RTM の非推奨化はこの接続で使っていない経路です。"
+  ],
+  "refs": [
+    "deployment/requirements-standalone.txt",
+    "deployment/requirements-standalone.lock"
+  ]
+}
