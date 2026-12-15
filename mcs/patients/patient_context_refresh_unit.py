@@ -383,8 +383,13 @@ class _Unit:
         if saved.get("complete"):
             return None
         if saved.get("_provider_contract"):
-            meta = saved["_source_meta"]
-            provider = (meta.get("sent_provider") or saved["_provider_contract"])["backend"]
+            meta = saved.get("_source_meta")
+            contract = saved.get("_provider_contract")
+            provider_record = ((meta.get("sent_provider") if isinstance(meta, dict) else None)
+                               or (contract if isinstance(contract, dict) else None))
+            provider = provider_record.get("backend") if isinstance(provider_record, dict) else None
+            if type(provider) is not str:
+                raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
         elif "cursor" not in saved and self.mode == "on" and self.cloud_selection is not None:
             # A fresh scan has no stored row to pin from. Pin it at birth to the provider
             # this pass selected, so every chunk of the scan shares one scope: a scan that
@@ -401,18 +406,14 @@ class _Unit:
             purpose="patient_context", root=extract_llm.HOME)
         if pin is None:
             raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
-        # The send guard classifies terminal loss for local replacement. Only a
-        # temporary contract wait can be decided before constructing the unit.
-        state = cloud_profile_contract.resolve_contract(
-            self.cfg, pin, route="patient_context", purpose="patient_context", root=extract_llm.HOME)
-        if state.state == "waiting":
-            raise patient_context_refresh_state.Deferred(
-                "patient_context_cloud_deferred:" + (state.reason or state.state))
+        # Contract admission is the unit guard's judgment, not a pre-filter here:
+        # even a contract that cannot send now may still have a paid answer to recover.
         return pin
 
     def cloud_for(self, unit_key, mid=None, *, after_commit=False):
         """A cloud inference unit for ``unit_key`` that sends only while this pass is current."""
         import cloud_inference
+        import mcs_queries as context_queries
 
         def provider_current():
             try:
@@ -427,12 +428,17 @@ class _Unit:
                 raise cloud_inference.CloudObservationIncomplete('patient_context_readiness_unverified')
             return False
 
+        try:
+            scan_snapshot = (context_queries.scan_input_snapshot(self.source, self.selected_occurrence)
+                             if self.lane == "B" and isinstance(self.source, dict) else None)
+        except ValueError as error:
+            raise patient_context_refresh_state.Deferred('patient_context_readiness_unverified') from error
         return cloud_inference.CloudInferenceUnit(self.ledger, self.cfg, route="patient_context", project_id=self.pid,
             message_id=mid, unit_key=unit_key, deadline=self.deadline,
             current=provider_current,
             dispatch=lambda fn, **kw: fn(), owner={"workday_id": self.workday_id, "source_sig": self.unit_sig()},
             selection=self.cloud_selection, input_binding=self.scan_input if self.lane == "B" else self.cloud_input,
-            pin=self._scan_pin() if self.lane == "B" else None)
+            pin=self._scan_pin() if self.lane == "B" else None, scan_snapshot=scan_snapshot)
 
     def guard_provider(self, unit):
         """Run the cloud unit's commit guard; the readiness state is not checked by it."""
@@ -476,8 +482,7 @@ class _Unit:
                 self.saved_route(meta)
                 return
         route_provider = self.snapshot["route"]["provider"]
-        stood_in = (isinstance(route_provider, dict)
-                    and route_provider.get("backend") != unit.contract.get("backend"))
+        stood_in = isinstance(route_provider, dict) and route_provider != unit.contract
         patient_context_refresh_state._record_backend(self.meta, patient_context_refresh_state._cloud_provenance(
             unit.contract, unit.model, getattr(unit, "selection", None) or self.cloud_selection),
             provider=route_provider if stood_in else unit.contract,

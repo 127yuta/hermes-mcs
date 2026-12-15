@@ -34,7 +34,7 @@ from test_cloud_response_recovery import legacy_cloud_routes
 
 @pytest.mark.parametrize(("route", "purpose", "model", "effort", "tokens"), [
     ("reextract", "backlog", "gpt-6-luna", "medium", 8192),
-    ("patient_context", "patient_context", "gpt-6.2-sol", "medium", 16384),
+    ("patient_context", "patient_context", "gpt-6-luna", "medium", 16384),
     ("patient_context", "quality_repair", "gpt-6.2-sol", "high", 32768),
 ])
 def test_cloud_unit_pins_profile_through_body_and_reservation(routed, monkeypatch, route, purpose, model, effort, tokens):
@@ -284,7 +284,7 @@ def test_openai_uses_selected_key_model_and_contract(routed, monkeypatch):
     class Client(original_client):
         def __init__(self, key, *, model, effort):
             assert key == "synthetic-openai"
-            assert (model, effort) == ("gpt-6.2-sol", "medium")
+            assert (model, effort) == ("gpt-6-luna", "medium")
             super().__init__(key, model=model, effort=effort)
 
         def complete(self, prompt, **kwargs):
@@ -296,7 +296,7 @@ def test_openai_uses_selected_key_model_and_contract(routed, monkeypatch):
     provider = cloud_inference.CloudInferenceUnit(led, cfg, route="patient_context", project_id=1,
         unit_key="synthetic", deadline=time.monotonic() + 180,
         current=lambda: True, dispatch=lambda fn, **kw: fn())
-    assert provider.model == provider.contract["model"] == "gpt-6.2-sol"
+    assert provider.model == provider.contract["model"] == "gpt-6-luna"
     assert provider.contract["backend"] == "openai"
     assert worker.llm_extract("合成の記録", deadline=time.monotonic() + 180, provider=provider) == {"symptoms": []}
     assert seen == [True]
