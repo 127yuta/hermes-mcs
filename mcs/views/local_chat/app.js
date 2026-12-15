@@ -455,9 +455,13 @@ function externalLink(url, text, cls) {
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link"); return link ? [link] : [];};
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
+function patientHeadingHeight() {
+  const bar = $("view-bar");
+  return $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+}
 function postStart(panel, article) {
   if (!article?.getBoundingClientRect) return null;
-  const edge = panel === $("timeline-panel") ? panel.getBoundingClientRect().top : $("page-head").getBoundingClientRect().height;
+  const edge = panel === $("timeline-panel") ? panel.getBoundingClientRect().top : patientHeadingHeight();
   return article.getBoundingClientRect().top - edge;
 }
 function showLatestPost() {

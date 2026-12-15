@@ -89,7 +89,7 @@ if (globalThis.ResizeObserver) new ResizeObserver(tabFades).observe($("view-tabs
 function showPanelStart() {
   const panel = $("timeline-panel"), scroll = scroller();
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
-  scroll.scrollTop += panel.getBoundingClientRect().top - $("page-head").getBoundingClientRect().height;
+  scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
 function loadMain() {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.

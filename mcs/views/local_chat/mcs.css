@@ -351,15 +351,23 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   button.chip-urgent { min-height: 40px; }
   .context-records, .context-records[open] { grid-column: 1; grid-row: 3; }
   .context-records > summary { white-space: normal; padding-block: 9px; min-height: 40px; }
-  .view-bar { flex: 1 0 100%; min-width: 0; flex-wrap: wrap; gap: 4px 6px; padding: 0; border: 0; }
+  .page-head:has(+ .view-bar.pinned) { border-bottom-color: transparent; }
+  .view-bar {
+    container: patient-bar / inline-size; display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px 6px; padding-bottom: 6px;
+  }
+  .view-bar.pinned { position: sticky; top: var(--name-height); z-index: 9; }
+  .view-bar.pinned :where(button, select, input) { scroll-margin-block-start: 6px; }
+  .view-bar .button { padding: 5px 7px; }
   .view-tabs, .view-picker .icon, .picker-caption { display: none; }
-  .view-picker { flex: 1; min-width: 0; padding: 0; }
+  .view-picker { min-width: 0; padding: 0; }
   .view-picker select { position: static; height: max(var(--control), 2.625em); opacity: 1; font-size: 1rem; background: var(--bg-soft); color: var(--accent-ink); }
   #show-context, #toggle-search { display: inline-flex; min-width: 44px; }
   #toggle-search[aria-expanded="false"] + #message-form { display: none; }
   #toggle-search[aria-expanded="true"] { background: var(--accent-soft); }
-  #message-form { flex-basis: 100%; padding: 0 0 3px; }
-  #message-search, #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { flex: 1; min-width: 0; width: auto; }
+  #message-form { grid-column: 1 / -1; min-width: 0; padding: 0 0 3px; }
+  #message-search { flex: 1; min-width: 0; }
+  #message-search, #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { width: auto; }
   #message-form .button span { display: inline; }
   #message-form .button .icon { display: none; }
   main#timeline-panel { padding-top: 8px; }
@@ -368,6 +376,18 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   #timeline-tools { gap: 4px; }
   #timeline-tools .button { padding-inline: 8px; }
   .reply-link { min-height: 44px; }
+}
+@container patient-bar (max-width: 11.5rem) {
+  .view-picker { grid-column: 1 / -1; }
+  #show-context { grid-column: 2; }
+  #toggle-search { grid-column: 3; }
+  #message-form { flex-wrap: wrap; justify-content: flex-end; }
+  #message-search { flex-basis: 100%; }
+}
+@container patient-bar (11.5rem < width <= 16rem) {
+  #toggle-search > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
 }
 /* Staff actions stay attached to a fully identified patient and source post. */
 .request-page { max-width: 48rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; overflow-wrap: anywhere; padding-bottom: 16px; }

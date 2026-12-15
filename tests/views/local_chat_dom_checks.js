@@ -330,6 +330,21 @@ async function checkReviewFixes() {
   entries.getBoundingClientRect = () => ({top: 120 + gap - page.scrollTop});
   run("showLatestPost()");
   assert.equal(page.scrollTop, 460);
+  // A separate switcher is sticky only when the visible reading area is tall enough.
+  const controls = byId("view-bar"), panel = byId("timeline-panel");
+  controls.offsetHeight = 56;
+  run("keepReadingPosition")(() => controls.classList.add("pinned"));
+  assert.equal(page.scrollTop, 404);
+  panel.getBoundingClientRect = () => ({top: 380 - page.scrollTop});
+  run("showPanelStart()");
+  assert.equal(page.scrollTop, 224);
+  controls.classList.remove("pinned");
+  run("showPanelStart()");
+  assert.equal(page.scrollTop, 280);
+  delete panel.getBoundingClientRect;
+  delete controls.offsetHeight;
+  run("showLatestPost()");
+  assert.equal(page.scrollTop, 460);
   page.scrollTop -= 125;
   run("keepReadingPosition")(() => {gap = 80;});
   assert.equal(page.scrollTop, 415);

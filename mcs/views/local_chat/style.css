@@ -420,6 +420,9 @@ body:has([aria-modal="true"]) { overflow: hidden; }
     max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
   }
 }
+@media (max-width: 699px) and (max-height: 480px) {
+  :root { --bar-h: 54px; }
+}
 @media (max-width: 699px) {
   :root { --head-h: 56px; --gutter: 14px; }
   body:has(#hc-tools:not([hidden])) { padding-bottom: var(--mobile-nav-height); }
@@ -492,7 +495,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-modes > button .nav-badge { position: static; }
 }
 @container patient-bar (max-width: 16rem) {
-  .patients-toggle > span, #refresh-label, #toggle-search > span {
+  .patients-toggle > span, #refresh-label {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
   .page-head :is(#refresh, .patients-toggle) { min-width: 44px; min-height: 44px; }
