@@ -90,10 +90,11 @@ def _retry_after(headers, default: float) -> float:
     """Bounded Retry-After delay in seconds; ``default`` when absent or not delta-seconds."""
     value = next((v for k, v in (headers or {}).items()
                   if str(k).lower() == "retry-after"), None)
-    try:
-        return min(RETRY_AFTER_MAX_S, max(0.0, float(str(value).strip())))
-    except ValueError:
+    seconds = str(value).strip()
+    # Preserve fractional delays but reject signs and non-finite float spellings.
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+", seconds):
         return default
+    return min(RETRY_AFTER_MAX_S, float(seconds))
 
 
 class MCSAdapter(MCSReadMixin, MCSAuthenticationMixin):
