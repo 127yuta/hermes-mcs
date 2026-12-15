@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import ssl
 import stat
+import tempfile
 import time
 from urllib.parse import quote, urlsplit
 
@@ -345,22 +346,20 @@ def get_object(cloud, key: str, target: Path, *, max_bytes: int) -> dict:
     digest = hashlib.sha256()
     size = 0
     try:
-        with target.open("xb") as out:
-            os.chmod(target, 0o600)
+        # Publish only a complete download. A colliding target belongs to someone else.
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".download-") as out:
             while chunk := response.read(min(_CHUNK, max_bytes + 1 - size)):
                 size += len(chunk)
                 if size > max_bytes:
                     raise backup_evidence.BackupError("backup_bundle_size_or_type_invalid")
                 digest.update(chunk)
                 out.write(chunk)
-        if size == 0 or response.read(1):
-            raise backup_evidence.BackupError("backup_cloud_download_failed")
+            if size == 0 or response.read(1):
+                raise backup_evidence.BackupError("backup_cloud_download_failed")
+            out.flush()
+            os.link(out.name, target)
     except (OSError, http.client.HTTPException):
-        target.unlink(missing_ok=True)
         raise backup_evidence.BackupError("backup_cloud_download_failed") from None
-    except backup_evidence.BackupError:
-        target.unlink(missing_ok=True)
-        raise
     finally:
         response.close()
     return {"object": key, "size": size, "sha256": digest.hexdigest(),
