@@ -2,6 +2,7 @@
 // Shared UI kit: DOM builders, time formatting, the CSRF POST and the polling loop. Loaded first; every other script uses it.
 const $ = id => document.getElementById(id);
 const fmt = (ts, options = {}) => ts == null ? "時刻未取得" : new Date(ts * 1000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo", ...options});
+function fileSize(bytes) {return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;}
 // A date without the year when it falls in the current JST year: 11/18, otherwise 2025/11/18.
 const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
 // Times carry the year only when it is not the current JST year.
@@ -294,27 +295,23 @@ function readProblem(label, error, retry) {
   return notice;
 }
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
-// A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
+// A same-origin POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
 // the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare
 // 5xx (a proxy in front) or an unreadable success is `unknown`: the write may have happened, so the caller must not offer a new one.
-async function csrfPost(route, body, csrf) {
-  let reply;
-  try {
-    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
-      headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
-  } catch {
-    return {ok: false, unknown: true, status: 0, data: {}};
-  }
+async function csrfPost(route, body, csrf, options) {
+  const {reply, ...result} = await csrfPostRaw(route, body, csrf, options);
+  if (!reply) return {...result, data: {}};
   const data = await reply.json().catch(() => null);
   const unknown = reply.ok ? data === null : !data?.error && reply.status >= 500;
   return {ok: reply.ok && !unknown, unknown, status: reply.status, data: data || {}};
 }
-// The same write channel for a non-JSON answer; the caller decides whether the body is bytes or JSON.
-async function csrfPostRaw(route, body, csrf) {
+// Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.
+async function csrfPostRaw(route, body, csrf, {binary = false} = {}) {
   let reply;
   try {
-    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
-      headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
+    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", redirect: "error",
+      headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf},
+      body: binary ? body : JSON.stringify(body)});
   } catch {
     return {ok: false, unknown: true, status: 0, reply: null};
   }

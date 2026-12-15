@@ -1400,6 +1400,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     since = visits.started_at(recent[0]) if recent else None
     return {"patient": patient, "team": team.current(db, patient_id),
             "files": homecare_files.of_patient(db, patient_id),
+            "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,
+                           "max_bytes": homecare_files.MAX_SIZE, "limit": homecare_files.MAX_PER_PATIENT},
             "next_visits": visits.upcoming(db, patient_id, today or visits.site_today()),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)

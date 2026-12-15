@@ -314,6 +314,39 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 
 /* ---------- Record forms ---------- */
 .hc-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
+.file-count { display: inline-block; margin-right: 8px; color: var(--ink-2); }
+.file-list ul { margin: 10px 0 0; padding: 0; list-style: none; }
+.file-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-top: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; }
+.file-row > div:first-child { flex: 1 1 18rem; min-width: 0; }
+.file-row h4, .file-row p, .file-form p { margin: 0; }
+.file-row .record-actions { display: flex; gap: 8px 16px; align-items: center; flex-wrap: wrap; }
+.file-row .button { white-space: normal; }
+.file-form { display: block; }
+.file-form .record-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 10px 14px; align-items: end; overflow-wrap: anywhere; }
+.file-form .record-actions > :is(p, .form-problems, .hc-field:has(input[type=file])) { grid-column: 1 / -1; }
+.file-form .record-actions p:empty { display: none; }
+.file-form .hc-field, .file-form :is(input,select) { min-width: 0; }
+.file-form .hc-field :is(input,select) { font-size: var(--fs); }
+.file-form input::file-selector-button { margin-right: 10px; min-height: 42px; background: var(--bg-soft); border: 1px solid var(--line); border-radius: 6px; color: var(--accent-ink); font: inherit; }
+.file-form .sheet-subject { font-weight: 600; }
+.patient-photo { width: min(66rem, calc(100% - 24px)); height: calc(100dvh - 32px); max-width: none; max-height: none; overflow: auto; overscroll-behavior: contain; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--bg); }
+.patient-photo[open] { display: grid; grid-template-rows: auto auto minmax(8rem, 1fr); }
+.patient-photo::backdrop { background: rgb(8 34 47 / 72%); }
+.patient-photo .card-head { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+.patient-photo h2 { margin: 0; font-size: var(--fs-lg); overflow-wrap: anywhere; max-height: 24dvh; overflow: auto; }
+.patient-photo p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.photo-stage { container-type: size; display: grid; place-items: center; background: var(--bg-soft); overflow: hidden; }
+.photo-stage p { padding: 12px; }
+.photo-stage img { position: absolute; width: 100cqw; height: 100cqh; object-fit: contain; }
+.photo-stage :is(.photo-turn-5, .photo-turn-6, .photo-turn-7, .photo-turn-8) { width: 100cqh; height: 100cqw; }
+.photo-turn-2 { transform: scaleX(-1); }
+.photo-turn-3 { transform: rotate(180deg); }
+.photo-turn-4 { transform: scaleY(-1); }
+.photo-turn-5 { transform: rotate(90deg) scaleY(-1); }
+.photo-turn-6 { transform: rotate(90deg); }
+.photo-turn-7 { transform: rotate(90deg) scaleX(-1); }
+.photo-turn-8 { transform: rotate(-90deg); }
+
 .hc-field { display: grid; align-content: start; gap: 2px; font-size: var(--fs-xs); color: var(--muted); }
 .hc-field input, .hc-field select, .hc-field textarea { width: 100%; padding: 6px 10px; }
 .hc-field textarea { min-height: 68px; }

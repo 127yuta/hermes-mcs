@@ -67,9 +67,11 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false} = {}) {
-  const {ok, unknown, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
-  if (unknown) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
+  const upload = op === "file.upload";
+  const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, {binary: upload});
+  if (unknown || (upload && ok && (!data.ok || !data.record?.file_id))) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
   if (!ok) {
+    if (upload && status === 413) data.error = "file_too_large";
     const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.batchIndex = data.batch_index; error.code = data.error;
@@ -115,6 +117,7 @@ const kindLabel = kind => hc.meta.visit_kinds[kind] || kind;
 const roleLabel = role => hc.meta.roles[role]?.label || role;
 const visitChip = visit => chip(VISIT_STATUS[visit.status] || visit.status, visit.status in VISIT_STATUS ? visit.status : "");
 const WEEKDAYS = "日月火水木金土";
+const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 const dayOf = date => new Date(`${date}T00:00:00Z`);
 // The office works in Japan time; dates are calendar days, so they are computed in UTC to avoid the browser's zone.
 const siteToday = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
@@ -193,6 +196,7 @@ function recordActions(label, reload) {
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       controls.disabled = true;
       message.textContent = "保存しています…";
+      box.closest("form")?.setAttribute("aria-busy", "true");
       let data;
       try {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true});
@@ -225,6 +229,7 @@ function recordActions(label, reload) {
       showNotice(saved, "done");
       await refreshAfterWrite(reload);
     } finally {
+      box.closest("form")?.removeAttribute("aria-busy");
       controls.inert = false;
       busy = false;
       if (box.isConnected && actor !== hc.actor) {
@@ -1593,7 +1598,7 @@ function sheetView(data, current) {
   if (!data.recent_visits.length) visits.push(el("p", "実施の記録はまだありません。", "hc-quiet"));
   grid.append(card("訪問", visits));
   grid.append(card("ケアチーム", [data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)])) : el("p", "担当者はまだ登録されていません。", "hc-quiet")]));
-  grid.append(filesCard(data.patient.patient_id, data.files, current));
+  grid.append(filesCard(data.patient, data.files, data.file_rules, current));
   grid.append(historyCard(data.patient.patient_id, current));
   for (const [name, part] of Object.entries(data.modules)) if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part));
   grid.append(mcsCard(data.mcs, current));
@@ -1628,83 +1633,6 @@ async function sheetBrief(box, link, current) {
     const target = el("div", null, "brief-item"); show(target, section); grid.append(target);
   }
 }
-
-
-// ---------- 患者ファイル（#649） ----------
-const FILE_KINDS = {directions: "行き方", document: "書類", other: "その他"};
-// Exif orientation → the css turn that restores the picture the way it was taken.
-const FILE_TURNS = {3: "rotate(180deg)", 6: "rotate(90deg)", 8: "rotate(270deg)"};
-
-function fileOpenLink(row) {
-  const open = el("a", `${FILE_KINDS[row.kind] || row.kind}: ${row.title}`, "text-button");
-  open.href = `api/hc/file?id=${row.file_id}`;
-  open.target = "_blank";
-  open.rel = "noopener";
-  return open;
-}
-
-function filesCard(patientId, rows, current) {
-  const lines = [];
-  for (const row of rows || []) {
-    const line = el("div", null, "work-item-line");
-    line.append(fileOpenLink(row),
-      el("p", `${row.taken_on || "日付なし"}・${row.format}${FILE_TURNS[row.orientation] ? "・向きあり" : ""}`, "hc-quiet"));
-    const withdraw = el("button", "取り下げる", "text-button hc-quiet");
-    withdraw.type = "button";
-    withdraw.onclick = async () => {
-      if (!confirm(`「${row.title}」を取り下げますか。画面から外れますが記録は残ります。`)) return;
-      withdraw.disabled = true;
-      try {
-        await hcPost("file.withdraw", {id: row.file_id});
-        if (current()) drawPatient(patientId, "sheet", current).catch(fail);
-      } catch (error) {withdraw.disabled = false; fail(error);}
-    };
-    line.append(withdraw);
-    lines.push(line);
-  }
-  if (!lines.length) lines.push(el("p", "登録されているファイルはありません。", "hc-quiet"));
-  lines.push(el("p", "PDFは埋め込みの情報を落とせないため「書類」だけで登録できます。スマホで撮って上げた場合、端末の写真フォルダに残るかは端末の設定によります。", "hc-quiet"));
-  const form = el("div", null, "hc-file-upload");
-  const kind = el("select");
-  for (const [code, label] of Object.entries(FILE_KINDS)) kind.append(new Option(label, code));
-  const title = el("input");
-  title.type = "text"; title.maxLength = 100; title.placeholder = "題（例: 玄関の写真）";
-  const taken = el("input");
-  taken.type = "date";
-  const input = el("input");
-  input.type = "file"; input.accept = "image/jpeg,image/png,application/pdf"; input.setAttribute("capture", "environment");
-  const up = el("button", "ファイルを登録", "button");
-  up.type = "button";
-  const status = el("span", null, "hc-quiet");
-  up.onclick = async () => {
-    if (!input.files.length) {status.textContent = "ファイルを選んでください。"; return;}
-    if (!title.value.trim()) {status.textContent = "題を入れてください。"; return;}
-    up.disabled = true; status.textContent = "登録しています…";
-    try {
-      const bytes = await input.files[0].arrayBuffer();
-      const params = new URLSearchParams({patient: String(patientId), kind: kind.value, title: title.value.trim(), taken_on: taken.value || ""});
-      const response = await fetch(`api/hc/file.upload?${params}`, {method: "POST",
-        headers: {"Content-Type": "application/octet-stream", "X-MCS-CSRF": hc.csrf}, body: bytes, credentials: "same-origin"});
-      const result = await response.json().catch(() => ({}));
-      if (response.ok && result.ok) {
-        if (current()) drawPatient(patientId, "sheet", current).catch(fail);
-      } else {
-        status.textContent = HC_ERRORS[result.error] || "登録できませんでした。";
-        up.disabled = false;
-      }
-    } catch {
-      status.textContent = "登録できませんでした。通信を確かめてください。";
-      up.disabled = false;
-    }
-  };
-  form.append(el("h4", "ファイルを登録"),
-    el("label", "区分 ", "hc-quiet"), kind, " ",
-    el("label", "撮影・受領の日 ", "hc-quiet"), taken, " ", title, " ", input, up, status);
-  lines.push(form);
-  return card("写真・書類", lines);
-}
-
-const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 
 // ---------- 台帳を編集 ----------
 // Keep every section mounted. Moving through the index must not discard a draft or request new data.

@@ -2694,6 +2694,46 @@ async function checkKeypersonContacts() {
   assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
 }
 
+function checkPatientFiles() {
+  const run = code => vm.runInContext(code, sandbox), site = run("hc");
+  const prior = {resident: site.resident, user: site.user, enabled: site.enabled};
+  const patient = {patient_id: 78, name: "合成 一郎"}, rules = {limit: 20, kinds: {document: "書類", other: "その他"},
+    types: {jpeg: "image/jpeg", pdf: "application/pdf"}, max_bytes: 10485760};
+  const rows = [{file_id: 2, title: "合成の写真", kind: "other", format: "jpeg", size: 700, orientation: 6},
+    {file_id: 3, title: "合成の書類", kind: "document", format: "pdf", size: 620}];
+  const draw = () => run("filesCard")(patient, rows, rules, () => true);
+  try {
+    Object.assign(site, {enabled: true, resident: false, user: null});
+    let sheet = draw();
+    assert.match(content(sheet), /職員認証付きの常駐画面/);
+    assert.equal(button(sheet, "写真・書類を登録"), null);
+    assert.equal(button(sheet, "写真を見る"), null);
+    assert.equal(sheet.querySelector("a"), null);
+    assert.ok(button(sheet, "取り下げる"));
+    site.resident = true;
+    assert.equal(button(draw(), "写真・書類を登録"), null);
+    site.user = {staff_id: 1};
+    sheet = draw();
+    assert.ok(button(sheet, "写真を見る"));
+    assert.equal(sheet.querySelector("img"), null);
+    const pdf = sheet.querySelector("a");
+    assert.equal(pdf.href, "api/hc/file?id=3");
+    assert.equal(pdf.rel, "noopener noreferrer");
+    button(sheet, "写真・書類を登録").click();
+    const form = sheet.querySelector("form");
+    const issues = file => run("fileProblems")(file, form, rules).map(row => row.input.name).join(",");
+    assert.equal(issues(null), "content,kind,title");
+    form.querySelector('[name="title"]').value = "合成書類";
+    form.querySelector('[name="kind"]').value = "other";
+    const file = {type: "application/pdf", size: 400, name: "sample.pdf"};
+    assert.equal(issues(file), "kind");
+    form.querySelector('[name="kind"]').value = "document";
+    assert.equal(issues(file), "");
+    assert.equal(issues({...file, size: rules.max_bytes + 1}), "content");
+  } finally {
+    Object.assign(site, prior);
+  }
+}
 function checkRegisterNavigation() {
   const run = code => vm.runInContext(code, sandbox);
   const page = run('registerIndex([["本人", [card("基本情報", []), card("キーパーソン", [])]], ["その他", []]])');
@@ -3179,7 +3219,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
