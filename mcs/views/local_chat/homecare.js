@@ -1224,7 +1224,7 @@ async function timelineTabView(link, current) {
     return box;
   }
   const list = el("div", null, "timeline-embed");
-  for (const row of data.items || []) list.append(post(row));
+  for (const row of data.items || []) list.append(post(row, false, link));
   box.append(list);
   if (!(data.items || []).length) box.append(el("p", "保存済みの投稿はありません。", "empty"));
   return box;
@@ -3076,9 +3076,9 @@ async function showRoundScreen(items, labels, actionLabels) {
       ]);
       if (!frame.current() || queue[index] !== item) return;
       evidence.replaceChildren(section("本文と根拠"));
-      evidence.append(post(source.message, true));
+      evidence.append(post(source.message, true, item));
       const thread = section("前後の投稿・返信");
-      if (replies.items?.length) for (const reply of chronological(replies.items).slice(-5)) thread.append(post(reply, true));
+      if (replies.items?.length) for (const reply of chronological(replies.items).slice(-5)) thread.append(post(reply, true, item));
       else thread.append(el("p", "保存済みの返信はありません。"));
       if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
       evidence.append(thread);

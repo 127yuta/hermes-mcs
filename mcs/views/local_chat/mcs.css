@@ -357,9 +357,14 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 .request-outcome[data-state="applied"] { background: var(--done-bg); border-left-color: var(--done-ink); color: var(--done-ink); }
 .request-outcome[data-state="rejected"] { background: var(--warn-bg); border-left-color: var(--warn-ink); color: var(--warn-ink); }
 .request-create { min-height: var(--control); }
-.stamp-controls { display: inline-flex; gap: 4px; flex-wrap: wrap; }
-.stamp-button { font-size: 0.85em; padding: 2px 8px; border: 1px solid #999; border-radius: 10px; background: #fff; cursor: pointer; }
-.stamp-button:disabled { opacity: 0.5; cursor: default; }
-.stamp-cancel { color: #a33; }
-.stamp-status { font-size: 0.85em; margin-left: 6px; color: #555; }
-.stamp-unavailable { font-size: 0.85em; color: #777; }
+.post-commands { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 4px; }
+.stamp-picker { min-width: 0; font-size: var(--fs-sm); color: var(--ink); }
+.stamp-picker:has(details[open]), .stamp-picker:has(.stamp-status:not([hidden])) { flex-basis: 100%; }
+.stamp-picker summary { color: var(--accent); padding: 7px 6px; font-weight: 600; min-height: var(--control); width: fit-content; max-width: 100%; line-height: 1.55; }
+.stamp-picker summary:hover { text-decoration: underline; }
+.stamp-controls { display: flex; gap: 6px; flex-wrap: wrap; padding-bottom: 4px; }
+.stamp-button { padding-inline: 10px; }
+.stamp-cancel { color: var(--danger); }
+.stamp-status { padding: 6px 10px; background: var(--info-bg); color: var(--info-ink); border-radius: var(--radius-sm); }
+.stamp-status:is([data-state="unknown"], [data-state="refused"], [data-state="rejected"]) { background: var(--warn-bg); color: var(--warn-ink); }
+.stamp-unavailable { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }

@@ -1447,7 +1447,9 @@ function residentSession() {
 async function checkLocalStampControls() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
-  const controls = self => run("localStampControls")({project_id: 101, message_id: 5, body_state: "full", stamps: {state: "observed", self}});
+  const post = {project_id: 101, message_id: 5, body_state: "full"};
+  const controls = self => run("localStampControls")({...post, stamps: {state: "observed", self}}).querySelector(".stamp-controls");
+  assert.match(content(run("localStampControls")({...post, stamps: {state: "not_fetched"}})), /取得後に送信できます/);
   // The snapshot names one's own stamp by its emoji: that kind is not offered again, and it can be taken back.
   const viewed = buttonTexts(controls("👀"));
   assert.ok(viewed.includes("取り消し"), "own 見ました can be cancelled");
@@ -1459,7 +1461,14 @@ async function checkLocalStampControls() {
 async function checkLocalStampSend() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
-  sandbox.prompt = () => "合成の理由";
+  const previousReview = sandbox.reviewAction, previousApi = sandbox.api;
+  run('state.project = 101; state.openPatient = {project_id: 101, heading: "合成 花子"}');
+  sandbox.reviewAction = async ({fields}) => {
+    assert.match(fields[0][1], /合成 花子.*MCS ID 101/);
+    assert.equal(fields[1][0], "投稿 5");
+    return "合成の理由";
+  };
+  sandbox.api = realApi;
   const row = {project_id: 101, message_id: 5, body_state: "full", stamps: {state: "observed", self: ""}};
   const statusOf = box => box.children.filter(child => child.className === "stamp-status");
   // Accepted: queued, the button stays pressed, and the poll reports the outcome.
@@ -1473,14 +1482,18 @@ async function checkLocalStampSend() {
   assert.equal(press.disabled, true, "an accepted stamp is not sent twice from the same button");
   assert.match(statusOf(box)[0].textContent, /拒否/);
   assert.doesNotMatch(statusOf(box)[0].textContent, /stamp_own_changed/, "staff read words, not error codes");
+  assert.equal(button(run("localStampControls")(row), "承知").disabled, true, "a second view of this post shares the lock");
   // Lost answer: the stamp may have been queued, so it is 結果不明 and the button stays pressed.
   for (const lost of lostAnswers()) {
+    run("stampAttempts.clear()");
     box = run("localStampControls")(row); press = button(box, "承知");
     sandbox.fetch = lost;
     await press.onclick();
     assert.match(statusOf(box)[0].textContent, /結果不明/);
     assert.equal(press.disabled, true);
+    assert.equal(button(run("localStampControls")(row), "完了").disabled, true);
   }
+  run("stampAttempts.clear()");
   // A refusal the server answered is definite: the button comes back, and a second refusal replaces the note.
   box = run("localStampControls")(row); press = button(box, "感謝");
   sandbox.fetch = async () => reply({error: "stamp_own_changed"}, false);
@@ -1498,12 +1511,15 @@ async function checkLocalStampSend() {
   assert.equal(posted.op, "cancel"); assert.equal("reaction_type" in posted, false);
   await runTimers();
   assert.equal(statusOf(box)[0].textContent, "送信確認済み");
+  run("stampAttempts.clear()");
   box = run("localStampControls")(row); press = button(box, "いいね");
   states = [];
   await press.onclick(); await settle();
   for (let i = 0; i < 10 && timers.length; i++) await runTimers();
   assert.match(statusOf(box)[0].textContent, /結果不明（この送信結果の確認は終了しました/);
-  sandbox.prompt = () => null;
+  run("stampAttempts.clear()");
+  sandbox.reviewAction = previousReview;
+  sandbox.api = previousApi;
 }
 function requestForm() {
   const view = document.getElementById("panel-view"), form = view.querySelector("form");

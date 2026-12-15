@@ -573,7 +573,7 @@ function karteCard(karte) {
     : karte.comment || karte.state === "empty" ? "前回取得した内容を表示しています。" : ""), "state-note"));
   return box;
 }
-function post(row, detailed = false) {
+function post(row, detailed = false, room = null) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -600,7 +600,7 @@ function post(row, detailed = false) {
     button.type = "button";
     button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
     button.setAttribute("aria-controls", "detail");
-    button.onclick = () => openDetail(row);
+    button.onclick = () => room ? openLinkedMessage(room.project_id, row.message_id) : openDetail(row);
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) footer.append(files);
@@ -618,15 +618,13 @@ function post(row, detailed = false) {
   for (const item of confirmationChips(row)) footer.append(item);
   if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
-  const stampBox = localStampControls(row);
-  if (stampBox) footer.append(stampBox);
-  const requestButton = requestCreateButton(row);
-  if (requestButton) footer.append(requestButton);
   if (!row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
   if (row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
+  const stamp = localStampControls(row, room), request = requestCreateButton(row);
+  if (stamp || request) content.append(el("div", null, "post-commands", stamp, request));
   if (detailed && row.stamps) content.append(...stampDetail(row.stamps));
   article.append(content); return article;
 }
