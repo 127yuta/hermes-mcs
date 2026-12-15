@@ -180,7 +180,7 @@ def test_scan_snapshot_referenced_extract_llm_survives_until_scan_completes(tmp_
     db.db.execute(
         "UPDATE artifacts SET meta=json_set(meta,'$.scan_snapshot.occurrence_sig',?) "
         "WHERE kind='cloud_usage_reserve'", (complete_sig,))
-    db.artifact_add("patient_context_scan_v1", json.dumps({"complete": 1}), project_id=1,
+    db.artifact_add("patient_context_scan_v1", json.dumps({"complete": True}), project_id=1,
                     meta={"inference_engine_version": "1.0", "source_key": 20,
                           "source_sig": snapshot["source_sig"], "source_occurrence": occurrence})
     db.db.commit()
@@ -204,7 +204,7 @@ def test_daily_maintenance_deletes_scan_reference_after_completion(tmp_path, mon
     db.db.execute(
         "UPDATE artifacts SET meta=json_set(meta,'$.scan_snapshot.occurrence_sig',?) "
         "WHERE kind='cloud_usage_reserve'", (source_digest(occurrence),))
-    db.artifact_add("patient_context_scan_v1", json.dumps({"complete": 1}), project_id=1,
+    db.artifact_add("patient_context_scan_v1", json.dumps({"complete": True}), project_id=1,
                     meta={"inference_engine_version": "1.0", "source_key": 21,
                           "source_sig": snapshot["source_sig"], "source_occurrence": occurrence})
     db.db.commit()
