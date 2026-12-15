@@ -196,6 +196,44 @@ def test_private_search_reads_other_thread_but_not_another_actor(led):
     assert not led.db.execute("SELECT 1 FROM command_receipts WHERE receipt_json LIKE '%別スレッド%'").fetchone()
 
 
+def test_private_search_returns_to_the_clicked_range_and_rechecks_it(led):
+    spec = _delivered_card(led)
+    for mid in range(500, 512):
+        _msg(led, mid, body=f'合成記録{mid}' + ('文' * 4800 if mid == 505 else ''))
+
+    def click(view, label, **kwargs):
+        token = next(b['token'] for b in view['navigation'] if b['label'] == label)
+        return _click(led, spec, 'search', token=token, **kwargs)
+
+    first = _click(led, spec, 'search', {'query': '合成記録 資料:投稿'})
+    second = click(first, '続きを検索')
+    last = click(second, '続きを検索')
+    assert last['list']['head'][0].startswith('この範囲で2件')
+    expected = second['list']['items']
+    assert len(expected) == 5 and '合成記録505' in expected[1]['text']
+    for number, row in enumerate(expected, 1):
+        assert row['text'].startswith(f'{number} ')
+        assert 'source_ref' not in row and 'return_cursor' not in row
+    opened = click(second, '2 原資料を開く')
+    page = click(opened, '次の範囲')
+    assert click(page, '検索結果に戻る', actor='discord:other')['error'] == 'actor_mismatch'
+    _msg(led, 520, body='合成記録520')
+    assert click(page, '検索結果に戻る')['list']['items'] == expected
+    led.db.execute("UPDATE messages SET body_text='訂正した内容' WHERE message_id=505")
+    led.db.commit()
+    stale = click(second, '2 原資料を開く')
+    assert '原資料が更新' in stale['body']
+    refreshed = click(stale, '検索結果に戻る')['list']['items']
+    assert '合成記録506' in refreshed[0]['text'] and '合成記録505' not in str(refreshed)
+    led.db.execute("UPDATE patients SET fetch_state='forbidden' WHERE project_id=1")
+    led.db.commit()
+    denied = click(page, '検索結果に戻る')
+    assert 'list' not in denied and '合成記録' not in str(denied) and not denied.get('navigation')
+    assert not led.db.execute(
+        "SELECT 1 FROM command_receipts WHERE receipt_json LIKE '%合成記録%' "
+        "OR receipt_json LIKE '%return_cursor%'").fetchone()
+
+
 def test_private_source_pages_preserve_every_character_and_recheck_source(led):
     from adapters.common import text
     spec = _delivered_card(led)
@@ -246,7 +284,8 @@ def test_unfetched_original_is_explicitly_excluded_from_zero_match_claim(led):
 
 @pytest.mark.parametrize('params', [
     {'unknown': True}, {'source_page': 1}, {'source_ref': {}, 'cursor': {}},
-    {'source_ref': {}, 'source_page': True},
+    {'source_ref': {}, 'source_page': True}, {'return_cursor': {}},
+    {'return_cursor': {}, 'source_ref': {}}, {'query': 'q', 'return_cursor': 1, 'source_ref': {}},
 ])
 def test_private_read_reference_params_do_not_broaden_other_actions(led, params):
     import notify_action_tokens as tokens

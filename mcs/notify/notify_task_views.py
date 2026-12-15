@@ -331,7 +331,11 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
                         byline=f"{prefix}{when} · {profession} · 投稿 {row['message_id']}",
                         original_available=row['original_available'], excerpt=_search_excerpt(excerpt, terms[0]))
         items.append(item)
-    count = f"表示{len(items)}件（続きあり）" if result['next_cursor'] else f"{len(items)}件"
+    partial = cursor is not None or result['next_cursor'] is not None
+    count = ("この範囲で" if partial else "") + f"{len(items)}件"
+    if result['next_cursor']:
+        count += "（続きあり）"
+    searched = "この範囲" if partial else "調べた範囲"
     link = room_url(db, project_id) if room_link else None
     head = [f"{count}（取得済み原資料・新しい投稿順）" + (f"— MCS: {link}" if link else "")]
     if question and question[0]:
@@ -362,10 +366,7 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
                         "body_unavailable": result['unavailable'],
                         "unclassified": result['unclassified']},
             # no match says what was searched: an unsearched, unfetched or unanalysed source is not no record
-            "empty": ("この範囲の解析済みの原資料には、この分類で一致する記載は見つかりませんでした。"
-                      if result['unclassified'] and result['next_cursor'] else
-                      "調べた範囲の解析済みの原資料には、この分類で一致する記載は見つかりませんでした。"
+            "empty": (f"{searched}の解析済みの原資料には、この分類で一致する記載は見つかりませんでした。"
                       if result['unclassified'] else
-                      "この範囲の取得済み原資料には、一致する記載は見つかりませんでした。" if result['next_cursor'] else
-                      "調べた範囲の取得済み原資料には、一致する記載は見つかりませんでした。"),
+                      f"{searched}の取得済み原資料には、一致する記載は見つかりませんでした。"),
             "notes": notes}
