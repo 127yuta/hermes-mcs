@@ -161,7 +161,12 @@ button.chip:hover { filter: brightness(.96); }
 .action-review::backdrop { background: rgb(8 34 47 / 56%); }
 .action-review form { display: grid; grid-template-rows: auto minmax(5rem, 1fr) auto; gap: 14px; max-height: calc(100dvh - 34px); padding: clamp(16px, 4vw, 24px); overflow-wrap: anywhere; }
 .review-details { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; display: grid; gap: 14px; padding: 0 4px 4px; margin-inline: -4px; }
-.action-review :is(input, textarea, button, [tabindex]) { scroll-margin: 4px; }
+.action-review :is(input, textarea, button, [tabindex]) { scroll-margin: 5px; }
+@media (max-height: 680px) {
+  .action-review form { gap: 10px; padding-block: 12px; }
+  .review-details { gap: 10px; }
+  .action-review .review-details .kv { padding-block: 8px; }
+}
 @media (max-height: 460px) {
   .action-review form { gap: 8px; padding-block: 10px; }
   .review-details { gap: 6px; }

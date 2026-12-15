@@ -106,18 +106,25 @@ function exceptionPicker(input) {
   return () => [...new Set([...days, input.value].filter(Boolean))].sort();
 }
 
+function weekdayChoices() {
+  return Object.fromEntries(WEEKDAY_LABELS.map((day, index) => [String(index), `${day}曜日`]));
+}
+function recurrenceWeekday({start_date, rule, weekday}) {
+  if (!rule) return null;
+  return rule === "monthly" ? (dayOf(start_date).getUTCDay() + 6) % 7 : Number(weekday);
+}
+
 function seriesForm(patient, onSaved) {
-  const weekdays = Object.fromEntries(WEEKDAY_LABELS.map((day, index) => [String(index), `${day}曜日`]));
   const spec = [
     ["start_date", "開始日（必須）", "date"], ["end_date", "終了日（この日も含む）", "date"],
     ["start_time", "開始時刻", "time"], ["rule", "間隔", "select", SERIES_RULES],
-    ["weekday", "曜日", "select", weekdays], ["kind", "訪問の種類（必須）", "select", {"": "選択してください", ...hc.meta.visit_kinds}],
+    ["weekday", "曜日", "select", weekdayChoices()], ["kind", "訪問の種類（必須）", "select", {"": "選択してください", ...hc.meta.visit_kinds}],
     ["staff_id", "担当職員", "staff"], ["exceptions", "除外する日", "date"],
   ];
   const prepare = async values => {
     if (!hc.actor) throw new Error(HC_ERRORS.actor_required);
     const {start_date, end_date, rule} = values;
-    values.weekday = rule === "monthly" ? (dayOf(start_date).getUTCDay() + 6) % 7 : Number(values.weekday);
+    values.weekday = recurrenceWeekday(values);
     values.exceptions = exceptions();
     if (values.exceptions.some(day => day < start_date || end_date && day > end_date)) {
       throw Object.assign(new Error("除外日は繰り返しの期間内で選んでください。"), {fields: ["exceptions"]});
@@ -132,10 +139,15 @@ function seriesForm(patient, onSaved) {
     showNotice(`繰り返しの条件を登録し、訪問予定を${result.created}件追加しました。`, "done");
     await onSaved();
   }, {fixed: {patient_id: patient.patient_id}, prepare, createLabel: "訪問日を確認"});
+  const exceptions = exceptionPicker(form.querySelector('[name="exceptions"]'));
+  return recurrenceFields(form);
+}
+
+// The starting day suggests the weekday until the user explicitly picks one.
+function recurrenceFields(form) {
   form.classList.add("series-form");
   const pick = key => form.querySelector(`[name="${key}"]`);
   const start = pick("start_date"), end = pick("end_date"), rule = pick("rule"), weekday = pick("weekday");
-  const exceptions = exceptionPicker(pick("exceptions"));
   start.required = true; pick("kind").required = true;
   let selected = false;
   const hint = el("p", null, "hc-quiet series-hint", {role: "status"});
@@ -144,7 +156,9 @@ function seriesForm(patient, onSaved) {
     end.min = start.value;
     if (!selected) weekday.value = start.value ? String((dayOf(start.value).getUTCDay() + 6) % 7) : "0";
     const monthly = rule.value === "monthly";
-    weekday.closest(".hc-field").hidden = monthly;
+    end.closest(".hc-field").hidden = !rule.value;
+    end.disabled = !rule.value;
+    weekday.closest(".hc-field").hidden = !rule.value || monthly;
     hint.hidden = !monthly;
     hint.textContent = monthly ? "毎月、開始日と同じ日付に訪問します。その日がない月は月末になります。" : "";
   };

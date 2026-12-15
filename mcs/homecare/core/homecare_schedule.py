@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 
+import homecare_availability
+import homecare_preferences
 import homecare_records as records
 import homecare_store
 import homecare_visits
@@ -149,6 +151,22 @@ def visit_conflicts(db, registry, staff_id, day, start_time):
     rows = db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=? ORDER BY all_day DESC,start_time,event_id",
                       (staff_id, day))
     return [dict(row) for row in rows if _blocks(registry, row, start_time)]
+
+
+def event_warnings(db, registry, visit):
+    """Blocking staff events that a saved planned visit overlaps, as warnings that never refuse the write."""
+    if visit["status"] != "planned":
+        return []
+    return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
+             "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
+            for row in visit_conflicts(db, registry, visit["staff_id"], visit["visit_date"], visit["start_time"])]
+
+
+def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
+    """Give every planner the same non-blocking notices about staff, workload and patient preferences."""
+    return (event_warnings(db, registry, visit)
+            + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
+            + homecare_preferences.warnings_for_visit(db, visit))
 
 
 def event_conflicts(db, registry, event_row):

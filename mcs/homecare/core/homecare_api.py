@@ -153,10 +153,11 @@ def _read_external_visits(db, params, ctx):
 
 
 def _read_external_visit_occurrences(db, params, ctx):
-    row = db.execute("SELECT * FROM external_visits WHERE external_id=?", (_id(params.get("id")),)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
-    return {"dates": external.occurrences(dict(row))}
+    patient = params.get("patient")
+    row = external.get(db, _id(params.get("id")))
+    if patient in (None, ""):
+        return {"dates": external.occurrences(row)}
+    return external.preview(db, row, _id(patient), day=params.get("date"))
 
 
 def _read_patient_preferences(db, params, ctx):
@@ -248,7 +249,7 @@ def _read_visit_move_preview(db, params, ctx):
     separate = (row["visit_date"], row["staff_id"]) != (day, staff) or visits.leaves_round(row, hypothetical)
     return {"preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
-            "warnings": _planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
+            "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)}
 
 
 def _read_schedule_checks(db, params, ctx):
@@ -574,16 +575,6 @@ def _link_shape(db, link):
     return {"kind": link["kind"], "residents": len(links.residents_of(db, link["project_id"]))}
 
 
-def _event_warnings(db, registry, visit):
-    """Blocking staff events that a saved planned visit overlaps, as warnings that never refuse the write."""
-    if visit["status"] != "planned":
-        return []
-    return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
-             "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
-            for row in homecare_schedule.visit_conflicts(db, registry, visit["staff_id"],
-                                                         visit["visit_date"], visit["start_time"])]
-
-
 def _visit_warnings(db, registry, event):
     """Planned visits of the same staff member that a saved blocking event overlaps, as warnings."""
     return [{"code": "visit_overlap", "visit_id": row["visit_id"], "start_time": row["start_time"],
@@ -596,7 +587,7 @@ def _round_answer(db, registry, record):
     as_visit = {"status": record["status"], "staff_id": record["staff_id"], "visit_date": record["round_date"],
                 "start_time": record["start_time"]}
     return {"record": record,
-            "warnings": _event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
+            "warnings": homecare_schedule.event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
 
 
 
@@ -657,7 +648,7 @@ def _write_meeting_transfer_first_visit(db, body, op, ctx):
         result = meetings.transfer_first_visit_tx(db, ctx.registry, _id(body.get("id")), body.get("values") or {},
                                                   expected_version=body.get("expected_version"), actor=actor,
                                                   expected_visits=body.get("expected_visits"))
-        return {**result, "warnings": _planned_visit_warnings(db, ctx.registry, result["visit"])}
+        return {**result, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, result["visit"])}
 
 
 def _write_meeting_answer_document(db, body, op, ctx):
@@ -749,16 +740,19 @@ def _write_external_visit_update(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         updated = external.update_tx(db, _id(body.get("id")), body.get("values"),
-                                     expected_version=body.get("expected_version"), actor=actor)
+                                     expected_version=body.get("expected_version"), actor=actor,
+                                     context_patient=_id(body["patient"]) if "patient" in body else None)
     return {"record": updated}
 
 
 def _write_patient_preferences_update(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        homecare_preferences.set_tx(db, _id(body.get("patient")), body.get("values"),
+        patient_id = _id(body.get("patient"))
+        homecare_preferences.set_tx(db, patient_id, body.get("values"),
                                     expected_version=body.get("expected_version"), actor=actor)
-    return {"done": True}
+        preferences = homecare_preferences.of_patient(db, patient_id)
+    return {"done": True, "record": preferences}
 
 
 def _write_organization_create(db, body, op, ctx):
@@ -1116,23 +1110,17 @@ def _write_notice_unack(db, body, op, ctx):
     return {"record": homecare_notices.unack(db, _id(body.get("id")), actor=actor)}
 
 
-def _planned_visit_warnings(db, registry, visit, *, preview_separate=False):
-    return (_event_warnings(db, registry, visit)
-            + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
-            + homecare_preferences.warnings_for_visit(db, visit))
-
-
 def _write_visit_create(db, body, op, ctx):
     actor = body.get("actor")
     created = visits.create(db, ctx.registry, body.get("values"), actor=actor)
-    return {"record": created, "warnings": _planned_visit_warnings(db, ctx.registry, created)}
+    return {"record": created, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, created)}
 
 
 def _write_visit_update(db, body, op, ctx):
     actor = body.get("actor")
     updated = visits.update(db, ctx.registry, _id(body.get("id")), body.get("values"),
                             expected_version=body.get("expected_version"), actor=actor)
-    return {"record": updated, "warnings": _planned_visit_warnings(db, ctx.registry, updated)}
+    return {"record": updated, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, updated)}
 
 
 def _write_output(db, body, op, ctx):

@@ -12,7 +12,8 @@ const periodLabel = row => `${dayLabel(row.started_on)}から${row.ended_on ? da
 
 function absenceForm(patientId, onSaved, row = null) {
   const form = recordForm("absence", ABSENCE_FIELDS, row, onSaved, {
-    fixed: {patient_id: patientId}, defaults: {started_on: siteToday()}, createOp: "absence.start", createLabel: "期間を登録",
+    fixed: {patient_id: patientId}, defaults: {started_on: siteToday()}, createLabel: "期間を登録",
+    request: (current, values) => current ? recordWrite("absence", current, values) : {op: "absence.start", body: {values}},
   });
   form.classList.add("absence-form");
   form.prepend(el("p", "最終日も不在に含みます。期間を登録・訂正しても、訪問予定は変わりません。", "hc-quiet form-wide"));

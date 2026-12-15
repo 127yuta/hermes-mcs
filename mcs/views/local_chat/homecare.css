@@ -258,6 +258,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .exception-dates { flex: 1 1 100%; display: flex; align-items: center; gap: 2px 12px; flex-wrap: wrap; }
 .exception-dates:empty { display: none; }
 .series-hint { align-self: end; }
+.coordination-entry .hc-adder, .hc-section-body > .button + .hc-adder { margin-block: 10px 0; }
+.coordination-entry .external-time { display: inline-block; }
+.coordination-entry h4 + p { color: var(--ink); font-weight: 550; }
+.coordination-days { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.coordination-days .button { font-variant-numeric: tabular-nums; }
+.hc-form > .coordination-help { margin: 0; grid-column: 1 / -1; }
+.coordination-prefs .hc-checks label { padding-inline: 4px; }
 .visit-edit { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 16px; padding-block: 8px; }
 .hc-memo:empty, .memo-mark:empty, .memo-result:empty, .memo-versions:empty { display: none; }
 .hc-memo { display: grid; min-width: 0; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }

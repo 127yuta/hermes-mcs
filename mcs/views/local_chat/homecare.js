@@ -1701,133 +1701,6 @@ function filesCard(patientId, rows, current) {
 
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 
-async function patientPreferences(box, patientId, reload, current) {
-  const data = await api("hc/patient-preferences", {patient: patientId}).catch(() => null);
-  if (!current()) return;
-  if (!data) {box.replaceChildren(el("p", "患者の都合を読み込めませんでした。", "state-note")); return;}
-  const prefs = data.preferences;
-  const held = new Set((prefs.preferred_weekdays || "").split(",").filter(x => x !== "").map(Number));
-  const summary = [];
-  if (held.size) summary.push(`希望の曜日: ${[...held].sort().map(day => WEEKDAY_LABELS[day]).join("・")}`);
-  if (prefs.preferred_start || prefs.preferred_end) summary.push(`時間帯: ${prefs.preferred_start || ""}〜${prefs.preferred_end || ""}`);
-  if (prefs.avoid_note) summary.push(prefs.avoid_note);
-  const wrap = el("div");
-  wrap.append(el("p", summary.length ? summary.join("。") : "都合の登録はまだありません。希望に合わない予定は警告として出ます（強制はしません）。", "hc-quiet"));
-  const editButton = el("button", summary.length ? "変更する" : "登録する", "btn"); editButton.type = "button";
-  const form = el("form", null, "hc-form"); form.hidden = true;
-  const dayBoxes = WEEKDAY_LABELS.map((label, index) => {
-    const item = el("label", null, "hc-inline"), boxInput = el("input");
-    boxInput.type = "checkbox"; boxInput.checked = held.has(index);
-    item.append(boxInput, el("span", label));
-    return {boxInput, item, index};
-  });
-  const daysRow = el("div", null, "hc-inline", el("span", "希望の曜日: "), ...dayBoxes.map(entry => entry.item));
-  const startInput = el("input"); startInput.type = "time"; startInput.value = prefs.preferred_start || "";
-  const endInput = el("input"); endInput.type = "time"; endInput.value = prefs.preferred_end || "";
-  const noteInput = el("input"); noteInput.maxLength = 200; noteInput.value = prefs.avoid_note || ""; noteInput.placeholder = "避けたいこと・補足（200字まで）";
-  const save = el("button", "保存する", "btn primary"); save.type = "button";
-  const state = el("span", "", "hc-quiet");
-  save.onclick = async () => {
-    const days = dayBoxes.filter(entry => entry.boxInput.checked).map(entry => entry.index).join(",");
-    try {
-      await hcPost("patient-preferences.update", {patient: patientId, expected_version: prefs.version,
-        values: {preferred_weekdays: days, preferred_start: startInput.value, preferred_end: endInput.value, avoid_note: noteInput.value}});
-      await refreshAfterWrite(reload);
-    } catch (error) {state.textContent = error.message;}
-  };
-  form.append(daysRow, el("div", null, "hc-inline", el("span", "時間帯: "), startInput, el("span", "〜"), endInput), noteInput,
-             el("div", null, "hc-actions", save, state));
-  editButton.onclick = () => {form.hidden = !form.hidden;};
-  wrap.append(editButton, form);
-  box.replaceChildren(wrap);
-}
-
-async function patientExternalVisits(box, patientId, reload, current) {
-  const [data, organizations] = await Promise.all([
-    api("hc/external-visits", {patient: patientId}).catch(() => null),
-    api("hc/organizations", {}).catch(() => ({items: []}))]);
-  if (!current()) return;
-  if (!data) {box.replaceChildren(el("p", "他の事業所の訪問の予定を読み込めませんでした。", "state-note")); return;}
-  const orgNames = Object.fromEntries((organizations.items || []).map(org => [org.organization_id, org.name]));
-  const rows = [];
-  for (const item of data.items) {
-    const row = el("div", null, "hc-inline");
-    const rule = data.rules[item.rule] || item.rule;
-    const weekday = item.weekday != null && item.rule ? `（${WEEKDAY_LABELS[item.weekday]}）` : "";
-    row.append(el("span", `${data.kinds[item.kind] || item.kind}${item.from_facility ? "（施設の予定）" : ""}`),
-               el("span", `${orgNames[item.organization_id] || "事業所 未入力"}・${rule}${weekday}・${dayLabel(item.start_date)}から${item.end_date ? `${dayLabel(item.end_date)}まで` : ""}`, "hc-quiet"));
-    if (item.start_time) row.append(el("span", `${item.start_time}${item.end_time ? `〜${item.end_time}` : ""}`, "hc-quiet"));
-    if (item.note) row.append(el("span", item.note, "hc-quiet"));
-    if (item.kind === "house_call" && !item.from_facility) {
-      const join = el("button", "同行の訪問を予定する", "text-button"); join.type = "button";
-      join.onclick = async () => {
-        const dates = await api("hc/external-visit-occurrences", {id: item.external_id}).catch(() => null);
-        const day = prompt(`同行する往診の日（YYYY-MM-DD）。予定のある日: ${(dates?.dates || []).slice(0, 6).join("・")}`, (dates?.dates || [])[0] || "");
-        if (!day) return;
-        const staffNames = hc.staff.filter(s => s.active).map((s, i) => `${i + 1}: ${s.name}`).join("、");
-        const choice = prompt(`同行する職員（${staffNames}）`, "1");
-        const person = hc.staff.filter(s => s.active)[parseInt(choice, 10) - 1];
-        if (!person) return;
-        try {
-          await hcPost("pharmacy/external-visit.accompany", {id: item.external_id, date: day, staff_id: person.staff_id});
-          await refreshAfterWrite(reload);
-        } catch (error) {fail(error);}
-      };
-      row.append(join);
-    }
-    const end = el("button", "終わりにする", "text-button"); end.type = "button";
-    end.onclick = async () => {
-      const today = siteToday();
-      if (!confirm(`${data.kinds[item.kind] || item.kind}の予定を${dayLabel(today) || "今日"}で終わりにします。よろしいですか？`)) return;
-      try {
-        await hcPost("external-visit.update", {id: item.external_id, expected_version: item.version,
-          values: {...item, end_date: today}});
-        await refreshAfterWrite(reload);
-      } catch (error) {fail(error);}
-    };
-    row.append(end);
-    rows.push(row);
-  }
-  if (!rows.length) rows.push(el("p", "他の事業所の訪問の予定はまだありません。", "hc-quiet"));
-  box.replaceChildren(...rows);
-}
-
-function externalVisitForm(patientId, added) {
-  const KINDS = {house_call: "往診", nursing: "訪問看護", daycare: "デイサービス・ショートステイ", helper: "ヘルパー"};
-  const RULES = {"": "1回だけ", weekly: "毎週", biweekly: "隔週", monthly: "月1"};
-  const form = el("form", null, "hc-form");
-  const kind = el("select"); for (const [code, label] of Object.entries(KINDS)) {const node = el("option", label); node.value = code; kind.append(node);}
-  const org = el("select"); org.append(el("option", "事業所を選ぶ", null, {value: ""}));
-  api("hc/organizations", {}).then(data => {
-    for (const entry of data.items || []) {const node = el("option", entry.name); node.value = String(entry.organization_id); org.append(node);}
-  }).catch(() => {});
-  const rule = el("select"); for (const [code, label] of Object.entries(RULES)) {const node = el("option", label); node.value = code; rule.append(node);}
-  const weekday = el("select"); weekday.append(el("option", "曜日（繰り返しのとき）", null, {value: ""}));
-  WEEKDAY_LABELS.forEach((label, index) => {const node = el("option", label); node.value = String(index); weekday.append(node);});
-  const startDate = el("input"); startDate.type = "date"; startDate.setAttribute("aria-label", "開始日");
-  const endDate = el("input"); endDate.type = "date"; endDate.setAttribute("aria-label", "終了日");
-  const startTime = el("input"); startTime.type = "time"; startTime.setAttribute("aria-label", "開始");
-  const endTime = el("input"); endTime.type = "time"; endTime.setAttribute("aria-label", "終了");
-  const note = el("input"); note.maxLength = 200; note.placeholder = "メモ（200字まで）";
-  const save = el("button", "登録する", "btn primary"); save.type = "button";
-  const state = el("span", "", "hc-quiet");
-  save.onclick = async () => {
-    const values = {patient_id: patientId, kind: kind.value, rule: rule.value, start_date: startDate.value,
-                    end_date: endDate.value, start_time: startTime.value, end_time: endTime.value, note: note.value,
-                    organization_id: org.value ? parseInt(org.value, 10) : null};
-    if (rule.value && weekday.value !== "") values.weekday = parseInt(weekday.value, 10);
-    try {
-      await hcPost("external-visit.create", {values});
-      state.textContent = "";
-      await added();
-    } catch (error) {state.textContent = error.message;}
-  };
-  form.append(el("div", null, "hc-inline", kind, org, rule, weekday),
-              el("div", null, "hc-inline", startDate, el("span", "から"), endDate, el("span", "まで"), startTime, endTime),
-              note, el("div", null, "hc-actions", save, state));
-  return form;
-}
-
 // ---------- 台帳を編集 ----------
 // Keep every section mounted. Moving through the index must not discard a draft or request new data.
 function registerIndex(groups) {
@@ -1911,9 +1784,8 @@ function registerView(patientId, data, current) {
     reloadAbsences = reload;
     return patientAbsences(box, patientId, reload, () => current() && turn === periodRead, initial ? data : null, () => reloadVisits?.());
   }, {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)});
-  const preferences = registerSection("患者の都合", (box, reload) => patientPreferences(box, patientId, reload, current));
-  const externalVisits = registerSection("他の事業所の訪問", (box, reload) => patientExternalVisits(box, patientId, reload, current),
-    {label: "＋ 他の事業所の訪問を登録する", form: added => externalVisitForm(patientId, added)});
+  const preferences = preferenceSection(data.patient, current);
+  const externalVisits = externalVisitSection(data.patient, current, () => reloadVisits?.());
   const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.());
   const visits = registerSection("訪問", (box, reload) => {reloadVisits = withList(reload); return patientVisits(box, patientId, reloadVisits, current);},
     {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});

@@ -101,6 +101,12 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
   if (fields.length) details.append(kv(fields));
   if (description) details.append(el("p", description));
   details.append(...controls);
+  // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
+  details.addEventListener("focusin", event => {
+    const target = event.target;
+    if (target === details || details.scrollHeight <= details.clientHeight) return;
+    target.scrollIntoView({block: "nearest", inline: "nearest"});
+  });
   form.append(header, details);
   const input = reason && el("textarea");
   if (input) {

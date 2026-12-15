@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import homecare_registry
-from homecare_records import page, record_id as _id
-from homecare_store import transaction
+from homecare_records import InvalidFields, calendar_date, page, record_id as _id
+from homecare_store import Conflict, transaction
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
@@ -14,6 +14,7 @@ import pharmacy_count_exceptions as count_exceptions
 
 # Route handlers' dependencies, hoisted to module level; pharmacy_module stays function-local (circular).
 import homecare_external_visits as external
+import homecare_schedule
 import homecare_visits as visits
 import pharmacy_care_plans as care_plans
 import pharmacy_expected
@@ -277,22 +278,28 @@ def write(db, op, body, *, actor, registry=None):
 
 def _write_external_visit_accompany(db, body, op, ctx):
     actor = ctx.actor
-    # 往診同行の予定を1操作で作る。対象は患者の行だけ（施設の行は患者が特定できない）。
-    row = db.execute("SELECT * FROM external_visits WHERE external_id=?", (_id(body.get("id")),)).fetchone()
-    if row is None or not row["active"]:
-        raise ValueError("not_found")
-    if row["patient_id"] is None or row["kind"] != "house_call":
-        raise ValueError("invalid_fields")
     day = body.get("date")
-    dates = external.occurrences(dict(row), today=day)
-    if day not in dates and day != row["start_date"]:
-        raise ValueError("invalid_fields")
+    if not calendar_date(day):
+        raise InvalidFields(["date"])
     with transaction(db):
-        created = visits.create_tx(db, ctx.registry, {"patient_id": row["patient_id"], "visit_date": day,
-                                                  "kind": "pharmacy.physician_joint",
-                                                  "staff_id": body.get("staff_id"),
-                                                  "start_time": row["start_time"] or ""}, actor=actor)
-    return {"record": created}
+        row = external.get(db, _id(body.get("id")))
+        if row["patient_id"] is None or row["kind"] != "house_call":
+            raise InvalidFields(["id"])
+        patient_id = _id(body["patient"]) if "patient" in body else row["patient_id"]
+        if "expected_version" in body and (type(body["expected_version"]) is not int or
+                                           row["version"] != body["expected_version"]):
+            raise Conflict("version_conflict")
+        plan = external.preview(db, row, patient_id, day=day)
+        if not plan["days"]:
+            raise InvalidFields(["date"])
+        if "expected_day" in body and plan["days"][0] != body["expected_day"]:
+            raise Conflict("batch_stale")
+        created = visits.create_tx(db, ctx.registry, {"patient_id": patient_id, "visit_date": day,
+                                                      "kind": "pharmacy.physician_joint",
+                                                      "staff_id": body.get("staff_id"),
+                                                      "start_time": row["start_time"] or ""}, actor=actor)
+        warnings = homecare_schedule.planned_visit_warnings(db, ctx.registry, created)
+    return {"record": created, "warnings": warnings}
 
 
 def _write_building_confirm(db, body, op, ctx):

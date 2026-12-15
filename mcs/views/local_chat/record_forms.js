@@ -103,6 +103,7 @@ function preserveEditors(box, reload, name) {
   return true;
 }
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
+  "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
   absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
 
 
@@ -175,6 +176,7 @@ function recordIssueText(error, key, input, label) {
   if (key === "tailscale_login") return "空白を入れずに3〜254文字で入力してください。";
   if (key === "staff_id") return "担当する職員を選んでください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
+  if (input.type === "date" && ["end_date", "ended_on"].includes(key)) return `${label}は開始日以降の日付を選んでください。`;
   if (input.type === "date") return `${label}の年・月・日を確かめてください。`;
   if (input.type === "time") return `${label}の時刻と、開始・終了の順を確かめてください。`;
   if (input.tagName.toLowerCase() === "select") return `${label}を選んでください。`;
@@ -251,8 +253,9 @@ function recordProblems(form, spec, error, keypersons) {
   return problems;
 }
 
-const RECORD_CHECKS = {"keyperson-roles": "keyperson-role", qualifications: "qualification", attendees: "attendee"};
+const RECORD_CHECKS = {weekdays: "weekday", "keyperson-roles": "keyperson-role", qualifications: "qualification", attendees: "attendee"};
 function recordCheckOptions(type, held) {
+  if (type === "weekdays") return WEEKDAY_LABELS.map((day, i) => [String(i), day + "曜"]);
   if (type === "keyperson-roles") return Object.entries(KEYPERSON_ROLES);
   if (type === "attendees") {
     const members = hc.staff.filter(person => person.active || held.includes(person.staff_id));
@@ -277,7 +280,8 @@ function staffOptionLabel(person) {
 
 function field([key, label, type, option], value, form) {
   if (Object.hasOwn(RECORD_CHECKS, type)) {
-    const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
+    const set = el("fieldset", null, "hc-field hc-checks");
+    const held = type === "weekdays" ? (value || "").split(",") : value || [];
     set.name = key; set.append(el("legend", label));
     for (const [code, text] of recordCheckOptions(type, held)) {
       const box = el("input");
@@ -315,7 +319,8 @@ function formValues(form, spec, prefix = "") {
   for (const [key, , type] of spec) {
     if (Object.hasOwn(RECORD_CHECKS, type)) {
       const choices = [...form.querySelectorAll(`[name="${RECORD_CHECKS[type]}"]`)].filter(box => box.checked);
-      values[key] = choices.map(box => type === "attendees" ? Number(box.value) : box.value);
+      const selected = choices.map(box => type === "attendees" ? Number(box.value) : box.value);
+      values[key] = type === "weekdays" ? selected.join(",") : selected;
       continue;
     }
     const input = form.querySelector(`[name="${prefix}${key}"]`);
@@ -323,8 +328,13 @@ function formValues(form, spec, prefix = "") {
   }
   return values;
 }
+function recordWrite(kind, record, values, extra = {}, idField = null) {
+  if (!record) return {op: `${kind}.create`, body: {values, ...extra}};
+  return {op: `${kind}.update`, body: {id: record[idField || `${kind}_id`], values, expected_version: record.version}};
+}
+
 function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null,
-  prepare = null, onConflict = null, createLabel = "登録", createOp = `${kind}.create`, defaults = {}} = {}) {
+  prepare = null, onConflict = null, createLabel = "登録", defaults = {}, request = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const initial = record || defaults;
@@ -379,8 +389,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
         return;
       }
       save.textContent = "保存中…";
-      data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
-                     : await hcPost(createOp, {values, ...extra});
+      const write = request ? request(current, values, extra) : recordWrite(kind, current, values, extra, idField);
+      data = await hcPost(write.op, write.body);
     } catch (error) {
       lock(false); save.textContent = creating ? createLabel : "保存";
       saveFailed(error, save, message, creating);

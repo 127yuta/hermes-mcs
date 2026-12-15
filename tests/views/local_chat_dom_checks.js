@@ -1126,6 +1126,49 @@ async function checkBulkLinkReview() {
   run('hc.scope = "all"');
 }
 
+// Individual preferences and a shared end date must survive the form/confirmation boundary.
+async function checkCoordination() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previousFetch = sandbox.fetch, posted = [];
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {modules: [], qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
+  const patient = {name: "合成 例", patient_id: 7};
+  const initial = {patient_id: 7, preferred_weekdays: "0,4", preferred_start: "10:00", preferred_end: "12:00", avoid_note: "", version: 5};
+  const form = run("preferenceForm")(initial, () => {});
+  const days = form.querySelectorAll('[name="weekday"]');
+  assert.equal(days.length, 7);
+  assert.deepEqual(days.map(item => item.checked), [true, false, false, false, true, false, false]);
+  days[1].checked = true; days[4].checked = false;
+  sandbox.fetch = async (url, options) => {
+    const body = JSON.parse(options.body);
+    posted.push({url, body});
+    return reply({done: true, record: {...initial, ...body.values, version: 6}});
+  };
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(posted, [{url: "api/hc/patient-preferences.update", body: {
+    patient: 7, expected_version: 5, actor: 1, values: {preferred_weekdays: "0,1", preferred_start: "10:00", preferred_end: "12:00", avoid_note: ""},
+  }}]);
+  sandbox.fetch = previousFetch;
+  const row = {external_id: 8, kind: "house_call", start_date: "2099-02-01", start_time: "10:10",
+    facility_name: "合成施設", facility_id: 9, from_facility: true, version: 3};
+  const shared = run("externalEnd")(patient, row, "往診", "合成医院", true);
+  assert.match(shared.review.title, /施設共通/);
+  assert.match(shared.review.fields[1][1], /合成施設.*施設ID 9/);
+  assert.match(shared.review.description, /ほかの入居者/);
+  assert.deepEqual(JSON.parse(JSON.stringify(shared.body(shared.review.collect()))), {
+    id: 8, patient: 7, expected_version: 3, values: {active: 0},
+  });
+  const personal = {...row, patient_id: 7, facility_id: null, from_facility: false, facility_name: ""};
+  const make = run("externalEntry");
+  const entry = make(patient, personal, {kinds: {house_call: "往診"}}, [], () => {}, () => {});
+  assert.equal(Boolean(button(entry, "同行の訪問を予定する")), false, "no accompanying visits without an enabled module");
+  run('hc.meta.modules = [{name:"pharmacy"}]');
+  const facility = make(patient, row, {kinds: {house_call: "往診"}}, [], () => {}, () => {});
+  assert.equal(Boolean(button(facility, "同行の訪問を予定する")), false);
+  assert.ok(button(facility, "施設共通の予定を取り下げる"));
+  assert.equal(Boolean(button(make(patient, personal, {kinds: {house_call: "往診"}}, [], () => {}, () => {}), "同行の訪問を予定する")),
+    run("Boolean(hc.modules.pharmacy)"));
+}
+
 // ---------- Absences: bulk cancel preview and result, undo of a batch, and the same-address candidate card ----------
 async function checkAbsenceCancelAndUndo() {
   const run = code => vm.runInContext(code, sandbox);
@@ -3123,7 +3166,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}

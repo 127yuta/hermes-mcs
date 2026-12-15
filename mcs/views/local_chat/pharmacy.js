@@ -579,6 +579,7 @@ async function countExceptionBlock(patientId, reload, current) {
 }
 
 hc.modules.pharmacy = {
+  accompany: "pharmacy/external-visit.accompany",
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
     const previsit = registerSection("訪問前の1枚", async (box, reload) => {

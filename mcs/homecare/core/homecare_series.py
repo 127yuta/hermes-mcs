@@ -194,7 +194,8 @@ def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days
     return [d for d in dates if d >= today and d not in excluded]
 
 
-def _review_days(db, patient_id, dates):
+def review_days(db, patient_id, dates):
+    """Show and pin same-day visits and absence periods for proposed additions to a patient's schedule."""
     existing = visits.for_dates(db, patient_id, dates)
     absences = homecare_absences.for_patient(db, patient_id)
 
@@ -232,7 +233,7 @@ def preview(db, registry, patient_id, params):
                        "end_date": params.get("end_date")})
     dates = _generation_dates(db, registry, rule, today, series_id=series_id)
     return {"today": today, "version": rule["version"] if series_id is not None else None,
-            "days": _review_days(db, patient_id, dates)}
+            "days": review_days(db, patient_id, dates)}
 
 
 def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=True, expected_digest=None):
@@ -278,7 +279,7 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None, expected_v
     if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
         raise Conflict("version_conflict")
     days = _generation_dates(db, registry, row, visits.site_today(), series_id=series_id, horizon_days=horizon_days)
-    if expected_days is not None and expected_days != _review_days(db, row["patient_id"], days):
+    if expected_days is not None and expected_days != review_days(db, row["patient_id"], days):
         raise Conflict("batch_stale")
     operations = [{"op": "create", "values": {"patient_id": row["patient_id"], "kind": row["kind"],
                                               "staff_id": row["staff_id"], "visit_date": day,

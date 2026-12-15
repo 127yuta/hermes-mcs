@@ -64,6 +64,59 @@ def test_facility_rows_default_to_residents_with_individual_exception(world):
     assert len(rows) == 1 and not rows[0].get("from_facility")
 
 
+@pytest.mark.parametrize("invalid,field", [
+    ({"start_date": "2026-02-29"}, "start_date"), ({"end_date": "2026-02-31"}, "end_date"),
+    ({"start_time": "26:15"}, "start_time"), ({"start_time": "15:00", "end_time": "14:00"}, "end_time"),
+    ({"end_time": "15:60"}, "end_time"), ({"rule": "weekly", "weekday": True}, "weekday"),
+])
+def test_off_schedule_data_is_rejected_before_insert(world, invalid, field):
+    db, actor, pid = world
+    values = {"patient_id": pid, "kind": "house_call", "start_date": "2026-02-28"}
+    with pytest.raises(homecare_records.InvalidFields) as exc, homecare_store.transaction(db):
+        external.create_tx(db, {**values, **invalid}, actor=actor)
+    assert field in exc.value.fields
+    assert not external.of_patient(db, pid)
+
+
+def test_occurrence_preview_keeps_the_patient_and_month_end(world, monkeypatch):
+    db, actor, pid = world
+    monkeypatch.setattr(visits, "site_today", lambda: "2028-02-01")
+    with homecare_store.transaction(db):
+        row = external.create_tx(db, {"patient_id": pid, "kind": "house_call", "start_date": "2028-01-31",
+                                      "rule": "monthly", "weekday": 0, "end_date": "2028-04-30"}, actor=actor)
+    assert external.preview(db, row, pid)["dates"] == ["2028-02-29", "2028-03-31"]
+    assert not external.preview(db, row, pid, day="2028-03-29")["days"]
+    assert external.preview(db, row, pid, day="2028-04-30")["dates"] == ["2028-04-30"]
+    with pytest.raises(homecare_records.InvalidFields):
+        external.preview(db, row, pid, day="2028-02-30")
+    with pytest.raises(ValueError, match="not_found"):
+        external.preview(db, row, pid + 1)
+
+
+def test_shared_occurrence_follows_residency_through_the_last_day(world, monkeypatch):
+    db, actor, pid = world
+    import homecare_facilities as facilities
+    fid = facilities.create_facility(db, {"name": "合成施設", "address": "合成市2"}, actor=actor)["facility_id"]
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (pid, fid, "2027-02-01", "2027-02-28"))
+    with homecare_store.transaction(db):
+        row = external.create_tx(db, {"facility_id": fid, "kind": "helper", "start_date": "2027-03-02"}, actor=actor)
+    monkeypatch.setattr(visits, "site_today", lambda: "2027-01-31")
+    assert not external.of_patient(db, pid)
+    monkeypatch.setattr(visits, "site_today", lambda: "2027-02-28")
+    shared, = external.of_patient(db, pid)
+    assert shared["from_facility"] and shared["facility_name"] == "合成施設"
+    with pytest.raises(homecare_records.InvalidFields), homecare_store.transaction(db):
+        external.update_tx(db, row["external_id"], {"patient_id": pid, "facility_id": None},
+                           expected_version=row["version"], actor=actor, context_patient=pid)
+    monkeypatch.setattr(visits, "site_today", lambda: "2027-03-01")
+    assert not external.of_patient(db, pid)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"), homecare_store.transaction(db):
+        external.update_tx(db, row["external_id"], {"active": 0},
+                           expected_version=row["version"], actor=actor, context_patient=pid)
+    assert external.get(db, row["external_id"])["active"]
+
+
 def test_update_keeps_done_visits(world):
     db, actor, pid = world
     with homecare_store.transaction(db):

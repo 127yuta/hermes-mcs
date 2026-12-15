@@ -41,3 +41,35 @@ def test_accompany_creates_joint_visit(world):
         pharmacy_api.write(db, "external-visit.accompany",
                          {"id": row["external_id"], "date": "2026-01-16", "staff_id": actor},
                          actor=actor, registry=REGISTRY)
+
+
+def test_accompany_only_adds_the_reviewed_visit_on_a_day_in_the_rule(world):
+    import pharmacy_api
+    db, actor, pid = world
+    with homecare_store.transaction(db):
+        row = external.create_tx(db, {"patient_id": pid, "kind": "house_call", "rule": "weekly", "weekday": 3,
+                                      "start_date": "2026-01-07", "start_time": "14:00"}, actor=actor)
+    day = "2026-01-08"
+    review = external.preview(db, row, pid, day=day)
+    request = {"id": row["external_id"], "patient": pid, "date": day, "staff_id": actor,
+               "expected_version": row["version"], "expected_day": review["days"][0]}
+
+    def add(**changes):
+        return pharmacy_api.write(db, "external-visit.accompany", {**request, **changes}, actor=actor, registry=REGISTRY)
+
+    for invalid in ["2026-01-07", "2026-02-29", None]:
+        with pytest.raises(homecare_records.InvalidFields, match="invalid_fields"):
+            add(date=invalid)
+    with pytest.raises(ValueError, match="not_found"):
+        add(patient=pid + 1)
+    assert add()["record"]["visit_date"] == day
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        add()
+    second = external.preview(db, row, pid, day=day)["days"][0]
+    assert second["existing"] == 1
+    with homecare_store.transaction(db):
+        external.update_tx(db, row["external_id"], {"start_time": "14:30"}, expected_version=row["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        add(expected_day=second)
+    assert db.execute("SELECT start_time FROM visits").fetchall()[0][0] == "14:00"
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 1
