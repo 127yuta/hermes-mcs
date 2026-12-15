@@ -1,6 +1,7 @@
 """Retention of regenerable analysis artifacts: dead (invalidated or rotated
 generation) AND proven-replaced rows age out; everything else is kept.
 Synthetic rows in temporary ledgers only."""
+import json
 import time
 
 import history_retention
@@ -142,4 +143,45 @@ def test_stateful_kinds_are_not_covered(tmp_path):
     history_retention.prune_history(db.db)
     for kind in ("semantic_facts", "semantic_summary", "semantic_candidate", "patient_context_v1"):
         assert len(_ids(db, kind)) == 2
+    db.close()
+
+
+def _scan_snapshot_for(artifact_id, occurrence_sig):
+    return {
+        "version": 1,
+        "source_binding": "a" * 64,
+        "source_sig": "b" * 64,
+        "occurrence_sig": occurrence_sig,
+        "summary_sig": "d" * 64,
+        "summary_chars": 10,
+        "summaries": [{"kind": "extract_llm", "artifact_id": artifact_id}],
+        "body_chars": 100,
+    }
+
+
+def test_scan_snapshot_referenced_extract_llm_survives_until_scan_completes(tmp_path):
+    """Retention must not destroy the physical input an unfinished paid scan can still restore."""
+    db = _ledger(tmp_path)
+    old = _row(db, "extract_llm", message=20, meta={**CUR, "invalidated": True})
+    _row(db, "extract_llm", message=20, meta=CUR, age_days=5)
+    snapshot = _scan_snapshot_for(old, "c" * 64)
+    db.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=20,
+                    meta={"route": "patient_context", "unit_key": "scan:20",
+                          "scan_snapshot": snapshot})
+    db.db.commit()
+    history_retention.prune_history(db.db)
+    assert old in _ids(db, "extract_llm")
+
+    from patient_context_plan import source_digest
+    occurrence = {"synthetic": "completion"}
+    complete_sig = source_digest(occurrence)
+    db.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.scan_snapshot.occurrence_sig',?) "
+        "WHERE kind='cloud_usage_reserve'", (complete_sig,))
+    db.artifact_add("patient_context_scan_v1", json.dumps({"complete": 1}), project_id=1,
+                    meta={"inference_engine_version": "1.0", "source_key": 20,
+                          "source_sig": snapshot["source_sig"], "source_occurrence": occurrence})
+    db.db.commit()
+    history_retention.prune_history(db.db)
+    assert old not in _ids(db, "extract_llm")
     db.close()

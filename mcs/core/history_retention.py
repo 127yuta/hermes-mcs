@@ -108,6 +108,66 @@ def _prune_semantic_usage(con, cutoff):
         last_id = rows[-1][0]
 
 
+def _scan_snapshot_held_ids(con, rows):
+    """Artifact ids in this deletion batch still referenced by an unfinished scan snapshot."""
+    import patient_context_scan_snapshot
+
+    groups = {}
+    held = set()
+    for artifact_id, kind, pid, mid in rows:
+        if kind != "extract_llm":
+            continue
+        if type(pid) is not int or pid <= 0:
+            row = (con.execute("SELECT project_id FROM messages WHERE message_id=?", (mid,)).fetchone()
+                   if type(mid) is int else None)
+            pid = row[0] if row is not None else None
+        if type(pid) is not int or pid <= 0 or type(mid) is not int or mid <= 0:
+            held.add(artifact_id)
+            continue
+        groups.setdefault((pid, mid), []).append(artifact_id)
+    for (pid, mid), artifact_ids in groups.items():
+        refs = patient_context_scan_snapshot.active_summary_artifact_ids(con, pid, mid)
+        if refs is None:
+            held.update(artifact_ids)
+        else:
+            held.update(set(artifact_ids) & refs)
+    return held
+
+
+def _analysis_retention_pred():
+    invalidated = ("CASE WHEN json_valid(meta) THEN "
+                   "json_extract(meta,'$.invalidated') IS 1 ELSE 0 END")
+    superseded = ("EXISTS(SELECT 1 FROM artifacts newer WHERE newer.kind=artifacts.kind "
+                  "AND newer.project_id IS artifacts.project_id "
+                  "AND newer.message_id IS artifacts.message_id "
+                  "AND newer.artifact_id > artifacts.artifact_id AND "
+                  + _replacement_identity_sql() + ")")
+    return ("kind IN (" + ",".join("?" for _ in ANALYSIS_ARTIFACT_KINDS) + ") AND created_at < ? AND ("
+            + invalidated + " OR NOT " + current_meta_pred("meta") + ") AND " + superseded)
+
+
+def _prune_analysis_artifacts(con, cutoff):
+    """Delete dead, replaced analysis artifacts except inputs an unfinished scan can still restore."""
+    total, last_id = 0, 0
+    pred = _analysis_retention_pred()
+    while True:
+        with con:
+            if not con.in_transaction:
+                con.execute("BEGIN IMMEDIATE")
+            rows = con.execute(
+                "SELECT artifact_id,kind,project_id,message_id FROM artifacts WHERE " + pred
+                + " AND artifact_id>? ORDER BY artifact_id LIMIT ?",
+                (*ANALYSIS_ARTIFACT_KINDS, cutoff, last_id, RETENTION_BATCH)).fetchall()
+            held = _scan_snapshot_held_ids(con, rows)
+            for artifact_id, _kind, _pid, _mid in rows:
+                if artifact_id in held:
+                    continue
+                total += con.execute("DELETE FROM artifacts WHERE artifact_id=?", (artifact_id,)).rowcount
+        if len(rows) < RETENTION_BATCH:
+            return total
+        last_id = rows[-1][0]
+
+
 def _source_repair_cloud_pins(con, rows):
     """Pin only this deletion batch's source-repair receipts and ambiguous patient scopes.
 
@@ -623,20 +683,9 @@ def prune_history(con, now: float | None = None) -> dict:
             "WHERE prev.kind='patient_rollup' AND prev.project_id=artifacts.project_id AND NOT "
             + current_meta_pred("prev.meta") + ")",
             (now - ROLLUP_HISTORY_KEEP_S,))
-        invalidated = ("CASE WHEN json_valid(meta) THEN "
-                       "json_extract(meta,'$.invalidated') IS 1 ELSE 0 END")
-        superseded = ("EXISTS(SELECT 1 FROM artifacts newer WHERE newer.kind=artifacts.kind "
-                      "AND newer.project_id IS artifacts.project_id "
-                      "AND newer.message_id IS artifacts.message_id "
-                      "AND newer.artifact_id > artifacts.artifact_id AND "
-                      + _replacement_identity_sql() + ")")
         # dead when the capture path invalidated it or its inference generation
         # rotated, and proven replaced once a newer row of the same kind, scope
         # and logical unit exists — both conditions together, so a message whose
         # reprocessing is still queued keeps its only extraction state
-        out["analysis_artifacts"] = _delete_batched(
-            con, "artifacts",
-            "kind IN (" + ",".join("?" for _ in ANALYSIS_ARTIFACT_KINDS) + ") AND created_at < ? AND ("
-            + invalidated + " OR NOT " + current_meta_pred("meta") + ") AND " + superseded,
-            (*ANALYSIS_ARTIFACT_KINDS, now - ANALYSIS_ARTIFACT_KEEP_S))
+        out["analysis_artifacts"] = _prune_analysis_artifacts(con, now - ANALYSIS_ARTIFACT_KEEP_S)
     return out
