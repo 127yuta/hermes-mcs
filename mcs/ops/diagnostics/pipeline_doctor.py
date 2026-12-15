@@ -8,12 +8,13 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import time
 from types import SimpleNamespace
 
 import backlog_health
 import cloud_backlog_codes
-from cli_args import JapaneseArgumentParser
+from cli_args import JapaneseArgumentParser, print_guidance
 import cloud_send_admission
 import mcs_queries
 import mcs_util
@@ -39,25 +40,6 @@ LABELS = {"cloud_llm": "クラウドLLM", "local_llm": "ローカルLLM", "jev":
 # "degraded" is work that is done in the window but fails more often than it succeeds.
 VERDICTS = {"progressing": "進んでいる", "drained": "残りなし", "stalled": "停滞", "degraded": "失敗が多い",
             "unknown": "未確定", "disabled": "設定で停止中"}
-# The cloud route's unintended stops, as backlog_health.cloud_route_state names them.
-_CLOUD_STOPS = frozenset({"auth_error", "payment_required", "account_suspected", "pricing_unverified",
-                          "circuit_open", "restore_paused", "no_api_key"})
-REASONS = frozenset({
-    "remaining_decreased", "nothing_left", "no_completions", "not_decreasing", "completions_only",
-    "too_few_observations", "no_activity", "remaining_not_counted", "outputs_written", "outputs_failing",
-    "retry_waiting_only", "sends_succeeding", "sends_failing", "no_sends",
-    "cloud_off", "cloud_paused", "semantic_off", "context_off", "config_unreadable", "config_invalid",
-    "read_deadline", "read_limit", "read_failed", "log_unavailable", "log_window_truncated",
-    *_CLOUD_STOPS,
-})
-_CLOUD_MODEL_PREFIXES = ("claude-", "gpt-")
-# The fixed codes a context pass record may carry (cloud_backlog_codes._context_pass_observation); any
-# other value in the log is reported as "unclassified", so no free text reaches the report.
-_PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.REFUSAL_CODES
-# "error": a pass that ended in an exception (a busy database) and is retried in seconds; it saved nothing,
-# so it is counted with the passes that did no work, never as a failure
-_PASS_STATUSES = frozenset({"complete", "deferred", "source_changed", "error"})
-TOP_CODES = 3
 # A context worker that logged no pass for this long has stopped: it is above the longest gap a working
 # one leaves. Between two passes a local lane runs at most one context pass (900 s), one extraction batch
 # (900 s), one semantic turn (a 150 s lock wait, a start window of 300 s for a Jev-only drain or 600 s for
@@ -67,6 +49,52 @@ TOP_CODES = 3
 # pass deadline (900 s) plus its longest wait (60 s). A lane waiting to save a carried result logs no pass
 # meanwhile.
 SILENT_S = 4800
+
+# Pair each allowed code with an explanation based only on the observations behind its verdict.
+_REASON_TEXT = {
+    "remaining_decreased": "完了記録があり、残りが減りました。",
+    "nothing_left": "診断対象に残っている処理はありません。",
+    "no_completions": "この期間に完了記録がありません。",
+    "not_decreasing": "完了記録はありますが、残りは減っていません。",
+    "completions_only": "完了を確認しました。残りの件数は比較できません。",
+    "too_few_observations": "残りの件数を比較できるだけの記録がありません。",
+    "no_activity": f"患者コンテキストを作る処理を直近{SILENT_S // 60}分の記録で確認できません。",
+    "remaining_not_counted": "作成結果がなく、残りも数えていないため進み具合を判断できません。",
+    "outputs_written": "患者コンテキストの保存を確認しました。",
+    "outputs_failing": "患者コンテキストの保存件数より失敗回数が多くなっています。",
+    "retry_waiting_only": "残りはすべて再試行を待っています。",
+    "sends_succeeding": "送信の成功を確認しました。",
+    "sends_failing": "送信の成功件数より失敗件数が多くなっています。",
+    "no_sends": "送信結果の記録がなく、処理が残っているかは分かりません。",
+    "cloud_off": "外部AIへの送信を無効にしています。",
+    "cloud_paused": "外部AIへの送信を一時停止しています。",
+    "semantic_off": "現在の設定では意味解析や点検の実行対象がありません。",
+    "context_off": "患者コンテキストの作成を無効にしています。",
+    "config_unreadable": "設定を読み取れません。mcs setup check で確認してください。",
+    "config_invalid": "設定に誤りがあります。mcs setup check で確認してください。",
+    "read_deadline": "診断時間の上限に達しました。調べる期間を短くして再度確認してください。",
+    "read_limit": "読み取り件数の上限に達しました。調べる期間を短くして再度確認してください。",
+    "read_failed": "診断に必要な記録を読み取れませんでした。",
+    "log_unavailable": "処理のログを読み取れませんでした。",
+    "log_window_truncated": "判定に必要な期間のログがそろっていません。",
+    "auth_error": "外部AIの認証に失敗しました。登録したキーを確認してください。",
+    "payment_required": "外部AIの支払い条件を確認してください。",
+    "account_suspected": "外部AIのアカウントが停止中の可能性があります。",
+    "pricing_unverified": "外部AIの料金または使用量を確認できません。",
+    "circuit_open": "失敗が続いたため一時停止しています。",
+    "restore_paused": "復元後の重複送信を防ぐため停止しています。利用先の明細を確認してください。",
+    "no_api_key": "外部AIのAPIキーを取得できません。登録状況を確認してください。",
+}
+REASONS = frozenset(_REASON_TEXT)
+_ATTENTION = ("stalled", "degraded", "unknown")
+_CLOUD_MODEL_PREFIXES = ("claude-", "gpt-")
+# The fixed codes a context pass record may carry (cloud_backlog_codes._context_pass_observation); any
+# other value in the log is reported as "unclassified", so no free text reaches the report.
+_PASS_CODES = cloud_backlog_codes._CONTEXT_PASS_REASONS | cloud_send_admission.REFUSAL_CODES
+# "error": a pass that ended in an exception (a busy database) and is retried in seconds; it saved nothing,
+# so it is counted with the passes that did no work, never as a failure
+_PASS_STATUSES = frozenset({"complete", "deferred", "source_changed", "error"})
+TOP_CODES = 3
 
 
 class _Stopped(Exception):
@@ -473,27 +501,54 @@ def diagnose(home, window_min, cfg, *, now=None, clock=time.monotonic, seconds=R
             sql_deadline.release(db)
             db.close()
     verdicts = {row["verdict"] for row in pipelines.values()}
-    overall = next((verdict for verdict in ("stalled", "degraded", "unknown") if verdict in verdicts), "ok")
+    overall = next((verdict for verdict in _ATTENTION if verdict in verdicts), "ok")
     return {"window_min": window_min, "overall": overall, "pipelines": pipelines}
 
 
-def _lines(report):
-    yield f"処理の進み具合（直近{report['window_min']:g}分、読取り専用。件数と理由コードのみ）"
-    for name, row in report["pipelines"].items():
-        parts = [f"{LABELS[name]}: {VERDICTS[row['verdict']]}（{row['reason']}）"]
-        if row["observations"]:
-            parts.append(f"残り {row['remaining_first']}→{row['remaining_last']}件（観測{row['observations']}回）")
+_PRIORITY = (*_ATTENTION, "progressing", "drained", "disabled")
+_OVERALL = {
+    "ok": "設定で止めたものを除き、すべて進んでいるか、残りがありません",
+    "stalled": "停滞している処理があります",
+    "degraded": "失敗の多い処理があります",
+    "unknown": "確かめられない処理があります（正常とは扱いません）",
+}
+
+
+def _lines(report, *, terminal=False):
+    yield f"処理の進み具合（直近{report['window_min']:g}分、読取り専用）"
+    yield "総合: " + _OVERALL[report["overall"]]
+    for name, row in sorted(report["pipelines"].items(), key=lambda item: _PRIORITY.index(item[1]["verdict"])):
+        verdict, reason = row["verdict"], row["reason"]
+        yield f"  {LABELS[name]}: {VERDICTS[verdict]}（{reason}）"
+        yield "    " + _REASON_TEXT[reason]
+        counts = []
+        # A Jev sample counts due work only. The current queue also excludes paused and
+        # out-of-scope jobs that an earlier observation may have included.
+        if name == "jev" and row["observations"]:
+            if row["observations"] > 1:
+                counts.append(f"初回の記録{row['remaining_first']}件")
+            counts.append(f"現在の実行対象{row['remaining_last']}件（再試行待ちを除く）")
+        elif row["observations"] == 1:
+            counts.append(f"残り{row['remaining_last']}件（観測1回）")
+        elif row["observations"]:
+            counts.append(f"残り {row['remaining_first']}→{row['remaining_last']}件（観測{row['observations']}回）")
         if row["completions"] is not None:
-            parts.append(f"完了{row['completions']}件")
+            counts.append(f"完了{row['completions']}件")
         if row["failures"] is not None:
-            parts.append(f"失敗{row['failures']}件")
+            counts.append(f"失敗{row['failures']}件")
+        if counts:
+            yield "    " + "、".join(counts)
         if row["codes"]:
-            parts.append("作業しなかった回の理由 " + "・".join(f"{code} {count}回" for code, count in row["codes"]))
-        yield "  " + "、".join(parts)
-    yield {"ok": "総合: 設定で止めたものを除き、すべて進んでいるか、残りがありません",
-           "stalled": "総合: 停滞している処理があります",
-           "degraded": "総合: 失敗の多い処理があります",
-           "unknown": "総合: 確かめられない処理があります（正常とは扱いません）"}[report["overall"]]
+            title = "    作業しなかった回の理由"
+            if terminal:
+                yield title
+                for code, count in row["codes"]:
+                    yield f"{count}回  {code}"
+            else:
+                yield title + " " + "・".join(f"{code} {count}回" for code, count in row["codes"])
+    if report["overall"] != "ok":
+        yield "調べる期間を分単位で変える例"
+        yield "  mcs doctor pipelines --window-min 30"
 
 
 def _window(value):
@@ -522,6 +577,6 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
     else:
-        print("\n".join(_lines(report)))
+        print_guidance("\n".join(_lines(report, terminal=sys.stdout.isatty())))
     return 0 if report["overall"] == "ok" else 1
 

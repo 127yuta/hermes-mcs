@@ -100,12 +100,21 @@ def test_default_doctor_checks_no_services_secrets_or_network(local_config, monk
     assert "synthetic-private-id" not in out
 
 
+@pytest.mark.parametrize("held, label", [(None, "状態を確認できません"), (False, "なし"),
+                                          (True, "収集のみ継続し、配送は保留しています")])
+def test_delivery_hold_does_not_confuse_unchecked_with_released(held, label, capsys):
+    setup_doctor._show_delivery({"state": "started", "reason": "worker_started",
+                                 "restore_delivery_held": held}, {})
+    assert f"復元後の保留: {label}" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("explicit", [False, True])
 def test_data_probe_reaches_restore_diagnosis_only_when_requested(
         local_config, monkeypatch, capsys, explicit):
     import card_worker_status
     probes = []
-    def diagnose(root, cfg, *, probe_data=False):
+    def diagnose(root, cfg, *, probe_data=False, repair=True):
+        assert repair is False
         probes.append(probe_data)
         return {"state": "unknown", "reason": "worker_start_unverified",
                 "restore_delivery_held": False if probe_data else None,
@@ -178,6 +187,11 @@ def test_service_probe_excludes_arbitrary_diagnostic_text(local_config, monkeypa
     captured = capsys.readouterr()
     if output != "text":
         assert json.loads(captured.out)["checks"]["services"]["status"] == "blocked"
+    else:
+        assert "要修正: 常駐処理（問題1件）" in captured.out.splitlines()[1]
+        assert "mcs doctor --probe data" in captured.out
+        assert "mcs doctor --probe services" not in captured.out
+        assert "未確認 （問題0件" not in captured.out
     assert "synthetic-secret/body/123456" not in captured.out + captured.err
 
 
