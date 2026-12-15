@@ -22,7 +22,7 @@ db = ledger_fixture(name="db")
 def _resident(monkeypatch, passes, waits, limits, drains=None, progressed=False, windows=None):
     """Run main() over the given extraction results; record each semantic slot's lock wait
     (and, given ``drains``, whether the slot was an idle drain; given ``windows``,
-    whether each extraction turn was narrowed to recent arrivals)."""
+    whether each extraction turn was normal, oldest-first or narrowed to recent arrivals)."""
     for module in (extract_llm, extract_llm_context, extract_llm_prepare, extract_llm_provider,
                    extract_llm_qc, extract_llm_resident, extract_llm_runner,
                    extract_llm_selection, extract_llm_store):
@@ -41,7 +41,8 @@ def _resident(monkeypatch, passes, waits, limits, drains=None, progressed=False,
             raise KeyboardInterrupt("synthetic stop")
         limits.append(k["limit"])
         if windows is not None:
-            windows.append(k.get("approved_fill"))
+            windows.append("oldest" if k.get("oldest_first")
+                           else "windowed" if k.get("approved_fill") else "normal")
         return passes.pop(0)
 
     def background(ledger, stop, wait_s, *, idle_drain=False):
@@ -153,8 +154,23 @@ def test_a_recent_only_turn_that_selects_nothing_does_not_drain(monkeypatch):
     _resident(monkeypatch, passes, waits, limits, drains, progressed=True, windows=windows)
     with pytest.raises(KeyboardInterrupt):
         extract_llm.main()
-    assert windows == [False, True]   # the second turn is the recent-only one
+    assert windows == ["normal", "windowed"]   # the second turn is the recent-only one
     assert drains == [False, False]
     # an early return that reports no selection is not an idle turn either
     assert not extract_llm_resident._extraction_idle({"done": 0, "failed": 0, "left": 0})
     assert not extract_llm_resident._extraction_idle({"done": 0, "failed": 0, "selected": None})
+
+
+def test_an_oldest_turn_inside_the_semantic_first_window_still_drains(monkeypatch):
+    """Semantic progress keeps extending the semantic-first window, so the lane
+    never returns to a normal turn; its unnarrowed oldest turn that selects
+    nothing must still drain, while the windowed turns between do not."""
+    empty = {"done": 0, "failed": 0, "left": 5, "selected": 0}
+    passes = [{"done": 1, "failed": 0, "left": 5, "selected": 1}] + [dict(empty) for _ in range(8)]
+    limits, waits, drains, windows = [], [], [], []
+    _resident(monkeypatch, passes, waits, limits, drains, progressed=True, windows=windows)
+    with pytest.raises(KeyboardInterrupt):
+        extract_llm.main()
+    assert windows[0] == "normal" and "normal" not in windows[1:]
+    assert "oldest" in windows and "windowed" in windows
+    assert drains == [False] + [kind == "oldest" for kind in windows[1:]]

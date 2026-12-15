@@ -92,9 +92,10 @@ _JEV_DRAIN_MAX_JOBS = 8
 _JEV_DRAIN_BUDGET_S = 300.0
 # The daytime night lane has no local work: an empty drain waits this long.
 _JEV_DRAIN_IDLE_S = 60.0
-# A semantic pass after an unnarrowed extraction turn that found nothing to
-# extract is a bounded drain as well: up to this many jobs, started within this budget,
-# so reprocessing backlog uses the idle lane instead of one job per turn.
+# A semantic pass after an extraction turn not narrowed to the arrival window
+# (normal or oldest) that found nothing to extract is a bounded drain as well:
+# up to this many jobs, started within this budget, so reprocessing backlog
+# uses the idle lane instead of one job per turn.
 _IDLE_SEMANTIC_MAX_JOBS = 8
 _IDLE_SEMANTIC_BUDGET_S = 600.0
 
@@ -1073,14 +1074,15 @@ def _main() -> int:
                         # Work with a local-model stage keeps one job per extraction.
                         # A pass that committed rows with more left, or finished
                         # patient context, goes straight back to that work: no
-                        # long lock wait for semantic work. An unnarrowed ("normal")
-                        # turn that found nothing to extract and finished no patient
-                        # context drains several semantic jobs instead; a windowed
+                        # long lock wait for semantic work. A turn not narrowed to
+                        # the arrival window (normal or oldest) that found nothing to
+                        # extract and finished no patient context drains several
+                        # semantic jobs instead; a windowed (recent_only/approved)
                         # turn selecting nothing says nothing of the wider queue.
                         sem, ran_semantic = semantic_pass(
                             _RESIDENT_WRITE_WAIT_S if context_done or _extraction_left(r, pass_limit)
                             else _SEMANTIC_LOCK_WAIT_S,
-                            idle_drain=(turn == "normal" and not context_done
+                            idle_drain=(window is None and not context_done
                                         and _extraction_idle(r)))
                         if sem.get("run_lock_lost") in ("held", "updated"):
                             # an updater ran mid-transport: exit so launchd /
