@@ -343,6 +343,11 @@ def test_transaction_inner_writes_fail_before_writing_outside_a_transaction(db):
     ("合成ホーム２", "　", ("101", "202")),
     ("合成ホーム2", "-", ("２３１", "２３２")),
     ("合成ホーム２", " ", ("1-01", "1-02")),
+    ("合成施設", "-", ("1-01", "1-02")),
+    ("合成施設２", "-", ("1-01", "1-02")),
+    ("合成施設", "・", ("１-０１号室", "１-０２号室")),
+    ("合成施設-2", " ", ("101", "102")),
+    ("合成施設２", " ", ("1-01A", "1-02B")),
 ])
 def test_candidate_rooms_keep_digits_on_the_correct_side_of_the_separator(db, name, separator, rooms):
     actor = _actor(db)
