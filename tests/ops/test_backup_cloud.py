@@ -82,7 +82,7 @@ class _S3Stub(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(body[:-1] if self.state.get("truncate") else body)
 
 
 def _hmac(key: bytes, value: str) -> bytes:
@@ -248,6 +248,17 @@ def test_download_writes_new_private_bounded_file(cloud_stub):
     assert result["sha256"] == hashlib.sha256(bundle.read_bytes()).hexdigest()
     assert target.read_bytes() == bundle.read_bytes()
     assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_truncated_download_is_not_published(cloud_stub):
+    _server, state, policy, bundle = cloud_stub
+    _put(policy, bundle)
+    state["truncate"] = True
+    before = set(bundle.parent.iterdir())
+    with pytest.raises(backup_evidence.BackupError, match="backup_cloud_download_failed"):
+        cloud_s3.get_object(policy, bundle.name, bundle.parent / "short.mcsb",
+                            max_bytes=bundle.stat().st_size)
+    assert set(bundle.parent.iterdir()) == before
 
 
 def test_download_preserves_existing_destination_and_cleans_only_its_staging_file(cloud_stub):

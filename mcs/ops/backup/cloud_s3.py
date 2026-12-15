@@ -354,7 +354,7 @@ def get_object(cloud, key: str, target: Path, *, max_bytes: int) -> dict:
                     raise backup_evidence.BackupError("backup_bundle_size_or_type_invalid")
                 digest.update(chunk)
                 out.write(chunk)
-            if size == 0 or response.read(1):
+            if size == 0 or response.read(1) or getattr(response, "length", None):
                 raise backup_evidence.BackupError("backup_cloud_download_failed")
             out.flush()
             os.link(out.name, target)
