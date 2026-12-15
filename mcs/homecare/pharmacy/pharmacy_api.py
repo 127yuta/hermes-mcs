@@ -113,7 +113,7 @@ def _read_visit_records(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    return {"records": records_reports.of_patient(db, int(patient_id))}
+    return {"records": records_reports.of_patient(db, _id(patient_id)), "limits": records_reports.TEXT_LIMITS}
 
 
 def _read_visit_record_revisions(db, params, ctx):
@@ -239,6 +239,11 @@ def _read_prescription_copy(db, params, ctx):
 
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
+    if "id" in params:
+        record = prescriptions.prescription(db, _id(params["id"]))
+        if record["patient_id"] != patient_id:
+            raise ValueError("not_found")
+        return {"items": [record], "more": False}
     return page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
                 params, size=20)
 
@@ -327,21 +332,24 @@ def _write_building_confirm(db, body, op, ctx):
 def _write_visit_record_create(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
-        return {"record": records_reports.create_tx(db, body.get("values"), actor=actor)}
+        return {"record": records_reports.create_tx(db, body.get("values"), actor=actor,
+                                                    expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_visit_record_update(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
         return {"record": records_reports.update_tx(db, _id(body.get("id")), body.get("values"),
-                                                    expected_version=body.get("expected_version"), actor=actor)}
+                                                    expected_version=body.get("expected_version"), actor=actor,
+                                                    expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_visit_record_confirm(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
         return {"record": records_reports.confirm_tx(db, ctx.registry, _id(body.get("id")),
-                                                     expected_version=body.get("expected_version"), actor=actor)}
+                                                     expected_version=body.get("expected_version"), actor=actor,
+                                                     expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_visit_record_correct(db, body, op, ctx):
@@ -349,7 +357,8 @@ def _write_visit_record_correct(db, body, op, ctx):
     with transaction(db):
         return {"record": records_reports.correct_tx(db, _id(body.get("id")), body.get("values"),
                                                      reason=body.get("reason") or "",
-                                                     expected_version=body.get("expected_version"), actor=actor)}
+                                                     expected_version=body.get("expected_version"), actor=actor,
+                                                     expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_report_draft(db, body, op, ctx):

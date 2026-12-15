@@ -274,7 +274,7 @@ function formProblems(form) {
     summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
     return true;
   }
-  return {summary, clear, show};
+  return {summary, clear, unmark, show};
 }
 
 function recordProblems(form, spec, error, keypersons) {

@@ -3073,6 +3073,10 @@ async function checkElementAttributes() {
   assert.ok(button(series, "訪問日を確認"));
   assert.equal(series.querySelectorAll("input")[0].required, true);
   if (typeof sandbox.rxVoidForm === "function") {
+    const record = run("pharmacyRecordContents({patient_specific: '見本の確認', leftover_none: 1, leftover: '見本の補足'})");
+    assert.match(content(record), /見本の確認/);
+    assert.match(content(record), /残薬なし/);
+    assert.match(content(record), /見本の補足/);
     const voided = run("rxVoidForm({prescription_id: 1, version: 1, issued_on: '2026-12-01'}, () => {})");
     assert.equal(voided.querySelector("select").options[0].value, "", "a reason must be chosen deliberately");
     assert.deepEqual(voided.querySelector("select").options.map(item => item.value),

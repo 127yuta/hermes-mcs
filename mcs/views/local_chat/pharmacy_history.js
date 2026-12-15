@@ -285,9 +285,10 @@ function rxSourceManagement() {
   return box;
 }
 
-function rxHistory(patientId, current) {
+function rxHistory(patientId, current, refreshBrief) {
   const fetchPage = offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset});
   return registerSection("処方", async (box, reload, initial) => {
+    if (!initial) refreshBrief?.();
     try {
       const data = await fetchPage(0);
       if (!current() || preserveEditors(box, reload, "処方")) return;

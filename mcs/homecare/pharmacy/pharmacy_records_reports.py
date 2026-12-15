@@ -43,7 +43,15 @@ def _record(db, record_id):
     return row
 
 
-def create_tx(db, values, *, actor):
+def _visit_version(db, visit_id, expected):
+    if expected is None:  # callers without an interactive visit selection
+        return
+    if type(expected) is not int or db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND version=?", (visit_id, expected)).fetchone() is None:
+        raise Conflict("version_conflict")
+
+
+def create_tx(db, values, *, actor, expected_visit_version=None):
     """Start the structured record of one visit as a draft; drafts are open during the visit."""
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
@@ -55,6 +63,9 @@ def create_tx(db, values, *, actor):
             "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'",
             (visit_id, patient_id)).fetchone() is None:
         raise records.InvalidFields(["visit_id"])
+    _visit_version(db, visit_id, expected_visit_version)
+    if db.execute("SELECT 1 FROM pharmacy_visit_records WHERE visit_id=?", (visit_id,)).fetchone():
+        raise Conflict("version_conflict")
     leftover_none = 1 if values.get("leftover_none") else 0
     now = time.time()
     cursor = db.execute(
@@ -66,11 +77,12 @@ def create_tx(db, values, *, actor):
             "version": 1, **row, "leftover_none": leftover_none}
 
 
-def update_tx(db, record_id, values, *, expected_version, actor):
+def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
     row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "draft":
@@ -85,13 +97,14 @@ def update_tx(db, record_id, values, *, expected_version, actor):
     return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
 
 
-def confirm_tx(db, registry, record_id, *, expected_version, actor):
+def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_visit_version=None):
     """Confirm a draft: pharmacists only, and a patient-specific finding is required so the record
     is never boilerplate-only."""
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     require_pharmacist(db, actor, registry)
     row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "draft":
@@ -105,18 +118,19 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor):
     return dict(db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone())
 
 
-def correct_tx(db, record_id, values, *, reason, expected_version, actor):
+def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
     row = _record(db, record_id)
+    _visit_version(db, row["visit_id"], expected_visit_version)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
-    if not isinstance(reason, str) or not reason.strip():
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
     cleaned = _clean_texts(values)
     if not cleaned["patient_specific"].strip():
@@ -137,8 +151,13 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor):
 
 
 def of_patient(db, patient_id):
+    """Use the visit chronology, independent of the order in which staff entered the records."""
     return [dict(row) for row in db.execute(
-        "SELECT * FROM pharmacy_visit_records WHERE patient_id=? ORDER BY created_at DESC", (patient_id,))]
+        "SELECT r.*,v.visit_date,v.start_time,v.kind AS visit_kind,v.status AS visit_status,"
+        "v.version AS visit_version,s.name AS staff_name "
+        "FROM pharmacy_visit_records r JOIN visits v ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
+        "LEFT JOIN staff s ON v.staff_id=s.staff_id WHERE r.patient_id=? "
+        "ORDER BY v.visit_date DESC,v.start_time IS NULL,v.start_time DESC,v.visit_id DESC", (patient_id,))]
 
 
 def revisions(db, record_id):
