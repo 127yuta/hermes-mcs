@@ -502,8 +502,7 @@ def test_backup_copy_stops_at_the_deadline(tmp_path, monkeypatch):
     backups = tmp_path / "backups"
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
     monkeypatch.setattr(local_backup, "BACKUP_STEP_PAGES", 1)
-    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 0.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 0.0)
     clock = iter([0.0, 0.0])   # revalidation preflight and copy budget see time left
     monkeypatch.setattr(local_backup, "monotonic", lambda: next(clock, 100.0))
     verified, valid = [], local_backup._valid
@@ -579,10 +578,8 @@ def test_backup_skips_when_time_left_cannot_cover_the_ledger(tmp_path, monkeypat
 def _split_backup_clock(monkeypatch):
     clock = {"now": time.monotonic()}
     monkeypatch.setattr(local_backup, "monotonic", lambda: clock["now"])
-    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 2.0,
-                        raising=False)
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 2.0)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0)
     return clock
 
 
@@ -608,8 +605,7 @@ def test_backup_does_not_start_a_copy_that_cannot_fit_the_window(tmp_path, monke
     backups = tmp_path / "backups"
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
     clock0 = _split_backup_clock(monkeypatch)["now"]
-    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 10.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 10.0)
 
     assert local_backup.daily_backup(str(tmp_path / "ledger.db"), deadline=clock0 + 5.0) \
         == "skipped_deadline"
@@ -625,10 +621,8 @@ def test_a_verify_deadline_after_the_copy_keeps_the_completed_copy(tmp_path, mon
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
     clock = {"now": time.monotonic()}
     monkeypatch.setattr(local_backup, "monotonic", lambda: clock["now"])
-    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 1.0,
-                        raising=False)
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 1.0)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0)
     valid = local_backup._valid
 
     def verify_timeout(candidate, deadline):
@@ -656,8 +650,7 @@ def test_staged_backup_survives_a_verify_deadline_and_is_not_recopied(tmp_path, 
     assert local_backup.daily_backup(path, deadline=clock0 + 10.0) == "staged"
     (staged,) = backups.glob("ledger-*.staged.db.tmp")
     staged_ino = staged.stat().st_ino
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0)
     valid = local_backup._valid
 
     def verify_timeout(candidate, deadline):
@@ -688,12 +681,11 @@ def test_verify_deadline_is_recorded_and_the_same_window_does_not_restart(
     _ledger(tmp_path).close()
     backups = tmp_path / "backups"
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
-    monkeypatch.setattr(local_backup, "BACKUP_MEASURE_MIN_BYTES", 0, raising=False)
+    monkeypatch.setattr(local_backup, "BACKUP_MEASURE_MIN_BYTES", 0)
     clock = {"now": time.monotonic()}
     monkeypatch.setattr(local_backup, "monotonic", lambda: clock["now"])
     real_verify_estimate = local_backup.backup_verify_time_needed_s
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0)
     path = str(tmp_path / "ledger.db")
     valid = local_backup._valid
     verify_calls = []
@@ -714,8 +706,7 @@ def test_verify_deadline_is_recorded_and_the_same_window_does_not_restart(
     assert state["verify_failed"]["bytes"] == staged.stat().st_size
     assert state["verify_failed"]["seconds"] >= 20.0
 
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", real_verify_estimate,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", real_verify_estimate)
     clock["now"] = clock0
     assert local_backup.daily_backup(path, deadline=clock0 + 20.0) == "staged"
     assert len(verify_calls) == 1
@@ -755,8 +746,7 @@ def test_staged_backup_publishes_under_the_copy_date_after_midnight(tmp_path, mo
     path = str(tmp_path / "ledger.db")
     assert local_backup.daily_backup(path, deadline=clock0 + 10.0) == "staged"
     day["stamp"] = "20261231"
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0)
 
     assert local_backup.daily_backup(path, deadline=clock0 + 30.0) is None
 
@@ -785,8 +775,7 @@ def test_verify_that_cannot_fit_is_not_started_and_staged_remains(tmp_path, monk
     backups = tmp_path / "backups"
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
     clock = _split_backup_clock(monkeypatch)
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0)
     path = str(tmp_path / "ledger.db")
     assert local_backup.daily_backup(path, deadline=clock["now"] + 10.0) == "staged"
     (staged,) = backups.glob("ledger-*.staged.db.tmp")
@@ -804,8 +793,7 @@ def test_only_the_newest_staged_copy_is_kept(tmp_path, monkeypatch):
     backups = tmp_path / "backups"
     backups.mkdir()
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0)
     today = time.strftime("%Y%m%d")
     older = backups / f"ledger-{today}-older.staged.db.tmp"
     newer = backups / f"ledger-{today}-newer.staged.db.tmp"
@@ -850,8 +838,7 @@ def test_staged_copy_is_discarded_after_a_day_even_without_a_newer_source(tmp_pa
     old = time.time() - local_backup.BACKUP_STAGED_STALE_S - 60
     os.utime(staged, (old, old))
     os.utime(source, (old, old))
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 1000.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 1000.0)
 
     assert local_backup.daily_backup(str(source), deadline=time.monotonic() + 10.0) == "staged"
 
@@ -866,8 +853,7 @@ def test_a_sidecar_appearing_during_staged_verify_discards_the_copy(tmp_path, mo
     path = str(tmp_path / "ledger.db")
     assert local_backup.daily_backup(path, deadline=clock["now"] + 10.0) == "staged"
     (staged,) = backups.glob("ledger-*.staged.db.tmp")
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0)
     valid = local_backup._valid
 
     def add_sidecar(candidate, deadline):
@@ -913,7 +899,7 @@ def test_ledger_staged_backup_present_tracks_the_completed_copy(tmp_path, monkey
 def test_successful_backup_records_copy_and_verify_measurements(tmp_path, monkeypatch):
     backups = tmp_path / "backups"
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
-    monkeypatch.setattr(local_backup, "BACKUP_MEASURE_MIN_BYTES", 0, raising=False)
+    monkeypatch.setattr(local_backup, "BACKUP_MEASURE_MIN_BYTES", 0)
     path = tmp_path / "ledger.db"
     _ledger(tmp_path).close()
 
@@ -1004,10 +990,8 @@ def test_same_day_backup_recheck_budgets_only_the_check(tmp_path, monkeypatch):
     (made,) = backups.glob("ledger-*.db")
     made.with_name(made.name + ".ok").unlink()
 
-    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 1000.0,
-                        raising=False)
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 10.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 1000.0)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 10.0)
     valid = local_backup._valid
     check_deadlines = []
 
@@ -1034,10 +1018,8 @@ def test_same_day_backup_recheck_is_not_started_outside_the_check_window(tmp_pat
     (made,) = backups.glob("ledger-*.db")
     made.with_name(made.name + ".ok").unlink()
 
-    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 1000.0,
-                        raising=False)
-    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 50.0,
-                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 1000.0)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 50.0)
 
     def forbidden(candidate, deadline):
         if str(candidate) == str(made):
