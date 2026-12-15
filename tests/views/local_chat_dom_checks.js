@@ -1952,6 +1952,44 @@ function residentSession() {
   vm.runInContext('hc.resident = true; hc.user = {staff_id: 1, name: "合成 職員"}; hc.stamps = true; hc.csrf = "synthetic"; hc.vocabulary = {}', sandbox);
   timers.splice(0);
 }
+async function checkResidentExpiry() {
+  const run = code => vm.runInContext(code, sandbox);
+  const {fetch, location, window} = sandbox, {title, documentElement} = document;
+  const paths = [];
+  residentSession();
+  const saved = run("state.generation");
+  try {
+    document.documentElement = {hidden: false};
+    sandbox.window = {removeEventListener: () => {}};
+    sandbox.location = {replace: path => paths.push(path)};
+    const denied = required => ({status: 403, ok: false,
+      headers: {get: key => required && key === "X-MCS-Session" ? "required" : null},
+      json: async () => {throw new SyntaxError("not JSON");}});
+    run('state.generation = "g"');
+    sandbox.fetch = async () => denied(false);
+    await run("checkSnapshotGeneration()");
+    sandbox.fetch = async () => {throw new Error("offline");};
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(paths, []);
+    assert.equal(document.documentElement.hidden, false);
+    sandbox.fetch = async () => denied(true);
+    await run("checkSnapshotGeneration()");
+    assert.equal(document.documentElement.hidden, true);
+    const result = await run('csrfPost("api/hc/patient.update", {}, hc.csrf)');
+    assert.equal(result.unknown, false);
+    assert.deepEqual(paths, ["./enroll#expired"], "concurrent refusals close the screen once");
+    run("closingSession = false; state.generation = null");
+    paths.length = 0;
+    sandbox.fetch = async () => ({status: 200, ok: true, json: async () => ({resident: true, authenticated: false})});
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(paths, ["./enroll#expired"], "check staff even without an open snapshot");
+  } finally {
+    Object.assign(sandbox, {fetch, location, window});
+    Object.assign(document, {title, documentElement});
+    run("closingSession = false");
+    run("state").generation = saved;
+  }
+}
 async function checkLocalStampControls() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
@@ -3652,7 +3690,7 @@ async function checkEnrollmentFromNotification() {
 }
 
 async function main() {await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); await checkVisitMove(); await checkFacilityRounds();
-  await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
+  await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();

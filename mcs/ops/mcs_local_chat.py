@@ -48,7 +48,7 @@ MAX_BODY = 64 * 1024
 IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
 RESIDENT_SOCKET_NAME = "local-chat.sock"
-UNREGISTERED = "このTailscaleのアカウントは職員として登録されていません。管理者に職員の登録を頼んでください。".encode()
+UNREGISTERED = "職員認証が必要です。固定URLから画面を開き、登録コードを入力してください。".encode()
 # Without a valid staff session only the enrollment exchange and its page answer at all:
 # the static assets, the APIs and every patient record stay closed.
 UNAUTHENTICATED_ROUTES = frozenset({"enroll", "api/hc/enroll", "api/session"})
@@ -577,10 +577,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             # login by itself — even one belonging to staff — never opens anything.
             if self.user is None and route not in UNAUTHENTICATED_ROUTES:
                 self._denied(self.login, "session_required")
-                if not write and not route and getattr(self.server, "read_only", False):
+                # A browser opening the bookmark can enroll even after its cookie expired.
+                # Keep the non-HTML response and the owner-local readiness probe compatible.
+                wants_html = "text/html" in self.headers.get("Accept", "").lower()
+                if not write and not route and (getattr(self.server, "read_only", False) or wants_html):
                     self._send(403, ENROLL_PAGE, "text/html; charset=utf-8")
                 else:
-                    self._send(403, UNREGISTERED)
+                    self._send(403, UNREGISTERED, "text/plain; charset=utf-8", (("X-MCS-Session", "required"),))
                 return None
             if getattr(self.server, "read_only", False) and not reader_route(route, write=write):
                 self._send(403)

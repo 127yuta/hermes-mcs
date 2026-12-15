@@ -699,7 +699,7 @@ def enroll_session(server, login="nurse@example.invalid", name="合成 薬剤師
 
 
 def resident_request(server, method, path, body=None, login="nurse@example.invalid", headers=None, serve_peer=True,
-                     cookie=None):
+                     cookie=None, response_headers=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
     obj.server, obj.path, obj.headers, obj.serve_peer = server, path, Message(), serve_peer
     data = b"" if body is None else json.dumps(body).encode()
@@ -718,6 +718,8 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
     obj.send_header = lambda *a: None
     obj.end_headers = lambda: None
     obj.do_POST() if method == "POST" else obj.do_GET()
+    if response_headers is not None and results and len(results[0]) >= 4:
+        response_headers.update(results[0][3])
     if results and len(results[0]) == 1:
         return results[0][0], obj.wfile.getvalue()
     return results[0][0], (results[0][1:] or (b"",))[0]
@@ -789,6 +791,24 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
         assert resident_request(server, "POST", "/" + endpoint, BODY, cookie=cookie)[0] == 403
     assert resident_request(server, "POST", "/api/hc/session.signout", {}, cookie=cookie)[0] == 200
     assert resident_request(server, "GET", "/", cookie=cookie)[0] == 403
+
+
+def test_resident_browser_can_reenroll_and_only_session_loss_signals_a_screen_lock(server):
+    server.tailnet_host = TAILNET
+    browser = [("Host", TAILNET), ("Accept", "text/html,application/xhtml+xml")]
+    assert resident_request(server, "GET", "/", headers=browser) == (403, chat.ENROLL_PAGE)
+    assert resident_request(server, "GET", "/", headers=browser, login=None) == (403, b"")
+    assert resident_request(server, "GET", "/", headers=browser, serve_peer=False) == (403, b"")
+    assert resident_request(server, "GET", "/") == (403, chat.UNREGISTERED)
+    for method, path in (("GET", "/api/generation"), ("GET", "/api/patients"), ("POST", "/api/hc/patient.update")):
+        headers = {}
+        assert resident_request(server, method, path, cookie="expired", response_headers=headers) == (403, chat.UNREGISTERED)
+        assert headers["X-MCS-Session"] == "required"
+    cookie, _ = enroll_session(server)
+    headers = {}
+    assert resident_request(server, "POST", "/api/hc/patient.update", {}, headers=[("Host", TAILNET)],
+                            cookie=cookie, response_headers=headers)[0] == 403
+    assert "X-MCS-Session" not in headers
 
 
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):

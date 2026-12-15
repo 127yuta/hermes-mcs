@@ -328,11 +328,21 @@ function restorePrintAddress() {
   printReturn = null;
 }
 
+// Only this explicit response means that a previously open screen must close.
+// A refusal for one record or action must not discard the reader's other work.
+async function workspaceFetch(route, options = {}) {
+  const reply = await fetch(workspaceRequest(route), {
+    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", ...options
+  });
+  if (reply.status === 403 && reply.headers?.get?.("X-MCS-Session") === "required") closeResidentScreen();
+  return reply;
+}
+
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.
 async function csrfPostRaw(route, body, csrf, {binary = false} = {}) {
   let reply;
   try {
-    reply = await fetch(workspaceRequest(route), {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", redirect: "error",
+    reply = await workspaceFetch(route, {method: "POST", redirect: "error",
       headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf},
       body: binary ? body : JSON.stringify(body)});
   } catch {

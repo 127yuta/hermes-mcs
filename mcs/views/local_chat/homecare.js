@@ -1970,17 +1970,49 @@ async function showLinkedPharmacyPatient(projectId) {
     }
   } catch (error) {if (request === hc.linkRequest) fail(error);}
 }
+let sessionChannel = null, closingSession = false;
+function closeResidentScreen(signedOut = false) {
+  if (!hc.resident || closingSession) return;
+  closingSession = true;
+  // Even with an unsaved editor, a revoked screen must not stay visible behind
+  // a leave-page prompt or be printable while the registration page loads.
+  document.documentElement.hidden = true;
+  document.title = "職員認証 | Hermes MCS";
+  window.removeEventListener("beforeunload", guardPageLeave);
+  if (signedOut) sessionChannel?.postMessage("signout");
+  location.replace(signedOut ? "./enroll#signed-out" : "./enroll#expired");
+}
+async function checkResidentSession() {
+  if (!hc.resident || !hc.user || closingSession) return;
+  try {
+    const current = await api("session");
+    if (current.authenticated === false || current.user && current.user.staff_id !== hc.user.staff_id)
+      closeResidentScreen();
+  } catch { /* A connection failure cannot establish that a session ended. */ }
+}
+function watchResidentSession() {
+  // A message from another tab is only a hint. Verify the cookie with the server.
+  if (globalThis.BroadcastChannel) {
+    try {
+      sessionChannel = new BroadcastChannel("mcs-resident");
+      sessionChannel.onmessage = checkResidentSession;
+    } catch { /* The regular server check also works without cross-tab messaging. */ }
+  }
+  window.addEventListener("pageshow", event => {if (event.persisted) checkResidentSession();});
+}
 async function signOut(event) {
   const button = event.currentTarget || event.target;
   if (button.disabled || !hc.user) return;
   const proceed = await reviewAction({title: "このブラウザからサインアウトしますか",
     fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
-    description: "ほかの端末では引き続き使えます。このブラウザで再び開くには、新しい登録コードが必要です。", accept: "サインアウト"});
+    description: (hasEditors(document.body) ? "保存していない入力は失われます。" : "") +
+      "このブラウザのほかのタブもサインアウトします。ほかの端末では引き続き使えます。再登録には新しいコードが必要です。",
+    accept: "サインアウト"});
   if (!proceed || button.disabled) return;
   button.disabled = true;
   try {
     await hcPost("session.signout", {}, {quiet: true});
-    location.replace("./");
+    closeResidentScreen(true);
   } catch {
     button.disabled = false;
     fail(new Error("サインアウトの完了を確認できませんでした。画面を更新し、職員名が表示されていればもう一度サインアウトしてください。"));
@@ -1991,6 +2023,8 @@ async function initHomecare() {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
+    if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}
+    if (hc.resident && hc.user) watchResidentSession();
     hc.readOnly = session.read_only === true;
     const account = $("viewer-session");
     account.hidden = !(hc.readOnly && hc.user);

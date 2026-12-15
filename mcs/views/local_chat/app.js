@@ -72,7 +72,7 @@ async function api(kind, values = {}) {
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await fetch(workspaceRequest(`api/${kind}?${params}`), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
+  try {reply = await workspaceFetch(`api/${kind}?${params}`);}
   catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
@@ -117,7 +117,7 @@ async function generationProbe() {
   const headers = {};
   if (state.generation) headers["If-None-Match"] = `"${state.generation}"`;
   let reply;
-  try {reply = await fetch(workspaceRequest("api/generation"), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", headers});}
+  try {reply = await workspaceFetch("api/generation", {headers});}
   catch {throw new Error("generation_unavailable");}
   if (reply.status === 304) return null;
   const data = await reply.json().catch(() => null);
@@ -174,10 +174,12 @@ function usePendingSnapshot() {
   snapshotNote();
 }
 async function checkSnapshotGeneration() {
-  if (generationCheckBusy || document.hidden || !state.generation) return;
+  if (generationCheckBusy || document.hidden || (!state.generation && !hc.resident)) return;
   generationCheckBusy = true;
   const initial = state.generation, screen = hc.view;
   try {
+    // A staff member can be working only in the ledger, with no snapshot open yet.
+    if (!initial) {await checkResidentSession(); return;}
     const latest = await generationProbe();
     if (state.generation !== initial) return;
     if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}

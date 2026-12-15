@@ -201,7 +201,7 @@ function staffSessions(person, reload) {
       description: "各端末での再登録が必要です。", accept: "全端末をサインアウト"},
     onResult: data => {
       end.controls.disabled = true;
-      if (self) {location.replace("./"); return;}
+      if (self) {closeResidentScreen(true); return;}
       end.message.textContent = `${person.name}のセッションを${data.revoked}件終了しました。`;
       end.message.focus();
     }});
