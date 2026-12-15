@@ -1201,10 +1201,10 @@ function showHcPatient(patientId, tab = "sheet") {
   if (patientId == null) return newPatient(current);
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
   const name = ledgerPatients().find(row => row.patient_id === patientId)?.name || "患者";
-  shell.heading(name, "患者台帳"); hcMain(el("p", "読込中…", "empty"));
+  shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
   return drawPatient(patientId, tab, current).catch(() => {
     if (!current()) return;
-    shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)]);
+    shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
     hcMain(el("p", tab === "sheet" ? "訪問時の情報を読み込めませんでした。「更新」で読み直してください。" : "台帳を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
   });
 }
@@ -1223,7 +1223,7 @@ function patientHeading(patient, tab, projectId = null) {
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
-  shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)]);
+  shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
 }
 async function timelineTabView(link, current) {
   const box = el("div", null, "hc-page");
@@ -3789,19 +3789,27 @@ function hashScreenRequest() {
 function navBadge(key) {
   const count = hc.navCounts[key];
   if (!count) return null;
-  const label = key === "today" ? `対応待ち ${count}` : `停車 ${count}`;
+  const label = key === "today" ? `対応待ち ${count}` : `本日 ${count}件`;
   const badge = el("span", ` ${label}`, "nav-badge");
-  badge.setAttribute("aria-label", label);
+  badge.dataset.count = String(count);
+  badge.title = key === "today" ? label : `本日の訪問予定と実施の合計 ${count}件（中止を除く）`;
+  badge.setAttribute("aria-label", badge.title);
   return badge;
 }
+const primaryIcons = {today: "today", patients: "patients", visits: "visits", facilities: "facilities", office: "office", summary: "summary"};
 // A button for the screen. `extra` marks a module screen: shown as its own button on wide pages, under その他 on phones.
 function navButton(definition, extra = false) {
   const button = el("button", null, extra ? "nav-extra" : null);
   button.type = "button"; button.screenKey = definition.key;
   button.textContent = definition.label;
+  button.prepend(icon(primaryIcons[definition.key] || "notes"));
   const badge = navBadge(definition.key);
   if (badge) button.append(badge);
-  button.onclick = () => setScreen(definition.key);
+  button.onclick = () => {
+    const shown = setScreen(definition.key);
+    $("patient-name").focus({preventScroll: true});
+    return shown;
+  };
   return button;
 }
 function renderScreenNav() {
@@ -3809,14 +3817,17 @@ function renderScreenNav() {
   box.replaceChildren();
   const primaryKeys = ["today", "patients", "facilities", "visits", "office"];
   const visible = hcScreens.visible();
-  const primary = primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
+  // Short navigation (e.g. the viewer without a ledger) fits in the bar without an extra menu.
+  const primary = visible.length <= 5 ? visible : primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
   const extras = visible.filter(definition => !primary.includes(definition));
   for (const definition of primary) box.append(navButton(definition));
-  // Module screens keep their own buttons on wide pages; on phones they fold into その他 so the bar keeps five places.
+  // Secondary screens share その他 beside the five primary places on smaller screens.
   for (const definition of extras) box.append(navButton(definition, true));
   if (extras.length) {
     const other = el("details", null, "nav-other"), summary = el("summary", "その他");
+    summary.prepend(icon("more"));
     const list = el("div", null, "nav-other-list");
+    if (extras.some(definition => definition.key === hc.mode)) summary.setAttribute("aria-current", "page");
     for (const definition of extras) list.append(navButton(definition));
     other.append(summary, list);
     box.append(other);
@@ -3839,8 +3850,8 @@ async function refreshNavBadges() {
   if (hc.enabled) {
     try {
       const days = await api("hc/days", {from: siteToday()});
-      const today = (days.days || [])[0] || {};
-      updates.visits = (today.planned || 0) + (today.done || 0);
+      const today = days.days?.[0];
+      if (Number.isInteger(today?.planned) && Number.isInteger(today.done)) updates.visits = today.planned + today.done;
     } catch {}
   }
   if (request !== hc.navRequest) return;
@@ -3866,23 +3877,13 @@ function renderPatientViewSwitch() {
     box.append(button);
   }
 }
-function placeScopeBar() {
-  const bar = $("hc-scope-bar"), dock = $("scope-dock"), tools = $("hc-tools");
-  if (!bar || !dock || !tools) return;
-  const mobile = Boolean(globalThis.matchMedia?.("(max-width: 699px)")?.matches);
-  if (mobile) {dock.append(bar); dock.hidden = !hc.enabled;}
-  else {tools.append(bar); dock.hidden = true;}
-}
-globalThis.matchMedia?.("(max-width: 699px)")?.addEventListener?.("change", placeScopeBar);
 function validScope(value) {
   return value === "all" || value === "mine" || value === "home" || /^facility:\d+$/.test(value || "") || /^unit:\d+$/.test(value || "");
 }
 async function loadScopeBar() {
   const select = $("hc-scope");
-  const label = select.closest("label") || select.parentNode;
-  if (!hc.enabled) {if (label) label.hidden = true; $("scope-outside").hidden = true; placeScopeBar(); return;}
-  if (label) label.hidden = false;
-  placeScopeBar();
+  $("hc-scope-bar").hidden = !hc.enabled;
+  if (!hc.enabled) return;
   const startup = hashParams().get("scope");
   if (validScope(startup)) hc.scope = startup;
   let facilities = [];
@@ -4177,11 +4178,14 @@ function setScreen(key, options = {}) {
       if ("station" in options && $("patient-station")) $("patient-station").value = options.station || "";
       const mine = [...($("patient-filter")?.options || [])].find(option => option.value === "mine");
       if (mine) mine.hidden = !hc.user;
+      const unlinked = [...($("patient-filter")?.options || [])].find(option => option.value === "unlinked");
+      if (unlinked) unlinked.hidden = !hc.enabled;
     }
   }
   if (key.includes(".") && options.id != null) hc.patient = options.id;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();
   ++state.patientRequest; ++hc.request; hcScreen(); state.project = null; closeDetail();
+  scroller().scrollTop = 0;
   const view = key === "patients" ? hc.patientView : "";
   shell.setMode(key, view);
   const kind = definition ? screenListKind(definition) : "none";
@@ -4236,9 +4240,10 @@ function openPatient(patientId) {
 }
 // The selected screen is shown by style and exposed to assistive technology.
 function markMode(mode) {
-  for (const button of ($("hc-modes")?.children || [])) {
+  for (const button of ($("hc-modes")?.querySelectorAll("button") || [])) {
     const picked = button.screenKey === mode;
-    button.classList.toggle("selected", picked); button.setAttribute("aria-pressed", String(picked));
+    button.classList.toggle("selected", picked);
+    button.setAttribute("aria-current", picked ? "page" : "false");
   }
 }
 async function showLinkedPharmacyPatient(projectId) {
@@ -4269,6 +4274,8 @@ async function initHomecare() {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
+    $("read-only").hidden = Boolean(opsAvailable());
+    $("local-badge").hidden = Boolean(hc.resident);
     loadSections();
     if (!hc.enabled) {
       hc.patientView = "mcs";
@@ -4295,7 +4302,13 @@ async function initHomecare() {
       if (hc.scope !== "all") applyScope().then(() => setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {})).catch(fail);
     };
     state.onSelect = showLinkedPharmacyPatient;
-    state.onSearch = () => (hc.mode === "patients" && hc.patientView === "mcs" ? loadPatients() : hc.patientView === "unified" ? loadUnifiedPatients().catch(fail) : loadHcPatients().catch(fail));
+    state.onSearch = () => {
+      switch (document.body.dataset.listKind) {
+        case "mcs": return loadPatients();
+        case "unified": return loadUnifiedPatients().catch(fail);
+        case "hc": return loadHcPatients().catch(fail);
+      }
+    };
     const startupHash = startupHashParams();
     if (!hc.staff.length && !startupHash.get("screen") && !startupHash.get("mode") && !startupHash.has("project") && !startupHash.has("item")) await setScreen("office", {section: "staff"});
     else await restoreScreenFromHash();

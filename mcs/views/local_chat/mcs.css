@@ -2,32 +2,30 @@
    いまの状況 rail, post detail and section panels. Phones are below 700px. */
 
 /* ---------- Patient rows (sidebar) ---------- */
-.patient .patient-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.patient .patient-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.patient .patient-top .chip { flex-shrink: 0; line-height: 1.5; }
-.patient .patient-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; margin-top: 1px; white-space: normal; }
-.patient .patient-sub .chip { flex-shrink: 0; line-height: 1.5; }
-.patient .patient-disease { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.patient .count { min-width: 22px; padding: 0 6px; border-radius: 999px; background: var(--side-bg-3); text-align: center; opacity: 1; color: var(--side-muted); }
-.patient.selected .count { background: #e2d9e8; color: var(--side-pick-ink); }
+.patient .patient-top, .patient .patient-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.patient .patient-sub { margin-top: 6px; }
+.patient .count { padding: 2px 7px; border-radius: 5px; color: var(--ink-2); background: #e3edf0; font-size: var(--fs-xs); font-weight: 600; }
+.patient.selected .count { color: var(--accent-ink); background: var(--bg); }
 
 /* ---------- Patient context (background summary under the heading) ---------- */
-.patient-context { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 16px; padding: 6px 20px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); line-height: 1.5; }
+.patient-context { background: var(--bg); overflow-y: auto; max-height: 36dvh; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 16px; padding: 6px 20px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); line-height: 1.5; }
 .patient-context:empty { display: none; }
 .patient-context > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
 .patient-context > .context-empty { grid-column: 1 / -1; margin: 0; color: var(--muted); }
-.context-preview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 20px; }
+.context-preview { grid-column: 1 / -1; display: grid; align-items: start; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; }
+.context-preview .context-empty { grid-column: 1 / -1; }
 .context-brief { display: block; min-width: 0; padding: 0; text-align: left; border-radius: var(--radius-sm); }
 .context-brief:hover .context-text { color: var(--accent-ink); text-decoration: underline; }
 .context-records section:focus { outline: none; }
-.context-label { display: flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
-.context-label b { flex-shrink: 0; font-weight: 600; color: var(--muted); }
+.context-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
+.context-label b { font-weight: 600; color: var(--muted); }
 .context-label .context-date { flex-shrink: 0; color: var(--muted); }
-.context-brief .context-scope { color: var(--warn-ink); overflow-wrap: anywhere; }
-.context-brief .context-scope { display: block; }
+.context-brief .context-scope { display: block; color: var(--warn-ink); overflow-wrap: anywhere; }
 .context-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-sm); }
-.context-records { max-height: 55vh; overflow: auto; }
-.context-completeness { grid-column: 1 / -1; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: var(--fs-xs); color: var(--muted); }
+.context-records { grid-column: 2; grid-row: 2; min-width: 0; }
+.context-records[open] { grid-row: 3; }
+.context-records[open] + .context-completeness { grid-column: 1 / -1; }
+.context-completeness { grid-column: 1; grid-row: 2; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: var(--fs-xs); color: var(--muted); }
 .context-completeness:hover { color: var(--ink-2); text-decoration: underline; }
 .context-overview { display: grid; gap: 8px; margin: 6px 0 10px; }
 .context-overview:focus { outline: none; }
@@ -45,7 +43,12 @@
 .patient-context blockquote { margin: 4px 0; padding-left: 10px; border-left: 2px solid var(--line-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---------- View tabs and post search ---------- */
-.view-bar { display: flex; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+.view-picker { display: flex; position: relative; align-items: center; gap: 5px; min-height: var(--control); padding: 5px 8px; border-radius: var(--radius-sm); background: var(--bg-soft); color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
+.view-picker select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.view-picker:hover { background: var(--accent-soft); }
+.view-picker:focus-within { outline: 3px solid var(--focus); }
+body[data-view="mcs"] main { background: var(--bg); }
+.view-bar { background: var(--bg); display: flex; align-items: center; gap: 10px; padding: 0 var(--gutter); border-bottom: 1px solid var(--line); }
 /* One scrolling row of tabs. A fade (with › at the end) shows only on a side that has hidden tabs. */
 .view-tabs { position: relative; flex: 1; min-width: 0; }
 .view-tabs .tabs { scrollbar-width: none; }
@@ -56,8 +59,9 @@
 .view-tabs::after { content: "›"; right: 0; justify-content: flex-end; background: linear-gradient(to left, var(--bg) 35%, transparent); }
 .view-tabs.fade-start::before, .view-tabs.fade-end::after { opacity: 1; }
 /* The post search stays compact beside the tabs and widens while in use. */
+#toggle-search { display: none; }
 #message-form { position: relative; display: flex; align-items: center; gap: 6px; padding: 5px 0; flex-shrink: 0; }
-#message-search { width: 170px; padding: 5px 10px; font-size: var(--fs-sm); background: var(--bg-soft); transition: width .15s; }
+#message-search { width: 145px; padding: 5px 10px; font-size: var(--fs-sm); background: var(--bg-soft); transition: width .15s; }
 #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { width: 260px; }
 
 /* ---------- Timeline ---------- */
@@ -188,47 +192,34 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 
 /* ---------- Narrower screens ---------- */
 @media (max-width: 1199px) {
-  /* The snapshot time takes two short lines so the heading's state chips keep their room. */
-  .snapshot-time { max-width: 13.5em; white-space: normal; text-align: right; line-height: 1.35; }
-}
-@media (max-width: 1023px) {
-  .patient-context, .view-bar { padding-left: 16px; padding-right: 16px; }
-  .context-preview { gap: 0 14px; }
-  #message-search { width: 150px; }
-  #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { width: 200px; }
+  #message-search { width: 115px; }
+  #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { width: 190px; }
+  #message-form .button span { display: none; }
+  .snapshot-time { line-height: 1.5; }
+  .patient-context { padding-inline: var(--gutter); }
 }
 @media (max-width: 899px) {
-  .context-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #message-search { font-size: 1rem; }
+  .patient-context { gap: 4px 10px; }
+  .context-preview { gap: 6px 12px; }
 }
 @media (max-width: 699px) {
-  /* The name stays on the 48px bar; the state and count chips get a full-width row under it instead of
-     being cut off, and the ID/place/disease line wraps below them. */
-  body[data-view="mcs"] .page-title, body[data-view="mcs"] .page-sub { display: contents; }
-  body[data-view="mcs"] .page-title h1 { flex: 1; min-width: 0; line-height: var(--head-h); }
-  body[data-view="mcs"] .page-meta { display: block; order: 5; flex-basis: 100%; margin: -4px 0 4px; white-space: normal; }
-  body[data-view="mcs"] .page-meta:empty { display: none; }
-  /* A zero-height break ends the bar's first line; chips and the snapshot time (how old the data is) follow. */
-  body[data-view="mcs"] .page-head::after { content: ""; order: 3; flex-basis: 100%; }
-  body[data-view="mcs"] #patient-chips { order: 4; flex-wrap: wrap; margin: -4px 0 6px; }
-  body[data-view="mcs"] .snapshot-time { display: block; order: 6; max-width: none; margin: -4px 0 6px; white-space: normal; text-align: left; line-height: 1.7; }
-
-  .patient-context { grid-template-columns: minmax(0, 1fr); padding: 4px 12px 6px; }
-  .context-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
-  .context-brief:nth-child(n+3) { display: none; }
-
-  /* The post search folds to a button beside the tabs and opens on its own row. */
-  .view-bar { flex-wrap: wrap; gap: 0 8px; padding: 0 12px; }
-  #message-form { padding: 4px 0; }
-  #message-search { width: 40px; height: 36px; padding: 0; font-size: var(--fs-lg); color: transparent; background: var(--bg); cursor: pointer; }
-  #message-search::placeholder { color: transparent; }
-  #message-form::before { content: "⌕"; position: absolute; left: 0; top: 4px; width: 40px; height: 36px; display: grid; place-items: center; font-size: 22px; line-height: 1; color: var(--ink-2); pointer-events: none; transform: scaleX(-1); }
-  #message-form > .button { display: none; }
-  #message-form:focus-within, #message-form:has(#message-search:not(:placeholder-shown)) { flex-basis: 100%; order: 2; padding: 0 0 8px; }
-  #message-form:focus-within::before, #message-form:has(#message-search:not(:placeholder-shown))::before { display: none; }
-  #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { flex: 1; width: auto; height: auto; padding: 6px 10px; color: var(--ink); background: var(--bg-soft); cursor: text; }
-  #message-form:focus-within #message-search::placeholder { color: var(--muted); }
-  #message-form:focus-within > .button, #message-form:has(#message-search:not(:placeholder-shown)) > .button { display: inline-block; }
-
+  .patient-context { grid-template-columns: minmax(0, 1fr); padding-block: 8px; max-height: none; overflow: visible; scroll-margin-top: 9rem; }
+  .context-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .context-preview .context-brief { min-height: 44px; }
+  .context-records, .context-records[open] { grid-column: 1; grid-row: 3; }
+  .context-records > summary { white-space: normal; padding-block: 9px; min-height: 40px; }
+  .view-bar { flex: 1 0 100%; min-width: 0; flex-wrap: wrap; gap: 4px 6px; padding: 0; border: 0; }
+  .view-tabs, .view-picker .icon, .picker-caption { display: none; }
+  .view-picker { flex: 1; min-width: 0; padding: 0; }
+  .view-picker select { position: static; opacity: 1; font-size: 1rem; background: var(--bg-soft); color: var(--accent-ink); }
+  #show-context, #toggle-search { display: inline-flex; min-width: 44px; }
+  #toggle-search[aria-expanded="false"] + #message-form { display: none; }
+  #toggle-search[aria-expanded="true"] { background: var(--accent-soft); }
+  #message-form { flex-basis: 100%; padding: 0 0 3px; }
+  #message-search, #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { flex: 1; min-width: 0; width: auto; }
+  #message-form .button span { display: inline; }
+  #message-form .button .icon { display: none; }
   main#timeline-panel { padding-top: 8px; }
   .post { gap: 8px; margin: 0 -6px; padding: 6px; }
 }

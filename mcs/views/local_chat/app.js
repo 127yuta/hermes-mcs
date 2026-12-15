@@ -11,10 +11,17 @@ function acquisitionLabel(state) {
   return (typeof hc === "undefined" ? null : hc.vocabulary)?.acquisition_states?.[state] || acquisitionFallback[state] || state;
 }
 const shell = {
-  setMode(mode, view = "") {document.body.dataset.mode = mode; document.body.dataset.view = view;},
-  heading(title, meta = "", chips = [], actions = []) {
+  setMode(mode, view = "") {
+    document.body.dataset.mode = mode; document.body.dataset.view = view;
+    $("view-bar").hidden = true;
+    $("view-content").removeAttribute("role");
+    $("view-content").removeAttribute("aria-label");
+  },
+  heading(title, meta = "", chips = [], actions = [], identity = "") {
     $("patient-name").textContent = title; $("patient-meta").textContent = meta;
+    $("patient-id").textContent = identity;
     $("patient-chips").replaceChildren(...chips); $("heading-actions").replaceChildren(...actions);
+    $("page-head").scrollTop = 0; $("page-sub").scrollTop = 0;
   },
   main(...nodes) {
     // A screen that takes the main area ends any timeline load still on its way.
@@ -30,12 +37,22 @@ const shell = {
     if (open) state.listOpener = document.activeElement;
     document.body.classList.toggle("list-open", open);
     $("patients-toggle").setAttribute("aria-expanded", String(open));
-    $("workspace").inert = open;
+    setModal($("sidebar"), open);
     if (open) $("patient-search").focus();
-    else if ($("sidebar").contains(document.activeElement) || !document.activeElement || document.activeElement === document.body) restoreFocus(state.listOpener, $("patients-toggle"));
+    else if (listSheet?.matches !== false && ($("sidebar").contains(document.activeElement) || !document.activeElement || document.activeElement === document.body)) restoreFocus(state.listOpener, $("patients-toggle"));
   },
 };
-function restoreFocus(opener, fallback) {(opener?.isConnected && !opener.hidden ? opener : fallback)?.focus({preventScroll: true});}
+function restoreFocus(opener, fallback) {
+  const visible = opener?.isConnected && !opener.hidden && (!opener.getClientRects || opener.getClientRects().length);
+  (visible ? opener : fallback)?.focus({preventScroll: true});
+}
+const listSheet = globalThis.matchMedia?.("(max-width: 899px)");
+listSheet?.addEventListener?.("change", () => {
+  if (!listSheet.matches) {
+    if (document.activeElement === $("close-list")) $("patient-search").focus();
+    shell.openList(false);
+  } else if ($("sidebar").contains(document.activeElement)) $("patients-toggle").focus();
+});
 // The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.
 function scroller() {
   const panel = $("timeline-panel"), style = globalThis.getComputedStyle?.(panel);
@@ -217,12 +234,16 @@ function patientList() {
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
     const badges = [signalBadge(patient.open_signals), ...replyBadge(patient.replies)].filter(Boolean);
-    label.append(top, el("small", [`ID ${patient.project_id}`, ...placeNames(patient), patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`].filter(Boolean).join(" · ")));
+    label.append(top, el("small", [`MCS ID ${patient.project_id}`, ...placeNames(patient), patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`].filter(Boolean).join(" · ")));
     // The disease and the signal/reply badges share a line, so the name keeps the full width.
     if (patient.disease || badges.length) {const sub = el("span", null, "patient-sub"); sub.append(...badges); if (patient.disease) sub.append(el("small", patient.disease, "patient-disease")); label.append(sub);}
     const count = el("span", patient.message_count, "count"); count.title = `保存済み ${patient.message_count} 件`;
+    count.setAttribute("aria-label", count.title);
     button.append(label, count);
-    button.onclick = () => selectPatient(patient);
+    button.onclick = () => {
+      selectPatient(patient);
+      $("patient-name").focus({preventScroll: true});
+    };
     $("patients").append(button);
     if (patient.project_id === state.project) selected = button;
   }
@@ -283,6 +304,9 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
     $("more-patients").hidden = true;
   } else if (!state.patientPage.cursor) return;
+  const nFilters = [state.patientPage.filter, state.patientPage.station, state.patientPage.sort !== "activity"].filter(Boolean).length;
+  $("filter-state").textContent = nFilters ? String(nFilters) : "";
+  $("reset-filters").disabled = !nFilters;
   const request = ++state.patientRequest;
   const current = () => request === state.patientRequest;
   if (!state.project) loadSideStatus();
@@ -321,24 +345,38 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
   }
   patientList();
 }
+const detailSheet = globalThis.matchMedia?.("(max-width: 1199px)");
+function syncDetail() {
+  const detail = $("detail"), modal = detail.classList.contains("open") && Boolean(detailSheet?.matches);
+  setModal(detail, modal);
+  if (modal && !detail.contains(document.activeElement)) $("close-detail").focus({preventScroll: true});
+}
+detailSheet?.addEventListener?.("change", syncDetail);
 function closeDetail() {
   ++state.detailRequest;
-  // Focus inside the closing detail goes back to whatever opened it.
   const hadFocus = $("detail").contains(document.activeElement);
-  $("detail").classList.remove("open"); $("close-detail").hidden = true; $("detail-content").replaceChildren(el("p", "一覧から項目を選ぶと詳細を確認できます。", "empty"));
+  $("detail").classList.remove("open");
+  syncDetail();
+  $("close-detail").hidden = true;
+  $("detail-content").replaceChildren();
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
 }
 function openItemPanel(node) {
-  ++state.detailRequest;
-  if (!$("detail").contains(document.activeElement)) state.detailOpener = document.activeElement;
-  $("detail").classList.add("open"); $("close-detail").hidden = false;
+  const detail = $("detail");
+  if (!detail.contains(document.activeElement)) state.detailOpener = document.activeElement;
+  detail.classList.add("open"); $("close-detail").hidden = false;
   $("detail-content").replaceChildren(node);
+  detail.scrollTop = 0;
+  syncDetail();
   $("close-detail").focus({preventScroll: true});
+  return ++state.detailRequest;
 }
 function selectPatient(patient) {
   shell.openList(false);
-  state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient; state.query = ""; $("message-search").value = ""; $("clear-search").hidden = true;
-  const meta = [`ID ${patient.project_id}`, ...placeNames(patient), patient.disease, `保存済み ${patient.message_count} 件`,
+  $("view-bar").hidden = false;
+  state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
+  clearPostSearch();
+  const meta = [...placeNames(patient), patient.disease, `保存済み ${patient.message_count} 件`,
     patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`, patient.last_complete_fetch != null && `最終取得 ${postTime(patient.last_complete_fetch)}`];
   state.countBox = el("span", null, "count-chips");
   const actions = [];
@@ -348,7 +386,7 @@ function selectPatient(patient) {
     requestsButton.onclick = () => openRequestsPanel(patient.project_id);
     actions.push(requestsButton);
   }
-  shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions);
+  shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, `MCS ID ${patient.project_id}`);
   const hash = hashParams();
   hash.set("project", String(patient.project_id));
   writeHashParams(hash);
@@ -739,11 +777,8 @@ function contextSection(row) {
   return context;
 }
 async function openDetail(row) {
-  const request = ++state.detailRequest, project = state.project;
+  const request = openItemPanel(el("p", "詳細を読込中…", "empty")), project = state.project;
   const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
-  if (!$("detail").contains(document.activeElement)) state.detailOpener = document.activeElement;
-  $("detail").classList.add("open"); $("close-detail").hidden = false; $("detail-content").replaceChildren(el("p", "詳細を読込中…", "empty"));
-  $("close-detail").focus({preventScroll: true});
   try {
     const [source, replies] = await Promise.all([api("evidence", {project, message: root}), api("thread", {project, message: root})]);
     if (request !== state.detailRequest) return;

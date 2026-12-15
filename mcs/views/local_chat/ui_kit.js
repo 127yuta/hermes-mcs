@@ -23,6 +23,50 @@ function el(tag, text, cls, ...rest) {
   for (const item of rest) put(item);
   return node;
 }
+// Symbols are local. The adjoining text carries the accessible name.
+function icon(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg"), use = document.createElementNS(ns, "use");
+  svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true");
+  use.setAttribute("href", "#i-" + name); svg.append(use);
+  return svg;
+}
+
+// A drawer may become a normal column on resize. Restore only the siblings we made inert.
+const activeDialogs = new Map();
+function setModal(panel, open) {
+  if (activeDialogs.has(panel) === open) return;
+  if (!open) {
+    const {siblings, trap} = activeDialogs.get(panel);
+    for (const sibling of siblings) sibling.inert = false;
+    panel.removeEventListener("keydown", trap);
+    panel.removeAttribute("aria-modal"); panel.removeAttribute("role");
+    activeDialogs.delete(panel);
+    return;
+  }
+  const siblings = [];
+  for (let child = panel; child.parentNode && child !== document.body; child = child.parentNode) {
+    for (const sibling of child.parentNode.children) {
+      if (sibling === child || sibling.inert) continue;
+      sibling.inert = true;
+      siblings.push(sibling);
+    }
+  }
+  const trap = event => {
+    if (event.key !== "Tab" || event.defaultPrevented) return;
+    const controls = [...panel.querySelectorAll("button, a[href], input, select, textarea, summary, [tabindex]")]
+      .filter(node => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length && !node.closest("[inert]"));
+    const first = controls[0], last = controls.at(-1);
+    if (!first || !controls.includes(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
+  activeDialogs.set(panel, {siblings, trap});
+  panel.addEventListener("keydown", trap);
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-modal", "true");
+}
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
@@ -45,17 +89,39 @@ function kv(pairs) {
   }
   return list;
 }
-function tabs(items, current, onPick) {
+// Manual activation keeps arrow navigation local even when a panel needs a network read.
+function tabs(items, current, onPick, {label = "表示の切替", controls = ""} = {}) {
   const strip = el("div", null, "tabs");
   strip.setAttribute("role", "tablist");
-  for (const [key, label] of items) {
-    const tab = el("button", label, "tab");
-    tab.type = "button";
+  strip.setAttribute("aria-label", label);
+  for (const [key, title] of items) {
+    const tab = el("button", title, "tab");
+    tab.type = "button"; tab.tabIndex = key === current ? 0 : -1;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(key === current));
+    if (controls) tab.setAttribute("aria-controls", controls);
     tab.onclick = () => onPick(key);
     strip.append(tab);
   }
+  const buttons = [...strip.children];
+  if (!buttons.some(button => button.tabIndex === 0) && buttons.length) buttons[0].tabIndex = 0;
+  const selected = buttons.find(button => button.tabIndex === 0);
+  function setStop(button) {
+    for (const tab of buttons) tab.tabIndex = tab === button ? 0 : -1;
+  }
+  strip.addEventListener("focusout", event => {
+    if (!strip.contains(event.relatedTarget)) setStop(selected);
+  });
+  strip.onkeydown = event => {
+    const index = buttons.indexOf(event.target), end = buttons.length;
+    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    const next = {ArrowRight: (index + 1) % end, ArrowLeft: (index + end - 1) % end, Home: 0, End: end - 1}[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    setStop(buttons[next]);
+    buttons[next].focus({preventScroll: true});
+    buttons[next].scrollIntoView({block: "nearest", inline: "nearest"});
+  };
   return strip;
 }
 // One work/communication item as a compact row. Screens fill `badges`, `meta` and `actions` with their own words;
@@ -80,7 +146,7 @@ function itemRow(item, {title = "", reason = "", time = null, badges = [], place
       onOpen(item);
     };
     row.onclick = open;
-    row.onkeydown = event => {if (event.key === "Enter" || event.key === " ") {event.preventDefault(); open(event);}};
+    row.onkeydown = event => {if (event.target === row && (event.key === "Enter" || event.key === " ")) {event.preventDefault(); open(event);}};
   }
   return row;
 }

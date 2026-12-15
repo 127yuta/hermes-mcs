@@ -14,6 +14,9 @@ class Element {
   closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
   set id(value) {nodes.set(value, this);}
   setAttribute(name, value) {this[name] = value;}
+  getAttribute(name) {return this[name] ?? null;}
+  removeAttribute(name) {delete this[name];}
+  removeEventListener(type, handler) {if (this.listeners?.[type] === handler) delete this.listeners[type];}
   scrollIntoView() {}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
@@ -34,13 +37,15 @@ class Element {
 }
 const nodes = new Map();
 const listeners = {};
-const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createDocumentFragment: () => new Element("fragment")};
+const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag), createDocumentFragment: () => new Element("fragment")};
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
 const sandbox = {document, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step),
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
+document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
+document.getElementById("workspace").inert = false;
 const storageUses = [];
 for (const name of ["localStorage", "sessionStorage"]) {
   const deny = (use, key) => {storageUses.push(`${name} ${use} ${String(key)}`); throw new Error(`${name} is not allowed in the local chat UI`);};
@@ -271,9 +276,15 @@ async function checkReviewFixes() {
   byId("detail").classList.add("open");
   run("shell.openList(true)");
   assert.equal(document.activeElement, byId("patient-search")); assert.equal(byId("workspace").inert, true);
+  assert.equal(byId("site-header").inert, true);
+  assert.equal(byId("sidebar").role, "dialog");
+  assert.equal(byId("sidebar")["aria-modal"], "true");
   byId("sidebar").append(byId("patient-search"));
   listeners.keydown.forEach(handler => handler({key: "Escape"}));
   assert.equal(document.body.classList.contains("list-open"), false); assert.equal(byId("workspace").inert, false);
+  assert.equal(byId("site-header").inert, false);
+  assert.equal(byId("sidebar").role, undefined);
+  assert.equal(byId("sidebar")["aria-modal"], undefined);
   assert.equal(document.activeElement, byId("close-detail"), "the sheet hands focus back to its opener");
   listeners.keydown.forEach(handler => handler({key: "Escape"}));
   assert.equal(byId("detail").classList.contains("open"), false);
@@ -295,6 +306,26 @@ function checkTabRow() {
   const run = code => vm.runInContext(code, sandbox), box = document.getElementById("view-tabs");
   run("state.sections = [['', 'タイムライン'], ['a', '合成A'], ['b', '合成B'], ['c', '合成C']]; state.panel = ''; viewTabs()");
   const strip = box.children[0];
+  assert.equal(strip.role, "tablist");
+  assert.ok(strip.children.every(tab => tab.role === "tab" && tab["aria-controls"] === "view-content"));
+  assert.deepEqual(strip.children.map(tab => tab.tabIndex), [0, -1, -1, -1]);
+  const key = (index, key) => {
+    let handled = false;
+    strip.onkeydown({key, target: strip.children[index], preventDefault() {handled = true;}});
+    assert.ok(handled);
+    return strip.children.indexOf(document.activeElement);
+  };
+  assert.equal(key(0, "ArrowLeft"), 3);
+  assert.equal(key(3, "ArrowRight"), 0);
+  assert.equal(key(0, "End"), 3);
+  assert.equal(key(3, "Home"), 0);
+  assert.equal(key(0, "ArrowRight"), 1);
+  assert.deepEqual(strip.children.map(tab => tab.tabIndex), [-1, 0, -1, -1]);
+  assert.equal(run("state.panel"), "", "moving focus never opens a section");
+  assert.equal(strip.children[0]["aria-selected"], "true");
+  strip.listeners.focusout({relatedTarget: document.body});
+  assert.deepEqual(strip.children.map(tab => tab.tabIndex), [0, -1, -1, -1]);
+  assert.deepEqual(document.getElementById("all-views").options.map(option => option.value), ["", "a", "b", "c"]);
   Object.assign(strip, {scrollWidth: 500, clientWidth: 200, scrollLeft: 0});
   const fades = () => ["fade-start", "fade-end"].filter(name => box.classList.contains(name)).join(" ");
   strip.onscroll(); assert.equal(fades(), "fade-end");
@@ -305,6 +336,10 @@ function checkTabRow() {
   strip.clientWidth = 200; let prevented = false;
   strip.onwheel({deltaY: 60, deltaX: 0, preventDefault() {prevented = true;}});
   assert.equal(strip.scrollLeft, 60); assert.ok(prevented);
+  strip.scrollLeft = 300;
+  strip.onwheel({deltaY: 60, deltaX: 0, preventDefault() {assert.fail("the page must scroll at the end of the tabs");}});
+  strip.scrollLeft = 0;
+  strip.onwheel({deltaY: -60, deltaX: 0, preventDefault() {assert.fail("the page must scroll at the start of the tabs");}});
   // revealTab brings the chosen tab in clear of the fade, from either side.
   const tab = {offsetLeft: 400, offsetWidth: 100};
   strip.scrollLeft = 0; run("revealTab")(strip, tab); assert.equal(strip.scrollLeft, 340);
@@ -2095,6 +2130,9 @@ async function checkNavBadgesAndPatientView() {
   const today = () => document.getElementById("hc-modes").children.find(node => node.screenKey === "today");
   assert.match(content(today()), /今日[\s\S]*対応待ち 3/, "the badge counts open follow-ups from the response's counts");
   assert.doesNotMatch(content(today()), /未確認/);
+  const visits = () => document.getElementById("hc-modes").children.find(node => node.screenKey === "visits");
+  assert.match(content(visits()), /本日 2件/);
+  assert.match(visits().querySelector(".nav-badge").title, /予定と実施の合計 2件（中止を除く）/);
   assert.equal(run("hc.request"), requestBefore, "the badge read does not share the patient list's stale-response counter");
   // Redrawing the bar does not read again; a write does.
   const before = reads;

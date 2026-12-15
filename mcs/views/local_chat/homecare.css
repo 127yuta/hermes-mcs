@@ -5,9 +5,6 @@
 .hc-quiet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
 .hc-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--ink-2); }
 .hc-page .empty.state-note { color: var(--warn-ink); }
-.hc-patient-view { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--side-bg-3); }
-.hc-patient-view button { flex: 1; padding: 4px 2px; border-radius: 6px; font-size: var(--fs-xs); color: var(--side-ink); white-space: nowrap; }
-.hc-patient-view button.selected { background: var(--side-pick); color: var(--side-pick-ink); font-weight: 650; }
 .hc-phone-only { display: none; }
 .hc-start { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 24px 4px; }
 .hc-start .hc-quiet { flex-basis: 100%; margin: 0; }
@@ -22,9 +19,6 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .hc-patient .patient-label { white-space: normal; }
 .hc-side-chips { display: flex; margin-top: 3px; }
 .hc-side-chips .chip { line-height: 1.55; }
-.patient:not(.selected) .hc-side-chips .chip { background: var(--side-bg-2); color: var(--side-ink); }
-.patient:not(.selected) .hc-side-chips .chip-planned { background: #3d4f6b; color: #dfe9fa; }
-.patient:not(.selected) .hc-side-chips .chip-info { background: #2f514e; color: #d6efeb; }
 
 /* ---------- 訪問時の情報 ---------- */
 /* Cards flow down balanced columns so short cards do not leave gaps; wide cards span every column. */
@@ -90,7 +84,8 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .hc-field:has(textarea), .hc-checks { grid-column: 1 / -1; }
 .hc-check { grid-template-columns: auto 1fr; align-items: center; gap: 8px; font-size: var(--fs); color: var(--ink); }
 .hc-check span { order: 1; }
-.hc-field input[type="checkbox"] { width: 18px; height: 18px; }
+.hc-field input[type="checkbox"] { width: 24px; height: 24px; }
+.hc-checks label, .hc-check { min-height: var(--control); cursor: pointer; }
 .hc-field.invalid input, .hc-field.invalid select, .hc-field.invalid textarea { border-color: #c4554a; background: #fff6f5; }
 .hc-field.invalid span, .hc-field.invalid legend { color: var(--danger); }
 .hc-form > .button { justify-self: start; grid-column: 1 / -1; padding: 7px 22px; }
@@ -164,7 +159,7 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .visit-done { border-left-color: var(--done-line); }
 .visit-cancelled { border-left-color: var(--cancelled-line); background: var(--bg-soft); }
 .visit-cancelled .visit-name { color: var(--muted); }
-.visit-time { font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.visit-time { white-space: nowrap; font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .visit-time-none { font-size: var(--fs-xs); font-weight: 550; color: var(--muted); padding-top: 4px; white-space: nowrap; }
 .visit-body { display: grid; gap: 1px; min-width: 0; }
 .visit-top { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
@@ -234,8 +229,8 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
   .week-counts { display: grid; justify-items: center; gap: 0; margin-top: 2px; }
   .week-abbr { display: inline; }
   .week-counts b { margin-left: 1px; font-variant-numeric: tabular-nums; }
-  .visit-card { grid-template-columns: 58px minmax(0, 1fr); gap: 10px; padding: 10px 12px; }
-  .visit-time:not(.visit-time-none) { font-size: var(--fs-xl); }
+  .visit-card { grid-template-columns: 4.2rem minmax(0, 1fr); gap: 10px; padding: 10px 12px; }
+  .visit-time:not(.visit-time-none) { font-size: 1.25rem; }
   .day-nav input { flex: 1; width: auto; font-size: var(--fs-lg); }
 }
 /* まとめ配信: the slots by day in a rail, the picked slot beside it. On phones the rail is a strip above. */
@@ -335,32 +330,19 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 .patient-board td { min-width: 44px; }
 .board-quiet { opacity: .48; }
 .board-mark { display: inline-block; min-height: 44px; margin: 0 2px 2px 0; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--fs-xs); font-weight: 650; }
-.board-urgent { border-color: var(--warn); }
+.board-urgent { border-color: var(--warn-ink); }
 .board-missing { display: inline-block; padding: 1px 5px; border-radius: 8px; background: var(--bg-hover); color: var(--muted); }
 .board-status { margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
 .board-cell-linked { cursor: pointer; }
-
-/* 下の5か所とバッジ。件数は色だけでなく語つきで示す。 */
-.nav-badge { display: block; margin-top: 1px; font-size: 10px; line-height: 1.1; color: var(--warn-ink); font-weight: 650; }
-.nav-other { display: none; position: relative; }
-.nav-other summary { list-style: none; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 4px; color: var(--muted); font-size: var(--fs-sm); text-align: center; }
-.nav-other summary::-webkit-details-marker { display: none; }
-.nav-other-list { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 9em; padding: 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); box-shadow: 0 6px 20px #2d243733; }
-.nav-other-list button { display: block; width: 100%; min-height: 44px; padding: 8px; text-align: left; }
-@media (max-width: 699px) {
-  .hc-modes > .nav-extra { display: none; }
-  .hc-modes > .nav-other { display: block; flex: 1; }
-  .hc-modes button { display: flex; flex-direction: column; align-items: center; justify-content: center; }
-}
 
 /* 時間の軸（#694）: 30分刻みの表。位置は class だけで決める（CSP にインラインの style は書けない）。 */
 .time-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
 .time-grid th, .time-grid td { border: 1px solid var(--line); padding: 2px 4px; vertical-align: top; text-align: left; }
 .time-grid th { background: var(--bg-soft); font-weight: 600; position: sticky; top: 0; }
-.time-grid .time-grid-hour { width: 44px; color: var(--ink-soft); font-weight: 400; white-space: nowrap; }
+.time-grid .time-grid-hour { width: 44px; color: var(--muted); font-weight: 400; white-space: nowrap; }
 .time-grid .time-grid-visit { display: block; width: 100%; margin: 1px 0; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); font-size: 11px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .time-grid .time-grid-visit:hover { background: var(--bg-soft); }
-.time-grid .time-grid-event { display: block; margin: 1px 0; padding: 1px 4px; font-size: 11px; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.time-grid .time-grid-event { display: block; margin: 1px 0; padding: 1px 4px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .visit-move { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; background: var(--bg-soft); }
 .visit-move .hc-inline { flex-wrap: wrap; gap: 6px; }
 .visit-move-slots button { margin: 2px 4px 2px 0; }

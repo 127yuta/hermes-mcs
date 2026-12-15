@@ -7,14 +7,36 @@ async function loadSections() {
     viewTabs();
   } catch (error) {fail(error);}
 }
-function showView(key) {state.panel = key; state.panelPage = 0; closeDetail(); loadMain();}
+function clearPostSearch() {
+  state.query = "";
+  $("message-search").value = "";
+  $("clear-search").hidden = true;
+  setSearchOpen(false);
+}
+function showView(key) {
+  if (key === "" && state.query) clearPostSearch();
+  else setSearchOpen(false);
+  state.panel = key; state.panelPage = 0; closeDetail(); loadMain();
+}
 function viewTabs() {
-  const strip = tabs(state.sections, state.panel, showView), hadFocus = $("view-tabs").contains(document.activeElement);
+  const strip = tabs(state.sections, state.panel, showView, {label: "患者の記録", controls: "view-content"});
+  const hadFocus = $("view-tabs").contains(document.activeElement);
+  strip.addEventListener("focusin", event => revealTab(strip, event.target));
+  if (state.project) {
+    const section = state.sections.find(([key]) => key === state.panel);
+    $("view-content").setAttribute("role", "tabpanel");
+    $("view-content").setAttribute("aria-label", state.panel ? section?.[1] || "患者の記録" : state.query ? "検索結果" : "タイムライン");
+  }
+  const picker = $("all-views");
+  picker.replaceChildren(...state.sections.map(([key, name]) => new Option(name, key)));
+  picker.value = state.panel;
+  picker.onchange = () => showView(picker.value);
   $("view-tabs").replaceChildren(strip);
   // The row scrolls sideways; a vertical wheel scrolls it too, and fades mark the sides with hidden tabs.
   strip.onscroll = tabFades;
   strip.onwheel = event => {
-    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX) || strip.scrollWidth <= strip.clientWidth) return;
+    if (event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || strip.scrollWidth <= strip.clientWidth) return;
+    if (event.deltaY < 0 ? strip.scrollLeft <= 0 : strip.scrollLeft + strip.clientWidth >= strip.scrollWidth) return;
     strip.scrollLeft += event.deltaY; event.preventDefault();
   };
   // The chosen tab is scrolled into the row (never the page) and keeps keyboard focus across the rebuild.
