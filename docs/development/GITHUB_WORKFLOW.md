@@ -55,15 +55,19 @@
 
 ## 実装グループ（グループごとの worktree とブランチ）
 
-main へのマージ回数を減らすため、まとまった作業は「実装グループ」に分けて進めます。
-main に1本入るたびに、開いているすべての PR へ main が取り込まれて CI がやり直しになる（`AUTOMATION.md`「main-sync」）ので、
-細かい PR を毎回 main に入れるより、グループでまとめて入れるほうが待ち時間も CI も減ります。
+まとまった作業は「実装グループ」に分け、グループごとに1本の PR で main にマージします。
+main へのマージ回数を減らすと、ほかの PR で main の取り込みに伴う CI の再実行が減り、待ち時間を短くできます。
 
 - **グループの単位**: 1つの目的で、ふつう1つの領域に収まる作業です。例: 通知UIの残り、患者コンテキストの再構成、自動化基盤。
   版のラベル（`v1.2.0` など）に合わせて区切ると、リリース単位とも揃います。
 - **ブランチと worktree**: グループごとに `group/<名前>`（英小文字とハイフン。例: `group/notify-ui`）を `origin/main` から作り、
   専用の worktree（Mac は `~/.mcs-wt/group-<名前>`）で作業します。開始と同時に、そのブランチから main への PR を1本開きます（下書きにしない）。
-  本文の先頭にグループの目的と、入れる作業のチェックリストを書きます。この PR があると、main の更新が `main-sync` で自動的に取り込まれ、CI も回ります。
+  本文の先頭にグループの目的と、入れる作業のチェックリストを書きます。
+- **main の自動取り込み**を使うときは、取り込み順が決まった PR に所有者が `main-sync:priority` を付けます。
+  ラベルを付けただけでは同期も CI も始まりません。次の main への push を待つか、所有者が main で [`main-sync`](AUTOMATION.md#main-の取り込みと生成表main-sync) を手動で実行します。
+  同じリポジトリから main に向けて開いた PR のうち、このラベルが付いたものが対象です。下書きは除きます。
+  `main-sync` は1回の実行につき PR 番号の小さい順に最大2件を選びます。
+  そのうち main より遅れているブランチだけに main を取り込み、更新後のコミットで CI を実行します。
 - **グループ内の積み方**: 1人（1エージェント）で順に進めるときは、グループの worktree に直接 commit して push します。
   並行して進めるときは、作業ごとに `group/<名前>` から作業ブランチを切って別の worktree で書き、`group/<名前>` 向けの PR にします。
   作業ブランチの PR は、CI が通れば、そのグループを担当するエージェントが `group/<名前>` へマージしてかまいません（所有者 2026-11-17 承認。main へのマージは含みません）。
@@ -78,13 +82,16 @@ main に1本入るたびに、開いているすべての PR へ main が取り�
 根拠: [DORA: Trunk-based development](https://dora.dev/capabilities/trunk-based-development/)（作業ブランチは短く、同時に開くブランチは3本以下、少なくとも1日1回は統合）、
 [Martin Fowler: Patterns for Managing Source Code Branches](https://martinfowler.com/articles/branching-patterns.html)（統合の間隔が長いほど衝突の解消が重くなる）、
 [pydevtools: Parallel AI coding agents](https://pydevtools.com/handbook/how-to/how-to-run-parallel-ai-coding-agents-on-a-python-project/)（エージェントごとに worktree とブランチを分け、マージ後に片付ける）。2026-11-17確認。
-グループは統合を遅らせる仕組みなので、期間と規模の上限と、main の自動取り込みで衝突を早めに小さく見つけることを前提にしています。
+グループでまとめると統合までに時間がかかるため、期間と規模に上限を設け、main との差分を早めに確認して衝突を見つけます。
 
 ## ローカルとリモートの定期統合（consolidation）
 
 作業ごとに作った worktree とブランチは、マージ後に残ると台帳として機能しなくなります。どのブランチが生きているか分からなくなり、ローカルだけに存在する修正（未 push・未 PR）が一台の Mac に埋もれます。そこで、次の統合を定期的に行います。
 
-1. **マージ可能な PR を main へ集約する**: 開いている PR の `merge-gate` とレビューの状態を見て、マージできるものを head を固定してマージします。マージの作法（`merge-ready` の確認・`--match-head-commit`・迂回しない）は `AUTOMATION.md` のとおりで、この統合はその確認を省略する理由にしません。1件マージすると main-sync がほかの PR へ main を取り込んで CI がやり直しになるため、連続して進めるときは直列になることを前提にします。
+1. **マージ可能な PR を main へ集約する**ときは、`AUTOMATION.md` の手順に従い、1件ずつマージします。
+   直前のマージで main が更新されると、次の PR で main の取り込みと CI の再実行が必要になることがあります。
+   各 PR が最新の main を取り込んでいることを確かめ、現在の head で必須チェック、`merge-gate`、レビュー、`merge-ready` の状態を確認します。
+   マージ条件を迂回せず、`--match-head-commit` で確認した head を指定します。
 2. **不要になった worktree とブランチを削除する**: `python3 scripts/development/consolidate_local.py` で、マージ済みで残っている worktree・ローカルブランチ・リモートブランチの候補を洗い、必要なら `--apply` で片付けます。スクリプトは既定で dry run で、削除は「内容が `origin/main` にすべて入っている」ものだけに限り、未コミットの変更・open PR のブランチ・`release/`・`group/`・セッション管理（`.t3/`）の worktree は触りません。
 3. **ローカルとリモートを同期する**: 同じスクリプトが、ローカルの `main` が `origin/main` に純粋に遅れているときだけ fast-forward し、進んでいる（未 push の commit がある）ときはその commit を報告します。未 push の作業は報告を受けて push し PR を開き、reset で消すことはしません。
 
