@@ -2419,7 +2419,12 @@ async function checkHomecareCreateOutcomeUnknown() {
   sandbox.reviewAction = async options => {reviewed.push(options.title); return true;};
   for (const [kind, create, edit] of forms) {
     for (const [mode, make] of [["create", create], ["update", edit]]) {
-      for (const [index, lost] of lostAnswers().entries()) {
+      const key = kind === "patient" ? "patient_id" : "prescription_id";
+      const bad = [false, [], {}, {ok: false}, {record: {}}, {record: {[key]: 1}}, {record: {[key]: 0, version: 2}},
+        {record: {patient_id: 1, [key]: 1, version: 2}, warnings: [null]}];
+      if (mode === "update") bad.push({record: {patient_id: 1, [key]: 2, version: 2}}, {record: {patient_id: 1, [key]: 1, version: 1}});
+      if (kind === "prescription") bad.push({record: {patient_id: 2, prescription_id: 1, version: 2}});
+      for (const [index, lost] of [...lostAnswers(), ...bad.map(data => async () => reply(data))].entries()) {
         const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
         sandbox.fetch = lost;
         await form.onsubmit({preventDefault() {}});
@@ -2427,6 +2432,16 @@ async function checkHomecareCreateOutcomeUnknown() {
         assert.match(message, /確認できませんでした/, label);
         assert.doesNotMatch(message, /Failed to fetch/, label);
         assert.equal(save.disabled, mode === "create", `${label}: only an update is safe to send again`);
+        // A malformed update must keep the original ID and version. A second submit can never be a create.
+        const requests = [];
+        sandbox.fetch = async (url, init) => {requests.push([url, JSON.parse(init.body)]); return reply({error: "version_conflict"}, false, 409);};
+        await form.onsubmit({preventDefault() {}});
+        assert.equal(requests.length, mode === "create" ? 0 : 1, label);
+        if (requests.length) {
+          const [[url, body]] = requests;
+          assert.ok(url.endsWith(`${kind}.update`), label);
+          assert.deepEqual([body.id, body.expected_version], [1, 1], label);
+        }
       }
       // A 5xx the server answered with a code is definite: nothing was stored, so 登録 comes back.
       const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));

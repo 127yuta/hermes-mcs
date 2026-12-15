@@ -19,7 +19,7 @@ const PATIENT_GROUPS = [
     ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]],
   ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
-const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
+const HC_ERRORS = {version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
@@ -59,10 +59,13 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
-async function hcPost(op, body, {quiet = false} = {}) {
+async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   const upload = op === "file.upload";
   const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, {binary: upload});
-  if (unknown || (upload && ok && (!data.ok || !data.record?.file_id))) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
+  if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
+    throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
+      {code: "outcome_unknown", fields: []});
+  }
   if (!ok) {
     if (upload && status === 413) data.error = "file_too_large";
     const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");

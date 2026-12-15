@@ -319,7 +319,10 @@ async function csrfPost(route, body, csrf, options) {
   const {reply, ...result} = await csrfPostRaw(route, body, csrf, options);
   if (!reply) return {...result, data: {}};
   const data = await reply.json().catch(() => null);
-  const unknown = reply.ok ? data === null : !data?.error && reply.status >= 500;
+  // A 2xx without a response object is not a receipt. Never treat an empty or contradictory
+  // success as a saved change: discarding the editor's identity could turn the next save into a create.
+  const answered = data && typeof data === "object" && !Array.isArray(data) && Object.keys(data).length;
+  const unknown = reply.ok ? !answered || Boolean(data.error) || data.ok === false : !data?.error && reply.status >= 500;
   return {ok: reply.ok && !unknown, unknown, status: reply.status, data: data || {}};
 }
 // Browsers may include the address in a print footer. Keep the original route in memory only
