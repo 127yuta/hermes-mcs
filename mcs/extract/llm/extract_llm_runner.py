@@ -39,6 +39,7 @@ from extract_llm_carry import (
 )
 from extract_llm_context import (
     _chunk_context,
+    _example_kwargs,
     _extraction_dispatch_current,
     _frame_medications,
     _frame_refs,
@@ -868,7 +869,8 @@ class _ExtractPass:
                             r["body_text"], context=ctx, hints=hints,
                             medication_hints=_frame_medications(r),
                             references=_frame_refs(r), feedback=None,
-                            posted_at=r["posted_at"], chunk_size=r["_chunk_size"]),
+                            posted_at=r["posted_at"], chunk_size=r["_chunk_size"],
+                            **_example_kwargs(r)),
                          *repairs],
                         _chunk_context(r, ctx, checkpoint=True))
                 except (cloud_client.CloudError, cloud_inference.CloudFallback,
@@ -897,6 +899,7 @@ class _ExtractPass:
                            **({"references": _frame_refs(r)} if _frame_refs(r) else {}),
                            quality_qc_src=r.get("qc_src"),
                            medication_hints=_frame_medications(r),
+                           **_example_kwargs(r),
                            medication_guard=lambda: self._owner_call(lambda: _extraction_dispatch_current(
                                self.ledger, r, self.leases[index], self.deadline)),
                            request_guard=request_guard,
@@ -1736,7 +1739,7 @@ class _ExtractPass:
                     protected_prior=(loads_dict(r["_protected_prior"]["content"])
                         if isinstance(r.get("_protected_prior"), dict) else None),
                     protected_prior_ref=r.get("_protected_prior_ref"),
-                    medication_hints=_frame_medications(r),
+                    medication_hints=_frame_medications(r), **_example_kwargs(r),
                     **({"references": _frame_refs(r)} if _frame_refs(r) else {}))
                 provider.commit_guard()
             except cloud_client.CloudNotSent:
