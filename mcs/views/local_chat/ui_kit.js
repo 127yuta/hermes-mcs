@@ -169,7 +169,24 @@ function itemDetail(item, {title = "詳細", rows = [], evidence = [], actions =
   if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); box.append(tools);}
   return box;
 }
-// The page frame: mode, one-line heading, the main area and (on phones) the patient sheet.
+// A failed read can be repeated in place. Writes have their own result / unknown-state handling.
+function readProblem(label, error, retry) {
+  const notice = el("div", null, "read-problem"), message = el("div");
+  message.setAttribute("role", "alert");
+  message.append(el("p", label));
+  if (error?.message) message.append(el("p", error.message));
+  notice.append(message);
+  if (retry) {
+    const button = el("button", "もう一度読み込む", "text-button");
+    button.type = "button";
+    button.onclick = async () => {
+      button.disabled = true;
+      try {await retry();} finally {button.disabled = false;}
+    };
+    notice.append(button);
+  }
+  return notice;
+}
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
 // A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when
 // the reply is not JSON. A refusal the server answered (a code, or a bare 4xx from its gate) is definite. No connection, a bare

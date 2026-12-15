@@ -605,8 +605,14 @@ async function checkMcsData() {
   let view = content(byId("panel-view"));
   assert.match(view, /合成の本文[\s\S]*本文[\s\S]*合成のOCR[\s\S]*添付OCR 2ページ/); assert.match(view, /添付の一部は未処理です/);
   assert.equal(run("state.search.more").hidden, false);
+  assert.match(run("state.search.total").textContent, /2件表示（続きあり）/);
   await run("state.search.more.onclick()");
   assert.equal(cursors.join("|"), "|c1"); view = content(byId("panel-view"));
+  assert.match(run("state.search.total").textContent, /3件表示/);
+  assert.doesNotMatch(run("state.search.total").textContent, /続きあり/);
+  const hit = run("searchItem")({source: "ocr", page: 3, message_id: 22, byline: "合成 薬剤師", excerpt: ["合成の前", "<照合>", "合成の後"], original_available: false});
+  assert.equal(hit.querySelector("mark").textContent, "<照合>");
+  assert.match(content(hit), /合成 薬剤師[\s\S]*合成の前[\s\S]*合成の後[\s\S]*添付OCR 3ページ[\s\S]*原本ファイルはローカル未保存/);
   assert.match(view, /合成のOCR[\s\S]*合成の続き\n\n添付OCR\n/); assert.equal(run("state.search.more").hidden, true);
   // Sender matches come from api/senders, with their own 続きを表示.
   const senders = find(byId("panel-view"), node => node.className === "sender-matches");
@@ -635,6 +641,7 @@ async function checkMcsData() {
   sandbox.api = async kind => kind === "senders" ? {items: [], next_cursor: null} : unexamined.shift();
   await run("loadSearch()");
   notes = texts(run("state.search.notes").children);
+  assert.match(run("state.search.scopeLabel").textContent, /添付の文字は未検索/);
   assert.match(notes, /ここまでの範囲で: 本文未取得 0件 \/ 未分類 0件(\||$)/); assert.doesNotMatch(notes, /OCR未完了/);
   assert.doesNotMatch(notes, /まだ調べていない範囲/, "only the latest range says a range is left");
   // A query with no sender word skips the block; other failures say so.

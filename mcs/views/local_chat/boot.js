@@ -36,17 +36,33 @@ $("toggle-search").onclick = () => {
   if (open) $("message-search").focus();
 };
 function placeRecordTools() {
+  const active = document.activeElement, input = $("message-search");
+  const hadFocus = $("view-bar").contains(active);
+  const selection = active === input && [input.selectionStart, input.selectionEnd, input.selectionDirection];
   if (compactHeader?.matches) {
-    setSearchOpen(Boolean(state.query || $("message-form").contains(document.activeElement)));
+    setSearchOpen(Boolean(state.query || input.value || $("message-form").contains(active)));
     $("page-head").append($("view-bar"));
     $("page-sub").prepend($("patient-meta"));
   } else {
     $("content").before($("view-bar"));
     $("refresh").before($("patient-meta"));
   }
+  // Reparenting a form normally clears focus. Preserve the edit and the caret on rotation.
+  if (hadFocus) {
+    const next = active.getClientRects().length ? active : $("all-views");
+    next.focus({preventScroll: true});
+    if (next === input && selection) input.setSelectionRange(...selection);
+  }
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
+function clearSearchError() {
+  const input = $("message-search");
+  if (input.getAttribute("aria-invalid") === "true") {
+    input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");
+  }
+}
+$("message-search").oninput = clearSearchError;
 $("message-form").onsubmit = event => {
   event.preventDefault();
   state.query = $("message-search").value.trim();

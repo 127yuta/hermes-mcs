@@ -964,7 +964,9 @@ def source_search(view, allowed, project, query, *, cursor=None):
                 "range_complete": False, "next_cursor": None}
     next_cursor = result["next_cursor"]
     return {"snapshot": view.meta, "state": "searched", "title": result["title"], "head": result["head"],
-            "items": [{key: item[key] for key in ("text", "message_id", "source", "page")}
+            "query_note": result["query_note"],
+            "items": [{key: item[key] for key in ("text", "message_id", "source", "page", "byline",
+                                                 "original_available", "excerpt")}
                       for item in result["items"]],
             # this range's unsearched material by kind, for adding up across 「続きを検索」 ranges
             "skipped": {key: result["skipped"][key] for key in SKIPPED_KEYS},

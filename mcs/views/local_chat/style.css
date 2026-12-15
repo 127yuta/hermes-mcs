@@ -115,6 +115,10 @@ select { text-overflow: ellipsis; }
 :where(input, textarea, select)[aria-invalid="true"] { border: 2px solid var(--danger); }
 .state-note { color: var(--warn-ink); font-size: var(--fs-sm); }
 .empty { margin: 0; padding: 32px 16px; text-align: center; font-size: var(--fs-sm); color: var(--muted); }
+.read-problem { padding: 10px 14px; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-sm); font-size: var(--fs-sm); }
+.read-problem p { margin: 2px 0; }
+.read-problem p:first-child { font-weight: 600; }
+.read-problem button { margin-top: 6px; }
 .error { padding: 10px var(--gutter); background: var(--danger-soft); border-left: 4px solid var(--danger); color: var(--danger); font-size: var(--fs-sm); }
 
 /* ---------- Chips ---------- */

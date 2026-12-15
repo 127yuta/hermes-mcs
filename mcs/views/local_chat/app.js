@@ -77,7 +77,7 @@ async function api(kind, values = {}) {
 }
 const errorTexts = {
   cursor_scope_or_generation_changed: "スナップショットが更新されました。「更新」で読み直してください。",
-  bad_search_filter: "検索の条件を読み取れませんでした。語句を変えて検索してください。",
+  bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
   config_unreadable: "設定を読み取れないため表示できません。",
@@ -787,20 +787,6 @@ function contextSection(row) {
   return context;
 }
 // A request belongs to one open detail. Within it, the attachment selection has its own lifetime.
-function detailProblem(label, error, retry) {
-  const notice = el("div", null, "detail-problem"), message = el("p", label, "state-note");
-  message.setAttribute("role", "alert");
-  const button = el("button", "もう一度読み込む", "text-button");
-  button.type = "button";
-  button.onclick = async () => {
-    button.disabled = true;
-    try {await retry();} finally {button.disabled = false;}
-  };
-  notice.append(message);
-  if (error?.message) notice.append(el("p", error.message, "state-note"));
-  notice.append(button);
-  return notice;
-}
 function detailTools(row, request, info, selected) {
   const reply = Boolean(row.parent_id), label = `${reply ? "返信" : "投稿"} ${row.message_id}`;
   const tools = el("div", null, "message-tools"), actions = el("div", null, "message-actions");
@@ -883,7 +869,7 @@ async function openDetail(row, {fromEvidence = false} = {}) {
       } catch (error) {
         if (!current()) return;
         older.hidden = true;
-        feedback.replaceChildren(detailProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+        feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
       } finally {older.disabled = false;}
     };
     content.replaceChildren(original, thread);
@@ -898,7 +884,7 @@ async function openDetail(row, {fromEvidence = false} = {}) {
     if (selected) selected.scrollIntoView({block: "nearest"});
     await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request)]);
   } catch (error) {
-    if (current()) content.replaceChildren(detailProblem("投稿を取得できませんでした。", error, () => openDetail(row)));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row)));
   }
 }
 function detailPosition(row) {
@@ -937,7 +923,7 @@ async function showMessageInfo(row, request, withContext = true) {
     } catch (error) {
       if (!current()) return;
       more.hidden = true;
-      feedback.replaceChildren(detailProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
+      feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
     } finally {more.disabled = false;}
   };
   // The timeline, thread and evidence normally include the same scoped context.
@@ -949,7 +935,7 @@ async function showMessageInfo(row, request, withContext = true) {
       const data = await api("evidence", {project, message: row.message_id});
       if (current()) target.append(contextSection(data.message));
     } catch (error) {
-      if (current()) target.replaceChildren(detailProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
+      if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
   };
   await Promise.all([readFiles(), readContext()]);
