@@ -135,7 +135,10 @@ def _prepare_unix_socket(path):
     path.unlink()
 
 
-def response(snapshot, allowed, route, query, *, homecare_path=None):
+SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
+
+
+def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
     text = hc.one_param(params, "q", "")
@@ -158,8 +161,11 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
-    if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all"             or item_id is not None and route != "item":
+    if (scope != "all" and route not in SCOPED_VIEWS or actor and scope == "all"
+            or item_id is not None and route != "item"):
         raise ValueError("bad_arguments")
+    if scope != "all" and route in ("board", "people") and patient_ids is None:
+        raise ValueError("bad_scope")
     since = None if since is None else int(since)
     filters = [part for part in filter_value.split(",") if part]
     if item is not None and route != "item":
@@ -210,7 +216,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
             import patient_board
             db = homecare_store.connect_readonly(homecare_path) if homecare_path is not None else None
             try:
-                return patient_board.board(view, allowed, homecare_db=db)
+                return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
             finally:
                 if db is not None:
                     db.close()
@@ -236,7 +242,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
             db = homecare_store.connect_readonly(homecare_path)
             try:
                 import patient_directory
-                return patient_directory.people(view, allowed, db, query=text)
+                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids)
             finally:
                 db.close()
         if route in ("counts", "registered"):
@@ -589,14 +595,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
 
-    def _scoped_allowed(self, route, query, allowed):
-        """The launch scope narrowed to a ledger scope and patient-list assignment filters."""
+    def _read_scope(self, route, query, allowed):
+        """Resolve both room IDs and ledger patients. One shared room can span multiple units."""
         values = parse_qs(query, max_num_fields=10)
         scope = values.get("scope", ["all"])[0]
         filter_values = {part for part in values.get("filter", [""])[0].split(",") if part}
         needs_ledger = scope != "all" or filter_values & {"mine", "unlinked"}
-        if not needs_ledger or route not in ("patients", "followups", "summaries"):
-            return allowed
+        if not needs_ledger or route not in SCOPED_VIEWS:
+            return allowed, None
         if self.server.homecare is None:
             raise ValueError("bad_scope")
         actor_values = values.get("actor", [])
@@ -611,7 +617,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 raise ValueError("bad_scope")
         # ``actor`` is meaningless for home/facility/unit scopes. ローカル画面が選択中の
         # 操作者IDを添えても、担当者に関係しない範囲の読み取りを拒否しない。
-        projects = None
+        projects, patients = None, None
         db = homecare_store.connect_readonly(self.server.homecare)
         try:
             if scope != "all":
@@ -622,6 +628,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     db, "scope", params, registry=self.server.homecare_registry,
                     mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
                 projects = set(resolved["projects"])
+                patients = set(resolved["patients"])
             if "mine" in filter_values:
                 if type(actor) is not int:
                     raise ValueError("actor_required")
@@ -639,18 +646,18 @@ class ChatHandler(BaseHTTPRequestHandler):
         finally:
             db.close()
         if projects is None:
-            return allowed
+            return allowed, patients
         if allowed is not None:
             projects &= set(allowed)
         # None allows all rooms. An empty selection must stay empty: scope_temp accepts
         # an empty table and rejects non-positive project IDs.
-        return projects
+        return projects, patients
 
     def _mcs(self, route, query):
         try:
-            allowed = self._scoped_allowed(route, query, self.server.allowed)
+            allowed, patients = self._read_scope(route, query, self.server.allowed)
             result = response(self.server.snapshot, allowed, route, query,
-                              homecare_path=self.server.homecare)
+                              homecare_path=self.server.homecare, patient_ids=patients)
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:

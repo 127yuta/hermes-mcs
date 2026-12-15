@@ -406,7 +406,8 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     def fake_response(snapshot, allowed, route, query, **_ignored):
         seen.append((route, allowed))
         assert allowed == set(resolved["projects"]) & {1}
-        if route == "followups":
+        assert _ignored["patient_ids"] == {7}
+        if route in ("followups", "board", "people"):
             return {"items": [{"project_id": 1}], "not_counted": [], "next_cursor": None}
         return {"items": [{"id": 1, "total": 1, "sections": [
             {"key": "pharmacy", "entries": [{"project_id": 1}]}]}], "next_cursor": None}
@@ -417,13 +418,13 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
         def close(self):
             pass
     monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: FakeDb())
-    for route in ("followups", "summaries"):
+    for route in ("followups", "summaries", "board", "people"):
         obj, result = handler(f"/synthetic-capability/api/{route}?scope=home")
         obj.server.homecare = "synthetic-homecare.db"
         obj.server.homecare_registry = object()
         obj.do_GET()
         assert result[0][0] == 200
-    assert seen == [("followups", {1}), ("summaries", {1})]
+    assert seen == [("followups", {1}), ("summaries", {1}), ("board", {1}), ("people", {1})]
     resolved["projects"] = []
     obj, result = handler("/synthetic-capability/api/followups?scope=home")
     obj.server.homecare = "synthetic-homecare.db"
@@ -443,8 +444,8 @@ def test_empty_ledger_intersection_reads_no_rooms(snapshot, monkeypatch, project
     obj.user = None
     for route in ("patients", "followups"):
         query = "scope=home"
-        allowed = obj._scoped_allowed(route, query, {1})
-        assert allowed == set()
+        allowed, patient_ids = obj._read_scope(route, query, {1})
+        assert allowed == set() and patient_ids == set()
         reply = chat.response(snapshot, allowed, route, query)
         assert reply["items"] == [] and reply["next_cursor"] is None
         if route == "followups":

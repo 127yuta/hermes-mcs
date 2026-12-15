@@ -436,6 +436,10 @@ def _read_notices(db, params, ctx):
 def _read_patients(db, params, ctx):
     linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
     rows = records.patient_list(db, query=params.get("q", ""))
+    if params.get("scope", "all") != "all":
+        scope, actor = _ledger_scope(params)
+        patients = homecare_scope.scope_patients(db, scope, actor=actor)
+        rows = [row for row in rows if row["patient_id"] in patients]
     if params.get("link") == "unlinked":
         rows = [row for row in rows if row["patient_id"] not in linked]
     return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}

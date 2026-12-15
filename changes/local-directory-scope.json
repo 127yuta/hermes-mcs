@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "患者一覧と直近7日の表で、選択した範囲だけを読み込みます",
+  "summary": "統合一覧、患者台帳、MCSの直近7日の表を表示するとき、選んだ担当・施設・ユニットなどに合わせてサーバーから返す結果を絞ります。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "複数の入居者が同じMCSの部屋を使う場合、直近7日の表の訪問予定と次回訪問は、範囲に入る台帳の患者だけを対象にします。",
+    "選んだ範囲に対象がいない場合は空の結果を返します。起動時の閲覧範囲、ログイン条件、閲覧記録やMCSからの収集範囲は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/patient_board.py",
+    "mcs/views/patient_directory.py",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/views/test_patient_board.py"
+  ]
+}

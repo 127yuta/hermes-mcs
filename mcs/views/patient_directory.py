@@ -4,7 +4,7 @@ from homecare_records import matches_patient, patient_name_key
 import local_chat_view
 
 
-def people(view, allowed, hc, *, query=""):
+def people(view, allowed, hc, *, query="", patient_ids=None):
     """Unified patient rows without joining the two databases.
 
     ``hc`` is a read-only home-care ledger connection. Rows carry no contact or clinical details;
@@ -21,6 +21,8 @@ def people(view, allowed, hc, *, query=""):
     rows = []
     used_projects = set()
     for patient in patients:
+        if patient_ids is not None and patient["patient_id"] not in patient_ids:
+            continue
         link = by_patient.get(patient["patient_id"])
         project_id = link["project_id"] if link is not None else None
         room = rooms_by_id.get(project_id) if project_id is not None else None
@@ -36,7 +38,8 @@ def people(view, allowed, hc, *, query=""):
                      "mcs_state": "in_scope" if room is not None else ("out_of_scope" if project_id is not None else "missing"),
                      "fetch_state": room.get("fetch_state") if room is not None else None})
     for room in rooms:
-        if room["project_id"] in used_projects:
+        # Only the all-patients view can include rooms without a ledger patient.
+        if patient_ids is not None or room["project_id"] in used_projects:
             continue
         rows.append({"key": f"mcs:{room['project_id']}", "patient_id": None,
                      "project_id": room["project_id"], "linked_project_id": None, "link_kind": None,

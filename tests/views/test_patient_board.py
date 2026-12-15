@@ -130,6 +130,9 @@ def test_board_marks_planned_homecare_visits_for_linked_patients(tmp_path):
             visit = next(row for row in marks if row["kind"] == "visit")
             assert visit["count"] == 1 and list(visit["refs"][0]) == ["visit_id"]
             assert found["items"][0]["status"] == "緊急1・次回訪問 11/3"
+            other = patient_board.board(view, {1}, homecare_db=hc, patient_ids={patient["patient_id"] + 1}, now=JST_DAY + 7200)
+            assert other["items"][0]["status"] == "緊急1"
+            assert all(mark["kind"] != "visit" for cell in other["items"][0]["days"] for mark in cell["marks"])
         finally:
             view.close()
     finally:

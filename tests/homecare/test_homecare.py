@@ -819,7 +819,7 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query, homecare_path=None):
+    def response(snapshot, allowed, route, query, homecare_path=None, patient_ids=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]
@@ -1805,6 +1805,12 @@ def test_scope_resolver_maps_people_facilities_units_and_home(db):
     assert unit["projects"] == frozenset({103}) and unit["unlinked"] == 1
     facility = homecare_scope.scope_projects(db, "facility:1", mcs_projects={103})
     assert facility["patients"] == frozenset({resident["patient_id"], ending["patient_id"]})
+    selected = homecare_api.read(db, "patients", {"scope": "unit:2", "q": "入居"},
+                                 registry=REGISTRY, mcs_patients=lambda: [])
+    assert {row["patient_id"] for row in selected["items"]} == facility["patients"]
+    empty = homecare_api.read(db, "patients", {"scope": "home", "q": "入居終了予定"},
+                              registry=REGISTRY, mcs_patients=lambda: [])
+    assert empty["items"] == []
     import homecare_facilities
     assert homecare_facilities.list_facilities(db)[0]["residents"] == 2
     home_scope = homecare_scope.scope_projects(db, "home", mcs_projects={101, 102, 103})

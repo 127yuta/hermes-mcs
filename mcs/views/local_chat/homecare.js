@@ -1206,7 +1206,7 @@ async function loadHcPatients() {
   $("directory-count").textContent = "読み込み中…";
   $("more-patients").hidden = true;
   try {
-    const data = await api(unified ? "people" : "hc/patients", {q});
+    const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
     if (request !== hc.request) return;
     // A shared MCS room may include patients outside the selected unit.
     const rows = data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
@@ -4311,7 +4311,7 @@ async function showPatientBoard() {
   hcMain(host);
   host.append(el("p", "患者ボードを読込中…", "empty"));
   let data;
-  try {data = await api("board");}
+  try {data = await api("board", scopeParams());}
   catch (error) {host.replaceChildren(el("p", error.message || "患者ボードを読み込めませんでした。", "empty")); return;}
   host.replaceChildren();
   if (data.computed === false) {

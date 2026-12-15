@@ -31,6 +31,9 @@ def test_people_unions_linked_register_and_mcs_rows_once(tmp_path):
             assert [row["patient_id"] for row in by_name["items"]] == [linked["patient_id"]]
             assert {row["key"] for row in by_id["items"]} == {"hc:2", "mcs:2"}
             assert len(homecare_records.patient_list(hc, query="ごうせい　ﾘｮｳ")) == 1
+            scoped = patient_directory.people(view, {1}, hc, patient_ids={linked["patient_id"]})
+            assert [row["key"] for row in scoped["items"]] == ["hc:1"]
+            assert patient_directory.people(view, set(), hc, patient_ids=set())["items"] == []
         finally:
             view.close()
     finally:
