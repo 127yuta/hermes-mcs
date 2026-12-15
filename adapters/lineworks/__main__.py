@@ -4,7 +4,6 @@ Not an entry point: lineworks_adapter imports main() after taking the runtime en
 """
 from __future__ import annotations
 
-import argparse
 import asyncio
 import getpass
 import json
@@ -20,6 +19,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from adapters.common import eventlog, paths, registry
+from cli_args import JapaneseArgumentParser
 from mcs_util import HOME
 from safe_io import read_regular_nofollow
 from .actions import Actions
@@ -355,21 +355,28 @@ def send(root, target):
 
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
-    parser = argparse.ArgumentParser(description="独立LINE WORKS Botアダプター")
-    subs = parser.add_subparsers(dest="command", required=True)
-    for name in ("init", "credentials", "check", "run", "send", "service", "status"):
-        descriptions = {"init": "LINE WORKSの認証情報を設定します", "check": "設定と秘密鍵を確認します",
-                        "credentials": "LINE WORKSの認証設定を対話で確認します",
-                        "run": "LINE WORKSへの接続を開始します", "send": "指定先へ通知を送ります",
-                        "service": "常駐サービスの設定を生成します",
-                        "status": "機械処理用のJSONで処理待ち件数を表示します"}
-        sub = subs.add_parser(name, help=descriptions[name], description=descriptions[name])
-        sub.add_argument("--root", default=HOME, help="設定とdataの保存先（既定: ~/.mcs）")
+    parser = JapaneseArgumentParser(
+        prog="python -m lineworks_adapter",
+        description="LINE WORKSへの接続と通知を管理します。\n"
+                    "最初は check で設定を、運用中は status で処理待ちの件数を確認できます。")
+    subs = parser.add_subparsers(dest="command", required=True, metavar="操作名")
+    descriptions = {
+        "check": "LINE WORKSの設定と秘密鍵を確認します",
+        "status": "処理待ちと結果不明の件数をJSONで表示します",
+        "init": "LINE WORKSの認証情報を設定します",
+        "credentials": "対話形式で認証情報を確認・変更します",
+        "service": "常駐サービスの設定ファイルを作成します",
+        "run": "LINE WORKSへの接続を開始します",
+        "send": "標準入力のJSONを、設定済みのトークルームへ実際に送信します",
+    }
+    for name, explanation in descriptions.items():
+        sub = subs.add_parser(name, help=explanation, description=explanation)
+        sub.add_argument("--root", default=HOME, help="設定とデータの保存先（通常は ~/.mcs）")
         if name == "run":
-            sub.add_argument("--port", type=int, default=8788)
+            sub.add_argument("--port", type=int, default=8788, help="通知を受け取るローカルポート（1〜65535、既定は8788）")
         if name == "send":
-            sub.add_argument("--to", required=True)
-            sub.add_argument("--quiet", action="store_true")
+            sub.add_argument("--to", required=True, help="登録済みの lineworks:トークルームID")
+            sub.add_argument("--quiet", action="store_true", help="呼び出し元との互換用。送信結果は終了コードで返します")
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
