@@ -2168,14 +2168,14 @@ async function checkTodayScreen() {
   assert.equal(byId("panel-view").querySelectorAll("button").some(node => node.textContent === "巡回をはじめる"), true);
   // The full-screen round is one item at a time, with progress at the top, actions at the bottom and one-step undo.
   const first = {...item}, second = {...item, item_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message_id: 101};
-  sandbox.api = async kind => {
+  sandbox.api = async (kind, params) => {
     if (kind === "followups") return {items: [first, second], next_cursor: null, not_counted: [], snapshot: {generated_at: 0}};
     if (kind === "hc/followup-marks") return {items: []};
     if (kind === "ops/round.marks") return {items: []};
     if (kind === "ops/closing.carryover") return {count: 0, items: []};
     if (kind === "ops/closing.history") return {items: []};
     if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
-    if (kind === "evidence") return {message: {message_id: 100, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", stamps: [], metadata_flags: []}};
+    if (kind === "evidence") return {message: {message_id: params.message, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", stamps: [], metadata_flags: []}};
     if (kind === "thread") return {items: []};
     return {items: []};
   };
@@ -2191,7 +2191,12 @@ async function checkTodayScreen() {
   assert.match(content(round), /残り 2 件（1\/2）/);
   assert.match(content(round), /合成本文/);
   assert.equal(round.children.at(-1).className, "round-actions");
-  button(round, "確認した").onclick();
+  // A browser supplies a NodeList. It can be iterated but does not implement Array#map.
+  const confirmOne = button(round, "確認した");
+  const query = round.querySelectorAll.bind(round);
+  round.querySelectorAll = selector => selector === "button" ? query(selector).values() : query(selector);
+  confirmOne.onclick();
+  round.querySelectorAll = query;
   await tick(); await tick(); await tick();
   assert.match(content(round), /残り 1 件（1\/1）/);
   const undo = button(round, "やり直す");

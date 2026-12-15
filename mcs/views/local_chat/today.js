@@ -127,16 +127,18 @@ async function submitClosing(button, status) {
 // sticky action area; callers draw the current item and its write buttons.
 function stepScreen(title, count, draw, closed) {
   const overlay = el("section", null, "round-screen");
-  overlay.setAttribute("role", "dialog");
-  overlay.setAttribute("aria-modal", "true");
   overlay.setAttribute("aria-label", title);
+  const previousFocus = document.activeElement;
   document.body.append(overlay);
+  setModal(overlay, true);
   const state = {index: 0, count, closed: false, turn: 0, locked: false};
   const close = () => {
     if (state.closed) return;
     state.closed = true;
-    document.removeEventListener("keydown", keys);
+    overlay.removeEventListener("keydown", keys);
+    setModal(overlay, false);
     overlay.remove();
+    if (previousFocus?.isConnected) previousFocus.focus();
     closed?.();
   };
   // While a write is pending the person cannot move on, step back or leave; the write's own result moves the screen.
@@ -144,11 +146,17 @@ function stepScreen(title, count, draw, closed) {
   const forward = () => {if (!state.locked && state.index < state.count - 1) {state.index++; render();}};
   const go = index => {if (index >= 0 && index < state.count) {state.index = index; render();}};
   const keys = event => {
-    if (event.key === "Escape" && !state.locked) close();
-    if (event.key === "ArrowLeft") back();
-    if (event.key === "ArrowRight") forward();
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopPropagation();
+      if (!state.locked) close();
+      return;
+    }
+    if (event.target.closest("input, textarea, select, [contenteditable], [role=tablist]")) return;
+    if (event.key === "ArrowLeft") {event.preventDefault(); back();}
+    if (event.key === "ArrowRight") {event.preventDefault(); forward();}
   };
-  document.addEventListener("keydown", keys);
+  overlay.addEventListener("keydown", keys);
   async function render() {
     const turn = ++state.turn;
     overlay.replaceChildren();
@@ -157,14 +165,18 @@ function stepScreen(title, count, draw, closed) {
     exit.onclick = () => {if (!state.locked) close();};
     head.append(exit, el("strong", `残り ${state.count - state.index} 件（${state.index + 1}/${state.count}）`));
     const body = el("div", null, "round-body");
-    const status = el("p", null, "hc-quiet round-status");
+    const status = el("div", null, "hc-quiet round-status", {role: "status"});
     const actions = el("footer", null, "round-actions");
     const previous = el("button", "戻る", "button");
     previous.disabled = state.index === 0;
     previous.onclick = back;
-    actions.append(previous);
+    const next = el("button", "次へ", "button");
+    next.disabled = state.index >= state.count - 1;
+    next.onclick = forward;
+    const navigation = el("div", null, "round-navigation", previous, next);
+    head.append(navigation);
     overlay.append(head, body, status, actions);
-    const api = {body, status, actions, close, back, forward, go, render, guard,
+    const api = {body, status, actions, close, back, forward, go, render, guard, locked: () => state.locked,
                  current: () => turn === state.turn && overlay.isConnected && !state.closed,
                  syncCount: count => {state.count = count; state.index = Math.min(state.index, Math.max(0, count - 1));}};
     const drawing = draw(state.index, api);
@@ -178,12 +190,16 @@ function stepScreen(title, count, draw, closed) {
   async function guard(write) {
     if (state.locked) return undefined;
     state.locked = true;
-    const buttons = overlay.querySelectorAll("button"), before = buttons.map(button => button.disabled);
+    const focus = document.activeElement;
+    const buttons = [...overlay.querySelectorAll("button")], before = buttons.map(button => button.disabled);
     buttons.forEach(button => {button.disabled = true;});
     try {return await write();}
     finally {
       state.locked = false;
-      buttons.forEach((button, index) => {button.disabled = before[index] || Boolean(button.dataset.hold);});
+      buttons.forEach((button, index) => {
+        button.disabled = button.dataset.evidence ? Boolean(button.dataset.hold) : before[index] || Boolean(button.dataset.hold);
+      });
+      if (focus?.isConnected && !focus.disabled && document.activeElement === document.body) focus.focus();
     }
   }
   render();
@@ -202,9 +218,17 @@ async function showRoundScreen(items, labels, actionLabels) {
     const evidence = el("div", null, "round-evidence");
     evidence.append(el("p", "投稿を読込中…", "empty"));
     frame.body.append(evidence);
-    const batchItems = queue.filter(candidate => candidate.project_id === item.project_id && candidate.item_id && candidate.message_id && batchableKinds.has(candidate.kind));
-    if (batchItems.length) {
-      const batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
+    const waitForEvidence = button => {
+      button.disabled = true;
+      button.dataset.hold = "loading";
+      button.dataset.evidence = "1";
+    };
+    const batchItems = queue.filter(candidate => candidate.project_id === item.project_id && candidate.item_id
+      && candidate.message_id && batchableKinds.has(candidate.kind)).slice(0, 100);
+    let batch;
+    if (batchItems.length > 1 && batchItems.includes(item)) {
+      batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
+      waitForEvidence(batch);
       batch.onclick = () => frame.guard(async () => {
         const result = await submitRoundBatch(item.project_id, batchItems, frame.status);
         if (result?.applied) {
@@ -220,12 +244,12 @@ async function showRoundScreen(items, labels, actionLabels) {
           else frame.go(Math.min(position - removedBefore, queue.length - 1));
         }
       });
-      frame.actions.append(batch);
     }
     for (const [action, label] of Object.entries(actionLabels)) {
       if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;
       const button = el("button", label, "button round-action");
       button.dataset.roundAction = action;
+      if (action === "confirmed") {button.classList.add("button-primary"); waitForEvidence(button);}
       button.onclick = () => frame.guard(async () => {
         const result = action === "external_done"
           ? await submitExternalDoneAction(item, button, frame.status)
@@ -242,7 +266,8 @@ async function showRoundScreen(items, labels, actionLabels) {
       });
       frame.actions.append(button);
     }
-    const undo = el("button", "やり直す", "button");
+    if (batch) frame.actions.append(batch);
+    const undo = el("button", "やり直す", "button round-undo");
     undo.disabled = !undoStack.length;
     undo.onclick = () => frame.guard(async () => {
       // The entry leaves the stack only once the withdrawal is applied, so a failure can be tried again.
@@ -267,23 +292,31 @@ async function showRoundScreen(items, labels, actionLabels) {
         api("thread", {project: item.project_id, message: item.message_id})
       ]);
       if (!frame.current() || queue[index] !== item) return;
-      evidence.replaceChildren(section("本文と根拠"));
-      evidence.append(post(source.message, true, item));
+      const message = source.message;
+      if (!message || message.message_id !== item.message_id || (message.project_id && message.project_id !== item.project_id)) {
+        throw new Error("対象の投稿を確認できません。");
+      }
+      evidence.replaceChildren(el("h3", "本文と根拠"), post(message, true, item));
       const thread = section("前後の投稿・返信");
       if (replies.items?.length) for (const reply of chronological(replies.items).slice(-5)) thread.append(post(reply, true, item));
       else thread.append(el("p", "保存済みの返信はありません。"));
       if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
       evidence.append(thread);
-    } catch {
-      if (frame.current() && queue[index] === item) {
-        evidence.replaceChildren(el("p", "投稿を読み込めませんでした。", "empty"));
-        // Without the post in view, 確認した would confirm what was not read.
-        for (const button of frame.actions.querySelectorAll("button")) {
-          if (button.dataset.roundAction === "confirmed" || button.className.includes("round-batch")) {button.dataset.hold = "1"; button.disabled = true;}
+      if (message.body_state !== "full") {
+        evidence.prepend(el("p", "本文をすべて取得できていないため、確認は記録できません。", "state-note"));
+        return;
+      }
+      for (const button of frame.actions.querySelectorAll("button")) {
+        if (button.dataset.hold === "loading") {
+          delete button.dataset.hold;
+          button.disabled = frame.locked();
         }
       }
+    } catch (error) {
+      if (!frame.current() || queue[index] !== item) return;
+      evidence.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => frame.render()));
     }
-  }, () => showToday());
+  }, () => showToday({focusRound: true}));
 }
 
 function elapsedLabel(seconds) {
@@ -447,7 +480,7 @@ function noticesCard() {
   return card;
 }
 
-async function showToday() {
+async function showToday({focusRound = false} = {}) {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
@@ -670,4 +703,7 @@ async function showToday() {
   try {await load();}
   catch (error) {list.replaceChildren(readProblem("対応待ちを読み込めませんでした。", error, showToday));}
   finally {loading.remove();}
+  if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {
+    (roundStart.disabled || roundStart.hidden ? filter : roundStart).focus();
+  }
 }
