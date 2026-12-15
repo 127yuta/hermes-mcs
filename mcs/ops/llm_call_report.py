@@ -101,7 +101,9 @@ def _call_report(rows) -> dict:
     sums = _llm_call_stats(metas) or {}
     both = [(row["timings"]["prompt_ms"], row["timings"]["predicted_ms"]) for row in rows
             if "prompt_ms" in row["timings"] and "predicted_ms" in row["timings"]]
-    total = sum(p + d for p, d in both)
+    prompt_total = sum(p for p, _ in both)
+    total = prompt_total + sum(d for _, d in both)
+    share = prompt_total / total if 0 < total < math.inf else None   # overflow -> unobserved
     status = {"2xx": 0, "4xx": 0, "5xx": 0, "other": 0, "none": 0}
     for row in rows:
         code = row["status"]
@@ -118,7 +120,7 @@ def _call_report(rows) -> dict:
                                     if "predicted_ms" in row["timings"]]),
         "prompt_ms_sum": sums.get("prompt_ms"),
         "predicted_ms_sum": sums.get("predicted_ms"),
-        "prompt_share": round(sum(p for p, _ in both) / total, 3) if total > 0 else None,
+        "prompt_share": round(share, 3) if share is not None and math.isfinite(share) else None,
         "prompt_share_calls": len(both),
         "prompt_n": sums.get("prompt_n"),
         "cache_n": sums.get("cache_n"),
@@ -175,10 +177,21 @@ def summarize(lines, *, since=None, until=None) -> dict:
             "extract_passes": {lane: _pass_report(blocks) for lane, blocks in sorted(passes.items())}}
 
 
+def _bounded_lines(handle):
+    """Yield lines of at most MAX_LINE_BYTES + 1 bytes; a longer line yields one
+    over-long chunk (counted as oversized) and its rest is skipped, so a file
+    without newlines never has to fit in memory."""
+    while chunk := handle.readline(MAX_LINE_BYTES + 1):
+        yield chunk
+        if len(chunk) > MAX_LINE_BYTES and not chunk.endswith(b"\n"):
+            while (rest := handle.readline(MAX_LINE_BYTES + 1)) and not rest.endswith(b"\n"):
+                pass
+
+
 def _iter_files(paths):
     for path in paths:
         with open(path, "rb") as handle:
-            yield from handle
+            yield from _bounded_lines(handle)
 
 
 def _table(report) -> str:
@@ -213,7 +226,8 @@ def main(argv=None) -> int:
     except OSError as error:
         print(json.dumps({"error": "log_unreadable", "errno": error.errno}))
         return 2
-    print(json.dumps(report, sort_keys=True) if args.json else _table(report))
+    # allow_nan=False: --json is always strict JSON (every number above is finite or null)
+    print(json.dumps(report, sort_keys=True, allow_nan=False) if args.json else _table(report))
     return 0
 
 

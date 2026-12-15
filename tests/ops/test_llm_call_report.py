@@ -1,6 +1,8 @@
 """llm_call_report: numbers and fixed codes only, from synthetic log lines."""
 import json
 
+import pytest
+
 import llm_call_report
 
 MARK = "SYNTHETIC-SECRET-本文-0000"
@@ -111,3 +113,26 @@ def test_time_window_and_unreadable_file(capsys, tmp_path):
     assert report["local_llm_call"]["extract"]["calls"] == 1
     assert llm_call_report.main([str(tmp_path / "missing.log")]) == 2
     assert json.loads(capsys.readouterr().out)["error"] == "log_unreadable"
+
+
+def test_overflowing_sums_stay_null_and_json_is_strict(capsys, tmp_path):
+    log = tmp_path / "mcs.log"
+    log.write_bytes(_call("extract", 1e308, 1e308) + b"\n" + _call("extract", 1e308, 1e308) + b"\n")
+    assert llm_call_report.main([str(log), "--json"]) == 0
+    report = json.loads(capsys.readouterr().out,
+                        parse_constant=lambda name: pytest.fail(f"non-JSON constant {name}"))
+    extract = report["local_llm_call"]["extract"]
+    assert extract["prompt_share"] is None and extract["prompt_ms_sum"] is None
+    assert extract["prompt_ms"]["max"] == 1e308
+
+
+def test_long_lines_are_read_in_bounded_chunks(monkeypatch, tmp_path):
+    log = tmp_path / "mcs.log"
+    good = _call("ocr", 1.0, 1.0)
+    monkeypatch.setattr(llm_call_report, "MAX_LINE_BYTES", len(good) + 1)
+    log.write_bytes(b"x" * 10_000 + b"\n" + good + b"\n" + b"y" * 10_000)
+    chunks = list(llm_call_report._iter_files([str(log)]))
+    assert max(map(len, chunks)) <= len(good) + 2
+    report = llm_call_report.summarize(chunks)
+    assert report["input"]["oversized"] == 2
+    assert report["local_llm_call"]["ocr"]["calls"] == 1
