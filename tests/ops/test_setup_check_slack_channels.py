@@ -15,7 +15,7 @@ def _cfg():
 
 def _write(home, kinds):
     state = home / "data" / "slack_state"
-    state.mkdir(parents=True)
+    state.mkdir(parents=True, exist_ok=True)
     now = 1.0
     record = {"version": 1, "updated_at": now,
               "channels": {channel: {"kind": kind, "observed_at": now}
