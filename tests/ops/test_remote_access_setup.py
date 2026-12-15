@@ -639,6 +639,31 @@ def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, m
     assert "http://127.0.0.1" not in out
 
 
+def test_launch_agent_uses_the_tailscale_cli_even_without_a_shell(monkeypatch):
+    monkeypatch.setattr(remote.shutil, "which", lambda *_: None)
+    monkeypatch.setattr(remote.os, "access", lambda *_: True)
+    for key in ("SHLVL", "TERM", "TERM_PROGRAM", "PS1"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TAILSCALE_BE_CLI", "0")
+    monkeypatch.setenv("UNRELATED_TOKEN", "synthetic")
+    calls = []
+
+    def status(argv, **kwargs):
+        calls.append(argv)
+        env = kwargs["env"]
+        assert env["TAILSCALE_BE_CLI"] == "1" and "UNRELATED_TOKEN" not in env
+        assert kwargs["stdin"] == remote.subprocess.DEVNULL
+        return SimpleNamespace(returncode=0, stdout=json.dumps({
+            "BackendState": "Running", "Self": {"UserID": 1, "DNSName": HOST + "."},
+            "User": {"1": {"LoginName": "Staff@example.invalid"}},
+        }))
+
+    monkeypatch.setattr(remote.subprocess, "run", status)
+    assert remote.device_login(HOST) == "staff@example.invalid"
+    assert calls == [[remote.APP_CLI, "status", "--json", "--peers=false"]]
+    assert remote.os.environ.get("TAILSCALE_BE_CLI") == "0"
+
+
 def test_a_refused_publication_is_never_retried_as_root(monkeypatch):
     # The tailscale command comes from PATH or a user-replaceable app bundle: retrying it under sudo
     # would hand root to whatever this user's processes put there.

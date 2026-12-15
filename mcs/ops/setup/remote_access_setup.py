@@ -37,7 +37,12 @@ def tailscale_cli():
 def _run(cli, *argv):
     """The local tailscale command only; it talks to this Mac's own Tailscale service, never to MCS."""
     try:
-        return subprocess.run([cli, *argv], capture_output=True, text=True, timeout=TIMEOUT_S)
+        # The macOS app executable otherwise opens its GUI when launchd supplies no shell variables.
+        env = {key: os.environ[key] for key in ("HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL")
+               if key in os.environ}
+        env["TAILSCALE_BE_CLI"] = "1"
+        return subprocess.run([cli, *argv], capture_output=True, text=True, timeout=TIMEOUT_S, env=env,
+                              stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
         return None
 

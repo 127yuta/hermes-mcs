@@ -21,8 +21,8 @@ def _now(now):
 def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, now=None) -> str:
     """A single-use enrollment link token.  Only its hash is stored.
 
-    ``first_admin`` enrollments are issuable only while no staff exists and carry
-    no fixed login: the redeeming Tailscale login becomes the first staff member's.
+    Only an empty ledger accepts a first administrator. A personal workspace binds
+    that invitation to the device owner's login before it can be redeemed.
     A staff enrollment requires the staff member to already have a tailscale_login."""
     now = _now(now)
     if first_admin:
