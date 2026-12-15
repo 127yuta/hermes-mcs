@@ -2,9 +2,11 @@
 generation) AND proven-replaced rows age out; everything else is kept.
 Synthetic rows in temporary ledgers only."""
 import json
+import sqlite3
 import time
 
 import history_retention
+import maintenance
 from ingest_testkit import _ledger, _message
 
 NOW_OFFSET = 31 * 86400
@@ -185,3 +187,33 @@ def test_scan_snapshot_referenced_extract_llm_survives_until_scan_completes(tmp_
     history_retention.prune_history(db.db)
     assert old not in _ids(db, "extract_llm")
     db.close()
+
+
+def test_daily_maintenance_deletes_scan_reference_after_completion(tmp_path, monkeypatch):
+    """The daily upkeep connection must read scan reservations by column, not hold them forever."""
+    db = _ledger(tmp_path)
+    old = _row(db, "extract_llm", message=21, meta={**CUR, "invalidated": True})
+    _row(db, "extract_llm", message=21, meta=CUR, age_days=5)
+    snapshot = _scan_snapshot_for(old, "c" * 64)
+    db.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=21,
+                    meta={"route": "patient_context", "unit_key": "scan:21",
+                          "scan_snapshot": snapshot})
+
+    from patient_context_plan import source_digest
+    occurrence = {"synthetic": "completion"}
+    db.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.scan_snapshot.occurrence_sig',?) "
+        "WHERE kind='cloud_usage_reserve'", (source_digest(occurrence),))
+    db.artifact_add("patient_context_scan_v1", json.dumps({"complete": 1}), project_id=1,
+                    meta={"inference_engine_version": "1.0", "source_key": 21,
+                          "source_sig": snapshot["source_sig"], "source_occurrence": occurrence})
+    db.db.commit()
+    db.close()
+
+    monkeypatch.setattr(maintenance, "DB_MAINT_STATE", str(tmp_path / "maint.json"))
+    maintenance.db_maintenance(str(tmp_path / "ledger.db"))
+    con = sqlite3.connect(tmp_path / "ledger.db")
+    try:
+        assert con.execute("SELECT 1 FROM artifacts WHERE artifact_id=?", (old,)).fetchone() is None
+    finally:
+        con.close()
