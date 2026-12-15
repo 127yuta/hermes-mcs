@@ -149,7 +149,7 @@ def test_a_scan_waits_when_the_provider_that_started_it_cannot_send(runtime, clo
     sent = len(cloud[0])
     result = context_step(runtime)
     assert result["status"] == "deferred"
-    assert result["reason"] == "patient_context_cloud_deferred:circuit_open"
+    assert result["reason"] == "patient_context_cloud_budget"
     assert len(cloud[0]) == sent and len(_chunks(led)) == 1
     stopped[0] = False
     drain(runtime)

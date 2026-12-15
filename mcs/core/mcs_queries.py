@@ -1017,7 +1017,7 @@ def attachment_ocr_sources(db, pid, *, mid=None, hydrate=True, cfg=None):
         record["items"] = items if hydrate else []
         if not hydrate:
             record.pop("body_text")
-        yield record
+        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
 
 
 def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
@@ -1137,26 +1137,229 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
         if not isinstance(text, str) or not text.strip():
             continue
         summaries.append({"kind": row[2], "artifact_id": row[1], "text": text})
-    if cfg is not None:
+    scfg = _semantic_summary_config(db, cfg, message["project_id"], message["parent_id"] or message["message_id"])
+    if scfg is not None:
         import semantic_policy
         import semantic_send_gate
         import semantic_store
         import semantic_transport
 
-        # An omitted mode must not resolve credentials during this borrowed read.
-        scfg, errors = semantic_policy.semantic_config(cfg)
         pid, mid = message["project_id"], message["message_id"]
         root = message["parent_id"] or mid
-        if (not errors and semantic_send_gate.enforce_block_reason(db, scfg, pid) is None
-                and not semantic_send_gate.intake_root_held(db, pid, root)):
-            with semantic_transport.config_model_scope(cfg):
-                summary = semantic_send_gate.current_summary(db, pid, mid,
-                    lambda: semantic_store.thread_bundle(db, pid, root, [mid]),
-                    semantic_policy.policy_fingerprint(scfg))
-            if summary is not None:
-                text = json.dumps(summary["content"], ensure_ascii=False, sort_keys=True)
-                summaries.append({"kind": "semantic_summary", "artifact_id": summary["artifact_id"], "text": text})
+        with semantic_transport.config_model_scope(cfg):
+            summary = semantic_send_gate.current_summary(db, pid, mid,
+                lambda: semantic_store.thread_bundle(db, pid, root, [mid]),
+                semantic_policy.policy_fingerprint(scfg))
+        if summary is not None:
+            text = json.dumps(summary["content"], ensure_ascii=False, sort_keys=True)
+            summaries.append({"kind": "semantic_summary", "artifact_id": summary["artifact_id"], "text": text})
     return summaries, derived_summaries_signature(summaries)
+
+
+def _semantic_summary_config(db, cfg, pid, root):
+    """The active semantic config when semantic summaries may be read for this root, else None."""
+    if cfg is None:
+        return None
+    import semantic_policy
+    import semantic_send_gate
+    # An omitted mode must not resolve credentials during this borrowed read.
+    scfg, errors = semantic_policy.semantic_config(cfg)
+    if (errors or semantic_send_gate.enforce_block_reason(db, scfg, pid) is not None
+            or semantic_send_gate.intake_root_held(db, pid, root)):
+        return None
+    return scfg
+
+
+def _scan_snapshot_binding(source, occurrence):
+    """Sign one scan input occurrence without its derived-summary generation.
+
+    The snapshot restores that generation separately; this binding is what decides
+    whether a stored snapshot belongs to the same original occurrence and extraction input."""
+    from patient_context_plan import source_digest, source_signature
+    unsigned = dict(source)
+    unsigned["derived_summary_sig"] = None
+    return source_digest([source_signature(unsigned), occurrence])
+
+
+def scan_input_snapshot(source, occurrence):
+    """The durable snapshot of one hydrated scan input's derived summaries, or None.
+
+    A chat or attachment page always carries ``derived_summary_sig``; karte records do
+    not participate in the derived-summary read and need no snapshot. Summary text is
+    deliberately not copied into cloud accounting: immutable artifact ids plus their
+    digest are enough to restore the exact input."""
+    import patient_context_scan_snapshot as scan_snapshot
+    if "derived_summary_sig" not in source:
+        return None
+    if not isinstance(occurrence, dict):
+        raise ValueError("patient_context_scan_snapshot_invalid")
+    summaries = source.get("derived_summaries", [])
+    if (not isinstance(summaries, list) or len(summaries) > scan_snapshot.SUMMARY_LIMIT
+            or source["derived_summary_sig"] != derived_summaries_signature(summaries)
+            or source.get("derived_summary_chars") != sum(len(summary.get("text", "")) for summary in summaries
+                                                         if isinstance(summary, dict))):
+        raise ValueError("patient_context_scan_snapshot_invalid")
+    entries = []
+    for summary in summaries:
+        if (not isinstance(summary, dict) or not isinstance(summary.get("text"), str)
+                or not summary["text"].strip()):
+            raise ValueError("patient_context_scan_snapshot_invalid")
+        entries.append({"kind": summary.get("kind"), "artifact_id": summary.get("artifact_id")})
+    body_chars = source.get("body_length")
+    if type(body_chars) is not int and isinstance(source.get("body_text"), str):
+        body_chars = len(source["body_text"])
+    from patient_context_plan import source_digest, source_signature
+    return scan_snapshot.valid_snapshot({
+        "version": scan_snapshot.SNAPSHOT_VERSION,
+        "source_binding": _scan_snapshot_binding(source, occurrence),
+        "source_sig": source_signature(source),
+        "occurrence_sig": source_digest(occurrence),
+        "summary_sig": derived_summaries_signature(summaries),
+        "summary_chars": sum(len(summary["text"]) for summary in summaries),
+        "summaries": entries,
+        "body_chars": body_chars})
+
+
+def _pinned_scan_snapshots(db, pid, source):
+    """Yield valid unfinished scan-input snapshots of this input, oldest first.
+
+    Completion ends the birth snapshot's protection: a later summary generation is a
+    new input and is judged by the ordinary scan-currentness rules. While no complete
+    scan row nor a complete covering set of its stored units exists, the reservation
+    is the only durable evidence of the input that was already paid for."""
+    import patient_context_scan_snapshot as scan_snapshot
+    from patient_context_plan import source_key
+    if "derived_summary_sig" not in source:
+        return
+    key = source_key(source)
+    unit_key = "scan:" + str(key)
+    rows = db.execute(
+        "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
+        "WHERE kind='cloud_usage_reserve' AND project_id=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END='patient_context' "
+        "ORDER BY artifact_id",
+        (pid, unit_key)).fetchall()
+    if not rows:
+        return
+    complete_rows = db.execute(
+        "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
+        + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? END "
+        "AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+        "AND CASE WHEN json_valid(content) THEN json_extract(content,'$.complete')=1 ELSE 0 END",
+        (pid, key)).fetchall()
+    complete_sigs = set()
+    for raw, in complete_rows:
+        try:
+            scan_meta = strict_json(raw)
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            continue
+        if isinstance(scan_meta, dict) and valid_hash(scan_meta.get("source_sig")):
+            import patient_context_plan
+            occurrence = scan_meta.get("source_occurrence")
+            occurrence_sig = (patient_context_plan.source_digest(occurrence)
+                              if isinstance(occurrence, dict) else None)
+            complete_sigs.add((scan_meta["source_sig"], occurrence_sig))
+    try:
+        import patient_context_artifacts
+        occurrence = patient_context_artifacts.source_occurrence(db, pid, source)
+        binding = _scan_snapshot_binding(source, occurrence)
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return
+    seen = set()
+    for row in rows:
+        if not scan_snapshot.reservation_may_hold_paid_work(db, row):
+            continue
+        try:
+            meta = strict_json(row["meta"])
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            continue
+        snapshot = meta.get("scan_snapshot") if isinstance(meta, dict) else None
+        if not isinstance(snapshot, dict) or snapshot.get("source_binding") != binding:
+            continue
+        try:
+            snapshot = scan_snapshot.valid_snapshot(snapshot)
+        except ValueError:
+            continue
+        pair = (snapshot["source_sig"], snapshot["occurrence_sig"])
+        if pair in seen or pair in complete_sigs:
+            continue
+        seen.add(pair)
+        if not scan_snapshot.snapshot_units_complete(db, pid, key, snapshot):
+            yield snapshot
+
+
+def _scan_snapshot_text(db, pid, source, entry, *, cfg=None):
+    """Restore one snapshotted summary's exact text, or None when its evidence is incomplete."""
+    row = db.execute("SELECT kind,project_id,message_id,content FROM artifacts WHERE artifact_id=?",
+                     (entry["artifact_id"],)).fetchone()
+    if row is None:
+        return None
+    kind, project_id, message_id, raw = row
+    content = loads_dict(raw)
+    if content is None:
+        return None
+    label = entry["kind"]
+    if label in ("extract_v1", "extract_llm"):
+        # Legacy extraction rows predate per-patient artifact scoping.
+        if (kind != label or project_id not in (pid, None)
+                or message_id != source.get("message_id")):
+            return None
+        text = content.get("summary")
+    elif label == "semantic_summary":
+        import semantic_policy
+        mid = source.get("message_id")
+        root = source.get("parent_id") or mid
+        if (kind != semantic_policy.KIND_SUMMARY or project_id != pid
+                or type(mid) is not int or message_id != mid
+                or _semantic_summary_config(db, cfg, pid, root) is None):
+            return None
+        text = json.dumps(content, ensure_ascii=False, sort_keys=True)
+    elif label.startswith("attachment_extract_"):
+        stage = label[len("attachment_extract_"):]
+        document = content.get("document")
+        if (kind != "attachment_extract_v1" or project_id != pid or content.get("stage") != stage
+                or content.get("source_key") != source.get("source_key")
+                or not isinstance(document, dict)):
+            return None
+        text = document.get("summary")
+    else:
+        return None
+    return text if isinstance(text, str) and text.strip() else None
+
+
+def _restore_scan_snapshot(db, pid, source, snapshot, *, cfg=None):
+    """Restore every snapshotted summary and verify its digest and length, or return None."""
+    summaries = []
+    for entry in snapshot["summaries"]:
+        text = _scan_snapshot_text(db, pid, source, entry, cfg=cfg)
+        if text is None:
+            return None
+        summaries.append({"kind": entry["kind"], "artifact_id": entry["artifact_id"], "text": text})
+    if (derived_summaries_signature(summaries) != snapshot["summary_sig"]
+            or sum(len(summary["text"]) for summary in summaries) != snapshot["summary_chars"]):
+        return None
+    return summaries
+
+
+def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
+    """Apply the oldest fully verified scan-input snapshot whose binding and gates hold.
+
+    Shallow and hydrated reads run the same reconstruction, so a missing, blocked or changed
+    artifact never leaves the two signatures split. An unusable older snapshot is skipped so
+    a later unfinished scan started without the blocked summary can still restore its own
+    birth-time extraction summary."""
+    for snapshot in _pinned_scan_snapshots(db, pid, source):
+        summaries = _restore_scan_snapshot(db, pid, source, snapshot, cfg=cfg)
+        if summaries is None:
+            continue
+        if hydrate:
+            source["derived_summaries"] = summaries
+        source["derived_summary_sig"] = snapshot["summary_sig"]
+        source["derived_summary_chars"] = snapshot["summary_chars"]
+        return source
+    return source
 
 
 def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
@@ -1238,9 +1441,10 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         items = context_items({"patient_context": items + (extract_context(message.get("body_text")) if hydrate else [])},
                               message.get("body_text"))
         extraction_partial = (by_kind or {}).get("extract_llm", {}).get("partial")
-        yield {**message, "source": "chat", "items": items,
-               **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
-               "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
+        record = {**message, "source": "chat", "items": items,
+                  **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
+                  "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
+        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
     if cfg is None or (isinstance(cfg.get("attachment_ocr"), dict) and cfg["attachment_ocr"].get("enabled") is True):
         yield from attachment_ocr_sources(db, pid, mid=mid, hydrate=hydrate, cfg=cfg)
     if mid not in (None, 0) and not (isinstance(mid, str) and mid.startswith("karte:")):

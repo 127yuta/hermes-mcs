@@ -281,10 +281,19 @@ def _extract_rows(ledger, rows, *, deadline: float | None = None) -> tuple[int, 
                 affected = ledger.db.execute('SELECT changes()').fetchone()[0]
                 verify_v1_insert_tx(ledger.db, r, new_id, affected, content_json, meta_json)
                 dependency_loss.record_tx(ledger.db, footprint, replacement_id=new_id)
-                ledger.db.execute('DELETE FROM artifacts WHERE kind=? AND message_id=? '
+                import patient_context_scan_snapshot
+                preserved = patient_context_scan_snapshot.preserved_artifact_ids(
+                    ledger.db, r['project_id'], r['message_id'], replaced_ids)
+                patient_context_scan_snapshot.invalidate_preserved_tx(
+                    ledger.db, KIND, r['project_id'], r['message_id'], preserved)
+                delete_sql = ('DELETE FROM artifacts WHERE kind=? AND message_id=? '
                     'AND (project_id IS NULL OR project_id=?) AND '
-                    + inference.current_meta_pred('meta', target=_INFERENCE_VERSION) + ' AND artifact_id!=?',
-                    (KIND, r['message_id'], r['project_id'], new_id))
+                    + inference.current_meta_pred('meta', target=_INFERENCE_VERSION) + ' AND artifact_id!=?')
+                delete_params = [KIND, r['message_id'], r['project_id'], new_id]
+                if preserved:
+                    delete_sql += ' AND artifact_id NOT IN (SELECT value FROM json_each(?))'
+                    delete_params.append(json.dumps(sorted(preserved)))
+                ledger.db.execute(delete_sql, delete_params)
                 if changed:
                     ledger.bump_inference_analysis_epoch_tx(r["project_id"])
                 pids.add(r["project_id"])
