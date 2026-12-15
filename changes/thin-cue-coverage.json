@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "抽出結果が薄いかを本文の手掛かりの種類ごとにも判定する設定を追加",
+  "summary": "config.json の extract.thin_cue_coverage を true にした環境だけ、抽出結果が薄いかの判定に、本文の手掛かり（本人のバイタル・検査値・薬剤と用量・今後の予定日・確認や連絡の依頼）の種類ごとに対応する項目が1件もないかを加え、足りなければ従来と同じ1回だけの問い直しを行います。従来の基準（本文300字以上で項目2件未満）は残します。既定は無効で、無効のままでは判定・問い直しの文面・抽出の版は変わりません。",
+  "upgrade": "既定は無効で、追加操作は不要です。有効にする場合だけ config.json の extract に \"thin_cue_coverage\": true を書き、利用中の gateway または独立実行環境を再起動します。有効にすると意味解析の候補指紋（candidate_fingerprint）が変わり、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。false を明示した場合は未設定と同じ候補指紋です。なお、この変更で mcs/extract/llm/extract_quality.py・mcs/core/mcs_config.py・mcs/semantic/semantic_candidate.py のコードが変わるため、設定にかかわらず候補指紋は変わります。",
+  "details": [
+    "問い直しの回数の上限・文面・理由コード（thin）は変わらない。夜間の品質再抽出の対象選びは従来の基準のままで、新しい判定は使わない。",
+    "手掛かりは既存のルール抽出（rules_message のバイタル・薬剤トークン・次回予定日）、完全性確認の依頼手掛かり、clinical_labs の検査項目名を再利用し、患者本人の範囲だけを数える。",
+    "問い直しの途中で設定を切り替えると、再開時に保存済みの問い直しの照合（同じ文面の再構成）が一致しないことがあり、その問い直しの結果は証跡として認められない。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_quality.py",
+    "mcs/core/mcs_config.py",
+    "mcs/semantic/semantic_candidate.py"
+  ]
+}

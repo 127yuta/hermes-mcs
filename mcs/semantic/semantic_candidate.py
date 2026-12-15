@@ -299,6 +299,9 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
                   'mode', 'summary_mode', 'loop_mode', 'project_ids'):
         defaults.pop(field, None)
     extraction = {'patient_state_context': False, **(cfg.get('extract') or {})}
+    # Off, explicit or unset, is the candidate the key did not exist for.
+    if extraction.get('thin_cue_coverage') is False:
+        extraction.pop('thin_cue_coverage')
     for field in omitted_extract:
         extraction.pop(field, None)
     return payload_hash({
