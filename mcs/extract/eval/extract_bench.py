@@ -919,7 +919,15 @@ def cmd_score(args) -> int:
 
 
 def cmd_report(args) -> int:
-    reps = [json.loads(Path(p).read_text()) for p in args.files]
+    try:
+        reps = [json.loads(Path(p).read_bytes()) for p in args.files]
+    except (OSError, ValueError):
+        # a parser message may quote the file
+        print("report_unreadable", file=sys.stderr)
+        return 2
+    if not all(map(bench_gate.report_valid, reps)):
+        print("report_shape_invalid", file=sys.stderr)
+        return 2
     fingerprints = {r.get("corpus_sha256") for r in reps}
     if len(fingerprints) != 1 or None in fingerprints:
         print("Cannot compare: reports must identify the same frozen corpus.")
@@ -933,6 +941,9 @@ def cmd_report(args) -> int:
                 raise ValueError("thresholds_corpus_mismatch")
             if "max_drop" in thresholds and len(reps) < 2:
                 raise ValueError("thresholds_baseline_required")
+            problem = bench_gate.scope_problem(thresholds, reps)
+            if problem:
+                raise ValueError(problem)
         except ValueError as error:
             print(str(error), file=sys.stderr)
             return 2
@@ -964,11 +975,13 @@ def cmd_report(args) -> int:
             print(f"{r['tag']} reply_confusion: {r['reply_confusion']}")
     if thresholds is None:
         return 0
-    failures = bench_gate.check(thresholds, reps[0], reps[-1])
+    failures, skipped = bench_gate.check(thresholds, reps[0], reps[-1])
     print(f"gate {args.thresholds} -> {reps[-1]['tag']}: "
           + (f"{len(failures)} 件が閾値を下回った" if failures else "閾値を満たした"))
     for line in failures:
         print(f"  {line}")
+    for line in skipped:
+        print(f"  判定対象外: {line}")
     return 1 if failures else 0
 
 

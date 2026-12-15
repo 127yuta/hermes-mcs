@@ -1,8 +1,11 @@
 {
   "version": 1,
-  "note": "extract_cases_safety_history.json の世代11基準値（ルール抽出の patient_context）を採点した値を下限にし、誤断定（forbid 違反）の件数を基準値の1件以下に抑える回帰ゲート。extract_bench.py report --thresholds で使う。下限は記録済みの基準値そのもので、品質の目標値ではない。LLM 抽出の閾値は未測定のため持たない。",
+  "note": "extract_cases_safety_history.json の世代11基準値（ルール抽出の patient_context）を採点した値を下限にし、誤断定（forbid 違反）の件数を基準値の1件以下に抑える回帰ゲート。extract_bench.py report --thresholds で、同じ範囲（scored_fields）の score 報告に使う。下限は記録済みの基準値そのもので、品質の目標値ではない。LLM 抽出の閾値は未測定のため持たない。",
   "corpus": "extract_cases_safety_history.json",
   "corpus_sha256": "7006056eb3ddf588ad96c2616fbd2db11cd7b57e0ec5bdc4ebc8a64d7fecb6a2",
+  "scored_fields": [
+    "patient_context"
+  ],
   "minimums": {
     "overall": {
       "precision": 1.0,

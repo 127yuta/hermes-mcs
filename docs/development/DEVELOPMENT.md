@@ -1487,9 +1487,17 @@ python mcs/extract/eval/extract_bench.py report /tmp/bench_v1.json /tmp/bench_v2
     --thresholds evaluation/<閾値>.json
 ```
 
-`--thresholds` を付けないときの `report` の出力と終了コードは従来のままです。閾値ファイルの形式は `mcs/extract/eval/extract_bench_gate.py` の冒頭にあります。ファイルは資料（`corpus_sha256`）ごとに作り、`minimums`（`overall` と項目別の precision・recall の下限）と `max_drop`（最初の報告からの許容低下幅）、`maximums.false_assertion`（誤断定の件数の上限）を持ちます。分母が0の値や報告にない項目は未測定として不合格にします。閾値ファイルが壊れているとき、資料が違うとき、`max_drop` があるのに報告が1つだけのときは終了コード2です。
+`--thresholds` を付けないときの `report` の出力と終了コードは従来のままです。ただし報告ファイルが読めないとき、JSON が壊れているとき、`fields` や `tp`・`fp`・`fn` が欠けているときは、閾値の有無にかかわらず終了コード2で止まります。
 
-CI ではローカルLLMを動かせないため、LLM 抽出の品質は閾値で確かめていません。通常のテストで確かめるのは、記録済みの世代11基準値（ルール抽出の `patient_context`）を `score` で採点し、`evaluation/extract_thresholds_gen11_safety_history.json` を満たすことと、`--mock-ok` の期待値整合です。
+閾値ファイルの形式は `mcs/extract/eval/extract_bench_gate.py` の冒頭にあります。ファイルは資料（`corpus_sha256`）と採点範囲（`scored_fields`）の組ごとに作ります。`scored_fields` は `run` の報告（全項目）なら `null`、`score` の報告なら報告と同じ一覧です。持てる値は次のとおりです。
+
+- `minimums`: `overall` と項目別の precision・recall の下限。最後の報告に当てます。
+- `max_drop`: 最初の報告からの許容低下幅。`min_support` を指定すると、基準の分母がそれより小さい項目は判定せず「判定対象外」として表示します。`minimums` に名前を挙げた項目は分母にかかわらず判定します。
+- `maximums.false_assertion`: 誤断定（forbid 違反）の件数の上限。
+
+`overall` は項目の tp・fp・fn を合算した値です。内訳（`patient_context.<分類>` など）、`med_<属性>`、投稿ごとに1件の `urgency`・`reply`（誤りが fp と fn の両方に数えられる）、`allergies`（`patient_context` の言及と同じ事実を主体・時制の軸で採点し直す）は合算しないので、必要なら項目名で指定します。値は報告の `fields` と同じく小数3桁に丸めて比べます。分母が0の値や報告にない項目は未測定として不合格にします。閾値ファイルが壊れているとき、資料や採点範囲が報告と違うとき、`max_drop` があるのに報告が1つだけのときは終了コード2です。
+
+CI ではローカルLLMを動かせないため、LLM 抽出の品質を閾値で確かめていません。通常のテストが確かめるのは、合成の報告に対する閾値の判定と、`evaluation/extract_thresholds_gen11_safety_history.json` の形式（資料の sha256 と採点範囲が基準値と合うこと）です。基準値の採点結果は既存のテストが件数で固定しています。
 
 ### ローカルLLMのレーン/ubatch ベンチ（所有者機・承認した窓でのみ）
 

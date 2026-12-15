@@ -37,7 +37,7 @@
 | `extract_cases_injection.json` | 本文や参照文に混入した命令 |
 | `extract_cases_safety_history.json` | アレルギー・副作用歴と ACP の誤断定（否定、家族、別患者、予定・仮定、引用された過去記録、疑い、対照） |
 | `extract_baseline_gen11_safety_history.json` | 上の資料に対する世代11の基準値。`score` の入力形式で、集計値は持たない |
-| `extract_thresholds_gen11_safety_history.json` | 上の基準値を採点した値を下限にした閾値。`report --thresholds` で使う回帰ゲートで、品質の目標値ではない |
+| `extract_thresholds_gen11_safety_history.json` | 上の基準値を採点した値を下限にした閾値（採点範囲は `patient_context`、誤断定の上限は1件）。`report --thresholds` で同じ範囲の `score` 報告に使う回帰ゲートで、品質の目標値ではない |
 
 - 合成ベンチは回帰ゲートです。合格しても実データでの品質は示さず、昇格の根拠にしません。
 - 基準値に入っているのは、通信なしで再現できるルール抽出（RULE 29、文脈4）の `patient_context` だけです。ルール抽出の症状・薬・イベントは採点器が前提とする形と違うので、対象外として数値を持たせていません。
