@@ -81,16 +81,19 @@ function panelItem(item) {
   row.append(meta);
   return row;
 }
+// A close, a different patient or a newer navigation drops a late answer.
+async function openPost(project, message) {
+  if (!project || project !== state.project) return;
+  const nav = ++state.navRequest, detail = state.detailRequest;
+  const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
+  try {
+    const source = await api("evidence", {project, message});
+    if (current()) return openDetail(source.message);
+  } catch (error) {if (current()) fail(error);}
+}
 function openPostButton(message) {
-  // A navigation has its own token: the open detail (and its buttons) stays live until the post has
-  // loaded and openDetail replaces it. A close, another patient or a newer navigation drops the answer.
   const open = el("button", "投稿を開く", "text-button"), project = state.project;
-  open.onclick = async () => {
-    const nav = ++state.navRequest, detail = state.detailRequest;
-    const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
-    try {const source = await api("evidence", {project, message}); if (current()) openDetail(source.message);}
-    catch (error) {if (current()) fail(error);}
-  };
+  open.onclick = () => openPost(project, message);
   return open;
 }
 // いまの状況: open signals and reply checks beside the timeline, only while the wide right column shows.

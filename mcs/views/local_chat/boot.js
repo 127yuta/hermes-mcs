@@ -1,5 +1,5 @@
 "use strict";
-// Event wiring and first load. Loaded after every other MCS script, so all of their functions exist when this runs.
+// Wire the MCS controls here. initHomecare resolves the session and screen before opening any record.
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape") return;
   if (document.body.classList.contains("list-open")) shell.openList(false);
@@ -14,5 +14,3 @@ $("patient-sort").onchange = () => loadPatients();
 $("patient-filter").onchange = () => {loadPatients(); if (typeof writeScreenHash === "function") writeScreenHash();};
 $("patient-station").onchange = () => {loadPatients(); if (typeof writeScreenHash === "function") writeScreenHash();};
 viewTabs();
-loadSections();
-loadPatients();

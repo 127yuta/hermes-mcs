@@ -114,13 +114,14 @@ function snapshotEditing() {
     .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
 }
 async function reloadMcsSnapshotData() {
-  await loadPatients();
-  if (!state.project) return;
+  const project = state.project;
+  await loadPatients(false, {autoSelect: false});
+  if (!project || state.project !== project) return;
   await Promise.all([loadPatientContext(state.project), loadSideStatus(), loadCounts()]);
   loadMain();
 }
 async function reloadSnapshotData() {
-  if (typeof hc !== "undefined" && hc.enabled) {
+  if (typeof hc !== "undefined") {
     if (hc.mode === "today") return showToday();
     if (hc.mode === "summary" && typeof showSummaries === "function") return showSummaries();
     if (hc.mode !== "patients" || hc.patientView !== "mcs") return;  // ledger-backed places do not change with the MCS generation
@@ -206,7 +207,9 @@ function patientList() {
   let selected = null;
   $("patients").replaceChildren();
   // A remembered patient that is not on the loaded pages still shows, first, so the selection is visible.
-  const open = state.openPatient, rows = open && !state.patientPage.q && !state.patients.some(row => row.project_id === open.project_id) ? [open, ...state.patients] : state.patients;
+  const open = state.openPatient, {q, filter, station} = state.patientPage;
+  const pin = open && state.project === open.project_id && !q && !filter && !station && !state.patients.some(row => row.project_id === state.project);
+  const rows = pin ? [open, ...state.patients] : state.patients;
   for (const patient of rows) {
     const button = el("button", null, "patient" + (patient.project_id === state.project ? " selected" : ""));
     button.setAttribute("aria-current", patient.project_id === state.project ? "page" : "false");
@@ -242,7 +245,10 @@ function writeHashParams(params) {
   } else if (globalThis.location) globalThis.location.hash = hash;
 }
 function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
-function rememberedId() {const value = hashParams().get("project"); return /^\d+$/.test(value || "") ? Number(value) : null;}
+function rememberedId() {
+  const value = hashParams().get("project"), id = Number(value);
+  return /^\d+$/.test(value || "") && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
 function mcsScopeParams(values = {}) {
   if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
     values.scope = hc.scope;
@@ -250,47 +256,70 @@ function mcsScopeParams(values = {}) {
   }
   return values;
 }
-async function rememberedPatient() {
-  const id = rememberedId();
-  if (id == null) return null;
-  return state.patients.find(row => row.project_id === id)
-    || (await api("patients", mcsScopeParams({q: String(id)})).catch(() => ({items: []}))).items.find(row => row.project_id === id) || null;
+// A direct link can point beyond a page or a filter. Only an exact match inside the
+// current scope may open it. The lookup never consumes the sidebar's paging cursor.
+async function rememberedPatient(id = rememberedId(), current = () => true) {
+  if (id == null || !scopeAllowsProject(id)) return null;
+  const listed = state.patients.find(row => row.project_id === id);
+  if (listed) return listed;
+  let cursor = null;
+  do {
+    const data = await api("patients", mcsScopeParams({q: String(id), cursor}));
+    if (!current()) return null;
+    const patient = data.items.find(row => row.project_id === id);
+    if (patient) return patient;
+    cursor = data.next_cursor;
+  } while (cursor);
+  return null;
 }
-async function loadPatients(more = false, {deferSelection = false} = {}) {
+function patientUnavailable(title, message, project = null) {
+  shell.heading(title, project == null ? "" : `ID ${project}`);
+  $("panel-view").hidden = true;
+  $("timeline-status").textContent = message;
+  $("timeline-status").hidden = false;
+}
+async function loadPatients(more = false, {project = null, autoSelect = true} = {}) {
   if (!more) {
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
     $("more-patients").hidden = true;
   } else if (!state.patientPage.cursor) return;
   const request = ++state.patientRequest;
+  const current = () => request === state.patientRequest;
   if (!state.project) loadSideStatus();
-  let data;
+  const params = {...state.patientPage};
+  if (!params.filter) delete params.filter;
+  if (!params.station) delete params.station;
   try {
-    const params = {...state.patientPage};
-    if (!params.filter) delete params.filter;
-    if (!params.station) delete params.station;
-    data = await api("patients", mcsScopeParams(params));
+    const data = await api("patients", mcsScopeParams(params));
+    if (!current()) return;
+    state.patientListError = "";
+    const rows = data.items.filter(row => scopeAllowsProject(row.project_id));
+    state.patients = more ? state.patients.concat(rows) : rows;
+    state.patientPage.cursor = data.next_cursor;
   } catch (error) {
-    if (request !== state.patientRequest) return;
+    if (!current()) return;
     if (more) {fail(error); return;}
     state.patients = [];
     state.patientListError = "患者一覧を取得できませんでした。" + (error.message || "");
-    patientList(); return;
+    // A failed page does not say whether a particular linked record is available.
   }
-  if (request !== state.patientRequest) return;
-  try {
-    state.patientListError = "";
-    const rows = typeof scopeAllowsProject === "function" ? data.items.filter(row => scopeAllowsProject(row.project_id)) : data.items;
-    state.patients = more ? state.patients.concat(rows) : rows;
-    state.patientPage.cursor = data.next_cursor;
-    // A linked navigation draws this page when it selects its patient.
-    if (deferSelection && !state.project) return;
-    patientList();
-    if (!state.project && state.patients.length) {
-      const chosen = await rememberedPatient() || state.patients[0];
-      if (request === state.patientRequest && !state.project) selectPatient(chosen);
+  if (!state.project && !more && project != null) {
+    try {
+      const patient = await rememberedPatient(project, () => current() && !state.project);
+      if (!current() || state.project) return;
+      if (patient) return selectPatient(patient);
+      patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
+    } catch (error) {
+      if (!current() || state.project) return;
+      patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
+      fail(error);
     }
-    if (!state.project && !state.patients.length) {shell.heading("患者タイムライン"); $("timeline-status").textContent = "閲覧範囲に保存済みの患者がいません。";}
-  } catch (error) {if (request === state.patientRequest) fail(error);}
+  } else if (!state.project && !more && autoSelect) {
+    if (state.patients.length) return selectPatient(state.patients[0]);
+    const filtered = params.q || params.filter || params.station;
+    patientUnavailable("患者タイムライン", state.patientListError || (filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。"));
+  }
+  patientList();
 }
 function closeDetail() {
   ++state.detailRequest;

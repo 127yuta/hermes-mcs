@@ -573,7 +573,7 @@ _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homec
 
 
 def test_page_loads_scripts_in_dependency_order():
-    """boot.js starts the page, so every file it calls must load before it."""
+    """The controls are wired before the session starts, and all screens register before DOMContentLoaded."""
     html = (chat.ASSETS / "index.html").read_text()
     assert tuple(re.findall(r'<script src="([^"]+)" defer></script>', html)) == _SCRIPT_ORDER
     assert all(name in {asset for asset, _ in chat.FILES.values()} for name in _SCRIPT_ORDER)

@@ -47,8 +47,7 @@ for (const name of ["localStorage", "sessionStorage"]) {
   sandbox[name] = new Proxy({}, {get: (_, key) => deny("get", key), set: (_, key) => deny("set", key), has: (_, key) => deny("has", key)});
 }
 vm.createContext(sandbox);
-const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")
-  .replace(/loadPatients\(\);\s*$/, "").replace(/initHomecare\(\);\s*$/, "")).join("\n");
+const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")).join("\n");
 vm.runInContext(source, sandbox);
 const realApi = sandbox.api, realOpsPost = sandbox.opsPost;
 function content(node) {return [node.textContent, ...node.children.map(content)].join("\n");}
@@ -878,6 +877,23 @@ async function checkScreenRegistryAndHash() {
   await run("initHomecare()");
   assert.equal(byId("hc-tools").hidden, true);
   assert.equal(byId("hc-modes").children.length, 0);
+  const beforeSession = [];
+  let answer;
+  sandbox.api = async kind => {
+    if (kind === "session") return new Promise(resolve => {answer = resolve;});
+    beforeSession.push(kind);
+    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    return {items: [], next_cursor: null};
+  };
+  sandbox.location.hash = "#screen=today";
+  run('state.startupHash = "#screen=today"');
+  const starting = run("initHomecare()");
+  assert.deepEqual(beforeSession, []);
+  answer({csrf: "", homecare: true, resident: false, summary: false});
+  await starting;
+  assert.equal(run("hc.mode"), "today");
+  assert.equal(beforeSession.includes("patients"), false, "no implicit MCS patient on the work list");
+  assert.equal(beforeSession.includes("timeline"), false);
 
   sandbox.api = async kind => {
     if (kind === "session") return {csrf: "", homecare: true, routes: false, resident: false, user: null, stamps: {}, vocabulary: {}};
@@ -1562,6 +1578,54 @@ async function checkHomecareCreateOutcomeUnknown() {
     }
   }
 }
+async function checkDirectPatientTargets() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const row = project_id => ({project_id, heading: "合成 同名", message_count: 1});
+  const asks = [];
+  const previous = {api: sandbox.api, openDetail: sandbox.openDetail};
+  let complete;
+  try {
+    run('hc.enabled = true; hc.scope = "all"; hc.mode = "office"; state.lastProject = 1');
+    byId("patient-search").value = "";
+    sandbox.api = async (kind, params = {}) => {
+      asks.push([kind, params]);
+      if (kind === "evidence") return new Promise(resolve => {complete = resolve;});
+      if (kind === "patients" && params.q === "33") throw new Error("合成 照合失敗");
+      return {items: [row(1), row(2), row(220)], next_cursor: null};
+    };
+    for (const project of ["22", "0", "1e4", "", "9007199254740993"]) {
+      sandbox.location.hash = "#project=" + project;
+      await run("restoreScreenFromHash()");
+      assert.equal(run("state.project"), null, "an unavailable target never falls back to the first row");
+      assert.match(byId("timeline-status").textContent, /見つかりません|選び直し/);
+      assert.equal(new URLSearchParams(sandbox.location.hash.slice(1)).get("project"), project);
+    }
+    await run("openLinkedMessage(33, 1)");
+    assert.equal(run("state.project"), null);
+    assert.match(byId("timeline-status").textContent, /取得できません/);
+    assert.equal(asks.some(([kind]) => kind === "evidence"), false);
+    byId("error").hidden = true;
+    run('hc.scope = "home"; hc.scopeResolved = {projects: [1], patients: []}');
+    asks.length = 0;
+    await run("openLinkedMessage(2, 4)");
+    assert.equal(run("state.project"), null);
+    assert.equal(asks.some(([kind]) => kind === "evidence"), false, "a link outside the selected scope must not open its post");
+    assert.equal(asks.filter(([kind]) => kind === "patients").every(([, p]) => p.scope === "home"), true);
+    run('hc.scope = "all"; hc.scopeResolved = null');
+    const opened = [];
+    sandbox.openDetail = message => opened.push(message);
+    const pending = run("openLinkedMessage(1, 4)");
+    await new Promise(setImmediate);
+    assert.equal(run("state.project"), 1);
+    await run("openLinkedPatient(2)");
+    complete({message: {project_id: 1, message_id: 4}});
+    await pending;
+    assert.deepEqual(opened, [], "a late response must not open over another patient's record");
+    assert.equal(run("state.project"), 2);
+    assert.equal(byId("error").hidden, true);
+  } finally {Object.assign(sandbox, previous);}
+}
+
 async function checkOpenMcsMissingKeepsTarget() {
   // A patient not found keeps its own id in the address, so 更新 does not open the previous patient.
   const run = code => vm.runInContext(code, sandbox);
@@ -2185,7 +2249,7 @@ async function checkRoundFailures() {
 }
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures();
