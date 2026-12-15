@@ -684,7 +684,7 @@ def _scan_reservation(led, mid, snapshot):
 
 
 def _complete_scan(led, mid, source_sig, occurrence):
-    return led.artifact_add("patient_context_scan_v1", json.dumps({"complete": 1}), project_id=1,
+    return led.artifact_add("patient_context_scan_v1", json.dumps({"complete": True}), project_id=1,
                             meta={"inference_engine_version": inference.CURRENT_VERSION,
                                   "source_key": mid, "source_sig": source_sig,
                                   "source_occurrence": occurrence})
