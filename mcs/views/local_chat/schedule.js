@@ -116,6 +116,7 @@ function visitReviewList(rows, label) {
   return list;
 }
 
+const visitIdentity = visit => ledgerIdentity(visit.patient_name, visit.patient_id);
 function visitCard(visit) {
   const box = el("button", null, `visit-card visit-${visit.status}`); box.type = "button";
   // When a whole visit is taller than the reading area, Tab may center its
@@ -127,7 +128,8 @@ function visitCard(visit) {
       box.scrollIntoView({block: "start", inline: "nearest"});
   };
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
-  top.append(el("b", visit.patient_name, "visit-name"), el("span", kindLabel(visit.kind), "visit-kind"), visitChip(visit));
+  top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `台帳ID ${visit.patient_id}`, "visit-id"),
+    el("span", kindLabel(visit.kind), "visit-kind"), visitChip(visit));
   body.append(top, el("span", `担当 ${visit.staff_name || "未定"}`, "visit-line"));
   const place = visit.current_residency?.label || [visit.address, visit.residence].filter(Boolean).join("　");
   if (place) body.append(el("span", place, "visit-line visit-place"));
@@ -523,7 +525,7 @@ function visitChecks({warnings, same_day: others, absence_kind: absence, preview
 }
 
 function visitReview(visit, values, plan) {
-  const fields = [["患者", `${visit.patient_name}（台帳ID ${visit.patient_id}）`], ["変更前", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`],
+  const fields = [["患者", visitIdentity(visit)], ["変更前", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`],
     ["変更後", `${moveWhen(values)}　担当 ${assignedName(values.staff_id)}`]];
   return reviewAction({title: "訪問予定を変更しますか", fields, controls: visitChecks(plan, visit.round_id), accept: "変更を保存"});
 }
@@ -543,7 +545,7 @@ async function changeVisit(visit, button, status, reload) {
     while (current()) {
       status.textContent = "";
       const values = await reviewAction({title: "訪問予定を変更", fields: [
-        ["患者", `${visit.patient_name}（台帳ID ${visit.patient_id}）`],
+        ["患者", visitIdentity(visit)],
         ["現在の予定", `${moveWhen(visit)}　担当 ${visit.staff_name || assignedName(visit.staff_id)}`]],
         controls: [box], accept: "変更内容を確認", collect});
       if (!values || !current()) return;
@@ -583,7 +585,7 @@ function visitMoveWrap(visit, reload) {
   const wrap = el("div", null, "visit-wrap", visitCard(visit));
   if (visit.status !== "planned" || hc.readOnly) return wrap;
   const button = el("button", "変更", "button visit-move-toggle", {type: "button"});
-  button.setAttribute("aria-label", `変更（${visit.patient_name}の訪問日時・担当）`);
+  button.setAttribute("aria-label", `変更　${visitIdentity(visit)}　${visit.start_time || "時刻未定"}の訪問日時・担当`);
   button.setAttribute("aria-haspopup", "dialog");
   const status = el("div", null, "visit-result", {role: "status"});
   button.onclick = () => changeVisit(visit, button, status, reload);
@@ -593,7 +595,7 @@ function visitMoveWrap(visit, reload) {
 // Preserve the actual start time within each half-hour row, including early and late appointments.
 function timeGrid(date, visits, rounds, events) {
   const entries = [
-    ...visits.map(v => ({...v, label: `${v.patient_name}（${VISIT_STATUS[v.status] || v.status}）`})),
+    ...visits.map(v => ({...v, label: `${visitIdentity(v)}　${VISIT_STATUS[v.status] || v.status}`})),
     ...rounds.map(r => ({...r, label: `巡回 ${r.facility_name || ""}（${VISIT_STATUS[r.status] || "未取得"}）`})),
     ...events.map(e => ({...e, label: e.title}))];
   if (!entries.length) return el("p", "この日の予定はありません。", "hc-quiet");

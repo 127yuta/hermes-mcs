@@ -1476,6 +1476,27 @@ async function checkPatientVisitReview() {
     hc.actor = before; Object.assign(sandbox, previous);
   }
 }
+function checkPatientLabels() {
+  const people = [3, 7].map(id => ({patient_name: "合成 ひかり", patient_id: id, visit_id: id + 10,
+    start_time: "13:00", staff_id: 2, kind: "visit", status: "planned"}));
+  const grid = sandbox.timeGrid("2026-12-04", people, [], []);
+  const links = grid.querySelectorAll(".time-grid-visit");
+  assert.equal(links.length, 2);
+  for (const [i, person] of people.entries()) {
+    const id = "台帳ID " + person.patient_id;
+    assert.ok(content(links[i]).includes(id));
+    assert.ok(content(sandbox.visitCard(person)).includes(id));
+    const notice = sandbox.noticeRow(new Element("section"), {...person, patient: person.patient_name, detail: "予定"}, false);
+    assert.ok(content(notice.querySelector(".notice-patient")).includes(id));
+    assert.ok(notice.querySelector(".notice-action").getAttribute("aria-label").includes(id));
+    const project = person.patient_id + 100;
+    const who = sandbox.patientIdentity(project, {project_id: project, patient_name: person.patient_name});
+    assert.equal(who, person.patient_name + "　MCS ID " + project);
+  }
+  assert.equal(sandbox.patientIdentity(101, {project_id: 102, patient_name: "別の人"}), "MCS ID 101");
+  assert.equal(sandbox.patientIdentity(101, {project_id: 101}), "MCS ID 101");
+}
+
 async function checkVisitMove() {
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -1483,6 +1504,7 @@ async function checkVisitMove() {
   const visit = {visit_id: 11, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
     staff_id: 9, staff_name: "合成 旧担当", start_time: "13:00", version: 2, status: "planned", kind: "visit"};
   const wrap = () => run("visitMoveWrap")(visit, () => {});
+  assert.match(wrap().querySelector(".visit-move-toggle").getAttribute("aria-label"), /合成 三.*台帳ID 3.*13:00/);
   const checks = [], writes = [];
   let stale = false, back = true, unknown = false;
   sandbox.api = async (path, query) => {
@@ -3249,7 +3271,6 @@ async function checkConditionAllergyDisplay() {
   assert.match(text, /合成ペニシリン/);
 }
 
-// el(tag, text, cls, attrs) sets the properties the forms are read from: a select posts the option's value, not its label.
 function checkReviewViewport() {
   const saved = sandbox.ResizeObserver, focused = document.activeElement;
   const observed = [], details = new Element("div"), header = new Element("div");
@@ -3287,6 +3308,7 @@ function checkReviewViewport() {
   }
 }
 
+// el(tag, text, cls, attrs) sets the properties the forms are read from: a select posts the option's value, not its label.
 async function checkElementAttributes() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.meta = {qualifications: {}, roles: {}, visit_kinds: {"pharmacy.home_visit": "訪問"}}; hc.staff = [{staff_id: 4, name: "合成 職員", active: true}, {staff_id: 9, name: "退職済み", active: false}]');
@@ -3732,7 +3754,7 @@ async function checkEnrollmentFromNotification() {
   }
 }
 
-async function main() {await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();

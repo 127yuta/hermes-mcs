@@ -149,7 +149,11 @@ function withPhone(text, phone) {
   node.append(el("span", text), phone ? telLink(phone) : el("span", "電話未登録", "hc-quiet"));
   return node;
 }
-function patientRef(patient) {return ["患者", `${patient.name}（台帳ID ${patient.patient_id}）`];}
+function ledgerIdentity(name, id) {
+  const label = name || "氏名未取得";
+  return id == null ? label : `${label}（台帳ID ${id}）`;
+}
+function patientRef(patient) {return ["患者", ledgerIdentity(patient.name, patient.patient_id)];}
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
 
 async function refreshAfterWrite(reload, saved = true) {

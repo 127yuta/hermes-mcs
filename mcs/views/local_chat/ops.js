@@ -358,11 +358,6 @@ function requestBody({mode, project, sourceMessageId, item, title, assignee, due
           reason: reason.value};
 }
 
-function patientIdentity(project, patient = state.openPatient) {
-  const name = patient?.project_id === project ? patientTitle(patient) : "";
-  return [name, `MCS ID ${project}`].filter(Boolean).join("　");
-}
-
 // Show all optional fields as they will be sent, including any removal of a due date or assignee.
 function reviewRequest({mode, project, item}, payload) {
   const create = mode === "create";

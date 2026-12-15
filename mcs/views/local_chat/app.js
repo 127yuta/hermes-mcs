@@ -199,6 +199,10 @@ globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
 const patientTitle = patient => patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
+function patientIdentity(project, patient = state.openPatient) {
+  const name = patient?.project_id === project ? (patient.heading || patient.patient_name) : "";
+  return [name, `MCS ID ${project}`].filter(Boolean).join("　");
+}
 // Facility and group names, unless the heading already carries them.
 const placeNames = patient => [patient.station_name, patient.group_name].filter(name => name && !patientTitle(patient).includes(name));
 function signalBadge(signals) {

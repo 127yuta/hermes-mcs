@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "訪問やお知らせで同姓同名の患者を選ぶ前にIDを確認できるようにする",
+  "summary": "個別の訪問カード、時間表、台帳のお知らせには台帳IDを、MCSの確認項目、巡回、取得状況の一覧にはMCS IDを氏名に添えます。患者を開く前やお知らせを確認済みにする前に、対象を見分けられます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "訪問の変更ボタンの読み上げには患者名、台帳ID、時刻を含めます。台帳のお知らせの確認と取り消しでは、対象の台帳IDも確認画面と処理結果に表示します。",
+    "前日の締めで未確認のまま残った投稿のリンクはMCS IDと投稿IDで区別します。取得範囲、閲覧権限、確認の条件、通知の配信内容は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/ops.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/today.js",
+    "tests/views/local_chat_dom_checks.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}
