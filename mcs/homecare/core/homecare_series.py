@@ -2,6 +2,7 @@
 import datetime
 import time
 
+import homecare_absences
 import homecare_records as records
 import homecare_settings
 import homecare_visit_batches as batches
@@ -22,18 +23,16 @@ def expand(rule, weekday, start_date, end_date, *, horizon_days, today=None):
     """
     start = datetime.date.fromisoformat(start_date)
     today = datetime.date.fromisoformat(today or visits.site_today())
-    horizon_end = max(start, today) + datetime.timedelta(days=horizon_days)
+    anchor = max(start, today)
+    horizon_end = anchor + datetime.timedelta(days=min(horizon_days, (datetime.date.max - anchor).days))
     if end_date:
         horizon_end = min(horizon_end, datetime.date.fromisoformat(end_date))
     days = []
     if rule in ("weekly", "biweekly"):
         step = 7 if rule == "weekly" else 14
-        day = start
-        while day.weekday() != weekday:
-            day += datetime.timedelta(days=1)
-        while day <= horizon_end:
-            days.append(day.isoformat())
-            day += datetime.timedelta(days=step)
+        first = (weekday - start.weekday()) % 7
+        days = [(start + datetime.timedelta(days=offset)).isoformat()
+                for offset in range(first, (horizon_end - start).days + 1, step)]
     elif rule == "monthly":
         day = start
         while day <= horizon_end:
@@ -62,7 +61,7 @@ def _clean(values):
     rule = values.get("rule")
     weekday = values.get("weekday")
     start = values.get("start_date")
-    if rule not in RULES or type(weekday) is not int or not 0 <= weekday <= 6:
+    if not isinstance(rule, str) or rule not in RULES or type(weekday) is not int or not 0 <= weekday <= 6:
         raise records.InvalidFields(["rule", "weekday"])
     if not records.calendar_date(start):
         raise records.InvalidFields(["start_date"])
@@ -173,37 +172,97 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
     return {"moved": moved}
 
 
-def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=True):
+def _future(db, series_id, today):
+    return [dict(row) for row in db.execute(
+        "SELECT visit_id,version,visit_date,start_time,kind,staff_id FROM visits "
+        "WHERE series_id=? AND status='planned' AND visit_date>=? ORDER BY visit_date,start_time,visit_id",
+        (series_id, today))]
+
+
+def _generation_dates(db, registry, rule, today, *, series_id=None, horizon_days=None):
+    if horizon_days is None:
+        horizon_days = homecare_settings.value(db, registry, "core.schedule.generation_horizon_days")
+    excluded = set()
+    if series_id is not None:
+        excluded.update(r[0] for r in db.execute(
+            "SELECT exception_date FROM visit_series_exceptions WHERE series_id=?", (series_id,)))
+        # Even a cancelled visit has already been generated. Never silently recreate one.
+        excluded.update(r[0] for r in db.execute(
+            "SELECT visit_date FROM visits WHERE series_id=? AND visit_date>=?", (series_id, today)))
+    dates = expand(rule["rule"], rule["weekday"], rule["start_date"], rule["end_date"],
+                   horizon_days=horizon_days, today=today)
+    return [d for d in dates if d >= today and d not in excluded]
+
+
+def _review_days(db, patient_id, dates):
+    existing = visits.for_dates(db, patient_id, dates)
+    absences = homecare_absences.for_patient(db, patient_id)
+
+    def absence(day):
+        return next((a for a in absences if a["started_on"] <= day and (not a["ended_on"] or a["ended_on"] >= day)), {})
+
+    rows = []
+    for day in dates:
+        period = absence(day)
+        rows.append({"date": day, "existing": len(existing[day]), "digest": batches.review_digest(existing[day]),
+                     "absence_kind": period.get("kind"), "absence_id": period.get("absence_id"), "version": period.get("version")})
+    return rows
+
+
+def preview(db, registry, patient_id, params):
+    """Read the actual planned dates. A new rule sends no note, staff name or exception list in the query."""
+    today = visits.site_today()
+    series_id = None
+    if "id" in params:
+        series_id = records.record_id(params.get("id"))
+        rule = db.execute("SELECT * FROM visit_series WHERE series_id=? AND patient_id=?",
+                          (series_id, patient_id)).fetchone()
+        if rule is None or rule["stopped_at"] is not None:
+            raise ValueError("not_found")
+        if params.get("action") == "stop":
+            future = _future(db, series_id, today)
+            return {"today": today, "version": rule["version"], "future": future, "digest": batches.review_digest(future)}
+        if params.get("action") != "generate":
+            raise ValueError("bad_request")
+    else:
+        weekday = params.get("weekday")
+        if str(weekday) not in ("0", "1", "2", "3", "4", "5", "6"):
+            raise records.InvalidFields(["weekday"])
+        rule = _clean({"rule": params.get("rule"), "weekday": int(weekday), "start_date": params.get("start_date"),
+                       "end_date": params.get("end_date")})
+    dates = _generation_dates(db, registry, rule, today, series_id=series_id)
+    return {"today": today, "version": rule["version"] if series_id is not None else None,
+            "days": _review_days(db, patient_id, dates)}
+
+
+def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=True, expected_digest=None):
     """Stop the series; the past stays exactly as it happened. Future planned visits are cancelled
-    in one batch unless told otherwise, so stopping never silently leaves orphans."""
+    in one transaction by default, even when more than one batch is needed."""
     if not db.in_transaction:
         raise RuntimeError("series write outside transaction")
     records.require_actor(db, actor)
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    if row["version"] != expected_version:
+    if type(expected_version) is not int or row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["stopped_at"] is not None:
         raise Conflict("already_ended")
-    db.execute("UPDATE visit_series SET stopped_at=?,version=version+1 WHERE series_id=?", (time.time(), series_id))
-    audit(db, actor, "series.stop", series_id, {"stopped_at": None}, {"stopped_at": time.time()})
-    cancelled = 0
-    if cancel_future:
-        today = visits.site_today()
-        future = db.execute(
-            "SELECT visit_id,version FROM visits WHERE series_id=? AND status='planned' AND visit_date>=?",
-            (series_id, today)).fetchall()
-        if future:
-            operations = [{"op": "update", "visit_id": v["visit_id"], "expected_version": v["version"],
-                           "values": {"status": "cancelled"}} for v in future]
-            batches.apply_tx(db, registry, "core.series", operations, actor=actor,
-                             source={"series_id": series_id, "stopped": True})
-            cancelled = len(operations)
-    return {"cancelled": cancelled}
+    future = _future(db, series_id, visits.site_today()) if cancel_future else []
+    if expected_digest is not None and expected_digest != batches.review_digest(future):
+        raise Conflict("batch_stale")
+    stopped = time.time()
+    db.execute("UPDATE visit_series SET stopped_at=?,version=version+1 WHERE series_id=?", (stopped, series_id))
+    audit(db, actor, "series.stop", series_id, {"stopped_at": None}, {"stopped_at": stopped})
+    for start in range(0, len(future), batches.MAX_OPERATIONS):
+        operations = [{"op": "update", "visit_id": v["visit_id"], "expected_version": v["version"],
+                       "values": {"status": "cancelled"}} for v in future[start:start + batches.MAX_OPERATIONS]]
+        batches.apply_tx(db, registry, "core.series", operations, actor=actor,
+                         source={"series_id": series_id, "stopped": True})
+    return {"cancelled": len(future)}
 
 
-def generate_tx(db, registry, series_id, *, actor, horizon_days=None):
+def generate_tx(db, registry, series_id, *, actor, horizon_days=None, expected_version=None, expected_days=None):
     """Write the series' dates into visits through the batch, skipping exception days and dates already written.
 
     Absence periods are NOT silently skipped: generation writes every ruled date, and the absence
@@ -216,21 +275,16 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None):
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None or row["stopped_at"] is not None:
         raise ValueError("not_found")
-    if horizon_days is None:
-        horizon_days = homecare_settings.value(db, registry, "core.schedule.generation_horizon_days")
-    exceptions = {r[0] for r in db.execute(
-        "SELECT exception_date FROM visit_series_exceptions WHERE series_id=?", (series_id,))}
-    today = visits.site_today()
-    days = [d for d in expand(row["rule"], row["weekday"], row["start_date"], row["end_date"],
-                              horizon_days=horizon_days, today=today)
-            if d not in exceptions and d >= today]
-    existing = {r[0] for r in db.execute(
-        "SELECT visit_date FROM visits WHERE series_id=? AND visit_date>=?", (series_id, today))}
+    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
+        raise Conflict("version_conflict")
+    days = _generation_dates(db, registry, row, visits.site_today(), series_id=series_id, horizon_days=horizon_days)
+    if expected_days is not None and expected_days != _review_days(db, row["patient_id"], days):
+        raise Conflict("batch_stale")
     operations = [{"op": "create", "values": {"patient_id": row["patient_id"], "kind": row["kind"],
                                               "staff_id": row["staff_id"], "visit_date": day,
                                               "start_time": row["start_time"], "status": "planned",
                                               "series_id": series_id}}
-                  for day in days if day not in existing]
+                  for day in days]
     if not operations:
         return {"created": 0, "batch_id": None}
     result = batches.apply_tx(db, registry, "core.series", operations, actor=actor,
@@ -239,10 +293,10 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None):
     return {"created": len(result["visits"]), "batch_id": result["batch"]["batch_id"]}
 
 
-def create(db, registry, values, *, actor):
+def create(db, registry, values, *, actor, expected_days=None):
     with transaction(db):
         series_id = create_tx(db, registry, values, actor=actor)
-        generation = generate_tx(db, registry, series_id, actor=actor)
+        generation = generate_tx(db, registry, series_id, actor=actor, expected_days=expected_days)
     return {"series_id": series_id, **generation}
 
 
@@ -253,11 +307,11 @@ def update(db, registry, series_id, values, *, expected_version, actor):
     return {**result, **generation}
 
 
-def stop(db, registry, series_id, *, expected_version, actor):
+def stop(db, registry, series_id, *, expected_version, actor, expected_digest=None):
     with transaction(db):
-        return stop_tx(db, registry, series_id, expected_version=expected_version, actor=actor)
+        return stop_tx(db, registry, series_id, expected_version=expected_version, actor=actor, expected_digest=expected_digest)
 
 
-def generate(db, registry, series_id, *, actor):
+def generate(db, registry, series_id, *, actor, expected_version=None, expected_days=None):
     with transaction(db):
-        return generate_tx(db, registry, series_id, actor=actor)
+        return generate_tx(db, registry, series_id, actor=actor, expected_version=expected_version, expected_days=expected_days)

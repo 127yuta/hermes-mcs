@@ -277,7 +277,10 @@ def _read_availability(db, params, ctx):
 
 
 def _read_series(db, params, ctx):
-    return {"items": homecare_series.of_patient(db, _id(params.get("patient"))), "rules": homecare_series.RULES}
+    patient_id = _id(params.get("patient"))
+    if "id" in params or "rule" in params:
+        return homecare_series.preview(db, ctx.registry, patient_id, params)
+    return {"items": homecare_series.of_patient(db, patient_id), "rules": homecare_series.RULES}
 
 
 def _read_history_visit(db, params, ctx):
@@ -838,7 +841,8 @@ def _write_availability_update(db, body, op, ctx):
 
 def _write_series_create(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_series.create(db, ctx.registry, body.get("values"), actor=actor)}
+    return {"record": homecare_series.create(db, ctx.registry, body.get("values"), actor=actor,
+                                              expected_days=body.get("expected_days"))}
 
 
 def _write_series_update(db, body, op, ctx):
@@ -850,12 +854,15 @@ def _write_series_update(db, body, op, ctx):
 def _write_series_stop(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_series.stop(db, ctx.registry, _id(body.get("id")),
-                                           expected_version=body.get("expected_version"), actor=actor)}
+                                           expected_version=body.get("expected_version"), actor=actor,
+                                           expected_digest=body.get("expected_digest"))}
 
 
 def _write_series_generate(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_series.generate(db, ctx.registry, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_series.generate(db, ctx.registry, _id(body.get("id")), actor=actor,
+                                               expected_version=body.get("expected_version"),
+                                               expected_days=body.get("expected_days"))}
 
 
 def _write_settings_update(db, body, op, ctx):

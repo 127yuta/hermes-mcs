@@ -68,14 +68,10 @@ function meetingForm(patientId, record, saved) {
   return form;
 }
 
-function meetingStaff(id) {
-  const person = hc.staff.find(staff => staff.staff_id === id);
-  return person ? staffOptionLabel(person) : id ? `職員ID ${id}` : "担当未定";
-}
 function meetingFacts(meeting) {
   const date = value => value && dayLabel(value);
   return [
-    ["場所", meeting.place], ["出席する職員", meeting.staff_ids.map(meetingStaff).join("、")],
+    ["場所", meeting.place], ["出席する職員", meeting.staff_ids.map(staffLabel).join("、")],
     ["開催の理由", hc.meta.meeting_reasons?.[meeting.meeting_reason]],
     ["主催", meeting.organization_name || (meeting.caremanager_organization_id ? `事業所ID ${meeting.caremanager_organization_id}` : "")],
     ["伝えたこと", meeting.conveyed_note], ["決まったこと", meeting.decided_note],
@@ -91,7 +87,7 @@ function firstVisitReview(fields, day, visits) {
     ["staff_id", "担当職員", "staff"], ["start_time", "開始時刻", "time"]];
   const inputs = el("div", null, "meeting-visit", spec.map(item => field(item, null, "meeting-visit")));
   inputs.querySelector('[name="kind"]').required = true;
-  const existing = visits.map(v => `${VISIT_STATUS[v.status] || "訪問"}　${v.start_time || "時刻未定"}　${kindLabel(v.kind)}　${meetingStaff(v.staff_id)}`);
+  const existing = visits.map(v => `${VISIT_STATUS[v.status] || "訪問"}　${v.start_time || "時刻未定"}　${kindLabel(v.kind)}　${staffLabel(v.staff_id)}`);
   return {
     title: "初回訪問を予定しますか", fields: [...fields, ["訪問日", longDay(day)], ["同日の訪問", existing.join("\n") || "予定・実施の記録なし"]],
     description: existing.length ? "同日の訪問があります。別の訪問を追加するときだけ登録してください。" : "担当や時刻が未定でも、予定として登録できます。",

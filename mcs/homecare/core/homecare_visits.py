@@ -160,6 +160,23 @@ def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None):
 _LISTED = "SELECT v.*, s.name AS staff_name FROM visits v LEFT JOIN staff s USING(staff_id) WHERE v.patient_id=? "
 
 
+def for_dates(db, patient_id, days):
+    """Non-cancelled visits the operator should see before scheduling. Preserve the order for confirmation."""
+    by_day = {day: [] for day in days}
+    dates = list(by_day)
+    for start in range(0, len(dates), 500):
+        part = dates[start:start + 500]
+        rows = db.execute(
+            "SELECT visit_date,visit_id,version,kind,status,staff_id,start_time FROM visits "
+            "WHERE patient_id=? AND status!='cancelled' AND visit_date IN (%s) ORDER BY visit_id"
+            % ",".join("?" * len(part)), (patient_id, *part))
+        for row in rows:
+            entry = dict(row)
+            day = entry.pop("visit_date")
+            by_day[day].append(entry)
+    return by_day
+
+
 def site_today():
     """Today's date at the site, whatever time zone this Mac is set to."""
     return datetime.now(SITE_TIME).date().isoformat()

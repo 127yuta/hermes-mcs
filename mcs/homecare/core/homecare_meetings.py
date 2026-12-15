@@ -7,6 +7,7 @@ import time
 
 from homecare_modules import CORE
 import homecare_records as records
+import homecare_visits as visits
 from homecare_store import Conflict, audit
 
 LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500,
@@ -176,29 +177,12 @@ def _open_hospital(db, patient_id):
     return dict(row) if row else None
 
 
-def _day_visits(db, patient_id, days):
-    """Read the proposed days in one pass. The order also defines what the operator confirmed."""
-    by_day = {date: [] for date in days}
-    if by_day:
-        rows = db.execute(
-            "SELECT visit_date,visit_id,version,kind,status,staff_id,start_time FROM visits "
-            "WHERE patient_id=? AND status!='cancelled' AND visit_date IN "
-            "(SELECT first_visit_pref_date FROM patient_meetings WHERE patient_id=? AND first_visit_pref_date!='') "
-            "ORDER BY visit_id", (patient_id, patient_id))
-        for row in rows:
-            entry = dict(row)
-            day = entry.pop("visit_date")
-            if day in by_day:
-                by_day[day].append(entry)
-    return by_day
-
-
 def meeting_list(db, patient_id):
     """Bind the actions offered on the meeting list to the records the operator actually saw."""
     items = of_patient(db, patient_id)
     dates = {row["first_visit_pref_date"] for row in items if row["first_visit_pref_date"]}
     return {"items": items, "hospital": _open_hospital(db, patient_id) if items else None,
-            "day_visits": _day_visits(db, patient_id, sorted(dates))}
+            "day_visits": visits.for_dates(db, patient_id, sorted(dates))}
 
 
 def transfer_discharge_tx(db, meeting_id, *, expected_version, actor, expected_hospital=None):
@@ -231,9 +215,8 @@ def transfer_first_visit_tx(db, registry, meeting_id, values, *, expected_versio
         raise records.InvalidFields(["first_visit_pref_date"])
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
-    if expected_visits is not None and expected_visits != _day_visits(db, meeting["patient_id"], [day])[day]:
+    if expected_visits is not None and expected_visits != visits.for_dates(db, meeting["patient_id"], [day])[day]:
         raise Conflict("version_conflict")
-    import homecare_visits as visits
     origin = registry.meeting_kinds.get(meeting["kind"], "会議")
     created = visits.create_tx(db, registry,
                                {"patient_id": meeting["patient_id"], "visit_date": day,

@@ -2756,12 +2756,17 @@ async function checkConditionAllergyDisplay() {
 // el(tag, text, cls, attrs) sets the properties the forms are read from: a select posts the option's value, not its label.
 async function checkElementAttributes() {
   const run = code => vm.runInContext(code, sandbox);
-  run('hc.meta = {qualifications: {}, roles: {}, visit_kinds: {"pharmacy.home_visit": "訪問"}}; hc.staff = [{staff_id: 4, name: "合成 職員"}]');
-  const series = run("seriesForm(5, async () => {})");
+  run('hc.meta = {qualifications: {}, roles: {}, visit_kinds: {"pharmacy.home_visit": "訪問"}}; hc.staff = [{staff_id: 4, name: "合成 職員", active: true}, {staff_id: 9, name: "退職済み", active: false}]');
+  const series = run("seriesForm({patient_id: 5}, async () => {})");
   const selects = series.querySelectorAll("select");
   assert.ok(selects.some(select => select.options.some(option => option.value === "pharmacy.home_visit" && option.textContent === "訪問")), "visit kind posts its code");
   assert.ok(selects.some(select => select.options.map(option => option.value).join() === ",4"), "staff posts its id; the empty choice stays empty");
-  assert.deepEqual(series.querySelectorAll("input").map(input => input.type), ["date", "date", "time", undefined]);
+  assert.deepEqual(series.querySelectorAll("input").map(input => input.type), ["date", "date", "time", "date", "hidden"]);
+  const rule = series.querySelector('[name="rule"]');
+  rule.value = "monthly"; rule.listeners.change();
+  assert.equal(series.querySelector('[name="weekday"]').closest(".hc-field").hidden, true);
+  assert.equal(run('recurrenceText({rule: "monthly", start_date: "2028-01-31", weekday: 0})'), "毎月31日（短い月は月末）");
+  assert.ok(button(series, "訪問日を確認"));
   assert.equal(series.querySelectorAll("input")[0].required, true);
   if (typeof sandbox.rxVoidForm === "function") {
     const voided = run("rxVoidForm({prescription_id: 1, version: 1, issued_on: '2026-12-01'}, () => {})");

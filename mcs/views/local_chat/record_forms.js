@@ -103,7 +103,7 @@ function preserveEditors(box, reload, name) {
   return true;
 }
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
-  meeting: "会議", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
+  meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
@@ -266,6 +266,10 @@ function recordCheckOptions(type, held) {
   return [...codes].map(code => [code, qualificationLabel(code)]);
 }
 
+function staffLabel(id) {
+  const person = hc.staff.find(staff => staff.staff_id === id);
+  return person ? staffOptionLabel(person) : id ? `職員ID ${id}` : "担当未定";
+}
 function staffOptionLabel(person) {
   const sameName = hc.staff.some(other => other.staff_id !== person.staff_id && other.name === person.name);
   return person.name + (sameName ? `（職員ID ${person.staff_id}）` : "") + (person.active ? "" : "（非稼働）");
@@ -319,7 +323,7 @@ function formValues(form, spec, prefix = "") {
   }
   return values;
 }
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, prepare = null, onConflict = null} = {}) {
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, prepare = null, onConflict = null, createLabel = "登録"} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const resetDraft = guardForm(form, RECORD_NAMES[kind] || "台帳", dirty => {
@@ -339,7 +343,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   if (keypersons) form.append(keypersons.node);
   setFormRequirements(form, kind, keypersons);
   resetDraft();
-  const save = el("button", record ? "保存" : "登録", "button button-primary", {type: "submit"});
+  const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   form.append(save, message);
   let current = record;
   form.addEventListener("change", event => {
@@ -376,7 +380,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
                      : await hcPost(`${kind}.create`, {values, ...extra});
     } catch (error) {
-      lock(false); save.textContent = creating ? "登録" : "保存";
+      lock(false); save.textContent = creating ? createLabel : "保存";
       saveFailed(error, save, message, creating);
       if (onConflict && error.code === "version_conflict") {
         save.disabled = true;

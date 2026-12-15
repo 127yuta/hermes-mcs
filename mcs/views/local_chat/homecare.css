@@ -237,6 +237,20 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-team-row .hc-quiet { min-width: 7em; }
 
 /* Record tables: a row opens its edit form on the row below. */
+.ledger-entry { padding-block: 14px; overflow-wrap: anywhere; }
+.ledger-entry + .ledger-entry { border-top: 1px solid var(--line); }
+.ledger-entry h4, .ledger-entry p { margin: 0 0 4px; }
+.ledger-entry h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ledger-entry .record-operations { margin-top: 12px; }
+.visit-review-list { padding: 0; margin: 0; list-style: none; }
+.visit-review-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 9px 2px; font-size: var(--fs-sm); }
+.visit-review-list li + li { border-top: 1px solid var(--line); }
+.visit-review-list b { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.exception-picker { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.exception-picker .hc-field { flex: 1 1 11rem; max-width: 19rem; }
+.exception-dates { flex: 1 1 100%; display: flex; align-items: center; gap: 2px 12px; flex-wrap: wrap; }
+.exception-dates:empty { display: none; }
+.series-hint { align-self: end; }
 .visit-edit { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 16px; padding-block: 8px; }
 .hc-memo:empty, .memo-mark:empty, .memo-result:empty, .memo-versions:empty { display: none; }
 .hc-memo { display: grid; min-width: 0; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
