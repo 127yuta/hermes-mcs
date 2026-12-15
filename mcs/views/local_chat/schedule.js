@@ -187,14 +187,23 @@ function dayOutputForm(date) {
   print.type = csv.type = "button";
   print.onclick = () => run("print"); csv.onclick = () => run("csv");
   form.append(el("label", "出力する項目", null, fieldset), el("label", "CSVの文字コード", null, encoding), print, csv);
-  const box = el("div", null, "output-box");
-  const pick = (key, name) => {
+  const box = el("div", null, "output-box"), warning = el("p", null, "state-note output-warning", {role: "status"});
+  const pick = (key, name, shown = []) => {
     staff = {key, name};
     target.replaceChildren(el("span", `対象: ${name}（担当職員）`), el("span", `患者の範囲　${scopeLabel()}`));
     message.textContent = key === "none" ? none : "";
+    const patientIds = new Map();
+    const ambiguous = key !== "none" && shown.some(visit => {
+      const patientName = directoryKey(visit.patient_name);
+      if (patientIds.has(patientName)) return patientIds.get(patientName) !== visit.patient_id;
+      patientIds.set(patientName, visit.patient_id);
+      return false;
+    });
+    warning.hidden = !ambiguous;
+    warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに台帳IDは入りません。出力前に画面で台帳IDと訪問先を確かめてください。" : "";
   };
   pick("all", "全員");
-  box.append(el("h3", "訪問一覧の印刷・CSV"), target, form, message,
+  box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message,
     el("p", "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
     el("p", "個人情報を含みます。紙やファイルの置き忘れに注意し、使用後は回収・廃棄してください。", "hc-quiet"));
   return {box, pick};
@@ -217,13 +226,13 @@ function roundFailure(error, names) {
 // What a round write left for a person to check: absent residents left out or included, other visits that day, staff events.
 function roundNotes(data) {
   const record = data.record || {}, warnings = data.warnings || [], notes = [];
-  const list = rows => rows.map(row => `${row.name}・${ABSENCE_KINDS[row.absence_kind] || "不在"}`).join("、");
+  const list = rows => rows.map(row => `${ledgerIdentity(row.name, row.patient_id)}・${ABSENCE_KINDS[row.absence_kind] || "不在"}`).join("、");
   // A resident is left out for an absence or because the patient's service is suspended or ended.
   const away = (record.skipped || []).filter(row => row.absence_kind), inactive = (record.skipped || []).filter(row => !row.absence_kind);
   if (away.length) notes.push(`入院・外泊・休止中の${away.length}名は含めていません（${list(away)}）。`);
-  if (inactive.length) notes.push(`利用が休止・終了の${inactive.length}名は含めていません（${inactive.map(row => `${row.name}・${PATIENT_STATUS[row.patient_status] || row.patient_status}`).join("、")}）。`);
+  if (inactive.length) notes.push(`利用が休止・終了の${inactive.length}名は含めていません（${inactive.map(row => `${ledgerIdentity(row.name, row.patient_id)}・${PATIENT_STATUS[row.patient_status] || row.patient_status}`).join("、")}）。`);
   if (record.absent?.length) notes.push(`入院・外泊・休止中の入居者を含めています（${list(record.absent)}）。訪問できるか確かめてください。`);
-  const busy = [...new Set(warnings.filter(row => row.code === "patient_has_visit").map(row => row.patient_name))];
+  const busy = [...new Set(warnings.filter(row => row.code === "patient_has_visit").map(visitIdentity))];
   if (busy.length) notes.push(`${busy.join("、")}には、この日にほかの訪問も登録されています。`);
   const events = warnings.filter(row => row.code === "staff_unavailable");
   if (events.length) notes.push(`担当には${events.map(row => `「${row.title}」（${row.label}）`).join("・")}があるため、時間を確かめてください。`);
@@ -682,19 +691,19 @@ function dayBoard(date, data, roundsData) {
     ...(roundsData?.items || []).map(round => [round.staff_id ?? "none", round.staff_name || "未定"]),
     ...events.map(event => [event.staff_id, event.staff_name])]);
   const filters = new Map(), options = [["all", "全員"], ...staff];
-  const selectStaff = (key, name) => {
+  const selectStaff = key => {
     if (who === key) return;
-    who = key; route.pick(key); output.pick(key, name); draw();
+    who = key; route.pick(key); draw();
   };
   if (staff.size > 3) {
     const select = el("select", null, null, {"aria-label": "この日の担当"});
     for (const [key, name] of options) select.append(new Option(name, String(key)));
-    select.onchange = () => selectStaff(...options[select.selectedIndex]);
+    select.onchange = () => selectStaff(options[select.selectedIndex][0]);
     people.append(el("label", "担当", null, select));
   } else if (staff.size > 1) {
     for (const [key, name] of options) {
       const pick = el("button", name, "chip chip-filter", {type: "button"});
-      pick.onclick = () => selectStaff(key, name);
+      pick.onclick = () => selectStaff(key);
       people.append(pick);
       filters.set(key, pick);
     }
@@ -703,6 +712,7 @@ function dayBoard(date, data, roundsData) {
   list.append(bar, ...roundNote, tools.box, entriesBox);
   const draw = () => {
     const shown = data.items.filter(visit => who === "all" || (visit.staff_id ?? "none") === who);
+    output.pick(who, staff.get(who) || "全員", shown);
     for (const [key, pick] of filters) pick.setAttribute("aria-pressed", String(who === key));
     counts.replaceChildren(el("span", `${longDay(date)}、${staff.get(who) || "全員"}の訪問`, "sr-only"));
     for (const status of Object.keys(VISIT_STATUS)) {
@@ -753,7 +763,8 @@ function routeCard(date) {
         const stops = el("ol", null, "route-list");
         plan.stops.forEach((stop, index) => {
           const item = el("li"), who = el("span", null, "route-stop");
-          who.append(el("b", stop.visits > 1 ? `${stop.patient_name}（${stop.visits}件）` : stop.patient_name));
+          const label = stop.visits > 1 ? `${stop.patient_name}（${stop.visits}件）` : visitIdentity(stop);
+          who.append(el("b", label));
           if (stop.start_time) who.append(el("small", `予定 ${stop.start_time}`));
           item.append(el("span", String(index + 1), "route-num"), el("time", stop.arrival, "route-time"), who);
           stops.append(item);

@@ -1493,10 +1493,12 @@ def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(
     assert [tuple(row) for row in asked] == [
         (me["staff_id"], me["staff_id"], None, json.dumps({"date": "2026-11-24", "visits": 5}, sort_keys=True))]
     assert [stop["visit_id"] for stop in result["stops"]] == [ids[1], ids[0]]
+    assert [stop["patient_id"] for stop in result["stops"]] == [two["patient_id"], one["patient_id"]]
     assert [stop["arrival"] for stop in result["stops"]] == ["09:10", "09:45"]  # waits for the 10:00 window
     # No address, or an address matching places far apart, is never guessed; an 08:00 booking cannot be met.
     assert result["unlocated"] == [ids[2], ids[4]] and result["unscheduled"] == [ids[3]]
     optimised = json.loads([r for r in fake.sent if r.full_url == route.OPTIMIZE_URL][0].data)
+    assert all(set(job) <= {"id", "location", "service", "time_windows"} for job in optimised["jobs"])
     assert [job["id"] for job in optimised["jobs"]] == [1, 2, 3]  # positions, not ledger visit IDs
     assert [job.get("time_windows") for job in optimised["jobs"]] == [  # the day's order: 08:00, 10:00, untimed
         [[7 * 3600 + 45 * 60, 8 * 3600 + 15 * 60]], [[9 * 3600 + 45 * 60, 10 * 3600 + 15 * 60]], None]

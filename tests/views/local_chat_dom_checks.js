@@ -1419,9 +1419,9 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成一の患者/);
   const second = form.onsubmit({preventDefault() {}});
   for (let i = 0; i < 20 && !answer2; i++) await Promise.resolve();
-  answer2({stops: [{patient_name: "合成二の患者", start_time: "11:00", arrival: "10:50"}], unscheduled: [], unlocated: []});
+  answer2({stops: [{patient_name: "合成二の患者", patient_id: 12, start_time: "11:00", arrival: "10:50"}], unscheduled: [], unlocated: []});
   await second;
-  assert.match(content(result), /合成二の患者/);
+  assert.match(content(result), /合成二の患者（台帳ID 12）/);
   assert.doesNotMatch(content(result), /合成一の患者/);
   route.pick("none");
   assert.equal(form.querySelector("button").disabled, true);
@@ -1479,6 +1479,17 @@ async function checkPatientVisitReview() {
 function checkPatientLabels() {
   const people = [3, 7].map(id => ({patient_name: "合成 ひかり", patient_id: id, visit_id: id + 10,
     start_time: "13:00", staff_id: 2, kind: "visit", status: "planned"}));
+  const output = sandbox.dayOutputForm("2026-12-04"), warning = output.box.querySelector(".output-warning");
+  output.pick("all", "全員", [people[0], {...people[1], patient_name: "合成　ひかり"}]);
+  assert.equal(warning.hidden, false);
+  assert.match(content(warning), /同じ氏名.*台帳IDは入りません/);
+  output.pick(2, "合成 二", [people[0], {...people[0], visit_id: 21}]);
+  assert.equal(warning.hidden, true);
+  output.pick("none", "未定", people);
+  assert.equal(warning.hidden, true);
+  const notes = sandbox.roundNotes({warnings: [...people, people[0]].map(row => ({...row, code: "patient_has_visit"}))});
+  assert.match(notes, /台帳ID 3.*台帳ID 7/);
+  assert.equal(notes.split("台帳ID 3").length, 2);
   const grid = sandbox.timeGrid("2026-12-04", people, [], []);
   const links = grid.querySelectorAll(".time-grid-visit");
   assert.equal(links.length, 2);

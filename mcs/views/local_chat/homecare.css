@@ -983,8 +983,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-card-list .text-button { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
 .hc-card-list .card-actions { margin-top: 6px; }
 .hc-inline input:where(:not([type="checkbox"], [type="radio"])) { width: 160px; }
-.hc-inline .hc-field { display: flex; align-items: center; gap: 8px; }
-.hc-inline .hc-field select { width: auto; min-width: 10em; }
+.hc-inline .hc-field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.hc-inline .hc-field select { width: auto; min-width: min(100%, 10em); max-width: 100%; }
 
 /* Prescription lines in the form */
 .rx-form { min-width: 0; max-width: 100%; width: 100%; overflow-wrap: anywhere; text-align: left; color: var(--ink); }
@@ -1209,10 +1209,15 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .route-form .button-primary { white-space: normal; text-align: left; }
 .route-result:empty { display: none; }
 .route-result { margin-top: 8px; }
-.route-list { margin: 4px 0 0; padding: 0; list-style: none; }
-.route-list li { display: grid; grid-template-columns: 24px 52px minmax(0, 1fr); align-items: baseline; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
-.route-num { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-size: var(--fs-xs); font-weight: 650; align-self: center; }
-.route-time { font-size: var(--fs-lg); font-weight: 650; font-variant-numeric: tabular-nums; }
+.route-list { margin: 4px 0 0; padding: 0; list-style: none; container: route-list / inline-size; }
+.route-list li { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); align-items: baseline; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+.route-num { display: grid; place-items: center; width: 2em; height: 2em; white-space: nowrap; border-radius: 50%; background: var(--accent); color: #fff; font-size: var(--fs-xs); font-weight: 650; align-self: center; }
+.route-time { font-size: var(--fs-lg); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@container route-list (max-width: 15rem) {
+  .route-list li { grid-template-columns: max-content minmax(0, 1fr); row-gap: 2px; }
+  .route-time { align-self: center; }
+  .route-stop { grid-column: 2; }
+}
 .route-stop small { display: inline; margin-left: 8px; font-size: var(--fs-xs); color: var(--muted); }
 
 /* ---------- Narrower screens ---------- */
