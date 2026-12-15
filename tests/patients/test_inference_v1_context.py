@@ -241,6 +241,20 @@ def test_summary_signature_binds_relation_and_details_but_not_discovery_time():
     assert patient_context_refresh_state._facts_sig(changed) == patient_context_refresh_state._facts_sig(facts)
 
 
+def test_source_fact_requires_original_id_types_and_verifiable_body():
+    text = "合成記録の確認です。"
+    row = source(text)
+    facts = context_plan.source_facts(row, [assertion(text)], workday_id="synthetic",
+                                      discovery="new_report", found_at=1)
+    assert len(facts) == 1 and context_plan.validated_source_facts(row, facts) == facts
+    for key in ("project_id", "message_id", "source_key"):
+        for value in (True, 1.0):
+            assert context_plan.validated_source_facts(row, [{**facts[0], key: value}]) == []
+    assert context_plan.validated_source_facts({**row, "body_text": None}, facts) == []
+    del row["body_text"]
+    assert context_plan.validated_source_facts(row, facts) == []
+
+
 def test_repeated_quote_is_bound_by_its_known_chunk_offset():
     text = '本人は訪問日を確認しました。'
     body = text+'別の合成記録。'+text
