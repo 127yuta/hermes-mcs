@@ -1,7 +1,7 @@
 """通知本文をスレッドの投稿上限に収まる空行のないチャンクへ分ける。"""
 from __future__ import annotations
 
-from collections import deque
+from array import array
 
 
 THREAD_PART_LIMIT = 1900
@@ -13,6 +13,8 @@ def split_body_chunks(text: str, limit: int = THREAD_PART_LIMIT, *,
     ``"".join(chunks) == text`` holds: lines keep their trailing
     newline and overlong lines hard-wrap, so planned parts reassemble
     byte-exact into the sealed body (the plugin sends these verbatim)."""
+    if type(limit) is not int or limit <= 0:
+        raise ValueError("chunk_limit_must_be_positive")
     chunks, cur = [], ""
     for seg in text.splitlines(keepends=True):
         start = 0
@@ -69,54 +71,37 @@ def _no_blank_chunks(chunks: list, limit: int, *,
     it): move its whitespace next to a visible character when possible.
     Otherwise keep the lossless chunks; the manifest holds an unrepresentable
     body rather than dropping source whitespace or sending an empty post."""
-    def fits(text):
-        return len(text) <= limit and (wire_limit is None or wire_size(text) <= wire_limit)
+    if all(chunk.strip() for chunk in chunks):
+        return chunks
 
-    def fitting_prefix(text, prefix=""):
-        room = max(0, limit - len(prefix))
-        if wire_limit is None:
-            return room
-        used = wire_size(prefix)
-        for index, char in enumerate(text[:room]):
+    text = "".join(chunks)
+    # previous[end] is a valid cut before the last post covering text[:end],
+    # or -1 if that prefix cannot be split. The empty prefix is reachable.
+    previous = array("q", [0])
+    start = used = 0
+    visible = -1
+    for end, char in enumerate(text, 1):
+        if not char.isspace():
+            visible = end - 1
+        if wire_limit is not None:
             used += wire_size(char)
-            if used > wire_limit:
-                return index
-        return min(room, len(text))
+        # An unreachable or over-budget start can never work at a later end.
+        # Both ends advance monotonically, even across long whitespace runs.
+        while start < end and (previous[start] < 0 or end - start > limit
+                               or (wire_limit is not None and used > wire_limit)):
+            if wire_limit is not None:
+                used -= wire_size(text[start])
+            start += 1
+        previous.append(start if start <= visible else -1)
+        if start == end:
+            return chunks
 
-    out: list = []
-    queue, carry = deque(chunks), ""
-    while queue:
-        c, carry = carry + queue.popleft(), ""
-        room = fitting_prefix(c, out[-1]) if out else 0
-        if not c.strip():
-            # whitespace fills the previous chunk; the rest leads with that
-            # chunk's last visible character (if it has another), else
-            # rides ahead on the next visible chunk
-            if out:
-                out[-1] += c[:room]
-                c = c[room:]
-                k = len(out[-1].rstrip()) - 1
-                if c and out[-1][:k].strip():
-                    out[-1], c = out[-1][:k], out[-1][k:] + c
-                    queue.appendleft(c)
-                    continue
-            carry = c
-            continue
-        if fits(c):
-            out.append(c)
-            continue
-        lead = len(c) - len(c.lstrip())
-        if out:
-            out[-1] += c[:min(room, lead)]
-            c, lead = c[min(room, lead):], lead - min(room, lead)
-        if fits(c):
-            out.append(c)
-            continue
-        take = fitting_prefix(c)
-        if lead >= take:
-            return list(chunks)
-        out.append(c[:take])
-        queue.appendleft(c[take:])
-    if not out:
-        return list(chunks)                # nothing visible at all
-    return list(chunks) if carry else out
+    end = len(text)
+    if previous[end] < 0:
+        return chunks
+    out = []
+    while end:
+        start = previous[end]
+        out.append(text[start:end])
+        end = start
+    return out[::-1]
