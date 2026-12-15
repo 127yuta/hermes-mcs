@@ -118,16 +118,18 @@ def test_download_syncs_renamed_file_before_recording_downloaded(tmp_path, monke
 
 
 @pytest.mark.parametrize("operation", ["api", "cdp_json"])
-def test_worker_rejects_oversized_json_response(monkeypatch, operation):
+@pytest.mark.parametrize(("status", "remaining", "error_kind"), [
+    (200, 0, "response_too_large"), (200, 6, "network_error"), (206, 0, "network_error"),
+])
+def test_worker_rejects_oversized_or_incomplete_json(monkeypatch, operation, status, remaining, error_kind):
     import io
     import mcs_worker
     import mcs_util
 
-    class Response(io.BytesIO):
-        status = 200
-        headers = {}
-
-    response = Response(b'"' + b"x" * 64 + b'"')
+    response = io.BytesIO(b'"' + b"x" * 64 + b'"' if error_kind == "response_too_large" else b"{}")
+    response.status = status
+    response.headers = {}
+    response.length = remaining
     monkeypatch.setattr(mcs_worker, "MAX_JSON_BYTES", 64)
     monkeypatch.setattr(mcs_util, "no_proxy_opener",
                         lambda *args: SimpleNamespace(open=lambda *a, **k: response))
@@ -136,7 +138,8 @@ def test_worker_rejects_oversized_json_response(monkeypatch, operation):
                              "url": mcs_contract.API + "/projects" if operation == "api"
                              else "http://127.0.0.1:9333/json/list",
                              "method": "GET", "headers": {}})
-    assert error.value.kind == "response_too_large"
+    assert error.value.kind == error_kind
+    assert error.value.retryable is (error_kind == "network_error")
     assert response.closed
 
 

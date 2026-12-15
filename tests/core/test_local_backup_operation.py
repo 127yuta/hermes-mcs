@@ -180,3 +180,20 @@ def test_housekeeping_records_pruned_operation_copies(monkeypatch):
     result = {"errors": []}
     run_check._housekeeping(result)
     assert result == {"errors": ["operation_backup_prune: PermissionError"]}
+
+
+def test_housekeeping_prunes_preupdate_copies_when_disk_is_low(monkeypatch):
+    """skipped_disk_low stops the daily copy and the update preflight, so the
+    preupdate rotation must run in housekeeping regardless — the expired
+    copies are the room it recovers."""
+    monkeypatch.setattr(local_backup, "daily_backup", lambda *a, **k: "skipped_disk_low")
+    monkeypatch.setattr(local_backup, "daily_homecare_backup", lambda **k: None)
+    monkeypatch.setattr(maintenance, "db_maintenance", lambda *a, **k: None)
+    monkeypatch.setattr(maintenance, "prune_attachments", lambda *a: 0)
+    monkeypatch.setattr(maintenance, "prune_leftovers", lambda: 0)
+    monkeypatch.setattr(local_backup, "prune_operation_backups", lambda db, **k: 0)
+    monkeypatch.setattr(local_backup, "prune_preupdate_backups", lambda *a, **k: 3)
+    result = {"errors": []}
+    run_check._housekeeping(result)
+    assert result == {"errors": [], "backup_skipped": "disk_low",
+                      "preupdate_backups_pruned": 3}

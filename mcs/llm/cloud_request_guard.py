@@ -795,7 +795,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 continue
             failed_send = (not successful
                            and _resendable_failure(previous, candidate, result, settled, validation_rows))
-            if failed_send and not local_fallback and prompt_verified:
+            if failed_send and same_provider and not local_fallback and prompt_verified:
                 failed_sends += 1
                 if failed_sends < FAILED_SEND_BILLED_LIMIT:
                     continue
@@ -1008,10 +1008,12 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
             return written
 
 
-def _proven_unsent(ledger, row):
-    """True when a reservation row is proven to have left nothing with the provider: its one
-    result settles it as never sent and no disposition names it. Anything missing, repeated
-    or unreadable is not proof."""
+def _settled_result_proof(ledger, row):
+    """The reservation's one settled result as accounting reads it, or None.
+
+    Proof is exact: a single result row bound to a single reservation row, no disposition
+    naming it, every receipt readable. Anything missing, repeated or unreadable is not
+    proof of anything, so the callers then keep the row as evidence of possible paid work."""
     try:
         reservation = _receipt_meta(row['meta'])
         maximum = _reserve_valid(reservation, row)
@@ -1019,13 +1021,45 @@ def _proven_unsent(ledger, row):
         results = _matching_bound_rows(ledger, KINDS[1], rid)
         if (len(results) != 1 or len(_matching_bound_rows(ledger, KINDS[0], rid)) != 1
                 or _matching_bound_rows(ledger, 'cloud_usage_disposition', rid)):
-            return False
+            return None
         result = _receipt_meta(results[0]['meta'])
         _, settled = _settled(reservation, maximum, [(result, results[0])])
-        return bool(cloud_usage_record._never_sent(result, settled) and result.get('usage') is None
-                    and not result.get('disposition'))
+        return result, settled, row['model']
     except (AnthropicError, InvalidOperation, ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+def _proven_unsent(ledger, row):
+    """True when a reservation row is proven to have left nothing with the provider: its one
+    result settles it as never sent and no disposition names it. Anything missing, repeated
+    or unreadable is not proof."""
+    proof = _settled_result_proof(ledger, row)
+    if proof is None:
         return False
+    result, settled, _model = proof
+    return bool(cloud_usage_record._never_sent(result, settled) and result.get('usage') is None
+                and not result.get('disposition'))
+
+
+def _proven_unpaid_rejection(ledger, row):
+    """True when a reservation row is proven to have been refused by the provider's account
+    before any work: its one result settles it as a confirmed unpaid rejection.
+
+    Such a row holds no paid work and no answer now or later, so it must not anchor a unit
+    to the refused provider -- the account stop already bars new sends there, and treating
+    the refusal as continuity evidence would wait on a provider that can never answer while
+    the alternate stands ready. Anything missing, repeated or unreadable is not proof."""
+    proof = _settled_result_proof(ledger, row)
+    if proof is None:
+        return False
+    result, _settled_flag, model = proof
+    if isinstance(result.get('model'), str):
+        model = result['model']
+    # The reserved cost a confirmed refusal retains is budget conservatism, not evidence of
+    # work: the confirmation rules accept only account-scope refusals the provider issued
+    # before doing anything, so the row holds no answer now or later however it was charged.
+    return bool(isinstance(model, str) and not result.get('disposition')
+                and _confirmed_account_rejection(result, model))
 
 
 def unit_reserved(ledger, *, route, project_id, message_id, unit_key, source_sig=None, sent_only=False):
@@ -1078,7 +1112,7 @@ def _selection_model(settings, selection, max_tokens):
 
 
 def _request_identity(c, body, *, route, project_id, unit_key, message_id, owner,
-                      selection, input_binding):
+                      selection, input_binding, pin=None, scan_snapshot=None):
     # A reservation and a pre-send history check must identify the same input.
     if not isinstance(body, dict):
         raise AnthropicError("contract_error", "model_not_allowed")
@@ -1104,6 +1138,16 @@ def _request_identity(c, body, *, route, project_id, unit_key, message_id, owner
         if not isinstance(input_binding, str) or re.fullmatch(r'[0-9a-f]{64}', input_binding) is None:
             raise AnthropicError('contract_error', 'input_binding_invalid')
         meta['input_binding'] = input_binding
+    if pin is not None:
+        # The scope this reservation is bound under embeds the whole pin. Recording it
+        # keeps the historical contract reproducible after the configuration moves on.
+        meta['pin'] = {name: dict(contract) for name, contract in pin.items()}
+    if scan_snapshot is not None:
+        import patient_context_scan_snapshot
+        try:
+            meta['scan_snapshot'] = patient_context_scan_snapshot.valid_snapshot(scan_snapshot)
+        except ValueError:
+            raise AnthropicError('contract_error', 'scan_snapshot_invalid') from None
     if (route == 'semantic_backlog' and isinstance(owner, dict)
             and owner.get('semantic_target_id') == message_id
             and all(isinstance(owner.get(k), str) and owner[k]

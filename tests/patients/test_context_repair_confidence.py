@@ -20,7 +20,7 @@ from anthropic_context_testkit import (
 from test_patient_context_refresh import seed
 
 # These tests follow one source through scan, audit and overview in that order.
-pytestmark = pytest.mark.usefixtures('audit_before_overview')
+pytestmark = pytest.mark.usefixtures('audit_before_overview', 'memoized_source_scope')
 
 __all__ = ["runtime", "cloud", "source_repair"]
 

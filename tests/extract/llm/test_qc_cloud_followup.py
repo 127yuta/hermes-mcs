@@ -198,7 +198,8 @@ def test_flag_without_a_local_fix_stays_local_work(qc_window):
 
 
 def _no_window(ledger, cfg, monkeypatch):
-    cfg['cloud_llm'].pop('reextract_backlog_until')
+    # `--reextract-backlog-until none` saves null; an omitted end would be the open default.
+    cfg['cloud_llm']['reextract_backlog_until'] = None
 
 
 def _expired_window(ledger, cfg, monkeypatch):
@@ -238,8 +239,12 @@ def _provider_not_approved(ledger, cfg, monkeypatch):
 
 
 def _outside_history_scope(ledger, cfg, monkeypatch):
+    # No record at all is the continuous default; a fixed scope without this post excludes it.
     with ledger.db:
         ledger.db.execute("DELETE FROM artifacts WHERE kind LIKE 'cloud_history%'")
+        ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
+                          ("cloud_history_scope", json.dumps({"version": 1, "sources": {}}), "",
+                           json.dumps({"command_id": "synthetic-empty", "targets": 0}), time.time()))
 
 
 @pytest.mark.parametrize("gate", [_no_window, _expired_window, _not_backlog_worker, _stopped,
@@ -379,6 +384,9 @@ def _capped_after_the_first_chunk(qc_window, monkeypatch, *, providers=False):
     _open_window(cfg)
     if providers:
         _both_providers(cfg)
+        # These cases predate per-unit distribution and are not about it: hold the
+        # assignment on the first provider so the fixture's provider roles stay fixed.
+        monkeypatch.setattr(cloud_profile_contract, "distributed_provider", lambda _cfg, key: "anthropic")
     cfg['cloud_llm']['daily_request_budget'] = 1   # the first chunk fits, the next one is refused before sending
     assert _cloud_pass(ledger)['done'] == 0
     assert len(cloud_calls) == 1 and _reservations(ledger) == 1 and not openai_calls
@@ -428,19 +436,23 @@ def test_a_flipped_provider_preference_resumes_on_the_original_provider_once_its
     assert preferred['provider'] == 'openai', "real ordered resolution now prefers the other provider"
     assert _cloud_pass(ledger)['done'] == 0, "the pinned provider is still capped: it waits"
     assert len(cloud_calls) == 1 and not openai_calls and _attempts(ledger) == [('qc', 'open')]
-    lift()
-    cfg['cloud_llm']['provider_budgets']['openai']['daily_cost_limit_usd'] = 0
-    settings = cloud_policy.resolve_settings(cfg, worker.HOME)[0]
-    assert cloud_backlog_pool.backlog_admits(worker.HOME, cfg, settings, ledger)
-    allowed, blocked = cloud_backlog_pool._backlog_admission(worker.HOME, cfg, settings, ledger, "reextract")
-    assert blocked is None and allowed == {ledger.artifacts(worker.CLOUD_ATTEMPT_KIND)[0]['message_id']}
+    # While the shared request cap holds both providers, history must be readable.
     def busy(db):
         raise sqlite3.OperationalError("database is locked")
 
     with monkeypatch.context() as patch:
         patch.setattr(extract_llm_store, "_open_cloud_attempts", busy)
+        settings = cloud_policy.resolve_settings(cfg, worker.HOME)[0]
         assert cloud_backlog_pool._backlog_admission(worker.HOME, cfg, settings, ledger, "reextract") == (
             None, "window_history_unverified")
+    lift()
+    cfg['cloud_llm']['provider_budgets']['openai']['daily_cost_limit_usd'] = 0
+    settings = cloud_policy.resolve_settings(cfg, worker.HOME)[0]
+    assert cloud_backlog_pool.backlog_admits(worker.HOME, cfg, settings, ledger)
+    allowed, blocked = cloud_backlog_pool._backlog_admission(worker.HOME, cfg, settings, ledger, "reextract")
+    # The capped preferred provider now fails over: anthropic serves new work, so
+    # admission is unrestricted and the pinned attempt simply resumes with it.
+    assert blocked is None and allowed is None
     assert worker.run_pending(ledger, limit=1, budget_s=180, workers=1, background=True, cloud_only=True, admitted_ids=allowed)['done'] == 1
     assert not openai_calls, "nothing moves to the preferred provider"
     assert {call['model'] for call in cloud_calls} == {pin['backlog']['model']}
@@ -512,13 +524,14 @@ def test_a_pinned_quality_repair_keeps_its_contract_and_is_never_paid_twice(qc_w
     assert cloud_profile_contract.selection_contract(first.selection) == pin['quality_repair']
     assert first(prompt, deadline=time.monotonic() + 60, max_tokens=64)['text']
     assert len(cloud_calls) == 1 and _reservations(ledger) == 1
-    # The preference flips: an unpinned repair would now go to the other provider...
-    _both_providers(cfg, order=("openai", "anthropic"))
-    # (a unit carrying another provider's selection is pinned to that provider, so the
-    # unpinned unit takes the selection made under the new preference)
+    # Distribution assigns this unit key to the other provider, but a unit with paid
+    # history never follows it: the reservation pins the work back to its provider,
+    # even when the caller already distributed the unit...
+    assert cloud_profile_contract.distributed_provider(cfg, ("reextract", "1")) == 'openai'
     fresh = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=worker.HOME,
-                                                   ledger=ledger, ordered=True)[0]
-    assert repair(None, fresh).selection['provider'] == 'openai'
+                                                   ledger=ledger, ordered=True, distribution_key=("reextract", "1"))[0]
+    assert fresh['provider'] == 'openai'
+    assert repair(None, fresh).selection['provider'] == 'anthropic'
     # ...the pinned one keeps its contract and reuses its paid answer.
     again = repair()
     assert cloud_profile_contract.selection_contract(again.selection) == pin['quality_repair']

@@ -1,0 +1,13 @@
+{
+  "category": "added",
+  "title": "クラウド比較の食い違いが大きい順に人手確認の候補を並べる道具を追加",
+  "summary": "クラウド比較の記録を、ローカルとクラウドの食い違いが大きい順に並べる cloud_compare_label_queue.py を追加しました。手で実行したときだけ動く読取り専用の道具で、収集・解析・通知・既読化・承認条件・既定値は変わりません。出力は記録の識別子と件数だけで、本文・氏名は含みません。患者単位の識別子（project_id）を含むため、出力は公開issueや共有ログに貼らないでください。",
+  "upgrade": "設定変更・DB移行・追加操作は不要です。使うときは python3 mcs/ops/cloud_compare_label_queue.py を手で実行します（台帳は --root の data/ledger.db、既定は MCS_ROOT）。",
+  "details": [
+    "cloud_compare_label_queue.py は cloud_cli の観測用リーダー（mode=ro・query_only、シンボリックリンクや通常ファイル以外の拒否、期限と読取り行数・バイト数の上限）で指定期間の cloud_compare_v1 だけを読み、cloud_cli の _safe_log と _comparison_report で項目の射影と検査（version 2、units 1、matched が両側の件数以下）を行う。片側だけにある事実の数（local_only + cloud_only）の大きい順に artifact_id・project_id・route と件数を並べる。保留中・片側が未計測・件数が矛盾する記録は件数だけを数える。版のない旧形式の記録と、1単位でない記録も件数だけを数える。--route を指定したときは、除外の件数もその route に絞る。期限切れや読取り行数の上限では一覧を出さず、未取得として返す。",
+    "cloud_compare_v1 の記録には投稿IDがないため、出せる識別子は artifact_id・project_id・route まで。project_id は患者単位の識別子なので、出力は私有データとして扱う。"
+  ],
+  "refs": [
+    "mcs/ops/cloud_compare_label_queue.py"
+  ]
+}

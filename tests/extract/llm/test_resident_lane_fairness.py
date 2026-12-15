@@ -46,7 +46,7 @@ def _run_context_lane(monkeypatch, tmp_path, lane, extracted, *, context_result=
     monkeypatch.setattr(module, "_semantic_pending", lambda led, **kw: False)
     monkeypatch.setattr(module, "run_pending", lambda *a, **k: events.append(
         ("extract", now[0], None)) or {**extracted, "carry": []})
-    monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s: events.append(
+    monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s, **kw: events.append(
         ("semantic", now[0], wait_s)) or {"errors": [], "job_metrics": []})
     if prepare is not None:
         prepare(module)

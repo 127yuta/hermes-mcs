@@ -408,7 +408,7 @@ def test_score_refuses_unreadable_outputs_without_echoing_them(tmp_path, capsys)
 
 
 def test_bench_modules_are_never_imported_by_runtime_code():
-    names = {"extract_bench", "extract_bench_assertions", "extract_bench_stored"}
+    names = {"extract_bench", "extract_bench_assertions", "extract_bench_stored", "extract_bench_gate"}
     offenders = []
     for top in ("mcs", "mcs_standalone", "hermes_plugin", "adapters", "lineworks_adapter"):
         for path in (ROOT / top).rglob("*.py"):

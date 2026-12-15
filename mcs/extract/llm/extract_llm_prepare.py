@@ -30,6 +30,7 @@ from extract_llm_context import (
     _guard_superseded_request,
     _medication_reference_current,
     _pending_context_frame,
+    _pending_frames,
     _pending_superseded_scan,
     _thread_context,
 )
@@ -267,11 +268,19 @@ def _ensure_v1(ledger, r, hints) -> None:
             footprint = inference_dependency_loss.capture_tx(
                 ledger.db, r["project_id"], r["message_id"], artifact_ids=old_ids)
             inference_dependency_loss.record_tx(ledger.db, footprint, replacement_id=cur.lastrowid)
-            ledger.db.execute(
-                "DELETE FROM artifacts WHERE kind='extract_v1' "
+            import patient_context_scan_snapshot
+            preserved = patient_context_scan_snapshot.preserved_artifact_ids(
+                ledger.db, r["project_id"], r["message_id"], old_ids)
+            patient_context_scan_snapshot.invalidate_preserved_tx(
+                ledger.db, 'extract_v1', r["project_id"], r["message_id"], preserved)
+            delete_sql = ("DELETE FROM artifacts WHERE kind='extract_v1' "
                 "AND message_id=? AND (project_id IS NULL OR project_id=?) AND "
-                + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND artifact_id!=?",
-                (r["message_id"], r["project_id"], cur.lastrowid))
+                + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND artifact_id!=?")
+            delete_params = [r["message_id"], r["project_id"], cur.lastrowid]
+            if preserved:
+                delete_sql += " AND artifact_id NOT IN (SELECT value FROM json_each(?))"
+                delete_params.append(json.dumps(sorted(preserved)))
+            ledger.db.execute(delete_sql, delete_params)
             ledger.bump_inference_analysis_epoch_tx(r["project_id"])
             if not _source_writable(ledger.db, r):
                 raise RuntimeError("extract_source_changed_during_write")
@@ -302,6 +311,43 @@ def _prepare_context_rejection(stage, error):
     if len(args) == 1 and type(args[0]) is str:
         return _PREPARE_CONTEXT_REASONS.get((stage, args[0]), "prepare_context_other")
     return "prepare_context_other"
+
+
+def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
+    """Recover a paid extraction's model before loading its model-specific context."""
+    settings = r["_cloud_settings"]
+    if not cloud_request_guard.owns_request(ledger.db, route="reextract",
+            project_id=r["project_id"], message_id=r["message_id"]):
+        return selection
+    for name in settings["provider_order"]:
+        if name == selection["provider"]:
+            continue
+        pin = cloud_profile_contract.route_contract(
+            cfg, {"provider": name}, route="reextract", purpose="backlog", root=HOME)
+        if pin is None:
+            continue
+        state = cloud_profile_contract.resolve_contract(
+            cfg, pin, route="reextract", purpose="backlog", root=HOME)
+        candidate = state.selection
+        if candidate is None:
+            continue
+        model = candidate["model"]
+        contract = cloud_inference.cloud_provider_contract(selection=candidate)
+        target = {**r, "_target": (r["_target"][0], model), "_provider_contract": contract}
+        for frame, old in _pending_frames(ledger.db, target, model):
+            if (old["_source_binding"] != r["_source_binding"]
+                    or frame["source"] != extraction_context._source(target)
+                    or not any(extraction_context.matches_attempt(
+                        frame, target, model=model, contract=c, attempt=attempt, enabled=enabled)
+                        for c in _context_contracts())):
+                continue
+            raw = _chunk_context({**target, "_frame": frame}, frame["text"], checkpoint=True)
+            shape = cloud_inference._history_shape(
+                ledger, cfg, route="reextract", purpose="backlog", project_id=r["project_id"],
+                message_id=r["message_id"], unit_key=str(r["message_id"]), owner={}, raw_binding=raw)
+            if shape == ("pinned", pin) or (shape == ("unpinned",) and name == settings["provider"]):
+                return candidate
+    return selection
 
 
 def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
@@ -418,7 +464,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             r["_cloud_config"] = copy.deepcopy(cfg)
             r["_cloud_settings"] = cloud_inference.resolve_cloud_settings(cfg)
             selection, _errors = cloud_profile_contract.resolve_runtime_profile(
-                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
+                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger,
+                distribution_key=("reextract", str(r["message_id"])))
             if mode == "on" and r.get("qc_cloud"):
                 pinned = _qc_contract(ledger, cfg, r, selection)
                 selection = None if pinned is None else pinned[1]
@@ -428,11 +475,6 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                 block("prepare_profile_unavailable")
                 continue
             r["_cloud_selection"] = selection
-        if mode == "on":
-            r["_provider_contract"] = cloud_inference.cloud_provider_contract(selection=selection)
-            if cloud_only:
-                r["_required_cloud_contract"] = r["_provider_contract"]
-            r["_target"] = (target[0], r["_provider_contract"]["model"])
         qc = _qc_feedback(ledger, r["qc_src"]) if r["qc_src"] else None
         if r["qc_src"] and qc is None:
             continue   # flagged in SQL but the audit is gone or clean
@@ -459,6 +501,14 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         attempt["auto_retry"] = auto if type(auto) is int and auto >= 0 else 0
         stage = "load"
         try:
+            if mode == "on" and not r.get("qc_cloud"):
+                selection = _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection)
+                r["_cloud_selection"] = selection
+            if mode == "on":
+                r["_provider_contract"] = cloud_inference.cloud_provider_contract(selection=selection)
+                if cloud_only:
+                    r["_required_cloud_contract"] = r["_provider_contract"]
+                r["_target"] = (target[0], r["_provider_contract"]["model"])
             # A superseded cohort never resumes its retired frames: the
             # current-contract frame is prepared below (an interrupted attempt
             # gets the same immutable frame back, so its checkpoints resume).

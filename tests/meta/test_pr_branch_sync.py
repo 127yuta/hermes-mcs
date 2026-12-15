@@ -18,8 +18,9 @@ OLD = "a" * 40
 NEW = "n" * 40
 
 
-def _pr(number=7, head_repo=REPO, auto_merge=None):
+def _pr(number=7, head_repo=REPO, auto_merge=None, *, priority=True, draft=False):
     return {"number": number, "node_id": f"PR_{number}", "auto_merge": auto_merge,
+            "labels": [{"name": sync.SYNC_PRIORITY_LABEL}] if priority else [], "draft": draft,
             "head": {"sha": OLD, "ref": f"feature-{number}", "repo": {"full_name": head_repo}},
             "base": {"repo": {"full_name": REPO}}}
 
@@ -72,6 +73,21 @@ class FakeGitHub:
 
 def _run(fake, *, cancel_only=False):
     return sync.Sync(REPO, "main", api=fake, sleep=lambda s: None).run(cancel_only=cancel_only)
+
+
+def test_main_sync_uses_at_most_two_ready_opted_in_prs():
+    fake = FakeGitHub([_pr(12), _pr(11), _pr(2, priority=False), _pr(3, draft=True),
+                       _pr(4, head_repo="someone/fork"), _pr(10)])
+    assert _run(fake) == 0
+    assert [path for method, path, _ in fake.writes if method == "PUT"] == [
+        f"repos/{REPO}/pulls/10/update-branch", f"repos/{REPO}/pulls/11/update-branch"]
+    assert len([path for _, path, _ in fake.writes if "/dispatches" in path]) == 4
+
+
+def test_main_sync_without_priority_does_not_write_or_start_ci():
+    fake = FakeGitHub([_pr(priority=False), _pr(8, draft=True)])
+    assert _run(fake) == 0
+    assert fake.writes == []
 
 
 def test_behind_pr_is_merged_with_its_head_pinned_and_ci_dispatched():
@@ -178,7 +194,7 @@ def test_one_failing_pr_does_not_stop_the_others():
 
 
 def test_cancel_only_mode_handles_human_push_without_sync_or_dispatch():
-    pr = _pr()
+    pr = _pr(priority=False)
     pr["head"]["sha"] = NEW
     fake = FakeGitHub([pr], workflow_runs=[
         {"id": 101, "event": "workflow_dispatch", "head_branch": "feature-7",
@@ -260,3 +276,37 @@ def test_only_the_workflow_whose_dispatch_was_lost_is_started_again():
     assert _run(fake) == 0
     assert fake.writes == [("POST", f"repos/{REPO}/actions/workflows/release-notes.yml/dispatches",
                             ("-f", "ref=feature-7", "-f", "inputs[action]=pr_check"))]
+
+
+def test_maintainer_token_makes_only_the_merge_and_lets_pull_request_ci_run():
+    fake, pushes = FakeGitHub([_pr()]), []
+
+    def push_api(*args):
+        pushes.append(args)
+        return fake(*args)
+
+    outcome = sync.Sync(REPO, "main", api=fake, sleep=lambda s: None, push_api=push_api).sync_one(_pr(), MAIN)
+    assert outcome == f"merged {MAIN[:7]} -> {NEW[:7]} (token push; pull_request CI runs)"
+    assert [a[2] for a in pushes] == [f"repos/{REPO}/pulls/7/update-branch"]
+    assert ("-f", f"expected_head_sha={OLD}") == pushes[0][3:]
+    assert not any("/dispatches" in p or p.endswith("/cancel") for _, p, _ in fake.writes)
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_no_maintainer_token_keeps_the_github_token_path(value):
+    assert sync.token_api(value) is None
+
+
+def test_maintainer_token_is_passed_only_to_that_gh_call(monkeypatch):
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append((cmd, kwargs.get("env")))
+        return sync.subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(sync.subprocess, "run", fake_run)
+    monkeypatch.setenv("GH_TOKEN", "workflow")
+    sync.token_api("maintainer")("repos/x")
+    sync.gh_api("repos/y")
+    assert seen[0][1]["GH_TOKEN"] == "maintainer"
+    assert seen[1][1] is None  # inherits the workflow token

@@ -336,6 +336,30 @@ def test_transaction_inner_writes_fail_before_writing_outside_a_transaction(db):
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("name,separator,rooms", [
+    ("合成施設", " ", ("２３１", "２３２")),
+    ("合成施設", "", ("２３１", "２３２")),
+    ("合成ホーム２", " ", ("101", "102")),
+    ("合成ホーム２", "　", ("101", "202")),
+    ("合成ホーム2", "-", ("２３１", "２３２")),
+    ("合成ホーム２", " ", ("1-01", "1-02")),
+    ("合成施設", "-", ("1-01", "1-02")),
+    ("合成施設２", "-", ("1-01", "1-02")),
+    ("合成施設", "・", ("１-０１号室", "１-０２号室")),
+    ("合成施設-2", " ", ("101", "102")),
+    ("合成施設２", " ", ("1-01A", "1-02B")),
+])
+def test_candidate_rooms_keep_digits_on_the_correct_side_of_the_separator(db, name, separator, rooms):
+    actor = _actor(db)
+    for room in rooms:
+        records.create(db, "patient", {"name": "合成 " + room, "address": "合成市1-2",
+                                       "phone": "000-0000-0000", "residence": name + separator + room},
+                       actor=actor, registry=REGISTRY)
+    [group] = facilities.candidates(db)
+    assert group["residence_prefix"] == name
+    assert {row["room_label"] for row in group["patients"]} == set(rooms)
+
+
 def test_same_address_candidates_can_be_reviewed_and_imported_as_one_facility(db):
     actor = _actor(db)
     values = {"address": "東京都合成区1-2-3", "phone": "000-0000-0000"}

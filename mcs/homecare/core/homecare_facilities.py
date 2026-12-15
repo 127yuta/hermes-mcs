@@ -1,5 +1,6 @@
 """施設・ユニット・入居期間と施設の連絡先の台帳操作を監査つきで提供する。"""
 import re
+import string
 import time
 
 import homecare_store
@@ -13,6 +14,11 @@ RESIDENT_ON = "r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)"
 FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note")
 CONTACT_FIELDS = ("facility_id", "name", "role", "phone", "time_band", "note", "active")
 _POSTAL = re.compile(r"[0-9]{7}")
+_ROOM_DIGITS = string.digits + "０１２３４５６７８９"
+_ROOM_MARKS = "-‐—−/・"
+_ROOM_SEPARATORS = " 　" + _ROOM_MARKS
+_ROOM_SUFFIX = re.compile(
+    rf"[{re.escape(_ROOM_SEPARATORS)}]+[0-9０-９]+(?:[{re.escape(_ROOM_MARKS)}][0-9０-９]+)*(?:号室)?\Z")
 # The fixed facility-kind choices, in display order. Their text must match the migration's exact-match move,
 # so a display here is never reworded once a ledger may carry it.
 FACILITY_KINDS = {"group_home": "認知症対応型グループホーム", "paid_home": "有料老人ホーム",
@@ -255,11 +261,24 @@ def start_residency(db, values, *, actor):
 def _prefix(strings):
     if not strings:
         return ""
+    # Prefer the longest delimited numeric room when every residence agrees
+    # on the name: "施設-1-01" keeps "1-01", but "施設2-101" keeps "施設2".
+    suffixes = [_ROOM_SUFFIX.search(text) for text in strings]
+    if all(suffixes):
+        names = {match.string[:match.start()] for match in suffixes}
+        if len(names) == 1:
+            return names.pop()
+
+    # Free-form labels and rooms without a separator use the common prefix.
     prefix = strings[0]
     for text in strings[1:]:
         while prefix and not text.startswith(prefix):
             prefix = prefix[:-1]
-    return prefix.rstrip(" -‐—−/・0123456789０-９")
+    # Keep the space boundary for free-form rooms such as "1-01A".
+    before_room = prefix.rstrip(_ROOM_DIGITS + _ROOM_MARKS)
+    if before_room.endswith((" ", "　")):
+        return before_room.rstrip(_ROOM_SEPARATORS)
+    return prefix.rstrip(_ROOM_DIGITS).rstrip(_ROOM_SEPARATORS)
 
 
 def candidates(db):
@@ -278,7 +297,7 @@ def candidates(db):
             continue
         prefix = _prefix([(row["residence"] or "").strip() for row in members if (row["residence"] or "").strip()])
         answer.append({"address": members[0]["address"], "residence_prefix": prefix,
-                       "patients": [{**row, "room_label": ((row["residence"] or "").strip()[len(prefix):].strip(" -‐—−/・")
+                       "patients": [{**row, "room_label": ((row["residence"] or "").strip()[len(prefix):].strip(_ROOM_SEPARATORS)
                                                             if prefix else "")} for row in members]})
     return sorted(answer, key=lambda group: (-len(group["patients"]), group["address"]))
 

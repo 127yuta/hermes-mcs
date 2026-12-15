@@ -214,6 +214,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
     and ``command_id`` name the entry point in a split installation's change
     record; a legacy config.json keeps no record.
     """
+    import cloud_policy
     import provider_settings
     from mcs_config import validate_config
     if admission is not None and not callable(admission) or on_saved is not None and not callable(on_saved):
@@ -246,7 +247,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
             if not isinstance(block, dict):
                 raise ValueError("config_section_invalid")
             block = dict(block)
-            if value is None:
+            if value is None and dotted not in cloud_policy.NULL_KEPT_SETTINGS:
                 block.pop(key, None)
             else:
                 block[key] = value
@@ -261,7 +262,6 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                 cfg[section] = {**block, key: value}
                 touched.add(dotted)
         if split:
-            import cloud_policy
             import semantic_jev
 
             common, providers = _split_changes(state, cfg, touched, selected, owners)

@@ -569,7 +569,7 @@ def test_workspace_identifies_itself_and_explains_current_recommendation(capsys)
     assert "MCS訪問薬剤管理" in help_text and "現時点では利用を推奨していません。" in help_text
 
 
-_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js", "summary.js")
+_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "operations.js", "pharmacy.js", "summary.js")
 
 
 def test_page_loads_scripts_in_dependency_order():

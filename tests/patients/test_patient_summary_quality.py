@@ -1072,7 +1072,7 @@ def test_summary_high_repair_retains_response_receipt_for_resume(repair, monkeyp
             {'groups':{}, 'relations':[]}, cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
     status, candidate = run('synthetic-night')
     assert status == 'candidate' and len(posts) == 1 and candidate['repair_ref']
-    assert posts[0]['model'] == 'gpt-6.1-sol' and posts[0]['reasoning'] == {'effort':'high'}
+    assert posts[0]['model'] == 'gpt-6.2-sol' and posts[0]['reasoning'] == {'effort':'high'}
     assert posts[0]['max_output_tokens'] == 32768
     status, resumed = run('synthetic-next-night')
     assert status == 'candidate' and resumed['repair_ref'] == candidate['repair_ref'] and len(posts) == 1

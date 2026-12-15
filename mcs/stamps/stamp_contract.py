@@ -83,8 +83,8 @@ def config_error(value):
     operators = value.get("operators")
     if operators is not None:
         if (not isinstance(operators, list) or len(operators) > OPERATORS_MAX
-                or len(set(operators)) != len(operators)
-                or any(not valid_actor(a) for a in operators)):
+                or any(not valid_actor(a) for a in operators)
+                or len(set(operators)) != len(operators)):
             return "bad_stamps_operators"
     if operator is not None and operators is not None:
         # never guess which one wins — a contradiction fails closed

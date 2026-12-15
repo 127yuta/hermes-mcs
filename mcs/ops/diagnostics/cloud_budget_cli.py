@@ -11,17 +11,25 @@ import cloud_policy as policy
 import mcs_util
 
 
-def _backlog_setting_blockers(settings, route):
-    """Report settings-only blockers, without claiming accounting or key availability."""
+def _backlog_setting_blockers(settings, route, cfg):
+    """Report settings-only blockers, without claiming accounting or key availability.
+
+    ``cfg``, the whole config, tells an owner's stop from an omitted end that resolved
+    settings close for missing caps, and names a semantic.judge=local that keeps semantic
+    work local."""
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
-    if settings[key] is None:
-        return []
+    block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+    configured = isinstance(block, dict) and key in block
+    if configured and block[key] is None:
+        return []  # explicitly stopped
     window = policy.semantic_backlog_window if route == "semantic_backlog" else policy.reextract_backlog_window
     reasons = [code for code, blocked in (
         ("cloud_mode_not_on", settings["mode"] != "on"),
         ("route_missing", route not in settings["routes"]),
-        ("window_ended", not window(settings)),
-        ("project_scope_empty", settings["project_ids"] == [])) if blocked]
+        # An omitted end is open by default, closed only without spending caps.
+        ("window_ended" if configured else "spending_caps_missing", not window(settings)),
+        ("project_scope_empty", settings["project_ids"] == []),
+        ("semantic_judge_local", route == "semantic_backlog" and policy.semantic_kept_local(cfg))) if blocked]
     reason = policy.setting_block_reason(settings)
     if reason:
         reasons.append(reason)
@@ -189,14 +197,11 @@ def budget_command(args):
         until = getattr(args, "until", None)
         if until is not None:
             changes["cloud_llm.until"] = _time_value(until, end=True)
-        reopen = getattr(args, "reextract_backlog_until", None)
-        if reopen is not None:
-            changes["cloud_llm.reextract_backlog_until"] = _time_value(reopen, end=True)
-        reopen = getattr(args, "semantic_backlog_until", None)
-        if reopen is not None:
-            changes["cloud_llm.semantic_backlog_until"] = _time_value(reopen, end=True)
-            if changes["cloud_llm.semantic_backlog_until"] is None:
-                defaults["cloud_llm.semantic_backlog_until"] = None
+        for key in policy.BACKLOG_KEYS:
+            reopen = getattr(args, key, None)
+            if reopen is not None:
+                # config_edit saves an explicit null here: removing the key would reopen the default.
+                changes["cloud_llm." + key] = _time_value(reopen, end=True)
     except ValueError:
         print("予算: 金額はドル単位の0以上の数値、日時は 2026-10-30 または 2026-10-30T23:59:59+09:00 の形、"
               f"解除は none、--history は1〜{_LIMIT_HISTORY_MAX}の件数で指定してください")
@@ -234,10 +239,9 @@ def budget_command(args):
                       "monthly_cost_limit_usd": settings["monthly_cost_limit_usd"],
                       "period_budget_usd": settings["window_budget_usd"],
                       "period_start": settings["window_start"], "until": settings["until"],
-                      "reextract_backlog_until": settings["reextract_backlog_until"],
-                      "semantic_backlog_until": settings["semantic_backlog_until"],
+                      **{key: policy.backlog_until(settings, key) for key in policy.BACKLOG_KEYS},
                       "provider_budgets": settings["provider_budgets"],
-                      "reextract_backlog_blockers": _backlog_setting_blockers(blocker_settings, "reextract"),
-                      "semantic_backlog_blockers": _backlog_setting_blockers(blocker_settings, "semantic_backlog"),
+                      "reextract_backlog_blockers": _backlog_setting_blockers(blocker_settings, "reextract", cfg),
+                      "semantic_backlog_blockers": _backlog_setting_blockers(blocker_settings, "semantic_backlog", cfg),
                       "saved": bool(changes), **_limit_audit(cfg, history)}, ensure_ascii=False))
     return 0

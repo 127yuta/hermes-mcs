@@ -118,6 +118,17 @@ def _loopback_url(url: str, scheme: str):
 _STAMP_POST = re.compile(r"/messages/[1-9][0-9]{0,17}/reactions(?:/delete)?")
 
 
+def _read_json_body(response, *, require_complete=True):
+    """Bound API and CDP reads and reject partial JSON even if the prefix parses."""
+    body = response.read(MAX_JSON_BYTES + 1)
+    if len(body) > MAX_JSON_BYTES:
+        raise WorkerError("response_too_large")
+    # read(n) may return a short body without raising IncompleteRead.
+    if require_complete and (getattr(response, "status", None) == 206 or getattr(response, "length", None)):
+        raise WorkerError("network_error", retryable=True)
+    return body
+
+
 def _execute(envelope: dict) -> dict:
     from mcs_util import NoRedirect, no_proxy_opener
 
@@ -150,9 +161,8 @@ def _execute(envelope: dict) -> dict:
             finally:
                 error.close()
         with response:
-            body = response.read(MAX_JSON_BYTES + 1)
-            if len(body) > MAX_JSON_BYTES:
-                raise WorkerError("response_too_large")
+            # Stamp POSTs use only the observed status as transport evidence.
+            body = _read_json_body(response, require_complete=method == "GET")
             return {"status": response.status, "headers": dict(response.headers),
                     "body": base64.b64encode(body).decode("ascii")}
     if operation == "download":
@@ -167,9 +177,7 @@ def _execute(envelope: dict) -> dict:
             raise WorkerError("url_not_allowed")
         request = urllib.request.Request(url, method=method)
         with no_proxy_opener(NoRedirect).open(request, timeout=timeout) as response:
-            body = response.read(MAX_JSON_BYTES + 1)
-            if len(body) > MAX_JSON_BYTES:
-                raise WorkerError("response_too_large")
+            body = _read_json_body(response)
             return {"value": json.loads(body)}
     if operation == "cdp_eval":
         _loopback_url(envelope["url"], "ws")

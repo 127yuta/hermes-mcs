@@ -61,8 +61,8 @@ UNBOUND = frozenset({
     'extraction_predicates', 'medication_queries', 'karte_summary_queries',
     'cloud_profile_contract', 'cloud_request_guard', 'cloud_usage_record', 'cloud_usage_tally',
     'cloud_backlog_codes', 'cloud_backlog_pool', 'cloud_backlog_locks',
-    'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_refresh_work',
-    'patient_context_refresh_save',
+    'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_scan_snapshot',
+    'patient_context_refresh_work', 'patient_context_refresh_save',
 })
 
 # The bytes of every bound source reviewed for the current generation. An edit of a bound source
@@ -99,7 +99,7 @@ REVIEWED = {
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
     'drug_mentions': 'b50e22333e2bc05c49e73afb2ef62d9647013a38768f0e94ffee965899806870',
-    'extract': 'be5cf27c4cb957190036235be962df91a8f66437fd00e310441490869596ea70',
+    'extract': 'fdd718fa0dbc36d5e38742c13dc4caa7e71a228fef27d7346d045cab7bc89fc3',
     'extract_evidence_checks': 'be01bb9ca3054380fa511c23e9e883bfc8adda7d9720a675afb17b49f1afa6e3',
     'extract_field_validator': '9bab54c69bd6edfbc469b7ee0f12b77afbc8d9b98fba38effd058778c96c7d0b',
     'extract_llm_engine': '2d724ae26e708a49bf01c6d09505e68be85d1ff259fbe693eab381a4d4e641b6',
@@ -128,11 +128,14 @@ REVIEWED = {
 # downgrade order), the parse of its answer, the rule hints put into the prompt and the chunk size.
 # An edit of one is classified like an edit of a bound source.
 PINNED = {
-    ('local_llm', 'chat'): 'aae358d9adfb0222812f0373d30cd76b4c1ecd8890239d70734f150a2ac2618f',
+    # Reject malformed wire responses before extraction. Valid requests and stored outputs are unchanged.
+    ('local_llm', 'chat'): '1ecbd3d884f48436ae9e7812701c279875857ad94d1cc2839a9481063695db35',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '4a8c6bfea0487a80811108dd4b68450060cc337efdcc26684bda9f177117d5bb',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
-    ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
+    ('mcs_util', 'json_object'): '4adb5c167830fc880e6258eee24718160cfad87c9f9177148ac3765a15700a0e',
+    ('mcs_util', '_model_object'): 'ee49abb5ac0f9c3ed58bbbee3e068b503c3a77b93861744a8bf35c2dd2719c81',
+    ('mcs_util', 'strict_json'): '0caf97dafd2e1de42ab1ce14ac35edd2872a6fa5570d7f70b5f8a5a9eee4efd0',
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',
 }
 PINNED_VALUES = {

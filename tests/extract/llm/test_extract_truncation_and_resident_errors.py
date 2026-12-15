@@ -153,7 +153,7 @@ def test_resident_exits_when_semantic_lost_the_run_lock(monkeypatch):
                         {"done": 1, "failed": 0, "left": 1, "selected": 1})
     monkeypatch.setattr(extract_llm_resident, 'run_pending', extract_llm.run_pending)
     monkeypatch.setattr(extract_llm, "_background_semantic",
-                        lambda *a: {"run_lock_lost": "held", "errors": []})
+                        lambda *a, **_kw: {"run_lock_lost": "held", "errors": []})
     monkeypatch.setattr(extract_llm_resident, '_background_semantic', extract_llm._background_semantic)
     # an updater changed the code: respawn on it instead of re-locking
     assert extract_llm.main() == 0

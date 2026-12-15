@@ -115,12 +115,12 @@ def target(cfg) -> str | None:
 
 
 def turned_off(cfg) -> bool:
-    """Whether the summary is off: no block, or ``enabled`` false or absent. A mistyped ``enabled``
-    (not a bool) is not, so a queued summary waits for the fix instead of being dropped."""
+    """Whether the summary is off: no block, or ``enabled`` false or absent. A malformed block
+    or mistyped ``enabled`` is not, so a queued summary waits for the fix instead of being dropped."""
     if isinstance(cfg, UnreadableConfig):
         return False                # a config.json that cannot be read says nothing about the summary
-    block = (cfg or {}).get("periodic_summary")
-    return not isinstance(block, dict) or block.get("enabled", False) is False
+    block = (cfg or {}).get("periodic_summary", {})
+    return isinstance(block, dict) and block.get("enabled", False) is False
 
 
 def settings(cfg) -> dict | None:

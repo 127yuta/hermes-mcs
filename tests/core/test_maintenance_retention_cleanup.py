@@ -52,6 +52,61 @@ def test_prune_keeps_only_actionable_preupdate_backups(tmp_path, monkeypatch):
         "preupdate-old-bump.db"]
 
 
+def _aged(path, age):
+    t = time.time() - age
+    os.utime(path, (t, t))
+
+
+def test_prune_preupdate_rotation_caps_burst_to_keep(tmp_path, monkeypatch):
+    """A same-day update burst rotates: unreferenced copies past the
+    recording window are dropped beyond the newest PREUPDATE_KEEP, even
+    though the age grace has not expired."""
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    base_age = local_backup.PREUPDATE_RECORD_WINDOW_S + 120
+    for i in range(5):
+        p = backups / f"preupdate-burst-{i}.db"
+        p.write_bytes(b"synthetic")
+        _aged(p, base_age + i * 60)  # burst-0 newest ... burst-4 oldest
+    state_path = tmp_path / "update_state.json"
+    state_path.write_text(json.dumps({"applied": []}))
+    assert local_backup.prune_preupdate_backups(str(state_path)) == 2
+    assert sorted(p.name for p in backups.iterdir()) == [
+        f"preupdate-burst-{i}.db" for i in range(local_backup.PREUPDATE_KEEP)]
+
+
+def test_prune_preupdate_rotation_keeps_fresh_and_referenced(tmp_path, monkeypatch):
+    """The cap never drops a copy inside the recording window nor one a
+    schema-bump record references, however many copies exist."""
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    old_age = local_backup.PREUPDATE_RECORD_WINDOW_S + 120
+    referenced = backups / "preupdate-bump.db"
+    referenced.write_bytes(b"synthetic")
+    _aged(referenced, old_age + 3600)  # oldest of all, still protected
+    for i in range(4):
+        fresh = backups / f"preupdate-fresh-{i}.db"
+        fresh.write_bytes(b"synthetic")
+        _aged(fresh, 300 + i * 60)  # inside the recording window
+    for i in range(4):
+        old = backups / f"preupdate-old-{i}.db"
+        old.write_bytes(b"synthetic")
+        _aged(old, old_age + i * 60)
+    state_path = tmp_path / "update_state.json"
+    state_path.write_text(json.dumps({
+        "applied": [{"backup_path": str(referenced), "schema_bump": True}]}))
+    # the 4 fresh copies take the floor ranks as the newest unreferenced
+    # copies and survive inside the recording window; all 4 older ones sit
+    # beyond the newest PREUPDATE_KEEP and rotate out
+    assert local_backup.prune_preupdate_backups(str(state_path)) == 4
+    remaining = sorted(p.name for p in backups.iterdir())
+    assert "preupdate-bump.db" in remaining
+    assert all(f"preupdate-fresh-{i}.db" in remaining for i in range(4))
+    assert not any(name.startswith("preupdate-old-") for name in remaining)
+
+
 def test_preupdate_backup_refuses_when_disk_is_low(tmp_path, monkeypatch):
     src = tmp_path / "ledger.db"
     ledger.Ledger(str(src)).close()

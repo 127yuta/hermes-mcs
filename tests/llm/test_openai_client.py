@@ -227,7 +227,8 @@ def test_non_utf8_encodable_answer_is_charged_without_proof():
 
 def test_sol_selection_binds_reservation_result_and_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, 'pricing_valid', lambda *args, **kwargs: True)
-    cfg = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1]}}
+    cfg = {'cloud_llm': {'mode': 'on', 'provider': 'openai', 'project_ids': [1],
+                         'provider_profiles': {'openai': {'patient_context': 'sol62-medium'}}}}
     selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context')
     assert not errors
     instance = client.OpenAIClient('synthetic', model=selection['model'], effort=selection['effort'])
@@ -241,16 +242,16 @@ def test_sol_selection_binds_reservation_result_and_budget(tmp_path, monkeypatch
         assert not ledger.artifacts('cloud_usage_reserve')
         reservation = reserve(body, 2)
         assert (reservation['model'], reservation['effort'], reservation['profile']) == (
-            client.SOL_MODEL, 'medium', 'sol-medium')
-        assert reservation['price_version'] == client.SOL_PRICE_VERSION
-        result = {'model': client.SOL_MODEL, 'request_fp': reservation['request_fp'],
+            client.SOL62_MODEL, 'medium', 'sol62-medium')
+        assert reservation['price_version'] == client.SOL62_PRICE_VERSION
+        result = {'model': client.SOL62_MODEL, 'request_fp': reservation['request_fp'],
                   'usage': usage(), 'http_class': 'http_200', 'error_kind': None}
         cloud_usage_record.record_result(ledger, reservation, result)
         settled = json.loads(ledger.artifacts('cloud_usage_result')[0]['meta'])
         assert (settled['model'], settled['effort'], settled['profile']) == (
-            client.SOL_MODEL, 'medium', 'sol-medium')
-        assert Decimal(settled['cost_usd']) == policy.usage_cost(usage(), model=client.SOL_MODEL)
-        assert Decimal(cloud_usage_tally.usage_report(ledger)['providers']['openai']['cost_usd']) == policy.usage_cost(usage(), model=client.SOL_MODEL)
+            client.SOL62_MODEL, 'medium', 'sol62-medium')
+        assert Decimal(settled['cost_usd']) == policy.usage_cost(usage(), model=client.SOL62_MODEL)
+        assert Decimal(cloud_usage_tally.usage_report(ledger)['providers']['openai']['cost_usd']) == policy.usage_cost(usage(), model=client.SOL62_MODEL)
 
 
 def test_openai_models_share_provider_budget_and_keep_price_versions(tmp_path, monkeypatch):

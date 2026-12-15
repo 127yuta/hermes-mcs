@@ -8,6 +8,7 @@ from ledger_table_ddl import (NOTIFICATION_SCHEMA, PATIENT_LIST_STATS_SCHEMA,
                               PATIENT_SIGNAL_STATS_TRIGGERS, FOLLOWUP_ITEMS_SCHEMA, REQUEST_SCHEMA)
 from mcs_queries import posted_epoch
 from mcs_util import html_to_text, loads_dict
+from notify_outbox_contract import backfill_intent_keys_tx
 
 
 class MigrationError(RuntimeError):
@@ -330,6 +331,7 @@ def _migrate_body(db, cols, old_version: int):
           "ALTER TABLE notify_outbox ADD COLUMN route TEXT NOT NULL"
               " DEFAULT 'text'")
     _script(db, NOTIFICATION_SCHEMA)
+    backfill_intent_keys_tx(db)
     if "remote_file_id" not in cols("notification_render_parts"):
         db.execute("ALTER TABLE notification_render_parts ADD COLUMN remote_file_id TEXT")
     if "prior_remote_id" not in cols("notification_render_parts"):

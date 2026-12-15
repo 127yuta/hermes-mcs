@@ -109,6 +109,36 @@ def test_set_accepts_json_and_preserves_null_removal_semantics(conf):
     assert saved["notify_max_age_h"] == 24
 
 
+@pytest.mark.parametrize("key", ["cloud_llm.reextract_backlog_until", "cloud_llm.semantic_backlog_until"])
+def test_set_null_on_a_backlog_end_saves_a_stop_instead_of_reopening_the_default(conf, key):
+    import cloud_policy
+    import settings_ops
+    section, name = key.split(".")
+    assert settings_cli.apply_settings(_args(set=[f"{key}=null"])) == 0    # missing key: null is recorded
+    saved = json.loads(conf.read_text())
+    assert name in saved[section] and saved[section][name] is None
+    # A dated end is valid only under spending caps; a period budget provides them.
+    assert settings_cli.apply_settings(_args(set=[
+        'cloud_llm.window_start="2026-11-01T00:00:00+09:00"', "cloud_llm.window_budget_usd=60",
+        f'{key}="2999-01-01T00:00:00+09:00"'])) == 0
+    assert settings_cli.apply_settings(_args(set=[f"{key}=null"])) == 0
+    assert json.loads(conf.read_text())[section][name] is None
+    assert settings_ops.edit_copy({section: {name: "2999-01-01T00:00:00+09:00"}}, {key: None}) \
+        == {section: {name: None}}
+    # A plain setting keeps null as removal.
+    assert settings_ops.edit_copy({section: {"window_budget_usd": 60}}, {f"{section}.window_budget_usd": None}) \
+        == {section: {}}
+    assert key in cloud_policy.NULL_KEPT_SETTINGS
+
+@pytest.mark.parametrize("key", ["reextract_backlog_until", "semantic_backlog_until"])
+def test_backlog_end_display_tells_a_stop_and_an_uncapped_default_from_sending(key):
+    import cloud_policy
+    default = {"value": cloud_policy.BACKLOG_DEFAULT, "source": "default"}
+    assert settings_cli._shown({**default, "spending_capped": True}, key).startswith("期限なし（費用上限あり）")
+    assert settings_cli._shown({**default, "spending_capped": False}, key).startswith("送信しない（費用上限なし）")
+    assert settings_cli._shown({"value": None, "source": "config"}, key).startswith("停止中")
+    assert settings_cli._shown({"value": None, "source": "config"}, "until").startswith("なし")
+
 def test_morning_delivery_flags_can_be_changed_and_listed(conf, capsys):
     args = _args(digest_compact="off", digest_skip_quiet="off",
                  morning_brief="off", morning_brief_suppress_digest="off")

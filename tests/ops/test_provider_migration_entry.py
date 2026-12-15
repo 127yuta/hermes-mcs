@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -34,9 +35,9 @@ def _git(repo, *args):
                           capture_output=True, text=True).stdout.strip()
 
 
-@pytest.fixture
-def legacy_entry(tmp_path, monkeypatch):
-    repo = tmp_path / 'checkout'
+@pytest.fixture(scope='module')
+def legacy_checkout(tmp_path_factory):
+    repo = tmp_path_factory.mktemp('legacy-entry') / 'checkout'
     repo.mkdir(mode=0o700)
     _git(repo, 'init', '-q')
     _git(repo, 'config', 'user.name', 'Synthetic')
@@ -53,6 +54,14 @@ def legacy_entry(tmp_path, monkeypatch):
     _git(repo, 'add', '.')
     _git(repo, 'commit', '-qm', 'synthetic candidate')
     target = _git(repo, 'rev-parse', 'HEAD')
+    return repo, previous, target
+
+
+@pytest.fixture
+def legacy_entry(tmp_path, monkeypatch, legacy_checkout):
+    template, previous, target = legacy_checkout
+    repo = tmp_path / 'checkout'
+    shutil.copytree(template, repo)
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     data = runtime / 'data'

@@ -126,7 +126,7 @@ def test_daytime_cloud_needs_no_local_gpu_capacity(runtime, cloud):
     meta = json.loads(scan[0])
     assert meta["provider"] == cloud_inference.cloud_provider_contract(
         CFG, route="patient_context", purpose="patient_context")
-    assert meta["model"] == "claude-sonnet-5-5"
+    assert meta["model"] == "claude-haiku-5-5"
     assert meta["contract"] == patient_context_refresh_state._contract()
     assert meta["provenance"] == {"backend": meta["provider"]["backend"], "model": meta["model"],
                                   "profile": meta["provenance"]["profile"]}
@@ -673,8 +673,10 @@ def _refresh_summary_schedule_key(led):
     led.db.commit()
 
 
-def test_cloud_contract_change_keeps_display_and_requires_regeneration(runtime, cloud, monkeypatch):
-    led, _, _ = runtime
+def test_cloud_contract_change_keeps_display_without_regeneration(runtime, cloud, monkeypatch):
+    # The owner's invariant: a finished context is never reprocessed for a settings-only
+    # provider change -- the display stays, no lane opens and nothing is sent again.
+    led, clock, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")
     drain(runtime)
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
@@ -682,11 +684,18 @@ def test_cloud_contract_change_keeps_display_and_requires_regeneration(runtime, 
     _refresh_summary_schedule_key(led)
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
-    assert pending['A']
+    assert not pending['A']
+    posts, calls = len(cloud[0]), len(local_calls)
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    assert len(cloud[0]) == posts
+    assert len(local_calls) == calls
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
 
 
-def test_cloud_contract_default_restore_keeps_display_and_requires_regeneration(runtime, cloud, monkeypatch):
-    led, _, _ = runtime
+def test_cloud_contract_default_restore_keeps_display_without_regeneration(runtime, cloud, monkeypatch):
+    led, clock, local_calls = runtime
     provider = ['openai']
     def resolve(_cfg):
         return worker.cloud_policy.resolve_settings(
@@ -710,7 +719,14 @@ def test_cloud_contract_default_restore_keeps_display_and_requires_regeneration(
         _refresh_summary_schedule_key(led)
         assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
         _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
-        assert pending['A']
+        assert not pending['A']
+        posts, calls = len(cloud[0]), len(local_calls)
+        clock.wall += 3 * 60 * 60
+        clock.mono += 3 * 60 * 60
+        drain(runtime)
+        assert len(cloud[0]) == posts
+        assert len(local_calls) == calls
+        assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     finally:
         if had_cloud_cfg:
             CFG['cloud_llm'] = old_cloud_cfg

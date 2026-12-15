@@ -575,12 +575,13 @@ def test_observe_counts_history_jobs_without_reporting_realtime_as_cloud(cloud):
     assert counts["semantic_backlog"]["targets"] == 1
 
 
-@pytest.mark.parametrize("change", ["new", "edit", "aba", "reply", "missing_scope"])
+@pytest.mark.parametrize("change", ["new", "edit", "aba", "reply", "unreadable_scope"])
 def test_unproven_or_changed_prompt_members_stay_local(cloud, change):
     led, cfg, job, calls = cloud
-    if change == "missing_scope":
+    if change == "unreadable_scope":
+        # No record now means the continuous scope; an unreadable latest record still admits nothing.
         with led.db:
-            led.db.execute("DELETE FROM artifacts WHERE kind='cloud_history_scope'")
+            led.db.execute("INSERT INTO artifacts(kind,content,meta) VALUES('cloud_history_scope','not json','{}')")
     elif change == "reply":
         led.save_messages([_message(2, parent=1, body="完全合成の新着返信")])
     elif change == "new":
@@ -813,7 +814,7 @@ def test_selection_reads_receipt_once_for_multiple_candidates(cloud, lane):
     finally:
         led.db.set_trace_callback(None)
     assert len(selected) >= 10
-    assert sum(s.lstrip('- ').startswith("SELECT content,meta FROM (SELECT content,meta FROM artifacts")
+    assert sum(s.lstrip('- ').startswith("SELECT artifact_id AS scope_id,content,meta FROM (SELECT artifact_id,content,meta")
                for s in statements) == 1
 
 
@@ -1101,7 +1102,7 @@ def test_resident_history_turn_selects_cloud_batch_without_expanding_realtime(mo
     monkeypatch.setattr(extract_llm, "_settle_carry", lambda *a, **kw: None)
     monkeypatch.setattr(extract_llm_resident, '_settle_carry', extract_llm._settle_carry)
     monkeypatch.setattr(extract_llm_runner, '_settle_carry', extract_llm._settle_carry)
-    monkeypatch.setattr(extract_llm, "_background_semantic", lambda *a: {
+    monkeypatch.setattr(extract_llm, "_background_semantic", lambda *a, **_kw: {
         "job_metrics": [{"kind": "semantic", "status": "done"}]})
     monkeypatch.setattr(extract_llm_resident, '_background_semantic', extract_llm._background_semantic)
     monkeypatch.setattr(extract_llm.sys, "argv", [

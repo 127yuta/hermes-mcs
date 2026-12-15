@@ -27,6 +27,7 @@ from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
 import local_chat_homecare as hc
+import local_chat_notifications
 import local_chat_files
 import local_chat_requests
 import local_chat_closing
@@ -72,6 +73,7 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
          "app.js": ("app.js", "text/javascript; charset=utf-8"),
          "panels.js": ("panels.js", "text/javascript; charset=utf-8"),
          "ops.js": ("ops.js", "text/javascript; charset=utf-8"),
+         "operations.js": ("operations.js", "text/javascript; charset=utf-8"),
          "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
          "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
          "pharmacy.js": ("pharmacy.js", "text/javascript; charset=utf-8"),
@@ -92,7 +94,9 @@ REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/closing.preview": local_chat_closing.preview,
                "api/ops/closing.confirm": local_chat_closing.confirm,
                "api/ops/external.preview": local_chat_requests.external_preview,
-               "api/ops/external.confirm": local_chat_requests.confirm}
+               "api/ops/external.confirm": local_chat_requests.confirm,
+               "api/ops/notification-retire.preview": local_chat_notifications.preview,
+               "api/ops/notification-retire.confirm": local_chat_notifications.confirm}
 _NO_BODY = object()
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
@@ -549,6 +553,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":
             local_chat_requests.receipt(self, query)
+        elif route == "api/ops/notification-holds":
+            local_chat_notifications.holds(self, query)
         elif route == "api/ops/round.marks":
             local_chat_rounds.marks(self, query)
         elif route == "api/ops/closing.history":

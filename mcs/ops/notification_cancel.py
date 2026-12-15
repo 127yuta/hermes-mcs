@@ -17,7 +17,7 @@ import _mcs_path  # noqa: F401,E402
 
 import initial_import_state
 
-from mcs_util import strict_json, valid_text  # noqa: E402
+from mcs_util import positive, strict_json, valid_text  # noqa: E402
 from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from writer_lock import acquire_run_lock, code_stamp, wait_run_lock
 from safe_io import atomic_write, fsync_dir  # noqa: E402  # noqa: E402
@@ -173,8 +173,8 @@ def _retire_target(db, event_id):
 
 def build_plan(db, event_ids, *, action="cancel"):
     """Return a read-only plan for an explicit, bounded set of eligible events."""
-    if (not event_ids or len(event_ids) > 20 or len(set(event_ids)) != len(event_ids)
-            or any(type(i) is not int or i <= 0 for i in event_ids)):
+    if (not event_ids or len(event_ids) > 20 or any(not positive(i) for i in event_ids)
+            or len(set(event_ids)) != len(event_ids)):
         raise ValueError("bad_event_ids")
     if action == "retire_operational_alert":
         return {"version": 1, "action": action,

@@ -126,6 +126,9 @@ def download_to_part(url: str, tmp: str, *, token: str | None,
     h = hashlib.sha256()
     try:
         with _open_download(url, token, deadline, opener) as res, open(tmp, "wb") as f:
+            # We never request a range. A 206 cannot certify the whole attachment.
+            if getattr(res, "status", None) == 206:
+                raise MCSError("download_failed", retryable=True)
             while True:
                 _remaining_timeout(deadline, 60)
                 chunk = res.read(1 << 16)
@@ -136,6 +139,10 @@ def download_to_part(url: str, tmp: str, *, token: str | None,
                     raise MCSError("download_too_large")
                 h.update(chunk)
                 f.write(chunk)
+            # HTTPResponse.read(n) can return EOF without raising IncompleteRead.
+            # Its remaining length is None for chunked or close-delimited bodies.
+            if getattr(res, "length", None):
+                raise MCSError("download_failed", retryable=True)
             f.flush()
             os.fsync(f.fileno())
         _remaining_timeout(deadline, 60)

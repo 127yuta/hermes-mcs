@@ -240,6 +240,7 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
         except (ValueError, OverflowError):
             errors.append("config: cloud_llm_window_invalid")
     # A retained period remains binding; removing it requires daily/monthly caps.
+    # An omitted end follows the default (_backlog_window); an explicit null stops.
     for route in ("reextract", "semantic"):
         key = route + "_backlog_until"
         if block.get(key) is None:
@@ -270,7 +271,7 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
         errors.append("config: cloud_llm_provider_budgets_invalid")
     for route in ("reextract", "semantic"):
         key = route + "_backlog_until"
-        if out[key] is not None and out["window_budget_usd"] is None and not _backlog_caps_configured(out):
+        if out[key] is not None and not backlog_spending_capped(out):
             errors.append(f"config: cloud_llm_{route}_backlog_invalid")
             out[key] = None
     if (require_cost_limit and key_present is True and "mode" not in block and out["project_ids"] != []
@@ -279,7 +280,26 @@ def cloud_config(cfg, *, key_present=False, require_cost_limit=True):
         errors.append(COST_LIMIT_REQUIRED)
     if errors:
         out["mode"] = "off"
+    for key in BACKLOG_KEYS:
+        if key not in block:
+            # Leaving the key out, not a new field, keeps "omitted" apart from an explicit
+            # null when normalized settings are normalized again as a cloud_llm block.
+            del out[key]
     return out, errors
+
+
+# Stored-message backlog ends. Omitted: open under spending caps. Explicit null: stopped.
+BACKLOG_KEYS = ("reextract_backlog_until", "semantic_backlog_until")
+BACKLOG_DEFAULT = "default"
+
+
+# Setting paths whose explicit null is a value of its own: a settings edit saves it, never removes the key.
+NULL_KEPT_SETTINGS = frozenset("cloud_llm." + key for key in BACKLOG_KEYS)
+
+
+def backlog_until(settings, key):
+    """Show a normalized backlog end: a time, None for a stop, or BACKLOG_DEFAULT when omitted."""
+    return settings.get(key, BACKLOG_DEFAULT)
 
 
 COST_LIMIT_REQUIRED = "config: cloud_llm_cost_limit_required"
@@ -421,6 +441,12 @@ def select_settings(cfg, key_present, transfer_status, *, pinned=None):
         held = provider if keyed(provider) and not on else None
     elif wanted and not allowed(provider):
         c["mode"], held = "off", provider
+    if not backlog_spending_capped(c):
+        # An omitted end is judged on the configured choice, as route_open judges the raw
+        # config: auto needs every provider_order cap, so narrowing to the picked provider
+        # must not open a window that the sending path keeps closed.
+        for key in BACKLOG_KEYS:
+            c.setdefault(key, None)
     c["provider"] = provider
     if isinstance(block, dict) and "model" in block:
         try:
@@ -493,8 +519,20 @@ def send_stops(cfg, root=None, *, now=None):
     return settings, errors, "off" if key and mode in ("on", "shadow") else mode, stops
 
 
+# A provider's own spending caps (``cloud_llm.provider_budgets``) hold only that provider. The
+# shared caps (daily, monthly, window) hold every provider alike and never fail over.
+PROVIDER_CAP_STOPS = frozenset({"provider_daily_cap", "provider_monthly_cap"})
+# The failure classes of one provider's own circuit: its transient outages and contract
+# violations. The provider-neutral circuit (pricing faults, rows predating the split) holds
+# every provider alike; the takeover scan itself refuses each candidate those global stops
+# hold, so a shared outage never fails over.
+PROVIDER_CIRCUIT_STOPS = frozenset({"transport", "timeout", "http_429", "http_529", "http_5xx",
+                                    "contract_error", "circuit_open"})
+# Every stop that moves new work to another provider under ``provider: auto``.
+FAILOVER_STOPS = ACCOUNT_STOPS | PROVIDER_CAP_STOPS | PROVIDER_CIRCUIT_STOPS
+
 # The send-block codes refusal_code names more precisely; every other code is already final.
-REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"}) | ACCOUNT_STOPS
+REFINED_CODES = frozenset({"pricing_unverified", "window_history_unverified", "scope"}) | FAILOVER_STOPS
 
 
 def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None, ledger=None):
@@ -507,11 +545,12 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     computed off (the key problem, else ``unknown``) and an unreadable review record are not.
     With ``route`` and ``project_id``, a scope stop that a second reading finds open and in
     scope was a key or review read that has since recovered: ``env_file_unreadable``.
-    With ``route`` and ``ledger``, an account stop of ``model``'s provider that another provider
-    takes over now (``provider: auto``) is a wait for that provider: ``provider_failover``.
+    With ``route`` and ``ledger``, an account stop or provider spending cap of ``model``'s provider
+    that another provider takes over now (``provider: auto``) is a wait for that provider:
+    ``provider_failover``.
     Every other code is returned as it is."""
     try:
-        if code in ACCOUNT_STOPS:
+        if code in FAILOVER_STOPS:
             if ledger is None or route is None:
                 return code
             import cloud_profile_contract
@@ -552,6 +591,11 @@ def send_route(route):
 BACKLOG_WORKER_ENV = "MCS_REEXTRACT_BACKLOG_WORKER"
 
 
+def backlog_spending_capped(settings):
+    """A period budget, or every aggregate and selected-provider daily/monthly cap."""
+    return settings["window_budget_usd"] is not None or _backlog_caps_configured(settings)
+
+
 def _backlog_caps_configured(settings):
     """Require both aggregate and selected-provider daily/monthly spending caps."""
     providers = (settings["provider_order"] if settings["provider"] == "auto"
@@ -561,29 +605,44 @@ def _backlog_caps_configured(settings):
 
 
 def reextract_backlog_window(cfg, *, now=None):
-    """The owner's bounded reopening of stored-message sends under spending caps."""
+    """Stored-message sends under spending caps, until an end the owner set or stopped."""
     return _backlog_window(cfg, "reextract_backlog_until", now)
 
 
 def semantic_backlog_window(cfg, *, now=None):
-    """The owner's separate bounded reopening of semantic backlog sends."""
+    """Semantic backlog sends, opened and ended on their own key."""
     return _backlog_window(cfg, "semantic_backlog_until", now)
 
 
 def _backlog_window(cfg, key, now):
+    """An omitted end opens while spending is capped; null stops; a time ends the window."""
     c, errors = cloud_config(cfg if "cloud_llm" in cfg else {"cloud_llm": cfg})
+    if errors:
+        return False
+    if key not in c:
+        return backlog_spending_capped(c)
     until = c[key]
-    return (not errors and until is not None
-            and (time.time() if now is None else now) < until_epoch(until))
+    return until is not None and (time.time() if now is None else now) < until_epoch(until)
+
+
+def semantic_kept_local(cfg):
+    """Whether ``semantic.judge=local`` keeps every semantic phase off the cloud.
+
+    Send, worker and display decisions share it; the semantic contract
+    (semantic_planned) does not, so a judge change never renames past answers."""
+    block = cfg.get("semantic") if isinstance(cfg, dict) else None
+    return isinstance(block, dict) and block.get("judge") == "local"
 
 
 def semantic_planned(cfg):
     """Name the semantic cloud contract from raw config, retaining explicit null."""
     c, errors = cloud_config(cfg)
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
-    # Explicit null stops sends but retains the declared paid-answer contract.
+    # Explicit null stops sends but retains the declared paid-answer contract;
+    # an omitted end is the contract while the default window is open.
     return not errors and "semantic_backlog" in c["routes"] and (
-        send_route("semantic_backlog") or isinstance(block, dict) and "semantic_backlog_until" in block)
+        send_route("semantic_backlog") or isinstance(block, dict) and "semantic_backlog_until" in block
+        or semantic_backlog_window(cfg))
 
 
 def reextract_planned(cfg):
@@ -688,6 +747,10 @@ def global_block_reason(ledger, *, model=MODEL):
     if circuit_open(ledger, kind="cloud_circuit"):
         return _circuit_state(ledger, kind="cloud_circuit").get("failure_class") or "circuit_open"
     provider = model_provider(model)
+    if provider is not None and circuit_open(ledger, kind="cloud_circuit", provider=provider):
+        # The model's own provider cooled down alone: new work may move to another
+        # provider (FAILOVER_STOPS), while a pinned unit waits its provider out.
+        return _circuit_state(ledger, kind="cloud_circuit", provider=provider).get("failure_class") or "circuit_open"
     reason = provider_stop_reason(ledger, provider) if provider is not None else None
     if reason:
         return reason
@@ -724,7 +787,8 @@ def window_spend(ledger, cfg):
     return tally.total
 
 
-def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bound=INPUT_RESERVATION_MARGIN, selection=None):
+def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bound=INPUT_RESERVATION_MARGIN,
+                        selection=None, reservation_time=None):
     """Read the exact current JST reservation totals without spending or changing state.
     ``input_bound`` is the next request's reserved input (the margin alone for a
     pre-check without a request)."""
@@ -739,7 +803,7 @@ def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bo
     if not pricing_valid(model=selected_model):
         return "pricing_unverified"
     try:
-        now = time.time()
+        now = time.time() if reservation_time is None else reservation_time
         tally = cloud_usage_tally._tally(ledger, now)
     except (AnthropicError, ValueError, InvalidOperation):
         return "pricing_unverified"
@@ -867,7 +931,8 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
-                   on_reserved_tx=None, selection=None, input_binding=None, answer_current=None):
+                   on_reserved_tx=None, selection=None, input_binding=None, answer_current=None, pin=None,
+                   scan_snapshot=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -880,7 +945,8 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
 
     def reserve(body, timeout):
         meta = cloud_request_guard._request_identity(c, body, route=route, project_id=project_id, unit_key=unit_key,
-            message_id=message_id, owner=owner, selection=selection, input_binding=input_binding)
+            message_id=message_id, owner=owner, selection=selection, input_binding=input_binding, pin=pin,
+            scan_snapshot=scan_snapshot)
         if ledger.db.in_transaction:
             raise AnthropicError("budget_exceeded", "owner_transaction_active")
         bound, tokens, model = input_bound(body), meta['max_tokens'], meta['model']
@@ -902,13 +968,24 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
             reason = block_reason(ledger, c, route, project_id, model=model, owner=owner)
             if reason:
                 raise AnthropicError(reason if reason == "pricing_unverified" else "budget_exceeded", reason)
-            reason = budget_block_reason(ledger, c, max_tokens=tokens, input_bound=bound, selection=selection)
+            reason = budget_block_reason(ledger, c, max_tokens=tokens, input_bound=bound, selection=selection,
+                                         reservation_time=now)
             if reason:
                 raise AnthropicError("pricing_unverified" if reason == "pricing_unverified" else "budget_exceeded", reason)
 
         def write():
+            if scan_snapshot is not None:
+                import patient_context_scan_snapshot
+                if not patient_context_scan_snapshot.referenced_artifacts_present(ledger.db, scan_snapshot):
+                    raise AnthropicError("contract_error", "scan_snapshot_unverified")
             artifact_id = ledger.artifact_add_tx(KINDS[0], "{}", project_id=project_id, message_id=message_id,
                                                   model=model, meta=meta)
+            # The ledger timestamps the insert independently. Never charge a
+            # different JST day from the one whose caps were checked.
+            created_at = ledger.db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?",
+                                           (artifact_id,)).fetchone()[0]
+            if _periods(created_at)[0] != _periods(now)[0]:
+                raise AnthropicError("budget_exceeded", "reservation_day_changed")
             if on_reserved_tx is not None:
                 from copy import deepcopy
                 row = ledger.db.execute("SELECT kind,project_id,message_id,model,content,meta FROM artifacts "

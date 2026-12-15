@@ -4,8 +4,10 @@ name: main sync
 # 1. dev-doc: DEVELOPMENT.md の生成表を main で作り直して commit する。PR はこの表を含めない
 #    （ci.yml の hygiene が検査）。push は environment main-docs の deploy key で行い、
 #    main-protect はこの deploy key だけを迂回させる。鍵が未設定なら何もしない。
-# 2. update-prs: main より遅れている同一リポジトリの PR へ main を merge（GitHub の Update branch）し、
+# 2. update-prs: main-sync:priority を付けた同一リポジトリの PR 最大2件に、必要なら main を merge し、
 #    CI を workflow_dispatch で起動する。衝突などで取り込めない PR には手順をコメントする。
+#    environment main-sync の SYNC_PUSH_TOKEN（所有者のトークン）があれば取り込みだけをそれで行い、
+#    PR のワークフローは承認待ちにならず通常どおり動く（workflow_dispatch はしない）。
 # どちらも main 側の定義と main のコードだけを使い、PR のコードは checkout も実行もしない。
 # 設定と停止手順: docs/development/AUTOMATION.md
 on:
@@ -71,6 +73,8 @@ jobs:
     if: ${{ !cancelled() }}   # a failed regeneration must not keep PRs behind
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # SYNC_PUSH_TOKEN lives only in this environment, which admits only main.
+    environment: main-sync
     permissions:
       contents: write       # update-branch merge commit on the PR branch
       pull-requests: write  # comment, withdraw auto-merge
@@ -83,6 +87,7 @@ jobs:
       - name: merge main into open PRs
         env:
           GH_TOKEN: ${{ github.token }}
+          SYNC_PUSH_TOKEN: ${{ secrets.SYNC_PUSH_TOKEN }}  # used only for update-branch; empty means GITHUB_TOKEN
           GH_REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 ci/pr_branch_sync.py --repo "$GH_REPO" --base "$DEFAULT_BRANCH"

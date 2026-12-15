@@ -45,6 +45,17 @@ def test_sender_code_is_last_stderr_token(monkeypatch):
     assert not notify_flush._transient_pre_send(notify_sender.SendBudget("send_budget_insufficient"))
 
 
+@pytest.mark.parametrize("error", ["ratelimited", "rate_limited"])
+def test_hermes_slack_rate_rejection_is_transient(monkeypatch, error):
+    payload = '{"error":"Slack API error: ' + error + '"}'
+    monkeypatch.setattr(notify_sender.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=payload, stderr=""))
+    with pytest.raises(notify_sender.SendFailed) as caught:
+        notify_sender.send(["hermes", "send"], "合成通知")
+    assert caught.value.code == "slack_api_" + error
+    assert notify_flush._transient_pre_send(caught.value)
+
+
 def test_hermes_retryable_slack_transport_is_transient(monkeypatch):
     payload = '{"error":"Slack send failed: synthetic transport","retryable":true}'
     monkeypatch.setattr(notify_sender.subprocess, "run", lambda *a, **k: SimpleNamespace(

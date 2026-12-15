@@ -32,7 +32,7 @@ from anthropic_context_testkit import (
 )
 
 # These tests follow one source through scan, audit and overview in that order.
-pytestmark = pytest.mark.usefixtures('audit_before_overview')
+pytestmark = pytest.mark.usefixtures('audit_before_overview', 'memoized_source_scope')
 
 __all__ = ["runtime", "cloud", "source_repair"]
 
@@ -286,10 +286,10 @@ def test_openai_source_repair_replays_high_response_before_publication(runtime, 
     monkeypatch.setattr(cloud_inference, 'CloudInferenceUnit', lambda *args, **kwargs:
                         _SOURCE_REPAIR_PROVIDER(*args, **kwargs) if kwargs.get('on_reserved_tx') else Initial(*args, **kwargs))
     drain(runtime)
-    assert sends and all(body['model'] == 'gpt-6.1-sol' and body['reasoning'] == {'effort':'high'}
+    assert sends and all(body['model'] == 'gpt-6.2-sol' and body['reasoning'] == {'effort':'high'}
                          and body['max_output_tokens'] == 32768 for body in sends)
     slots = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, project_id=1)
-    assert slots and all(json.loads(row['meta'])['repair_provider']['model'] == 'gpt-6.1-sol' for row in slots)
+    assert slots and all(json.loads(row['meta'])['repair_provider']['model'] == 'gpt-6.2-sol' for row in slots)
     # The stop path was taken: a cut first answer leads to more sends and stored parts.
     assert len(sends) == len(slots) == (2 if stop == 'none' else 4)
     import mcs_view
@@ -378,6 +378,17 @@ def test_source_repair_sealing_checkpoint_resumes_without_repeating_a_completed_
         pytest.fail('completed source range was not durably marked for seal')
     before = len(source_repair['sent'])
     monkeypatch.setattr(patient_context_quality_controller, '_source_repair_seal', original)
+    import cloud_profile_contract
+    resolve = cloud_profile_contract.resolve_runtime_profile
+
+    def no_redistribution(*args, **kwargs):
+        if kwargs.get("purpose") == "quality_repair" and kwargs.get("distribution_key") == ("patient_context", 1):
+            pytest.fail("sealing must use the saved repair provider")
+        return resolve(*args, **kwargs)
+
+    with monkeypatch.context() as sealing:
+        sealing.setattr(cloud_profile_contract, "resolve_runtime_profile", no_redistribution)
+        step(runtime)
     drain(runtime)
     assert len(source_repair['sent']) == before == 2
 
@@ -1060,7 +1071,7 @@ def test_openai_summary_high_repair_is_audited_published_and_rechecked(runtime, 
     """A paid repair remains bound to its response through publication and later reads."""
     led, _, _ = runtime
     sends = publish_summary_repair(runtime, monkeypatch, tmp_path, save_interrupted=save_interrupted)
-    assert sends[0]['model'] == 'gpt-6.1-sol' and sends[0]['reasoning'] == {'effort': 'high'}
+    assert sends[0]['model'] == 'gpt-6.2-sol' and sends[0]['reasoning'] == {'effort': 'high'}
     assert sends[0]['max_output_tokens'] == 32768
     assert led.artifacts(patient_context_refresh_state.QUALITY_FAIL, project_id=1)
     assert led.artifacts(patient_context_refresh_state.QUALITY_PASS, project_id=1)

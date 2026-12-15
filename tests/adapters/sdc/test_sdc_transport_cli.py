@@ -50,6 +50,16 @@ def test_unapproved_endpoint_shapes_are_rejected(origin):
         endpoint({**CONFIG, 'origin': origin})
 
 
+def test_transport_rejects_incomplete_body_even_if_prefix_is_valid_json():
+    transport = Transport(CONFIG)
+    response = Response(b'{"code":"accepted"}')
+    response.length = 1
+    transport.opener = SimpleNamespace(open=lambda *a, **kw: response)
+    with pytest.raises(TransportError, match='SDC_NETWORK_UNAVAILABLE'):
+        transport.send('/v2/heartbeats', b'{}')
+    assert response.closed
+
+
 def test_transport_bounds_and_redacts_response_errors():
     transport = Transport(CONFIG)
     for raw in (b'x' * 16385, b'{"a":1,"a":2}', b'not json'):

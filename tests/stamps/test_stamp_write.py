@@ -1028,6 +1028,7 @@ def test_operators_validation_rejects_duplicates_overcap_and_bad_shape():
     assert stamp_contract.config_error({"operators": ["discord:1", "discord:1"]}) == "bad_stamps_operators"
     assert stamp_contract.config_error({"operators": ["discord:1"] * 21}) == "bad_stamps_operators"
     assert stamp_contract.config_error({"operators": ["homecare:0"]}) == "bad_stamps_operators"
+    assert stamp_contract.config_error({"operators": ["discord:1", {}]}) == "bad_stamps_operators"
     assert stamp_contract.config_error({"operators": "discord:1"}) == "bad_stamps_operators"
     assert stamp_contract.config_error({"operators": ["discord:1", "homecare:7"]}) is None
 
@@ -1216,6 +1217,7 @@ def test_account_mismatch_tick_still_rejects_queued_stamps_with_receipt(scene, m
 @pytest.mark.parametrize("stamps", [
     {"account_user_id": 77, "operators": ["homecare:7", "homecare:7"]},           # duplicate
     {"account_user_id": 77, "operators": [f"homecare:{n}" for n in range(1, 22)]},  # over the cap
+    {"account_user_id": 77, "operators": ["homecare:7", []]},
     {"account_user_id": 77, "operators": ["homecare:7"], "typo": True},             # unknown key
     {"account_user_id": -1, "operators": ["homecare:7"]},                           # bad account
 ])

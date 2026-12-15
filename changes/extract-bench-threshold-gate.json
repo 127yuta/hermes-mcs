@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "抽出ベンチの比較で品質の低下を終了コードで検出",
+  "summary": "開発用の抽出ベンチ（extract_bench.py report）に --thresholds を足しました。閾値ファイルを指定すると、最後の報告が全体や項目別の precision・recall の下限を下回ったとき、最初の報告から許容幅より下がったとき、または誤断定（forbid 違反）の件数が上限を超えたときに、該当する項目を一覧して終了コード1で終わります。分母が0の値や報告にない項目は未測定として不合格にします。指定しないときの出力と終了コードは従来のままです。収集・解析・通知・既読化の動作、抽出の世代やプロンプトは変わりません。",
+  "upgrade": "追加操作は不要です。使うときだけ report に --thresholds を付けます。",
+  "details": [
+    "閾値ファイルは資料の corpus_sha256 と採点範囲（scored_fields）に結び付きます。資料や採点範囲が違う報告、壊れた閾値ファイル、max_drop があるのに報告が1つだけの指定は終了コード2で止まります。",
+    "報告ファイルが読めない、JSON が壊れている、fields や tp・fp・fn が欠けているときは、閾値の有無にかかわらず終了コード2で止まります（従来は Python の例外で終わっていました）。",
+    "overall は項目の件数を合算し、内訳、med_ で始まる属性、urgency・reply、allergies を含めません。min_support を指定すると、max_drop の比較で基準の分母が小さい項目を判定対象外として表示します。",
+    "evaluation/extract_thresholds_gen11_safety_history.json は、記録済みの世代11基準値（ルール抽出の patient_context）を採点した値を下限にしたものです。誤断定の上限は基準値と同じ1件です。LLM 抽出の閾値は未測定のため持ちません。"
+  ],
+  "refs": [
+    "mcs/extract/eval/extract_bench.py",
+    "mcs/extract/eval/extract_bench_gate.py",
+    "evaluation/extract_thresholds_gen11_safety_history.json"
+  ]
+}

@@ -26,6 +26,8 @@ def _adapter(monkeypatch, statuses, headers=None):
 
 
 @pytest.mark.parametrize(("header", "expected"), [
+    ("0", 0.0), (" .25 ", 0.25), ("1.75", 1.75),
+    ("NaN", 1.5), ("-1", 1.5), ("inf", 1.5), ("1_2", 1.5), ("1e3", 1.5),
     ("7", 7.0), ("3600", 60.0), ("Wed, 21 Oct 2026 07:28:00 GMT", 1.5), (None, 1.5)])
 def test_retry_after_is_honored_and_bounded(monkeypatch, header, expected):
     headers = {} if header is None else {"Retry-After": header}

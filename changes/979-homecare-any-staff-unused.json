@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "在宅記録で使われていない職員存在確認の内部関数を削除",
+  "summary": "在宅記録の登録・参照・監査の動作は変わりません。共通部品でどこからも呼ばれていない職員の存在確認の内部関数を削除しました。",
+  "upgrade": "設定変更・DB移行・追加操作は不要です。",
+  "details": [
+    "mcs/homecare/core/homecare_records.py の未使用の any_staff を削除する。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_records.py"
+  ]
+}
