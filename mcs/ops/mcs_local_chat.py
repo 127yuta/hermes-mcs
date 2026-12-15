@@ -642,8 +642,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             return allowed
         if allowed is not None:
             projects &= set(allowed)
-        # Positive ids only: one impossible id keeps the shared SQL scope valid when the ledger scope is empty.
-        return projects or {-1}
+        # None allows all rooms. An empty selection must stay empty: scope_temp accepts
+        # an empty table and rejects non-positive project IDs.
+        return projects
 
     def _mcs(self, route, query):
         try:

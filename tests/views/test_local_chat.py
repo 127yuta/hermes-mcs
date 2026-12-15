@@ -400,7 +400,7 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     seen = []
     def fake_response(snapshot, allowed, route, query, **_ignored):
         seen.append((route, allowed))
-        assert allowed == {-1} if not resolved["projects"] else allowed == {1}
+        assert allowed == set(resolved["projects"]) & {1}
         if route == "followups":
             return {"items": [{"project_id": 1}], "not_counted": [], "next_cursor": None}
         return {"items": [{"id": 1, "total": 1, "sections": [
@@ -424,7 +424,26 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     obj.server.homecare = "synthetic-homecare.db"
     obj.server.homecare_registry = object()
     obj.do_GET()
-    assert result[0][0] == 200 and seen[-1] == ("followups", {-1})
+    assert result[0][0] == 200 and seen[-1] == ("followups", set())
+
+
+@pytest.mark.parametrize("projects", [[], [2]])
+def test_empty_ledger_intersection_reads_no_rooms(snapshot, monkeypatch, projects):
+    # Exercise the real SQL scope, including follow-up counts and incomplete rooms.
+    obj, _ = handler("/synthetic-capability/")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    monkeypatch.setattr(chat.homecare_api, "read", lambda *a, **kw: {"projects": projects, "patients": []})
+    monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: SimpleNamespace(close=lambda: None))
+    obj.user = None
+    for route in ("patients", "followups"):
+        query = "scope=home"
+        allowed = obj._scoped_allowed(route, query, {1})
+        assert allowed == set()
+        reply = chat.response(snapshot, allowed, route, query)
+        assert reply["items"] == [] and reply["next_cursor"] is None
+        if route == "followups":
+            assert reply["not_counted"] == [] and reply["counts"] == {}
 
 
 def test_manual_actor_does_not_block_place_scopes_or_authorize_mine(monkeypatch):
