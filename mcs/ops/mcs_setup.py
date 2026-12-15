@@ -444,7 +444,7 @@ def cmd_accounts(args) -> int:
     """Guide the MCS / administrator / staff account setup branches."""
     cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
-        print("アカウント初期設定: config.json を読み取れないため進めません。mcs_setup.py check で確認してください")
+        print("アカウント初期設定: config.json を読み取れないため進めません。mcs setup check で確認してください")
         return 1
     import remote_access_setup
 
@@ -634,7 +634,7 @@ def cmd_check(args) -> int:
 def cmd_features(args) -> int:
     """Choose whether optional setup guidance follows the release default (CSDC: off now)."""
     if _config_problem():
-        print("任意機能: config.json を読み取れないため変更しません。mcs_setup.py check で確認してください")
+        print("任意機能: config.json を読み取れないため変更しません。mcs setup check で確認してください")
         return 1
     import config_edit
     import safe_io
@@ -652,7 +652,7 @@ def cmd_features(args) -> int:
             if mcs_util._provider_config_active(CONF_PATH):
                 raise config_edit.ConfigConflict('config_changed')
     except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        print("任意機能: config.json を読み取れないため変更しません。mcs_setup.py check で確認してください")
+        print("任意機能: config.json を読み取れないため変更しません。mcs setup check で確認してください")
         return 1
     before = json.dumps(cfg.get("optional_features"), sort_keys=True)
     if not sys.stdin.isatty():

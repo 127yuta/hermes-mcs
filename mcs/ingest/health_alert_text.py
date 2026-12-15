@@ -20,15 +20,15 @@ _STATUS_JA = {"degraded": "一部に異常があります", "failed": "収集が
               "stale": "状態の記録が更新されていません", "missing": "状態の記録がありません",
               "corrupt": "状態の記録が壊れています"}
 _SEVERE = frozenset({"failed", "stale", "missing", "corrupt"})
-_CHECK = "python3 mcs/ops/mcs_setup.py check"
-_DOCTOR = "python3 mcs/ops/mcs_setup.py doctor"
-_CLOUD_RESUME = ("python3 mcs/ops/mcs_setup.py cloud-llm resume "
-                 "--confirm-human --reason '確認理由'")
+_CHECK = "~/.local/bin/mcs setup check"
+_DOCTOR = "~/.local/bin/mcs doctor"
+_CLOUD_RESUME = ("再開手順は ~/.local/bin/mcs cloud-llm resume --help で確認。"
+                 "実行には本人の確認（--confirm-human）と実際の理由（--reason）が必要です")
 _ACKNOWLEDGE = "python3 mcs/ops/mcs_compliance.py acknowledge --services"
 _COMPLIANCE_GUIDE = "docs/guides/COMPLIANCE.md"
 _COLLECTION_LOG = "data/mcs.log"  # MCS-owned producers share the run_log sink in both modes.
 _STANDALONE_STATUS = "python -m mcs_standalone status"
-_STANDALONE_RESTART = ("hostを再起動（macOS: launchctl kickstart -k gui/$(id -u)/ai.mcs.standalone、"
+_STANDALONE_RESTART = ("MCSの常駐処理を再起動（macOS: launchctl kickstart -k gui/$(id -u)/ai.mcs.standalone、"
                        "Linux: systemctl --user restart mcs-standalone.service）")
 
 _REASON_JA = {
@@ -176,8 +176,8 @@ _REASON_JA = {
                                   f"{_COLLECTION_LOG} の connector_ended と認証情報・ネットワークを確認"
                                   "（収集と抽出は継続し、接続は自動で再試行します）"),
     "standalone_update_stuck": ("更新処理が終わらず、収集と抽出が止まっています",
-                                f"{_COLLECTION_LOG} と python3 mcs/ops/mcs_update.py status を確認し、"
-                                "必要なら python3 mcs/ops/mcs_update.py recover"),
+                                f"{_COLLECTION_LOG} と ~/.local/bin/mcs update status を確認。"
+                                "更新が中断していれば、管理者が ~/.local/bin/mcs recover --status で復旧状況を確認"),
     "standalone_check_stalled": ("hostの未読収集が成功していません",
                                  f"{_COLLECTION_LOG} を確認。続く場合は {_CHECK}"),
     "standalone_clock_unverified": ("hostの時計を確認できていません",
@@ -419,20 +419,20 @@ def _backup_local_text(local) -> str:
 
 _CLOUD_REASON_JA = {
     "cloud_llm_no_api_key": ("記録時点で外部AIのAPIキーを取得できず、ローカルLLMで処理を継続していました",
-                             "MCSの .env に利用先のキーを登録し、ファイル権限を0600にしてください"),
+                             "~/.local/bin/mcs setup api-keys で利用先のキーを非表示で入力し、.env の権限が0600か確認してください"),
     "cloud_llm_auth_error": ("外部AIの認証に失敗し、処理を停止しました",
-                            f"キーを確認し、{_CLOUD_RESUME} で再開"),
+                            f"登録済みのAPIキーを確認してください。{_CLOUD_RESUME}"),
     "cloud_llm_payment_required": ("外部AIの支払い条件を確認するため、処理を停止しました",
-                                  f"契約・残高を確認し、{_CLOUD_RESUME} で再開"),
+                                  f"契約と残高を確認してください。{_CLOUD_RESUME}"),
     "cloud_llm_pricing_unverified": ("外部AIの料金または使用量を確認できず、処理を停止しました",
-                                     f"{_DOCTOR} で料金表と使用量を確認し、問題を解消してから {_CLOUD_RESUME} で再開"),
+                                     f"{_DOCTOR} で料金表と使用量を確認し、問題を解消してください。{_CLOUD_RESUME}"),
     "cloud_llm_restore_paused": ("DBを復元したため、外部AIの新しい送信を止めています",
                                  "復元時点より後の送信と課金の記録は、復元後のDBにありません。再開すると同じ内容を"
-                                 "再び送ることがあり、その分は上限の集計にも入りません。提供元の利用明細を確認してから "
-                                 f"{_CLOUD_RESUME} で再開"),
-    "cloud_llm_account_suspected": ("外部AIの断り方がアカウント全体の停止を示しているため、この送信先を一時停止しています",
-                                    f"{_DOCTOR} で失敗の種類と範囲を確認し、契約・残高を見直す。待機期間後は自動で再開し、"
-                                    f"早く再開するときは {_CLOUD_RESUME}"),
+                                 "再び送ることがあり、その分は上限の集計にも入りません。先に提供元の利用明細を確認してください。"
+                                 f"{_CLOUD_RESUME}"),
+    "cloud_llm_account_suspected": ("外部AIのアカウント全体が停止中の可能性があり、この送信先を一時停止しています",
+                                    f"{_DOCTOR} で失敗の種類と範囲、契約と残高を確認してください。待機期間後は自動で再開します。"
+                                    f"手動での{_CLOUD_RESUME}"),
     "cloud_llm_circuit_open": ("外部AIへの要求が続けて失敗し、一時停止しています",
                                f"{_DOCTOR} で停止理由を確認し、待機期間後に再確認"),
     "cloud_llm_provider_not_approved": ("施設の確認記録に利用先の外部AIが含まれていないため、外部AIへの新しい送信を止めています",

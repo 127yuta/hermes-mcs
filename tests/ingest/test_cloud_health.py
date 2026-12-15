@@ -147,7 +147,9 @@ def test_database_restore_stops_cloud_sends_once_until_a_human_resumes(db, monke
     assert backlog_health.cloud_stop_reason(db.db, CFG) == "restore_paused"
     assert health_report.backlog_stalls(db.db, CFG, time.time()) == ["cloud_llm_restore_paused"]
     summary, action = health_alert_text._CLOUD_REASON_JA["cloud_llm_restore_paused"]
-    assert "復元" in summary and "cloud-llm resume --confirm-human" in action
+    assert "復元" in summary and "cloud-llm resume --help" in action
+    assert "--confirm-human" in action and "上限の集計にも入りません" in action
+    assert "先に提供元の利用明細を確認" in action
     cloud_policy.resume(db)
     with db.db:   # the same restore never overrides the human decision
         assert cloud_policy.pause_for_restore(db.db, restored_at, CFG) is False

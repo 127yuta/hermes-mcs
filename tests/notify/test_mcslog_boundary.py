@@ -236,7 +236,7 @@ def test_repeated_health_actions_are_listed_once_without_dropping_causes():
         'disk_alert': False, 'state_reasons': ['synthetic_patient_a', 'synthetic_patient_b'],
         'health_at': 3600}))
     assert text.count('原因未分類の異常があります') == 2
-    assert text.count('python3 mcs/ops/mcs_setup.py check') == 1
+    assert text.count('~/.local/bin/mcs setup check') == 1
     assert '共通の対処:' in text and 'synthetic_patient' not in text
 
 
