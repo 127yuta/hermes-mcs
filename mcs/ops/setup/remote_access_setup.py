@@ -628,7 +628,7 @@ def enroll_command(args) -> int:
             return 1
         print(f"URL: {address}")
     if personal:
-        print("固定URLから登録するときは、下のトークンを「登録コード」に入力してください。")
+        print("固定URLから登録するときは、登録リンクかトークンを「登録コード」欄に貼り付けてください。")
     print(f"トークン: {token}")
     return 0
 

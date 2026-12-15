@@ -3730,10 +3730,61 @@ async function checkRoundFailures() {
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
   overlay.remove();
 }
+async function checkEnrollmentRecovery(source, item) {
+  for (const sessionCreated of [true, false]) {
+    const fields = {}, requests = [], navigations = [];
+    const document = {getElementById: id => fields[id] ||= new Element("input")};
+    const origin = "https://desk.example:8443";
+    const location = {origin, hash: item, search: "", pathname: "/", reload() {navigations.push(this.hash);}};
+    const history = {replaceState(_state, _title, url) {
+      const next = new URL(url, origin);
+      assert.equal(next.href, origin + "/" + item);
+      location.hash = next.hash;
+    }};
+    const fetch = async (url, options) => {
+      requests.push([url, options.method || "GET", options.body && JSON.parse(options.body)]);
+      if (requests.length === 1) throw Error("response lost");
+      if (url === "api/session") {
+        const session = sessionCreated ? {user: {staff_id: 5}} : {authenticated: false};
+        return {ok: true, json: async () => ({resident: true, ...session})};
+      }
+      return {ok: true, json: async () => ({ok: true})};
+    };
+    vm.runInNewContext(source, {document, location, history, fetch, URL, URLSearchParams});
+    const submit = () => fields.f.onsubmit({preventDefault() {}});
+    for (const bad of [origin + "/", "https://elsewhere.example/enroll#t=test", origin + "/other#t=test",
+      origin + "/enroll?t=test#t=other", origin + "/enroll#t=test&project=9"]) {
+      fields.t.value = bad;
+      await submit();
+      assert.equal(requests.length, 0);
+      assert.equal(fields.t.getAttribute("aria-invalid"), "true");
+      assert.doesNotMatch(fields["code-error"].textContent, /test|elsewhere/);
+    }
+    fields.t.value = origin + "/enroll" + (sessionCreated ? "#t=fixture" : "?t=fixture");
+    fields.t.oninput();
+    assert.equal(fields.t.getAttribute("aria-invalid"), null);
+    await submit();
+    assert.equal(fields.submit.textContent, "登録状態を確認");
+    assert.equal(fields.t.readOnly, true);
+    await submit();
+    assert.deepEqual(requests, [["api/hc/enroll", "POST", {token: "fixture", name: ""}], ["api/session", "GET", undefined]]);
+    if (!sessionCreated) {
+      assert.equal(fields.t.readOnly, false);
+      assert.equal(fields.submit.textContent, "登録して開く");
+      assert.deepEqual(navigations, []);
+      await submit();
+      assert.deepEqual(requests[2], requests[0]);
+    }
+    assert.deepEqual(navigations, [item]);
+    assert.equal(fields.t.value, "");
+  }
+}
+
 async function checkEnrollmentFromNotification() {
   const path = require("node:path"), directory = path.dirname(process.argv[2]);
   const source = fs.readFileSync(path.join(directory, "enroll.html"), "utf8").split("<script>")[1].split("</script>")[0];
   const item = "#item=" + "d".repeat(32);
+  await checkEnrollmentRecovery(source, item);
   for (const fragment of [item, item + "&project=1", "#item=123", "#t=example", "#project=9", ""]) {
     const fields = {}, navigations = [], attempts = [];
     const document = {getElementById: id => fields[id] ||= new Element("input")};
@@ -3754,7 +3805,10 @@ async function checkEnrollmentFromNotification() {
     };
     vm.runInNewContext(source, {document, location, history, fetch, URLSearchParams});
     assert.equal(fields.destination.hidden, fragment !== item);
-    if (fragment.startsWith("#t=")) assert.equal(location.hash, "");
+    if (fragment.startsWith("#t=")) {
+      assert.equal(location.hash, "");
+      assert.match(fields.intro.textContent, /コードを読み込みました/);
+    }
     else fields.t.value = "example";
     await fields.f.onsubmit({preventDefault() {}});
     assert.deepEqual(navigations, []);
