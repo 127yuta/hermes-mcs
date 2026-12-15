@@ -1018,7 +1018,13 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("project"), "222");
 
   await run('setScreen("visits", {date: "2026-12-04"})');
+  await run('setScreen("office", {section: "closing"})');
+  assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
+  assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 8, "navigation also works without a staff session");
   await run('setScreen("office", {section: "staff"})');
+  assert.equal(params().get("section"), "staff");
+  assert.equal(document.body.dataset.listKind, "none", "the staff directory does not need a patient list");
   await run("loadHcPatients()");
   await button(byId("patients"), "＋ 患者を登録").onclick();
   assert.equal(run("hc.mode"), "patients");

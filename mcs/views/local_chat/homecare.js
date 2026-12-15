@@ -486,15 +486,54 @@ function identityManager(person, refresh) {
   render();
   return wrap;
 }
-function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["stats", "統計"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
-    key => setScreen("office", {section: key}));
+// The same registry supplies deep links, keyboard tabs and the compact screen picker.
+const OFFICE_SECTIONS = new Map([
+  ["staff", ["職員", showStaff]], ["suggestions", ["候補", showSuggestions]], ["checks", ["予定チェック", showScheduleChecks]],
+  ["urgent", ["急な訪問", showUrgentStaffing]], ["outputs", ["出力・実績", showOutputs]], ["stats", ["統計", showStats]],
+  ["closing", ["締めの履歴", showClosingHistory]], ["system", ["システムの状態", showOfficeSystem]],
+]);
+function officeSection(key) {
+  const requested = key || hc.officeSection;
+  return OFFICE_SECTIONS.has(requested) ? requested : "staff";
 }
-
 function officePage(current, ...nodes) {
-  const page = el("div", null, "hc-page");
-  page.append(officeTabBar(current), ...nodes);
+  const page = el("div", null, "office-page");
+  const choices = [...OFFICE_SECTIONS].map(([key, [label]]) => [key, label]);
+  const go = async key => {
+    if (key === current) return;
+    const focus = () => {
+      if (hc.mode !== "office" || hc.officeSection !== key || document.activeElement !== document.body) return;
+      const root = hc.page?.querySelector(".office-page");
+      const compact = root?.querySelector(".office-switch select");
+      const target = compact?.getClientRects().length ? compact : root?.querySelector('.tab[aria-selected="true"]');
+      target?.focus({preventScroll: true});
+    };
+    const moving = setScreen("office", {section: key});
+    focus();
+    await moving;
+    focus();
+  };
+  const strip = tabs(choices, current, go, {label: "事業所の画面", controls: "office-content"});
+  const select = pickList(choices);
+  select.value = current;
+  select.onchange = () => {
+    const next = select.value;
+    select.value = current;  // The current name stays put if a draft prevents navigation.
+    return go(next);
+  };
+  const picker = el("label", null, "office-switch", el("span", "事業所"), select);
+  const body = el("div", null, "office-content", {id: "office-content", role: "tabpanel",
+    "aria-label": OFFICE_SECTIONS.get(current)[0]}, ...nodes);
+  page.append(strip, picker, body);
   return page;
+}
+function officeLoading(key) {
+  const name = OFFICE_SECTIONS.get(key)[0];
+  hcMain(officePage(key, el("p", `${name}を読み込んでいます…`, "state-note", {role: "status"})));
+}
+function officeReadProblem(key) {
+  const [name, reload] = OFFICE_SECTIONS.get(key);
+  hcMain(officePage(key, readProblem(`${name}を読み込めませんでした。`, null, reload)));
 }
 
 function showStaff() {
@@ -544,15 +583,15 @@ function showStaff() {
 async function showClosingHistory() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("締めの履歴", "1日1回の締めの記録");
-  hcMain(el("p", "締めの履歴を読込中…", "empty"));
+  officeLoading("closing");
   if (!opsAvailable()) {
-    hcMain(el("p", "締めの履歴は職員セッションのある常駐画面で表示できます。", "empty"));
+    hcMain(officePage("closing", el("p", "締めの履歴は職員セッションのある常駐画面で表示できます。", "empty")));
     return;
   }
   let data;
   try {data = await api("ops/closing.history");}
   catch {
-    if (current()) hcMain(el("p", "締めの履歴を読み込めませんでした。", "empty"));
+    if (current()) officeReadProblem("closing");
     return;
   }
   if (!current()) return;
@@ -583,12 +622,12 @@ function fileRows(info) {
 async function showOfficeSystem() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("システムの状態", "患者名を出さない動作状態");
-  hcMain(el("p", "システムの状態を読込中…", "empty"));
+  officeLoading("system");
   let data = null, failed = false;
   try {data = await api("ops/system.status");}
   catch {failed = true;}
   if (!current()) return;
-  if (failed) {hcMain(el("p", "システムの状態を読み込めませんでした。", "empty state-note")); return;}
+  if (failed) {officeReadProblem("system"); return;}
   const operation = data?.operation || {}, queues = operation.queues || {};
   const queueCount = key => queues[key]?.pending == null ? "未確認" : `${queues[key].pending}件`;
   const healthAge = operation.recorded_at == null || operation.observed_at == null ? null
@@ -630,10 +669,12 @@ const CHECK_RULES = {
   pharmacy_spacing_exception: "訪問の間隔（回数の例外: 週2まで・目安）"
 };
 async function showScheduleChecks() {
-  hcScreen(); closeDetail(); markPatient(null);
+  const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("予定チェック", "期間の予定の重なり・入れ忘れをまとめて確かめる");
+  officeLoading("checks");
   const data = await api("hc/schedule-checks", {}).catch(() => null);
-  if (!data || !data.check) {hcMain(officePage("checks", el("p", "読み込めませんでした。", "state-note"))); return;}
+  if (!current()) return;
+  if (!data?.check) {officeReadProblem("checks"); return;}
   const check = data.check;
   const lines = [];
   lines.push(el("p", `${check.start} 〜 ${check.end}（既定は来月）` +
@@ -675,9 +716,12 @@ function suggestionKindLabel(kind) {
 }
 
 async function showSuggestions() {
-  hcScreen(); closeDetail(); markPatient(null);
+  const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("候補", "台帳や部屋の投稿から出た確認待ちの提案。採用も不採用も人が決めます");
+  officeLoading("suggestions");
   const data = await api("hc/suggestions", {}).catch(() => null);
+  if (!current()) return;
+  if (!data) {officeReadProblem("suggestions"); return;}
   const lines = [];
   const generate = el("button", "部屋の投稿から候補を作る", "btn");
   const state = el("span", "", "hc-quiet");
@@ -686,12 +730,11 @@ async function showSuggestions() {
     try {
       const result = await hcPost("visit-suggestions.generate", {});
       state.textContent = `新しい候補 ${result.made} 件（部屋なし ${result.no_room} 件・未取得 ${result.missing} 件）`;
-      if (result.made) showSuggestions();
+      if (result.made && current()) showSuggestions();
     } catch (error) {state.textContent = error.message;}
     generate.disabled = false;
   };
   lines.push(el("p", null, "hc-actions", generate, " ", state));
-  if (!data) {lines.push(el("p", "読み込めませんでした。", "state-note")); hcMain(officePage("suggestions", ...lines)); return;}
   if (!data.items.length) lines.push(el("p", "確認待ちの候補はありません。", "state-note"));
   for (const item of data.items) {
     const card = el("div", null, "hc-card");
@@ -816,8 +859,8 @@ async function showUrgentStaffing() {
   };
   lines.push(el("div", null, "hc-inline", propDay, propStaff, propKind, patientPicker, chosenBox),
              el("div", null, "hc-actions", proposeButton, propState), propResult);
-  await load();
   hcMain(officePage("urgent", ...lines));
+  await load();
 }
 
 function overviewCards(data) {
@@ -981,7 +1024,7 @@ async function showStats() {
     api("hc/stats", {}).catch(() => null),
     api("ops/statistics").catch(() => null)]);
   if (!current()) return;
-  if (!ledger && !ops) {box.replaceChildren(el("p", "統計を読み込めませんでした。", "state-note")); return;}
+  if (!ledger && !ops) {officeReadProblem("stats"); return;}
   const lines = [];
   if (ledger) lines.push(...overviewCards(ledger));
   else lines.push(el("p", "台帳の統計を読み込めませんでした。", "state-note"));
@@ -1088,21 +1131,13 @@ async function showOutputs() {
                      el("div", null, "hc-inline", handType, handId, methodPicker, handDate), handNote,
                      el("div", null, "hc-actions", handButton, handState));
   lines.push(el("h3", "渡した記録"), handoverBox);
-  await loadReview();
   hcMain(officePage("outputs", ...lines));
+  await loadReview();
 }
 
 function showOffice(options = {}) {
-  const section = options.section || hc.officeSection || "staff";
-  hc.officeSection = section;
-  if (section === "outputs") return showOutputs();
-  if (section === "urgent") return showUrgentStaffing();
-  if (section === "suggestions") return showSuggestions();
-  if (section === "checks") return showScheduleChecks();
-  if (section === "stats") return showStats();
-  if (section === "closing") return showClosingHistory();
-  if (section === "system") return showOfficeSystem();
-  return showStaff();
+  hc.officeSection = officeSection(options.section);
+  return OFFICE_SECTIONS.get(hc.officeSection)[1]();
 }
 
 // One renderer for the directory and its compact sidebar. The register deliberately
@@ -1825,8 +1860,7 @@ hcScreens.register("patients", {label: "患者", order: 20, show: options => sho
 hcScreens.register("facilities", {label: "施設", order: 30, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 40, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc", usesPatientSheet: true});
-hcScreens.register("office", {label: "事業所", order: 50, show: options => showOffice(options), available: () => hc.enabled,
-  listKind: "hc", usesPatientSheet: true});
+hcScreens.register("office", {label: "事業所", order: 50, show: showOffice, available: () => hc.enabled});
 
 const LEGACY_MODE_MAP = {
   mcs: {screen: "patients", view: "mcs"}, pharmacy: {screen: "patients", view: "register"},
@@ -2499,6 +2533,7 @@ function setScreen(key, options = {}) {
   }
   if (key.includes(".") && options.id != null) hc.patient = options.id;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();
+  if (key === "office") hc.officeSection = officeSection(options.section);
   ++state.patientRequest; ++hc.request; hcScreen(); state.project = null; closeDetail();
   scroller().scrollTop = 0;
   const view = key === "patients" ? hc.patientView : "";

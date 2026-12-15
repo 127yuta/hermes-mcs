@@ -2,6 +2,16 @@
    Built on the shared kit in style.css (chips, cards, kv, tabs, .rows tables). Phones are below 700px. */
 
 .hc-page { max-width: 1320px; }
+.office-page { min-width: 0; max-width: 1120px; margin-inline: auto; }
+.office-page > .tabs { margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.office-page > .tabs .tab { min-height: 44px; }
+.office-content { min-width: 0; overflow-wrap: anywhere; }
+.office-switch { display: none; }
+@media (max-width: 760px) {
+  .office-page > .tabs { display: none; }
+  .office-switch { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; font-size: var(--fs-sm); color: var(--ink-2); font-weight: 600; }
+  .office-switch select { flex: 1; padding-inline: 12px; min-height: 44px; min-width: 0; font-size: var(--fs); }
+}
 .hc-quiet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
 .hc-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--ink-2); }
 .hc-page .empty.state-note { color: var(--warn-ink); }
