@@ -1300,11 +1300,12 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
 # broken input cannot burn the Jev or local-model budget: at most REVIVE_MAX
 # jobs of each kind per pass, each job at most REVIVE_PER_INPUT times for the
 # same input generation, and only after REVIVE_COOLDOWN_S since it failed.
-# A job at the cap gets exactly one more revival when the execution
+# A semantic job at the cap gets exactly one more revival when the execution
 # generation (model, registry, interpretation policy) changed since its last
-# revival: the same input under different execution is a new chance.
-# Each revival grants exactly one more attempt (manual_attempt_limit =
-# attempts + 1); an input change still resets everything as before.
+# revival: the same input under different execution is a new chance. QC rows
+# have no such renewal, and only QC rows inside the QC age scope are revived.
+# Each revival records manual_attempt_limit = attempts + 1 (attempt_limit
+# still floors it at the default ceiling); a source change resets the count.
 REVIVE_MAX = 20
 REVIVE_PER_INPUT = CLOUD_MAX_RETRIES
 REVIVE_COOLDOWN_S = 6 * 3600
@@ -1336,7 +1337,7 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
             return out
         execution = runtime.execution_generation(scfg)
     for kind in kinds:
-        _revive_kind(ledger, kind, now, execution, out)
+        _revive_kind(ledger, kind, now, execution if kind == JOB_KIND else None, out)
     return out
 
 
@@ -1353,15 +1354,21 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
                f"json_extract(payload,'$.{REVIVE_EXECUTION_KEY}') END) IS NOT ?)")
     where = ("WHERE kind=? AND state='failed' AND updated_at<=? "
              "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' AND ")
+    params = (kind, now - REVIVE_COOLDOWN_S)
+    if kind == QC_JOB_KIND:
+        # an aged-out QC failure is never run again; it must not take the
+        # oldest-first slots of failures still inside the QC scope
+        scope, scope_params = semantic_qc.qc_scope_sql(now)
+        where += f"message_id IN (SELECT m.message_id FROM messages m WHERE {scope}) AND "
+        params += tuple(scope_params)
     rows = ledger.db.execute(
         "SELECT job_id,attempts,payload,updated_at FROM fetch_jobs " + where
         + "(" + capped + "<? OR " + renewed + ") ORDER BY updated_at LIMIT ?",
-        (kind, now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT, execution, execution,
+        (*params, REVIVE_PER_INPUT, execution, execution,
          REVIVE_MAX * 4)).fetchall()
     out["skipped_cap"] += ledger.db.execute(
         "SELECT COUNT(*) FROM fetch_jobs " + where + capped + ">=? AND NOT " + renewed,
-        (kind, now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT, execution,
-         execution)).fetchone()[0]
+        (*params, REVIVE_PER_INPUT, execution, execution)).fetchone()[0]
     revived = 0
     for row in rows:
         if revived >= REVIVE_MAX:
@@ -1379,8 +1386,8 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
         pl["auto_retry"] = n + 1
         if execution is not None:
             pl[REVIVE_EXECUTION_KEY] = execution
-        pl["manual_attempt_limit"] = max(
-            attempts + 1, runtime.attempt_limit(pl))
+        # one more attempt per revival, never a refill up to an earlier limit
+        pl["manual_attempt_limit"] = attempts + 1
         pl["retry_command_id"] = f"auto-{int(now)}-{row['job_id']}"
         with ledger.db:
             changed = ledger.db.execute(

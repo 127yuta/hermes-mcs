@@ -92,8 +92,8 @@ _JEV_DRAIN_MAX_JOBS = 8
 _JEV_DRAIN_BUDGET_S = 300.0
 # The daytime night lane has no local work: an empty drain waits this long.
 _JEV_DRAIN_IDLE_S = 60.0
-# A semantic pass after an extraction turn that found nothing to extract is
-# a bounded drain as well: up to this many jobs, started within this budget,
+# A semantic pass after an unnarrowed extraction turn that found nothing to
+# extract is a bounded drain as well: up to this many jobs, started within this budget,
 # so reprocessing backlog uses the idle lane instead of one job per turn.
 _IDLE_SEMANTIC_MAX_JOBS = 8
 _IDLE_SEMANTIC_BUDGET_S = 600.0
@@ -128,9 +128,12 @@ def _extraction_left(report: dict, limit: int) -> bool:
 
 
 def _extraction_idle(report: dict) -> bool:
-    """Whether an extraction pass selected, committed and failed nothing."""
-    return (report.get("done", 0) == 0 and report.get("failed", 0) == 0
-            and report.get("selected", 0) == 0)
+    """Whether an extraction pass selected, committed and failed nothing.
+
+    Only a pass that reports its selection counts: an early return (no
+    ``selected``, or None) proves nothing about the extraction queue."""
+    return (report.get("done") == 0 and report.get("failed") == 0
+            and type(report.get("selected")) is int and report["selected"] == 0)
 
 
 def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S, *, idle_drain=False):
@@ -1070,13 +1073,15 @@ def _main() -> int:
                         # Work with a local-model stage keeps one job per extraction.
                         # A pass that committed rows with more left, or finished
                         # patient context, goes straight back to that work: no
-                        # long lock wait for semantic work. A turn that found
-                        # nothing to extract (the idle test below) and finished
-                        # no patient context drains several semantic jobs instead.
+                        # long lock wait for semantic work. An unnarrowed ("normal")
+                        # turn that found nothing to extract and finished no patient
+                        # context drains several semantic jobs instead; a windowed
+                        # turn selecting nothing says nothing of the wider queue.
                         sem, ran_semantic = semantic_pass(
                             _RESIDENT_WRITE_WAIT_S if context_done or _extraction_left(r, pass_limit)
                             else _SEMANTIC_LOCK_WAIT_S,
-                            idle_drain=not context_done and _extraction_idle(r))
+                            idle_drain=(turn == "normal" and not context_done
+                                        and _extraction_idle(r)))
                         if sem.get("run_lock_lost") in ("held", "updated"):
                             # an updater ran mid-transport: exit so launchd /
                             # the standalone host respawns this resident on
@@ -1114,7 +1119,9 @@ def _main() -> int:
                                              or ran_semantic)):
                     pause(1)
                     continue
-                if r["left"] == 0 or _extraction_idle(r):
+                if r["left"] == 0 or (
+                        r["done"] == 0 and r["failed"] == 0
+                        and r.get("selected", 0) == 0):
                     # Queue drained (or only poison-gated/permanent-failure
                     # rows remain — they count in `left` but can never be
                     # selected). Stay resident and poll instead of exiting:

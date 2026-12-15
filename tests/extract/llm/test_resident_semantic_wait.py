@@ -19,9 +19,10 @@ from extract_testkit import _message
 db = ledger_fixture(name="db")
 
 
-def _resident(monkeypatch, passes, waits, limits, drains=None):
+def _resident(monkeypatch, passes, waits, limits, drains=None, progressed=False, windows=None):
     """Run main() over the given extraction results; record each semantic slot's lock wait
-    (and, given ``drains``, whether the slot was an idle drain)."""
+    (and, given ``drains``, whether the slot was an idle drain; given ``windows``,
+    whether each extraction turn was narrowed to recent arrivals)."""
     for module in (extract_llm, extract_llm_context, extract_llm_prepare, extract_llm_provider,
                    extract_llm_qc, extract_llm_resident, extract_llm_runner,
                    extract_llm_selection, extract_llm_store):
@@ -39,14 +40,21 @@ def _resident(monkeypatch, passes, waits, limits, drains=None):
         if not passes:
             raise KeyboardInterrupt("synthetic stop")
         limits.append(k["limit"])
+        if windows is not None:
+            windows.append(k.get("approved_fill"))
         return passes.pop(0)
 
     def background(ledger, stop, wait_s, *, idle_drain=False):
         waits.append(wait_s)
         if drains is not None:
             drains.append(idle_drain)
+        if progressed:
+            # a finished semantic job opens the semantic-first (recent-only) window
+            return {"errors": [], "progressed": True,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
         return {"errors": []}
 
+    monkeypatch.setattr(extract_llm_resident, "_recent_arrivals", lambda ledger: set())
     monkeypatch.setattr(extract_llm_resident, "run_pending", run_pending)
     monkeypatch.setattr(extract_llm_resident, "_background_semantic", background)
 
@@ -133,3 +141,20 @@ def test_idle_drain_bounds_the_semantic_pass_by_jobs_and_start_window(monkeypatc
                                       + extract_llm_resident._IDLE_SEMANTIC_BUDGET_S)
     else:
         assert kwargs["max_jobs"] == 1 and kwargs["start_by"] is None
+
+
+def test_a_recent_only_turn_that_selects_nothing_does_not_drain(monkeypatch):
+    """The semantic-first window narrows extraction to recent arrivals: selecting
+    nothing there leaves the wider extraction queue (left > 0) untouched, so it
+    must not start a semantic drain that would keep extending the window."""
+    passes = [{"done": 1, "failed": 0, "left": 5, "selected": 1},
+              {"done": 0, "failed": 0, "left": 5, "selected": 0}]
+    limits, waits, drains, windows = [], [], [], []
+    _resident(monkeypatch, passes, waits, limits, drains, progressed=True, windows=windows)
+    with pytest.raises(KeyboardInterrupt):
+        extract_llm.main()
+    assert windows == [False, True]   # the second turn is the recent-only one
+    assert drains == [False, False]
+    # an early return that reports no selection is not an idle turn either
+    assert not extract_llm_resident._extraction_idle({"done": 0, "failed": 0, "left": 0})
+    assert not extract_llm_resident._extraction_idle({"done": 0, "failed": 0, "selected": None})

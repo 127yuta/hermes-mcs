@@ -595,9 +595,9 @@ def test_canonical_summary_repair_survives_interrupted_reaudit(tmp_path, monkeyp
 
 
 def test_source_edit_resets_the_automatic_revival_count(tmp_path):
-    """A capped revival count belongs to one input: re-seeding the same input
-    keeps it (the job stays failed), a source edit drops it so the new input
-    can be revived again."""
+    """A capped revival count belongs to one source input: re-seeding the same
+    input keeps it (the job stays failed), a source edit drops the count and
+    its recorded execution generation so the new input can be revived again."""
     import ledger
     import semantic_drain
     db = _seeded(tmp_path)
@@ -607,8 +607,8 @@ def test_source_edit_resets_the_automatic_revival_count(tmp_path):
         later = now + semantic_drain.REVIVE_COOLDOWN_S + 1
         with db.db:
             db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=6,updated_at=?,"
-                          "payload=json_set(payload,'$.auto_retry',?) WHERE kind='semantic'",
-                          (now, cap))
+                          "payload=json_set(payload,'$.auto_retry',?,'$.auto_retry_execution',?) "
+                          "WHERE kind='semantic'", (now, cap, "synthetic-generation"))
         assert semantic_drain.revive_failed(db, later) == {"revived": 0, "skipped_cap": 1}
 
         db.close()
@@ -620,8 +620,9 @@ def test_source_edit_resets_the_automatic_revival_count(tmp_path):
         db.save_messages([_message(1, body="合成の編集後の本文")], project_id=1, semantic=True)
         row = db.db.execute("SELECT state,attempts,payload FROM fetch_jobs "
                             "WHERE kind='semantic'").fetchone()
+        pl = json.loads(row["payload"])
         assert row["state"] == "pending" and row["attempts"] == 0
-        assert "auto_retry" not in json.loads(row["payload"])
+        assert "auto_retry" not in pl and "auto_retry_execution" not in pl
 
         with db.db:
             db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=6,updated_at=? "
@@ -634,84 +635,129 @@ def test_source_edit_resets_the_automatic_revival_count(tmp_path):
         db.close()
 
 
-def _failed_qc_job(db, failed_at, **payload):
+_OLD_POST = "2020-01-01T09:00:00+09:00"
+
+
+def _failed_qc_job(db, failed_at, mid=1, attempts=6, **payload):
     from inference_version import CURRENT_VERSION, VERSION_KEY
     with db.db:
         return db.db.execute(
             "INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,attempts,"
             "next_try,created_at,updated_at,reason_code) "
-            "VALUES('extract_qc',1,1,?,'failed',6,0,?,?,'attempt_limit')",
-            (json.dumps({VERSION_KEY: CURRENT_VERSION, "hash": "synthetic-hash", "ver": 4,
-                         "source_artifact_id": 1, **payload}), failed_at, failed_at)).lastrowid
+            "VALUES('extract_qc',1,?,?,'failed',?,0,?,?,'attempt_limit')",
+            (mid, json.dumps({VERSION_KEY: CURRENT_VERSION, "hash": "synthetic-hash", "ver": 4,
+                              "source_artifact_id": 1, **payload}),
+             attempts, failed_at, failed_at)).lastrowid
+
+
+def _fail_semantic(db, failed_at, **payload):
+    with db.db:
+        db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=6,updated_at=?,"
+                      "payload=json_patch(payload,?) WHERE kind='semantic'",
+                      (failed_at, json.dumps(payload)))
+
+
+def _revival(db, kind):
+    row = db.db.execute("SELECT state,attempts,payload FROM fetch_jobs WHERE kind=?",
+                        (kind,)).fetchone()
+    return row["state"], json.loads(row["payload"])
+
+
+_QC_ONLY = dict(summary_mode="off", loop_mode="off")
 
 
 def test_revive_follows_the_drain_kinds_for_extract_qc(tmp_path):
     """A failed extract_qc job is revived like a semantic one while the drain
-    runs QC, and left alone while it does not."""
+    runs QC, and left alone while it does not. A revival grants one attempt."""
     import semantic_drain
     db = _seeded(tmp_path)
     try:
         now = time.time()
-        job_id = _failed_qc_job(db, now)
+        job_id = _failed_qc_job(db, now, attempts=1)
         later = now + semantic_drain.REVIVE_COOLDOWN_S + 1
-        qc_only = dict(summary_mode="off", loop_mode="off")
-        out = semantic_drain.revive_failed(db, later, cfg=_cfg("assist", **qc_only))
+        out = semantic_drain.revive_failed(db, later, cfg=_cfg("assist", **_QC_ONLY))
         assert out["revived"] == 0 and out["skipped_no_result_reader"]
-        assert db.db.execute("SELECT state FROM fetch_jobs WHERE job_id=?",
-                             (job_id,)).fetchone()[0] == "failed"
+        assert _revival(db, "extract_qc")[0] == "failed"
         # without a configuration the maintenance keeps its semantic-only scope
         assert semantic_drain.revive_failed(db, later)["revived"] == 0
 
         out = semantic_drain.revive_failed(
-            db, later, cfg=_cfg("assist", extract_qc="annotate", **qc_only))
+            db, later, cfg=_cfg("assist", extract_qc="annotate", **_QC_ONLY))
         assert out["revived"] == 1
         row = db.db.execute("SELECT state,attempts,reason_code,payload FROM fetch_jobs "
                             "WHERE job_id=?", (job_id,)).fetchone()
         pl = json.loads(row["payload"])
         assert row["state"] == "pending" and row["reason_code"] is None
-        assert pl["auto_retry"] == 1 and semantic_runtime.attempt_limit(pl) == row["attempts"] + 1
+        assert pl["auto_retry"] == 1 and pl["manual_attempt_limit"] == row["attempts"] + 1 == 2
         assert pl["retry_command_id"].startswith("auto-")
+        assert "auto_retry_execution" not in pl
         # the semantic job of the same thread is pending and untouched
-        assert db.db.execute("SELECT state FROM fetch_jobs WHERE kind='semantic'").fetchone()[0] == "pending"
+        assert _revival(db, "semantic")[0] == "pending"
     finally:
         db.close()
 
 
-def test_capped_revival_returns_once_per_execution_generation(tmp_path, monkeypatch):
-    """At the per-input cap a job gets one more revival only after the
-    execution generation changed, and only one per change."""
+def test_revive_slots_are_per_kind_and_qc_stays_in_its_age_scope(tmp_path, monkeypatch):
+    """Each kind has its own REVIVE_MAX slots, and an aged-out QC failure
+    neither takes a slot nor counts as capped."""
+    import semantic_drain
+    db = _seeded(tmp_path)
+    try:
+        monkeypatch.setattr(semantic_drain, "REVIVE_MAX", 1)
+        now = time.time()
+        later = now + semantic_drain.REVIVE_COOLDOWN_S + 1
+        db.save_messages([_message(3, posted_at=_OLD_POST)], project_id=1)
+        # the aged-out failure is older, so oldest-first it would take the one slot
+        aged = _failed_qc_job(db, now - 10, mid=3)
+        current = _failed_qc_job(db, now)
+        _fail_semantic(db, now)
+        cfg = _cfg("shadow", extract_qc="annotate")
+        out = semantic_drain.revive_failed(db, later, cfg=cfg)
+        assert out["revived"] == 2 and out["skipped_cap"] == 0
+        states = dict(db.db.execute("SELECT job_id,state FROM fetch_jobs WHERE kind='extract_qc'"))
+        assert states == {aged: "failed", current: "pending"}
+        assert _revival(db, "semantic")[0] == "pending"
+    finally:
+        db.close()
+
+
+def test_capped_semantic_revival_returns_once_per_execution_generation(tmp_path, monkeypatch):
+    """At the per-input cap a semantic job gets one more revival only after the
+    execution generation changed, one per change; a capped job that recorded
+    no generation gets exactly one. QC rows have no generation renewal."""
     import semantic_drain
     db = _seeded(tmp_path)
     try:
         cap = semantic_drain.REVIVE_PER_INPUT
         now = time.time()
         later = now + semantic_drain.REVIVE_COOLDOWN_S + 1
-        cfg = _cfg("assist", extract_qc="annotate", summary_mode="off", loop_mode="off")
+        cfg = _cfg("shadow", extract_qc="annotate")
         generation = ["synthetic-generation-a"]
         monkeypatch.setattr(semantic_drain.runtime, "execution_generation",
                             lambda scfg, **kw: generation[0])
-        job_id = _failed_qc_job(db, now, auto_retry=cap,
-                                auto_retry_execution="synthetic-generation-a")
-
-        def fail_again():
-            with db.db:
-                db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=attempts+1,"
-                              "updated_at=? WHERE job_id=?", (now, job_id))
+        qc = _failed_qc_job(db, now, auto_retry=cap)
+        _fail_semantic(db, now, auto_retry=cap)   # legacy: no generation recorded
 
         def revive():
             out = semantic_drain.revive_failed(db, later, cfg=cfg)
             return out["revived"], out["skipped_cap"]
 
-        assert revive() == (0, 1)
-        generation[0] = "synthetic-generation-b"
-        assert revive() == (1, 0)
-        pl = json.loads(db.db.execute("SELECT payload FROM fetch_jobs WHERE job_id=?",
-                                      (job_id,)).fetchone()[0])
-        assert pl["auto_retry"] == cap + 1
-        assert pl["auto_retry_execution"] == "synthetic-generation-b"
+        def fail_again():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET state='failed',attempts=attempts+1,"
+                              "updated_at=? WHERE kind='semantic'", (now,))
+
+        assert revive() == (1, 1)              # the legacy semantic job, once; QC stays capped
+        state, pl = _revival(db, "semantic")
+        assert state == "pending" and pl["auto_retry"] == cap + 1
+        assert pl["auto_retry_execution"] == "synthetic-generation-a"
         fail_again()
-        assert revive() == (0, 1)
-        generation[0] = "synthetic-generation-c"
-        assert revive() == (1, 0)
+        assert revive() == (0, 2)
+        generation[0] = "synthetic-generation-b"
+        assert revive() == (1, 1)
+        assert _revival(db, "semantic")[1]["auto_retry_execution"] == "synthetic-generation-b"
+        fail_again()
+        assert revive() == (0, 2)
+        assert db.db.execute("SELECT state FROM fetch_jobs WHERE job_id=?", (qc,)).fetchone()[0] == "failed"
     finally:
         db.close()

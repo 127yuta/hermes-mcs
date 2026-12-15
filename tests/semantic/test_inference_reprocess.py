@@ -2466,3 +2466,21 @@ def test_reprocess_cap_config_is_validated():
                        ('reprocess_daily_job_limit', 1.5)):
         _scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off', **{key: value}))
         assert f'config: semantic_{key}_invalid' in errors
+
+
+def test_reprocess_rebind_keeps_the_automatic_revival_count(store):
+    """A re-bind to a new execution generation is not a new source: the job
+    keeps its revival count, so a capped job gets only the one revival per
+    generation change that revive_failed grants."""
+    _save(store)
+    _wait_bulk(store)
+    job_id = _stale_contract(store, 1, auto_retry=drain.REVIVE_PER_INPUT,
+                             auto_retry_execution='e' * 64)
+    row = store.db.execute('SELECT * FROM fetch_jobs WHERE job_id=?', (job_id,)).fetchone()
+    report = semantic_reprocess.reprocess_job(store, _cfg(loop_mode='off'),
+                                              dict(row), deadline=time.monotonic() + 60)
+    assert report['status'] == 'repaired'
+    pl = json.loads(_job(store, 1)['payload'])
+    assert pl['execution_generation'] == _current_execution()
+    assert pl['auto_retry'] == drain.REVIVE_PER_INPUT
+    assert pl['auto_retry_execution'] == 'e' * 64
