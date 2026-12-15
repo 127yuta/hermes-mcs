@@ -185,7 +185,9 @@ class SlackCardAdapter:
         unverified and never affect bind or the other channels."""
         kinds = {}
         client = self.single_attempt()
-        for channel_id in sorted(routes.channel_ids(self._settings, "slack")):
+        extra = self._settings.get("diagnostic_channel_ids") or ()
+        diagnostic = {cid for cid in extra if isinstance(cid, str) and cid}
+        for channel_id in sorted(routes.channel_ids(self._settings, "slack") | diagnostic):
             kind = "unverified" if client is None else await conversation_kind(client, channel_id)
             kinds[channel_id] = kind
             if kind in ("public", "unverified"):

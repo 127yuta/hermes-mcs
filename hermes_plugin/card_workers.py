@@ -87,6 +87,12 @@ def _attach_published_routes(settings, transport, flags) -> bool:
     settings["route_epoch"] = routes.epoch_for_channel(settings, settings["channel_id"])
     if transport == "discord":
         settings["allowed_chat_ids"] = frozenset(settings.get("allowed_chat_ids") or ()) | channels
+    elif transport == "slack":
+        extra = flags.get("slack_diagnostic_channels")
+        if isinstance(extra, list):
+            settings["diagnostic_channel_ids"] = tuple(
+                cid for cid in extra if isinstance(cid, str) and cid and "\x00" not in cid
+            )
     return True
 
 

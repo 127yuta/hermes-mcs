@@ -926,6 +926,12 @@ def _token_text(value):
     return "不明" if value is None else f"{value:.0f}"
 
 
+def _unavailable_reason(value):
+    if isinstance(value, dict) and value.get("status") == "unavailable":
+        return value.get("reason") or "unavailable"
+    return None
+
+
 def main() -> int:
     from mcs_util import load_config
     days = 14
@@ -945,27 +951,31 @@ def main() -> int:
     if snap.get("status") == "unavailable":
         print(f"observation: unavailable ({snap['reason']})")
         return 2
-    j = snap["jobs"]
-    print(f"jobs: done={j.get('done',0)} pending={j.get('pending',0)} "
-          f"failed={j.get('failed',0)} "
-          f"(runnable: {snap['runnable_semantic_pending']}, "
-          f"unread: {snap['unread_semantic_pending']}, "
-          f"notify-eligible queued: {snap['eligible_pending']})")
-    print(f"audit history: {snap['audit_statuses'] or 'none yet'}")
-    if snap["repaired_audits"]:
+    j = snap.get("jobs")
+    j_reason = _unavailable_reason(j)
+    if j_reason is not None or not isinstance(j, dict):
+        print(f"jobs: unavailable ({j_reason or 'unavailable'})")
+    else:
+        print(f"jobs: done={j.get('done',0)} pending={j.get('pending',0)} "
+              f"failed={j.get('failed',0)} "
+              f"(runnable: {snap.get('runnable_semantic_pending')}, "
+              f"unread: {snap.get('unread_semantic_pending')}, "
+              f"notify-eligible queued: {snap.get('eligible_pending')})")
+    print(f"audit history: {snap.get('audit_statuses') or 'none yet'}")
+    if snap.get("repaired_audits"):
         print(f"repaired history: {snap['repaired_audits']}")
-    if snap["finding_codes"]:
+    if snap.get("finding_codes"):
         print(f"findings history: {snap['finding_codes']}")
-    quality = snap["current_quality"]
-    if quality["available"]:
+    quality = snap.get("current_quality") or {}
+    if quality.get("available"):
         print(f"current audit coverage: {quality['complete']}/{quality['denominator']} "
               f"complete, {quality['incomplete']} incomplete; "
               f"{quality['audit_statuses']}")
     else:
-        print(f"current audit coverage: unavailable ({quality['reason']})")
-    print(f"jev today: {snap['jev_requests_today']}/"
-          f"{snap['jev_daily_budget']} | "
-          f"legacy extraction predicate pending: {snap['extract_llm_left']} "
+        print(f"current audit coverage: unavailable ({quality.get('reason') or 'unavailable'})")
+    print(f"jev today: {snap.get('jev_requests_today')}/"
+          f"{snap.get('jev_daily_budget')} | "
+          f"legacy extraction predicate pending: {snap.get('extract_llm_left')} "
           "(admission/lease/retry not evaluated)")
     extract_quality = snap.get("extract_quality_observation") or {}
     if extract_quality.get("status") == "unavailable":
@@ -1007,31 +1017,49 @@ def main() -> int:
                   f"{_token_text((usage.get('input') or {}).get('median'))}/"
                   f"{_token_text((usage.get('output') or {}).get('median'))}/"
                   f"{_token_text((usage.get('total') or {}).get('median'))}")
-    effect = snap["jev_effect"]
-    print(f"jev last {effect['window_days']}d (requests: last {effect['requests_window_days']}d): "
-          f"requests={effect['requests_by_operation'] or 'none'} | "
-          f"primary={effect['primary_verdicts'] or 'none'} | "
-          f"extract_qc items={effect['extract_qc_items'] or 'none'} "
-          f"urgency(extracted>jev)={effect['extract_qc_urgency'] or 'none'} | "
-          f"patient quality={effect['patient_quality'] or 'none'}")
-    ages = snap["queue_ages_s"]
-    print("queue ages: " + ", ".join(
-        f"{k}={f'{v:.0f}s' if v is not None else 'unknown'}"
-        for k, v in ages.items()))
-    co = snap["cohorts"]
-    sched = snap["scheduler"]
-    print(f"cohorts pending: arrival={co['arrival']} "
-          f"backfill={co['backfill']} | "
-          f"selected arrival={sched['arrival_selected']} "
-          f"backfill={sched['backfill_selected']}")
-    r = snap["recent_drain"]
-    print(f"recent drains: {r['runs']} runs, "
-          f"done={r['done']} deferred={r['deferred']} "
-          f"failed={r['failed']} "
-          f"(llm_s={r['llm_s']}, llm_s_p90={r['llm_s_p90']}, "
-          f"jev_s={r['jev_s']})")
-    pipeline = snap["pipeline_progress"]
-    if pipeline["status"] == "recorded":
+    effect = snap.get("jev_effect")
+    effect_reason = _unavailable_reason(effect)
+    if effect_reason is not None or not isinstance(effect, dict):
+        print(f"jev last: unavailable ({effect_reason or 'unavailable'})")
+    else:
+        print(f"jev last {effect['window_days']}d (requests: last {effect['requests_window_days']}d): "
+              f"requests={effect['requests_by_operation'] or 'none'} | "
+              f"primary={effect['primary_verdicts'] or 'none'} | "
+              f"extract_qc items={effect['extract_qc_items'] or 'none'} "
+              f"urgency(extracted>jev)={effect['extract_qc_urgency'] or 'none'} | "
+              f"patient quality={effect['patient_quality'] or 'none'}")
+    ages = snap.get("queue_ages_s")
+    ages_reason = _unavailable_reason(ages)
+    if ages_reason is not None or not isinstance(ages, dict):
+        print(f"queue ages: unavailable ({ages_reason or 'unavailable'})")
+    else:
+        print("queue ages: " + ", ".join(
+            f"{k}={f'{v:.0f}s' if v is not None else 'unknown'}"
+            for k, v in ages.items()))
+    co = snap.get("cohorts")
+    sched = snap.get("scheduler")
+    co_reason = _unavailable_reason(co)
+    sched_reason = _unavailable_reason(sched)
+    if (co_reason is not None or sched_reason is not None
+            or not isinstance(co, dict) or not isinstance(sched, dict)):
+        print(f"cohorts pending: unavailable ({co_reason or sched_reason or 'unavailable'})")
+    else:
+        print(f"cohorts pending: arrival={co['arrival']} "
+              f"backfill={co['backfill']} | "
+              f"selected arrival={sched['arrival_selected']} "
+              f"backfill={sched['backfill_selected']}")
+    r = snap.get("recent_drain")
+    r_reason = _unavailable_reason(r)
+    if r_reason is not None or not isinstance(r, dict):
+        print(f"recent drains: unavailable ({r_reason or 'unavailable'})")
+    else:
+        print(f"recent drains: {r['runs']} runs, "
+              f"done={r['done']} deferred={r['deferred']} "
+              f"failed={r['failed']} "
+              f"(llm_s={r['llm_s']}, llm_s_p90={r['llm_s_p90']}, "
+              f"jev_s={r['jev_s']})")
+    pipeline = snap.get("pipeline_progress") or {}
+    if pipeline.get("status") == "recorded":
         scheduled_at = pipeline["last_scheduler_at"]
         scheduled = (time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(scheduled_at))
                      if scheduled_at is not None else "未確認")
@@ -1058,10 +1086,14 @@ def main() -> int:
                   f"最終完了 {completed} | 最古待機 {waiting} | "
                   f"取得時刻が確認できる待ちの最古 {acquired}（取得時刻不明{slot['acquisition_time_unknown']}件）")
     else:
-        print(f"工程別の進捗: 未確認（{progress_reason_label(pipeline['reason'])}）")
-    collection = snap["collection_progress"]
-    print(f"履歴収集: 記録上の遅延{collection['lagging']}件 / {collection['rooms']}室 "
-          f"（理由内訳: {collection['by_reason']}）")
+        print(f"工程別の進捗: 未確認（{progress_reason_label(pipeline.get('reason'))}）")
+    collection = snap.get("collection_progress")
+    collection_reason = _unavailable_reason(collection)
+    if collection_reason is not None or not isinstance(collection, dict):
+        print(f"履歴収集: 未確認（{collection_reason or 'unavailable'}）")
+    else:
+        print(f"履歴収集: 記録上の遅延{collection['lagging']}件 / {collection['rooms']}室 "
+              f"（理由内訳: {collection['by_reason']}）")
     # a partial snapshot printed its parts but is not a complete observation
     return 2 if _incomplete(snap) else 0
 

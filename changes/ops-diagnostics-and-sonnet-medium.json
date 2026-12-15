@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "Anthropic に sonnet-medium を追加し、運用診断の欠損・クラッシュを修正",
+  "summary": "Anthropic の用途別 profile に sonnet-medium（claude-sonnet-5-5・推論 medium）を追加し、品質修復などを high から medium へ下げられるようにしました。あわせて、semantic_observe.py が部分観測時に KeyError で終了する問題、Slack の運用通知・まとめ配信チャンネルの種別が診断記録に残らない問題、および利用先対話画面の旧仕様案内文を修正しました。",
+  "upgrade": "Anthropic の既定 profile は変わりません（必要な用途だけ cloud-llm providers --anthropic-quality-repair-profile sonnet-medium 等で変更できます）。Slack の非ルート通知チャンネルの種別記録は、更新後にフラグ公開と gateway 再起動が行われたタイミングから反映されます。意味解析の候補指紋の対象ファイル（anthropic_client）を変えるため、候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "Anthropic の PROFILE_DEFINITIONS に sonnet-medium（claude-sonnet-5-5、推論 medium、タイムアウト 600 秒）を追加。",
+    "semantic_observe.py のテキスト表示で jev_effect や queue_ages_s 等が unavailable のときにクラッシュせず未確認表示と終了コード 2 を返すよう修正。",
+    "chat_destination.configured_channels で設定上の Slack チャンネル集合を共通化し、flags/notify.json 経由で gateway が notify_system_target や periodic_summary.target の種別も channel_kinds.json へ記録するよう改善（カード配信ルートは広げない）。",
+    "cloud_provider_cli.py の利用先対話案内文を、現行の provider=auto による複数 API 振り分け・引き継ぎ仕様へ更新。"
+  ],
+  "refs": [
+    "mcs/llm/providers/anthropic_client.py",
+    "mcs/ops/semantic_observe.py",
+    "mcs/core/chat_destination.py",
+    "mcs/ops/setup/setup_check_warnings.py",
+    "mcs/notify/notify_spool.py",
+    "hermes_plugin/card_workers.py",
+    "adapters/slack/delivery.py",
+    "mcs/ops/diagnostics/cloud_provider_cli.py",
+    "docs/guides/CLOUD_LLM.md"
+  ]
+}

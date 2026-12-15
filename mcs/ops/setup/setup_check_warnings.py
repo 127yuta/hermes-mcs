@@ -146,20 +146,7 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
     if not isinstance(cfg, dict):
         return []
     import chat_destination
-    import summary_schedule
-    expected, patient_bearing = set(), set()
-    for value, bearing in ((cfg.get("notify_target"), True),
-                           (cfg.get("notify_system_target"), False),
-                           (summary_schedule.configured_target(cfg), True)):
-        key = chat_destination.target_identity(value)
-        if key is not None and key[0] == "slack":
-            expected.add(key[1])
-            if bearing:
-                patient_bearing.add(key[1])
-    for key in chat_destination.route_identities(cfg.get("notify")):
-        if key is not None and key[0] == "slack":
-            expected.add(key[1])
-            patient_bearing.add(key[1])
+    expected, patient_bearing = chat_destination.configured_channels(cfg, "slack")
     if not expected:
         return []
     path = os.path.join(home, "data", "slack_state", "channel_kinds.json")
