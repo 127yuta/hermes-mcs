@@ -1,8 +1,9 @@
-"""Synthetic contracts for the opt-in macOS transport. No Tailscale, DNS, live interfaces or staff data."""
+"""Synthetic contracts for the opt-in macOS transport. No Tailscale, DNS, non-loopback traffic or staff data."""
 from dataclasses import replace
 from email.message import Message
 import json
 import socket
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -164,8 +165,15 @@ def test_setup_tls_probe_requires_the_actual_bound_listeners_and_never_supplies_
         s = tls.Listener.__new__(tls.Listener)
         s.gateway = gateway
         s.address_family = socket.AF_INET6 if ":" in ip else socket.AF_INET
-        s.socket = SimpleNamespace(getsockname=lambda: (ip, port),
-                                   getsockopt=lambda level, opt: int(active) if level == socket.SOL_SOCKET else interface)
+
+        def option(level, opt, *size):
+            if level == socket.IPPROTO_TCP:
+                assert opt == 0x106 and size == (256,)
+                return bytes([int(active)]) + bytes(111)
+            assert (level, opt) == tls.BOUND_IF[s.address_family]
+            return interface
+
+        s.socket = SimpleNamespace(getsockname=lambda: (ip, port), getsockopt=option)
         return s
 
     for pair in ((), (listener(V4),), (listener(V4), listener("::")), (listener(V4), listener(V6, active=False)),
@@ -173,9 +181,40 @@ def test_setup_tls_probe_requires_the_actual_bound_listeners_and_never_supplies_
         gateway.listeners = pair
         gateway.probe(raw, "")
         assert not sent
+    unavailable = listener(V4)
+    unavailable.socket.getsockopt = lambda *_: b""
+    assert not unavailable.listening(V4)
+
+    def refused(*args):
+        raise OSError()
+
+    unavailable.socket.getsockopt = refused
+    assert not unavailable.listening(V4)
     gateway.listeners = (listener(V4), listener(V6))
     gateway.probe(raw, "")
     assert sent == [(stream, "", server)]
     gateway.stopped.set()
     gateway.probe(raw, "")
     assert len(sent) == 1
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="XNU TCP_CONNECTION_INFO is a macOS socket API")
+@pytest.mark.parametrize("family,ip", [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")])
+def test_macos_listener_state_before_and_after_listen(monkeypatch, family, ip):
+    # Exercise the kernel ABI on a local ephemeral socket; no tunnel or Tailscale installation is needed.
+    index = socket.if_nametoindex("lo0")
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(*tls.BOUND_IF[family], index)
+        sock.bind((ip, 0))
+        monkeypatch.setattr(tls, "PORT", sock.getsockname()[1])
+        server = tls.Listener.__new__(tls.Listener)
+        server.gateway = SimpleNamespace(local=replace(LOCAL, interface=index))
+        server.address_family, server.socket = family, sock
+        assert not server.listening(ip)
+        sock.listen(1)
+        assert server.listening(ip)
+        assert not server.listening(V4)
+        server.gateway.local = replace(LOCAL, interface=index + 1)
+        assert not server.listening(ip)
+        server.gateway.local = replace(LOCAL, interface=index)
+    assert not server.listening(ip)

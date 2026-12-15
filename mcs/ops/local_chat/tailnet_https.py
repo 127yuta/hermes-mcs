@@ -20,6 +20,10 @@ BOUND_IF = {
     socket.AF_INET: (socket.IPPROTO_IP, getattr(socket, "IP_BOUND_IF", 25)),
     socket.AF_INET6: (socket.IPPROTO_IPV6, getattr(socket, "IPV6_BOUND_IF", 125)),
 }
+# macOS exposes SO_ACCEPTCONN but returns ENOPROTOOPT for it. In the public XNU tcp.h
+# tcp_connection_info begins with the single-byte tcpi_state; tcp_fsm.h defines TCPS_LISTEN.
+TCP_CONNECTION_INFO = getattr(socket, "TCP_CONNECTION_INFO", 0x106)
+TCPS_LISTEN = 1
 DAY = 86400
 
 
@@ -177,9 +181,12 @@ class Listener(socketserver.ThreadingTCPServer):
 
     def listening(self, ip):
         """Check the bound descriptor itself, including the interface inherited by accepted sockets."""
-        return (self.socket.getsockname()[:2] == (ip, PORT)
-                and self.socket.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1
-                and self.socket.getsockopt(*BOUND_IF[self.address_family]) == self.gateway.local.interface)
+        try:
+            state = self.socket.getsockopt(socket.IPPROTO_TCP, TCP_CONNECTION_INFO, 256)
+            return (state[:1] == bytes([TCPS_LISTEN]) and self.socket.getsockname()[:2] == (ip, PORT)
+                    and self.socket.getsockopt(*BOUND_IF[self.address_family]) == self.gateway.local.interface)
+        except OSError:
+            return False
 
     def process_request(self, request, client_address):
         if not self.gateway.capacity.acquire(blocking=False):
