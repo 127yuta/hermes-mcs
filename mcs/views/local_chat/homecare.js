@@ -1879,7 +1879,7 @@ async function signOut(event) {
   if (button.disabled || !hc.user) return;
   const proceed = await reviewAction({title: "このブラウザからサインアウトしますか",
     fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
-    description: "次回の利用には新しい登録リンクか登録コードが必要です。", accept: "サインアウト"});
+    description: "ほかの端末では引き続き使えます。このブラウザで再び開くには、新しい登録コードが必要です。", accept: "サインアウト"});
   if (!proceed || button.disabled) return;
   button.disabled = true;
   try {

@@ -33,7 +33,7 @@ preview.image = code;
 preview.imageScaling = $.NSImageScaleNone;
 const box = $.NSAlert.alloc.init;
 box.messageText = "iPhoneを登録";
-box.informativeText = "このMacと同じアカウントでTailscaleに接続し、カメラで読み取ってください。\n30分以内に1回だけ使えます。登録したら閉じてください。";
+box.informativeText = "このMacと同じアカウントでTailscaleに接続し、カメラで読み取ってください。\n登録済みの職員は氏名を空欄にして「登録して開く」を押します。\n30分以内に1回だけ使えます。登録したら閉じてください。";
 box.accessoryView = preview;
 box.addButtonWithTitle("閉じる");
 box.window.sharingType = $.NSWindowSharingNone;

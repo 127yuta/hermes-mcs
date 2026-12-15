@@ -510,6 +510,7 @@ def command(args, *, services) -> int:
         print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧できます。")
         print("iPhoneで開くには、このMacで mcs setup remote-enroll --me --qr を実行します。")
         print("ほかのMacは mcs setup remote-enroll --me で、端末ごとの登録リンクを発行します。")
+        print("同じ職員で複数の端末を使えます。1台目の登録後に、端末・ブラウザごとに新しいコードを発行してください。")
         print("このMacで開くには mcs setup remote-enroll --me --open を実行してください。")
         return 0
     if viewer:
@@ -613,6 +614,8 @@ def enroll_command(args) -> int:
         if db is not None:
             db.close()
     print("登録リンクは発行から30分以内に1回だけ使えます。コードやリンクは共有しないでください。", flush=True)
+    if personal:
+        print("最初の管理者だけ氏名を入力します。端末を追加するときは氏名を空欄にして「登録して開く」を押してください。")
     if host:
         marker = "#" if personal else "?"
         address = f"{_bookmark(host, direct)}enroll{marker}t={token}"
@@ -624,6 +627,8 @@ def enroll_command(args) -> int:
                   "登録に進めなかった場合は、このMacのターミナルから改めて実行してください。")
             return 1
         print(f"URL: {address}")
+    if personal:
+        print("固定URLから登録するときは、下のトークンを「登録コード」に入力してください。")
     print(f"トークン: {token}")
     return 0
 
@@ -647,7 +652,7 @@ def add_parser(sub, services) -> None:
                        help="常駐画面で職員が使う登録リンク（単回・30分）を発行します")
     group = e.add_mutually_exclusive_group(required=True)
     group.add_argument("--me", action="store_true",
-                       help="個人用の画面でこのMacと同じアカウントの端末を登録します")
+                       help="このMacと同じTailscaleアカウントの端末を登録します。2台目以降も同じ職員で使えます")
     group.add_argument("--first-admin", action="store_true",
                        help="職員がまだいない台帳で最初の管理者を登録するリンクを発行します")
     group.add_argument("--staff-id", type=int, help="登録済み職員へログイン用のリンクを発行します")

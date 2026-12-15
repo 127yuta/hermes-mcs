@@ -473,10 +473,17 @@ def test_personal_registration_binds_first_and_next_devices_to_the_local_account
         token = remote._viewer_enrollment(db, "staff@example.invalid")
         with pytest.raises(ValueError, match="enrollment_login_mismatch"):
             homecare_sessions.redeem(db, token, "outsider@example.invalid", registry=registry, name="合成")
-        _, first = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry, name="合成")
+        one, first = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry, name="合成")
         token = remote._viewer_enrollment(db, "staff@example.invalid")
-        _, second = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry)
-        assert first["staff_id"] == second["staff_id"]
+        two, second = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry)
+        assert one != two and first["staff_id"] == second["staff_id"]
+        with pytest.raises(ValueError, match="enrollment_invalid"):
+            homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry)
+        assert homecare_sessions.resolve(db, one, "staff@example.invalid") == first
+        assert homecare_sessions.resolve(db, two, "staff@example.invalid") == second
+        assert homecare_sessions.revoke_session(db, two, staff_id=second["staff_id"])
+        assert homecare_sessions.resolve(db, two, "staff@example.invalid") is None
+        assert homecare_sessions.resolve(db, one, "staff@example.invalid") == first
         with pytest.raises(ValueError, match="enrollment_login_mismatch"):
             remote._viewer_enrollment(db, "other@example.invalid")
     finally:

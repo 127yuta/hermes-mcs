@@ -34,20 +34,21 @@ details p+p { margin-top: .7rem; }
 </header>
 <main>
   <h1>このブラウザを登録</h1>
-  <p>自分のTailscaleアカウントで接続し、職員用の登録コードを入力してください。</p>
+  <p>Tailscaleに接続し、このブラウザ用の登録コードを入力してください。</p>
   <form id="f" autocomplete="off">
     <label for="t">登録コード</label>
     <p id="ttl">発行から30分以内に、1回だけ使えます。</p>
     <input id="t" required type="password" aria-describedby="ttl" autocomplete="off" autocapitalize="none" spellcheck="false">
     <label for="n">氏名（初回の管理者だけ）</label>
-    <p id="usage">職員として登録済みの方は空欄のまま進めます。</p>
+    <p id="usage">2台目以降は空欄のまま進めます。</p>
     <input id="n" maxlength="60" aria-describedby="usage" autocomplete="off">
     <p id="m" role="alert" tabindex="-1"></p>
     <button type="submit" id="submit">登録して開く</button>
   </form>
   <details>
-    <summary>コードがないとき</summary>
-    <p>管理者にこの端末用の登録リンクを依頼してください。別の端末やブラウザには、それぞれ新しいリンクが必要です。</p>
+    <summary>端末の追加・コードの再発行</summary>
+    <p>同じ職員で複数の端末を使えます。登録済みの端末と同じTailscaleアカウントで接続し、管理者に新しい登録リンクを依頼してください。</p>
+    <p>端末やブラウザごとに登録が必要です。ここで登録しても、ほかの端末はサインアウトされません。</p>
     <p>ブックマークには登録後の固定URLを使います。登録リンクとコードは他の人に渡さないでください。</p>
   </details>
 </main>
