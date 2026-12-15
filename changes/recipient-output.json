@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "予定表を発行する前に、相手と掲載内容を確認できます",
+  "summary": "出力・実績で月と相手を選び、印刷内容を確認してから発行できます。渡した記録は発行と分けて保存し、誤記は履歴から打ち消せます。月の実績は患者別に確認できます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "患者・家族、施設、関係する事業所の予定表を選べます。患者を絞り込んだときは、その範囲の患者だけを候補にします。事業所向けには、まだ始まっていない関係や開始前の訪問を含めず、同じ訪問の重複を除きます。",
+    "「掲示」での記録を修正しました。発行・受け渡し・月の確認で、確認後に内容が変わった場合は最新の記録を読み直すよう案内します。発行は印刷前に記録し、自動送信しません。",
+    "月の実績では中止した予定を重複の候補から除き、患者別に日付・時刻・担当・状態を表示します。請求や算定の可否は判定しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/monthly_outputs.js",
+    "mcs/views/local_chat/recipient_output.js",
+    "mcs/homecare/core/homecare_recipient_schedules.py",
+    "mcs/homecare/core/homecare_monthly.py",
+    "tests/homecare/test_recipient_schedules.py"
+  ]
+}

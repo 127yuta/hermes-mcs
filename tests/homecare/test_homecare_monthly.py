@@ -26,6 +26,35 @@ def _month():
     return homecare_visits.site_today()[:7]
 
 
+def test_monthly_confirmation_detects_changes_and_excludes_cancellations_from_overlap(world):
+    import homecare_api
+
+    db, actor, pid = world
+    day = homecare_visits.site_today()
+    base = {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day, "status": "planned"}
+    first = homecare_visits.create(db, REGISTRY, {**base, "start_time": "09:00"}, actor=actor)
+    homecare_visits.update(db, REGISTRY, first["visit_id"], {"status": "cancelled"},
+                           expected_version=first["version"], actor=actor)
+    second = homecare_visits.create(db, REGISTRY, {**base, "start_time": "13:00"}, actor=actor)
+    initial = monthly.review(db, REGISTRY, day[:7])
+    assert not any(row["code"] == "same_day_overlap" for row in initial["anomalies"])
+    homecare_visits.update(db, REGISTRY, second["visit_id"], {"status": "done"},
+                           expected_version=second["version"], actor=actor)
+
+    def save(view):
+        body = {"actor": actor, "month": day[:7], "hash": view["hash"], "expected_preview": view["revision"]}
+        return homecare_api.write(db, "monthly-review.mark", body, registry=REGISTRY, allowed=None, mcs_patients=list)
+
+    with pytest.raises(homecare_store.Conflict):
+        save(initial)
+    assert not db.execute("SELECT 1 FROM monthly_review_marks").fetchone()
+    current = monthly.review(db, REGISTRY, day[:7])
+    assert save(current)["done"]
+    with pytest.raises(homecare_store.Conflict):
+        save(current)
+    assert monthly.review(db, REGISTRY, day[:7])["reviewed"]
+
+
 def test_review_counts_and_anomalies(world):
     db, actor, pid = world
     month = _month()

@@ -1,0 +1,162 @@
+"use strict";
+// The month is the common boundary for actual visits, schedules and delivery evidence.
+const OUTPUT_RECIPIENTS = {patient: "患者・家族", facility: "施設", organization: "関係する事業所"};
+const HAND_METHODS = {hand: "手渡し", mail: "郵送", fax: "FAX", phone: "電話", board: "掲示"};
+const MONTH_FLAGS = {still_planned: "日付を過ぎても予定のまま", unassigned: "担当なし", same_day_overlap: "同じ日に同じ種類の訪問が複数"};
+const monthLabel = month => `${Number(month.slice(0, 4))}年${Number(month.slice(5))}月`;
+
+function outputPeriod(month, change) {
+  const step = delta => monthDates(month + "-01", delta).start.slice(0, 7);
+  const pick = el("input", null, "", {type: "month", value: month, required: true, min: "0001-01", max: "9999-11",
+    pattern: "[0-9]{4}-(0[1-9]|1[0-2])", placeholder: "年-月", "aria-label": "対象月"});
+  const move = (name, delta) => el("button", name, "button", {type: "button", onclick: () => change(step(delta)),
+    disabled: delta === 1 ? month === "9999-11" : month === "0001-01"});
+  const now = el("button", "今月", "button", {type: "button", disabled: month === siteToday().slice(0, 7),
+    onclick: () => change(siteToday().slice(0, 7))});
+  pick.onchange = () => {
+    const next = pick.value;
+    pick.value = month;
+    if (next !== month && /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(next) && next >= "0001-01" && next <= "9999-11") change(next);
+  };
+  return el("div", null, "output-period", move("前月", -1), pick, move("翌月", 1), now);
+}
+
+function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section = hc.outputSection || "", recipient} = {}) {
+  const current = hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("出力・実績", "月の訪問を確認し、相手別の予定表と渡した記録を管理する");
+  hc.outputMonth = month;
+  const page = el("div", null, "monthly-office"), scoped = hc.scope !== "all";
+  const move = next => leaveEditors(page, () => showOutputs({month: next, section: hc.outputSection})).catch(fail);
+  page.append(outputPeriod(month, move));
+  const panels = new Map();
+  const schedule = target => showOutputs({month, section: "schedule", recipient: target});
+  if (!scoped) panels.set("review", ["月の実績", reload => {
+    hc.outputSection = "review"; return monthReview(month, reload);
+  }]);
+  panels.set("schedule", ["予定表と記録", () => {
+    const initial = recipient;
+    recipient = null;
+    hc.outputSection = "schedule"; return recipientPicker(month, initial, schedule);
+  }]);
+  if (!scoped) panels.set("changed", ["変更一覧", reload => {
+    hc.outputSection = "changed"; return changedSchedules(month, schedule, reload);
+  }]);
+  hcMain(officePage("outputs", page));
+  if (scoped) {
+    page.append(el("div", null, "monthly-scope", el("p", `${scopeLabel()}の患者向け予定表です。月の実績・施設・事業所・変更一覧は全体で確認できます。`, "hc-quiet"),
+      el("button", "全体に切り替える", "text-button", {type: "button", onclick: async () => {
+        if (await applyScope("all") && current()) return setScreen("office", {section: "outputs"});
+      }})));
+  }
+  recordTasks(page, "出力と実績", "monthly", panels, section, key => showOutputs({month, section: key}));
+}
+
+// The counters never truncate the result. More rows are inserted next to the button, in keyboard order.
+function outputList(items, draw, empty, unit = "件") {
+  const list = el("div", null, "output-list");
+  if (!items.length) {list.append(el("p", empty, "hc-quiet")); return list;}
+  const more = el("button", null, "text-button output-more", {type: "button"});
+  let position = 0;
+  const append = () => {
+    const rows = items.slice(position, position + 20).map(draw);
+    const advanced = position !== 0;
+    position += rows.length;
+    more.before(...rows);
+    more.hidden = position >= items.length;
+    more.textContent = `続きを表示（残り${items.length - position}${unit}）`;
+    if (advanced) (rows[0].querySelector("button,summary") || rows[0]).focus();
+  };
+  list.append(more);
+  more.onclick = append; append();
+  return list;
+}
+
+function monthlyPatient(row, flags) {
+  const tagged = row.visits.filter(visit => flags.has(visit.visit_id));
+  const summary = el("summary", null, "month-person-head",
+    el("span", null, "", el("b", row.name), el("small", `台帳ID ${row.patient_id}`)),
+    el("span", `実施 ${row.done}　予定 ${row.planned}　中止 ${row.cancelled}`, "hc-quiet"));
+  if (tagged.length) summary.append(chip(`要確認 ${tagged.length}件`, "warn"));
+  const details = el("details", null, "month-person", summary);
+  details.ontoggle = () => {
+    if (!details.open || details.querySelector(".month-visit")) return;
+    for (const visit of row.visits) {
+      const badge = {done: ["実施", "done"], planned: ["予定", "planned"], cancelled: ["中止", "muted"]}[visit.status];
+      const who = visit.staff_id ? `${visit.staff}（職員ID ${visit.staff_id}）` : "担当未定";
+      const link = el("button", "この日の訪問", "text-button", {type: "button"});
+      link.onclick = () => setScreen("visits", {date: visit.date});
+      const line = el("div", null, "month-visit",
+        el("div", null, "hc-inline", el("b", `${dayLabel(visit.date)} ${visit.start_time || "時刻未定"}`), chip(...badge)),
+        el("p", `${visit.kind} ・ ${who}`, "hc-quiet"));
+      for (const flag of flags.get(visit.visit_id) || []) line.append(el("p", MONTH_FLAGS[flag] || "内容を確認してください。", "hc-caution"));
+      line.append(link);
+      details.append(line);
+    }
+  };
+  return details;
+}
+
+function monthlyChecks(report) {
+  const flags = new Map();
+  for (const item of report.anomalies) {
+    if (!flags.has(item.visit_id)) flags.set(item.visit_id, []);
+    flags.get(item.visit_id).push(item.code);
+  }
+  const filter = pickList([["", "すべての患者"], ["any", "確認項目がある患者"], ...Object.entries(MONTH_FLAGS)]);
+  filter.setAttribute("aria-label", "確認項目で絞り込み");
+  const search = el("input", null, "", {type: "search", "aria-label": "月の実績の患者名・台帳ID", placeholder: "患者名・台帳ID"});
+  const list = el("div"), count = el("p", "", "hc-quiet", {role: "status"});
+  const needsCheck = patient => patient.visits.some(v => flags.has(v.visit_id));
+  const patients = [...report.patients].sort((a, b) => Number(needsCheck(b)) - Number(needsCheck(a)));
+  const change = () => {
+    const key = directoryKey(search.value);
+    const matches = patients.filter(r => (!key || directoryKey(r.name).includes(key) || String(r.patient_id) === key) &&
+      (!filter.value || (filter.value === "any" ? needsCheck(r) : r.visits.some(v => flags.get(v.visit_id)?.includes(filter.value)))));
+    count.textContent = `${matches.length}人 / 全${patients.length}人　確認項目のある患者から表示`;
+    list.replaceChildren(outputList(matches, row => monthlyPatient(row, flags), "条件に合う患者はいません。", "人"));
+  };
+  filter.onchange = search.oninput = change;
+  change();
+  return el("section", null, "month-people", el("h3", `患者ごとの実績　${flags.size}件の訪問に確認項目`),
+    el("div", null, "output-filters", search, filter), count, list);
+}
+
+function monthReview(month, reload) {
+  const box = el("div", null, "month-review", el("p", "月の実績を読み込んでいます…", "hc-quiet", {role: "status"}));
+  const load = async () => {
+    try {
+      const {review} = await api("hc/monthly-review", {month});
+      if (!box.isConnected) return;
+      if (!review || review.month !== month || !review.revision || !review.hash) throw new Error();
+      const sum = key => review.patients.reduce((n, row) => n + row[key], 0);
+      const total = `実施 ${sum("done")}件・予定 ${sum("planned")}件・中止 ${sum("cancelled")}件`;
+      const status = review.reviewed ? "訪問の記録を確認済み" : review.changed_since_review ? "確認後に訪問の記録が変わりました" : "未確認";
+      const split = review.ledger_split;
+      const heading = el("div", null, "output-heading", el("h2", `${monthLabel(month)}の実績`), chip(status, review.reviewed ? "done" : "warn"));
+      const facts = el("p", total, "output-totals");
+      box.replaceChildren(heading, facts);
+      if (review.last_review_at) box.append(el("p", `前回の確認　${postTime(review.last_review_at)}`, "hc-quiet"));
+      if (!review.patients.length) {
+        box.append(el("p", "この月に訪問の登録はありません。", "state-note"));
+      } else {
+        const detail = el("details", null, "output-breakdown", el("summary", "実施した訪問の内訳"));
+        const rows = [["台帳の区分", `個人宅 ${split.home}件・施設 ${split.facility}件`],
+          ...Object.entries(review.tallies.by_kind).map(([label, n]) => [label, observedCount(n)])];
+        detail.append(kv(rows));
+        for (const [date, n] of Object.entries(review.tallies.by_week)) detail.append(el("p", `${dayLabel(date)}からの週　${n}件`, "hc-quiet"));
+        box.append(detail, monthlyChecks(review));
+      }
+      const action = recordActions("月の実績の確認", reload);
+      const mark = el("button", "月全体の内容を確認", "button", {type: "button"});
+      mark.onclick = () => action.submit({op: "monthly-review.mark", body: {month, hash: review.hash, expected_preview: review.revision},
+        review: {title: "この月の確認を記録しますか", fields: [["対象月", monthLabel(month)], ["対象", `事業所全体・${review.patients.length}人`],
+          ["訪問", total], ["確認項目", observedCount(review.anomalies.length)]],
+        description: "絞り込みにかかわらず、この月の訪問全体に確認記録が残ります。予定や請求の内容は変わりません。", accept: "確認を記録"},
+        saved: `${monthLabel(month)}の実績を確認した記録を残しました。`});
+      action.controls.append(mark);
+      if (!review.reviewed) box.append(action.box);
+    } catch (error) {if (box.isConnected) box.replaceChildren(readProblem("月の実績を読み込めませんでした。", error, load));}
+  };
+  load();
+  return box;
+}

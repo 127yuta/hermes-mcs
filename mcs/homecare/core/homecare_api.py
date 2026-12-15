@@ -119,6 +119,10 @@ def _read_recipient_schedule(db, params, ctx):
     month = params.get("month") or ""
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
         raise ValueError("bad_request")
+    if params.get("preview") == "1":
+        scope, actor = _ledger_scope(params)
+        return homecare_recipient_schedules.preview(db, ctx.registry, recipient_type, _id(params.get("recipient_id")),
+                                                   month, scope=scope, actor=actor)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
                                                           _id(params.get("recipient_id")), month)}
 
@@ -886,18 +890,24 @@ def _write_patient_organization_end(db, body, op, ctx):
 def _write_monthly_review_mark(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        homecare_monthly.mark_reviewed(db, body.get("month") or "", body.get("hash") or "", actor=actor)
+        month = body.get("month") or ""
+        review = homecare_monthly.review(db, ctx.registry, month)
+        if body.get("hash") != review["hash"] or body.get("expected_preview", review["revision"]) != review["revision"]:
+            raise homecare_store.Conflict("version_conflict")
+        homecare_monthly.mark_reviewed(db, month, review["hash"], actor=actor)
     return {"done": True}
 
 
 def _write_handover_record(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor)}
+    return {"record": homecare_handovers.record(db, ctx.registry, body.get("values"), actor=actor,
+                                                expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_handover_reverse(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor, registry=ctx.registry,
+                                                 expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_recipient_schedule_issue(db, body, op, ctx):
@@ -907,7 +917,8 @@ def _write_recipient_schedule_issue(db, body, op, ctx):
     if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
         raise ValueError("bad_request")
     return {"issued": homecare_recipient_schedules.issue(
-        db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor)}
+        db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor,
+        expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
 
 
 def _write_check_decision(db, body, op, ctx):

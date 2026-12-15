@@ -227,12 +227,15 @@ def mcs_subject(method, route, query, body, result):
     return None
 
 
-_PROPOSAL_FIELDS = frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"})
+_READ_FIELDS = {
+    "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
+    "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
+}
 
 
 def _read_params(route, query):
-    """A scoped visit plan includes the departure time, patient scope and acting staff."""
-    fields = _PROPOSAL_FIELDS if route == "visit-proposal" else None
+    """A scoped preview includes the patient filter and acting staff in addition to the selected record."""
+    fields = _READ_FIELDS.get(route)
     params = parse_qs(query, keep_blank_values=True, max_num_fields=len(fields) if fields else 5)
     if fields and not fields.issuperset(params):
         raise ValueError("bad_arguments")
