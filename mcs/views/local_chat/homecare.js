@@ -29,7 +29,7 @@ const STAFF_FORM = [
 const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
-  not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
+  not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
@@ -172,6 +172,7 @@ function recordActions(label, reload) {
     try {
       let request = decision;
       if (typeof decision === "function") {
+        controls.inert = true;
         message.textContent = "最新の記録を確認しています…";
         try {
           request = await decision();
@@ -179,6 +180,7 @@ function recordActions(label, reload) {
           if (box.isConnected) message.textContent = "最新の記録を確認できませんでした。変更はありません。もう一度お試しください。";
           return;
         }
+        controls.inert = false;
         if (!box.isConnected || actor !== hc.actor) return;
         message.textContent = request.notice || "";
         if (request.notice) {
@@ -196,7 +198,8 @@ function recordActions(label, reload) {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true});
       } catch (error) {
         if (!box.isConnected || actor !== hc.actor) return;
-        const stale = ["version_conflict", "round_not_planned", "not_found", "allergy_rows_exist", "batch_stale",
+        const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
+          "round_not_planned", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
@@ -212,6 +215,7 @@ function recordActions(label, reload) {
         await onResult(data);
         return;
       }
+      request.clearDraft?.();
       const note = warning?.(data);
       if (note) {
         message.textContent = `保存しました。${note}`;
@@ -221,6 +225,7 @@ function recordActions(label, reload) {
       showNotice(saved, "done");
       await refreshAfterWrite(reload);
     } finally {
+      controls.inert = false;
       busy = false;
       if (box.isConnected && actor !== hc.actor) {
         message.textContent = controls.disabled ? "操作者が変わりました。最新の記録を読み直して結果を確認してください。" :
@@ -329,7 +334,7 @@ async function loadStaff() {
   try {hc.identityCandidates = (await api("hc/identity-candidates")).items;} catch {hc.identityCandidates = [];}
   const select = $("hc-actor"); select.replaceChildren(el("option", "操作者を選択"));
   select.firstChild.value = "";
-  for (const person of hc.staff.filter(s => s.active)) {const option = el("option", person.name); option.value = String(person.staff_id); select.append(option);}
+  for (const person of hc.staff.filter(s => s.active)) {const option = el("option", staffOptionLabel(person)); option.value = String(person.staff_id); select.append(option);}
   if (hc.actor && hc.staff.some(s => s.staff_id === hc.actor && s.active)) select.value = String(hc.actor); else hc.actor = null;
   if (hc.resident) {
     // On the tailnet the server knows who is writing from the Tailscale login; the choice is shown, not made.
@@ -753,7 +758,7 @@ async function showUrgentStaffing() {
   lines.push(el("p", "直線の距離による並びです。道の時間ではありません。確かめてから、人が「予定にする」を押したときだけ書き込まれます。", "hc-quiet"));
   const propDay = el("input"); propDay.type = "date"; propDay.value = siteToday();
   const propStaff = el("select");
-  for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); propStaff.append(node);}
+  for (const person of hc.staff.filter(s => s.active)) {const node = el("option", staffOptionLabel(person)); node.value = String(person.staff_id); propStaff.append(node);}
   const propKind = el("select");
   for (const [code, label] of Object.entries(hc.meta.visit_kinds || {})) {const node = el("option", label); node.value = code; propKind.append(node);}
   const patientPicker = el("select");
@@ -770,7 +775,7 @@ async function showUrgentStaffing() {
     }));
   };
   api("hc/patients", {}).then(data => {
-    for (const entry of data.items || []) patientPicker.append(el("option", entry.name, null, {value: entry.patient_id}));
+    for (const entry of data.items || []) patientPicker.append(el("option", patientRef(entry)[1], null, {value: entry.patient_id}));
   }).catch(() => {});
   patientPicker.onchange = () => {
     const id = parseInt(patientPicker.value, 10);
@@ -1587,7 +1592,7 @@ function sheetView(data, current) {
   for (const visit of data.recent_visits) visits.push(visitItem(visit));
   if (!data.recent_visits.length) visits.push(el("p", "実施の記録はまだありません。", "hc-quiet"));
   grid.append(card("訪問", visits));
-  grid.append(card("ケアチーム", [data.team.length ? kv(data.team.map(member => [roleLabel(member.role), member.staff_name])) : el("p", "担当者はまだ登録されていません。", "hc-quiet")]));
+  grid.append(card("ケアチーム", [data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)])) : el("p", "担当者はまだ登録されていません。", "hc-quiet")]));
   grid.append(filesCard(data.patient.patient_id, data.files, current));
   grid.append(historyCard(data.patient.patient_id, current));
   for (const [name, part] of Object.entries(data.modules)) if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part));
@@ -1756,24 +1761,14 @@ function registerView(patientId, data, current) {
     if (!current()) return;
     await loadHcPatients();
     if (current()) {
-      data.patient.name = saved.name;
-      data.patient.preferred_contact = saved.preferred_contact;
+      Object.assign(data.patient, saved);
       const first = keypersonBody.querySelector('.contact-first [name="phone"]');
       if (first) requiredField(first, saved.preferred_contact === "keyperson");
-      patientHeading(saved, "edit");
+      patientHeading(saved, "edit", data.mcs.project_id);
     }
   }, {groups: PATIENT_GROUPS})], {wide: true});
-  // Team and link actions redraw only their own sections, so unsaved edits in the record form stay.
-  const teamBody = el("div"), linkBody = el("div");
-  const refreshTeam = async () => {
-    const fresh = await api("hc/patient", {patient: patientId});
-    if (current()) careTeam(teamBody, patientId, fresh.team, refreshTeam, current);
-  };
-  const refreshLink = async () => {
-    const fresh = await api("hc/patient", {patient: patientId});
-    if (current()) mcsLink(linkBody, patientId, fresh, refreshLink, current);
-  };
-  careTeam(teamBody, patientId, data.team, refreshTeam, current); mcsLink(linkBody, patientId, data, refreshLink, current);
+  const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
+  const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
   // A saved visit can change the patient's next visit, so the list's 「次 …」 chip is re-read too (it redraws only the list).
   const withList = reload => async () => {await reload(); if (current()) await loadHcPatients();};
   // An absence write can cancel or restore visits, so it re-reads the visit section (and through it the list) as well.
@@ -1795,8 +1790,6 @@ function registerView(patientId, data, current) {
     .map(module => [module.label, hc.modules[module.name].patient(patientId, current)]);
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
-  const team = card("ケアチーム（この事業所の担当）", [teamBody], {wide: true});
-  const link = card("MCS の患者", [linkBody], {wide: true});
   return registerIndex([
     ["本人・連携", [basic, keypersonBody, team, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
@@ -1824,86 +1817,6 @@ async function patientVisits(box, patientId, reload, current) {
   if (!data.items.length) body.append(emptyRow("訪問の記録はまだありません。", 5));
   box.replaceChildren(table, historyPages(body, data, visitRow, offset => api("hc/visits", {patient: patientId, offset}), "以前の訪問を表示", current));
 }
-function mcsLink(link, patientId, data, refresh, current) {
-  // The pressed button stays disabled while its write is in flight, so a double tap sends once.
-  const relink = async (op, project, button) => {
-    if (!Number.isInteger(project) || project <= 0) return;
-    button.disabled = true;
-    try {
-      // A facility group room is shared: the person confirms that several residents will see the same room.
-      if (op === "link" && (await api("hc/linked", {project})).kind === "facility_group"
-          && !confirm("この MCS の部屋は施設グループです。複数の入居者で同じ部屋を共有し、ほかの入居者の投稿もこの患者の画面に表示されます。対応付けますか？")) {button.disabled = false; return;}
-      await hcPost(op, {patient: patientId, project});
-    } catch (error) {fail(error); button.disabled = false; return;}
-    await refreshAfterWrite(async () => {if (!current()) return; await loadHcPatients(); await refresh();});
-    button.disabled = false;
-  };
-  link.replaceChildren();
-  if (data.mcs.project_id) {
-    const shared = data.mcs.kind === "facility_group" ? `を${groupLabel(data.mcs.residents)}として` : "と";
-    link.append(el("p", `${data.mcs.patient_name || "閲覧範囲外の患者"}（MCS ID ${data.mcs.project_id}）${shared}対応付けています。`));
-    const tools = el("div", null, "hc-inline");
-    if (data.mcs.patient_name) {const open = el("button", "MCS のタイムラインを開く", "button"); open.onclick = () => openMcs(data.mcs.project_id).catch(fail); tools.append(open);}
-    const undo = el("button", "対応付けを解除", "text-button");
-    undo.onclick = () => relink("unlink", data.mcs.project_id, undo);
-    tools.append(undo); link.append(tools);
-  } else {
-    link.append(el("p", "まだ MCS の患者と対応付けていません。氏名が同じでも自動では対応付けません。", "hc-quiet"));
-    for (const candidate of data.candidates) {
-      const pick = el("button", `${candidate.patient_name}（MCS ID ${candidate.project_id}）と対応付ける`, "text-button");
-      pick.onclick = () => relink("link", candidate.project_id, pick);
-      link.append(pick);
-    }
-    const manual = el("form", null, "hc-inline"), input = el("input"); input.placeholder = "MCS の部屋ID"; input.inputMode = "numeric";
-    input.setAttribute("aria-label", "MCS の部屋ID");
-    const submit = el("button", "この ID と対応付ける", "button");
-    manual.append(input, submit);
-    manual.onsubmit = event => {event.preventDefault(); relink("link", Number(input.value.trim()), submit);};
-    link.append(manual);
-  }
-}
-function careTeam(box, patientId, members, reload, current) {
-  const refresh = () => refreshAfterWrite(async () => {if (current()) await reload();});
-  box.replaceChildren();
-  const list = el("div", null, "hc-team");
-  for (const member of members) {
-    const row = el("div", null, "hc-team-row"), stop = el("button", "担当を外す", "text-button");
-    row.append(el("span", roleLabel(member.role), "hc-quiet"), el("b", member.staff_name), stop);
-    stop.onclick = async () => {
-      stop.disabled = true;
-      try {await hcPost("team.end", {assignment: member.assignment_id});} catch (error) {fail(error); stop.disabled = false; return;}
-      await refresh(); stop.disabled = false;
-    };
-    list.append(row);
-  }
-  if (!members.length) list.append(el("p", "担当者はまだ登録されていません。", "hc-quiet"));
-  box.append(list);
-  const roles = Object.entries(hc.meta.roles);
-  if (!roles.length) return;
-  const form = el("form", null, "hc-inline"), role = el("select"), person = el("select");
-  role.setAttribute("aria-label", "担当の役割"); person.setAttribute("aria-label", "担当にする職員");
-  for (const [code, spec] of roles) {const option = el("option", spec.label); option.value = code; role.append(option);}
-  const assign = el("button", "担当にする", "button");
-  const people = () => {
-    const needs = hc.meta.roles[role.value].requires;
-    person.replaceChildren(...hc.staff.filter(s => s.active && s.qualifications.some(q => needs.includes(q))).map(s => {const option = el("option", s.name); option.value = String(s.staff_id); return option;}));
-    // With nobody qualified for the role there is no one to assign.
-    if (!person.options.length) {const none = el("option", "資格のある在籍職員がいません"); none.value = ""; person.append(none);}
-    assign.disabled = !person.value;
-  };
-  role.onchange = people; people();
-  form.append(role, person, assign);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (!person.value || assign.disabled) return;
-    assign.disabled = true;
-    try {const assignments = members.filter(m => m.role === role.value).map(m => m.assignment_id); await hcPost("team.assign", {patient: patientId, staff: Number(person.value), role: role.value, assignments});}
-    catch (error) {fail(error); assign.disabled = false; if (error.code === "team_changed") await refreshAfterWrite(async () => {if (current()) await reload();}, false); return;}
-    await refresh(); assign.disabled = !person.value;
-  };
-  box.append(form);
-}
-
 // CSV comes back as bytes to download; the print list comes back as rows the page lays out itself (no server-built page).
 async function hcOutput(body) {
   const {ok, unknown, reply} = await csrfPostRaw("api/hc/output", {...body, actor: hc.actor}, hc.csrf);
@@ -3173,7 +3086,10 @@ function periodReport(current) {
       else if (kind === "facility") rows = (await api("hc/facilities")).items;
       else rows = choices[kind] || [];
       if (!current() || token !== seq) return;
-      rows.forEach((row, i) => value.append(el("option", row.name || String(row), null, {value: String(row[kind + "_id"] || i + 1)})));
+      rows.forEach((row, i) => {
+        const name = kind === "staff" ? staffOptionLabel(row) : kind === "patient" ? patientRef(row)[1] : row.name || String(row);
+        value.append(el("option", name, null, {value: String(row[kind + "_id"] || i + 1)}));
+      });
       if (!rows.length) output.append(el("p", "選択できる項目がありません。"));
     } catch {output.append(el("p", "候補を取得できません。"));}
   };

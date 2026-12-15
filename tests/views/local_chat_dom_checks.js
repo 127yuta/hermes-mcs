@@ -2133,24 +2133,37 @@ async function checkGroupLinkScreens() {
   assert.match(shared, /見本ホーム（施設グループ（入居者3名））/);
   assert.match(shared, /施設グループ（入居者3名）で共有しています。ほかの入居者についての投稿も含まれます。/);
   assert.doesNotMatch(content(run('mcsCard({project_id: 11, patient_name: "合成 花子", kind: "patient_room"}, () => true)')), /共有/);
-  // Linking a group room by its ID asks first; a refusal sends nothing.
-  let posted = [], dialog = "";
+  // Confirm the room's name, the ledger ID and the room ID before sending a link.
+  let posted = [], dialog = null;
+  const originalReview = sandbox.reviewAction;
   sandbox.fetch = async (route, init) => {posted.push([route, JSON.parse(init.body)]); return reply({ok: true});};
-  sandbox.api = async kind => kind === "hc/linked" ? {kind: "facility_group", patient: null, patients: []}
-    : kind === "hc/patients" ? {items: []} : {mcs: {project_id: null}, candidates: []};
+  sandbox.api = async (kind, params) => {
+    assert.equal(kind, "hc/linked"); assert.equal(params.preview, 1);
+    return {kind: "facility_group", patient_name: "見本ホーム", revision: "preview", in_use: true};
+  };
   const linkBox = run('el("div")');
-  run("mcsLink")(linkBox, 7, {mcs: {project_id: null}, candidates: []}, async () => {}, () => true);
+  const ledger = {patient: {patient_id: 7, name: "合成 花子", version: 3}, mcs: {project_id: null}, history: [{link_id: 14}], candidates: []};
+  run("mcsLink")(linkBox, ledger, async () => {});
   const form = linkBox.querySelector("form");
-  form.querySelector("input").value = "13";
-  sandbox.confirm = text => {dialog = text; return false;};
+  for (const id of ["1.3e1", "0x0d", "-1", "1.5", "000", "", "9007199254740993"]) {
+    form.querySelector("input").value = id;
+    await form.onsubmit({preventDefault() {}});
+    assert.match(content(linkBox), /部屋IDを数字で入力/);
+  }
+  form.querySelector("input").value = "１３";
+  sandbox.reviewAction = async review => {dialog = review; return false;};
   await form.onsubmit({preventDefault() {}}); await settle();
-  assert.match(dialog, /施設グループです。複数の入居者で同じ部屋を共有/);
+  assert.match(dialog.description, /施設グループです。複数の入居者で同じ部屋を共有/);
+  assert.match(dialog.fields[0][1], /合成 花子.*台帳ID 7/);
+  assert.equal(dialog.fields[1][1], "13");
+  assert.equal(dialog.fields[2][1], "見本ホーム");
   assert.deepEqual(posted, [], "a refused confirmation links nothing");
-  sandbox.confirm = () => true;
+  sandbox.reviewAction = async () => true;
   await form.onsubmit({preventDefault() {}}); await settle();
-  assert.deepEqual(posted.map(([route, body]) => [route, body.patient, body.project]), [["api/hc/link", 7, 13]]);
+  assert.deepEqual(posted, [["api/hc/link", {patient: 7, project: 13, expected_history: 14, expected_patient_version: 3, expected_room: "preview", actor: 1}]]);
+  sandbox.reviewAction = originalReview;
   // The linked state names the shared room as a group.
-  run("mcsLink")(linkBox, 7, {mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}, candidates: []}, async () => {}, () => true);
+  run("mcsLink")(linkBox, {...ledger, mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}}, async () => {});
   assert.match(content(linkBox), /見本ホーム（MCS ID 13）を施設グループ（入居者3名）として対応付けています。/);
   sandbox.confirm = () => false; sandbox.fetch = () => new Promise(() => {});
   run("hc.enabled = false; state.project = null");

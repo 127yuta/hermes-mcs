@@ -4,6 +4,7 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
+import hashlib
 import json
 
 import homecare_registry
@@ -484,7 +485,12 @@ def _read_patient(db, params, ctx):
 def _read_linked(db, params, ctx):
     # The room's kind comes from MCS, so a page can ask before linking; a group room never names one person.
     project = _id(params.get("project"))
-    kind = _link_kind(project, None, {row["project_id"]: row for row in ctx.mcs_patients()})
+    scope = {row["project_id"]: row for row in ctx.mcs_patients()}
+    kind = _link_kind(project, None, scope)
+    if params.get("preview") == "1":
+        # Confirm the room without returning any other patient's ledger details.
+        return {**_room_preview(scope[project], kind),
+                "in_use": bool(links.patients_of(db, project))}
     person = links.patient_of(db, project)
     return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
             "patients": [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]}
@@ -564,6 +570,13 @@ def _link_kind(project, allowed, scope):
     if allowed is not None and project not in allowed or project not in scope:
         raise ValueError("project_not_allowed")
     return "facility_group" if scope[project].get("project_type") == "group" else "patient_room"
+
+
+def _room_preview(room, kind):
+    """A name/type change under the same room ID invalidates a link confirmation."""
+    name = room.get("patient_name") or ""
+    key = json.dumps([room["project_id"], kind, name]).encode()
+    return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest()}
 
 
 def _link_shape(db, link):
@@ -1228,14 +1241,24 @@ def _write_link(db, body, op, ctx):
     actor = body.get("actor")
     project = _id(body.get("project"))
     if op == "link":
-        kind = _link_kind(project, ctx.allowed, {row["project_id"]: row for row in ctx.mcs_patients()})
+        scope = {row["project_id"]: row for row in ctx.mcs_patients()}
+        kind = _link_kind(project, ctx.allowed, scope)
+        if "expected_room" in body and body["expected_room"] != _room_preview(scope[project], kind)["revision"]:
+            raise homecare_store.Conflict("version_conflict")
     elif ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
     patient = _id(body.get("patient"))
-    if op == "link":
-        links.link(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind)
-    else:
-        links.unlink(db, patient, project, actor=actor, reason=body.get("reason", ""))
+    with transaction(db):
+        if "expected_patient_version" in body:
+            version = body["expected_patient_version"]
+            if type(version) is not int or records.get(db, "patient", patient)["version"] != version:
+                raise homecare_store.Conflict("version_conflict")
+        if "expected_history" in body:
+            links.check_history(db, patient, body["expected_history"])
+        if op == "link":
+            links.link_tx(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind)
+        else:
+            links.unlink_tx(db, patient, project, actor=actor, reason=body.get("reason", ""))
     return {"ok": True}
 
 

@@ -232,8 +232,22 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .meeting-answer { max-width: 54rem; margin-block: 20px; }
 .meeting-answer .kv > div { border-top: 1px solid var(--line); padding-block: 12px; break-inside: avoid; }
 .meeting-answer dd { font-size: var(--fs); }
-.hc-team { display: grid; gap: 2px; }
-.hc-team-row { display: flex; align-items: baseline; gap: 12px; }
+.relationship { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.relationship p { margin: 0; }
+.relationship .record-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.relationship .record-actions > .button { white-space: normal; }
+.relationship-form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; flex: 1 1 100%; min-width: 0; }
+.relationship-form .hc-field { flex: 1 1 16rem; min-width: 0; }
+.relationship-form .hc-field :is(input,select) { min-width: 0; font-size: var(--fs); }
+.relationship-form .hc-field:has([name="role"]) { flex-basis: 12rem; }
+@media (max-width: 540px) {
+  .relationship-form .hc-field { flex-basis: 100%; }
+}
+.relationship-form [aria-invalid="true"] { border-color: var(--danger); }
+.relationship-form p { flex-basis: 100%; }
+.hc-team { display: grid; gap: 2px; flex-basis: 100%; min-width: 0; }
+.hc-team-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 6px; border-bottom: 1px solid var(--line); }
+.hc-team-row > div { display: flex; flex-wrap: wrap; align-items: baseline; flex: 1 1 12rem; min-width: 0; gap: 2px 12px; }
 .hc-team-row .hc-quiet { min-width: 7em; }
 
 /* Record tables: a row opens its edit form on the row below. */

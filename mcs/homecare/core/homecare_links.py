@@ -92,6 +92,14 @@ def unlink(db, patient_id, project_id, *, actor, reason=""):
         unlink_tx(db, patient_id, project_id, actor=actor, reason=reason)
 
 
+def check_history(db, patient_id, last_link_id):
+    """Reject a stale decision even if the same patient and room were unlinked and linked again."""
+    latest = db.execute("SELECT coalesce(max(link_id),0) FROM patient_mcs_links WHERE patient_id=?",
+                        (patient_id,)).fetchone()[0]
+    if type(last_link_id) is not int or last_link_id != latest:
+        raise Conflict("version_conflict")
+
+
 def history(db, patient_id):
     return [dict(row) for row in db.execute(
         "SELECT link_id,project_id,kind,action,reason,actor_staff_id,at FROM patient_mcs_links "

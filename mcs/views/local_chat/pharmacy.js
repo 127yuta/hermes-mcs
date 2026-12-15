@@ -620,7 +620,7 @@ hc.modules.pharmacy = {
               const row = el("div", null, "hc-inline"), picker = el("select");
               picker.append(el("option", "正しい患者を選ぶ", null, {value: ""}));
               for (const entry of ledgerPatients()) if (entry.patient_id !== patientId)
-                picker.append(el("option", entry.name, null, {value: entry.patient_id}));
+                picker.append(el("option", patientRef(entry)[1], null, {value: entry.patient_id}));
               const open = el("button", "この患者へ下書きを作る", "text-button"); open.type = "button";
               open.onclick = () => {
                 const target = ledgerPatients().find(entry => entry.patient_id === Number(picker.value));

@@ -35,8 +35,8 @@ function meetingForm(patientId, record, saved) {
   api("hc/organizations").then(({items}) => {
     for (const entry of items) {
       if (entry.organization_id === held) {
-        org.querySelectorAll("option")[1].textContent = entry.name;
-      } else org.append(el("option", entry.name, "", {value: String(entry.organization_id)}));
+        org.querySelectorAll("option")[1].textContent = organizationLabel(entry, items);
+      } else org.append(el("option", organizationLabel(entry, items), "", {value: String(entry.organization_id)}));
     }
     org.disabled = false;
     if (items.length || held) status.remove();
