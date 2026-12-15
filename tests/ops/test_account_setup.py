@@ -27,7 +27,7 @@ def _run(args, cfg, home, events, answers=()):
 
     return (account_setup.run(args, cfg=cfg, home=home,
                               browser=lambda: events.append("browser") or 0,
-                              remote=lambda: events.append("remote") or 0,
+                              remote=lambda *, url: events.append("remote-url" if url else "remote") or 0,
                               enroll=lambda **kw: events.append(kw) or 0,
                               ask=ask, out=lines.append), lines)
 
@@ -53,8 +53,9 @@ def test_personal_setup_guides_only_the_owners_own_devices(tmp_path):
     events = []
     cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": "f" * 64}}
     result, lines = _run(_args(), cfg, tmp_path, events)
-    assert result == 0 and _actions(events) == ["remote"]
+    assert result == 0 and _actions(events) == ["remote-url"]
     assert "--me --open" in "".join(lines) and "--me --qr" in "".join(lines)
+    assert any("別のMac" in line and line.endswith("remote-enroll --me") for line in lines)
     assert "--staff-id" not in "".join(lines) and "--first-admin" not in "".join(lines)
 
 
@@ -71,7 +72,7 @@ def test_local_branch_issues_the_first_admin_enrollment_when_the_register_is_emp
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff"), cfg, tmp_path, events)
     assert result == 0
-    assert _actions(events) == ["remote", {"first_admin": True, "staff_id": None}]
+    assert _actions(events) == ["remote-url", {"first_admin": True, "staff_id": None}]
     assert "最初の管理者" in "".join(lines)
 
 
@@ -84,7 +85,7 @@ def test_local_branch_issues_a_staff_link_for_a_registered_staff_id(tmp_path):
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff", staff_id=1), cfg, tmp_path, events)
     assert result == 0
-    assert _actions(events) == ["remote", {"first_admin": False, "staff_id": 1}]
+    assert _actions(events) == ["remote-url", {"first_admin": False, "staff_id": 1}]
     assert "30分以内・1回だけ" in "".join(lines)
 
 
@@ -114,6 +115,42 @@ def test_declining_the_remote_check_stops_before_publishing(tmp_path):
     assert "mcs setup remote" in "".join(lines)
 
 
+def test_unconfigured_remote_setup_requires_an_explicit_choice(tmp_path):
+    events = []
+    cfg = {"install_args": ["--with-tailscale"]}
+    result, lines = _run(_args(), cfg, tmp_path, events)
+    assert result == 1 and _actions(events) == []
+    assert "台帳を編集" in "".join(lines)
+    cfg_after = {"remote_access": {"tailnet_host": HOST}}
+    _ledger(tmp_path)
+    result, _ = _run(_args(reload_config=lambda: cfg_after), cfg, tmp_path, events, ["はい"])
+    assert result == 0
+    assert _actions(events) == ["remote", {"first_admin": True, "staff_id": None}]
+
+
+def test_unavailable_fixed_url_does_not_publish_or_enroll(tmp_path):
+    _ledger(tmp_path)
+    cfg = {"remote_access": {"tailnet_host": HOST}}
+    calls = []
+    result = account_setup.run(_args(), cfg=cfg, home=tmp_path, browser=None,
+                               remote=lambda *, url: calls.append(url) or 3,
+                               enroll=lambda **kwargs: calls.append(kwargs) or 0,
+                               ask=lambda _: "", out=lambda _: None)
+    assert result == 3 and calls == [True]
+
+
+def test_explicit_staff_never_falls_back_to_first_admin_or_another_user(tmp_path):
+    _ledger(tmp_path)
+    for viewer in (None, "personal", "staff"):
+        events = []
+        cfg = {"remote_access": {"tailnet_host": HOST}}
+        if viewer:
+            cfg["remote_access"]["viewer"] = viewer
+        result, lines = _run(_args(staff_id=9), cfg, tmp_path, events)
+        assert result == 1 and _actions(events) == ([] if viewer == "personal" else ["remote-url"])
+        assert "職員ID" in "".join(lines)
+
+
 def _one_staff(home):
     path = _ledger(home)
     db = homecare_store.connect(path, homecare_catalog.registry(("pharmacy",)).modules)
@@ -121,12 +158,24 @@ def _one_staff(home):
     db.close()
 
 
+@pytest.mark.parametrize("invalid", ["private-input", "0", "-2", "1.2", str(2**63), "1" * 5000])
+def test_mistyped_staff_number_never_issues_a_link_or_echoes_input(tmp_path, invalid):
+    _one_staff(tmp_path)
+    events = []
+    cfg = {"remote_access": {"tailnet_host": HOST}}
+    result, lines = _run(_args(), cfg, tmp_path, events, ["", invalid])
+    assert result == 1 and _actions(events) == ["remote-url"]
+    assert "職員IDの数字" in lines[-1] and invalid not in lines[-1]
+    with pytest.raises(ValueError):
+        account_setup.staff_number(invalid)
+
+
 def test_typed_staff_id_issues_that_staff_link(tmp_path):
     _one_staff(tmp_path)
     events = []
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, _ = _run(_args(account_mode="local-staff"), cfg, tmp_path, events, ["", "1"])
-    assert result == 0 and _actions(events) == ["remote", {"first_admin": False, "staff_id": 1}]
+    assert result == 0 and _actions(events) == ["remote-url", {"first_admin": False, "staff_id": 1}]
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt(), EOFError()])
@@ -135,7 +184,7 @@ def test_interrupted_staff_id_prompt_issues_nothing(tmp_path, interrupt):
     events = []
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff"), cfg, tmp_path, events, ["", interrupt])
-    assert result == 0 and _actions(events) == ["remote"]
+    assert result == 0 and _actions(events) == ["remote-url"]
     assert "remote-enroll --staff-id" in "".join(lines)
 
 def test_incomplete_mcs_confirmation_is_not_hidden_by_a_successful_staff_step(tmp_path):
@@ -144,7 +193,7 @@ def test_incomplete_mcs_confirmation_is_not_hidden_by_a_successful_staff_step(tm
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff", skip_mcs=False), cfg, tmp_path, events, ["n"])
     assert result == 1
-    assert _actions(events) == ["remote", {"first_admin": True, "staff_id": None}]
+    assert _actions(events) == ["remote-url", {"first_admin": True, "staff_id": None}]
 
 
 

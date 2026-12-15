@@ -448,9 +448,9 @@ def cmd_accounts(args) -> int:
         return 1
     import remote_access_setup
 
-    def remote():
+    def remote(*, url):
         return remote_access_setup.command(
-            argparse.Namespace(port=None, route_settings=None, off=False), services=cmd_services)
+            argparse.Namespace(port=None, route_settings=None, off=False, url=url), services=cmd_services)
 
     def enroll(*, first_admin, staff_id):
         return remote_access_setup.enroll_command(
@@ -468,7 +468,7 @@ def _offer_account_flow(cfg: dict) -> None:
     for line in account_setup.overview(cfg):
         print(line)
     if account_setup.branch(cfg or {}) == "local-staff":
-        print("  職員アカウントは常駐画面の公開後すぐに登録できます。MCSの閲覧は初回収集のsnapshot後に使えます。"
+        print("  固定URLの確認後に端末を登録できます。MCSの閲覧は初回の収集後です。"
               "\n  コマンド: mcs setup accounts --local-staff")
     else:
         print("  確認・やり直しのコマンド: mcs setup accounts --mcs-only")
@@ -948,13 +948,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_backup, yes=False)
     p = sub.add_parser("browser", help='専用Chromeを開き、本人がMCSへログインしたことを確認します')
     p.set_defaults(fn=cmd_browser, yes=True)
-    p = sub.add_parser("accounts", help='MCSアカウント・管理者アカウント・スタッフアカウントの初期設定を案内します')
+    import account_setup
+    p = sub.add_parser("accounts", help='MCSアカウントの確認と固定URLでの端末登録を案内します')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--mcs-only", dest="account_mode", action="store_const", const="mcs-only",
                       help='Slackなどの通知だけの構成として、MCSアカウントだけを設定します')
     mode.add_argument("--local-staff", dest="account_mode", action="store_const", const="local-staff",
-                      help='ローカル常駐画面の管理者・スタッフアカウントも設定します')
-    p.add_argument("--staff-id", type=int, help='ログインリンクを発行する登録済み職員ID')
+                      help='固定URLの確認と端末の登録へ進みます。未設定なら職員用の設定を選べます')
+    p.add_argument("--staff-id", type=account_setup.staff_number, help="職員用の画面で登録リンクを発行する職員のID（数字）")
     p.add_argument("--skip-mcs", action="store_true", help='MCSアカウントの確認を省略します')
     p.set_defaults(fn=cmd_accounts, yes=False)
     p = sub.add_parser("check", help='必要な設定と動作条件を確認し、問題と対処方法を表示します')

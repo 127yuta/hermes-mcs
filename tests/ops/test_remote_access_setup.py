@@ -442,6 +442,18 @@ def test_personal_url_is_stable_and_printing_it_does_not_restart_or_issue_anythi
     assert tailnet.saved[-1]["remote_access.viewer"] == "personal"
 
 
+@pytest.mark.parametrize("cfg, hint", [
+    ({}, "mcs setup remote --help"),
+    ({"remote_access": {"tailnet_host": "other.example-tailnet.ts.net", "viewer": "personal"}}, "端末名"),
+])
+def test_url_lookup_with_no_matching_host_does_not_suggest_starting_a_writable_site(tailnet, capsys, cfg, hint):
+    tailnet.cfg = cfg
+    assert tailnet.run(url=True) == 1
+    message = capsys.readouterr().out
+    assert hint in message and HOST not in message and "mcs setup remote で" not in message
+    assert tailnet.saved == [] and not tailnet.services
+
+
 @pytest.mark.parametrize("status", [
     {"AllowFunnel": {HOST + ":443": True}},
     {"Web": {HOST + ":443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}},

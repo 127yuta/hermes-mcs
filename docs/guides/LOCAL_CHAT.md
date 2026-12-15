@@ -462,7 +462,9 @@ iPhoneと別のMacで同時に閲覧できます。両方で配信元のMacと�
 
 ### 職員ごとに登録する場合
 
-同じ事業所の登録済み職員にも閲覧を許可する場合、初期設定で `mcs setup remote --read-only` を使います。職員ごとのTailscaleログイン名を登録し、下記の手順で登録リンクを発行します。[端末の外部共有を受けた相手にもTailscaleの本人識別情報が付きます](https://tailscale.com/docs/features/tailscale-serve)。事業所外へ端末を共有せず、登録対象を確認してください。Funnelは使いません。
+同じ事業所の登録済み職員にも閲覧を許可する場合、初期設定で `mcs setup remote --read-only` を使います。職員ごとにTailscaleログイン名を登録します。**閲覧専用の画面からは職員の追加・変更ができません。** 最初の管理者を除き、職員が未登録の場合は台帳を編集できる管理者に依頼してください。
+
+[端末の外部共有を受けた相手にもTailscaleの本人識別情報が付きます](https://tailscale.com/docs/features/tailscale-serve)。事業所外へ端末を共有せず、登録対象を確認してください。Funnelは使いません。
 
 同じ職員が端末を追加するときも、管理者が `mcs setup remote-enroll --staff-id <職員ID>` でその職員の登録リンクを新しく発行します。職員は、自分に登録されたTailscaleアカウントで追加する端末に接続し、その端末のブラウザでリンクを開きます。氏名は空欄のまま「登録して開く」を押してください。
 
@@ -475,7 +477,7 @@ iPhoneと別のMacで同時に閲覧できます。両方で配信元のMacと�
 1. 導入時に `install.sh --with-tailscale`（または `mcs install --with-tailscale`）を実行します。段階1で Tailscale アプリ（Homebrew の `tailscale-app`）を入れます。この選択は保存され、後の更新・再導入でも引き継ぎます。`--with-tailscale` を付けない Mac には入れません。
 2. Tailscale アプリを開き、事業所の Tailscale アカウントでサインインします。管理画面で MagicDNS と HTTPS 証明書を有効にします。
 3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、所有者だけが使える Unix socket（`data/local-chat.sock`）で待ち受ける患者画面を常駐サービス（`ai.mcs.local-chat`）として登録し、`tailscale serve --bg unix:<data>/local-chat.sock` で tailnet に公開します。公開するのは、その socket でこの常駐サーバーが応答することを確かめてからです。確かめられないときは公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。Unix socket の公開には Tailscale を root 権限のデーモンとして動かし、公開のコマンドにも管理者権限が必要です。`mcs setup remote` は管理者権限でコマンドを実行しないので、公開が権限不足で止まったときは、表示された `sudo <tailscale の場所> serve --bg unix:<data>/local-chat.sock` を自分で実行してから `mcs setup remote` をもう一度実行します。このコマンドが表示されるのは、見つけた tailscale とその上のフォルダがすべて root の所有で、ほかの利用者が書き換えられない場合だけです。`/Applications` のアプリや Homebrew のコマンドのように管理者以外の操作でも置き換えられる場所にあるときは、コマンドの代わりに注意を表示します。そのときは Tailscale が公式の配布物であることを確かめてから、下の「手で起動する」の公開コマンドを使います。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。訪問ルートの設定ファイルは `--route-settings` で指定できます。v1.3.2までの `--port` と TCP 待ち受けは、同じ Mac の別プロセスが Tailscale のログイン名を偽って直接接続できるため使えません。公開スナップショットがまだ作られていない間も職員登録はできますが、MCSの閲覧APIはsnapshotができるまで503を返します。
-4. `mcs setup accounts --local-staff` でアカウント初期設定を進めます。MCSアカウントは薬局共有アカウントとして専用Chromeで確認し、最初の管理者は発行された登録リンクで登録します。2人目以降は管理者が職員を登録し、職員に Tailscale のログイン名を登録したあと `mcs setup remote-enroll --staff-id <職員ID>` でリンクを発行します。リンクは30分・1回だけ有効です。
+4. `mcs setup accounts --local-staff` を実行します。専用Chromeで薬局共有のMCSアカウントを確認します。固定URLの確認でEnterを押すと、設定を変えずに画面の応答を確かめます。職員がいなければ、最初の管理者用の登録リンクを発行します。2人目からは、管理者が「職員」で氏名とTailscaleのログイン名を登録し、`mcs setup remote-enroll --staff-id <職員ID>` で本人の端末用のリンクを発行します。リンクは発行から30分以内に1回だけ使えます。
 5. スマホでも、登録する職員本人のTailscaleアカウントでサインインします。発行された `https://<名前>.<tailnet>.ts.net/enroll?t=<トークン>` を開き、「登録して開く」を押します。氏名の入力は最初に管理者を作るときだけ必要です。登録が済むと、このブラウザで画面を使えます。
 
 #### 認証と端末の登録解除
