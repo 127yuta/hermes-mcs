@@ -12,7 +12,7 @@ import tempfile
 import zlib
 
 from generate_slack_gallery import (BODY, FONT, GREEN, HEADING, INK, MUTED, POSTS, RULE,
-                                    SENDER, Screen, asset_hashes, verify_png)
+                                    SENDER, Screen, asset_hashes, task_example, verify_png)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -135,24 +135,26 @@ def task_confirm():
     # cards.secondary keeps notify_cards._action_rows order (open tasks shown);
     # 確認する・担当する are card buttons, so タスク作成 leads the menu
     s.template(66, s.block(66, 304, [(HEADING.format(icon="💬"), INK, True)]),
-               ["タスク作成", "タスク一覧", "患者の記録まとめ",
-                "この患者を検索", "誤りを報告"])
-    s.text(44, 640, "「タスク作成」を押したとき", 16, GREEN, True)
-    s.bot(44, 654)
-    s.bubble(66, 692, "タスク内容\n中止する場合は「取消」。", height=83)
-    s.bubble(88, 790, "次回訪問時に残薬を確認", user=True)
-    s.paragraph(44, 890, "続いて担当者・期限・理由を同様に入力します。", 468, 16, MUTED)
+               ["タスク作成", "本文表示", "タスク一覧", "👤 患者情報",
+                "🔎 この患者を検索", "誤りを報告"])
+    s.text(44, 610, "「タスク作成」を押したとき", 16, GREEN, True)
+    s.bot(44, 625)
+    s.bubble(66, 663, "タスク内容　1/4\n中止する場合は「取消」。", height=83)
+    s.bubble(88, 761, "次回訪問時に残薬を確認", user=True)
+    s.paragraph(44, 865, "担当者・期限・理由も順に入力します。「1つ戻る」と返信すると、前の項目から入れ直せます。", 462, 16, MUTED)
     s.bot(588, 245)
-    s.rect(610, 286, 422, 279, "#fff", 9, "#d5e1e5")
-    s.text(626, 321, "確認 — タスク作成", 21, INK, True)
-    s.paragraph(626, 366, "内容: 次回訪問時に残薬を確認\n担当: 田中さん\n期限: 2026-10-02\n理由: 次回訪問で確認するため", 390, 18)
-    s.template(610, 565, ["確定する", "取消"])
-    s.text(588, 685, "本人が「確定する」を選んだ後", 17, GREEN, True)
-    s.bubble(610, 710, "受け付けました。")
-    s.text(588, 814, "処理結果を取得した後", 17, MUTED)
-    s.bubble(610, 839, "反映しました。")
+    heading, *details, effect, ttl = task_example(
+        {"title": "次回訪問時に残薬を確認", "assignee": "田中さん",
+         "due_date": "2026-10-02", "reason": "次回訪問で確認するため"})
+    y = s.block(610, 286, [(heading, INK, True, 19), *[(line, INK, False, 16) for line in details],
+                           (effect, INK, False), (ttl, MUTED, False)])
+    s.template(610, y, ["確定する", "取消"])
+    from adapters.common.text import RECEIPT_TEXT, ja
+    s.text(588, 665, "本人が「確定する」を選んだ後", 17, GREEN, True)
+    s.bubble(610, 685, RECEIPT_TEXT, height=83)
+    s.text(588, 820, "処理結果を取得した後", 17, MUTED)
+    s.bubble(610, 845, ja({"outcome": "applied", "request_id": 101, "before": None}))
     return s.finish()
-
 
 
 def morning_brief():

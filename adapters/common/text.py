@@ -421,10 +421,8 @@ def preview_text(action: str, payload: dict, markdown: bool, target: str | None 
                 "あなたの名前と理由を記録します。" + CONFIRM_TTL_NOTE)
     out = (f"{bold}確認 — タスク作成{bold}\n" + about
            + f"内容: {lit(payload['title'])}")
-    if payload.get("assignee"):
-        out += f"\n担当: {lit(payload['assignee'])}"
-    if payload.get("due_date"):
-        out += f"\n期限: {payload['due_date']}"
+    out += f"\n担当: {lit(payload.get('assignee') or '指定なし')}"
+    out += f"\n期限: {payload.get('due_date') or '指定なし'}"
     return (out + f"\n理由: {lit(payload['reason'])}\n"
             "確定すると、この投稿にタスクを作成し、あなたの名前と理由を記録します。"
             + CONFIRM_TTL_NOTE)

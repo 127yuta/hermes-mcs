@@ -44,6 +44,10 @@ def test_task_preview_states_the_effect():
     out = text.preview_text("request", {"title": "残薬確認", "reason": "理由"},
                             markdown=False)
     assert "名前と理由を記録" in out
+    assert "担当: 指定なし\n期限: 指定なし" in out
+    assigned = text.preview_text("request", {"title": "合成の連絡", "assignee": "係1",
+                                             "due_date": "2028-02-29", "reason": "合成"}, markdown=True)
+    assert "指定なし" not in assigned and "担当: 係1\n期限: 2028-02-29" in assigned
 
 
 def test_list_overflow_says_what_was_kept_and_names_hidden_groups():

@@ -455,6 +455,36 @@ def test_malformed_token_scope_is_denied(tmp_path, project_id, signals):
     assert command_files(w) == []
 
 
+def test_only_form_owner_can_revise_the_previous_answers_in_a_private_chat(tmp_path):
+    w = world(tmp_path, action="request")
+    actor = "lineworks:40029600:operator"
+    modal_id = "lw-form-" + envelopes.actor_hash(actor)
+    initial = {"actor": actor, "user": "operator", "action": "request", "token": TOKEN,
+               "origin": {**SCOPE, "message_id": "lw:" + "c" * 32}, "fields": {}, "index": 0,
+               "definitions": forms.modal_fields("request", {"staff": ["合成1", "合成2"]})}
+    w.reg.put_modal(modal_id, initial)
+
+    def send(value, **options):
+        asyncio.run(w.actions.handle(event(text=value, channel=None, **options)))
+
+    send("合成の連絡")
+    send("０２")
+    assert w.reg.modal(modal_id)["fields"]["assignee_pick"] == "合成2"
+    send("なし")
+    assert "4/5" in w.client.calls[-1][1]["text"] and "1つ戻る" in w.client.calls[-1][1]["text"]
+    asyncio.run(w.actions.handle(event(text="1つ戻る")))
+    send("1つ戻る", user="other")
+    assert w.reg.modal(modal_id)["index"] == 3
+    send("1つ戻る")
+    send("１つ戻る")
+    assert w.reg.modal(modal_id)["index"] == 1
+    assert w.reg.modal(modal_id)["fields"] == {"task": "合成の連絡"}
+    send("１")
+    assert w.reg.modal(modal_id)["fields"]["assignee_pick"] == "合成1"
+    send("取消")
+    assert not w.reg.modal(modal_id) and command_files(w) == []
+
+
 def test_bad_due_date_reprompts_with_the_reason_and_keeps_the_dialogue(tmp_path):
     w = world(tmp_path, action="request")
     actor = "lineworks:40029600:operator"

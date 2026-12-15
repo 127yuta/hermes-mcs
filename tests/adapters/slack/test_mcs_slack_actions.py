@@ -499,6 +499,44 @@ def _set_ctx(reg, kind, **extra):
             "source_hash": "a" * 64, **extra}}})
 
 
+def test_slack_keeps_a_task_form_open_for_corrections_and_reads_the_selected_day(tmp_path):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="request")
+        await actions._action(ack, *click())
+        env = command(dirs)
+        modal = app.client.views[0]["view"]
+        mid = modal["private_metadata"]
+        blocks = {b["block_id"]: b for b in modal["blocks"]}
+        assert blocks["due_date"]["element"]["type"] == "datepicker" and blocks["due_date"]["optional"]
+        assert "空欄" in blocks["reason"]["hint"]["text"]
+        replies = []
+
+        async def answer(**kw):
+            replies.append(kw)
+
+        user, view = submitted(mid, task="　\n", assignee="合成の担当", reason="合成の理由")
+        values = view["state"]["values"]
+        values["due_date"] = {"due_date": {"selected_date": "2026-02-29"}}
+        await actions._modal(answer, user, view)
+        assert len(replies) == 1 and replies[0]["response_action"] == "errors"
+        assert set(replies[0]["errors"]) == {"task", "due_date"}
+        assert not app.client.messages and not reg.followups() and reg.modal(mid)
+        assert command(dirs) == env
+
+        values["task"]["task"]["value"] = "合成の連絡"
+        values["due_date"]["due_date"]["selected_date"] = "2028-02-29"
+        await actions._modal(answer, user, view)
+        assert len(replies) == 2 and not replies[-1]
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="applied",
+               modal=True, params={"project_id": 123})
+        await actions.sweep_followups()
+        preview = app.client.messages[-1]
+        assert "合成の担当" in preview["text"] and "合成の理由" in preview["text"]
+        assert "2028-02-29" in preview["text"]
+        assert command(dirs) == env  # saving still needs a separate confirmation
+    asyncio.run(scenario())
+
+
 def test_task_modal_offers_roster_and_prefill(tmp_path):
     async def scenario():
         actions, app, reg, dirs = fixture(tmp_path, kind="request")
@@ -522,6 +560,7 @@ def test_task_modal_offers_roster_and_prefill(tmp_path):
         assert blocks["task"]["optional"] is False
         pick = blocks["assignee_pick"]["element"]
         assert pick["type"] == "static_select"
+        assert "手入力" in blocks["assignee"]["hint"]["text"]
         assert [o["value"] for o in pick["options"]] == [
             "山田 花子（みどり薬局）", "佐藤 一郎（みどり薬局）"]
         # the clicker is preselected
@@ -713,6 +752,7 @@ def test_search_modal_submits_query_as_view_click(tmp_path, kind, query, expecte
         await actions._action(ack, *click())
         view = app.client.views[0]["view"]
         assert view["title"]["text"] == ("この患者を検索" if kind == "search" else "薬剤を検索")
+        assert view["submit"]["text"] == "検索する" and view["blocks"][0]["hint"]["text"]
         first = command(dirs)
         Path(dirs["cmd_int"], shared_paths.safe_name(first["command_id"])
              + ".json").unlink()

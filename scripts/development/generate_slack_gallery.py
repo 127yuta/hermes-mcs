@@ -178,7 +178,7 @@ class Screen:
                 y = self.paragraph(x, y - 2, sender, width, 15, MUTED)
             y = self.paragraph(x, y - 2, stamps, width, 15, GREEN)
         if stamp_controls:
-            self.button(x, y, "スタンプを押す… ▾", 250)
+            self.button(x, y, "🙆承知✓（押印済み）  ▾", 275)
             y += 70
         return self.rule(x, y, width)
 
@@ -259,71 +259,96 @@ def notification():
 
 
 def menu():
-    s = Screen(3, "スタンプの確認も送信も、同じエリアで。", "① メニューを開く → ② スタンプを選ぶ。✓（取消）を選ぶと自分の分を取り消します。", 1250)
+    s = Screen(3, "押したスタンプを確認する", "上の「押印済み」は現在の表示です。「取消」を選ぶと、自分のスタンプを取り消します。", 1010)
     x, y = s.app()
     y = s.card(x, y, stamp_controls=True)
     s.actions(x, y)
-    labels = ("👀 見ました", "🙆 承知 ✓（取消）", "🙏 感謝", "👍 いいね", "✅ 完了")
+    labels = ("🙆承知✓（押印済み）", "👀見ました", "🙆承知✓（取消）", "🙏感謝", "👍いいね", "✅完了")
     mx, my = x + 435, y - 65
     s.text(mx, my - 15, "開いたスタンプメニュー（説明図）", 15, MUTED)
     s.rect(mx, my, 330, 18 + 42 * len(labels), "#fff", 8, "#aebbb2")
     for i, label in enumerate(labels):
-        s.text(mx + 18, my + 36 + i * 42, label, 19, GREEN if i == 1 else INK)
-    s.text(x, 1130, "このカードの投稿へ送ります。ほかの返信は、その返信カードから操作します。", 17, MUTED)
+        s.text(mx + 18, my + 36 + i * 42, label, 19, GREEN if i == 2 else INK, i == 2)
+    s.text(x, 896, "このカードの投稿へ送ります。ほかの返信は、その返信カードから操作します。", 17, MUTED)
     return s.finish()
 
 
+TASK_EXAMPLE = {"title": "次回訪問で残薬を確認", "assignee": "田中さん（みどり薬局）",
+                "due_date": "2026-10-03", "reason": "訪問看護からの依頼を確認するため"}
+
+
+def task_example(payload):
+    """Use the adapter's real preview, including its reason, target and expiry."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from adapters.common.text import preview_text
+    return preview_text("request", payload, markdown=False, target="山田 花子 · 10-01 09:40の投稿").splitlines()
+
+
 def task_form():
-    s = Screen(4, "依頼を、内容・担当・期限のあるタスクへ。", "入力後は「確認へ」。この画面だけでは登録されません。", 1050)
-    s.rect(166, 194, 910, 775, "#e5e6e6")
-    s.rect(293, 211, 616, 734, "#fff", 12, "#c2cdc5")
-    s.text(321, 255, "タスク作成", 25, INK, True)
-    s.text(876, 255, "×", 24, MUTED, end=True)
-    s.line(293, 278, 909, 278)
-    fields = [
-        ("タスク内容", "次回訪問で残薬を確認", 83),
-        ("担当者（一覧から）", "田中さん（みどり薬局）  ▾", 45),
-        ("担当者（その他・手入力）", "", 45),
-        ("期限 YYYY-MM-DD（任意）", "2026-10-03", 45),
-        ("理由（任意）", "訪問看護からの依頼を確認するため", 78),
-    ]
-    y = 311
-    for label, value, height in fields:
-        s.text(321, y, label, 17, INK, True)
-        s.rect(321, y + 13, 560, height, "#fff", 5, "#a9b5ae")
-        if value:
-            s.text(335, y + 43, value, 18)
-        y += height + 59
-    s.line(293, 866, 909, 866)
-    s.button(610, 888, "取消", 96)
-    s.button(724, 888, "確認へ", 156, True)
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from adapters.common.forms import modal_fields
+    from adapters.slack.actions import _modal_blocks
+    s = Screen(4, "担当者と期限を選ぶ", "担当者は一覧から選べます。入力を終えたら「確認へ」を押してください。", 1160)
+    s.rect(166, 194, 910, 877, "#e5e6e6")
+    s.rect(284, 211, 660, 843, "#fff", 12, "#c2cdc5")
+    s.text(316, 255, "タスク作成", 25, INK, True)
+    s.text(907, 255, "×", 24, MUTED, end=True)
+    s.line(284, 278, 944, 278)
+    samples = {"task": TASK_EXAMPLE["title"], "assignee_pick": TASK_EXAMPLE["assignee"],
+               "due_date": "2026年10月3日", "reason": TASK_EXAMPLE["reason"]}
+    fields = _modal_blocks(modal_fields("request", {"staff": [TASK_EXAMPLE["assignee"]]}))
+    y = 315
+    for field in fields:
+        name = field["block_id"]
+        element = field["element"]
+        height = 71 if element.get("multiline") else 43
+        label = field["label"]["text"]
+        if field["optional"] and "任意" not in label:
+            label += "（任意）"
+        s.text(316, y, label, 17, INK, True)
+        width = 262 if element["type"] == "datepicker" else 596
+        s.rect(316, y + 12, width, height, "#fff", 5, "#98a79f")
+        if name in samples:
+            s.text(331, y + 40, samples[name], 18)
+        if element["type"] in ("datepicker", "static_select"):
+            s.text(316 + width - 18, y + 40, "▾", 19, INK, end=True)
+        if "hint" in field:
+            s.text(316, y + height + 37, field["hint"]["text"], 16, MUTED)
+            y += 28
+        y += height + 65
+    s.line(284, 968, 944, 968)
+    s.button(638, 986, "取消", 96)
+    s.button(752, 986, "確認へ", 158, True)
     return s.finish()
 
 
 def task_preview():
-    s = Screen(5, "登録前に、内容と理由を確認。", "本人だけに表示される確認画面で「確定する」を選びます。", 800)
+    s = Screen(5, "登録先と内容を確認する", "この画面は操作した本人だけに表示されます。", 825)
     x, y = s.app(private=True)
-    s.text(x, y, "確認 — タスク作成", 24, INK, True)
-    y += 46
-    y = s.paragraph(x, y, "内容: 次回訪問で残薬を確認\n担当: 田中さん（みどり薬局）\n期限: 2026-10-03\n理由: 訪問看護からの依頼を確認するため", 767, 21)
-    s.button(x, y + 20, "確定する", 144)
-    s.button(x + 162, y + 20, "取消", 96)
-    s.text(x, y + 118, "内容・担当・期限・理由を照合してから確定します。", 18, GREEN)
-    s.text(x, y + 151, "タスクの作成とMCSへの投稿は別です。", 17, MUTED)
+    heading, *details, effect, ttl = task_example(TASK_EXAMPLE)
+    s.text(x, y, heading, 24, INK, True)
+    y = s.paragraph(x, y + 46, "\n".join(details), 767, 20)
+    y = s.paragraph(x, y + 14, effect, 767, 18)
+    y = s.paragraph(x, y, ttl, 767, 17, MUTED)
+    s.button(x, y + 16, "確定する", 144, True)
+    s.button(x + 162, y + 16, "取消", 96)
+    s.text(x, y + 113, "ここで作るタスクは、MCSの患者グループには投稿されません。", 17, GREEN)
     return s.finish()
 
 
 def task_list():
-    s = Screen(6, "未完了タスクを、次の状態へ。", "このスレッドの一覧を本人に表示。対応中・完了を人が記録します。", 720)
+    s = Screen(6, "タスクの進み具合を記録する", "変更したいタスクの番号を確認し、その下のボタンを押してください。", 758)
     x, y = s.app(private=True)
-    s.text(x, y, "📋 タスク（このスレッド）", 23, INK, True)
+    s.text(x, y, "📋 タスク一覧", 23, INK, True)
     y += 44
     for number, title, due in ((101, "次回訪問で残薬を確認", "2026-10-03"),
                                (102, "添付された記録を確認", "2026-10-04")):
         s.text(x, y, f"⬜ #{number} {title}", 21)
         s.text(x, y + 34, f"担当: 田中さん ・ 期限: {due}", 19, MUTED)
-        s.button(x, y + 54, f"対応中 #{number}", 166)
-        s.button(x + 184, y + 54, f"完了 #{number}", 153, True)
+        s.button(x, y + 54, f"⏳ 対応中 #{number}", 190)
+        s.button(x + 206, y + 54, f"✅ 完了 #{number}", 171, True)
         y += 140
     return s.finish()
 

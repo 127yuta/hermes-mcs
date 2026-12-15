@@ -15,7 +15,7 @@ from adapters.common import projects, routes
 from adapters.common import commands, confirm, envelopes, paths, registry
 from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
-                                   digest_inputs, modal_fields, search_query)
+                                   digest_inputs, modal_fields, search_query, valid_due)
 from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING,
                                  ja, preview_text, followup_waiting, split_body,
                                  tasks_more, tasks_more_text, view_answer, view_scope_ok)
@@ -69,7 +69,12 @@ def _modal_blocks(fields):
     """Shared modal fields as Slack input blocks."""
     blocks = []
     for f in fields:
-        if f.get("options"):
+        label = f["label"]
+        if f["id"] == "due_date":
+            label = "期限"
+            element = {"type": "datepicker", "action_id": f["id"],
+                       "placeholder": {"type": "plain_text", "text": "日付を選択"}}
+        elif f.get("options"):
             options = [{"text": {"type": "plain_text", "text": label},
                         "value": value} for value, label in f["options"]]
             element = {"type": "static_select", "action_id": f["id"],
@@ -85,9 +90,45 @@ def _modal_blocks(fields):
                 element["initial_value"] = f["default"]
         blocks.append({"type": "input", "block_id": f["id"],
                        "optional": not f["required"],
-                       "label": {"type": "plain_text", "text": f["label"]},
+                       "label": {"type": "plain_text", "text": label},
                        "element": element})
+        if f.get("hint"):
+            blocks[-1]["hint"] = {"type": "plain_text", "text": f["hint"]}
     return blocks
+
+
+def _modal_values(pending, view):
+    """Only inputs issued with this form. Pre-upgrade text dates still work."""
+    values = view.get("state", {}).get("values", {})
+    fields = {}
+    for name in pending.get("field_ids") or _LEGACY_FIELDS.get(pending["action"], ()):
+        got = (values.get(name) or {}).get(name) or {}
+        picked = got.get("selected_option")
+        if name == "due_date" and "selected_date" in got:
+            value = got["selected_date"]
+        elif isinstance(picked, dict):
+            value = picked.get("value")
+        else:
+            value = got.get("value")
+        fields[name] = value or ""
+    return fields
+
+
+def _field_errors(pending, fields):
+    """Keep correctable inputs open. The runner and the human preview still validate the submission."""
+    errors = {}
+    for field in modal_fields(pending["action"], pending.get("form")):
+        key = field["id"]
+        if key not in fields:  # forms that were open before a field was introduced
+            continue
+        value = fields[key]
+        if not isinstance(value, str):
+            errors[key] = "入力し直してください。"
+        elif field["required"] and not value.strip():
+            errors[key] = "項目を選んでください。" if field.get("options") else "空白以外の文字を入力してください。"
+        elif key == "due_date" and value.strip() and not valid_due(value.strip()):
+            errors[key] = "実在する日付を指定してください。例　2026-10-01"
+    return errors
 
 
 _TASK_MARKS = {"open": "⬜", "in_progress": "⏳", "done": "✅"}
@@ -129,6 +170,7 @@ def _task_blocks(items, more=0):
                       "text": {"type": "plain_text",
                                "text": f"{tr['label']} "
                                        f"#{task['request_id']}"},
+                      "accessibility_label": f"タスク #{task['request_id']} を{tr['label']}にする"[:75],
                       "action_id": f"mcs:a:{tr['token']}",
                       "value": tr["token"]}
             if to == "done":
@@ -614,7 +656,8 @@ class Actions:
                       "private_metadata": modal_id,
                       "title": {"type": "plain_text",
                                 "text": MODAL_TITLES[kind]},
-                      "submit": {"type": "plain_text", "text": "確認へ"},
+                      "submit": {"type": "plain_text", "text": (
+                          "表示する" if kind == "digest" else "検索する" if kind in VIEW_FORMS else "確認へ")},
                       "close": {"type": "plain_text", "text": "取消"},
                       "blocks": _modal_blocks(defs)})
         except Exception as exc:
@@ -632,13 +675,14 @@ class Actions:
 
     async def _modal(self, ack, body, view):
         try:
-            await ack()
             if not self._scope(body):
+                await ack()
                 return
             modal_id = view.get("private_metadata")
             pending = self._reg.modal(modal_id)
             user = body["user"]["id"]
             if pending is None:
+                await ack()
                 await self._say(self._settings["channel_id"], user,
                                 "この入力フォームは期限切れです。"
                                 "もう一度操作してください。")
@@ -646,26 +690,27 @@ class Actions:
             origin = pending["origin"]
             actor = f"slack:{origin['team_id']}:{user}"
             if pending["actor"] != actor:
+                await ack()
                 await self._say(origin["channel_id"], user,
                                 "操作した本人のみ送信できます。")
                 return
             if not self._pinned(pending["token"],
                                 {**origin, "actor": actor}, actor):
+                await ack()
                 await self._say(origin["channel_id"], user, "権限がありません。")
                 return
+            # Slack closes the view on an empty ack. Check local inputs before any async I/O.
+            fields = _modal_values(pending, view)
+            errors = _field_errors(pending, fields)
+            if errors:
+                await ack(response_action="errors", errors=errors)
+                return
+            await ack()
             if not await self._interactive(channel_id=origin["channel_id"]):
                 # a form minted while the route was live must not complete
                 # after it moved — the runner would refuse the command too
                 await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
                 return
-            values = view.get("state", {}).get("values", {})
-            fields = {}
-            for name in pending.get("field_ids") \
-                    or _LEGACY_FIELDS.get(pending["action"], ()):
-                got = (values.get(name) or {}).get(name) or {}
-                picked = got.get("selected_option")
-                fields[name] = (picked.get("value") if isinstance(picked, dict)
-                                else got.get("value")) or ""
             if pending["action"] in VIEW_FORMS:
                 # 🔎/💊/📊 no preview — the input rides the card token as a view
                 # click and the answer comes back through the followup sweep
@@ -722,7 +767,9 @@ class Actions:
         buttons = {"type": "actions", "elements": [
                       {"type": "button", "text": {"type": "plain_text",
                                                 "text": label},
-                       "action_id": f"mcs:c:{confirm_id}{suffix}"}
+                       "accessibility_label": f"{MODAL_TITLES[pending['action']]}。{label}",
+                       "action_id": f"mcs:c:{confirm_id}{suffix}",
+                       **({"style": "primary"} if not suffix and pending["action"] == "request" else {})}
                       for label, suffix in confirm.CHOICES]}
         # At most five bytes per source character after HTML escaping (&amp;).
         # Stay within _say's escaped-text budget and Slack's 4000-byte advice.

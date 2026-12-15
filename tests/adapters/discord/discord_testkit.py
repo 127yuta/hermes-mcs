@@ -111,8 +111,8 @@ def _fake_discord():
             self.media, self.spoiler = media, spoiler
 
     class Label:
-        def __init__(self, text=None, component=None, **_):
-            self.text, self.component = text, component
+        def __init__(self, text=None, component=None, description=None, **_):
+            self.text, self.component, self.description = text, component, description
 
     class AllowedMentions:
         @classmethod

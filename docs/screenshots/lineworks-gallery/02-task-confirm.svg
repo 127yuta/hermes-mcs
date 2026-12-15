@@ -27,40 +27,47 @@
 <rect x="76" y="350.0" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
 <text x="277" y="371.0" font-size="16" fill="#176cc2" text-anchor="middle">タスク作成</text>
 <rect x="76" y="383.0" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="404.0" font-size="16" fill="#176cc2" text-anchor="middle">タスク一覧</text>
+<text x="277" y="404.0" font-size="16" fill="#176cc2" text-anchor="middle">本文表示</text>
 <rect x="76" y="416.0" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="437.0" font-size="16" fill="#176cc2" text-anchor="middle">患者の記録まとめ</text>
+<text x="277" y="437.0" font-size="16" fill="#176cc2" text-anchor="middle">タスク一覧</text>
 <rect x="76" y="449.0" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="470.0" font-size="16" fill="#176cc2" text-anchor="middle">この患者を検索</text>
+<text x="277" y="470.0" font-size="16" fill="#176cc2" text-anchor="middle">👤 患者情報</text>
 <rect x="76" y="482.0" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="503.0" font-size="16" fill="#176cc2" text-anchor="middle">誤りを報告</text>
-<text x="44" y="640" font-size="16" fill="#087f5b" font-weight="bold">「タスク作成」を押したとき</text>
-<rect x="44" y="654" width="30" height="30" rx="8" fill="#087f5b"/>
-<text x="51" y="676" font-size="18" fill="#fff" font-weight="bold">M</text>
-<text x="86" y="675" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
-<rect x="66" y="692" width="422" height="83" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="81" y="720" font-size="17" fill="#202124">タスク内容</text>
-<text x="81" y="747.2" font-size="17" fill="#202124">中止する場合は「取消」。</text>
-<rect x="88" y="790" width="422" height="64" rx="9" fill="#dbf3e3" stroke="#d5e1e5"/>
-<text x="103" y="818" font-size="17" fill="#202124">次回訪問時に残薬を確認</text>
-<text x="44" y="890" font-size="16" fill="#66716f">続いて担当者・期限・理由を同様に入力します。</text>
+<text x="277" y="503.0" font-size="16" fill="#176cc2" text-anchor="middle">🔎 この患者を検索</text>
+<rect x="76" y="515.0" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="536.0" font-size="16" fill="#176cc2" text-anchor="middle">誤りを報告</text>
+<text x="44" y="610" font-size="16" fill="#087f5b" font-weight="bold">「タスク作成」を押したとき</text>
+<rect x="44" y="625" width="30" height="30" rx="8" fill="#087f5b"/>
+<text x="51" y="647" font-size="18" fill="#fff" font-weight="bold">M</text>
+<text x="86" y="646" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
+<rect x="66" y="663" width="422" height="83" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="81" y="691" font-size="17" fill="#202124">タスク内容　1/4</text>
+<text x="81" y="718.2" font-size="17" fill="#202124">中止する場合は「取消」。</text>
+<rect x="88" y="761" width="422" height="64" rx="9" fill="#dbf3e3" stroke="#d5e1e5"/>
+<text x="103" y="789" font-size="17" fill="#202124">次回訪問時に残薬を確認</text>
+<text x="44" y="865" font-size="16" fill="#66716f">担当者・期限・理由も順に入力します。「1つ戻る」と返信する</text>
+<text x="44" y="890.6" font-size="16" fill="#66716f">と、前の項目から入れ直せます。</text>
 <rect x="588" y="245" width="30" height="30" rx="8" fill="#087f5b"/>
 <text x="595" y="267" font-size="18" fill="#fff" font-weight="bold">M</text>
 <text x="630" y="266" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
-<rect x="610" y="286" width="422" height="279" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="626" y="321" font-size="21" fill="#202124" font-weight="bold">確認 — タスク作成</text>
-<text x="626" y="366" font-size="18" fill="#202124">内容: 次回訪問時に残薬を確認</text>
-<text x="626" y="394.8" font-size="18" fill="#202124">担当: 田中さん</text>
-<text x="626" y="423.6" font-size="18" fill="#202124">期限: 2026-10-02</text>
-<text x="626" y="452.40000000000003" font-size="18" fill="#202124">理由: 次回訪問で確認するため</text>
-<rect x="620" y="567" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="821" y="588" font-size="16" fill="#176cc2" text-anchor="middle">確定する</text>
-<rect x="620" y="600" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="821" y="621" font-size="16" fill="#176cc2" text-anchor="middle">取消</text>
-<text x="588" y="685" font-size="17" fill="#087f5b" font-weight="bold">本人が「確定する」を選んだ後</text>
-<rect x="610" y="710" width="422" height="64" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="625" y="738" font-size="17" fill="#202124">受け付けました。</text>
-<text x="588" y="814" font-size="17" fill="#66716f">処理結果を取得した後</text>
-<rect x="610" y="839" width="422" height="64" rx="9" fill="#fff" stroke="#d5e1e5"/>
-<text x="625" y="867" font-size="17" fill="#202124">反映しました。</text>
+<rect x="610" y="286" width="422" height="250.4000000000001" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="626" y="316" font-size="19" fill="#202124" font-weight="bold">確認 — タスク作成</text>
+<text x="626" y="346.4" font-size="16" fill="#202124">対象: 山田 花子 · 10-01 09:40の投稿</text>
+<text x="626" y="372.0" font-size="16" fill="#202124">内容: 次回訪問時に残薬を確認</text>
+<text x="626" y="397.6" font-size="16" fill="#202124">担当: 田中さん</text>
+<text x="626" y="423.20000000000005" font-size="16" fill="#202124">期限: 2026-10-02</text>
+<text x="626" y="448.80000000000007" font-size="16" fill="#202124">理由: 次回訪問で確認するため</text>
+<text x="626" y="474.4000000000001" font-size="15" fill="#202124">確定すると、この投稿にタスクを作成し、あなたの名前と</text>
+<text x="626" y="498.4000000000001" font-size="15" fill="#202124">理由を記録します。</text>
+<text x="626" y="522.4000000000001" font-size="15" fill="#66716f">この確認は10分で無効になります。</text>
+<rect x="620" y="538.4000000000001" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="821" y="559.4000000000001" font-size="16" fill="#176cc2" text-anchor="middle">確定する</text>
+<rect x="620" y="571.4000000000001" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="821" y="592.4000000000001" font-size="16" fill="#176cc2" text-anchor="middle">取消</text>
+<text x="588" y="665" font-size="17" fill="#087f5b" font-weight="bold">本人が「確定する」を選んだ後</text>
+<rect x="610" y="685" width="422" height="83" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="625" y="713" font-size="17" fill="#202124">受け付けました。結果は反映後に表示されます。</text>
+<text x="588" y="820" font-size="17" fill="#66716f">処理結果を取得した後</text>
+<rect x="610" y="845" width="422" height="64" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="625" y="873" font-size="17" fill="#202124">タスク #101 を作成しました。</text>
 </svg>

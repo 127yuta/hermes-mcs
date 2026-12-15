@@ -155,6 +155,18 @@ def test_layout_view_marks_v2_flag_for_send_and_edit():
     assert payload["components"]
 
 
+def test_production_task_modal_retains_its_instructions_and_values():
+    from adapters.discord.actions import Actions
+    handler = object.__new__(Actions)
+    modal = handler._build_modal("request", "ab", {"staff": ["合成担当"], "hint": "合成作業"})
+    fields = modal.to_components()
+    assert modal.custom_id == "mcs:m:ab"
+    assert len(fields) == 5 and all(row["type"] == 18 and len(row["label"]) <= 45 for row in fields)
+    assert [row["component"]["type"] for row in fields] == [4, 3, 4, 4, 4]
+    assert fields[0]["component"]["value"] == "合成作業"
+    assert "手入力" in fields[2]["description"] and "空欄" in fields[4]["description"]
+
+
 def test_modal_custom_id_and_text_inputs_round_trip():
     """Modal submit dispatches on data['custom_id'] — our mcs:m:<id>
     namespace — with TextInput rows under data['components']."""

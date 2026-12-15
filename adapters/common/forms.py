@@ -71,7 +71,8 @@ def modal_fields(action: str, form: dict | None = None,
                         "required": False,
                         "options": [(s, s) for s in staff],
                         "default": mine})
-            out.append({"id": "assignee", "label": "担当者（その他・手入力）",
+            out.append({"id": "assignee", "label": "担当者を手入力",
+                        "hint": "入力すると、一覧で選んだ人より手入力の名前を優先します。",
                         "required": False, "max": 120, "default": ""})
         else:
             out.append({"id": "assignee", "label": "担当者（任意）",
@@ -81,6 +82,7 @@ def modal_fields(action: str, form: dict | None = None,
                     "required": False, "max": 10, "default": ""})
         # the human gate records why — empty falls back to TASK_REASON
         out.append({"id": "reason", "label": "理由（任意）",
+                    "hint": f"空欄の場合は「{TASK_REASON}」と記録します。",
                     "required": False, "multiline": True, "max": 2000,
                     "default": ""})
         return out
@@ -104,14 +106,17 @@ def modal_fields(action: str, form: dict | None = None,
     if action == "stamp":
         return stamp_fields(form)
     if action == "search":
-        return [{"id": "query", "label": "検索語（AND）。絞込み: 資料:添付 開始:2026-01-01 分類:薬剤管理",
+        return [{"id": "query", "label": "検索語（すべての語を含む）",
+                 "hint": "空白で区切ります。絞り込みの例　資料:添付 開始:2026-01-01 分類:薬剤管理",
                  "required": True, "max": 500, "default": ""}]
     if action == "drugsearch":
-        return [{"id": "query", "label": "薬名（一般名・製品名・コードの一部）",
+        return [{"id": "query", "label": "薬名またはコード",
+                 "hint": "一般名・製品名・コードの一部を入力します。",
                  "required": True, "max": 100, "default": ""}]
     if action == "digest":
         return [{"id": "query", "required": False, "max": 100,
-                 "label": "絞込み（全体 / 担当 / 職員:ID / 施設:名前 / 日数:1-7）",
+                 "label": "まとめの範囲（例　担当 日数:3）",
+                 "hint": "条件は空白で区切れます。担当、職員:ID、施設:名前、患者:ID、個人宅、日数（1〜7日）",
                  "default": "全体"},
                 {"id": "name", "label": "担当の名前（担当で絞る場合）",
                  "required": False, "max": 120, "default": clicker[:120]}]

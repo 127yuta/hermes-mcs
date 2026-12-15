@@ -453,8 +453,7 @@ class Actions:
 
     def _build_modal(self, action: str, modal_id: str,
                      form: dict | None = None, clicker: str = ""):
-        """The shared modal definition (forms.modal_fields) as a Discord
-        modal — a select rides a Label (discord.py >= 2.6)."""
+        """Keep directions visible as the user types. Selections and text inputs both use a Label."""
         import discord
 
         fields = forms.modal_fields(action, form, clicker)
@@ -462,23 +461,20 @@ class Actions:
             return None
         modal = discord.ui.Modal(title=forms.MODAL_TITLES[action],
                                  custom_id=f"{MODAL_PREFIX}{modal_id}")
-        for f in fields:
-            if f.get("options"):
-                select = discord.ui.Select(
-                    custom_id=f["id"], required=f["required"],
-                    min_values=1 if f["required"] else 0, max_values=1,
-                    options=[discord.SelectOption(
-                        label=lab, value=val, default=val == f["default"])
-                        for val, lab in f["options"]])
-                modal.add_item(discord.ui.Label(text=f["label"],
-                                                component=select))
-                continue
-            kw = {"default": f["default"]} if f.get("default") else {}
-            modal.add_item(discord.ui.TextInput(
-                label=f["label"], custom_id=f["id"],
-                style=(discord.TextStyle.paragraph if f.get("multiline")
-                       else discord.TextStyle.short),
-                max_length=f["max"], required=f["required"], **kw))
+        for field in fields:
+            common = {"custom_id": field["id"], "required": field["required"]}
+            if field.get("options"):
+                component = discord.ui.Select(
+                    **common, min_values=1 if field["required"] else 0, max_values=1,
+                    options=[discord.SelectOption(label=label, value=value, default=value == field["default"])
+                             for value, label in field["options"]])
+            else:
+                component = discord.ui.TextInput(
+                    **common, default=field.get("default") or None,
+                    style=discord.TextStyle.paragraph if field.get("multiline") else discord.TextStyle.short,
+                    max_length=field["max"])
+            modal.add_item(discord.ui.Label(text=field["label"], description=field.get("hint"),
+                                            component=component))
         return modal
 
     async def _on_modal(self, interaction, modal_id: str) -> None:
@@ -593,9 +589,7 @@ class Actions:
             await self._followup(interaction, text.ja(result))
 
     def _modal_fields(self, interaction) -> dict:
-        """discord.py exposes submitted values via interaction.data — a
-        text input sits in an action row (``components``), a select in
-        a Label (``component``, chosen ``values``)."""
+        """Read Label children and the action rows of forms already open before the update."""
         out = {}
         data = getattr(interaction, "data", None) or {}
         for row in data.get("components") or []:
