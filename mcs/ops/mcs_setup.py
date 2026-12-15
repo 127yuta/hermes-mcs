@@ -971,11 +971,13 @@ def build_parser() -> argparse.ArgumentParser:
         return postinstall_watch.run(home=HOME, repo=REPO_ROOT, duration=args.duration,
                                      interval=args.interval, stable=args.stable, once=args.once)
     p.set_defaults(fn=postinstall, yes=True)
-    p = sub.add_parser("doctor", prog="mcs doctor", help='状態を読取り専用で診断します。未確認は正常扱いしません。設定の修正方法はcheckで確認')
+    p = sub.add_parser("doctor", prog="mcs doctor", help='稼働状況を読取り専用で診断します。処理の進み具合は mcs doctor pipelines',
+                       description="設定と稼働状況を読取り専用で診断します。未確認は正常扱いしません。"
+                                   "設定の修正方法は mcs setup check、処理の進み具合は mcs doctor pipelines で確認します。")
     p.add_argument("--json", action="store_true", help='診断結果を機械処理用のJSONで表示します')
     p.add_argument("--share", action="store_true", help='設定値・患者件数を除いた共有用JSONを表示します。送信はしません')
     p.add_argument("--probe", action="append", choices=("llm", "services", "data"),
-                   help='追加で確認する範囲（llm=AI、services=常駐処理、data=保存データ）。複数指定可能')
+                   help='追加で調べる範囲（llm=ローカルAIへの接続、services=常駐処理、data=復元後の保留と収集・処理の記録）。--probe を繰り返して複数指定できます')
     p.set_defaults(fn=cmd_doctor, yes=True)
     import cloud_cli
     cloud_cli.add_parsers(sub)

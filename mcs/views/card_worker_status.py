@@ -100,21 +100,22 @@ def _birth(pid, deadline):
     return birth
 
 
-def _repair_missing_started_at(p, deadline):
-    """Repair one missing witness under the writer fence; return (repaired, probed birth)."""
+def _witness_with_birth(p, deadline, *, repair):
+    """Under the writer fence, complete a missing start time only for the same live process.
+
+    Keep the on-disk witness separate from the inferred time so a read-only diagnostic can
+    still compare the original bytes' contents after the probe, without writing a repair.
+    """
     value = _read_witness(p)
-    if not _valid_identity(value):
-        return False, None
-    if value.get('started_at') is not None:
-        return False, None
+    if not _valid_identity(value) or value.get('started_at') is not None:
+        return value, None
     birth = _birth(value['pid'], deadline)
-    if birth is None or birth > value['at'] or time.monotonic() >= deadline:
-        return False, birth
-    current = _read_witness(p)
-    if current != value:
-        return False, birth
-    atomic_write(str(p), lambda f: json.dump({**value, 'started_at': birth}, f), mode=0o600)
-    return True, birth
+    if birth is None or birth > value['at'] or time.monotonic() >= deadline or _read_witness(p) != value:
+        raise ValueError('worker_start_unverified')
+    if repair:
+        value = {**value, 'started_at': birth}
+        atomic_write(str(p), lambda f: json.dump(value, f), mode=0o600)
+    return value, birth
 
 
 def repair_missing_started_at(path, *, deadline=None):
@@ -128,34 +129,32 @@ def repair_missing_started_at(path, *, deadline=None):
         if p.is_symlink() or p.stat().st_size > 2048:
             return False
         with _write_fence(p.parent, deadline):
-            repaired, _birth_value = _repair_missing_started_at(p, deadline)
-            return repaired
+            _, birth = _witness_with_birth(p, deadline, repair=True)
+            return birth is not None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         return False
 
 
-def status(root, transport, profile, *, deadline=None):
+def status(root, transport, profile, *, deadline=None, repair=True):
     """Read startup evidence; missing, old-version and dead-process records fail closed."""
     try:
         p = _path(root, transport, profile)
         deadline = time.monotonic() + 1 if deadline is None else deadline
         if p.is_symlink() or p.stat().st_size > 2048:
             raise ValueError('invalid')
-        birth = None
         with _write_fence(p.parent, deadline):
-            repaired, birth = _repair_missing_started_at(p, deadline)
-            value = _read_witness(p)
+            value, birth = _witness_with_birth(p, deadline, repair=repair)
         if value.get('reason') not in REASONS:
             raise ValueError('invalid')
         if value.get('version') != VERSION:
             return {'state': 'unknown', 'reason': 'worker_restart_required'}
         if not _valid_identity(value):
             raise ValueError('invalid')
-        started_at = value.get('started_at')
+        started_at = birth if birth is not None else value.get('started_at')
         if (type(started_at) not in (int, float) or not math.isfinite(started_at)
                 or started_at <= 0 or started_at > value['at']):
             raise ValueError('invalid')
-        if birth is None or not repaired:
+        if birth is None:
             birth = _birth(value['pid'], deadline)
         if time.monotonic() >= deadline or birth != started_at or _read_witness(p) != value:
             raise ValueError('invalid')
@@ -187,7 +186,7 @@ def restart_overdue(root, cfg, now, *, checkout=None) -> bool:
             and started < newest <= now - RESTART_GRACE_S)
 
 
-def diagnose(root, cfg, *, probe_data=False):
+def diagnose(root, cfg, *, probe_data=False, repair=True):
     """Report the configured delivery worker (Hermes profile or LINE WORKS adapter) and restore hold."""
     notify = cfg.get('notify')
     notify = {} if notify is None else notify
@@ -202,7 +201,7 @@ def diagnose(root, cfg, *, probe_data=False):
     else:
         # LINE WORKS has its own adapter process (not a Hermes profile); it records under 'default'.
         profile = 'default' if transport == 'lineworks' else scope.get('profile') or 'default'
-        result = status(root, transport, profile)
+        result = status(root, transport, profile, repair=repair)
     try:
         os.lstat(Path(root) / 'restore_pending.json')
         hold = True

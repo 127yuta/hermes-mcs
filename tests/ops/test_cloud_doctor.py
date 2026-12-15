@@ -79,7 +79,9 @@ def test_doctor_text_distinguishes_dryrun_estimates_and_missing_key_from_usage(l
         "python": "3.14.8", "sqlite": "3.51.3", "packages": {}})
     assert mcs_setup.main(["doctor", "--probe", "data"]) == 0
     text = capsys.readouterr().out
-    assert "鍵が未登録のためローカルで処理中" in text
+    assert "APIキーが未登録のため、この接続先には送信しません" in text
+    assert "ローカルで処理中" not in text and "mcs doctor pipelines" in text
+    assert "mcs setup api-keys" in text and "0600" in text
     assert "ドライラン 2026-10-26（JST）: 1単位・2要求相当" in text
     assert "推定5tokens" in text and "出力上限3200tokens（実使用量ではありません）" in text
     assert "synthetic-hidden" not in text

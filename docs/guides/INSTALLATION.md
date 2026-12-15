@@ -26,16 +26,19 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 | 導入する | `mcs install` |
 | 対話形式で初期設定する | `mcs setup`（`mcs setup init` と同じ）。登録済みのMCSログインIDは表示しません。 |
 | 動作に必要な条件を確かめる | `mcs setup check` |
-| 問題のある箇所を調べる | `mcs doctor` |
+| 問題のある箇所を調べる | `mcs doctor` で「要修正」と「注意あり」の項目を確認する |
+| 通知の保留や収集の内訳を調べる | `mcs doctor --probe data` |
+| 解析の進み具合を調べる | `mcs doctor pipelines` |
 | 常駐画面のアドレスを表示する | 設定した配信元のMacで `mcs setup remote --url`。登録コードは含みません。 |
 
 新規導入では外部AIの設定も施設の `config.json` に保存します。既存環境の設定は[更新手順](UPGRADE_AGENT.md)で移行します。
 `mcs update` は更新計画を表示して実行するかどうかを確認します。`mcs recover` は中断した更新の状態を調べ、復旧するかどうかを確認します。個別のサブコマンドと自動監視の動作は変わりません。`install.sh`、`mcs_setup.py init/check/doctor`、更新用のbootstrapも使えます。
 
-`mcs doctor --json`は既定で通信・秘密取得・患者DBの参照をせず、
-未検査と正常を区別します。選択runtime・配備recoveryのPython/SQLiteとSDK配布metadataの
-表示は[診断実装](../../mcs/ops/mcs_setup.py)に従い、SDKの実接続互換を証明しません。
-`--probe llm`や`--probe services`は明示した対象だけを追加確認します。
+`mcs doctor` は設定、実行環境、通知の配送処理の起動状況、保存済みの運用記録を表示します。未確認の項目は正常と判断しません。既定では外部サービスやローカルAIへの接続テスト、患者DBの読み取りを行いません。外部AIのキーは登録状況を確認し、値を表示しません。
+
+- `--probe services` で常駐処理を、`--probe llm` でローカルAIへの接続を調べます。`--probe data` は復元後の配送保留、収集や処理の記録を確認します。複数の範囲を調べるときは `--probe` を繰り返します。
+- [診断結果](../../mcs/ops/setup/setup_doctor.py)にはPython、SQLite、接続ライブラリのバージョンが出ます。対象は選択した実行環境と、配備済みの復旧用の実行環境です。実際にサービスへ接続できるかは別に確認します。
+- `--json` はこのMacでの調査用です。サポートには[共有用の表示](COLLECTION_DIAGNOSTICS.md#サポートへ共有する診断)を使い、送る前に内容を確認してください。
 
 手動更新を中断した場合は、更新後処理・再インストールの子プロセス群を停止・回収してから中断を返します。
 回収の待機時間を制限し、元の中断・エラーを維持します。中断を更新完了とは扱わず、完了状態は既存の復旧手順で確認してください。
@@ -94,7 +97,7 @@ LLM・復旧設定のファイル配置や一時ファイルの削除に失敗�
 
 ```bash
 ~/.local/bin/mcs setup init       # 4. 本体設定・最終チェック。Slack/Discordでは接続設定も同期
-~/.local/bin/mcs doctor             #    （困ったとき）範囲別の件数だけの読取り診断（check の代わりではない）
+~/.local/bin/mcs doctor           # 困ったときに状況を調べる。導入時の必須条件の確認には check を使う
 ```
 
 **初期設定の結果を確認する**
@@ -414,7 +417,7 @@ Slack・Discordとも、指定profileの所有者を確認できる接続だけ�
 ```bash
 ~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py services   # launchd + hermes cron + gateway
 ~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py check      # 必須条件の検証（exit 1 で失敗）
-~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py doctor     # 範囲別の件数だけの読取り診断（不具合報告用）
+~/.hermes/hermes-agent/venv/bin/python mcs/ops/mcs_setup.py doctor     # 状況を調べる。共有用には --share を付ける
 ```
 
 - `services` — 取込監視2本、抽出ワーカー3本、ヘルス監視と、`sdc.enabled` を省略または `true` にしたときの `local.mcs-sdc` をlaunchdへ登録（既定は7件、`sdc.enabled=false` なら6件）。hermes cronの定期8件も登録（冪等・

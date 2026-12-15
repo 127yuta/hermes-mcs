@@ -125,10 +125,13 @@ launchd PATH での `hermes` 解決・`org.mcs.recovery` の導入/drift/
 `repo_path`/ロード・llama-server agent のロード）→ config 型検証 →
 Keychain・Chrome・LLM・トークン解決・管理対象のlaunchd・gateway
 supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾に
-`動作を妨げる問題がN件あります。次の順で修正してください:` を出す。現行`doctor`は読取り専用の診断で、
-`check`・Keychain・原本DBへアクセスしない。選択Python/SQLite・設定・
-配置・復旧runtimeなどの状態を出し、`not_checked`を正常扱いしない。
-LLM・サービスの追加probeは明示した範囲だけに限る。`init` は壊れた config.json では停止し、
+`動作を妨げる問題がN件あります。次の順で修正してください:` を出す。
+
+`doctor` は読取り専用で診断し、`check` を実行せず、Keychain にアクセスしない。設定、選択したPythonとSQLite、配置状況、復旧用の実行環境、保存済みの運用記録を表示する。通知処理の起動時刻が記録されていない場合は、同じプロセスかを診断時に照合し、起動記録には書き込まない。`not_checked` は正常扱いしない。
+
+追加診断は指定した範囲に限る。`--probe llm` でローカルAIへの接続を、`--probe services` で常駐処理を確認する。通常の `doctor` が原本DBを読み取るのは `--probe data` を指定した場合に限る。処理の進み具合を調べる `doctor pipelines` は原本DBとログを読取り専用で参照する。
+
+`init` は壊れた config.json では停止し、
 `--yes` 時は、本人所有で内容を確認できる1 MiB以下の通常ファイルまたはシンボリックリンクを、
 `config.json.corrupt-<ts>` へ排他的にコピーしてから設定を保存する。シンボリックリンクは
 リンク自体をコピーし、リンク先は変更しない。開始時に1 MiB超、
