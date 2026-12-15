@@ -3250,6 +3250,43 @@ async function checkConditionAllergyDisplay() {
 }
 
 // el(tag, text, cls, attrs) sets the properties the forms are read from: a select posts the option's value, not its label.
+function checkReviewViewport() {
+  const saved = sandbox.ResizeObserver, focused = document.activeElement;
+  const observed = [], details = new Element("div"), header = new Element("div");
+  const identity = new Element("p"), evidence = new Element("div"), input = new Element("input");
+  identity.className = "review-subject";
+  details.append(header, evidence); header.append(identity); evidence.append(input);
+  details.style = {}; header.style = {};
+  let update, revealed = 0;
+  input.scrollIntoView = () => {revealed++;};
+  sandbox.ResizeObserver = class {
+    constructor(step) {update = step;}
+    observe(node) {observed.push(node);}
+  };
+  try {
+    details.clientHeight = 500; details.scrollHeight = 500;
+    header.offsetHeight = 144; identity.offsetHeight = 58;
+    sandbox.fitReview(details, header, evidence);
+    assert.deepEqual(observed, [details, header, evidence]);
+    assert.equal(details.tabIndex, -1);
+    assert.equal(header.style.top, "0px");
+    input.focus();
+    details.clientHeight = 200; update();
+    assert.equal(details.tabIndex, 0, "a keyboard user can scroll after rotation");
+    assert.equal(header.style.top, "-86px", "keep the patient in view");
+    assert.equal(details.style.scrollPaddingBlockStart, "62px");
+    assert.equal(revealed, 1);
+    details.clientHeight = 136; update();
+    assert.equal(header.style.top, "-144px", "allow all content to scroll on very short screens");
+    details.clientHeight = 500; update();
+    assert.equal(header.style.top, "0px");
+    assert.equal(details.tabIndex, -1);
+  } finally {
+    document.activeElement = focused;
+    if (saved) sandbox.ResizeObserver = saved; else delete sandbox.ResizeObserver;
+  }
+}
+
 async function checkElementAttributes() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.meta = {qualifications: {}, roles: {}, visit_kinds: {"pharmacy.home_visit": "訪問"}}; hc.staff = [{staff_id: 4, name: "合成 職員", active: true}, {staff_id: 9, name: "退職済み", active: false}]');
@@ -3700,7 +3737,7 @@ async function main() {await checkEnrollmentFromNotification(); checkVocabularyF
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
-  await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
+  checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
