@@ -318,7 +318,7 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   .view-bar { flex: 1 0 100%; min-width: 0; flex-wrap: wrap; gap: 4px 6px; padding: 0; border: 0; }
   .view-tabs, .view-picker .icon, .picker-caption { display: none; }
   .view-picker { flex: 1; min-width: 0; padding: 0; }
-  .view-picker select { position: static; opacity: 1; font-size: 1rem; background: var(--bg-soft); color: var(--accent-ink); }
+  .view-picker select { position: static; height: max(var(--control), 2.625em); opacity: 1; font-size: 1rem; background: var(--bg-soft); color: var(--accent-ink); }
   #show-context, #toggle-search { display: inline-flex; min-width: 44px; }
   #toggle-search[aria-expanded="false"] + #message-form { display: none; }
   #toggle-search[aria-expanded="true"] { background: var(--accent-soft); }

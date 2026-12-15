@@ -217,7 +217,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-card-list { display: grid; gap: 8px; margin-top: 12px; }
 .hc-card-list .text-button { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
 .hc-card-list .card-actions { margin-top: 6px; }
-.hc-inline input { width: 160px; }
+.hc-inline input:where(:not([type="checkbox"], [type="radio"])) { width: 160px; }
 .hc-inline .hc-field { display: flex; align-items: center; gap: 8px; }
 .hc-inline .hc-field select { width: auto; min-width: 10em; }
 
@@ -328,7 +328,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 @media (max-width: 699px) {
   .hc-phone-only { display: inline-block; }
   .hc-form, .hc-group-fields { grid-template-columns: 1fr; }
-  .hc-inline input { flex: 1; width: auto; }
+  .hc-inline input:where(:not([type="checkbox"], [type="radio"])) { flex: 1 1 10rem; width: auto; }
   .hc-inline select { flex: 1 1 40%; }
   .hc-team-row { flex-wrap: wrap; gap: 0 10px; }
   .hc-team-row .hc-quiet { min-width: 0; flex-basis: 100%; }
