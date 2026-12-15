@@ -22,6 +22,7 @@ obtained, never a partial list.
 """
 import argparse
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -119,11 +120,19 @@ def _table(report) -> str:
     return "\n".join(out)
 
 
+def _days(text):
+    """A finite, positive window so the JSON report stays valid."""
+    value = float(text)
+    if not math.isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError("days must be a finite positive number")
+    return value
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=PRIVACY)
     parser.add_argument("--root", default=HOME,
                         help="MCS root holding data/ledger.db (opened read-only)")
-    parser.add_argument("--days", type=float, default=30.0, help="window in days (default 30)")
+    parser.add_argument("--days", type=_days, default=30.0, help="window in days (default 30)")
     parser.add_argument("--limit", type=int, default=50, help="rows to list (default 50)")
     parser.add_argument("--route", choices=sorted(policy.ROUTES), help="only this route")
     parser.add_argument("--json", action="store_true", help="one JSON object")

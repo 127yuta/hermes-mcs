@@ -120,9 +120,10 @@ def report_valid(report) -> bool:
                 type(counts.get(key)) is not int or counts[key] < 0 for key in ("tp", "fp", "fn")) \
                 or any(not _ratio(counts.get(key)) for key in ("precision", "recall", "f1")):
             return False
-    false = report.get("false_assertion")
-    # absent = an older report that did not count them; present = the printed shape
-    return false is None or (isinstance(false, dict) and type(false.get("total")) is int
+    if "false_assertion" not in report:
+        return True  # an older report that did not count them
+    false = report["false_assertion"]
+    return (isinstance(false, dict) and type(false.get("total")) is int
                              and isinstance(false.get("by_field"), dict)
                              and isinstance(false.get("by_detail"), dict))
 
