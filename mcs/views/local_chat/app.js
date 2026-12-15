@@ -72,7 +72,7 @@ async function api(kind, values = {}) {
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await fetch(`api/${kind}?${params}`, {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
+  try {reply = await fetch(workspaceRequest(`api/${kind}?${params}`), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
   catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
@@ -117,7 +117,7 @@ async function generationProbe() {
   const headers = {};
   if (state.generation) headers["If-None-Match"] = `"${state.generation}"`;
   let reply;
-  try {reply = await fetch("api/generation", {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", headers});}
+  try {reply = await fetch(workspaceRequest("api/generation"), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", headers});}
   catch {throw new Error("generation_unavailable");}
   if (reply.status === 304) return null;
   const data = await reply.json().catch(() => null);
@@ -277,9 +277,10 @@ function patientList() {
   $("more-patients").hidden = !state.patientPage.cursor;
 }
 // The open patient survives 「更新」 (a page reload) through the address hash, not browser storage.
-function hashParams() {return new URLSearchParams((globalThis.location?.hash || "").replace(/^#/, ""));}
+function hashParams() {return new URLSearchParams((printReturn?.hash ?? globalThis.location?.hash ?? "").replace(/^#/, ""));}
 function writeHashParams(params) {
   const text = params.toString(), hash = text ? `#${text}` : "";
+  if (printReturn) {printReturn.hash = hash; return;}
   if (globalThis.history?.replaceState) {
     const base = `${globalThis.location?.pathname || ""}${globalThis.location?.search || ""}`;
     globalThis.history.replaceState(null, "", hash || base || "./");

@@ -1017,8 +1017,13 @@ function showPrintSheet(label, trigger, ...parts) {
 }
 function showPrintPreview(label, trigger, ...parts) {
   if (hc.printSheet) return;
+  if (!concealPrintAddress()) {
+    showNotice("アドレスを隠せなかったため印刷を中止しました。発行記録は取り消されません。");
+    return;
+  }
   const sheet = el("section", null, "print-sheet"), tools = el("div", null, "hc-inline print-tools");
   sheet.setAttribute("aria-label", label);
+  sheet.dataset.keepSnapshot = "1";
   const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "button");
   again.type = close.type = "button"; again.onclick = () => window.print();
   const restore = () => close.focus();
@@ -1029,6 +1034,7 @@ function showPrintPreview(label, trigger, ...parts) {
   close.onclick = () => {
     document.removeEventListener("keydown", escape);
     window.removeEventListener?.("afterprint", restore);
+    restorePrintAddress();
     setModal(sheet, false);
     sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");
     if (trigger?.isConnected) trigger.focus();

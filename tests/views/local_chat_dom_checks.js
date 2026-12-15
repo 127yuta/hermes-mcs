@@ -1589,6 +1589,26 @@ async function checkDayScheduleAndOutput() {
   assert.ok(!document.body.children.includes(sheet));
   assert.equal(document.getElementById("workspace").inert, false);
   assert.equal(document.activeElement.textContent, "印刷する");
+  // A footer may include the page URL. Mask the capability and current patient until the user returns.
+  const savedHistory = sandbox.history, savedLocation = sandbox.location, savedURL = sandbox.URL;
+  const sourceAddress = "http://127.0.0.1:5000/synthetic/#project=205";
+  const addresses = [];
+  sandbox.location = new URL(sourceAddress);
+  sandbox.URL = URL;
+  sandbox.history = {replaceState: (base, title, url) => addresses.push(url)};
+  try {
+    assert.equal(run("concealPrintAddress()"), true);
+    assert.deepEqual(addresses, ["/"]);
+    assert.equal(run("rememberedId()"), 205);
+    assert.equal(run("workspaceRequest('api/generation')"), "http://127.0.0.1:5000/synthetic/api/generation");
+    run("restorePrintAddress()");
+    assert.deepEqual(addresses, ["/", sourceAddress]);
+    sandbox.history.replaceState = () => {throw Error("not allowed");};
+    assert.equal(run("concealPrintAddress()"), false);
+    assert.equal(run("workspaceRequest('api/generation')"), "api/generation");
+  } finally {
+    sandbox.location = savedLocation; sandbox.history = savedHistory; sandbox.URL = savedURL;
+  }
   // The scope travels with both the staff filter and the request. Clicking twice cannot make two records.
   run('hc.scope = "unit:4"');
   let complete;
