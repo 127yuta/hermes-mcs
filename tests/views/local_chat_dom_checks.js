@@ -2311,20 +2311,55 @@ async function checkPatientDirectory() {
   assert.equal(search.value, ""); assert.equal(visible().length, 4);
 }
 async function checkPatientBoard() {
-  const day = "2026-11-03";
-  sandbox.api = async kind => {
-    assert.equal(kind, "board");
-    return {computed: true, days: [day], items: [{project_id: 1, patient_name: "合成 花子", status: "緊急1・次回訪問 11/4",
-      days: [{date: day, state: "unverified", marks: [{kind: "urgent", label: "緊", count: 1, refs: [{message_id: 100}]}]}]}]}};
-  await vm.runInContext("showPatientBoard()", sandbox);
-  const board = document.getElementById("panel-view").querySelector(".patient-board");
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  const day = "2026-11-03", otherDay = "2026-11-04";
+  const urgent = {kind: "urgent", label: "緊", count: 1, refs: [{message_id: 100}]};
+  const task = {kind: "task", label: "依", count: 1, refs: [{message_id: 101}]};
+  const person = {project_id: 1, patient_name: "合成 花子", status: "緊急1・次回訪問 11/4", fetch_state: "complete",
+    days: [{date: day, state: "unverified", marks: [urgent]}, {date: otherDay, state: "open", marks: [urgent, task]}]};
+  const data = {computed: true, days: [day, otherDay], items: [person, {project_id: 2, patient_name: "合成 花子",
+    fetch_state: "complete", days: [{date: day, state: "complete", marks: []}, {date: otherDay, state: "open", marks: []}]}]};
+  sandbox.api = async kind => {assert.equal(kind, "board"); return data;};
+  await run("showPatientBoard()");
+  const board = panel.querySelector(".patient-board");
   assert.ok(board, "patient board renders");
   assert.match(content(board), /緊急1・次回訪問 11\/4/);
-  assert.match(content(board), /未/);
-  const cell = board.querySelectorAll("td")[0];
+  assert.match(content(board), /未確認/);
+  assert.match(content(board), /MCS ID 2/);
+  const [cell, multiple] = board.querySelectorAll("td");
   assert.equal(cell.tabIndex, 0);
   assert.equal(typeof cell.onclick, "function");
-  assert.notEqual(button(board, "緊").disabled, true);
+  assert.notEqual(button(board, "緊急").disabled, true);
+  assert.match(button(cell, "緊急").getAttribute("aria-label"), /MCS ID 1/);
+  const open = sandbox.openLinkedMessage, calls = [];
+  sandbox.openLinkedMessage = (project, id) => calls.push([project, id]);
+  try {
+    cell.onclick({target: cell});
+    assert.ok(!multiple.onclick, "a cell with several posts cannot open the wrong post from a blank area");
+    button(multiple, "依頼").click();
+    assert.deepEqual(calls, [[1, 100], [1, 101]]);
+    const choose = run("boardMark")(person, day, {...task, count: 4, ref_count: 25,
+      refs: [{message_id: 120}, {message_id: 121}, {message_id: 120}, {message_id: 0}, {signal_key: "example"}]});
+    choose.click();
+    const detail = document.getElementById("detail-content");
+    assert.match(content(detail), /25件のうち先頭5件/);
+    assert.equal(detail.querySelectorAll("button").length, 2);
+    button(detail, "投稿ID 121 を開く").click(); run("closeDetail()");
+    assert.deepEqual(calls.pop(), [1, 121]);
+    assert.equal(run("boardMark")(person, day, {kind: "signal", refs: [{signal_key: "sample"}]}).tagName, "span");
+  } finally {sandbox.openLinkedMessage = open;}
+  const select = panel.querySelector("select"), rows = board.querySelector("tbody").children;
+  for (const value of ["marked", "uncertain", "all"]) {
+    select.value = value; select.onchange();
+    assert.equal(rows[0].hidden, false); assert.equal(rows[1].hidden, value !== "all");
+  }
+  sandbox.api = async () => ({computed: false, items: []});
+  await run("showPatientBoard()"); assert.match(content(panel), /まだ集計されていません/);
+  sandbox.api = async () => {throw Error("unavailable");};
+  await run("showPatientBoard()"); assert.match(content(panel), /読み込めませんでした/);
+  sandbox.api = async () => ({computed: true, items: []});
+  await panel.querySelector(".read-problem").querySelector("button").onclick();
+  assert.match(content(panel), /この範囲で表示できるMCSの患者はいません/);
 }
 async function checkModulePatientTab() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");

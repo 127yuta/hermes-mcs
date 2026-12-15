@@ -435,17 +435,55 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .round-screen { inset: 24px 8vw; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 40px rgb(0 0 0 / 25%); }
 }
 
-/* 全患者ボード: 変化だけが目に入り、未取得は空欄と区別する。 */
-.patient-board { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
-.patient-board th, .patient-board td { padding: 4px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-.patient-board thead th { position: sticky; top: 0; background: var(--bg); font-size: var(--fs-xs); color: var(--muted); }
-.patient-board td { min-width: 44px; }
-.board-quiet { opacity: .48; }
-.board-mark { display: inline-block; min-height: 44px; margin: 0 2px 2px 0; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--fs-xs); font-weight: 650; }
-.board-urgent { border-color: var(--warn-ink); }
-.board-missing { display: inline-block; padding: 1px 5px; border-radius: 8px; background: var(--bg-hover); color: var(--muted); }
-.board-status { margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
-.board-cell-linked { cursor: pointer; }
+/* 日付を横に比較する。狭い列では同じ行を患者別に読み、取得状況も残す。 */
+.board-panel { container: patient-board / inline-size; }
+.board-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.board-tools select { min-height: 44px; max-width: 100%; }
+.board-help { font-size: var(--fs-sm); color: var(--ink-2); margin: 8px 0 14px; }
+.patient-board { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: var(--fs-sm); background: var(--bg); }
+.patient-board th, .patient-board td { text-align: center; vertical-align: top; padding: 9px 4px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.patient-board th:first-child { text-align: left; width: 24%; padding-inline: 14px; border-left: 1px solid var(--line); }
+.patient-board thead th { position: sticky; top: 0; z-index: 1; color: var(--ink); background: #e4edef; font-size: var(--fs-sm); border-top: 1px solid var(--line); }
+.patient-board thead span { display: block; font-size: var(--fs-xs); font-weight: 500; color: var(--ink-2); }
+.patient-board thead th:last-child { background: var(--accent-soft); color: var(--accent-ink); }
+.patient-board tbody tr:hover, .patient-board tr:focus-within { background: var(--bg-soft); }
+.board-person { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; color: var(--accent-ink); min-height: 36px; width: 100%; padding: 3px 0; text-align: left; }
+.board-person b { font-size: var(--fs); }
+.board-person:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.board-person span { color: var(--ink-2); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.board-marks { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; align-items: center; }
+.board-mark, .board-missing { display: inline-flex; justify-content: center; align-items: center; font-size: var(--fs-xs); line-height: 1.5; padding: 3px 5px; color: var(--ink-2); background: var(--tone-bg); font-weight: 600; border-radius: var(--radius-sm); }
+button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink); border: 1px solid currentColor; background: var(--bg); scroll-margin-block: 5rem; }
+.board-mark[data-kind="urgent"] { color: var(--danger); background: var(--danger-soft); }
+.board-mark[data-kind="visit"] { color: var(--planned-ink); background: var(--planned-bg); }
+.board-mark[data-kind="signal"], .board-missing { color: var(--warn-ink); background: var(--warn-bg); }
+.board-missing, .board-none { font-weight: 500; }
+.board-none { color: var(--muted); }
+.board-status { color: var(--ink-2); font-size: var(--fs-sm); font-weight: 400; }
+.board-cell-linked { cursor: pointer; scroll-margin-block: 5rem; }
+.board-cell-linked:hover, button.board-mark:hover { background: var(--accent-soft); }
+.board-cell-linked:focus-visible { outline-offset: -3px; }
+.board-date, .board-compact { display: none; }
+.board-posts { display: grid; gap: 8px; }
+.board-posts button { justify-content: space-between; min-height: 44px; }
+@container patient-board (max-width: 50rem) {
+  .board-tools strong { font-size: var(--fs-sm); }
+  .board-help { margin-block: 6px 10px; font-size: var(--fs-xs); }
+  .patient-board { display: block; background: transparent; }
+  .patient-board thead { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
+  .patient-board tbody { display: grid; gap: 12px; }
+  .patient-board tbody tr { display: block; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+  .patient-board tbody tr:hover, .patient-board tr:focus-within { background: var(--bg); }
+  .patient-board th:first-child { display: block; width: 100%; border: 0; padding: 6px 12px 10px; }
+  .board-person { justify-content: space-between; min-height: 44px; align-items: center; }
+  .board-compact { display: block; margin: 0; font-size: var(--fs-xs); font-weight: 500; }
+  .board-coverage { color: var(--warn-ink); }
+  .patient-board td { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; border: 0; border-top: 1px solid var(--line); padding: 9px 12px; }
+  .patient-board .board-day-empty { display: none; }
+  .board-date { display: block; min-width: 5em; font-size: var(--fs-xs); color: var(--ink-2); font-weight: 600; text-align: left; }
+  .board-marks { flex: 1 1 9em; justify-content: start; }
+  button.board-mark { min-height: 44px; padding-inline: 10px; font-size: var(--fs-sm); }
+}
 
 /* 時間の軸（#694）: 30分刻みの表。位置は class だけで決める（CSP にインラインの style は書けない）。 */
 .time-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }

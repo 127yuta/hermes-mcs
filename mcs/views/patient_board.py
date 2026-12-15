@@ -92,7 +92,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
         parts = []
         counts = open_counts.get(project_id, {})
         for kind, label in (("urgent", "緊急"), ("task", "作業"), ("mention", "宛先確認"),
-                            ("own_unreacted", "返答待ち"), ("rx_period", "処方期限"),
+                            ("own_unreacted", "反応の確認"), ("rx_period", "処方期限"),
                             ("signal", "シグナル"), ("notify_review", "通知確認")):
             count = counts.get(kind, 0)
             if count:

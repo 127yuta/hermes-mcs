@@ -418,13 +418,16 @@ function selectPatient(patient) {
   state.panelPage = 0; closeDetail(); patientList(); loadPatientContext(patient.project_id); loadSideStatus(); loadCounts(); loadMain();
   state.onSelect?.(patient.project_id);
 }
+function fetchStateLabel(state) {
+  const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
+  return labels[state] || "取得状況を要確認";
+}
 function fetchChips(patient) {
   // Only an incomplete fetch is called out; a complete fetch with the history end on record shows nothing.
-  const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
   const imports = {capturing: ["初回取込中", "info"], held: ["初回取込 保留", "warn"], unknown: ["初回取込 状態不明", "warn"]};
   const chips = [];
   if (patient.fetch_state !== "complete") {
-    const label = labels[patient.fetch_state] || "取得状況を要確認", reason = patient.fetch_reason_label;
+    const label = fetchStateLabel(patient.fetch_state), reason = patient.fetch_reason_label;
     chips.push(chip(reason && reason !== label ? `${label}（${reason}）` : label, "warn"));
   }
   if (patient.history_floor !== -1) chips.push(chip("履歴全体の取得は未確認", "warn"));

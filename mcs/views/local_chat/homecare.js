@@ -3997,7 +3997,7 @@ function renderPatientViewSwitch() {
     const picked = hc.patientView === view;
     button.classList.toggle("selected", picked); button.setAttribute("aria-pressed", String(picked));
     button.onclick = () => {
-      if (picked && (document.body.dataset.directory || view === "mcs")) return;
+      if (picked && (document.body.dataset.directory || (view === "mcs" && !state.project))) return;
       const showing = setScreen("patients", {view, directory: true});
       $("patient-name").focus({preventScroll: true});
       return showing;
@@ -4305,63 +4305,143 @@ function showDirectory() {
   hcMain(host);
   shell.placePatients(host);
 }
+// Only the mark the reader selected may open a post. Some marks represent a
+// signal or a visit and do not point to a message at all.
+const BOARD_LABELS = {mention: "宛先確認", signal: "シグナル", task: "依頼", rx_period: "処方期限",
+  rx_change: "薬の変更", admission: "入院", discharge: "退院", transfer: "転院・移動", fall: "転倒",
+  own_unreacted: "反応の確認", notify_review: "通知確認", visit: "訪問予定"};
+const boardMessages = mark => [...new Set((mark.refs || []).map(ref => ref?.message_id).filter(id => Number.isSafeInteger(id) && id > 0))];
+function boardMark(person, date, mark) {
+  const project = person.project_id, ids = boardMessages(mark);
+  const label = BOARD_LABELS[mark.kind] || hc.vocabulary?.followup_kinds?.[mark.kind] || followupKindFallback[mark.kind] || mark.label || "記録";
+  const text = mark.count > 1 ? `${label} ${mark.count}` : label;
+  const visit = mark.kind === "visit" && (mark.refs || []).some(ref => ref?.visit_id);
+  const node = el(ids.length || visit ? "button" : "span", text, "board-mark");
+  node.dataset.kind = mark.kind;
+  if (!ids.length && !visit) return node;
+  node.type = "button";
+  const subject = `${person.patient_name || "患者"}（MCS ID ${project}）`;
+  const action = visit ? "訪問予定を開く" : ids.length === 1 ? "投稿を開く" : "投稿を選択";
+  node.setAttribute("aria-label", `${text}　${subject}　${longDay(date)}　${action}`);
+  node.title = `${dayLabel(date)}　${action}`;
+  node.onclick = () => {
+    if (visit) return setScreen("visits", {date});
+    if (ids.length === 1) return openLinkedMessage(project, ids[0]);
+    const list = el("div", null, "board-posts");
+    for (const id of ids) {
+      const go = el("button", `投稿ID ${id} を開く`, "button", icon("chevron"));
+      go.type = "button";
+      go.onclick = () => openLinkedMessage(project, id);
+      list.append(go);
+    }
+    if (mark.ref_count > mark.refs.length) list.append(el("p", `参照${mark.ref_count}件のうち先頭${mark.refs.length}件から、投稿に移動できるものを表示しています。`, "hc-quiet"));
+    $("detail-title").textContent = `${label}の投稿を選択`;
+    $("detail-position").textContent = dayLabel(date);
+    openItemPanel(card(subject, [list]));
+  };
+  return node;
+}
+function boardDay(person, day) {
+  const cell = el("td", null, day.marks.length ? "board-day" : "board-day board-day-empty");
+  cell.setAttribute("role", "cell");
+  cell.append(el("span", dayLabel(day.date), "board-date"));
+  const marks = el("div", null, "board-marks");
+  if (day.state === "incomplete" || day.state === "unverified") {
+    const missing = day.state === "unverified" ? "未確認" : "取得不足";
+    marks.append(el("span", missing, "board-missing"));
+  } else if (!day.marks.length) {
+    marks.append(el("span", "—", "board-none"));
+    cell.setAttribute("aria-label", `${dayLabel(day.date)}　表示する印はありません`);
+  }
+  for (const mark of day.marks) marks.append(boardMark(person, day.date, mark));
+  cell.append(marks);
+  const targets = [...new Set(day.marks.flatMap(boardMessages))];
+  if (targets.length === 1) {
+    cell.tabIndex = 0;
+    cell.classList.add("board-cell-linked");
+    const open = () => openLinkedMessage(person.project_id, targets[0]);
+    cell.setAttribute("aria-label", `${person.patient_name || "患者"}　MCS ID ${person.project_id}　${longDay(day.date)}　投稿を開く`);
+    cell.onclick = event => {if (event.target === cell || event.target === marks) open();};
+    cell.onkeydown = event => {
+      if (event.target === cell && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault(); return open();
+      }
+    };
+  }
+  return cell;
+}
+function boardRow(person) {
+  const row = el("tr"), name = el("th");
+  row.setAttribute("role", "row"); name.scope = "row"; name.setAttribute("role", "rowheader");
+  const patient = el("button", null, "board-person", el("b", person.patient_name || "氏名未取得"), el("span", `MCS ID ${person.project_id}`));
+  patient.type = "button";
+  patient.onclick = () => openLinkedPatient(person.project_id);
+  name.append(patient);
+  if (person.is_archived) name.append(chip("アーカイブ", "muted"));
+  if (person.status) name.append(el("div", person.status, "board-status"));
+  const incomplete = person.days.some(day => day.state === "incomplete");
+  const missing = person.days.filter(day => day.state === "unverified").map(day => day.date);
+  const marked = person.days.some(day => day.marks.length);
+  if (incomplete) name.append(chip(fetchStateLabel(person.fetch_state), "warn"));
+  if (missing.length) {
+    const start = dayLabel(missing[0]), end = dayLabel(missing[missing.length - 1]);
+    const period = missing.length === 1 ? start : `${start}〜${end}`;
+    name.append(el("p", `${period}は取得未確認`, "board-coverage board-compact"));
+  }
+  if (!incomplete && !missing.length && !marked) name.append(el("p", "この期間に表示する印はありません。", "hc-quiet board-compact"));
+  row.append(name, ...person.days.map(day => boardDay(person, day)));
+  return {row, marked, uncertain: incomplete || missing.length > 0};
+}
 async function showPatientBoard() {
-  shell.heading("患者", "直近7日の変化");
-  const host = el("div", null, "hc-page");
+  state.panel = "";
+  shell.heading("直近7日の変化", "MCSの患者");
+  const host = el("div", null, "board-panel");
   hcMain(host);
-  host.append(el("p", "患者ボードを読込中…", "empty"));
+  host.append(el("p", "直近7日の変化を読み込んでいます。", "empty"));
   let data;
   try {data = await api("board", scopeParams());}
-  catch (error) {host.replaceChildren(el("p", error.message || "患者ボードを読み込めませんでした。", "empty")); return;}
-  host.replaceChildren();
+  catch (error) {host.replaceChildren(readProblem("直近7日の変化を読み込めませんでした。", error, showPatientBoard)); return;}
   if (data.computed === false) {
-    host.append(el("p", "日ごとの変化はまだ集計されていません。次の更新の後に表示されます。", "empty"));
+    host.replaceChildren(el("p", "日ごとの変化はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     return;
   }
-  const table = el("table", null, "patient-board"), head = el("thead"), headRow = el("tr");
-  headRow.append(el("th", "患者"));
-  for (const day of data.days || []) headRow.append(el("th", day.slice(5).replace("-", "/")));
-  head.append(headRow); table.append(head);
-  const body = el("tbody");
-  for (const patient of scopedRows(data.items || [], "project")) {
-    const row = el("tr", null, patient.days.every(day => !day.marks.length) ? "board-quiet" : null);
-    const name = el("th"), button = el("button", patient.patient_name || `患者ID ${patient.project_id}`, "text-button");
-    button.onclick = () => openLinkedPatient(patient.project_id);
-    name.append(button);
-    if (patient.status) name.append(el("div", patient.status, "board-status"));
-    row.append(name);
-    for (const day of patient.days || []) {
-      const cell = el("td");
-      if (day.state === "incomplete") cell.append(el("span", "？", "board-missing"));
-      if (day.state === "unverified") cell.append(el("span", "未", "board-missing"));
-      for (const mark of day.marks || []) {
-        const chipNode = el("button", `${mark.label}${mark.count > 1 ? mark.count : ""}`, `board-mark board-${mark.kind}`);
-        chipNode.type = "button";
-        const ref = (mark.refs || []).find(item => item.message_id);
-        if (ref) chipNode.onclick = () => openLinkedMessage(patient.project_id, ref.message_id);
-        else chipNode.disabled = true;
-        cell.append(chipNode);
-      }
-      const first = (day.marks || []).flatMap(mark => mark.refs || []).find(item => item.message_id);
-      if (first) {
-        cell.tabIndex = 0;
-        cell.classList.add("board-cell-linked");
-        const open = () => openLinkedMessage(patient.project_id, first.message_id);
-        cell.onclick = event => {if (event.target === cell) open();};
-        cell.onkeydown = event => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault(); open();
-          }
-        };
-      }
-      row.append(cell);
-    }
-    body.append(row);
+  const people = scopedRows(data.items || [], "project");
+  if (!people.length) {
+    host.replaceChildren(el("p", "この範囲で表示できるMCSの患者はいません。", "empty"));
+    return;
   }
-  table.append(body);
-  host.append(table, el("p", "印: 宛=宛先の確認 シ=シグナル 緊=緊急 依=期限のある作業 薬=処方 入=入院 退=退院 移=移動 倒=転倒 返=反応待ち 訪=訪問予定。? は流入を数えられていない患者、未 はその日までを確かめられない過去の日です。", "hc-quiet"));
+  const table = el("table", null, "patient-board"), head = el("thead"), body = el("tbody"), header = el("tr");
+  table.setAttribute("role", "table"); table.setAttribute("aria-label", "患者ごとの直近7日の変化");
+  for (const part of [head, body]) part.setAttribute("role", "rowgroup");
+  header.setAttribute("role", "row");
+  const column = (label, note) => {
+    const cell = el("th", label);
+    cell.scope = "col"; cell.setAttribute("role", "columnheader");
+    if (note) cell.append(el("span", note));
+    header.append(cell);
+  };
+  column("患者", "対応待ち・次回訪問");
+  for (const date of data.days) {
+    const day = dayOf(date);
+    column(`${day.getUTCMonth() + 1}/${day.getUTCDate()}`, `${WEEKDAYS[day.getUTCDay()]}曜`);
+  }
+  head.append(header); table.append(head, body);
+  const rows = people.map(boardRow);
+  body.append(...rows.map(item => item.row));
+  const count = key => rows.filter(item => item[key]).length;
+  const tools = el("div", null, "board-tools"), filter = pickList([["all", `全員　${rows.length}人`],
+    ["marked", `印あり　${count("marked")}人`], ["uncertain", `取得の確認が必要　${count("uncertain")}人`]]);
+  filter.setAttribute("aria-label", "表示する患者を絞り込み");
+  const empty = el("p", "条件に合う患者はいません。", "empty");
+  empty.setAttribute("role", "status"); empty.hidden = true;
+  filter.onchange = () => {
+    for (const item of rows) item.row.hidden = filter.value !== "all" && !item[filter.value];
+    table.hidden = rows.every(item => item.row.hidden);
+    empty.hidden = !table.hidden;
+  };
+  tools.append(el("strong", `${dayLabel(data.days[0])} 〜 ${dayLabel(data.days[data.days.length - 1])}`), filter);
+  host.replaceChildren(tools, el("p", "「取得不足」は一部または全部が未取得、「未確認」はその日の終わりまで取得できたか不明です。", "board-help"), table, empty);
 }
-
 
 async function showPatientsScreen(options = {}) {
   if (hc.patientView === "unified") return options.patient == null ? showDirectory() : showHcPatient(options.patient);
