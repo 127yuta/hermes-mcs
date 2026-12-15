@@ -240,7 +240,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .visit-edit { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 16px; padding-block: 8px; }
 .hc-memo:empty, .memo-mark:empty, .memo-result:empty, .memo-versions:empty { display: none; }
 .hc-memo { display: grid; min-width: 0; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.memo-key, .memo-heading, .memo-actions, .visit-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.memo-key, .memo-heading, .memo-actions, .draft-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .memo-key { gap: 2px 8px; }
 .memo-key .memo-mark { color: var(--accent-ink); }
 .memo-key .memo-dirty, [data-unsaved="true"] .memo-state { color: var(--warn-ink); font-weight: 600; }
@@ -250,9 +250,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .memo-compare, .memo-history { padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .memo-history > summary { display: list-item; padding-block: 8px; color: var(--accent-ink); }
 .memo-result, .memo-compare { display: grid; gap: 8px; }
-.memo-compare p, .memo-result p, .visit-refresh p { margin: 0; }
+.memo-compare p, .memo-result p, .draft-refresh p { margin: 0; }
 .hc-memo-old { white-space: pre-wrap; overflow-wrap: anywhere; }
-.visit-refresh { background: var(--warn-bg); color: var(--warn-ink); padding: 12px; }
+.draft-refresh { background: var(--warn-bg); color: var(--warn-ink); padding: 12px; }
 .visit-records .hc-toggle { min-height: 44px; }
 .hc-table td { vertical-align: middle; }
 .hc-table td.hc-none { color: var(--muted); }
@@ -286,7 +286,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-form > .state-note { grid-column: 1 / -1; margin: 0; color: var(--danger); }
 .hc-form > .state-note:empty { display: none; }
 .hc-form > .state-note[data-tone="done"] { color: var(--done-ink); }
-.hc-form > .state-note[data-tone="warn"] { color: var(--warn-ink); }
+.hc-form > .state-note[data-tone="draft"], .hc-form > .state-note[data-tone="warn"] { color: var(--warn-ink); }
 .form-problems {
   grid-column: 1 / -1; padding: 12px 16px; border-left: 4px solid var(--danger);
   background: var(--danger-soft); color: var(--danger);

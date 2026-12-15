@@ -177,10 +177,10 @@ function meetingSection(patient, current, reloadAbsences, reloadVisits) {
     const request = ++turn;
     const live = () => request === turn && current();
     const data = await api("hc/meetings", {patient: patientId}).catch(error => {
-      if (live()) box.replaceChildren(readProblem("会議の記録を読み込めませんでした。", error, reload));
+      if (live() && !preserveEditors(box, reload, "会議")) box.replaceChildren(readProblem("会議の記録を読み込めませんでした。", error, reload));
       return null;
     });
-    if (!live() || !data) return;
+    if (!live() || !data || preserveEditors(box, reload, "会議")) return;
     const refresh = async (section, message = "会議を保存しました。", tone = "done") => {
       if (!live()) return;
       await refreshAfterWrite(async () => {

@@ -263,12 +263,14 @@ function adder(label, makeForm, open = false) {
   const area = el("div", null, "hc-adder"), button = el("button", label, "button"); button.type = "button";
   const show = visible => {
     if (visible && !area.firstChild) {
-      const discard = el("button", "取り消す", "text-button"); discard.type = "button"; discard.onclick = () => close();
+      const discard = el("button", "取り消す", "text-button", {type: "button"});
+      discard.onclick = () => leaveEditors(area, () => {close(); button.focus();}, {closing: true});
       area.append(makeForm(), discard);
     }
     area.hidden = !visible; button.setAttribute("aria-expanded", String(visible));
   };
   const close = () => {area.replaceChildren(); show(false);};
+  area.reveal = () => show(true);
   button.onclick = () => show(area.hidden);
   show(open);
   return {button, area, close};
@@ -279,7 +281,7 @@ function adder(label, makeForm, open = false) {
 function registerSection(title, fill, add = null) {
   const body = el("div", null, "hc-section-body");
   let addForm = null;
-  const reload = () => fill(body, reload, false);
+  const reload = () => {if (!preserveEditors(body, reload, title)) return fill(body, reload, false);};
   const added = async () => {await reload(); addForm.close();};
   if (add) addForm = adder(add.label, () => add.form(added));
   fill(body, reload, true);
@@ -489,7 +491,10 @@ function officePage(current, ...nodes) {
 function showStaff() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("職員", "操作者と担当職員の名簿");
-  const refresh = async () => {await loadStaff(); if (current()) showStaff();};
+  const refresh = async () => {
+    await loadStaff();
+    if (current() && !preserveEditors(hc.page, refresh, "職員の一覧")) showStaff();
+  };
   const firstRun = !hc.staff.length;
   const add = adder("＋ 職員を追加", () => recordForm("staff", STAFF_FORM, null, async saved => {
     if (hc.resident && !hc.user) {location.reload(); return;}
@@ -1284,14 +1289,11 @@ async function timelineTabView(link, current) {
   return box;
 }
 async function visitsTabView(patientId, current) {
-  const body = el("div");
-  const add = el("button", "＋ 訪問を予定する", "button"); add.type = "button";
+  const add = adder("＋ 訪問を予定する", () => recordForm("visit", visitForm(), null,
+    async () => {add.close(); await reload();}, {fixed: {patient_id: patientId}}));
   const host = el("div");
-  const page = card("訪問・業務", [add, body, host], {wide: true});
+  const page = card("訪問・業務", [add.area, host], {wide: true, actions: [add.button]});
   const reload = async () => patientVisits(host, patientId, reload, current);
-  add.onclick = () => {
-    body.replaceChildren(recordForm("visit", visitForm(), null, async () => {body.replaceChildren(); await reload();}, {fixed: {patient_id: patientId}}));
-  };
   await reload();
   return page;
 }
@@ -2118,13 +2120,7 @@ async function patientVisits(box, patientId, reload, current) {
   const data = await api("hc/visits", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
   if (!current()) return;
   if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
-  if (hasEditors(box)) {
-    const keep = el("div", null, "visit-refresh", {role: "status"}, el("p", "訪問の一覧に変更があります。未保存の入力を残しています。"));
-    const read = el("button", "訪問を読み直す", "button", {type: "button"});
-    read.onclick = () => leaveEditors(box, reload);
-    keep.append(read); box.querySelector(".visit-refresh")?.remove(); box.prepend(keep);
-    return;
-  }
+  if (preserveEditors(box, reload, "訪問")) return;
   const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
   table.classList.add("visit-records");
   const visitRow = visit => {
@@ -2330,6 +2326,7 @@ async function openLinkedMessage(projectId, messageId) {
 const pickList = pairs => {const select = el("select"); for (const [value, text] of pairs) {const option = el("option", text); option.value = String(value); select.append(option);} return select;};
 
 async function showFacilities() {
+  if (preserveEditors(hc.page, showFacilities, "施設の一覧")) return;
   shell.heading("施設");
   const host = el("div", null, "hc-page");
   hcMain(host);
@@ -3413,8 +3410,17 @@ async function initHomecare() {
     if (!await loadScopeBar()) return;
     $("hc-tools").hidden = false;
     $("hc-actor").onchange = () => {
-      hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;
-      if (hc.mode === "office") showOffice();
+      const next = $("hc-actor").value;
+      const change = () => {
+        $("hc-actor").value = next;
+        hc.actor = next ? Number(next) : null;
+        if (hc.mode === "office") showOffice();
+      };
+      if (hc.mode === "office" && hasEditors(hc.page)) {
+        $("hc-actor").value = hc.actor || "";
+        return leaveEditors(hc.page, change);
+      }
+      change();
     };
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => {
