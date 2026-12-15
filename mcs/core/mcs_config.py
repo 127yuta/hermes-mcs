@@ -163,11 +163,11 @@ def remote_access_problem(v):
     if "port" in v and not (type(v["port"]) is int and 1024 <= v["port"] <= 65535):
         return "port: 1024から65535までの整数を指定してください"
     if "viewer" in v and (v["viewer"] not in ("staff", "personal") or "route_settings" in v):
-        return "閲覧専用のviewerにはstaffまたはpersonalを設定し、訪問ルートの設定は外してください"
+        return "viewerにはstaff（閲覧専用）またはpersonal（自分の端末だけ）を設定し、訪問ルートの設定は外してください"
     if "https_identity" in v and (v.get("viewer") != "personal" or "port" in v
                                   or not isinstance(v["https_identity"], str)
                                   or not re.fullmatch(r"[0-9a-f]{64}", v["https_identity"])):
-        return "HTTPSで直接接続できるのは、このMacとアカウントを確認した個人用の閲覧画面だけです"
+        return "HTTPSで直接接続できるのは、このMacとアカウントを確認した個人用の画面（viewer=personal）だけです"
     if "route_settings" in v and not (isinstance(v["route_settings"], str) and os.path.isabs(v["route_settings"])):
         return "route_settings: 訪問ルートの設定ファイルの絶対パスを指定してください"
     return None

@@ -415,6 +415,9 @@ def test_private_https_setup_is_sticky_without_publishing_a_proxy(tailnet, monke
     assert tailnet.run(tailnet_https=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
     # The direct workspace writes: a read-only request is refused, never saved as a writable one.
     assert tailnet.run(read_only=True) == 1 and tailnet.run(tailnet_https=True, read_only=True) == 1
+    assert tailnet.run(my_devices=True) == 1    # --my-devices alone promises read-only, which direct cannot keep
+    assert tailnet.run(my_devices=True, tailnet_https=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
+    del tailnet.saved[-1]
     assert len(tailnet.saved) == 2 and "--my-devices" in capsys.readouterr().out
     capsys.readouterr()
     tailnet.answering = False

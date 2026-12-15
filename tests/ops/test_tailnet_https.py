@@ -123,36 +123,53 @@ def test_direct_authentication_refuses_headers_wrong_origin_or_unverified_socket
     assert status(login=None, host=HOST, path="/mcs-setup-probe/personal-https") == (403, chat.UNREGISTERED)
 
 
-def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_header(monkeypatch):
-    """A writable personal workspace still refuses every write without the pinned account, a session and CSRF."""
+AUTHORITY = f"{HOST}:8443"
+
+
+def _direct_post(server, path, body, *, login=LOGIN, host=AUTHORITY, origin="https://" + AUTHORITY,
+                 cookie="synthetic-session", csrf="synthetic-csrf", content_type="application/json"):
+    """One POST as the direct TLS gateway hands it over; the first status sent."""
+    req = chat.ChatHandler.__new__(chat.ChatHandler)
+    req.server, req.path, req.headers = server, path, Message()
+    req.verified_login, req.serve_peer = login, False
+    req.rfile = io.BytesIO(body)
+    for name, value in (("Host", host), ("Origin", origin), ("Sec-Fetch-Site", "same-origin"),
+                        ("Cookie", f"{chat.hc.SESSION_COOKIE}={cookie}" if cookie else None),
+                        ("Content-Type", content_type), ("Content-Length", str(len(body))), ("X-MCS-CSRF", csrf)):
+        if value is not None:
+            req.headers[name] = value
+    sent = []
+    req._send = lambda *args: sent.append(args)
+    req.do_POST()
+    return sent[0][0]
+
+
+@pytest.fixture
+def writable(monkeypatch, tmp_path):
+    """A writable personal workspace over direct TLS with one synthetic staff session and wired inboxes."""
+    (tmp_path / "cmd").mkdir()
+    (tmp_path / "cmd_int").mkdir()
     server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity, viewer_login=LOGIN,
-                             read_only=False, access_log_dir=None, csrf="synthetic-csrf")
+                             read_only=False, access_log_dir=None, csrf="synthetic-csrf", allowed=None,
+                             command_inbox=tmp_path / "cmd", cmd_int=tmp_path / "cmd_int")
     sessions = {"synthetic-session": {"staff_id": 7, "name": "合成 職員"}}
     monkeypatch.setattr(chat.hc, "session_user", lambda _server, token, _login: sessions.get(token))
+    return server
+
+
+def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_header(monkeypatch, writable):
+    """A writable personal workspace still refuses every write without the pinned account, a session and CSRF."""
     written = []
     monkeypatch.setattr(chat.hc, "handle", lambda handler, method, route, query=None, body=None:
                         written.append((method, route, body)) or handler._send(200))
-    authority = f"{HOST}:8443"
     body = json.dumps({"actor": 99, "note": "合成"}).encode()
 
-    def post(login=LOGIN, origin="https://" + authority, cookie="synthetic-session", csrf="synthetic-csrf",
-             path="/api/hc/visit.create"):
-        req = chat.ChatHandler.__new__(chat.ChatHandler)
-        req.server, req.path, req.headers = server, path, Message()
-        req.verified_login, req.serve_peer = login, False
-        req.rfile = io.BytesIO(body)
-        for name, value in (("Host", authority), ("Origin", origin), ("Sec-Fetch-Site", "same-origin"),
-                            ("Cookie", f"{chat.hc.SESSION_COOKIE}={cookie}" if cookie else None),
-                            ("Content-Type", "application/json"), ("Content-Length", str(len(body))),
-                            ("X-MCS-CSRF", csrf)):
-            if value is not None:
-                req.headers[name] = value
-        sent = []
-        req._send = lambda *args: sent.append(args)
-        req.do_POST()
-        return sent[0][0]
+    def post(**options):
+        return _direct_post(writable, "/api/hc/visit.create", body, **options)
 
-    assert post(login=None) == 403             # the private socket or an unverified TCP peer
+    assert post(login=None) == 403             # refused by Host: the pinned authority needs a verified peer
+    # the private socket's own authority reaches the unverified-peer branch itself
+    assert post(login=None, host=HOST, origin="https://" + HOST) == 403
     assert post(login="other@example.invalid") == 403   # another Tailscale account
     assert post(cookie=None) == 403             # no staff session
     assert post(cookie="revoked") == 403
@@ -162,6 +179,20 @@ def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_heade
     assert post() == 200
     # Who writes is the session's staff member, never what the page sends.
     assert written == [("POST", "visit.create", {"actor": 7, "note": "合成"})]
+
+
+@pytest.mark.parametrize("path,body,content_type", [
+    ("/api/hc/stamp", b"[]", "application/json"),
+    ("/api/hc/file.upload", b"", "application/octet-stream"),
+    ("/api/ops/request.confirm", b"[]", "application/json"),
+    ("/api/ops/round.confirm", b"[]", "application/json"),
+    ("/api/ops/closing.confirm", b"[]", "application/json"),
+])
+def test_direct_stamp_upload_and_confirm_refuse_a_missing_or_wrong_csrf(writable, path, body, content_type):
+    # With the right token each request passes the gate and fails only on its synthetic, invalid body.
+    assert _direct_post(writable, path, body, content_type=content_type) == 400
+    for csrf in (None, "other"):
+        assert _direct_post(writable, path, body, content_type=content_type, csrf=csrf) == 403
 
 
 def test_writable_personal_https_keeps_the_setup_probe_and_the_code_entry(monkeypatch):

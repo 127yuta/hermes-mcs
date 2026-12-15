@@ -454,8 +454,10 @@ def command(args, *, services) -> int:
     elif read_only and not viewer:
         viewer = "staff"
     direct = request_https or bool(current.get("https_identity"))
-    if read_only and direct:
-        # The direct personal workspace always writes; a read-only request must not be dropped silently.
+    my_devices_only = getattr(args, "my_devices", False) and not request_https
+    if direct and (read_only or my_devices_only):
+        # The direct personal workspace always writes; a read-only request (--read-only, or --my-devices
+        # without --tailnet-https) must not be dropped silently.
         print("個人用のHTTPS画面は閲覧専用にできません。閲覧専用で使う場合は mcs setup remote --off で止めてから、"
               "mcs setup remote --my-devices で設定し直してください。現在の設定は変更していません。")
         return 1
