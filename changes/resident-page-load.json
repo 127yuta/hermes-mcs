@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "複数の端末から固定URLを同時に開きやすく",
+  "summary": "常駐画面を複数の端末で同時に開いたときに、一部の表示や操作が欠けることがある問題を修正しました。画面の読み込みに必要な接続回数を減らしました。",
+  "upgrade": "更新後に固定URLを開き直してください。端末の登録や接続先の変更は不要です。",
+  "details": [
+    "常駐画面のスクリプトとスタイルをそれぞれ1ファイルにまとめ、対応するブラウザには静的な画面ファイルを圧縮して送ります。患者情報や登録内容は含めません。",
+    "Tailscale専用IPへの直接接続では、処理枠がふさがったときは最長1秒だけ空きを待ちます。接続元と職員の認証、同時処理の上限、職員ごとの閲覧範囲は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_assets.py",
+    "mcs/ops/local_chat/tailnet_https.py",
+    "mcs/ops/mcs_local_chat.py",
+    "tests/views/test_local_chat.py",
+    "tests/homecare/test_homecare.py",
+    "tests/ops/test_tailnet_https.py"
+  ]
+}

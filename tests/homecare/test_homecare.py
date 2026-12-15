@@ -768,9 +768,15 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     assert resident_request(server, "GET", "/api/session", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/enroll", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/api/patients")[0] == 403
-    assert resident_request(server, "GET", "/app.js")[0] == 403
+    for asset in ("/app.js", "/workspace.js", "/workspace.css"):
+        assert resident_request(server, "GET", asset)[0] == 403
     cookie, _staff = enroll_session(server)
-    assert resident_request(server, "GET", "/", cookie=cookie)[0] == 200
+    status, page = resident_request(server, "GET", "/", cookie=cookie)
+    assert status == 200
+    for asset in ("workspace.js", "workspace.css"):
+        assert asset.encode() in page
+        assert resident_request(server, "GET", "/" + asset, cookie=cookie)[0] == 200
+        assert resident_request(server, "GET", "/" + asset, login="other@example.invalid", cookie=cookie)[0] == 403
     assert resident_request(server, "GET", "/", login="other@example.invalid", cookie=cookie)[0] == 403
     status, data = resident_request(server, "GET", "/api/session", cookie=cookie)
     session = json.loads(data)
@@ -792,7 +798,8 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     # A Tailscale login alone — even a staff member's — never opens anything without a session cookie.
     assert resident_request(server, "GET", "/")[1] == chat.UNREGISTERED
     assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED
-    for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js"):
+    for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js",
+                 "/workspace.js", "/workspace.css"):
         assert resident_request(server, "GET", path)[0] == 403
     # Pre-authentication the session answer carries neither CSRF nor any record.
     status, data = resident_request(server, "GET", "/api/session")

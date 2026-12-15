@@ -189,7 +189,9 @@ class Listener(socketserver.ThreadingTCPServer):
             return False
 
     def process_request(self, request, client_address):
-        if not self.gateway.capacity.acquire(blocking=False):
+        # Several devices can finish loading the page together. Wait on this listener
+        # before creating a worker. Keep the shared IPv4/IPv6 limit and bound shutdown delay.
+        if not self.gateway.capacity.acquire(timeout=1.0):
             self.shutdown_request(request)
             return
         try:

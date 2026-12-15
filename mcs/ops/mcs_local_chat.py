@@ -27,6 +27,8 @@ from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
 import local_chat_homecare as hc
+import local_chat_assets
+from local_chat_assets import ASSETS, FILES
 import local_chat_files
 import local_chat_requests
 import local_chat_closing
@@ -41,7 +43,6 @@ import homecare_catalog
 import homecare_route
 import homecare_store
 
-ASSETS = Path(__file__).resolve().parents[1] / "views" / "local_chat"
 MAX_BODY = 64 * 1024
 # Only the root-owned Serve proxy may supply this header. Direct TLS always refuses it.
 IDENTITY = "Tailscale-User-Login"
@@ -66,52 +67,6 @@ def _enrollment_hash(tag):
 
 ENROLL_SCRIPT_HASH = _enrollment_hash("script")
 ENROLL_STYLE_HASH = _enrollment_hash("style")
-FILES = {"": ("index.html", "text/html; charset=utf-8"),
-         "ui_kit.js": ("ui_kit.js", "text/javascript; charset=utf-8"),
-         "app.js": ("app.js", "text/javascript; charset=utf-8"),
-         "panels.js": ("panels.js", "text/javascript; charset=utf-8"),
-         "ops.js": ("ops.js", "text/javascript; charset=utf-8"),
-         "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
-         "today.js": ("today.js", "text/javascript; charset=utf-8"),
-         "clinical.js": ("clinical.js", "text/javascript; charset=utf-8"),
-         "visit_memos.js": ("visit_memos.js", "text/javascript; charset=utf-8"),
-         "series.js": ("series.js", "text/javascript; charset=utf-8"),
-         "absences.js": ("absences.js", "text/javascript; charset=utf-8"),
-         "coordination.js": ("coordination.js", "text/javascript; charset=utf-8"),
-         "organizations.js": ("organizations.js", "text/javascript; charset=utf-8"),
-         "relationships.js": ("relationships.js", "text/javascript; charset=utf-8"),
-         "patient_files.js": ("patient_files.js", "text/javascript; charset=utf-8"),
-         "patient_visits.js": ("patient_visits.js", "text/javascript; charset=utf-8"),
-         "facility_residents.js": ("facility_residents.js", "text/javascript; charset=utf-8"),
-         "facilities.js": ("facilities.js", "text/javascript; charset=utf-8"),
-         "round_planner.js": ("round_planner.js", "text/javascript; charset=utf-8"),
-         "staff.js": ("staff.js", "text/javascript; charset=utf-8"),
-         "urgent.js": ("urgent.js", "text/javascript; charset=utf-8"),
-         "suggestions.js": ("suggestions.js", "text/javascript; charset=utf-8"),
-         "schedule_checks.js": ("schedule_checks.js", "text/javascript; charset=utf-8"),
-         "office_status.js": ("office_status.js", "text/javascript; charset=utf-8"),
-         "monthly_outputs.js": ("monthly_outputs.js", "text/javascript; charset=utf-8"),
-         "recipient_output.js": ("recipient_output.js", "text/javascript; charset=utf-8"),
-         "statistics.js": ("statistics.js", "text/javascript; charset=utf-8"),
-         "meetings.js": ("meetings.js", "text/javascript; charset=utf-8"),
-         "record_forms.js": ("record_forms.js", "text/javascript; charset=utf-8"),
-         "schedule.js": ("schedule.js", "text/javascript; charset=utf-8"),
-         "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
-         "pharmacy_lines.js": ("pharmacy_lines.js", "text/javascript; charset=utf-8"),
-         "pharmacy_editor.js": ("pharmacy_editor.js", "text/javascript; charset=utf-8"),
-         "pharmacy_history.js": ("pharmacy_history.js", "text/javascript; charset=utf-8"),
-         "pharmacy_insurance.js": ("pharmacy_insurance.js", "text/javascript; charset=utf-8"),
-         "pharmacy_requirements.js": ("pharmacy_requirements.js", "text/javascript; charset=utf-8"),
-         "pharmacy_previsit.js": ("pharmacy_previsit.js", "text/javascript; charset=utf-8"),
-         "pharmacy_records.js": ("pharmacy_records.js", "text/javascript; charset=utf-8"),
-         "pharmacy_documents.js": ("pharmacy_documents.js", "text/javascript; charset=utf-8"),
-         "pharmacy_plans.js": ("pharmacy_plans.js", "text/javascript; charset=utf-8"),
-         "pharmacy_reports.js": ("pharmacy_reports.js", "text/javascript; charset=utf-8"),
-         "pharmacy.js": ("pharmacy.js", "text/javascript; charset=utf-8"),
-         "summary.js": ("summary.js", "text/javascript; charset=utf-8"),
-         "style.css": ("style.css", "text/css; charset=utf-8"),
-         "mcs.css": ("mcs.css", "text/css; charset=utf-8"),
-         "homecare.css": ("homecare.css", "text/css; charset=utf-8")}
 
 
 # The views of one patient's room; local_chat_view serves the last six through read().
@@ -141,7 +96,7 @@ def reader_route(route, *, write):
     """The resident viewer keeps all ledger, command, file and operator endpoints closed."""
     if write:
         return route in {"api/hc/enroll", "api/hc/session.signout"}
-    return route in FILES or route in {"api/session", "enroll"} or (
+    return route in FILES or route in local_chat_assets.BUNDLES or route in {"api/session", "enroll"} or (
         route.startswith("api/") and route[4:] in SNAPSHOT_ROUTES)
 
 
@@ -393,6 +348,8 @@ class ChatServer(ThreadingHTTPServer):
         if socket_path is not None and not resident:
             raise ValueError("socket_path needs resident mode")
         self.tailnet_host = tailnet_host
+        if tailnet_host:
+            local_chat_assets.resident_page()
         self.socket_path = None if socket_path is None else Path(socket_path)
         self._socket_identity = None
         self.access_log_dir = None if access_log_dir is None else Path(access_log_dir)
@@ -648,13 +605,13 @@ class ChatHandler(BaseHTTPRequestHandler):
         if found is None:
             return
         route, query = found
-        if route in FILES:
+        if route in FILES or (self.server.tailnet_host and route in local_chat_assets.BUNDLES):
             if self.server.tailnet_host and self.user is None:
                 # static assets are part of the authenticated surface in resident mode
                 self._send(403)
                 return
-            name, mime = FILES[route]
-            self._send(200, (ASSETS / name).read_bytes(), mime)
+            self._send(200, *local_chat_assets.content(
+                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", [])))
         elif route == "enroll" and self.server.tailnet_host:
             self._send(200, ENROLL_PAGE, "text/html; charset=utf-8")
         elif route == "api/session":

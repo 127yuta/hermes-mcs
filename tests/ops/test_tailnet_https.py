@@ -18,6 +18,23 @@ V4, V6 = "100.99.7.1", "fd7a:115c:a1e0::1"
 LOCAL = client.Device(HOST, LOGIN, 17, "node-a", (V4, V6), 12)
 
 
+@pytest.mark.parametrize("available", [False, True])
+def test_listener_bounds_the_wait_before_dispatching_a_worker(monkeypatch, available):
+    from unittest.mock import Mock
+    server = tls.Listener.__new__(tls.Listener)
+    capacity, handled, closed = Mock(), [], []
+    capacity.acquire.return_value = available
+    server.gateway = SimpleNamespace(capacity=capacity, handle=handled.append)
+    server.shutdown_request = closed.append
+    # Exercise the same release path deterministically, without a real socket or a timed sleep.
+    monkeypatch.setattr(tls.socketserver.ThreadingTCPServer, "process_request", tls.Listener.finish_request)
+    server.process_request("synthetic", None)
+    capacity.acquire.assert_called_once_with(timeout=1.0)
+    assert handled == (["synthetic"] if available else [])
+    assert closed == ([] if available else ["synthetic"])
+    assert capacity.release.call_count == int(available)
+
+
 def _answer(value):
     return SimpleNamespace(returncode=0, stdout=json.dumps(value))
 
