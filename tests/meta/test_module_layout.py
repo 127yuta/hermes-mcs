@@ -47,10 +47,11 @@ MODULES = {
 }
 
 
-def test_extracted_shared_contracts_do_not_reintroduce_module_cycles():
+def test_extracted_shared_contracts_do_not_reintroduce_forbidden_imports():
     pairs = {
         ROOT / 'mcs/ops/diagnostics/attachment_audit.py': 'mcs_repair',
         ROOT / 'mcs/semantic/eval/semantic_snapshot_blind.py': 'semantic_snapshot',
+        ROOT / 'mcs/llm/cloud_backlog_codes.py': 'patient_context_schedule',
     }
     for path, forbidden in pairs.items():
         tree = ast.parse(path.read_text())

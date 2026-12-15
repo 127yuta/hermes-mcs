@@ -43,7 +43,8 @@ UNBOUND = frozenset({
     'patient_context_artifacts', 'patient_context_plan', 'patient_context_quality_controller',
     'patient_context_quality_identity', 'patient_context_quality_receipts', 'patient_context_refresh',
     'patient_context_refresh_readiness', 'patient_context_refresh_sources', 'patient_context_refresh_state',
-    'patient_context_scan', 'patient_context_schedule', 'patient_context_selection', 'patient_context_state',
+    'patient_context_scan', 'patient_context_scan_limits', 'patient_context_schedule', 'patient_context_selection',
+    'patient_context_state',
     'patient_priority', 'patient_readiness_witness', 'rollup_builder', 'measurement_sources',
     'measurement_timeline',
     # semantic analysis of posts
