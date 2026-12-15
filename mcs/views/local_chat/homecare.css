@@ -1255,6 +1255,25 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .rows.output-table { width: 100%; margin-block: 18px; border-collapse: collapse; font-size: var(--fs-sm); }
 .rows.output-table th, .rows.output-table td { padding: 7px 10px; border: 1px solid var(--line-strong); text-align: left; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
 .rows.output-table th { background: var(--bg-soft); color: var(--ink); }
+.pharmacy-document { position: relative; isolation: isolate; margin-inline: auto; max-width: 48rem; overflow-wrap: anywhere; }
+.pharmacy-document table { width: 100%; margin-block: 16px; border-collapse: collapse; table-layout: fixed; }
+.pharmacy-document th, .pharmacy-document td { border: 1px solid var(--line-strong); padding: 9px 12px; vertical-align: top; text-align: left; white-space: pre-wrap; }
+.pharmacy-document col:first-child { width: 30%; }
+.pharmacy-document thead th { font-size: var(--fs-sm); color: var(--muted); }
+.pharmacy-document .draft-label { color: var(--warn-ink); background: var(--warn-bg); font-size: 1rem; }
+.draft-watermark { position: absolute; inset: 36% 0 auto; width: max-content; max-width: 80%; margin-inline: auto; text-align: center; transform: rotate(-15deg); pointer-events: none; font-size: 3.5rem; opacity: .09; }
+@media screen and (max-width: 560px) {
+  .pharmacy-document col:first-child { width: 38%; }
+  .pharmacy-document th, .pharmacy-document td { padding: 9px 6px; }
+  .pharmacy-document tbody th { font-size: var(--fs-sm); }
+}
+@media print {
+  .pharmacy-document { max-width: none; font-size: 11pt; }
+  .pharmacy-document :is(th, td), .pharmacy-document thead th { color: #111; padding: 6pt; border-color: #666; }
+  .pharmacy-document tr { break-inside: avoid; }
+  .pharmacy-document thead { display: table-header-group; }
+  .pharmacy-document .draft-watermark { position: fixed; }
+}
 .print-sheet { position: fixed; inset: 0; z-index: 70; overflow: auto; overscroll-behavior: contain; padding: 0 var(--gutter) 24px; background: var(--bg); color: var(--ink); }
 .print-sheet h1 { margin: 20px 0 0; font-size: var(--fs-xl); }
 .print-head { font-weight: 650; }

@@ -135,8 +135,10 @@ def _read_care_plan_document(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
-    return {"document": plan_document.render_html(db, None, int(patient_id),
-                                                  use_draft=params.get("draft") == "1")}
+    return {"document": plan_document.render_html(
+        db, ctx.registry, _id(patient_id), use_draft=params.get("draft") == "1",
+        plan_id=_id(params["plan_id"]) if "plan_id" in params else None,
+        expected_version=_id(params["version"]) if "version" in params else None)}
 
 
 def _read_care_plan_materials(db, params, ctx):
@@ -385,8 +387,10 @@ def _write_report_provided(db, body, op, ctx):
 
 def _write_care_plan_document_issue(db, body, op, ctx):
     actor = ctx.actor
-    return {"document": plan_document.issue(db, ctx.registry, _id(body.get("patient")), actor=actor,
-                                            use_draft=bool(body.get("draft")))}
+    return {"document": plan_document.issue(
+        db, ctx.registry, _id(body.get("patient")), actor=actor, use_draft=bool(body.get("draft")),
+        plan_id=_id(body["plan_id"]) if "plan_id" in body else None, expected_version=body.get("expected_version"),
+        expected_digest=body.get("expected_digest"))}
 
 
 def _write_care_plan_create(db, body, op, ctx):

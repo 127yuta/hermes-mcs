@@ -3093,6 +3093,32 @@ async function checkElementAttributes() {
   assert.ok(button(series, "訪問日を確認"));
   assert.equal(series.querySelectorAll("input")[0].required, true);
   if (typeof sandbox.rxVoidForm === "function") {
+    const overrides = {reviewAction: sandbox.reviewAction, api: sandbox.api, hcPost: sandbox.hcPost,
+      showPrintPreview: sandbox.showPrintPreview};
+    const issued = [], printed = [];
+    let shownId = 2;
+    const documentFor = id => ({patient_id: 1, plan_id: id, version: 4, confirmed: false, watermark: "下書き",
+      title: "合成の計画書", fields: [["管理", "<合成>"]], digest: "合成の照合値"});
+    try {
+      run("hc.actor = 1");
+      sandbox.api = async (path, query) => {
+        assert.equal(path, "hc/pharmacy/care-plan-document");
+        assert.equal(query.plan_id, 1);
+        assert.equal(query.version, 4);
+        return {document: documentFor(shownId)};
+      };
+      sandbox.reviewAction = async review => {assert.match(review.fields[1][1], /計画 1 .*第4版.*下書き/); return true;};
+      sandbox.hcPost = async (path, body) => {issued.push([path, body]); return {document: documentFor(1)};};
+      sandbox.showPrintPreview = (title, trigger, paper) => printed.push(content(paper));
+      const preview = () => run('planDocumentAction(1, {plan_id: 1, version: 4, status: "draft"}, () => {})');
+      await button(preview(), "下書きの書面を確認").onclick();
+      assert.equal(issued.length, 0, "a different plan must not be issued");
+      shownId = 1;
+      await button(preview(), "下書きの書面を確認").onclick();
+      assert.deepEqual(JSON.parse(JSON.stringify(issued)), [["pharmacy/care-plan-document.issue",
+        {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: "合成の照合値"}]]);
+      assert.match(printed[0], /下書き[\s\S]*<合成>/);
+    } finally {Object.assign(sandbox, overrides);}
     const record = run("pharmacyRecordContents({patient_specific: '見本の確認', leftover_none: 1, leftover: '見本の補足'})");
     assert.match(content(record), /見本の確認/);
     assert.match(content(record), /残薬なし/);

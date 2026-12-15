@@ -218,7 +218,7 @@ hc.modules.pharmacy = {
       }
       for (const plan of data.plans || []) {
         const entry = el("div", null, "hc-absence"), head = el("div", null, "hc-inline");
-        head.append(el("span", `${plan.valid_from ? dayLabel(plan.valid_from) : "期間の始まり 未入力"}から`),
+        head.append(el("strong", `計画 ${plan.plan_id} ・ 第${plan.version}版`), el("span", `${plan.valid_from ? dayLabel(plan.valid_from) : "期間の始まり 未入力"}から`),
                     el("span", plan.status === "confirmed" ? "確定" : "下書き", plan.status === "confirmed" ? "hc-quiet" : "hc-caution"));
         if (plan.disease) head.append(el("span", plan.disease, "hc-quiet"));
         entry.append(head);
@@ -243,16 +243,7 @@ hc.modules.pharmacy = {
           reviseButton.onclick = () => entry.append(carePlanForm(patientId, plan, reload, true));
           actions.append(reviseButton);
         }
-        const print = el("button", plan.status === "confirmed" ? "書面を出す" : "下書きの書面を出す", "text-button"); print.type = "button";
-        print.onclick = async () => {
-          try {
-            const doc = await hcPost("pharmacy/care-plan-document.issue", {patient: patientId, draft: plan.status !== "confirmed"});
-            const win = window.open("", "_blank");
-            if (win) {win.document.write(doc.document.html || doc.document); win.document.close();}
-          } catch (error) {state.textContent = error.message;}
-        };
-        actions.append(print);
-        entry.append(actions, state);
+        entry.append(actions, state, planDocumentAction(patientId, plan, reload));
         rows.push(entry);
       }
       if (!data.plans || !data.plans.length) rows.push(el("p", "計画はまだありません。確定は薬剤師だけができます。", "state-note"));
