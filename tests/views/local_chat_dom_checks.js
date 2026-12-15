@@ -7,6 +7,7 @@ class Element {
   prepend(node) {const items = node.tagName === "fragment" ? node.children : [node]; for (const item of items) item.parentNode = this; this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
   get firstElementChild() {return this.children[0];}
+  get lastElementChild() {return this.children[this.children.length - 1] || null;}
   get firstChild() {return this.children[0];}
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
   remove() {this.parentNode.children = this.parentNode.children.filter(node => node !== this);}
@@ -150,13 +151,24 @@ async function checkDatePagination() {
   ];
   sandbox.api = async () => pages.shift();
   await vm.runInContext("loadTimeline()", sandbox);
+  document.getElementById("older").focus();
   await vm.runInContext("loadTimeline(true)", sandbox);
+  assert.match(content(document.activeElement), /合成 2/, "after loading older messages, continue from the new post nearest to the previous range");
   const timeline = document.getElementById("timeline");
   assert.equal(timeline.children.filter(node => node.className === "date-divider").length, 1);
   assert.equal(document.getElementById("timeline-status").textContent, "");
   assert.match(content(timeline), /合成 1[\s\S]*合成 2[\s\S]*合成 3[\s\S]*合成 4/);
   await vm.runInContext("loadTimeline(true)", sandbox);
   assert.equal(timeline.children.filter(node => node.className === "date-divider").length, 2);
+  assert.equal(document.getElementById("older").hidden, true);
+  document.getElementById("jump-latest").click();
+  assert.match(content(document.activeElement), /合成 4/);
+  const select = new Element("SELECT");
+  select.append(new Option("対象全体", ""), new Option("選択", "a"));
+  select.options[0].selected = true; select.options[1].selected = false;
+  assert.equal(vm.runInContext("dirtyInput", sandbox)(select), false);
+  select.options[0].selected = false; select.options[1].selected = true;
+  assert.equal(vm.runInContext("dirtyInput", sandbox)(select), true);
 }
 async function checkPatientContext() {
   const context = text => ({sections:[{label:"病名",items:[{subject:"patient",text,evidence:`根拠 ${text}`,posted_at_ts:1793491200}]}]});
@@ -476,6 +488,12 @@ async function checkDisplayGaps() {
   const details = find(panel, node => node.className === "context-records");
   assert.equal(details.open, true);
   assert.match(content(document.activeElement), /合成の分類[\s\S]*合成の長い記録/);
+  details.onkeydown({key: "Escape", preventDefault() {}});
+  assert.equal(details.open, false); assert.equal(document.activeElement, brief);
+  const long = run("contextPreview")({label: "確認", items: [{subject: "family", text: "長い合成の記録".repeat(8)}]});
+  assert.match(content(long), /家族.*記録を開く/);
+  assert.doesNotMatch(content(long), /長い合成/, "no partial sentence in a narrow preview");
+  assert.match(run("contextState")({analysis_incomplete: true, karte_summary: {state: "present", failed_at: 100}}), /最新の取得に失敗.*解析未完了/);
 }
 async function checkMcsData() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -498,6 +516,13 @@ async function checkMcsData() {
   assert.match(plain, /自分のスタンプ 👍/);
   assert.match(detailed, /押した人（古い情報）: 👍 合成 医師/);
   assert.equal(texts(run("urgencyChips")({level: "low", label: null, review_label: null})), "");
+  const sourcePost = run("post")(row);
+  const disclosure = sourcePost.querySelector(".chip-urgent"), reason = sourcePost.querySelector(".urgency-reasons");
+  assert.equal(disclosure.tagName, "button"); assert.equal(reason.hidden, true);
+  disclosure.click(); assert.equal(disclosure["aria-expanded"], "true"); assert.equal(reason.hidden, false);
+  assert.match(content(reason), /合成の根拠/);
+  disclosure.click(); assert.equal(reason.hidden, true);
+  assert.equal(run("post")(row, true).querySelector(".urgency-reasons"), null, "detail already has the full reason");
   const other = content(run("post")({message_id: 12, body_state: "full", body_complete: true, body_text: "合成", sender_name: "合成 事務", sender_own_station: true, deleted_observed_at: 1793491200}));
   assert.match(other, /自事業所/); assert.match(other, /削除を観測（取得側の観測 /);
   assert.equal(run("lastReplyChip")({posted_at_ts: 1793491200, sender_name: "合成", complete: true}).className, "chip chip-muted");
@@ -528,7 +553,7 @@ async function checkMcsData() {
   assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   // Server values added in parallel: partial replies and the partial-signal reason; an unknown state is never read as confirmed.
   assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定中（返信記録なし 1）");
-  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|依頼 0以上・判定中");
+  assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|依頼 判定中");
   assert.match(run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {}})[0].title, /一部状態不明/);
   assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");

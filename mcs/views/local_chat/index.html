@@ -114,7 +114,18 @@
       </form>
     </div>
     <div id="content" class="content">
-      <main id="timeline-panel" aria-label="本文" tabindex="-1"><div id="view-content"><section id="panel-view" class="panel-view" hidden></section><button id="older" class="load-more" hidden>以前の投稿を表示</button><div id="timeline"></div><div id="timeline-status" class="empty" role="status">画面を準備しています…</div><p id="snapshot-note" class="snapshot-note mcs-only"></p></div></main>
+      <main id="timeline-panel" aria-label="本文" tabindex="-1">
+        <div id="view-content">
+          <section id="panel-view" class="panel-view" hidden></section>
+          <div id="timeline-tools" hidden>
+            <button id="older" class="button" type="button" hidden>以前の投稿を表示</button>
+            <button id="jump-latest" class="text-button" type="button">最新の投稿へ ↓</button>
+          </div>
+          <div id="timeline-status" class="empty" role="status">画面を準備しています…</div>
+          <div id="timeline"></div>
+          <p id="snapshot-note" class="snapshot-note mcs-only"></p>
+        </div>
+      </main>
       <aside id="side-status" class="side-status mcs-only" aria-label="いまの状況"></aside>
       <aside id="detail" class="detail" aria-labelledby="detail-title" aria-describedby="detail-position">
         <div class="detail-heading">

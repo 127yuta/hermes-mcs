@@ -4143,7 +4143,7 @@ async function showPatientsScreen(options = {}) {
   }
   if (hc.patientView === "mcs") {
     shell.heading("患者を選んでください");
-    ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("older").hidden = true;
+    ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
     $("timeline").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;

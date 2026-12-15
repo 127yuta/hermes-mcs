@@ -76,7 +76,7 @@ function loadMain() {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
   viewTabs();
-  for (const id of ["older", "timeline", "timeline-status"]) if (!timeline) $(id).hidden = true;
+  for (const id of ["timeline-tools", "timeline", "timeline-status"]) if (!timeline) $(id).hidden = true;
   $("panel-view").hidden = timeline;
   if (timeline) {$("timeline").hidden = false; loadTimeline();}
   else if (state.panel === "registered") loadRegistered();

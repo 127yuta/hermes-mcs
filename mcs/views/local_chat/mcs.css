@@ -16,19 +16,23 @@
 .context-preview .context-empty { grid-column: 1 / -1; }
 .context-brief { display: block; min-width: 0; padding: 0; text-align: left; border-radius: var(--radius-sm); }
 .context-brief:hover .context-text { color: var(--accent-ink); text-decoration: underline; }
-.context-records section:focus { outline: none; }
+.context-records section:focus { outline-offset: -3px; }
+.context-records > section { scroll-margin-top: 2.5rem; }
+.context-records[open] > summary { position: sticky; top: -6px; z-index: 1; padding-block: 6px; background: var(--bg); border-bottom: 1px solid var(--line); }
 .context-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
 .context-label b { font-weight: 600; color: var(--muted); }
 .context-label .context-date { flex-shrink: 0; color: var(--muted); }
 .context-brief .context-scope { display: block; color: var(--warn-ink); overflow-wrap: anywhere; }
-.context-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-sm); }
+.context-text { display: block; overflow-wrap: anywhere; line-height: 1.55; color: var(--ink); font-size: var(--fs-sm); }
+.context-full, .context-more { font-weight: 600; color: var(--accent); }
+.context-more { display: inline-block; padding-inline-start: 10px; }
+.patient-context > .read-problem { grid-column: 1 / -1; }
 .context-records { grid-column: 2; grid-row: 2; min-width: 0; }
 .context-records[open] { grid-row: 3; }
 .context-records[open] + .context-completeness { grid-column: 1 / -1; }
-.context-completeness { grid-column: 1; grid-row: 2; min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: var(--fs-xs); color: var(--muted); }
+.context-completeness { grid-column: 1; grid-row: 2; min-width: 0; padding: 2px 0; text-align: left; font-size: var(--fs-xs); color: var(--muted); }
 .context-completeness:hover { color: var(--ink-2); text-decoration: underline; }
 .context-overview { display: grid; gap: 8px; margin: 6px 0 10px; }
-.context-overview:focus { outline: none; }
 .context-overview .card { padding: 8px 12px; }
 .context-overview h3 { font-size: var(--fs-xs); color: var(--muted); }
 .context-overview p { margin: 2px 0; font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -65,11 +69,18 @@ body[data-view="mcs"] main { background: var(--bg); }
 #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { width: 260px; }
 
 /* ---------- Timeline ---------- */
-#timeline, #older { max-width: 920px; }
+#timeline, #timeline-tools { max-width: 920px; }
+#timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 14px; }
+#timeline-status:has(.read-problem) { padding: 4px 0; text-align: left; }
+#jump-latest { margin-inline-start: auto; }
+#timeline .post:focus-visible { outline-offset: -2px; }
+
 .date-divider { display: flex; align-items: center; gap: 10px; margin: 10px 0 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 550; }
 .date-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 #timeline > .date-divider:first-child { margin-top: 0; }
-.post { display: flex; gap: 10px; margin: 0 -8px; padding: 8px; border-radius: 8px; }
+.post { display: flex; gap: 10px; margin: 0 -8px; padding: 12px 8px; border-radius: 8px; }
+#timeline .post + .post, .sender-matches .post + .post { border-top: 1px solid var(--line); border-radius: 0; }
+.post:has(.chip-urgent) { border-inline-start: 3px solid var(--danger); }
 .post:hover { background: var(--bg-soft); }
 .post-content { flex: 1; min-width: 0; max-width: 860px; }
 .post-heading { display: flex; align-items: baseline; gap: 0 6px; flex-wrap: wrap; line-height: 1.5; }
@@ -80,7 +91,7 @@ body[data-view="mcs"] main { background: var(--bg); }
 .post-note { margin: 2px 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .post-note.state-note { color: var(--warn-ink); }
 .post-role, .timestamp { font-size: var(--fs-xs); color: var(--muted); }
-.post-body { margin: 2px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); line-height: var(--lh); }
+.post-body { margin: 4px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); line-height: var(--lh); }
 .post-body-missing { color: var(--muted); }
 .snapshot-note { max-width: 920px; margin: 12px 0 0; font-size: var(--fs-xs); color: var(--muted); }
 .snapshot-note:empty { display: none; }
@@ -115,7 +126,13 @@ body[data-view="mcs"] main { background: var(--bg); }
 /* ---------- いまの状況 (right column while no post is open) ---------- */
 /* Heading extras: the counts (buttons into their tabs) flow with the other chips; the MCS room link. */
 .count-chips { display: contents; }
-.chip-urgent { color: #fff; background: #b4372b; }
+.chip-urgent { color: #fff; background: var(--danger); }
+button.chip-urgent { display: inline-flex; gap: 6px; align-items: center; min-height: 32px; padding-inline: 10px; color: white; border-color: var(--danger); }
+button.chip-urgent::after { content: "▾"; }
+button.chip-urgent[aria-expanded="true"]::after { transform: rotate(180deg); }
+button.chip-urgent:hover { background: #82241d; }
+.urgency-reasons { margin-block: 6px; padding: 8px 12px; background: var(--danger-soft); border-radius: var(--radius-sm); }
+.urgency-reasons .post-note { color: var(--ink); }
 .chip-link { color: var(--accent-ink); background: var(--accent-soft); text-decoration: none; }
 .chip-link:hover { text-decoration: underline; }
 
@@ -235,7 +252,10 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
 @media (max-width: 699px) {
   .patient-context { grid-template-columns: minmax(0, 1fr); padding-block: 8px; max-height: none; overflow: visible; scroll-margin-top: 9rem; }
   .context-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .context-preview .context-brief { min-height: 44px; }
+  .context-preview .context-brief, .context-completeness { min-height: 44px; }
+  .context-records[open] > summary { position: static; }
+  .context-records > section { scroll-margin-top: 10rem; }
+  button.chip-urgent { min-height: 40px; }
   .context-records, .context-records[open] { grid-column: 1; grid-row: 3; }
   .context-records > summary { white-space: normal; padding-block: 9px; min-height: 40px; }
   .view-bar { flex: 1 0 100%; min-width: 0; flex-wrap: wrap; gap: 4px 6px; padding: 0; border: 0; }
@@ -251,8 +271,10 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   #message-form .button .icon { display: none; }
   main#timeline-panel { padding-top: 8px; }
   body[data-view="mcs"]:has(.view-bar:not([hidden])) main:has(.panel-view:not([hidden])) { min-height: calc(100dvh - var(--bar-h) - 6rem); }
-  .post { gap: 8px; margin: 0 -6px; padding: 6px; }
-  .reply-link { min-height: 40px; }
+  .post { gap: 8px; margin: 0 -6px; padding: 12px 6px; }
+  #timeline-tools { gap: 4px; }
+  #timeline-tools .button { padding-inline: 8px; }
+  .reply-link { min-height: 44px; }
 }
 .stamp-controls { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .stamp-button { font-size: 0.85em; padding: 2px 8px; border: 1px solid #999; border-radius: 10px; background: #fff; cursor: pointer; }

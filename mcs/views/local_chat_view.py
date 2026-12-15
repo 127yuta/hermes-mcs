@@ -433,6 +433,7 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
             "summary": [{"text": sentence["text"]} for sentence in data.get("summary") or []
                         if isinstance(sentence, dict) and isinstance(sentence.get("text"), str)],
             "as_of": data.get("as_of") if type(data.get("as_of")) in (int, float) else None,
+            "analysis_incomplete": notify_views.analysis_incomplete(data),
             "status": notify_views.context_status_lines(view.db, project, data, now=view.meta["generated_at"]),
             "karte_summary": notify_views.karte_summary_status(view.db, project)}
     if kind not in ("timeline", "search", "thread", "senders", "attachments", "evidence"):
