@@ -153,7 +153,7 @@ def test_restart_services_without_plugin_change_still_refreshes_lineworks(monkey
 
 def test_standalone_restart_leaves_lineworks_to_the_host(monkeypatch):
     requested = []
-    monkeypatch.setattr(mcs_update, "restart_gateway", requested.append)
+    monkeypatch.setattr(mcs_update, "restart_gateway", lambda c, **_: requested.append(c))
     monkeypatch.setattr(update_services, 'restart_gateway', mcs_update.restart_gateway)
     monkeypatch.setattr(mcs_update.subprocess, "Popen",
                         lambda *a, **k: pytest.fail("no launchctl in standalone"))
