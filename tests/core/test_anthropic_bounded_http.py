@@ -1,5 +1,6 @@
 """Anthropic auth cannot widen the existing keyed or anonymous transport policy."""
 import base64
+import http.client
 import io
 import json
 from types import SimpleNamespace
@@ -72,6 +73,20 @@ def test_worker_builds_only_fixed_headers_and_returns_safe_request_id(monkeypatc
 def test_worker_independently_checks_auth_policy(monkeypatch, overrides):
     result = _worker(monkeypatch, _envelope(**overrides), lambda *a: pytest.fail("must not open"))
     assert result == {"ok": False, "error": "transport"}
+
+
+@pytest.mark.parametrize("envelope", [
+    _envelope(),
+    {"endpoint": "http://127.0.0.1:8080/v1/chat/completions", "body": {}, "timeout": 1},
+])
+def test_worker_rejects_valid_json_from_an_interrupted_response(monkeypatch, envelope):
+    stream = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{}")
+    response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *_: stream))
+    response.begin()
+    opener = SimpleNamespace(open=lambda *args, **kwargs: response)
+    result = _worker(monkeypatch, envelope, lambda *_: opener)
+    assert result == {"ok": False, "error": "transport"}
+    assert response.closed
 
 
 def _reading_opener(observed, payload=b"{}"):
