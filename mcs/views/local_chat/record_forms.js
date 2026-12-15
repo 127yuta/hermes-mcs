@@ -370,6 +370,18 @@ function formValues(form, spec, prefix = "") {
   }
   return values;
 }
+// Only a matching, versioned record can become the basis of the next edit. The series
+// creation response instead describes the generated batch; it is never an editable version.
+function saveRecord(op, body, key, current, patientId = null) {
+  return hcPost(op, body, {verify: ({record, warnings}) => {
+    if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
+    const id = record?.[key];
+    if (!Number.isSafeInteger(id) || id < 1 || (current && current[key] !== id)) return false;
+    if (op === "series.create") return Number.isSafeInteger(record.created) && record.created >= 0;
+    if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
+    return patientId == null || record.patient_id === patientId;
+  }});
+}
 function recordWrite(kind, record, values, extra = {}, idField = null) {
   if (!record) return {op: `${kind}.create`, body: {values, ...extra}};
   return {op: `${kind}.update`, body: {id: record[idField || `${kind}_id`], values, expected_version: record.version}};
@@ -433,7 +445,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       }
       save.textContent = "保存中…";
       const write = request ? request(current, values, extra) : recordWrite(kind, current, values, extra, idField);
-      data = await hcPost(write.op, write.body);
+      const owner = current?.patient_id ?? fixed.patient_id ?? fixed.patient ?? write.body.patient;
+      data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (error) {
       lock(false); save.textContent = creating ? createLabel : "保存";
       saveFailed(error, save, message, creating);

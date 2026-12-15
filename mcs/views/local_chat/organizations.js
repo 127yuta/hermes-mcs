@@ -99,7 +99,8 @@ function directoryForm(directory, org, saved) {
         "事業所内で共有する連絡先に保存します。患者への紐付けは次の画面で確認します。", accept: contact ? "担当者を登録" : "機関を登録"});
   };
   const form = recordForm(contact ? "organization-contact" : "organization", spec, null, saved,
-    {fixed: contact ? {organization_id: org.organization_id} : {}, defaults: {facility_id: ""}, review, createLabel: "登録内容を確認"});
+    {fixed: contact ? {organization_id: org.organization_id} : {}, idField: contact ? "contact_id" : "organization_id",
+      defaults: {facility_id: ""}, review, createLabel: "登録内容を確認"});
   const input = key => form.querySelector(`[name="${key}"]`);
   const name = input("name");
   name.maxLength = contact ? 60 : 100;
