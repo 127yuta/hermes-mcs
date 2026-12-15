@@ -198,6 +198,43 @@ def test_a_cancel_refuses_when_the_planned_visits_changed_after_the_preview(db):
     assert [row["visit_id"] for row in done["visits"]] == [shown["visit_id"], added["visit_id"]]
 
 
+def test_preview_covers_the_period_and_only_the_visits_shown_for_reversal(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 確認")
+    other = _patient(db, actor, "合成 別人")
+    first, second = [_visit(db, actor, patient, TODAY) for _ in range(2)]
+    _visit(db, actor, other, TODAY)
+    _cancel(db, actor, _absence(db, actor, other, TODAY)["absence_id"])
+    period = _absence(db, actor, patient, TODAY)
+    aid = period["absence_id"]
+    review = _read(db, "absence-visits", {"absence": str(aid)})
+    assert [v["visit_id"] for v in review["visits"]] == [first["visit_id"], second["visit_id"]]
+    _write(db, "absence.update", {"actor": actor, "id": aid, "values": {"kind": "pause"},
+                                  "expected_version": period["version"]})
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "absence.cancel-visits", {"actor": actor, "id": aid, "expected_digest": review["digest"]})
+    assert _status(db, first["visit_id"]) == _status(db, second["visit_id"]) == "planned"
+    batch_id = _cancel(db, actor, aid)["record"]["batch_ids"][0]
+    history = _read(db, "visit-batches", {"patient": str(patient), "kind": "core.absence"})["items"]
+    assert [(r["absence_id"], r["batch_id"], r["item_count"]) for r in history] == [(aid, batch_id, 2)]
+    before = _read(db, "visit-batch", {"id": str(batch_id), "plan": "1"})
+    assert before["absence"] == {"absence_id": aid, "version": period["version"] + 1}
+    _write(db, "absence.end", {"actor": actor, "id": aid, "ended_on": TODAY,
+                               "expected_version": before["absence"]["version"]})
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "visit-batch.revert", {"actor": actor, "id": batch_id, "expected_digest": before["digest"]})
+    shown = _read(db, "visit-batch", {"id": str(batch_id), "plan": "1"})
+    _write(db, "visit.update", {"actor": actor, "id": second["visit_id"], "values": {"note": "合成の変更"},
+                                "expected_version": shown["items"][1]["current_version"]})
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "visit-batch.revert", {"actor": actor, "id": batch_id, "expected_digest": shown["digest"]})
+    assert _status(db, first["visit_id"]) == _status(db, second["visit_id"]) == "cancelled"
+    latest = _read(db, "visit-batch", {"id": str(batch_id), "plan": "1"})
+    assert [item["revertible"] for item in latest["items"]] == [True, False]
+    _write(db, "visit-batch.revert", {"actor": actor, "id": batch_id, "expected_digest": latest["digest"]})
+    assert _status(db, first["visit_id"]) == "planned" and _status(db, second["visit_id"]) == "cancelled"
+
+
 def test_more_than_200_planned_visits_are_cancelled_in_chunks_of_one_transaction(db):
     actor = _actor(db)
     patient = _patient(db, actor, "合成 多数")

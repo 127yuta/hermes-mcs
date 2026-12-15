@@ -46,7 +46,7 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
-  already_absent: "この期間に重なる入院・外泊・休止が、すでに登録されています。",
+  already_absent: "すでに登録されている不在期間と重なっています。開始日と最終日を確認してください。",
   already_decided: "この候補はすでに採用か不採用が決まっています。読み直してください。",
   no_open_absence: "終了日を移せる入院の期間が見つかりません。患者の入院の記録を確かめてください。",
   round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
@@ -196,7 +196,9 @@ function recordActions(label, reload) {
         data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true});
       } catch (error) {
         if (!box.isConnected || actor !== hc.actor) return;
-        const stale = ["version_conflict", "round_not_planned", "not_found", "allergy_rows_exist", "batch_stale", "already_ended"].includes(error.code);
+        const stale = ["version_conflict", "round_not_planned", "not_found", "allergy_rows_exist", "batch_stale",
+          "batch_already_reverted", "batch_nothing_to_revert", "already_ended"].includes(error.code) ||
+          error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack();
@@ -1697,66 +1699,6 @@ function filesCard(patientId, rows, current) {
   return card("写真・書類", lines);
 }
 
-const ABSENCE_KINDS = {hospital: "入院", overnight: "外泊", short_stay: "短期入所", pause: "休止"};
-const ABSENCE_FIELDS = [["kind", "種類", "select", ABSENCE_KINDS], ["started_on", "開始日", "date"], ["ended_on", "最終日（未定なら空欄）", "date"], ["note", "メモ"]];
-const absenceValues = form => Object.fromEntries(ABSENCE_FIELDS.map(([key]) => [key, form.querySelector(`[name="${key}"]`).value]));
-function absenceForm(patientId, added) {
-  const form = el("form", null, "hc-form");
-  const submit = el("button", "期間を登録", "button button-primary"); submit.type = "submit";
-  const start = {kind: "hospital", started_on: siteToday()};
-  form.append(...ABSENCE_FIELDS.map(spec => field(spec, start[spec[0]], "absence")), submit);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    try {await hcPost("absence.start", {values: {patient_id: patientId, ...absenceValues(form)}}); await added();}
-    catch (error) {fail(error);}
-  };
-  return form;
-}
-// Corrects a wrongly entered kind, period or note of one absence; the version read with the list guards the edit.
-function absenceEdit(absence, reload) {
-  const form = el("form", null, "hc-form"); form.hidden = true;
-  const save = el("button", "訂正を保存", "button button-primary"); save.type = "submit";
-  form.append(...ABSENCE_FIELDS.map(spec => field(spec, absence[spec[0]], `absence-${absence.absence_id}`)), save);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    try {await hcPost("absence.update", {id: absence.absence_id, expected_version: absence.version, values: absenceValues(form)}); await refreshAfterWrite(reload);}
-    catch (error) {fail(error);}
-  };
-  return form;
-}
-const BATCH_SKIPS = {changed_after_batch: "まとめ操作のあとで変更されています", already_done: "実施済みです", round_not_planned: "巡回が実施済みか取り消し済みです"};
-// One bulk cancel of an absence: its date, size and state, and an undo that shows what it would restore before it writes.
-function absenceBatch(batch, box, reload) {
-  const item = el("div", null, "hc-absence-batch"), line = el("div", null, "hc-inline"), plan = el("div");
-  line.append(el("span", `${postTime(batch.at)} にまとめて取り消し ${batch.item_count}件`, "hc-quiet"),
-              chip(batch.status === "reverted" ? "元に戻し済み" : "取り消し済み"));
-  if (batch.status === "confirmed") {
-    const undo = el("button", "元に戻す", "text-button"); undo.type = "button";
-    undo.onclick = async () => {
-      const read = await api("hc/visit-batch", {id: batch.batch_id, plan: 1}).catch(() => null);
-      if (!read) {plan.replaceChildren(el("p", "戻せる予定を読み込めませんでした。", "state-note")); return;}
-      const restore = read.items.filter(row => row.revertible), skipped = read.items.filter(row => !row.revertible);
-      const nodes = [el("p", restore.length ? `${restore.length}件の訪問予定を元に戻します。` : "元に戻せる訪問予定はありません。", "hc-note")];
-      for (const row of skipped) nodes.push(el("p", `戻さない: ${dayLabel(row.visit_date)}・${BATCH_SKIPS[row.skip_reason] || "戻せない状態です"}`, "hc-quiet"));
-      if (restore.length) {
-        const run = el("button", "この内容で元に戻す", "button button-primary"); run.type = "button";
-        run.onclick = async () => {
-          run.disabled = true;
-          try {
-            const {record} = await hcPost("visit-batch.revert", {id: batch.batch_id});
-            await refreshAfterWrite(reload);
-            box.prepend(el("p", `${record.reverted.length}件を元に戻しました。${record.skipped.length ? `${record.skipped.length}件は戻していません。` : ""}`, "hc-note"));
-          } catch (error) {run.disabled = error.code === "outcome_unknown"; fail(error);}
-        };
-        nodes.push(run);
-      }
-      plan.replaceChildren(...nodes);
-    };
-    line.append(undo);
-  }
-  item.append(line, plan);
-  return item;
-}
 const WEEKDAY_LABELS = ["月", "火", "水", "木", "金", "土", "日"];
 
 async function patientPreferences(box, patientId, reload, current) {
@@ -1886,58 +1828,6 @@ function externalVisitForm(patientId, added) {
   return form;
 }
 
-async function patientAbsences(box, patientId, reload, current, initial = null) {
-  const data = initial || await api("hc/patient", {patient: patientId}).catch(() => null);
-  if (!current()) return;
-  if (!data) {box.replaceChildren(el("p", "入院・休止の記録を読み込めませんでした。", "state-note")); return;}
-  const absences = data.absences || [];
-  const batches = await Promise.all(absences.map(absence => api("hc/visit-batches", {absence: absence.absence_id, kind: "core.absence"}).catch(() => null)));
-  if (!current()) return;
-  const rows = [];
-  const today = siteToday();
-  absences.forEach((absence, index) => {
-    const entry = el("div", null, "hc-absence"), row = el("form", null, "hc-inline"), note = el("div"), edit = absenceEdit(absence, reload);
-    const active = absence.started_on <= today && (!absence.ended_on || absence.ended_on >= today);
-    row.append(el("span", `${ABSENCE_KINDS[absence.kind] || absence.kind}${active ? "（現在）" : ""}`),
-               el("span", `${dayLabel(absence.started_on)}から${absence.ended_on ? `${dayLabel(absence.ended_on)}まで` : ""}`, "hc-quiet"));
-    if (absence.note) row.append(el("span", absence.note, "hc-quiet"));
-    const cancel = el("button", "期間内の予定を取り消す", "text-button"); cancel.type = "button";
-    cancel.onclick = async () => {
-      const preview = await api("hc/absence-visits", {absence: absence.absence_id}).catch(() => null);
-      if (!preview) {note.replaceChildren(el("p", "取り消す予定を読み込めませんでした。", "state-note")); return;}
-      if (!preview.count) {note.replaceChildren(el("p", "対象の訪問予定はありません。", "hc-note")); return;}
-      const span = `${preview.count}件（${dayLabel(preview.first_date)}〜${dayLabel(preview.last_date)}）の訪問予定を取り消します。`;
-      const open = preview.open_ended ? `最終日が未定のため、${dayLabel(absence.started_on)}以降のすべての予定済みの訪問が対象です。` : "";
-      if (!confirm(`${span}${open}よろしいですか？`)) return;
-      try {
-        const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id, expected_digest: preview.digest});
-        await refreshAfterWrite(reload);
-        box.prepend(el("p", `${record.count}件取り消しました。`, "hc-note"));
-      } catch (error) {
-        // a refused preview digest means confirming again; any other refused field keeps its own message
-        const stale = error.code === "invalid_fields" && (error.fields || []).includes("expected_digest");
-        fail(stale ? Object.assign(new Error(HC_ERRORS.batch_stale), {code: error.code}) : error);
-      }
-    };
-    const fix = el("button", "訂正", "text-button"); fix.type = "button"; fix.onclick = () => {edit.hidden = !edit.hidden;};
-    row.append(cancel, fix);
-    if (!absence.ended_on) {
-      const end = el("input"); end.type = "date"; end.value = today; end.required = true; end.setAttribute("aria-label", "最終日");
-      const button = el("button", "終了を記録"); button.type = "submit";
-      row.append(end, button);
-      row.onsubmit = async event => {
-        event.preventDefault();
-        try {await hcPost("absence.end", {id: absence.absence_id, ended_on: end.value, expected_version: absence.version}); await refreshAfterWrite(reload);}
-        catch (error) {fail(error);}
-      };
-    }
-    entry.append(row, note, edit);
-    if (!batches[index]) entry.append(el("p", "まとめて取り消した記録を読み込めませんでした。", "state-note"));
-    else for (const batch of batches[index].items) entry.append(absenceBatch(batch, box, reload));
-    rows.push(entry);
-  });
-  box.replaceChildren(...(rows.length ? rows : [el("p", "入院・外泊・休止の記録はありません。", "hc-quiet")]));
-}
 // ---------- 台帳を編集 ----------
 // Keep every section mounted. Moving through the index must not discard a draft or request new data.
 function registerIndex(groups) {
@@ -2015,11 +1905,12 @@ function registerView(patientId, data, current) {
   const withList = reload => async () => {await reload(); if (current()) await loadHcPatients();};
   // An absence write can cancel or restore visits, so it re-reads the visit section (and through it the list) as well.
   let reloadVisits = null, reloadAbsences = null;
-  const absences = registerSection("入院・休止", (box, reload, initial) => {
+  let periodRead = 0;
+  const absences = registerSection("入院・外泊・休止", (box, reload, initial) => {
+    const turn = ++periodRead;
     reloadAbsences = reload;
-    return patientAbsences(box, patientId, async () => {await reload(); await reloadVisits?.();}, current, initial ? data : null);
-  },
-    {label: "＋ 入院・休止を登録する", form: added => absenceForm(patientId, added)});
+    return patientAbsences(box, patientId, reload, () => current() && turn === periodRead, initial ? data : null, () => reloadVisits?.());
+  }, {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)});
   const preferences = registerSection("患者の都合", (box, reload) => patientPreferences(box, patientId, reload, current));
   const externalVisits = registerSection("他の事業所の訪問", (box, reload) => patientExternalVisits(box, patientId, reload, current),
     {label: "＋ 他の事業所の訪問を登録する", form: added => externalVisitForm(patientId, added)});

@@ -394,6 +394,10 @@ def _read_round_candidates(db, params, ctx):
 
 def _read_visit_batches(db, params, ctx):
     visit, absence = params.get("visit"), params.get("absence")
+    if params.get("patient") not in (None, ""):
+        if params.get("kind") != "core.absence" or visit or absence or params.get("date"):
+            raise ValueError("bad_request")
+        return {"items": homecare_visit_batches.absence_history(db, _id(params.get("patient")))}
     return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
                                                          day=params.get("date"), kind=params.get("kind"),
                                                          absence_id=None if absence in (None, "") else _id(absence))}
@@ -980,7 +984,8 @@ def _write_absence_cancel_visits(db, body, op, ctx):
 
 def _write_visit_batch_revert(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_visit_batches.revert(db, ctx.registry, _id(body.get("id")), actor=actor)}
+    return {"record": homecare_visit_batches.revert(db, ctx.registry, _id(body.get("id")), actor=actor,
+                                                      expected_digest=body.get("expected_digest"))}
 
 
 def _write_residency_start(db, body, op, ctx):

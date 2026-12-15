@@ -1128,79 +1128,106 @@ async function checkBulkLinkReview() {
 
 // ---------- Absences: bulk cancel preview and result, undo of a batch, and the same-address candidate card ----------
 async function checkAbsenceCancelAndUndo() {
-  const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
+  const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
+  const patient = {name: "合成 例", patient_id: 7};
   const absence = {absence_id: 3, kind: "hospital", started_on: "2026-12-10", ended_on: null, version: 4, note: ""};
-  let preview = {count: 2, first_date: "2026-12-11", last_date: "2026-12-20", open_ended: true, digest: "d".repeat(64)}, batches = {items: [{batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
-  const plan = {items: [{visit_id: 1, revertible: true, visit_date: "2026-12-11"}, {visit_id: 2, revertible: false, skip_reason: "round_not_planned", visit_date: "2026-12-12"}]};
+  const visits = [{visit_id: 1, visit_date: "2026-12-11", start_time: "10:15"}, {visit_id: 2, visit_date: "2026-12-20"}];
+  let preview = {absence, visits, count: 2, first_date: visits[0].visit_date, last_date: visits[1].visit_date,
+    open_ended: true, digest: "d".repeat(64)};
+  let batches = {items: [{absence_id: 3, batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
+  const plan = {absence, digest: "a".repeat(64), items: [
+    {...visits[0], revertible: true}, {...visits[1], revertible: false, skip_reason: "round_not_planned"}]};
   const asked = [];
   sandbox.api = async (kind, params) => {
     asked.push([kind, params]);
-    if (kind === "hc/patient") return {absences: [absence]};
+    if (kind === "hc/patient") return {patient, absences: [absence]};
     if (kind === "hc/visit-batches") {if (!batches) throw new Error("x"); return batches;}
     if (kind === "hc/absence-visits") return preview;
     if (kind === "hc/visit-batch") return plan;
     throw new Error(`unexpected ${kind}`);
   };
-  const body = vm.runInContext('el("div")', sandbox);
+  const body = run('el("div")');
   const reload = () => run("patientAbsences")(body, 7, reload, () => true);
   await reload();
-  assert.equal(JSON.stringify(asked.find(([kind]) => kind === "hc/visit-batches")[1]), JSON.stringify({absence: 3, kind: "core.absence"}));
-  // The confirmation names how many visits and which days, and says an open period takes every later visit.
-  let question = null, posted = [];
-  sandbox.confirm = text => {question = text; return true;};
-  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply(route.endsWith("absence.cancel-visits") ? {record: {count: 2}} : {record: {reverted: [{}], skipped: [{}]}});};
-  await button(body, "期間内の予定を取り消す").onclick();
-  assert.match(question, /2件（.*〜.*）の訪問予定を取り消します/);
-  assert.match(question, /以降のすべての予定済みの訪問が対象/);
-  // The confirm sends back the preview's digest, so visits planned after the question are not cancelled unseen.
+  assert.equal(JSON.stringify(asked.find(([kind]) => kind === "hc/visit-batches")[1]), JSON.stringify({patient: 7, kind: "core.absence"}));
+  const priorReview = sandbox.reviewAction, posted = [];
+  let question = null, accept = false;
+  sandbox.reviewAction = async options => {
+    question = options;
+    return accept && (options.collect ? options.collect() : true);
+  };
+  const send = async (route, options) => {
+    posted.push([route, JSON.parse(options.body)]);
+    return reply({record: route.endsWith("absence.cancel-visits") ? {count: 2} : {reverted: [{}], skipped: [{}]}});
+  };
+  sandbox.fetch = send;
+  const cancel = () => button(body, "期間内の予定を取り消す").onclick();
+  await cancel();
+  assert.match(question.title, /訪問予定を2件取り消します/);
+  assert.match(question.fields[0][1], /合成 例.*台帳ID 7/);
+  assert.match(question.fields.at(-1)[1], /12\/11.*〜.*12\/20/);
+  assert.match(question.description, /以降の訪問予定がすべて対象/);
+  assert.equal(question.controls[0].children.length, 2);
+  assert.match(content(question.controls[0]), /10:15/);
+  assert.deepEqual(posted, [], "returning from the review writes nothing");
+  accept = true;
+  await cancel();
   assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, expected_digest: "d".repeat(64), actor: 1}]);
-  assert.match(content(body), /2件取り消しました。/, "the result survives the section reload");
-  // A refused confirm (the plan changed, or the preview it sent back is not accepted) asks to confirm again.
+  assert.match(run("hc.notice.text"), /2件取り消しました。/, "the result survives the section reload");
   for (const code of ["batch_stale", "invalid_fields"]) {
-    errors.textContent = ""; errors.hidden = true;
     sandbox.fetch = async () => reply({error: code, fields: code === "invalid_fields" ? ["expected_digest"] : []}, false, 409);
-    await button(body, "期間内の予定を取り消す").onclick();
-    assert.match(errors.textContent, /読み直してから、もう一度確かめてください/, code);
+    await cancel();
+    assert.match(content(body), /最新の記録を読み直してください/, code);
+    assert.ok(button(body, "画面を読み直す"));
+    await reload();
   }
-  errors.textContent = ""; errors.hidden = true;
   sandbox.fetch = async () => reply({error: "invalid_fields", fields: ["id"]}, false, 400);
-  await button(body, "期間内の予定を取り消す").onclick();
-  assert.match(errors.textContent, /入力を確認してください/, "another refused field is not reported as a stale preview");
-  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply(route.endsWith("absence.cancel-visits") ? {record: {count: 2}} : {record: {reverted: [{}], skipped: [{}]}});};
-  // Nothing to cancel: no question and no write, and the screen says so.
-  preview = {count: 0, first_date: null, last_date: null, open_ended: true}; question = null; posted = [];
-  await button(body, "期間内の予定を取り消す").onclick();
+  await cancel();
+  assert.match(content(body), /入力を確認してください/, "another refused field is not reported as a stale preview");
+  sandbox.fetch = send;
+  question = null; posted.length = 0;
+  preview = {...preview, absence: {...absence, version: 5}};
+  await cancel();
   assert.equal(question, null); assert.deepEqual(posted, []);
-  assert.match(content(body), /対象の訪問予定はありません/);
-  // Undo shows its plan with each skipped visit's reason first, then reverts and reports what it did.
-  await button(body, "元に戻す").onclick();
-  assert.match(content(body), /1件の訪問予定を元に戻します/);
-  assert.match(content(body), /戻さない: .*巡回が実施済みか取り消し済みです/);
+  assert.match(content(body), /不在の記録が変わりました/);
+  await reload();
+  preview = {absence, count: 0, first_date: null, last_date: null, open_ended: true};
+  await cancel();
+  assert.equal(question, null); assert.deepEqual(posted, []);
+  assert.match(content(body), /対象となる訪問予定はありません/);
+  const undo = () => button(body, "元に戻す").onclick();
+  accept = false;
+  await undo();
+  assert.match(question.title, /訪問予定を1件元に戻します/);
+  assert.match(content(question.controls[0]), /10:15/);
+  assert.match(content(question.controls[2]), /12\/20.*巡回が実施済みか取り消し済みです/);
   assert.deepEqual(posted, [], "the plan alone writes nothing");
-  await button(body, "この内容で元に戻す").onclick();
-  assert.deepEqual(posted[0], ["api/hc/visit-batch.revert", {id: 9, actor: 1}]);
-  assert.match(content(body), /1件を元に戻しました。1件は戻していません。/);
-  // A plan with nothing left offers no write.
+  accept = true;
+  await undo();
+  assert.deepEqual(posted[0], ["api/hc/visit-batch.revert", {id: 9, expected_digest: "a".repeat(64), actor: 1}]);
+  assert.match(run("hc.notice.text"), /1件元に戻しました。1件は戻していません。/);
   plan.items = plan.items.map(row => ({...row, revertible: false, skip_reason: "changed_after_batch"}));
-  await button(body, "元に戻す").onclick();
+  question = null; posted.length = 0;
+  await undo();
   assert.match(content(body), /元に戻せる訪問予定はありません/);
-  assert.equal(button(body, "この内容で元に戻す"), null);
-  // The end and the correction carry the version they edit.
-  posted = [];
-  await body.querySelector("form").onsubmit({preventDefault() {}});
+  assert.equal(question, null); assert.deepEqual(posted, []);
+  // Ending and correcting carry the version that the operator saw.
+  await button(body, "最終日を記録").onclick();
   assert.equal(posted[0][0], "api/hc/absence.end"); assert.equal(posted[0][1].expected_version, 4);
+  assert.ok(posted[0][1].ended_on >= absence.started_on);
   button(body, "訂正").onclick();
-  const edit = body.querySelectorAll("form").find(form => !form.hidden && button(form, "訂正を保存"));
+  const edit = body.querySelector("form");
+  assert.ok(edit.classList.contains("absence-form"));
   edit.querySelector('[name="ended_on"]').value = "2026-12-24";
   await edit.onsubmit({preventDefault() {}});
   assert.equal(posted[1][0], "api/hc/absence.update");
   assert.deepEqual(posted[1][1], {id: 3, expected_version: 4, values: {kind: "hospital", started_on: "2026-12-10", ended_on: "2026-12-24", note: ""}, actor: 1});
-  // A batch list that cannot be read is said so, never shown as no batches.
   batches = null;
   await reload();
-  assert.match(content(body), /まとめて取り消した記録を読み込めませんでした/);
-  sandbox.confirm = () => false; errors.textContent = "";
+  assert.match(content(body), /取り消し履歴を読み込めませんでした/);
+  assert.ok(button(body, "訂正"), "failed history does not hide the period");
+  sandbox.reviewAction = priorReview;
 }
 async function checkFacilityCandidateCard() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");

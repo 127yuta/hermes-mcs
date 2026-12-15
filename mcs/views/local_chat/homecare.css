@@ -242,6 +242,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .ledger-entry h4, .ledger-entry p { margin: 0 0 4px; }
 .ledger-entry h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ledger-entry .record-operations { margin-top: 12px; }
+.ledger-entry .record-actions { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.absence-entry h5 { margin: 16px 0 4px; font-size: var(--fs-sm); }
+.absence-entry .record-result { white-space: pre-line; }
+.absence-history { list-style: none; margin: 0; padding: 0; }
+.absence-batch { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding-block: 6px; font-size: var(--fs-sm); }
+.absence-batch + .absence-batch { border-top: 1px solid var(--line); }
+.absence-batch .record-operations { margin-top: 0; min-width: 0; }
 .visit-review-list { padding: 0; margin: 0; list-style: none; }
 .visit-review-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 9px 2px; font-size: var(--fs-sm); }
 .visit-review-list li + li { border-top: 1px solid var(--line); }
@@ -321,7 +328,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   .hc-keyperson-editor .hc-field:has([name="kp-note"]) { grid-column: auto; }
 }
 .hc-form h4 { grid-column: 1 / -1; margin: 4px 0 0; }
-.hc-form > div, .hc-form > .text-button { grid-column: 1 / -1; }
+.hc-form > .form-wide, .hc-form > div, .hc-form > .text-button { grid-column: 1 / -1; }
 .hc-form > .text-button { justify-self: start; }
 /* The patient form: one group per meaning, three columns of fields in each. */
 .hc-form.hc-form-grouped { grid-template-columns: 1fr; gap: 14px; }

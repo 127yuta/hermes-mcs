@@ -103,7 +103,7 @@ function preserveEditors(box, reload, name) {
   return true;
 }
 const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", condition: "病名", allergy: "アレルギー", visit: "訪問",
-  meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
+  absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先", staff: "職員"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
@@ -323,9 +323,11 @@ function formValues(form, spec, prefix = "") {
   }
   return values;
 }
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, prepare = null, onConflict = null, createLabel = "登録"} = {}) {
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null,
+  prepare = null, onConflict = null, createLabel = "登録", createOp = `${kind}.create`, defaults = {}} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
+  const initial = record || defaults;
   const resetDraft = guardForm(form, RECORD_NAMES[kind] || "台帳", dirty => {
     if (message.textContent && !["done", "draft"].includes(message.dataset.tone)) return;
     message.dataset.tone = "draft";
@@ -336,10 +338,10 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   form.append(problems.summary);
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
-    grid.append(...fields.map(item => field(item, record?.[item[0]], kind))); set.append(el("legend", title), grid);
+    grid.append(...fields.map(item => field(item, initial[item[0]], kind))); set.append(el("legend", title), grid);
     form.append(set);
   }
-  else for (const item of spec) form.append(field(item, record?.[item[0]], kind));
+  else for (const item of spec) form.append(field(item, initial[item[0]], kind));
   if (keypersons) form.append(keypersons.node);
   setFormRequirements(form, kind, keypersons);
   resetDraft();
@@ -378,7 +380,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       }
       save.textContent = "保存中…";
       data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
-                     : await hcPost(`${kind}.create`, {values, ...extra});
+                     : await hcPost(createOp, {values, ...extra});
     } catch (error) {
       lock(false); save.textContent = creating ? createLabel : "保存";
       saveFailed(error, save, message, creating);

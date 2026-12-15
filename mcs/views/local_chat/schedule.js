@@ -101,6 +101,18 @@ function weekStrip(date, days, navigate) {
   strip.append(...buttons);
   return strip;
 }
+function visitReviewList(rows, label) {
+  const list = el("ul", null, "visit-review-list", {"aria-label": label});
+  for (const row of rows) {
+    const line = el("li", null, "", el("b", dayLabel(row.date || row.visit_date)));
+    if (row.visit_id) line.append(el("span", [row.start_time || "時刻未定", kindLabel(row.kind), staffLabel(row.staff_id)].join("　")));
+    if (row.existing) line.append(chip(`同日ほか${row.existing}件`, "warn"));
+    if (row.absence_kind) line.append(chip(absentLabel(row.absence_kind), "warn"));
+    list.append(line);
+  }
+  return list;
+}
+
 function visitCard(visit) {
   const box = el("button", null, `visit-card visit-${visit.status}`); box.type = "button";
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
