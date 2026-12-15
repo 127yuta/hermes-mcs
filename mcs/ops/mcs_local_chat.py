@@ -350,6 +350,7 @@ class ChatServer(ThreadingHTTPServer):
         if https_identity is not None and (not viewer_login or not https_identity or port):
             raise ValueError("direct TLS requires a pinned personal viewer and a fixed port")
         self.https_identity = https_identity
+        self.https_probe = None
         self.read_only = read_only
         self.viewer_login = viewer_login.strip().lower() if viewer_login is not None else None
         if resident and (homecare is None or socket_path is None or not TAILNET_HOST.match(tailnet_host)
@@ -393,6 +394,14 @@ class ChatServer(ThreadingHTTPServer):
             bound = self.socket_path.stat()
             self._socket_identity = (bound.st_dev, bound.st_ino)
             self.server_name, self.server_port = self.tailnet_host, 0
+
+    def finish_request(self, request, client_address):
+        # A private socket in direct mode only verifies the listeners and the certificate. It carries no login.
+        if self.https_identity:
+            if self.https_probe:
+                self.https_probe(request, client_address)
+            return
+        super().finish_request(request, client_address)
 
     def server_close(self):
         super().server_close()

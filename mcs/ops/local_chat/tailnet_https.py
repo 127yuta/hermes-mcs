@@ -50,11 +50,21 @@ def certificate(cli, host):
     return context
 
 
-def answers(local):
-    """Check every local address, using TLS hostname and system trust, without proxy, redirect or credentials."""
+def resolved_addresses(local):
+    """Only return addresses selected by MagicDNS for this exact active device."""
     try:
+        names = {answer[4][0] for answer in socket.getaddrinfo(local.host, PORT, type=socket.SOCK_STREAM)}
+    except OSError:
+        return ()
+    return tuple(sorted(names)) if names.issubset(local.ips) else ()
+
+
+def answers(local):
+    """Verify the browser path before opening a link on the host itself. No proxy, redirects or credentials."""
+    try:
+        addresses = resolved_addresses(local)
         trust = ssl.create_default_context()
-        for ip in local.ips:
+        for ip in addresses:
             with socket.create_connection((ip, PORT), timeout=5) as raw:
                 with trust.wrap_socket(raw, server_hostname=local.host) as stream:
                     # Use this verified socket only. Never fall back to DNS if the peer closes it.
@@ -69,7 +79,7 @@ def answers(local):
                             return False
                     finally:
                         conn.close()
-        return bool(local.ips)
+        return bool(addresses)
     except (OSError, ValueError, http.client.HTTPException):
         return False
 
@@ -88,6 +98,7 @@ class Gateway:
         self.recheck_at = 0
         self.stopped = threading.Event()
         self.capacity = threading.BoundedSemaphore(16)
+        self.listeners = ()
 
     def current(self):
         # A single page loads many assets together. Share only the local interface check for this burst.
@@ -102,6 +113,17 @@ class Gateway:
                 self.local = updated
                 self.recheck_at = time.monotonic() + 2
         return True
+
+    def probe(self, raw, peer):
+        """Use the real certificate on the private setup socket. Never impersonate a TCP peer."""
+        if not self.current() or not self.listeners or len(self.listeners) != len(self.local.ips):
+            return
+        for server, ip in zip(self.listeners, self.local.ips):
+            if not server.listening(ip):
+                return
+        raw.settimeout(5)
+        with self.context.wrap_socket(raw, server_side=True) as stream:
+            self.handler(stream, peer, self.workspace)
 
     def handle(self, raw):
         raw.settimeout(8)
@@ -153,6 +175,12 @@ class Listener(socketserver.ThreadingTCPServer):
         if self.socket.getsockopt(level, option) != self.gateway.local.interface:
             raise ValueError("tunnel_unavailable")
 
+    def listening(self, ip):
+        """Check the bound descriptor itself, including the interface inherited by accepted sockets."""
+        return (self.socket.getsockname()[:2] == (ip, PORT)
+                and self.socket.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1
+                and self.socket.getsockopt(*BOUND_IF[self.address_family]) == self.gateway.local.interface)
+
     def process_request(self, request, client_address):
         if not self.gateway.capacity.acquire(blocking=False):
             self.shutdown_request(request)
@@ -179,7 +207,9 @@ def serve(workspace, cli, handler):
     gateway = Gateway(cli, workspace, local, handler)
     with ExitStack() as stack:
         listeners = [stack.enter_context(Listener(gateway, ip)) for ip in local.ips]
-        for server in [workspace, *listeners]:
+        gateway.listeners = tuple(listeners)
+        workspace.https_probe = gateway.probe
+        for server in [*listeners, workspace]:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             stack.callback(server.shutdown)
         stack.callback(gateway.stopped.set)

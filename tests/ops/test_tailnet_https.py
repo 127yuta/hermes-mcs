@@ -134,3 +134,48 @@ def test_direct_tls_never_bypasses_personal_mode_or_serves_other_apps(monkeypatc
     server.read_only = False
     with pytest.raises(ValueError):
         tls.Gateway("stub", server, LOCAL, None)
+
+
+def test_dns_may_offer_one_family_but_never_an_alternative_target(monkeypatch):
+    choices = []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: [(None,) * 4 + ((ip, 8443),) for ip in choices])
+    for values in ([], [V4, "127.0.0.1"], [V6, "100.99.7.9"], ["::1"], ["100.99.7.3"]):
+        choices[:] = values
+        assert not tls.resolved_addresses(LOCAL)
+    for values in ([V4], [V6], [V4, V4, V6]):
+        choices[:] = values
+        assert tls.resolved_addresses(LOCAL) == tuple(sorted(set(values)))
+
+
+def test_setup_tls_probe_requires_the_actual_bound_listeners_and_never_supplies_a_login(monkeypatch):
+    from contextlib import nullcontext
+
+    server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=True, viewer_login=LOGIN)
+    sent = []
+    stream = object()
+    context = SimpleNamespace(wrap_socket=lambda raw, server_side: nullcontext(stream) if server_side else None)
+    monkeypatch.setattr(tls, "certificate", lambda *a: context)
+    monkeypatch.setattr(tls, "dedicated", lambda cli: True)
+    monkeypatch.setattr(client, "device", lambda *a: LOCAL)
+    gateway = tls.Gateway("stub", server, LOCAL, lambda *args: sent.append(args))
+    raw = SimpleNamespace(settimeout=lambda t: None)
+
+    def listener(ip, *, port=8443, active=True, interface=LOCAL.interface):
+        s = tls.Listener.__new__(tls.Listener)
+        s.gateway = gateway
+        s.address_family = socket.AF_INET6 if ":" in ip else socket.AF_INET
+        s.socket = SimpleNamespace(getsockname=lambda: (ip, port),
+                                   getsockopt=lambda level, opt: int(active) if level == socket.SOL_SOCKET else interface)
+        return s
+
+    for pair in ((), (listener(V4),), (listener(V4), listener("::")), (listener(V4), listener(V6, active=False)),
+                 (listener(V4, port=8080), listener(V6)), (listener(V4, interface=7), listener(V6))):
+        gateway.listeners = pair
+        gateway.probe(raw, "")
+        assert not sent
+    gateway.listeners = (listener(V4), listener(V6))
+    gateway.probe(raw, "")
+    assert sent == [(stream, "", server)]
+    gateway.stopped.set()
+    gateway.probe(raw, "")
+    assert len(sent) == 1

@@ -393,7 +393,9 @@ def test_private_https_setup_is_sticky_without_publishing_a_proxy(tailnet, monke
     local = tailnet_client.Device(HOST, "staff@example.invalid", 12, "node", ("100.100.1.1",), 8)
     monkeypatch.setattr(tailnet_client, "device", lambda *a: local)
     monkeypatch.setattr(tailnet_https, "dedicated", lambda cli: not tailnet.serve_status)
-    monkeypatch.setattr(tailnet_https, "answers", lambda device: device == local)
+    monkeypatch.setattr(tailnet_https, "resolved_addresses", lambda device: local.ips if device == local else ())
+    monkeypatch.setattr(tailnet_https, "answers", lambda _: pytest.fail("external enrollment cannot require a self-route"))
+    monkeypatch.setattr(tailnet_client, "peer_login", lambda cli, device, peer: device.login)
     url = f"https://{HOST}:8443/"
     tailnet.serve_status = {"AllowFunnel": {HOST + ":8443": True}}
     assert tailnet.run(tailnet_https=True) == 1 and not tailnet.saved
@@ -407,7 +409,13 @@ def test_private_https_setup_is_sticky_without_publishing_a_proxy(tailnet, monke
     assert len(tailnet.saved) == tailnet.services == 1
     assert tailnet.run(read_only=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
     capsys.readouterr()
-    monkeypatch.setattr(tailnet_https, "answers", lambda _: False)
+    tailnet.answering = False
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    tailnet.answering = True
+    monkeypatch.setattr(tailnet_client, "peer_login", lambda *args: None)
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    monkeypatch.setattr(tailnet_client, "peer_login", lambda cli, device, peer: device.login)
+    monkeypatch.setattr(tailnet_https, "resolved_addresses", lambda _: ())
     assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
     local = tailnet_client.Device(HOST, "other@example.invalid", 13, "node", ("100.100.1.1",), 8)
     assert tailnet.run(tailnet_https=True) == 1 and len(tailnet.saved) == 2

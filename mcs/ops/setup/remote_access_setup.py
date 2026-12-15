@@ -11,6 +11,7 @@ from pathlib import Path
 import shlex
 import shutil
 import socket
+import ssl
 import time
 
 import tailnet_client
@@ -103,8 +104,13 @@ def is_workspace(status, body):
 
 def workspace_answers(socket_path, host, *, connection=UnixHTTPConnection, viewer=None):
     """Whether ``socket_path`` is the resident workspace for ``host``."""
-    probe = connection(socket_path, timeout=2)
+    tls = viewer == "personal-https"
+    probe = connection(socket_path, timeout=8 if tls else 2)
     try:
+        if tls:
+            probe.connect()
+            probe.sock = ssl.create_default_context().wrap_socket(probe.sock, server_hostname=host)
+            probe.auto_open = False
         path = f"{PROBE_PATH}/{viewer}" if viewer else PROBE_PATH
         probe.request("GET", path, headers=probe_headers(host))
         answer = probe.getresponse()
@@ -322,8 +328,14 @@ def _direct_ready(cli, host, socket_path, current):
     local = _direct_device(cli, host, current)
     if not local:
         return None
-    if (not workspace_answers(socket_path, host, viewer="personal-https") or not tailnet_https.answers(local)):
-        print("固定URLのHTTPS応答を確認できません。初回は証明書の発行に時間がかかります。"
+    if not tailnet_https.resolved_addresses(local):
+        print("固定URLの接続先がこのMacのTailscale専用IPと一致しません。MagicDNSを確認してください。")
+        return None
+    if any(tailnet_client.peer_login(cli, local, (ip, TAILNET_HTTPS_PORT)) != local.login for ip in local.ips):
+        print("このMacのTailscaleアドレスと所有者を照合できません。接続とアカウントを確認してください。")
+        return None
+    if not workspace_answers(socket_path, host, viewer="personal-https"):
+        print("専用IPの待ち受けとHTTPS証明書を確認できません。初回は証明書の発行に時間がかかります。"
               "少し待ってから mcs setup remote --url で確認してください。")
         return None
     return local
@@ -479,7 +491,8 @@ def command(args, *, services) -> int:
     status = services(args)
     if status != 0:
         return status
-    # launchd registration alone is not proof of readiness. Check the mode, then the actual origin.
+    # Test the exact service, its bound interfaces and certificate. A Mac can reject traffic to its own
+    # tunnel address even when an external device is able to use it.
     if direct:
         _workspace_listening(socket_path, host, "personal-https")
         if not _direct_ready(cli, host, socket_path, {"https_identity": local.identity}):
@@ -495,8 +508,9 @@ def command(args, *, services) -> int:
     print("URLの再表示は mcs setup remote --url で行えます。")
     if viewer == "personal":
         print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧できます。")
+        print("iPhoneで開くには、このMacで mcs setup remote-enroll --me --qr を実行します。")
+        print("ほかのMacは mcs setup remote-enroll --me で、端末ごとの登録リンクを発行します。")
         print("このMacで開くには mcs setup remote-enroll --me --open を実行してください。")
-        print("iPhone用の登録コードは mcs setup remote-enroll --me --qr で表示します。")
         return 0
     if viewer:
         print("職員認証後も閲覧専用です。")
@@ -543,7 +557,7 @@ def enroll_command(args) -> int:
     host = remote.get("tailnet_host")
     personal = remote.get("viewer") == "personal"
     if getattr(args, "me", False) and not personal:
-        print("このアカウント用の登録には、先に mcs setup remote --my-devices を設定してください。")
+        print("このアカウント用の登録には、先に mcs setup remote --tailnet-https または --my-devices を設定してください。")
         return 1
     qr = getattr(args, "qr", False)
     interactive = qr or getattr(args, "open_here", False)
@@ -556,6 +570,11 @@ def enroll_command(args) -> int:
     if direct:
         local = _direct_ready(tailscale_cli(), host, workspace_socket(), remote)
         if local is None:
+            return 1
+        if getattr(args, "open_here", False) and not tailnet_https.answers(local):
+            print("このMac自身から固定URLへ接続できないため、登録リンクは発行していません。"
+                  "iPhoneで登録するには mcs setup remote-enroll --me --qr を実行します。"
+                  "ほかのMacには mcs setup remote-enroll --me で登録リンクを発行してください。")
             return 1
         login = local.login
     elif interactive:
