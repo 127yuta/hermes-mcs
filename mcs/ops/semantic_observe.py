@@ -673,10 +673,6 @@ def _nonnegative_int(value):
     return type(value) is int and 0 <= value < 2**63
 
 
-def _finite_nonnegative(value):
-    return type(value) in (int, float) and math.isfinite(value) and value >= 0
-
-
 def _meta_type(path):
     source = "CASE WHEN json_valid(a.meta) THEN a.meta END"
     return f"json_type({source},'{path}')"
