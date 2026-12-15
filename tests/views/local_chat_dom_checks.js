@@ -1227,6 +1227,19 @@ async function checkRouteStaffRace() {
   await second;
   assert.match(content(result), /合成二の患者/);
   assert.doesNotMatch(content(result), /合成一の患者/);
+  route.pick("none");
+  assert.equal(form.querySelector("button").disabled, true);
+  assert.doesNotMatch(content(result), /合成二の患者/);
+  route.pick(1, "合成 一");
+  run('hc.scope = "facility:5"');
+  let sent;
+  sandbox.fetch = async (url, options) => {
+    sent = JSON.parse(options.body);
+    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: []})};
+  };
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1});
+  run('hc.scope = "all"');
 }
 
 // ---------- Day screen: staff events, failed rounds, saved warnings and the print list (homecare.js) ----------
@@ -1305,11 +1318,38 @@ async function checkDayScheduleAndOutput() {
   assert.equal(printed, 1);
   const sheet = document.body.children.find(node => node.className === "print-sheet");
   assert.ok(sheet, "the print list is a section of the page");
+  assert.equal(sheet["aria-modal"], "true");
+  assert.equal(document.getElementById("workspace").inert, true);
+  assert.equal(document.activeElement.textContent, "閉じる");
   assert.match(content(sheet), /その日の訪問の一覧[\s\S]*合成 二[\s\S]*1件/);
   assert.equal(sheet.querySelector("td").textContent, "10:00");
   assert.ok(sheet.querySelectorAll("td").some(cell => cell.textContent === "<b>合成 患者1</b>"), "row text stays text");
   sheet.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   assert.ok(!document.body.children.includes(sheet));
+  assert.equal(document.getElementById("workspace").inert, false);
+  assert.equal(document.activeElement.textContent, "印刷する");
+  // The scope travels with both the staff filter and the request. Clicking twice cannot make two records.
+  run('hc.scope = "unit:4"');
+  let complete;
+  posted = [];
+  sandbox.fetch = async (route, options) => {
+    posted.push(JSON.parse(options.body));
+    return new Promise(resolve => {complete = resolve;});
+  };
+  const button = output.box.querySelectorAll("button").find(node => node.textContent === "印刷する");
+  const request = button.onclick();
+  await button.onclick();
+  await settle();
+  assert.equal(posted.length, 1);
+  assert.equal(button.disabled, true);
+  assert.deepEqual(posted[0].scope, {date: "2026-06-16", staff_id: 2, patient_scope: "unit:4"});
+  output.pick(1, "合成 一");
+  complete(reply({title: "その日の訪問の一覧", date: "2026-06-16", columns: ["患者"], rows: [["先ほどの患者"]], count: 1}));
+  await request;
+  assert.equal(button.disabled, false);
+  assert.equal(printed, 1, "a stale selection cannot open a print window");
+  assert.match(content(output.box), /対象が変わったため/);
+  run('hc.scope = "all"');
   output.pick("none", "未定");
   posted = [];
   await output.box.querySelectorAll("button").find(node => node.textContent === "CSVを出力").onclick();

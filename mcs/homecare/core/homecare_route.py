@@ -19,6 +19,7 @@ from safe_io import read_regular_nofollow
 from homecare_records import clock_time, require_actor
 from homecare_store import audit, transaction
 from homecare_facilities import RESIDENT_ON
+import homecare_scope
 import homecare_visits as visits
 
 GEOCODE_URL = "https://msearch.gsi.go.jp/address-search/AddressSearch"
@@ -175,7 +176,7 @@ def _stop_place(db, rows, facility, cache, *, fetch):
     return cache[key]
 
 
-def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
+def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=_fetch):
     """The day's planned visits in driving order from the starting address and back, with arrival estimates.
 
     A booked time is a window the route must meet. Visits without a usable address, and visits the route cannot
@@ -186,8 +187,10 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
     require_actor(db, actor)
     if staff_id is not None and type(staff_id) is not int:
         raise ValueError("bad_request")
+    patients = homecare_scope.visit_filter(db, patient_scope, actor=actor)
     day = [row for row in visits.for_day(db, visit_date)
-           if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)]
+           if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)
+           and (patients is None or row["patient_id"] in patients)]
     # A round is one stop however many residents it visits, so the cap counts stops, not visits.
     grouped = {}
     for row in day:
@@ -198,6 +201,8 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
     # many visits.  No address, name or patient ID.
     with transaction(db):
         audit(db, actor, "route.plan", actor, None, {"date": visit_date, "visits": len(day)})
+    if not day:
+        return {"date": visit_date, "stops": [], "unlocated": [], "unscheduled": []}
     origin = geocode(settings.origin, fetch=fetch)
     if origin is None:
         raise ValueError("route_failed")

@@ -327,7 +327,7 @@ def _ledger_scope(params):
 
 def _read_days(db, params, ctx):
     scope, actor = _ledger_scope(params)
-    patients = None if scope == "all" else homecare_scope.scope_patients(db, scope, actor=actor)
+    patients = homecare_scope.visit_filter(db, scope, actor=actor)
     return {"days": visits.week(db, params.get("from"), patients=patients)}
 
 
@@ -864,7 +864,7 @@ def _write_route_plan(db, body, op, ctx):
     # Sends addresses out, so it is a deliberate POST with an actor, never a page load.
     staff = body.get("staff")
     return route.plan(db, ctx.route_settings, body.get("date"), actor=actor,
-                      staff_id=None if staff in (None, "") else _id(staff))
+                      staff_id=None if staff in (None, "") else _id(staff), patient_scope=body.get("patient_scope", "all"))
 
 
 def _write_facility_create(db, body, op, ctx):

@@ -2370,56 +2370,109 @@ function downloadBlob(blob, filename) {
   link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-// The print list sits on the page itself; while it is open, printing shows only it (homecare.css @media print).
-function printSheet(result, staffName) {
-  hc.printSheet?.remove();
-  const sheet = el("section", null, "print-sheet"), tools = el("div", null, "hc-inline print-tools"), {table, body} = rowTable(result.columns);
-  sheet.setAttribute("aria-label", "印刷用の一覧");
-  const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "text-button");
+// The print rules hide the application while this sheet is open. Use one focus boundary for both reports.
+function showPrintSheet(label, trigger, ...parts) {
+  if (hc.printSheet) return;
+  const sheet = el("section", null, "print-sheet"), tools = el("div", null, "hc-inline print-tools");
+  sheet.setAttribute("aria-label", label);
+  const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "button");
   again.type = close.type = "button"; again.onclick = () => window.print();
-  // The body class, not :has(), tells the print rules to hide the app, so an older browser never prints the screens behind.
-  close.onclick = () => {sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");};
-  tools.append(again, close);
-  table.className = "output-table";
-  for (const values of result.rows) {const row = el("tr"); row.append(...values.map(value => el("td", value))); body.append(row);}
-  if (!result.rows.length) body.append(emptyRow("この日の訪問は登録されていません。", result.columns.length));
-  sheet.append(tools, el("h1", result.title), el("p", `${longDay(result.date)}・${staffName}・${result.count}件`, "hc-quiet"), table,
-               el("p", "個人情報を含みます。印刷した紙は置き忘れず、使い終えたら回収・廃棄してください。", "hc-quiet"));
-  hc.printSheet = sheet; document.body.append(sheet); document.body.classList.add("printing");
-  return sheet;
-}
-// The output follows the day screen's staff filter (pick), so the list on paper is the list on the screen.
-function dayOutputForm(date) {
-  const form = el("form", null, "hc-inline output-form"), target = el("p", null, "hc-quiet");
-  let staff = {key: "all", name: "全員"};
-  const fieldset = el("select"); fieldset.setAttribute("aria-label", "出力する項目");
-  for (const [value, label] of [["standard", "基本"], ["address", "住所あり"], ["contact", "連絡先あり"]]) {
-    const option = el("option", label); option.value = value; fieldset.append(option);
-  }
-  const encoding = el("select"); encoding.setAttribute("aria-label", "CSVの文字コード");
-  for (const [value, label] of [["utf-8-sig", "UTF-8"], ["cp932", "Shift_JIS系"]]) {
-    const option = el("option", label); option.value = value; encoding.append(option);
-  }
-  const message = el("p", null, "state-note");
-  const run = async format => {
-    message.textContent = "";
-    if (staff.key === "none") {message.textContent = "担当未定の訪問だけを出力することはできません。「全員」か職員を選んでください。"; return;}
-    const body = {report: "daily-visits", format, fieldset: fieldset.value, scope: {date, staff_id: staff.key === "all" ? null : staff.key}};
-    try {
-      if (format === "print") {printSheet(await hcPost("output", body), staff.name); window.print(); return;}
-      const result = await hcOutput({...body, encoding: encoding.value}), found = /filename="([^"]+)"/.exec(result.disposition);
-      downloadBlob(result.blob, found?.[1] || `daily-visits-${date}.csv`);
-    } catch (error) {message.textContent = error.message;}
+  const restore = () => close.focus();
+  const escape = event => {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    event.preventDefault(); close.click();
   };
-  const print = el("button", "印刷する", "button"); print.type = "button"; print.onclick = () => run("print");
-  const csv = el("button", "CSVを出力", "button"); csv.type = "button"; csv.onclick = () => run("csv");
-  form.append(fieldset, encoding, print, csv);
+  close.onclick = () => {
+    document.removeEventListener("keydown", escape);
+    window.removeEventListener?.("afterprint", restore);
+    setModal(sheet, false);
+    sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");
+    if (trigger?.isConnected) trigger.focus();
+  };
+  document.addEventListener("keydown", escape);
+  window.addEventListener?.("afterprint", restore);
+  tools.append(again, close);
+  sheet.append(tools, ...parts);
+  hc.printSheet = sheet; document.body.append(sheet); document.body.classList.add("printing");
+  setModal(sheet, true); close.focus();
+  window.print();
+}
+function printSheet(result, staffName, patientScope, trigger) {
+  const {table, body} = rowTable(result.columns, {label: result.title, className: "output-table"});
+  for (const values of result.rows) {
+    const row = el("tr"); row.setAttribute("role", "row");
+    for (const [index, value] of values.entries()) {
+      const cell = el("td", value || "—");
+      cell.setAttribute("role", "cell"); cell.dataset.label = result.columns[index];
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  if (!result.rows.length) body.append(emptyRow("この条件に該当する訪問はありません。", result.columns.length));
+  showPrintSheet("印刷用の一覧", trigger, el("h1", result.title),
+    el("p", longDay(result.date), "print-head"),
+    el("p", null, "print-selection", el("span", `患者の範囲　${patientScope}`), el("span", `担当　${staffName}`), el("b", `${result.count}件`)), table,
+    el("p", "個人情報を含みます。印刷した紙は置き忘れず、使い終えたら回収・廃棄してください。", "hc-quiet"));
+}
+function patientFilter() {
+  return hc.enabled && hc.scope !== "all" ? {patient_scope: hc.scope} : {};
+}
+function scopeLabel() {
+  return hc.enabled && hc.scope !== "all" ? $("scope-name").textContent : "全体";
+}
+// Capture both filters for the request and its label. A late result must never be printed for a new selection.
+function dayOutputForm(date) {
+  const form = el("form", null, "output-form"), target = el("p", null, "output-target");
+  let staff, busy = false;
+  const fieldset = el("select"), encoding = el("select");
+  for (const [value, label] of [["standard", "基本"], ["address", "住所あり"], ["contact", "連絡先あり"]]) fieldset.append(new Option(label, value));
+  for (const [value, label] of [["utf-8-sig", "UTF-8"], ["cp932", "Shift_JIS系"]]) encoding.append(new Option(label, value));
+  const print = el("button", "印刷する", "button"), csv = el("button", "CSVを出力", "button");
+  const message = el("p", null, "state-note"); message.setAttribute("role", "status");
+  const none = "担当未定の訪問だけを出力することはできません。「全員」か職員を選んでください。";
+  const run = async format => {
+    if (busy) return;
+    if (staff.key === "none") {message.textContent = none; return;}
+    const selected = staff, scope = hc.scope, actor = hc.actor, label = scopeLabel();
+    const current = () => form.isConnected && staff === selected && scope === hc.scope && actor === hc.actor;
+    const body = {report: "daily-visits", format, fieldset: fieldset.value,
+      scope: {date, staff_id: selected.key === "all" ? null : selected.key, ...patientFilter()}};
+    busy = print.disabled = csv.disabled = fieldset.disabled = encoding.disabled = true;
+    message.textContent = format === "print" ? "印刷用の一覧を準備しています…" : "CSVを準備しています…";
+    try {
+      if (format === "print") {
+        const result = await hcPost("output", body, {quiet: true});
+        if (current()) {
+          message.textContent = "";
+          printSheet(result, selected.name, label, print);
+        }
+      } else {
+        const result = await hcOutput({...body, encoding: encoding.value});
+        if (current()) {
+          const found = /filename="([^"]+)"/.exec(result.disposition);
+          downloadBlob(result.blob, found?.[1] || `daily-visits-${date}.csv`);
+          message.textContent = "CSVのダウンロードを開始しました。";
+        }
+      }
+      if (!current() && form.isConnected) message.textContent = "対象が変わったため、先ほどの一覧は開きません。出力の記録は残ります。";
+    } catch (error) {if (current()) message.textContent = error.message;}
+    finally {
+      busy = print.disabled = csv.disabled = fieldset.disabled = encoding.disabled = false;
+    }
+  };
+  print.type = csv.type = "button";
+  print.onclick = () => run("print"); csv.onclick = () => run("csv");
+  form.append(el("label", "出力する項目", null, fieldset), el("label", "CSVの文字コード", null, encoding), print, csv);
   const box = el("div", null, "output-box");
-  const pick = (key, name) => {staff = {key, name}; target.textContent = `対象: ${name}（訪問の一覧で選んだ職員）`;};
+  const pick = (key, name) => {
+    staff = {key, name};
+    target.replaceChildren(el("span", `対象: ${name}（担当職員）`), el("span", `患者の範囲　${scopeLabel()}`));
+    message.textContent = key === "none" ? none : "";
+  };
   pick("all", "全員");
-  box.append(el("h4", "その日の訪問の一覧"), target, form,
-             el("p", "出力した人・形式・項目の組と件数は台帳に記録されます。基本の組に住所と電話番号は含まれません。", "hc-quiet"),
-             el("p", "印刷・出力した一覧は個人情報です。置き忘れず、使い終えたら回収・廃棄してください。", "hc-quiet"), message);
+  box.append(el("h3", "訪問一覧の印刷・CSV"), target, form, message,
+    el("p", "基本の項目に住所・電話番号は含みません。出力者、対象、形式、項目、件数が台帳に記録されます。", "hc-quiet"),
+    el("p", "個人情報を含みます。紙やファイルの置き忘れに注意し、使用後は回収・廃棄してください。", "hc-quiet"));
   return {box, pick};
 }
 
@@ -2762,16 +2815,23 @@ function dayBoard(date, data, roundsData) {
   return board;
 }
 function routeCard(date) {
-  if (!hc.routes) return {card: card("訪問ルート", [el("p", "訪問ルートは設定されていません。設定すると、住所だけを地図サービスへ送って回る順番を作ります。", "hc-quiet")]), pick() {}};
+  if (!hc.routes) return {card: card("訪問ルート", [el("p", "地図サービスが未設定です。設定すると住所や位置を送信して、訪問の順番を調べられます。", "hc-quiet")]), pick() {}};
   const form = el("form", null, "hc-inline route-form"), staffPick = field(["staff", "職員", "staff"], null, "route"), result = el("div", null, "route-result"), hint = el("p", null, "hc-quiet");
   let request = 0;
   hint.hidden = true;
-  form.append(staffPick, el("button", "ルートを作る（住所を地図サービスへ送ります）", "button button-primary"));
+  const make = el("button", "住所と位置を送ってルートを作る", "button button-primary");
+  result.setAttribute("role", "status");
+  form.append(el("p", `患者の範囲　${scopeLabel()} ・ 予定のみ`, "route-scope"), staffPick,
+    el("p", "出発地・訪問先の住所を国土地理院へ、位置・所要時間・予約の時間帯を経路計算サービスへ送ります。氏名は送りません。", "hc-quiet"), make);
   form.onsubmit = async event => {
-    event.preventDefault(); result.replaceChildren(el("p", "作成中…", "hc-quiet"));
+    event.preventDefault();
+    if (make.disabled) return;
+    make.disabled = true;
+    result.replaceChildren(el("p", "ルートを作成しています…", "hc-quiet"));
     const current = ++request;
     try {
-      const staff = form.querySelector('[name="staff"]').value, plan = await hcPost("route.plan", {date, staff: staff ? Number(staff) : null});
+      const staff = select.value;
+      const plan = await hcPost("route.plan", {date, staff: staff ? Number(staff) : null, ...patientFilter()}, {quiet: true});
       if (current !== request) return;
       result.replaceChildren();
       if (plan.stops.length) {
@@ -2789,19 +2849,24 @@ function routeCard(date) {
       if (plan.unscheduled.length) result.append(el("p", `予定の時刻の前後15分に着けない訪問が${plan.unscheduled.length}件あり、ルートに入れていません。時刻か担当を見直してください。`, "state-note"));
       if (plan.unlocated.length) result.append(el("p", `住所から場所を1か所に決められなかった訪問が${plan.unlocated.length}件あり、ルートに入れていません。台帳の住所を番地まで確かめてください。`, "state-note"));
     } catch (error) {if (current === request) result.replaceChildren(el("p", error.message, "state-note"));}
+    finally {if (current === request) make.disabled = false;}
   };
   const select = staffPick.querySelector("select");
   select.options[0].textContent = "全員";  // no staff filter on a route means every visit of the day, not 未定
   // A route belongs to the staff it was built for: any change of staff clears the shown result.
-  select.addEventListener("change", () => {++request; result.replaceChildren();});
+  const clear = () => {++request; make.disabled = false; hint.hidden = true; result.replaceChildren();};
+  select.addEventListener("change", clear);
   return {card: card("訪問ルート", [form, hint, result]), pick(key) {
     // The day's staff filter carries over: 全員 → every visit, a staff member → that person; 未定 has no route of its own.
-    hint.hidden = key !== "none";
-    hint.textContent = key === "none" ? "担当未定の訪問だけのルートは作れません。ルートの職員は変えていません。" : "";
-    if (key === "none") return;
     const value = key === "all" ? "" : String(key);
-    if (![...select.options].some(option => option.value === value) || select.value === value) return;
-    ++request; select.value = value; result.replaceChildren();
+    if (![...select.options].some(option => option.value === value)) {
+      clear();
+      make.disabled = true; hint.hidden = false;
+      hint.textContent = "選んだ担当ではルートを作れません。ルートを作る職員を選び直してください。";
+      return;
+    }
+    if (select.value === value && hint.hidden) return;
+    clear(); select.value = value;
   }};
 }
 
@@ -4471,24 +4536,14 @@ function renderPeriod(output, data, filter) {
     }
   };
   print.onclick = () => {
-    hc.printSheet?.remove();
-    const sheet = el("section", null, "print-sheet"), bar = el("div", null, "hc-inline print-tools");
-    sheet.setAttribute("aria-label", "印刷用の月報");
-    const again = el("button", "印刷する", "button button-primary", {type: "button"});
-    const close = el("button", "閉じる", "text-button", {type: "button"});
-    again.onclick = () => window.print();
-    close.onclick = () => {sheet.remove(); hc.printSheet = null; document.body.classList.remove("printing");};
-    bar.append(again, close);
     const copy = el("div", null, "hc-period");
     for (const node of [...tables.children]) {
       const cloned = node.cloneNode(true);
       for (const button of cloned.querySelectorAll("button")) button.remove();
       copy.append(cloned);
     }
-    sheet.append(bar, el("h1", "業務月報　" + dates(selected)),
+    showPrintSheet("印刷用の月報", print, el("h1", "業務月報　" + dates(selected)),
       el("p", "比較 " + dates(previous) + " ／ MCS公開 " + postTime(data.snapshot.generated_at) + " ／ 集計値だけを含み、個人の名前は出ません。", "hc-quiet"), copy);
-    hc.printSheet = sheet; document.body.append(sheet); document.body.classList.add("printing");
-    window.print();
   };
   download.onclick = () => {
     downloadBlob(new Blob(["\uFEFF" + csv.map(row => row.map(x => '"' + String(x ?? "").replaceAll('"', '""') + '"').join(",")).join("\r\n")],

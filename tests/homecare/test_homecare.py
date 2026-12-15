@@ -1342,6 +1342,30 @@ class FakeServices:
             for n, job in enumerate(jobs, 1)] + [{"type": "end"}]}]}
 
 
+def test_route_filters_the_patient_scope_before_any_address_leaves(db):
+    actor = first_staff(db)["staff_id"]
+    settings = SimpleNamespace(origin="合成市1-1", key="synthetic", depart=9 * 3600)
+    fake = FakeServices({address: [[139.7, 35.6]] for address in ("合成市1-1", "合成市2-2", "合成市3-3")})
+    first = patient(db, actor, name="合成 一", address="合成市2-2")["patient_id"]
+    second = patient(db, actor, name="合成 二", address="合成市3-3")["patient_id"]
+    visit = visits.create(db, REGISTRY, visit_values(first), actor=actor)
+    visits.create(db, REGISTRY, visit_values(second), actor=actor)
+
+    def plan(scope):
+        return route.plan(db, settings, "2026-11-24", actor=actor, patient_scope=scope, fetch=fake)
+
+    with pytest.raises(ValueError, match="bad_scope"):
+        plan("unknown")
+    assert plan("mine")["stops"] == [] and fake.sent == []
+    with db:
+        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
+                   (first, actor, "pharmacy.primary_pharmacist", actor))
+    assert [stop["visit_id"] for stop in plan("mine")["stops"]] == [visit["visit_id"]]
+    assert [parse_qs(urlsplit(r.full_url).query)["q"][0] for r in fake.sent
+            if r.full_url.startswith(route.GEOCODE_URL)] == ["合成市1-1", "合成市2-2"]
+    assert len(json.loads(fake.sent[-1].data)["jobs"]) == 1
+
+
 def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(db, tmp_path):
     me = first_staff(db)
     settings_path = tmp_path / "route.json"
