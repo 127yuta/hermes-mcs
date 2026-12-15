@@ -110,11 +110,14 @@ async function openPost(project, message) {
   const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
   try {
     const source = await api("evidence", {project, message});
-    if (current()) return openDetail(source.message);
+    if (current()) return openDetail(source.message, {fromEvidence: true});
   } catch (error) {if (current()) fail(error);}
 }
 function openPostButton(message) {
   const open = el("button", "投稿を開く", "text-button"), project = state.project;
+  open.type = "button";
+  open.setAttribute("aria-label", `投稿を開く（投稿 ${message}）`);
+  open.setAttribute("aria-controls", "detail");
   open.onclick = () => openPost(project, message);
   return open;
 }
@@ -131,6 +134,7 @@ function loadSideStatus() {
 }
 function sideCard(key, title, request, project) {
   const all = el("button", "すべて見る", "text-button"), body = el("div", null, "side-body");
+  all.setAttribute("aria-label", `${title}をすべて見る`);
   all.onclick = () => showView(key);
   body.append(el("p", "読込中…", "side-note"));
   const current = () => request === state.sideRequest && project === state.project;
@@ -341,7 +345,7 @@ async function showMeds(target, message, request, page = 0) {
   try {
     const data = await api("panel", {project: state.project, section: "meds", message, page});
     if (current()) target.replaceChildren(renderPanel(data.panel, next => showMeds(target, message, request, next)));
-  } catch (error) {if (current()) {target.replaceChildren(); fail(error);}}
+  } catch (error) {if (current()) target.replaceChildren(detailProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page)));}
 }
 $("patient-form").onsubmit = event => {event.preventDefault(); (state.onSearch || loadPatients)();};
 $("more-patients").onclick = () => loadPatients(true);

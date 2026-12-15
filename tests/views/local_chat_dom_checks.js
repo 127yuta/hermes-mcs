@@ -79,6 +79,7 @@ async function checkReplyRecords() {
   assert.match(text, /合成の家族情報/);
 }
 async function checkOrphanReply() {
+  vm.runInContext("state.project = 101", sandbox);
   sandbox.orphan = {project_id: 101, message_id: 7, parent_id: 999, parent_available: false, body_text:"合成の孤立した返信", body_state:"full"};
   sandbox.api = async (kind, params) => {
     assert.equal(params.message, 7, "never request the unavailable parent");
@@ -88,6 +89,55 @@ async function checkOrphanReply() {
   const text = content(document.getElementById("detail-content"));
   assert.match(text, /元の投稿は未取得/);
   assert.match(text, /合成の孤立した返信/);
+}
+async function checkReplyDetailSelection() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const row = id => ({project_id: 101, message_id: id, parent_id: 40, body_state: "full", body_complete: true,
+    body_text: `合成の返信${id}`, patient_context: [{subject: "family", text: `合成の背景${id}`}], metadata_flags: [`合成の状態${id}`]});
+  const root = {...row(40), parent_id: null, body_text: "合成の元の投稿"};
+  const pending = new Map();
+  sandbox.api = async (kind, {message}) => {
+    if (kind === "evidence") {assert.equal(message, 40); return {message: root};}
+    if (kind === "thread") return {items: [row(41), row(42)]};
+    assert.equal(kind, "attachments");
+    if (message === 40) throw new Error("合成の添付取得エラー");
+    return new Promise((resolve, reject) => pending.set(message, {resolve, reject}));
+  };
+  await run("openDetail")({message_id: 40, project_id: 101});
+  const detail = byId("detail-content"), info = byId("message-info");
+  assert.match(content(info), /投稿 40の添付を取得できませんでした/);
+  assert.match(content(info), /合成の状態40[\s\S]*合成の背景40/, "an attachment failure keeps the available record");
+  const replies = detail.querySelectorAll(".thread-reply");
+  const files = n => button(replies[n], "添付・記録の状態");
+  const first = files(0).onclick(), second = files(1).onclick();
+  pending.get(42).resolve({items: []});
+  await second;
+  pending.get(41).resolve({items: [{name: "表示しない合成添付"}]});
+  await first;
+  assert.equal(files(0)["aria-expanded"], "false");
+  assert.equal(files(1)["aria-expanded"], "true");
+  assert.ok(replies[1].contains(info));
+  assert.match(content(info), /添付 · 返信 42[\s\S]*合成の状態42[\s\S]*合成の背景42/);
+  assert.doesNotMatch(content(info), /返信 41|表示しない合成添付/);
+  assert.match(byId("detail-position").textContent, /返信 42/);
+  const abandoned = files(0).onclick();
+  run("closeDetail()");
+  pending.get(41).reject(new Error("合成の遅延エラー"));
+  await abandoned;
+  assert.equal(detail.children.length, 0);
+  assert.doesNotMatch(content(byId("error")), /合成の遅延エラー/);
+  // When the requested reply is older than the first page, it is still visible and only shown once.
+  sandbox.api = async (kind, {message, cursor}) => {
+    if (kind === "evidence") {assert.equal(message, 40); return {message: root};}
+    if (kind === "thread") return cursor ? {items: [row(41), row(42)]} : {items: [row(43)], next_cursor: "older"};
+    return {items: []};
+  };
+  await run("openDetail")(row(41));
+  assert.match(content(detail), /選択した返信 41[\s\S]*合成の返信41/);
+  await button(detail, "以前の返信を表示").onclick();
+  assert.equal(content(detail).split("合成の返信41").length, 2);
+  assert.match(content(detail), /合成の返信42[\s\S]*合成の返信43/);
+  run("closeDetail()");
 }
 async function checkDatePagination() {
   vm.runInContext("state.project = 101; state.query = ''", sandbox);
@@ -2285,7 +2335,7 @@ async function checkRoundFailures() {
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
   overlay.remove();
 }
-async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
+async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();

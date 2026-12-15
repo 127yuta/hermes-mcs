@@ -116,7 +116,14 @@
     <div id="content" class="content">
       <main id="timeline-panel" aria-label="本文" tabindex="-1"><div id="view-content"><section id="panel-view" class="panel-view" hidden></section><button id="older" class="load-more" hidden>以前の投稿を表示</button><div id="timeline"></div><div id="timeline-status" class="empty" role="status">画面を準備しています…</div><p id="snapshot-note" class="snapshot-note mcs-only"></p></div></main>
       <aside id="side-status" class="side-status mcs-only" aria-label="いまの状況"></aside>
-      <aside id="detail" class="detail" aria-label="詳細"><div class="detail-heading"><h2 id="detail-title">詳細</h2><button id="close-detail" class="text-button" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>閉じる</button></div><div id="detail-content"></div></aside>
+      <aside id="detail" class="detail" aria-labelledby="detail-title" aria-describedby="detail-position">
+        <div class="detail-heading">
+          <div><h2 id="detail-title">投稿の詳細</h2><p id="detail-position"></p></div>
+          <button id="detail-replies" class="text-button" type="button" hidden>返信へ</button>
+          <button id="close-detail" class="text-button" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>閉じる</button>
+        </div>
+        <div id="detail-content"></div>
+      </aside>
     </div>
   </div>
 </body>

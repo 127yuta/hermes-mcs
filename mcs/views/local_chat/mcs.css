@@ -143,8 +143,14 @@ body[data-view="mcs"] main { background: var(--bg); }
 .side-body .panel-item p, .side-body .panel-item blockquote { font-size: var(--fs-sm); }
 
 /* ---------- Post detail ---------- */
-.detail-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--line); background: var(--bg-soft); }
+.detail { scroll-padding-block: 6rem 1rem; }
+.detail-heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); background: var(--bg); max-height: 40dvh; overflow: auto; }
+.detail-heading > div { flex: 1; min-width: 0; }
 .detail-heading h2 { font-size: var(--fs); }
+#detail-position { font-size: var(--fs-xs); margin: 1px 0 0; color: var(--muted); }
+#close-detail, #detail-replies { flex-shrink: 0; }
+.detail-problem { padding: 10px; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-sm); }
+.detail-problem .state-note { color: inherit; }
 .detail-section { margin: 14px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .detail-section h3 { margin: 0 0 8px; font-size: var(--fs-xs); color: var(--muted); letter-spacing: .3px; }
 .detail-section p, .detail-section li { font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -153,14 +159,25 @@ body[data-view="mcs"] main { background: var(--bg); }
 #detail-content { padding: 10px 12px 16px; }
 #detail-content .detail-section { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 #detail-content .detail-section p { margin: 4px 0; }
+#message-info { margin-top: 6px; border-left: 3px solid var(--info-line); background: var(--bg-soft); }
+#detail-content #message-info .detail-section { margin: 0; padding: 10px 12px; background: none; border: 0; border-radius: 0; }
+#detail-content #message-info .detail-section + .detail-section { border-top: 1px solid var(--line); }
 #detail-content #message-info .detail-section h3 { margin-top: 0; }
+.thread-reply + .thread-reply, .thread-reply + button ~ .thread-list:not(:empty) { margin-top: 12px; border-top: 1px solid var(--line); }
+.thread-reply > h4 { margin: 8px 0 0; color: var(--muted); font-size: var(--fs-xs); }
+.thread-reply[data-selected="true"] > h4 { color: var(--accent-ink); }
+.message-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.message-actions .text-button { font-size: var(--fs-xs); }
+.message-actions .text-button[aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+.message-meds:not(:empty) { margin-block: 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--bg-soft); }
+.detail .message-meds h2 { font-size: var(--fs-sm); }
 #detail-content .detail-section > h3 ~ h3 { margin-top: 10px; }
 #detail-content > .empty { padding: 24px 8px; }
 .detail .post { gap: 8px; margin: 0; padding: 6px 0; }
 .detail .post + .post, .detail .post + .text-button { border-top: 0; }
 .detail .post:hover { background: none; }
 .detail .avatar { width: 24px; height: 24px; font-size: var(--fs-xs); border-radius: 6px; }
-.detail .post-body { font-size: var(--fs-sm); }
+.detail .post-body { font-size: var(--fs); }
 .detail details { margin: 6px 0; font-size: var(--fs-sm); }
 .detail summary { cursor: pointer; overflow-wrap: anywhere; }
 .file-states { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
@@ -222,6 +239,7 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   #message-form .button .icon { display: none; }
   main#timeline-panel { padding-top: 8px; }
   .post { gap: 8px; margin: 0 -6px; padding: 6px; }
+  .reply-link { min-height: 40px; }
 }
 .stamp-controls { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .stamp-button { font-size: 0.85em; padding: 2px 8px; border: 1px solid #999; border-radius: 10px; background: #fff; cursor: pointer; }

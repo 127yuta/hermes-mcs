@@ -358,6 +358,10 @@ function closeDetail() {
   $("detail").classList.remove("open");
   syncDetail();
   $("close-detail").hidden = true;
+  $("detail-replies").hidden = true;
+  $("detail-replies").onclick = null;
+  $("detail-title").textContent = "投稿の詳細";
+  $("detail-position").textContent = "";
   $("detail-content").replaceChildren();
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
 }
@@ -365,6 +369,7 @@ function openItemPanel(node) {
   const detail = $("detail");
   if (!detail.contains(document.activeElement)) state.detailOpener = document.activeElement;
   detail.classList.add("open"); $("close-detail").hidden = false;
+  $("detail-replies").hidden = true; $("detail-replies").onclick = null;
   $("detail-content").replaceChildren(node);
   detail.scrollTop = 0;
   syncDetail();
@@ -517,7 +522,9 @@ function karteCard(karte) {
 function post(row, detailed = false) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
-  article.append(el("span", Array.from(name)[0], "avatar"));
+  const avatar = el("span", Array.from(name)[0], "avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  article.append(avatar);
   const content = el("div", null, "post-content"), heading = el("div", null, "post-heading");
   heading.append(el("span", row.sender_self ? `${name}（自分）` : name, "sender"));
   if (row.profession || row.organization) heading.append(el("span", [row.profession, row.organization].filter(Boolean).join(" · "), "post-role"));
@@ -533,6 +540,9 @@ function post(row, detailed = false) {
   const footer = el("div", null, "post-footer");
   if (!detailed) {
     const button = el("button", `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`, "reply-link");
+    button.type = "button";
+    button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
+    button.setAttribute("aria-controls", "detail");
     button.onclick = () => openDetail(row);
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
@@ -776,63 +786,173 @@ function contextSection(row) {
   if (!row.patient_context?.length) context.append(el("p", "表示できる構造化記録はまだありません。"));
   return context;
 }
-async function openDetail(row) {
-  const request = openItemPanel(el("p", "詳細を読込中…", "empty")), project = state.project;
-  const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
-  try {
-    const [source, replies] = await Promise.all([api("evidence", {project, message: root}), api("thread", {project, message: root})]);
+// A request belongs to one open detail. Within it, the attachment selection has its own lifetime.
+function detailProblem(label, error, retry) {
+  const notice = el("div", null, "detail-problem"), message = el("p", label, "state-note");
+  message.setAttribute("role", "alert");
+  const button = el("button", "もう一度読み込む", "text-button");
+  button.type = "button";
+  button.onclick = async () => {
+    button.disabled = true;
+    try {await retry();} finally {button.disabled = false;}
+  };
+  notice.append(message);
+  if (error?.message) notice.append(el("p", error.message, "state-note"));
+  notice.append(button);
+  return notice;
+}
+function detailTools(row, request, info, selected) {
+  const reply = Boolean(row.parent_id), label = `${reply ? "返信" : "投稿"} ${row.message_id}`;
+  const tools = el("div", null, "message-tools"), actions = el("div", null, "message-actions");
+  const files = el("button", "添付・記録の状態", "text-button"), meds = el("button", reply ? "この返信の薬剤" : "この投稿の薬剤を表示", "text-button");
+  files.type = meds.type = "button";
+  files.setAttribute("aria-label", `添付・記録の状態（${label}）`);
+  files.setAttribute("aria-expanded", "false");
+  files.setAttribute("aria-controls", "message-info");
+  meds.setAttribute("aria-label", `${meds.textContent}（${label}）`);
+  const medsBody = el("div", null, "message-meds");
+  meds.onclick = () => showMeds(medsBody, row.message_id, request);
+  actions.append(files, meds);
+  tools.append(actions, medsBody);
+  files.onclick = () => {
     if (request !== state.detailRequest) return;
-    const original = section("元の投稿"); original.append(post(source.message, true));
-    if (row.parent_id && row.parent_available === false) original.prepend(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
-    const flags = section("記録の状態");
-    if (source.message.flags) flags.append(...flagLines(source.message.flags));
-    else for (const text of source.message.metadata_flags || []) flags.append(el("p", text));
-    const context = contextSection(source.message);
-    const meds = section("薬剤"), medsBody = el("div");
-    // Each post has its own medication view: the original, the selected reply and every listed reply.
-    const medsFor = (messageId, label) => {const button = el("button", label, "text-button"); button.onclick = () => {showMeds(medsBody, messageId, request); medsBody.scrollIntoView({block: "nearest"});}; return button;};
-    meds.append(medsFor(root, row.message_id === root ? "この投稿の薬剤を表示" : "元の投稿の薬剤を表示"));
-    if (row.message_id !== root) meds.append(" ", medsFor(row.message_id, "選択した返信の薬剤を表示"));
-    meds.append(medsBody);
-    const thread = section("返信"), older = el("button", "以前の返信を表示", "load-more"), list = el("div");
-    let cursor = replies.next_cursor;
-    const appendReplies = (data, prepend) => {const fragment = document.createDocumentFragment(); for (const reply of chronological(data.items)) {fragment.append(post(reply, true)); const files = el("button", "添付・記録の状態", "text-button"); files.onclick = () => showMessageInfo(reply, request); fragment.append(files, medsFor(reply.message_id, "この返信の薬剤"));} prepend ? list.prepend(fragment) : list.append(fragment);};
-    appendReplies(replies, false);
-    older.hidden = !cursor;
-    older.onclick = async () => {older.disabled = true; try {const page = await api("thread", {project, message: root, cursor}); if (request !== state.detailRequest) return; appendReplies(page, true); cursor = page.next_cursor; older.hidden = !cursor;} catch(error) {if (request === state.detailRequest) fail(error);} finally {older.disabled = false;}};
-    thread.append(older, list);
-    if (!replies.items.length) thread.append(el("p", "保存済みの返信はありません。"));
-    if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
-    const info = el("div"); info.id = "message-info";
-    $("detail-content").replaceChildren(original, flags, context, meds, thread, info);
-    await showMessageInfo(row, request, row.message_id !== root);
-  } catch (error) {if (request === state.detailRequest) {$("detail-content").replaceChildren(el("p", "詳細を取得できませんでした。", "empty")); fail(error);}}
+    const collapse = info.opener === files && !info.hidden;
+    info.opener?.setAttribute("aria-expanded", "false");
+    info.opener = files;
+    info.hidden = collapse;
+    if (collapse) {info.replaceChildren(); detailPosition(info.initialRow); return;}
+    files.setAttribute("aria-expanded", "true");
+    tools.append(info);
+    return showMessageInfo(row, request);
+  };
+  if (selected) {
+    files.setAttribute("aria-expanded", "true");
+    info.opener = files;
+    tools.append(info);
+  }
+  return tools;
+}
+function detailReply(row, request, info, selected) {
+  const box = el("div", null, "thread-reply");
+  box.append(el("h4", `${selected ? "選択した返信" : "返信"} ${row.message_id}`), post(row, true), detailTools(row, request, info, selected));
+  if (selected) {box.dataset.selected = "true"; box.tabIndex = -1;}
+  return box;
+}
+async function openDetail(row, {fromEvidence = false} = {}) {
+  const project = state.project;
+  if (row.project_id != null && row.project_id !== project) return;
+  $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
+  detailPosition(row);
+  const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty"));
+  const current = () => request === state.detailRequest && project === state.project;
+  const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
+  const orphan = row.parent_id && row.parent_available === false;
+  const content = $("detail-content");
+  try {
+    const source = fromEvidence && root === row.message_id ? row : (await api("evidence", {project, message: root})).message;
+    if (!current()) return;
+    const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
+    if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
+    const info = el("div"); info.id = "message-info"; info.initialRow = row;
+    original.append(post(source, true), detailTools(source, request, info, root === row.message_id));
+    const thread = section("返信"), list = el("div", null, "thread-list");
+    const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div");
+    const selected = row.message_id !== root ? detailReply(row, request, info, true) : null;
+    // A linked reply may be older than the first page. Keep it next to its parent, and skip it in the pages.
+    if (selected) thread.append(selected);
+    older.type = "button"; older.hidden = true;
+    thread.append(older, feedback, list);
+    if (source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+    const readReplies = async (cursor = null) => {
+      if (!current()) return;
+      older.disabled = true;
+      feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+      try {
+        const page = await api("thread", {project, message: root, cursor});
+        if (!current()) return;
+        const fragment = document.createDocumentFragment();
+        for (const reply of chronological(page.items)) {
+          if (selected && reply.message_id === row.message_id) continue;
+          fragment.append(detailReply(reply, request, info, false));
+        }
+        list.prepend(fragment);
+        feedback.replaceChildren();
+        older.hidden = !page.next_cursor;
+        older.onclick = () => readReplies(page.next_cursor);
+        if (!list.children.length && !selected && !page.next_cursor) feedback.append(el("p", "保存済みの返信はありません。"));
+      } catch (error) {
+        if (!current()) return;
+        older.hidden = true;
+        feedback.replaceChildren(detailProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+      } finally {older.disabled = false;}
+    };
+    content.replaceChildren(original, thread);
+    const jump = $("detail-replies");
+    jump.hidden = false;
+    jump.onclick = () => {
+      const target = selected || thread;
+      target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "start"});
+    };
+    if (selected) selected.scrollIntoView({block: "nearest"});
+    await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request)]);
+  } catch (error) {
+    if (current()) content.replaceChildren(detailProblem("投稿を取得できませんでした。", error, () => openDetail(row)));
+  }
+}
+function detailPosition(row) {
+  const id = state.project && `MCS ID ${state.project}`;
+  const entry = row.parent_id ? `返信 ${row.message_id}` : `投稿 ${row.message_id}`;
+  $("detail-position").textContent = [id, entry].filter(Boolean).join(" · ");
 }
 async function showMessageInfo(row, request, withContext = true) {
-  try {
-    const [data, source] = await Promise.all([
-      api("attachments", {project: state.project, message: row.message_id}),
-      api("evidence", {project: state.project, message: row.message_id})
-    ]);
-    if (request !== state.detailRequest) return;
-    const files = section(`添付 · 投稿 ${row.message_id}`);
-    const appendFiles = items => {for (const file of items) files.append(attachmentEntry(file));};
-    appendFiles(data.items);
-    let cursor = data.next_cursor;
-    const more = el("button", "添付をさらに表示", "text-button"); more.hidden = !cursor;
-    more.onclick = async () => {more.disabled = true; try {const page = await api("attachments", {project: row.project_id, message: row.message_id, cursor}); if (request !== state.detailRequest || !files.isConnected) return; appendFiles(page.items); cursor = page.next_cursor; more.hidden = !cursor;} catch(error) {fail(error);} finally {more.disabled = false;}};
-    files.append(more);
-    if (!data.items.length) files.append(el("p", "保存済みの添付はありません。"));
-    if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
-    if (row.parent_id) {files.append(el("h3", "この返信の状態")); for (const text of row.metadata_flags || []) files.append(el("p", text));}
-    const replyMeds = [];
-    if (row.parent_id) {
-      const meds = section("この返信の薬剤"), body = el("div"), button = el("button", "この返信の薬剤を表示", "text-button");
-      button.onclick = () => showMeds(body, row.message_id, request);
-      meds.append(button, body); replyMeds.push(meds);
+  const info = $("message-info"), project = state.project;
+  if (!info || request !== state.detailRequest || (row.project_id != null && project != null && project !== row.project_id)) return;
+  const token = info.infoToken = (info.infoToken || 0) + 1;
+  const current = () => request === state.detailRequest && project === state.project && token === info.infoToken && !info.hidden;
+  const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
+  detailPosition(row);
+  const files = section(`添付 · ${label}`), flags = section(row.parent_id ? "この返信の状態" : "記録の状態");
+  const list = el("div"), feedback = el("div"), more = el("button", "添付をさらに表示", "text-button");
+  more.type = "button"; more.hidden = true;
+  files.append(list, more, feedback);
+  if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
+  if (row.flags) flags.append(...flagLines(row.flags));
+  else for (const text of row.metadata_flags || []) flags.append(el("p", text));
+  info.replaceChildren(files);
+  if (flags.children.length > 1) info.append(flags);
+  const readFiles = async (cursor = null) => {
+    if (!current()) return;
+    more.disabled = true;
+    feedback.replaceChildren(el("p", "添付を読み込んでいます…", "side-note"));
+    try {
+      const page = await api("attachments", {project, message: row.message_id, cursor});
+      if (!current()) return;
+      for (const file of page.items) list.append(attachmentEntry(file));
+      feedback.replaceChildren();
+      more.hidden = !page.next_cursor;
+      more.onclick = () => readFiles(page.next_cursor);
+      if (!list.children.length && !page.next_cursor) feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+    } catch (error) {
+      if (!current()) return;
+      more.hidden = true;
+      feedback.replaceChildren(detailProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
+    } finally {more.disabled = false;}
+  };
+  // The timeline, thread and evidence normally include the same scoped context.
+  const readContext = async () => {
+    if (!withContext) return;
+    if (Array.isArray(row.patient_context)) {info.append(contextSection(row)); return;}
+    const target = el("div"); info.append(target);
+    try {
+      const data = await api("evidence", {project, message: row.message_id});
+      if (current()) target.append(contextSection(data.message));
+    } catch (error) {
+      if (current()) target.replaceChildren(detailProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
-    $("message-info").replaceChildren(files, ...replyMeds, ...(withContext ? [contextSection(source.message)] : []));
-  } catch (error) {if (request === state.detailRequest) fail(error);}
+  };
+  await Promise.all([readFiles(), readContext()]);
 }
 const fileStates = () => ({downloaded: "取得済み", pending: acquisitionLabel("not_fetched"), failed: acquisitionLabel("fetch_failed"), pruned: "原本保持期間終了"});
 const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れる文字がありませんでした）", unprocessed: "未作成", failed: "作成に失敗", unsupported: "対応していない形式のため作成していません", unavailable: "原本を取得できていないため作成できません", rejected_by_policy: "表の読み取りが不確かなため除外しました", original_pruned: "原本の保持期間が過ぎたため作成できません"};
