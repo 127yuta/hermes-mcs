@@ -524,8 +524,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             # clients may reach only this proof; tailnet traffic arrives through the root-owned
             # Tailscale daemon over the private Unix socket, so a direct process cannot assert
             # a Tailscale login by choosing headers itself.
-            if route == SERVE_PROBE_PATH:
-                self._send(403, UNREGISTERED)
+            if route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/"):
+                mode = "personal" if getattr(self.server, "viewer_login", None) else "staff"
+                matches = getattr(self.server, "read_only", False) and route == f"{SERVE_PROBE_PATH}/{mode}"
+                self._send(403, UNREGISTERED if route == SERVE_PROBE_PATH or matches else b"")
                 return None
             if not self.serve_peer:
                 self._send(403)
@@ -791,10 +793,15 @@ def resident_argv(cfg, root):
     argv = ["--snapshot", str(Path(root) / "data" / "snapshots" / "ledger-snapshot.db"), "--all-patients",
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
-            "--access-log-dir", str(Path(root) / "data"),
-            "--cmd-int", str(Path(root) / "data" / "cmd_int"),
-            "--command-inbox", str(Path(root) / "data" / "cmd"),
-            "--live-ledger", str(Path(root) / "data" / "ledger.db")]
+            "--access-log-dir", str(Path(root) / "data")]
+    if remote.get("viewer"):
+        argv.append("--read-only")
+        if remote["viewer"] == "personal":
+            argv.append("--my-devices")
+    else:
+        argv += ["--cmd-int", str(Path(root) / "data" / "cmd_int"),
+                 "--command-inbox", str(Path(root) / "data" / "cmd"),
+                 "--live-ledger", str(Path(root) / "data" / "ledger.db")]
     for module in homecare_catalog.configured(cfg):
         argv += ["--homecare-module", module]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])

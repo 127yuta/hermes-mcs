@@ -761,11 +761,11 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     session = json.loads(data)
     assert status == 200 and session["resident"] is True and session["read_only"] is True
     assert session["homecare"] is False and session["stamps"] is False and session["routes"] is False
-    for route in ["hc/file", "hc/staff", "hc/patients", "ops/system.status", "ops/receipt", "requests", "people"]:
-        assert resident_request(server, "GET", "/api/" + route, cookie=cookie)[0] == 403
-    for route in [*chat.REQUEST_OPS, "api/hc/staff.create", "api/hc/visit.create", "api/hc/stamp",
+    for endpoint in ["hc/file", "hc/staff", "hc/patients", "ops/system.status", "ops/receipt", "requests", "people"]:
+        assert resident_request(server, "GET", "/api/" + endpoint, cookie=cookie)[0] == 403
+    for endpoint in [*chat.REQUEST_OPS, "api/hc/staff.create", "api/hc/visit.create", "api/hc/stamp",
                   "api/hc/file.upload", "api/hc/session.revoke_staff", "api/hc/future", "api/patients"]:
-        assert resident_request(server, "POST", "/" + route, BODY, cookie=cookie)[0] == 403
+        assert resident_request(server, "POST", "/" + endpoint, BODY, cookie=cookie)[0] == 403
     assert resident_request(server, "POST", "/api/hc/session.signout", {}, cookie=cookie)[0] == 200
     assert resident_request(server, "GET", "/", cookie=cookie)[0] == 403
 

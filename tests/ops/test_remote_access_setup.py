@@ -37,6 +37,10 @@ def test_remote_help_names_the_workspace_and_access_boundary(capsys):
     ({"tailnet_host": HOST}, True),
     ({"tailnet_host": HOST, "port": 8770, "route_settings": "/private/route.json"}, True),
     ({"tailnet_host": "mac-mini.local"}, False),
+    ({"tailnet_host": HOST, "viewer": "personal"}, True),
+    ({"tailnet_host": HOST, "viewer": "staff"}, True),
+    ({"tailnet_host": HOST, "viewer": "personal", "route_settings": "/private/route.json"}, False),
+    ({"tailnet_host": HOST, "viewer": True}, False),
     ({"tailnet_host": HOST, "port": 80}, False),
     ({"tailnet_host": HOST, "route_settings": "route.json"}, False),
     ({"tailnet_host": HOST, "funnel": True}, False),
@@ -286,6 +290,10 @@ def test_resident_arguments_come_from_the_saved_settings(tmp_path):
                     "--command-inbox", str(tmp_path / "data/cmd"),
                     "--live-ledger", str(tmp_path / "data/ledger.db"),
                     "--homecare-module", "pharmacy"]  # no homecare.modules setting: pharmacy only, as before
+    for audience in ("personal", "staff"):
+        view = mcs_local_chat.resident_argv({"remote_access": {"tailnet_host": HOST, "viewer": audience}}, tmp_path)
+        assert "--read-only" in view and ("--my-devices" in view) == (audience == "personal")
+        assert not {"--cmd-int", "--command-inbox", "--live-ledger", "--route-settings"}.intersection(view)
     routed = mcs_local_chat.resident_argv(
         {"remote_access": {"tailnet_host": HOST, "port": 9000, "route_settings": "/private/route.json"}}, tmp_path)
     assert "--port" not in routed and routed[-2:] == ["--route-settings", "/private/route.json"]
@@ -313,7 +321,10 @@ def tailnet(monkeypatch):
         if argv[:1] == ("status",):
             return SimpleNamespace(returncode=0, stdout=json.dumps(state.status))
         if argv[:2] == ("serve", "status"):
-            return SimpleNamespace(returncode=0, stdout=json.dumps(state.serve_status))
+            status = state.serve_status
+            if not status and state.present:
+                status = {"Web": {HOST + ":443": {"Handlers": {"/": {"Proxy": sorted(state.present)[0]}}}}}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(status))
         rc = state.serve_rc if "serve" in argv else 0
         if rc == 0 and argv[:2] == ("serve", "--bg") and len(argv) >= 3:
             # the real CLI adds or removes the publication it was told about
@@ -331,7 +342,7 @@ def tailnet(monkeypatch):
     state.real_has_publication = remote.has_publication
     monkeypatch.setattr(remote, "has_publication", lambda cli, host, target: target in state.present)
     state.answering = True
-    monkeypatch.setattr(remote, "workspace_answers", lambda socket_path, host: state.answering)
+    monkeypatch.setattr(remote, "workspace_answers", lambda socket_path, host, **options: state.answering)
     monkeypatch.setattr(remote, "POLL_S", 0)
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: state.cfg)
     def apply(changes, *, origin):
@@ -367,6 +378,65 @@ def test_an_existing_exact_publication_is_not_republished(tailnet, monkeypatch):
         "/": {"Proxy": "unix:/private/local-chat.sock"}}}}}
     assert tailnet.run() == 0
     assert not any(call[:2] == ["serve", "--bg"] for call in tailnet.calls)
+
+
+def test_personal_url_is_stable_and_printing_it_does_not_restart_or_issue_anything(tailnet, capsys):
+    assert tailnet.run(my_devices=True) == 1 and tailnet.saved == []
+    tailnet.status["Self"]["UserID"] = 12
+    tailnet.status["User"] = {"12": {"LoginName": "staff@example.invalid"}}
+    assert tailnet.run(my_devices=True) == 0
+    assert tailnet.saved[-1]["remote_access.viewer"] == "personal"
+    assert "staff@example.invalid" not in capsys.readouterr().out
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal"}}
+    assert tailnet.run(url=True) == 0
+    assert capsys.readouterr().out.strip() == f"https://{HOST}/"
+    assert len(tailnet.saved) == tailnet.services == 1
+    tailnet.answering = False
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    tailnet.answering = True
+    assert tailnet.run(read_only=True) == 0
+    assert tailnet.saved[-1]["remote_access.viewer"] == "personal"
+
+
+@pytest.mark.parametrize("status", [
+    {"AllowFunnel": {HOST + ":443": True}},
+    {"Web": {HOST + ":443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}},
+    {"Web": {HOST + ":443": {"Handlers": {"/other": {"Text": "another site"}}}}},
+    {"TCP": {"443": {"TCPForward": "127.0.0.1:9090"}}}, {"Web": None}, ["unknown"],
+])
+def test_private_url_never_adopts_another_site_or_a_public_listener(tailnet, status, capsys):
+    tailnet.serve_status = status
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST}}
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    assert tailnet.run() == 1 and tailnet.saved == [] and not tailnet.services
+    assert not any(c[:2] == ["serve", "--bg"] for c in tailnet.calls)
+
+
+def test_new_publication_must_be_visible_in_status_before_success(tailnet, monkeypatch, capsys):
+    monkeypatch.setattr(remote, "_serve", lambda *a, **kw: True)
+    assert tailnet.run() == 1
+    assert f"https://{HOST}/" not in capsys.readouterr().out
+
+
+def test_personal_registration_binds_first_and_next_devices_to_the_local_account(tmp_path):
+    import homecare_catalog
+    import homecare_sessions
+    import homecare_store
+
+    registry = homecare_catalog.registry(["pharmacy"])
+    db = homecare_store.connect(tmp_path / "staff.db", registry.modules)
+    try:
+        token = remote._viewer_enrollment(db, "staff@example.invalid")
+        with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+            homecare_sessions.redeem(db, token, "outsider@example.invalid", registry=registry, name="合成")
+        _, first = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry, name="合成")
+        token = remote._viewer_enrollment(db, "staff@example.invalid")
+        _, second = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry)
+        assert first["staff_id"] == second["staff_id"]
+        with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+            remote._viewer_enrollment(db, "other@example.invalid")
+    finally:
+        db.close()
 
 
 def test_setup_stops_before_saving_until_tailscale_is_signed_in(tailnet, capsys):
@@ -414,7 +484,7 @@ def test_setup_rejects_the_removed_tcp_port_option(tailnet, capsys):
 def test_setup_publishes_only_a_socket_this_workspace_answers_on(tailnet, capsys):
     tailnet.answering = False
     assert tailnet.run() == 1 and tailnet.services == 1
-    assert not any(c[:1] == ["serve"] for c in tailnet.calls)
+    assert all(c[:1] != ["serve"] or c == ["serve", "status", "--json"] for c in tailnet.calls)
     out = capsys.readouterr().out
     assert "local-chat.sock で応答していることを確認できなかった" in out and "tailscale serve --bg unix:" not in out
     tailnet.answering = True
@@ -542,14 +612,15 @@ def test_the_probe_asks_this_mac_only_and_treats_no_answer_as_not_the_workspace(
 
 def test_the_workspace_starts_before_the_port_is_published(tailnet, monkeypatch):
     order, run = [], remote._run
-    monkeypatch.setattr(remote, "_run", lambda cli, *argv: order.append(argv[0]) or run(cli, *argv))
+    monkeypatch.setattr(remote, "_run", lambda cli, *argv: order.append(
+        "inspect" if argv[:2] == ("serve", "status") else argv[0]) or run(cli, *argv))
     args = SimpleNamespace(port=None, route_settings=None, off=False)
     assert remote.command(args, services=lambda _args: order.append("services") or 0) == 0
-    assert order == ["status", "services", "serve"]
+    assert order == ["status", "inspect", "services", "inspect", "serve", "inspect"]
     # A workspace that cannot start is never published.
     order.clear()
     assert remote.command(args, services=lambda _args: order.append("services") or 1) == 1
-    assert order == ["status", "services"]
+    assert order == ["status", "inspect", "services"]
 
 
 def test_a_kept_route_file_is_checked_before_the_workspace_restarts(tailnet, tmp_path):

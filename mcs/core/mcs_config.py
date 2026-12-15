@@ -149,14 +149,16 @@ def remote_access(cfg):
 def remote_access_problem(v):
     """``remote_access``: the resident patient workspace published to this Mac's tailnet with `tailscale serve`;
     an empty object means it is off."""
-    if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings"}:
-        return "tailnet_host・port・route_settingsだけを持つJSONオブジェクトを指定してください"
+    if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings", "viewer"}:
+        return "tailnet_host・port・route_settings・viewerだけを持つJSONオブジェクトを指定してください"
     if not v:
         return None
     if not isinstance(v.get("tailnet_host"), str) or not TAILNET_HOST.match(v["tailnet_host"]):
         return "tailnet_host: このMacのTailscaleの名前（例: mac-mini.example.ts.net）を指定してください"
     if "port" in v and not (type(v["port"]) is int and 1024 <= v["port"] <= 65535):
         return "port: 1024から65535までの整数を指定してください"
+    if "viewer" in v and (v["viewer"] not in ("staff", "personal") or "route_settings" in v):
+        return "閲覧専用のviewerにはstaffまたはpersonalを設定し、訪問ルートの設定は外してください"
     if "route_settings" in v and not (isinstance(v["route_settings"], str) and os.path.isabs(v["route_settings"])):
         return "route_settings: 訪問ルートの設定ファイルの絶対パスを指定してください"
     return None
