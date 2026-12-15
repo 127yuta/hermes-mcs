@@ -315,10 +315,26 @@ async function checkReviewFixes() {
   // On phones the page scrolls, not the main column: the newest post is scrolled to on the page.
   const page = new Element("html"); page.scrollHeight = 900; document.scrollingElement = page;
   sandbox.getComputedStyle = node => ({overflowY: node === byId("timeline-panel") ? "visible" : "auto"});
-  run("state.project = 101; state.query = ''");
+  run("state.project = 101; state.panel = ''; state.query = ''");
+  byId("timeline").hidden = false;
   sandbox.api = async () => ({items: [{message_id: 1, posted_at_ts: 1793491200, body_state: "full", body_text: "合成"}], next_cursor: null});
   await run("loadTimeline()");
   assert.equal(page.scrollTop, 900);
+  // A long latest post starts under the sticky patient name. Header updates
+  // must leave older content alone when the reader has already moved away.
+  const entries = byId("timeline"), last = entries.lastElementChild, head = byId("page-head");
+  let gap = 0;
+  page.clientHeight = 300;
+  head.getBoundingClientRect = () => ({height: 100});
+  last.getBoundingClientRect = () => ({top: 560 + gap - page.scrollTop});
+  entries.getBoundingClientRect = () => ({top: 120 + gap - page.scrollTop});
+  run("showLatestPost()");
+  assert.equal(page.scrollTop, 460);
+  page.scrollTop -= 125;
+  run("keepReadingPosition")(() => {gap = 80;});
+  assert.equal(page.scrollTop, 415);
+  assert.equal(last.getBoundingClientRect().top, 225);
+  delete head.getBoundingClientRect; delete entries.getBoundingClientRect; delete last.getBoundingClientRect;
   sandbox.api = async () => ({panel: {title: "合成", items: []}});
   run("state.panel = 'summary'"); await run("loadPanel()");
   assert.equal(page.scrollTop, 0);
@@ -404,6 +420,18 @@ function checkTabRow() {
   strip.onwheel({deltaY: 60, deltaX: 0, preventDefault() {assert.fail("the page must scroll at the end of the tabs");}});
   strip.scrollLeft = 0;
   strip.onwheel({deltaY: -60, deltaX: 0, preventDefault() {assert.fail("the page must scroll at the start of the tabs");}});
+  // Scroll buttons expose hidden tabs without selecting them. At the edge
+  // focus returns to a visible tab instead of disappearing with the arrow.
+  const right = box.querySelector(".tab-forward"), left = box.querySelector(".tab-back");
+  right.focus(); right.click();
+  assert.equal(strip.scrollLeft, 120);
+  right.click(); right.click();
+  assert.equal(strip.scrollLeft, 300);
+  assert.equal(document.activeElement, strip.lastElementChild);
+  left.focus(); left.click(); left.click(); left.click();
+  assert.equal(strip.scrollLeft, 0);
+  assert.equal(document.activeElement, strip.firstElementChild);
+  assert.equal(run("state.panel"), "");
   // revealTab brings the chosen tab in clear of the fade, from either side.
   const tab = {offsetLeft: 400, offsetWidth: 100};
   strip.scrollLeft = 0; run("revealTab")(strip, tab); assert.equal(strip.scrollLeft, 340);

@@ -447,14 +447,39 @@ function externalLink(url, text, cls) {
   return link;
 }
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link"); return link ? [link] : [];};
-// The patient background and counts can arrive after the first timeline. Keep the latest
-// post in view only if the reader is still at the end, never while reading older posts.
-function replacePatientInfo(target, ...nodes) {
+// On a short screen the page scrolls under the patient heading. In a tall
+// window the timeline has its own scroll area below the patient background.
+function postStart(panel, article) {
+  if (!article?.getBoundingClientRect) return null;
+  const edge = panel === $("timeline-panel") ? panel.getBoundingClientRect().top : $("page-head").getBoundingClientRect().height;
+  return article.getBoundingClientRect().top - edge;
+}
+function showLatestPost() {
   const panel = scroller();
-  const atEnd = !state.panel && !state.query && $("timeline").lastElementChild &&
-    panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2;
-  target.replaceChildren(...nodes);
-  if (atEnd) panel.scrollTop = panel.scrollHeight;
+  panel.scrollTop = panel.scrollHeight;
+  // Leave the snapshot warning after the post, but never land partway through
+  // a long post to fit the warning. The sender and date must be readable first.
+  const start = postStart(panel, $("timeline").lastElementChild);
+  if (start != null && start < 0) panel.scrollTop += start;
+}
+// The counts and background can arrive independently. Preserve the reader's
+// position even when the page and the timeline exchange scrolling duties.
+function keepReadingPosition(change) {
+  const timeline = $("timeline");
+  const last = !state.panel && !state.query && !timeline.hidden && timeline.lastElementChild;
+  if (!last?.getBoundingClientRect) return change();
+  const panel = scroller(), start = postStart(panel, last);
+  const latest = Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
+  const reading = postStart(panel, timeline) <= 0;
+  change();
+  if (latest) showLatestPost();
+  else if (reading) {
+    const next = scroller();
+    next.scrollTop += postStart(next, last) - start;
+  }
+}
+function replacePatientInfo(target, ...nodes) {
+  keepReadingPosition(() => target.replaceChildren(...nodes));
 }
 async function loadCounts() {
   // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
@@ -516,7 +541,7 @@ function contextState(data) {
 }
 async function loadPatientContext(project) {
   const request = ++state.contextRequest, panel = $("patient-context");
-  panel.replaceChildren(el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
+  replacePatientInfo(panel, el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
   try {
     const data = await api("context", {project});
     if (request !== state.contextRequest || project !== state.project) return;
@@ -541,7 +566,7 @@ async function loadPatientContext(project) {
     const collapse = () => {
       details.open = false;
       opener.focus({preventScroll: true});
-      opener.scrollIntoView({block: "nearest"});
+      opener.scrollIntoView({block: "start"});
     };
     summary.onclick = () => {opener = summary;};
     details.onkeydown = event => {
@@ -840,7 +865,8 @@ function focusTimelinePost(article) {
   if (!article) return;
   article.tabIndex = -1;
   article.focus({preventScroll: true});
-  article.scrollIntoView({block: "nearest"});
+  if (article === $("timeline").lastElementChild) showLatestPost();
+  else article.scrollIntoView({block: "nearest"});
 }
 async function loadTimeline(more = false) {
   if (!state.project) return;
@@ -881,7 +907,7 @@ async function loadTimeline(more = false) {
     tools.hidden = empty || (!state.cursor && !more && data.items.length < 2);
     older.hidden = !state.cursor;
     older.disabled = false;
-    if (!more) panel.scrollTop = panel.scrollHeight;
+    if (!more) showLatestPost();
     else {
       if (top != null) panel.scrollTop += previous.getBoundingClientRect().top - top;
       // Do not steal focus if the reader moved elsewhere during a slow request.

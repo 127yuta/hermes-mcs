@@ -50,10 +50,11 @@
 
   --radius: 12px;
   --radius-sm: 7px;
-  --side-w: clamp(17rem, 22vw, 21rem);
+  --side-w: min(31vw, clamp(17rem, 22vw, 21rem));
   --head-h: 60px;
-  --aside-w: clamp(19rem, 25vw, 25rem);
-  --bar-h: 70px;
+  --patient-heading: var(--head-h);
+  --aside-w: min(30vw, clamp(19rem, 25vw, 25rem));
+  --bar-h: max(70px, calc(22px + 2.7rem));
   --gutter: clamp(16px, 2vw, 32px);
   --control: 38px;
 
@@ -211,15 +212,17 @@ button.chip:hover { filter: brightness(.96); }
 #viewer-session span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #viewer-session b { white-space: nowrap; font-weight: 550; }
 #viewer-session .icon { flex: none; color: var(--nav-light); }
-.hc-modes { min-width: 0; margin-right: auto; display: flex; align-items: stretch; flex-wrap: wrap; gap: 3px; }
+.hc-modes { position: relative; min-width: 0; margin-right: auto; display: flex; align-items: stretch; flex-wrap: wrap; gap: 3px; }
 .hc-modes > button, .nav-other > summary { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 8px; padding: 5px clamp(9px, .9vw, 16px); min-height: 44px; color: #e0eeef; font-size: var(--fs-sm); font-weight: 600; line-height: 1.35; white-space: nowrap; }
 .hc-modes > button:hover, .nav-other > summary:hover, .nav-other[open] > summary { background: var(--nav-hover); }
 .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { color: #0c403a; background: var(--nav-light); }
 .nav-badge { padding: 3px 5px; font-size: .75rem; font-weight: 650; background: var(--warn-bg); color: var(--warn-ink); border-radius: 4px; }
-.nav-other { display: none; position: relative; }
+/* Anchor the menu to the full row. With large text its trigger can wrap to
+   the left edge, where right-aligning the popup to the button cuts it off. */
+.nav-other { display: none; }
 .nav-other summary, .patient-filters summary { list-style: none; }
 .nav-other summary::-webkit-details-marker, .patient-filters summary::-webkit-details-marker { display: none; }
-.nav-other-list { position: absolute; right: 0; top: calc(100% + 8px); z-index: 45; min-width: 11rem; max-height: 55dvh; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #102f3c29; }
+.nav-other-list { position: absolute; right: 0; top: calc(100% + 8px); z-index: 45; min-width: min(11rem, 100%); max-width: 100%; max-height: 55dvh; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); box-shadow: 0 12px 36px #102f3c29; }
 .nav-other-list button { --focus: #075fcc; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 12px; border-radius: var(--radius-sm); text-align: left; font-size: var(--fs-sm); }
 .nav-other-list button:hover, .nav-other-list button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
 .hc-actor, .hc-scope { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--fs-xs); }
@@ -293,6 +296,7 @@ body:not([data-view="mcs"]) .page-sub:not(:has(#patient-chips:not(:empty), .head
 .snapshot-time { margin-left: auto; }
 #patient-chips:not(:empty) { display: contents; }
 body[data-view="mcs"] .page-sub { max-height: 22dvh; overflow-y: auto; }
+body[data-view="mcs"] .workspace > :not(.content) { flex-shrink: 0; }
 #show-context { display: none; }
 .snapshot-time.stale { color: var(--warn-ink); }
 #refresh:has(#snapshot-update:not([hidden])) { color: var(--warn-ink); border-color: currentColor; }
@@ -345,6 +349,27 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .app-bar { gap: 8px; }
   .hc-modes > button, .nav-other > summary { font-size: var(--fs-sm); padding: 5px 7px; flex-direction: column; gap: 2px; }
 }
+/* The same patient heading stays pinned when notices or larger text consume
+   the reading space, even on a wider screen. */
+@media (min-width: 700px) and (min-height: 601px) {
+  body:where(.read-page[data-view="mcs"]) {
+    height: auto; min-height: 100dvh; overflow: visible; grid-template-rows: auto 1fr;
+  }
+  .read-page[data-view="mcs"] .workspace { display: block; }
+  .read-page[data-view="mcs"] .page-head { position: sticky; top: 0; z-index: 10; max-height: 50dvh; overflow: auto; }
+  .read-page[data-view="mcs"] main { overflow: visible; }
+  .read-page[data-view="mcs"] :is(.page-sub, .patient-context) { max-height: none; overflow: visible; }
+  .read-page[data-view="mcs"] .workspace :where(button, input, summary, a, [tabindex]) {
+    scroll-margin-top: calc(var(--patient-heading) + 6px);
+  }
+  .read-page[data-view="mcs"] #detail * { scroll-margin-block: 10px; }
+}
+@media (min-width: 900px) and (min-height: 601px) {
+  .read-page[data-view="mcs"] .sidebar { height: 100dvh; position: sticky; top: 0; }
+  .read-page[data-view="mcs"] :is(.side-status, .detail.open:not([aria-modal])) {
+    max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
+  }
+}
 @media (max-width: 699px), (max-height: 600px) {
   body { height: auto; min-height: 100dvh; display: block; overflow: visible; }
   .workspace { display: block; }
@@ -358,7 +383,9 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   body { display: grid; grid-template-rows: auto 1fr; }
   .sidebar { height: 100dvh; position: sticky; top: 0; }
   .content { display: flex; }
-  .side-status, .detail.open:not([aria-modal]) { max-height: 100dvh; position: sticky; top: 0; }
+  .side-status, .detail.open:not([aria-modal]) {
+    max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
+  }
 }
 @media (max-width: 699px) {
   :root { --head-h: 56px; --gutter: 14px; }
@@ -366,8 +393,8 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .brand span { display: inline; }
   .brand-mark { width: 26px; height: 26px; }
   .brand { font-size: var(--fs); gap: 6px; }
-  .app-bar { justify-content: space-between; padding-block: 4px; min-height: 48px; }
-  .hc-actor { flex: 0 1 12rem; }
+  .app-bar { justify-content: space-between; flex-wrap: wrap; padding-block: 4px; min-height: 48px; container: app-bar / inline-size; }
+  .hc-actor { flex: 0 1 12rem; min-width: min(9rem, 65vw); }
   .hc-scope-bar { gap: 6px; padding-block: 6px; }
   .hc-scope { flex: 1 1 100%; }
   .scope-choice { flex: 1; min-width: 0; max-width: none; min-height: 44px; font-size: 1rem; }
@@ -375,15 +402,15 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-modes { position: fixed; z-index: 40; inset: auto 0 0; min-height: calc(var(--bar-h) + env(safe-area-inset-bottom)); padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); flex-wrap: nowrap; justify-content: space-evenly; gap: 0; background: var(--bg); border-top: 1px solid var(--line); }
   .hc-modes :focus-visible { --focus: #075fcc; outline-offset: -2px; }
   .hc-modes > button, .nav-other { flex: 1; min-width: 0; }
-  .hc-modes > button, .nav-other > summary { font-size: var(--fs-xs); color: var(--muted); padding: 4px 0; gap: 3px; }
+  .hc-modes > button, .nav-other > summary { font-size: var(--fs-xs); color: var(--muted); padding: 4px 0; gap: 3px; white-space: normal; line-height: 1.25; }
   .hc-modes > button:hover, .nav-other > summary:hover, .nav-other[open] > summary { background: var(--bg-hover); }
   .hc-modes > .selected, .hc-modes > .selected:hover, .nav-other > summary[aria-current="page"] { background: var(--accent-soft); color: var(--accent-ink); }
   .hc-modes > button .icon, .nav-other > summary .icon { display: block; width: 21px; height: 21px; }
-  .nav-other > summary { height: 100%; }
-  .nav-other-list { top: auto; bottom: calc(100% + 10px); }
+  .nav-other > summary { width: 100%; height: 100%; }
+  .nav-other-list { top: auto; right: 4px; bottom: calc(100% + 10px); min-width: min(11rem, 94vw); }
   .nav-badge { position: absolute; top: 0; right: 1px; min-width: 17px; padding: 0; background: none; font-size: 0; }
   .nav-badge::after { content: attr(data-count); display: block; padding: 2px 4px; border-radius: 6px; font-size: .6875rem; line-height: 1.25; color: var(--warn-ink); background: var(--warn-bg); }
-  .page-head { min-height: var(--head-h); padding-block: 6px; gap: 2px 10px; border-bottom: 1px solid var(--line); }
+  .page-head { container: patient-bar / inline-size; min-height: var(--head-h); padding-block: 6px; gap: 2px 10px; border-bottom: 1px solid var(--line); }
   .page-head .button { padding: 6px 9px; }
   .page-sub .page-meta { flex: 1 1 12rem; }
   body[data-view="mcs"] .page-sub { max-height: none; }
@@ -408,6 +435,21 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .page-head { gap: 3px 7px; }
   .page-head .button { padding: 5px 7px; }
   .nav-badge { max-width: 100%; white-space: normal; }
+}
+@container app-bar (max-width: 21rem) {
+  .app-bar:has(.hc-actor:not([hidden])) .brand span { display: none; }
+  .hc-actor { flex: 1; }
+}
+@container app-bar (max-width: 17rem) {
+  .hc-modes > button, .nav-other { flex-basis: auto; }
+  .hc-modes > button, .nav-other > summary { justify-content: flex-start; padding-top: 10px; }
+}
+@container patient-bar (max-width: 16rem) {
+  .patients-toggle > span, #refresh-label, #toggle-search > span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .page-head :is(#refresh, .patients-toggle) { min-width: 44px; min-height: 44px; }
+  #refresh .icon { display: block; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }

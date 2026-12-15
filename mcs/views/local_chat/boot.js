@@ -20,10 +20,10 @@ for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, e
 $("skip-main").onclick = () => $("timeline-panel").focus();
 $("show-context").onclick = () => {
   const context = $("patient-context");
-  const target = context.querySelector("summary") || context;
+  const target = context.querySelector(".context-brief, summary, button") || context;
   if (target === context) context.tabIndex = -1;
   target.focus({preventScroll: true});
-  context.scrollIntoView({block: "start"});
+  target.scrollIntoView({block: "start"});
 };
 // Keep the same controls and search value while docking the switcher by the name on small screens.
 const compactHeader = globalThis.matchMedia?.("(max-width: 699px)");
@@ -56,6 +56,39 @@ function placeRecordTools() {
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
+// Keep the patient name visible. If enlarged labels or several notices leave
+// too little space for a post, let the background move with the page, too.
+if (globalThis.ResizeObserver) {
+  const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
+  function fitReadingArea() {
+    const body = document.body;
+    const heading = $("page-head").offsetHeight + "px";
+    if (body.style.getPropertyValue("--patient-heading") !== heading) body.style.setProperty("--patient-heading", heading);
+    const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
+    const flow = body.dataset.view === "mcs" && (innerWidth < 700 || innerHeight <= 600 ||
+      room < 16 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+    if (body.classList.contains("read-page") === flow) return;
+    // Opening background evidence is intentional. Follow the selected evidence
+    // when the expansion changes the available height.
+    const focus = document.activeElement;
+    if ($("patient-context").contains(focus)) {
+      body.classList.toggle("read-page", flow);
+      focus.scrollIntoView({block: "start"});
+      return;
+    }
+    keepReadingPosition(() => body.classList.toggle("read-page", flow));
+  }
+  // Changing the scroll area can resize the background itself. Coalesce
+  // changes outside observer delivery, including while a tab is in the background.
+  let pendingFit = null;
+  const scheduleFit = () => {
+    if (pendingFit !== null) return;
+    pendingFit = setTimeout(() => {pendingFit = null; fitReadingArea();}, 0);
+  };
+  const readingArea = new ResizeObserver(scheduleFit);
+  for (const block of blocks) readingArea.observe(block);
+  window.addEventListener("resize", scheduleFit);
+}
 function clearSearchError() {
   const input = $("message-search");
   if (input.getAttribute("aria-invalid") === "true") {
