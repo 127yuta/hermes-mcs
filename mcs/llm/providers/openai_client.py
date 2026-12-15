@@ -44,7 +44,7 @@ PROFILE_DEFINITIONS = MappingProxyType({
     "sol62-high": (SOL62_MODEL, "high"),
 })
 PROFILE_PURPOSES = frozenset({"backlog", "patient_context", "quality_repair"})
-DEFAULT_PROFILES = MappingProxyType({"backlog": "luna-medium", "patient_context": "sol62-medium",
+DEFAULT_PROFILES = MappingProxyType({"backlog": "luna-medium", "patient_context": "luna-medium",
                                      "quality_repair": "sol62-high"})
 ORIGINAL_CONTRACT = (MODEL, "low")
 VALID_MODEL_EFFORTS = frozenset({ORIGINAL_CONTRACT, *PROFILE_DEFINITIONS.values()})

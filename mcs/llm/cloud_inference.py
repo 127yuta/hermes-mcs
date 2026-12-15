@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 import hashlib
 import json
 import os
@@ -185,6 +186,20 @@ def _save_result(save):
                 raise
 
 
+def reservation_may_hold_paid_work(db, row):
+    """Whether a reservation row is not proven to hold no paid work with the provider."""
+    from types import SimpleNamespace
+    ledger = SimpleNamespace(db=db)
+    if (cloud_request_guard._proven_unsent(ledger, row)
+            or cloud_request_guard._proven_unpaid_rejection(ledger, row)):
+        return False
+    try:
+        meta = mcs_util.strict_json(row["meta"])
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        return True
+    return not (isinstance(meta, dict) and cloud_usage_record._superseded_local_ended(db, meta, row))
+
+
 def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message_id, owner, raw_binding):
     """The contract shape this unit's own reservation history was written under, or None.
 
@@ -210,10 +225,11 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         return None
     scopes = {}
 
-    def unpinned_scope():
+    def unpinned_shape():
         if None not in scopes:
             settings = resolve_cloud_settings(cfg)
-            scopes[None] = cloud_policy.scope_generation({**cfg, "cloud_llm": settings}, None)
+            scopes[None] = (settings.get("provider"),
+                            cloud_policy.scope_generation({**cfg, "cloud_llm": settings}, None))
         return scopes[None]
 
     def pinned_shape(provider):
@@ -244,16 +260,44 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
         recorded = meta.get("input_binding")
         if not isinstance(recorded, str):
             continue
-        candidates = [(None, unpinned_scope(), None)]
+        unpinned_provider, unpinned_gen = unpinned_shape()
+        candidates = [(None, unpinned_gen, None)]
         provider = cloud_usage_accounting.model_provider(
             meta.get("model") if isinstance(meta.get("model"), str) else row["model"])
-        if provider is not None:
+        recorded_selection = (
+            cloud_profile_contract.contract_selection(
+                {"provider": provider,
+                 "model": meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
+                 "effort": meta.get("effort"), "profile": meta.get("profile"),
+                 "max_tokens": meta.get("max_tokens")},
+                provider, purpose)
+            if route == "patient_context" and provider is not None and provider == unpinned_provider else None)
+        stored = meta.get("pin")
+        purposes = dict(cloud_profile_contract._ROUTE_PURPOSES).get(route, ())
+        if (route == "patient_context" and isinstance(stored, dict) and set(stored) == set(purposes)
+                and all(isinstance(stored[name], dict)
+                        and set(stored[name]) == set(cloud_profile_contract.CONTRACT_FIELDS)
+                        for name in purposes)
+                and len({stored[name].get("provider") for name in purposes}) == 1
+                and next(iter({stored[name].get("provider") for name in purposes})) == provider):
+            # Row-level evidence: the exact contract this reservation was written under.
+            # The configuration's own resolution cannot reproduce it once the profiles
+            # have moved on; the stored pin can. Only the scope is reproduced here --
+            # whether the contract may still send is resolve_contract's judgment.
+            stored_pin = {name: dict(stored[name]) for name in purposes}
+            state = cloud_profile_contract.resolve_contract(cfg, stored_pin, route=route, purpose=purpose,
+                                                            root=HOME, wait=False)
+            if state.settings is not None:
+                candidates.append((provider, cloud_policy.scope_generation(
+                    {**cfg, "cloud_llm": state.settings}, stored_pin), stored_pin))
+        elif provider is not None:
             shape = pinned_shape(provider)
             if shape is not None:
                 candidates.append((provider, shape[1], shape[0]))
-        for _provider, scope, pin in candidates:
+        def match_candidate(scope, candidate_pin):
+            nonlocal source, source_read
             if mcs_util.payload_hash([raw_binding, scope]) == recorded:
-                return ("pinned", pin) if pin is not None else ("unpinned",)
+                return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
             if (route == 'reextract' and message_id is None and isinstance(owner, dict)
                     and owner.get('source_type') == 'attachment_ocr'):
                 if not source_read:
@@ -266,7 +310,37 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
                 if source is not None and source is not False:
                     from attachment_cloud_identity import compatible_receipt
                     if compatible_receipt(ledger.db, meta, source, scope):
-                        return ("pinned", pin) if pin is not None else ("unpinned",)
+                        return ("pinned", candidate_pin) if candidate_pin is not None else ("unpinned", recorded_selection)
+            return None
+
+        for _provider, scope, candidate_pin in candidates:
+            matched = match_candidate(scope, candidate_pin)
+            if matched is not None:
+                return matched
+        if stored is None and provider is not None and route == "patient_context":
+            # Pre-pin reservations carry no stored pin; reconstruct their historical contract
+            # from the row's recorded model/effort/profile and the provider's finite profiles,
+            # accepting a candidate only on an exact input-binding digest match.
+            seen_pins = {mcs_util.payload_hash(candidate_pin)
+                         for _provider, _scope, candidate_pin in candidates if candidate_pin is not None}
+            for legacy_pin in cloud_profile_contract.legacy_route_contracts(
+                    provider, route=route, purpose=purpose,
+                    model=meta.get("model") if isinstance(meta.get("model"), str) else row["model"],
+                    effort=meta.get("effort"), profile=meta.get("profile"),
+                    max_tokens=meta.get("max_tokens")):
+                pin_hash = mcs_util.payload_hash(legacy_pin)
+                if pin_hash in seen_pins:
+                    continue
+                seen_pins.add(pin_hash)
+                state = cloud_profile_contract.resolve_contract(
+                    cfg, legacy_pin, route=route, purpose=purpose, root=HOME, wait=False)
+                if state.settings is None:
+                    continue
+                matched = match_candidate(
+                    cloud_policy.scope_generation({**cfg, "cloud_llm": state.settings}, legacy_pin),
+                    legacy_pin)
+                if matched is not None:
+                    return matched
     return None
 
 
@@ -277,7 +351,7 @@ class CloudInferenceUnit:
                  current, dispatch, message_id=None, owner=None, discard_reason=None,
                  max_attempts=None, on_reserved_tx=None, reserve_dispatch=None, transport=None,
                  purpose=None, selection=None, cache_heads=(), input_binding=None, dispatch_current=None,
-                 changed=None, pin=None):
+                 changed=None, pin=None, scan_snapshot=None):
         purpose = purpose or ("patient_context" if route == "patient_context" else "backlog")
         raw_cfg = copy.deepcopy(cfg)
 
@@ -286,20 +360,41 @@ class CloudInferenceUnit:
             # the settings, key and selection come from resolve_contract alone, never from
             # whichever provider the configuration prefers now.
             state = cloud_profile_contract.resolve_contract(live, pin, route=route, purpose=purpose, root=HOME)
+            pin_contract = dict(pin[purpose]) if isinstance(pin, dict) and isinstance(pin.get(purpose), dict) else None
+            pin_selection = (cloud_profile_contract.contract_selection(pin_contract, pin_contract.get("provider"), purpose)
+                             if pin_contract is not None else None)
             if state.state != "usable":
                 pin_provider = next((contract.get("provider") for contract in pin.values()
                                      if isinstance(contract, dict)), None)
                 loss = cloud_request_guard.terminal_loss_code(
                     live, root=HOME, provider=pin_provider, settings=state.settings,
                     key_present=bool(state.key))
-                # Terminal loss ends new sends, but a paid result that already
-                # arrived is still judged by scope and saved.
-                if loss is not None:
-                    if inference:
-                        refuse("pre_send", loss)
-                        raise CloudFallback("cloud_send_blocked")
-                    return state.settings, state.key, state.selection or self.selection
-                raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
+                code = loss
+                if code is None and type(state.reason) is str:
+                    if state.reason in cloud_send_admission.REFUSAL_CODES:
+                        code = state.reason
+                    elif state.reason in ("contract_invalid", "contract_changed", "cost_limit_required"):
+                        code = "profile_invalid"
+                    elif state.reason == "provider_review_unverified":
+                        code = "transfer_review_unreadable"
+                    elif state.reason == "key_unverified" and pin_provider is not None:
+                        module = provider_registry.provider_module(pin_provider)
+                        problem = (cloud_policy.private_env_problem(module.KEY_ENV, HOME)
+                                   if module is not None else None)
+                        if problem in cloud_send_admission.REFUSAL_CODES:
+                            code = problem
+                if inference:
+                    if code is None:
+                        raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
+                    refuse("pre_send", code)
+                    raise CloudFallback("cloud_send_blocked")
+                # Recovery performs no external transfer. A paid answer may still be read
+                # whenever its historical scope can be reproduced, even though the current
+                # configuration no longer offers new sends under this contract.
+                recovery_selection = state.selection or pin_selection
+                if state.settings is None or recovery_selection is None:
+                    raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
+                return state.settings, state.key, recovery_selection
             return state.settings, state.key, state.selection
 
         def current_settings():
@@ -335,15 +430,21 @@ class CloudInferenceUnit:
                 ledger, cfg, route=route, purpose=purpose, project_id=project_id,
                 unit_key=unit_key, message_id=message_id, owner=owner,
                 raw_binding=input_binding), result=True)
+        history_selection = None
         if history is not None and history[0] == "pinned":
             pin = history[1]
         elif history is not None:
             pin = None   # paid unpinned work keeps the scope its answers are bound to
+            history_selection = history[1] if len(history) > 1 else None
         if pin is None:
             settings = resolve_cloud_settings(cfg)
             key = cloud_policy.selected_key(HOME, {**cfg, "cloud_llm": settings})
             resolved = selection
-            if history is not None:
+            if history_selection is not None:
+                # Reconstruct the pre-pin reservation's recorded model/effort/profile so
+                # saved answers remain recoverable even after default profiles change.
+                resolved = history_selection
+            elif history is not None:
                 # Recreate the original scope without distribution *or* failover.
                 resolved, _ = cloud_profile_contract.profile_for_settings(
                     cfg, settings, route=route, purpose=purpose)
@@ -360,8 +461,12 @@ class CloudInferenceUnit:
                     raise CloudFallback("cloud_profile_invalid")
         if pin is not None:
             state = cloud_profile_contract.resolve_contract(cfg, pin, route=route, purpose=purpose, root=HOME)
-            # Not usable now: the guard refuses before any recovery or send.
-            settings, key, resolved = state.settings, state.key, state.selection or selection
+            pin_contract = dict(pin[purpose]) if isinstance(pin, dict) and isinstance(pin.get(purpose), dict) else None
+            pin_selection = (cloud_profile_contract.contract_selection(pin_contract, pin_contract.get("provider"), purpose)
+                             if pin_contract is not None else None)
+            # Not usable now: the guard refuses before any recovery or send. The pin itself,
+            # never the caller's preference for new work, is the fallback shape of this unit.
+            settings, key, resolved = state.settings, state.key, state.selection or pin_selection or selection
         if resolved is None or settings is None:
             raise CloudFallback("cloud_profile_invalid")
         self.pin = pin
@@ -481,7 +586,7 @@ class CloudInferenceUnit:
                             refuse('pre_send', self._blocked_code('scope', live))
                     except Exception:
                         pass   # naming the stop never changes the refusal
-                if (not denied and dict(chosen) != dict(self.selection)
+                if (not denied and history_selection is None and dict(chosen) != dict(self.selection)
                         and chosen["provider"] == self.selection["provider"]):
                     self.selection = chosen
                     self.model = chosen["model"]
@@ -558,7 +663,7 @@ class CloudInferenceUnit:
                 return cloud_policy.usage_reserver(ledger, current_cfg, route=route, project_id=project_id,
                     unit_key=unit_key, message_id=self.message_id, owner=self.owner,
                     selection=self.selection, input_binding=self._input_binding(),
-                    answer_current=answer_current, **hook)(body, timeout)
+                    answer_current=answer_current, pin=pin, scan_snapshot=scan_snapshot, **hook)(body, timeout)
             except cloud_client.CloudError as error:
                 history = getattr(error, "history_refusal", None)
                 if history is not None:
@@ -913,7 +1018,7 @@ def _terminal_loss(unit):
     except Exception:
         live = getattr(unit, "_profile_cfg", None)
     provider = getattr(unit, "selection", {}).get("provider") \
-        if isinstance(getattr(unit, "selection", None), dict) else None
+        if isinstance(getattr(unit, "selection", None), Mapping) else None
     try:
         key_present = (bool(cloud_policy.provider_key(provider, HOME)) if provider is not None
                        else bool(cloud_policy.selected_key(HOME, live)))

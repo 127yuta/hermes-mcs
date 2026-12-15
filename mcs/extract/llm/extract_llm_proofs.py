@@ -1080,7 +1080,8 @@ def _verify_unique_llm_current(db, r, artifact_id):
     conflict = db.execute(
         "SELECT 1 FROM artifacts WHERE kind=? AND message_id=? "
         "AND (project_id IS NULL OR project_id=?) AND artifact_id!=? AND "
-        + inference.current_meta_pred('meta', target=_INFERENCE_VERSION) + " LIMIT 1",
+        + inference.current_meta_pred('meta', target=_INFERENCE_VERSION)
+        + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 LIMIT 1",
         (KIND, r['message_id'], r['project_id'], artifact_id)).fetchone()
     if conflict is not None:
         raise RuntimeError("extract_insert_unverified")

@@ -1097,7 +1097,9 @@ def test_provider_dialog_keeps_unset_provider_budgets_under_current_shared_cap(t
 
     assert cloud_provider_cli.provider_dialog(tmp_path) == 0
     assert saved == [{"provider": "openai", "priority": "anthropic,openai"}]
-    assert "合計上限は1日 10 USD、1か月 75 USD" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "合計上限は1日 10 USD、1か月 75 USD" in out
+    assert "患者・処理単位ごとに振り分けて併用します" in out
 
 
 def test_provider_dialog_preserves_existing_caps_unless_changed(tmp_path, monkeypatch):

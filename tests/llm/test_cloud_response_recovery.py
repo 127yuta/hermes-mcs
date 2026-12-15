@@ -392,6 +392,8 @@ def test_settled_paid_failure_resends_through_the_entry_as_a_new_billed_attempt(
                                    'missing_receipt', 'missing_reservation', 'discarded', 'legacy', 'input', 'tokens'])
 def test_invalid_or_different_paid_evidence_never_replays_or_resends(paid, damage):
     path, _cfg, calls, _locks, _state, unit, _restart = paid
+    if damage == 'tokens':
+        _cfg['cloud_llm']['provider_profiles'] = {'anthropic': {'patient_context': 'sonnet-high'}}
     with closing(Ledger(path)) as ledger:
         with legacy_cloud_routes():
             _ask(unit(ledger, route='patient_context', purpose='quality_repair')

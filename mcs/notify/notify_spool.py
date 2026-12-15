@@ -140,9 +140,11 @@ def publish_file(directory: str, name: str, raw: bytes) -> str:
 
 def _notify_flags(cfg: dict, root: str) -> dict:
     """The effective interactive/kill-switch state flags/notify.json states (no time)."""
+    import chat_destination
+
     n = notify_scope.notify_cfg(cfg)
     route_list = notify_scope.routes(cfg)
-    return {
+    flags = {
         "interactive": notify_scope.interactive_enabled(cfg),
         "kill_switch": not notify_scope.interactive_enabled(cfg),
         "transport": notify_scope.active_transport(cfg),
@@ -155,6 +157,11 @@ def _notify_flags(cfg: dict, root: str) -> dict:
         # the Hermes plugin stands down when MCS runs its own connector
         "runtime_mode": mcs_runtime.mode(cfg),
     }
+    slack_channels, _ = chat_destination.configured_channels(cfg, "slack")
+    slack_ids = sorted(cid for cid in slack_channels if chat_destination.is_slack_channel_id(cid))
+    if slack_ids:
+        flags["slack_diagnostic_channels"] = slack_ids
+    return flags
 
 
 def _flags_published(root: str, name: str, flags: dict) -> bool:

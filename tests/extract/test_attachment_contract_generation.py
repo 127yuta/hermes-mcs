@@ -62,8 +62,8 @@ UNBOUND = frozenset({
     'extraction_predicates', 'medication_queries', 'karte_summary_queries',
     'cloud_profile_contract', 'cloud_request_guard', 'cloud_usage_record', 'cloud_usage_tally',
     'cloud_backlog_codes', 'cloud_backlog_pool', 'cloud_backlog_locks',
-    'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_refresh_work',
-    'patient_context_refresh_save',
+    'patient_context_refresh_selection', 'patient_context_refresh_unit', 'patient_context_scan_snapshot',
+    'patient_context_refresh_work', 'patient_context_refresh_save',
 })
 
 # The bytes of every bound source reviewed for the current generation. An edit of a bound source
@@ -100,7 +100,7 @@ REVIEWED = {
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
     'drug_mentions': 'b50e22333e2bc05c49e73afb2ef62d9647013a38768f0e94ffee965899806870',
-    'extract': 'be5cf27c4cb957190036235be962df91a8f66437fd00e310441490869596ea70',
+    'extract': 'fdd718fa0dbc36d5e38742c13dc4caa7e71a228fef27d7346d045cab7bc89fc3',
     'extract_evidence_checks': 'be01bb9ca3054380fa511c23e9e883bfc8adda7d9720a675afb17b49f1afa6e3',
     'extract_field_validator': '9bab54c69bd6edfbc469b7ee0f12b77afbc8d9b98fba38effd058778c96c7d0b',
     'extract_llm_engine': '2d724ae26e708a49bf01c6d09505e68be85d1ff259fbe693eab381a4d4e641b6',

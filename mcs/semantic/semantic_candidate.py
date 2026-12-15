@@ -60,6 +60,7 @@ _MODULES += (
     'patient_context_quality_identity',
     'patient_context_refresh_selection',
     'patient_context_refresh_unit',
+    'patient_context_scan_snapshot',
     'patient_context_refresh_work',
     'patient_context_refresh_save',
     'rollup_builder',

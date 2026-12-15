@@ -70,32 +70,27 @@ schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)で�
 ## Jevと評価の境界
 
 通常の意味チェック・監査は`semantic.mode`とscopeを満たした場合に呼び出します。既定の`semantic.judge=jev`では認証・施設の確認・日次予算等も条件です。`semantic.judge=local`は同じ設問形と応答検証をローカルLLMで行うopt-inで、TypeSafeへは送らず、実モデルでのJev同等性が確認されるまで既定ではありません。
-`semantic.extract_qc="annotate"`は抽出結果へ注記し、裏付け不足等の後続再抽出は1回目をローカル1回行います。
-その結果の再監査でも指摘が残る投稿は、処理先に関係ない共通の段で2回目の自動再抽出を行います。通常の抽出処理はローカルで行い、保存済み投稿の再抽出の再開期間中だけ、既存の`reextract`経路と
-その送信条件（費用上限・停止・施設の確認・scope・履歴範囲・`held_prior`・QCの60日範囲）を満たす場合はクラウドでも行えます。
-クラウドへ送る場合の上限はAPI要求1回ではなく本文（`content_hash`）1つにつき1回で、分割chunkと修正要求も同じ1回に含まれます。通常の再抽出としてその本文をクラウドへ送ったことがある場合は2回目をクラウドへは送らず、共通の段でローカルが行います。
-2回目をクラウドへ送る場合は有料の要求（chunk・修正要求）ごとに、その送信予約と同じtransaction（`usage_reserver`の`on_reserved_tx`）で`extract_cloud_attempt_v1`（`state:"open"`、監査された抽出のid・source revision・契約・`reservation_id`を束縛）を記録し、その記録を含めて2回目の条件（`_qc_cloud_followup_sql`: 最新の監査が1回目の結果を指摘し続け、人の誤り報告がなく、本文のクラウド送信枠が残っている）・現在の本文hash・QCの60日範囲・契約の一致を満たさなければ予約ごと取り消します。
-保留（`held_prior`）・error retry等のレーンの他の条件はselectionとclaimの`cloud_lane_sql`だけが判定し、予約ごとには再判定しません（列は`_selection_sql`の計算列で、予約のtransactionへ持ち込むと選択の問い合わせ全体を繰り返すため）。
-最初の予約の前に上限等で止まった場合は記録が残らず、次の機会にはそのときの選択で始めます。
-採用・保留は抽出の書込みと同じtransactionで、送信後の既知の失敗（`cloud_validation_failed`等）は単独で`state:"closed"`を追記します（開いた記録がない2回目は閉じません）。
-上限・停止による送信前の拒否で止まった回は開いたまま残り、保存済みchunkを再利用して続きだけを送ります（送信済み・結果不明の要求は会計側の重複防止で再送しません）。
-契約は`cloud_profile_contract.route_contract`（送信先と、`backlog`・`quality_repair`の各profileのmodel・effort・profile・max_tokens）で、再開・送信の可否は`cloud_profile_contract.resolve_contract`だけが決めます。
-設定自体の誤りは`cloud_config`だけで判定し、`auto`がいま選ぶ送信先（とそのmodelの適合）では判定しません。どちらもprofileを契約の送信先自身の設定から読みます（`_contract_config`: 分割したprovider設定では実行時の設定が自動選択した送信先のprofileしか持たないため、`load_config_checked(provider=...)`でその送信先の検証済み設定を組み立てます。読めない・代替の設定は`waiting`）。
-`usable`ならその送信先のsettings・key・selectionを返し、`CloudInferenceUnit(pin=...)`はclient作成・送信前guard・`request_send_block_reason`・予約のすべてでそれを使い、`provider_order`の順位や予算による切替をしません（修正要求のchildも同じ契約の`quality_repair`で送ります）。
-pinしたunitのscope（`scope_generation(cfg, pin)`）は送信先の選択の代わりに契約を含むので、優先順位を変えても保存済み応答の束縛は変わりません。
-`waiting`（設定・施設の確認記録・鍵fileの読取り不能、読めない設定の代わりの`{}`や`provider_unavailable`の設定（`config_unavailable`）、確認待ちの記録、mode、送信先の誤りが費用上限の欠落（`cost_limit_required`）だけの設定（下記の`gone`に当たればそちらが優先）、prepareでは期間・停止・circuit・価格・上限）では送らずに開いたまま待ちます。
-各記録は監査の指摘内容の digest（`notes`、`_qc_notes_digest`）も束縛します。保存済みの有料応答は送ったpromptで証明され、promptは指摘内容を含むので、新しい監査が指摘内容を変えた回は送らず（prepareと予約時のhookが拒否）、抽出のpassが閉じて確認候補にします。同じ指摘内容の再監査では続行します。
-`gone`は読み取れた設定・確認記録・鍵fileが契約を提供しなくなったとき（別の送信先の明示、`provider_order`からの除外、記録した施設の確認からの除外、鍵の削除、profileの変更）で、prepareは送らず、抽出のpassごと（cloudのon/offやcloud workerの有無に関係なく）`_end_withdrawn_cloud_attempts`が回を閉じて確認候補にします（投稿がQCの60日範囲を出て選択が再開しなくなった回も同じく閉じます。検証できた設定`load_config_checked(wait=False)`でだけ判定し、読めない・更新中のpassでは待たずに閉じません。run lockを取った後、書込みtransactionの前に設定・確認記録・監査を読み直して判定し直し、各transactionの中ではまだ開いているかの確認と書込みだけを行います。見つけたときだけstale GCと同じ短い待ち時間でwrite lock・SQLiteの書込み待ち・SQLを区切り、取れなければ次のpassへ回します）（保存済みchunkと支払済み応答は契約に束縛されるため、別モデルでは再度支払うことになる）。
-pinしないunitの送信先の選択は従来どおりです。ただし`provider: auto`で、選んだ送信先が認証・支払いで停止している（`cloud_provider_stop`、`model`列に送信先名、`cloud-llm resume`だけが閉じる）か、範囲が不明な失敗からアカウント全体の停止とみて一時停止している（同じ行の`failure_class:"account_suspected"`、期限付き）ときは、`resolve_profile(ordered=True, ledger)`が`provider_order`の他の送信先を`route_contract`と`resolve_contract(wait=False)`で順に判定し、最初の`usable`のselectionを返します（鍵・施設の確認・mode・停止・上限は既存の判定だけで決まり、中立のcloud_circuit行・停止スイッチ・上限では切り替えません）。`CloudInferenceUnit`はsettingsと違う送信先のselectionを受け取ると、その送信先の`route_contract`をpinとしてpinの経路で送ります。送信中のpinしないunitは別送信先のselectionを採用しません。確認済みの成功応答は、応答した送信先に今の設定が割り当てる契約（`cloud_profile_contract.answer_current`。送信先のmodelとeffort）が変わったときだけ再処理の例外にし、そのときは新しい処理を受け持つ送信先で送ります。順序・停止・切替だけでは例外にしません（`repeat_success`）。添付ページの保存済み応答（`attachment_extraction.stored`）も同じ関数で判定します。書込み待ちで残した支払済み応答の記録（`attachment_paid_results.replay`）は、契約が変わっても応答を処分せずに記録します（処分した要求は同じpromptで二度と送れないため）。処分するのは、ページの元データが変わったときと、そのページが対象から外れたときだけです。ただし、順序・停止・切替で再送も待ちも起こさないのは保存済みの応答だけです。支払済みで保存前の応答の回収（`cloud_usage_record.recover_response`と`attachment_cloud_identity.recovery_rows`）はscopeの完全一致を求め、送信中のpinしないunitは`provider_order`を含む`scope_generation`で`changed_scope`を判定します。そのため、送信中・保存前に`scope_generation`のキー（`provider_order`や`project_ids`の追加を含む）を変えると、その添付は待ち続けます。二重払いや予算の迂回は起きず、設定を戻せば保存前の応答は回収されます。処分済みの応答は戻りません。モデル・effortの変更で再処理するのは添付だけで、投稿の抽出は`cloud_completion_any`がどの対応契約の結果も完了とみなすため再処理しません。患者コンテキストは別送信先の応答も`provider`を経路の送信先のまま保存し、実際の送信先を`sent_provider`に残すので、署名・`route_accepts`・`cloud_summary_needed`は変わりません。
-修正要求は開始（`started`）をcheckpointへ保存してから送り、再開した処理は`started`のchunkへ修正を送り直しません（`extract_llm_engine`）。
-修正の応答を保存した直後に中断した回は、その応答を採用せずchunkの最初の応答を`dispatch_unknown`（要確認）として確定し、修正は二重に支払いません。
-通常の再抽出も採用・保留・送信後の既知の失敗で`purpose:"backlog"`の閉じた記録を残します。記録は会計の保存期間（`CLOUD_USAGE_KEEP_S`）と無関係に削除されません。
-本文が同じ記録が1つでもあれば（開いた回は同じ抽出・同じrevisionのときだけ続行）、記録が`reservation_id`で指さない`reextract`送信予約（記録を残さない送信。予約した時点の本文がいまの本文だったもの、つまり本文をA→B→Aと戻した場合の以前のAの期間の予約を含む）とともに送信済みとみなします（`cloud_attempt_spent_sql`、claim時も`cloud_lane_sql`を再適用）。
-投稿者名等だけのsource更新は本文を変えないので再送しません。
-現在の世代で`qc_fix`を持つ投稿は通常の再抽出として送りません。人の報告と世代更新の再抽出は対象外です。
-`meta.qc_fix.attempt`はローカル・クラウドどちらの2回目でも`2`を記録し、記録のない既存の`qc_fix`は1回目として扱います。ローカルの2回目が失敗した場合も、従来の1回目と同じく監査された抽出へ`attempt:2`・`applied:false`を記録して確定します。
-クラウドの2回目で送信後に失敗した場合はローカルで再実行せず、抽出を書き直さないので現在の監査がその抽出を指したまま残り、終了した`extract_cloud_attempt_v1`を証拠に`mcs view qc`の確認候補に出します。
-コードの既定の外部Jevモデルは`jev-1.14.0`で、応答モデル不一致を拒否します。使う外部モデルは`semantic_jev.resolve_model`が`semantic.model`から1か所で決め、Jevへの要求・`policy_fingerprint`（したがって`execution_generation`）・`candidate_fingerprint`・手動の診断（`live_client`の既定）・成果物と利用記録の`model`がその値（`semantic_jev.model_in_use(scfg)`）を使います。`semantic.judge=local`では`model_in_use`が`local-jev/`にローカルモデル名を連ねた識別値を返し、外部Jevの成果物と混ぜません。`semantic.model`がない、既定と同じ、または以前の版が固定していたID（`JEV_RETIRED_PINS`）なら既定を使い、別の固定版ID（`jev-X.Y.Z`）ならその版を使います。`latest`などの別名や形式の違うIDは設定誤りとして意味解析を止めます。モデルは自動で切り替えません（AT-064）。`mcs_setup.py check`は外部Jevを使う設定では1日1回までJevのモデル一覧を取得して（日次上限に数えます。`jev_available`の条件を予約後の送信直前にも確かめます。`semantic.judge=local`では取得しません）、使用中より新しい固定版を「情報」に表示します。一覧が固定版IDを返すことは未確認の提供元仕様なので、固定版IDがない・取得失敗のときは「確認できませんでした」と表示します。切替は`mcs_setup.py jev-model --to <版> --confirm-human --reason`だけで、合成データの検出確認（`semantic_bench.detection_probe`）に合格したときに、前提（変更前の版）と変更後の版を持つ承認記録`ops.jev_model_set`を先にcommitし、その後で`config_edit.apply`が設定を保存します（`external_transfer`と同じ順）。保存できなかった承認記録は同じ`command_id`の再実行（`replay_tx`）が、最新の切替記録で設定がまだ変更前の版のときだけ保存します。`fact_source=canonical`の間は切り替えません。切り替えると`policy_fingerprint`が変わり、完了済みの意味解析が新しいモデルで再投入されます。患者情報の照合の質問キーはコードの既定の名前で計画し、使うモデルは評価方針（`policy_fingerprint`）が結び付けます。`bundle_fingerprint`は本文と文脈の識別子で、`model`引数は既定のままです（モデルは`policy_fingerprint`が区別します）。抽出監査は旧モデルの結果を抽出が変わるまで有効とし、新しい監査から新モデルを使います。
+
+### 監査後の再抽出
+
+- `semantic.extract_qc="annotate"`は抽出結果へ注記し、裏付け不足等の1回目の再抽出をローカルで1回行います。再監査でも指摘が残る投稿は、処理先に関係ない共通の段で2回目を行い、`meta.qc_fix.attempt`へ`2`を記録します（記録のない既存の`qc_fix`は1回目として扱います）。ローカルの2回目が失敗した場合も`attempt:2`・`applied:false`を記録して確定します。
+- 2回目をクラウドへ送れるのは、保存済み投稿の再抽出の再開期間中に、既存の`reextract`経路の送信条件（費用上限・停止・施設の確認・scope・履歴範囲・`held_prior`・QCの60日範囲）を満たす場合だけです。上限はAPI要求ではなく本文（`content_hash`）1つにつき1回で、chunkと修正要求も含みます。通常の再抽出でクラウドへ送った本文はローカルで行います。現在の世代で`qc_fix`を持つ投稿は通常の再抽出として送りません（人の報告と世代更新の再抽出は対象外）。投稿者名等だけのsource更新は本文を変えないので再送しません。
+- 有料の要求ごとに、送信予約と同じtransactionで`extract_cloud_attempt_v1`を記録し、条件・本文hash・QCの60日範囲・契約のどれかが合わなければ予約ごと取り消します。記録は監査の指摘内容のdigestも束縛し、指摘内容が変わった回は送らずに閉じて確認候補にします。採用・保留は抽出の書込みと同じtransactionで閉じ、記録は会計の保存期間と無関係に残します。送信済み・結果不明の要求は再送せず、修正要求の二重払いもしません。
+- クラウドの2回目が送信後に失敗した場合はローカルで再実行せず、`mcs view qc`の確認候補に出します。
+- 送信先とprofileの契約は`cloud_profile_contract.route_contract`、再開・送信の可否は`cloud_profile_contract.resolve_contract`だけが決めます。`waiting`は送らずに待ち、`gone`（設定・確認記録・鍵が契約を提供しなくなった）は回を閉じて確認候補にします。
+
+条件の詳細は[extract_llm_engine](../../mcs/extract/llm/extract_llm_engine.py)と`cloud_profile_contract`・`cloud_usage_record`の実装、関係するテストが正本です。
+
+### 送信先の切替と保存済み応答
+
+`provider: auto`で選んだ送信先が認証・支払いで停止している（`cloud_provider_stop`）か、アカウント全体の停止とみて一時停止している（`failure_class:"account_suspected"`）ときだけ、`provider_order`の他の送信先から最初に`usable`な契約を選びます。中立のcircuit・停止スイッチ・上限では切り替えません。
+保存済みの成功応答は、応答した送信先の契約（modelとeffort、`cloud_profile_contract.answer_current`）が変わったときだけ再処理します。順序・停止・切替だけでは再処理しません。支払済みで保存前の応答はscopeが完全に一致するときだけ回収し、二重払いや予算の迂回はしません。患者コンテキストは実際の送信先を`sent_provider`に残し、署名と再作成の判定を変えません。
+
+### Jevのモデル
+
+既定の外部Jevモデルは`semantic_jev.JEV_MODEL`（現在`jev-1.14.0`）で、応答モデル不一致を拒否します。使うモデルは`semantic_jev.resolve_model`が`semantic.model`から1か所で決め、要求・`policy_fingerprint`・`candidate_fingerprint`・成果物と利用記録が同じ値を使います。`semantic.judge=local`の識別値は外部Jevの成果物と混ぜません。
+`semantic.model`がない・既定と同じ・以前の版の固定ID（`JEV_RETIRED_PINS`）なら既定を、別の固定版ID（`jev-X.Y.Z`）ならその版を使い、別名や形式の違うIDは設定誤りとして意味解析を止めます。モデルは自動で切り替えません（AT-064）。`mcs_setup.py check`は外部Jevの設定で1日1回までモデル一覧を取得し（日次上限に数えます）、新しい固定版を「情報」に出すだけです。切替は`mcs_setup.py jev-model --to <版> --confirm-human --reason`だけで、合成データの検出確認に合格したときに承認記録`ops.jev_model_set`を先にcommitしてから設定を保存します。`fact_source=canonical`の間は切り替えません。切り替えると`policy_fingerprint`が変わり、完了済みの意味解析が新しいモデルで再投入されます。
+
 429/5xx/transportのretryはjobの残予算内、401/403はretryしません。
 
 評価CLIには、通常のmodeとは別に実LLM/Jevを呼ぶ入口もあります。

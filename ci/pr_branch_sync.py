@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge the base branch into every open pull request that is behind it, and re-run CI on the result.
+"""Merge the base branch into at most two priority PRs and re-run CI on the result.
 
 `.github/workflows/main-sync.yml` runs this after each push to main. It talks
 to GitHub only through the `gh` CLI with the workflow's GITHUB_TOKEN and
@@ -43,6 +43,8 @@ from urllib.parse import quote
 from agent_control import same_repository  # ci/ is this script's import root
 
 MARKER = "<!-- main-sync:update-branch -->"
+SYNC_PRIORITY_LABEL = "main-sync:priority"
+MAX_PRIORITY_PRS = 2
 # Workflows started on the merged head, with their inputs. release-notes.yml
 # checks change records on pull_request only; its pr_check runs that check
 # (and nothing that writes) on the branch.
@@ -209,7 +211,14 @@ class Sync:
     def run(self, *, cancel_only: bool = False) -> int:
         base_sha = None if cancel_only else self.api(f"repos/{self.repo}/branches/{self.base}")["commit"]["sha"]
         errors = 0
-        for pr in self.open_prs():
+        candidates = self.open_prs()
+        if not cancel_only:
+            eligible = [pr for pr in candidates if same_repository(pr) and not pr.get("draft")
+                        and any(label.get("name") == SYNC_PRIORITY_LABEL for label in pr.get("labels", []))]
+            # Stable order: main updates should not move a recently refreshed PR to the front.
+            candidates = sorted(eligible, key=lambda pr: pr["number"])[:MAX_PRIORITY_PRS]
+            print(f"main-sync: selected {len(candidates)} of {len(eligible)} priority PRs")
+        for pr in candidates:
             try:
                 if cancel_only:
                     if same_repository(pr):

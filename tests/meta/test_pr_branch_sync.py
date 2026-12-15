@@ -18,8 +18,9 @@ OLD = "a" * 40
 NEW = "n" * 40
 
 
-def _pr(number=7, head_repo=REPO, auto_merge=None):
+def _pr(number=7, head_repo=REPO, auto_merge=None, *, priority=True, draft=False):
     return {"number": number, "node_id": f"PR_{number}", "auto_merge": auto_merge,
+            "labels": [{"name": sync.SYNC_PRIORITY_LABEL}] if priority else [], "draft": draft,
             "head": {"sha": OLD, "ref": f"feature-{number}", "repo": {"full_name": head_repo}},
             "base": {"repo": {"full_name": REPO}}}
 
@@ -72,6 +73,21 @@ class FakeGitHub:
 
 def _run(fake, *, cancel_only=False):
     return sync.Sync(REPO, "main", api=fake, sleep=lambda s: None).run(cancel_only=cancel_only)
+
+
+def test_main_sync_uses_at_most_two_ready_opted_in_prs():
+    fake = FakeGitHub([_pr(12), _pr(11), _pr(2, priority=False), _pr(3, draft=True),
+                       _pr(4, head_repo="someone/fork"), _pr(10)])
+    assert _run(fake) == 0
+    assert [path for method, path, _ in fake.writes if method == "PUT"] == [
+        f"repos/{REPO}/pulls/10/update-branch", f"repos/{REPO}/pulls/11/update-branch"]
+    assert len([path for _, path, _ in fake.writes if "/dispatches" in path]) == 4
+
+
+def test_main_sync_without_priority_does_not_write_or_start_ci():
+    fake = FakeGitHub([_pr(priority=False), _pr(8, draft=True)])
+    assert _run(fake) == 0
+    assert fake.writes == []
 
 
 def test_behind_pr_is_merged_with_its_head_pinned_and_ci_dispatched():
@@ -178,7 +194,7 @@ def test_one_failing_pr_does_not_stop_the_others():
 
 
 def test_cancel_only_mode_handles_human_push_without_sync_or_dispatch():
-    pr = _pr()
+    pr = _pr(priority=False)
     pr["head"]["sha"] = NEW
     fake = FakeGitHub([pr], workflow_runs=[
         {"id": 101, "event": "workflow_dispatch", "head_branch": "feature-7",
