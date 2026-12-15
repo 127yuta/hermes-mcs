@@ -794,7 +794,8 @@ def _manual_attachment_hold_ready(db, card, latest, content, gens, cfg, now, wai
     return hold is None
 
 
-def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candidate=False):
+def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candidate=False,
+                 _visible_providers=None):
     """Issue and append a spec inside the caller-owned transaction, returning its ID.
 
     Never open/close db or publish files; the caller publishes specs after commit.
@@ -862,7 +863,8 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     content_options = {}
     if card["kind"] == "thread":
         import processing_route
-        content_options["visible_providers"] = processing_route.visible_providers()
+        content_options["visible_providers"] = (_visible_providers if _visible_providers is not None
+                                                else processing_route.visible_providers())
         if isinstance(cfg, dict):
             # one ledger read per render: every display built below shares it
             import notify_assignment

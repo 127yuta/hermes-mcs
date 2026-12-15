@@ -61,11 +61,11 @@ def test_none_is_cached_but_a_caller_write_disables_the_whole_scope(db, monkeypa
     with queries.current_message_read_scope(db):
         assert queries.current_message_extract(db, "extract_v1", 1) is None
         assert queries.current_message_extract(db, "extract_v1", 1) is None
-        assert sum(counts.values()) == 1
+        assert sum(counts.values()) == 0
         _add(db, "extract_v1", content={"value": "new"})
         assert queries.current_message_extract(db, "extract_v1", 1) == {"value": "new"}
         assert queries.current_message_extract(db, "extract_v1", 1) == {"value": "new"}
-        assert sum(counts.values()) == 3
+        assert sum(counts.values()) == 2
     assert db.in_transaction  # the scope did not commit the caller's insert
 
 

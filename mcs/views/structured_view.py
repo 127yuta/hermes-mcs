@@ -71,6 +71,7 @@ def fact_generations(db, mids: list) -> dict:
     for offset in range(0, len(ids), 400):
         batch = ids[offset:offset + 400]
         marks = ",".join("?" * len(batch))
+        found = False
         for r in db.execute(
                 "SELECT a.message_id,a.kind,MAX(a.artifact_id) generation "
                 "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
@@ -80,7 +81,10 @@ def fact_generations(db, mids: list) -> dict:
                 f"{current_fact_pred()})) GROUP BY a.message_id,a.kind", batch):
             if r['kind'] == 'extract_llm' and not mcs_queries.selected_artifact_proof_valid(db, r['generation']):
                 continue
+            found = True
             result.setdefault(r["message_id"], {})[r["kind"]] = r["generation"]
+        if not found:
+            continue
         ref_mids = db.execute(
             f"SELECT DISTINCT message_id FROM artifacts WHERE kind=? "
             f"AND message_id IN ({marks})", (REF_KIND, *batch)).fetchall()
