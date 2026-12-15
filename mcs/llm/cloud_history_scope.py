@@ -68,9 +68,12 @@ def _history_document(raw):
 
 
 def _history_scope(db, scope):
-    """Resolve a fixed scope or a continuous scope tied to its resume receipt."""
+    """Resolve a fixed scope or a continuous scope tied to its resume receipt.
+
+    No recorded scope at all is the default continuous scope (None); a record that
+    fails validation still admits nothing, and a fixed (version 1) record is kept."""
     if scope is None:
-        return {}
+        return None
     raw, meta = scope
     if not isinstance(raw, str) or len(raw) > 16 * 1024 * 1024:
         return {}
@@ -177,9 +180,7 @@ def history_thread_snapshot(db, project_id, message_id):
                         "UNION ALL SELECT NULL,NULL,NULL UNION ALL SELECT NULL,NULL,NULL")
     try:
         scope = anchor.fetchone()
-        if scope is None or scope[0] is None:
-            return None
-        sources = _history_scope(db, (scope[1], scope[2]))
+        sources = _history_scope(db, None if scope[0] is None else (scope[1], scope[2]))
         bindings = []
         if not _history_thread_allowed(db, project_id, message_id, sources, bindings):
             return None
@@ -196,7 +197,8 @@ def history_scope_target_sql(column):
         raise ValueError('cloud_history_column_invalid')
     scope = ("SELECT CASE WHEN json_valid(content) THEN content ELSE '{}' END "
              "FROM artifacts WHERE kind='cloud_history_scope' ORDER BY artifact_id DESC LIMIT 1")
-    return (f"(json_extract(({scope}),'$.version')=2 OR {column} IN "
+    return (f"(NOT EXISTS (SELECT 1 FROM artifacts WHERE kind='cloud_history_scope') "
+            f"OR json_extract(({scope}),'$.version')=2 OR {column} IN "
             f"(SELECT CAST(substr(s.key,instr(s.key,':')+1) AS INTEGER) "
             f"FROM json_each(({scope}), '$.sources') s))")
 
@@ -206,13 +208,13 @@ def history_selection_check(db):
     """Bind one validated receipt and selection to the same SQLite read snapshot."""
     # Keep a statement open to retain the read snapshot without creating a
     # savepoint that an active cancellation handler could prevent releasing.
-    anchor = db.execute("SELECT content,meta FROM (SELECT content,meta FROM artifacts "
+    anchor = db.execute("SELECT artifact_id,content,meta FROM (SELECT artifact_id,content,meta FROM artifacts "
                         "WHERE kind='cloud_history_scope' ORDER BY artifact_id DESC LIMIT 1) "
-                        "UNION ALL SELECT NULL,NULL UNION ALL SELECT NULL,NULL")
+                        "UNION ALL SELECT NULL,NULL,NULL UNION ALL SELECT NULL,NULL,NULL")
     active = [True]
     try:
         scope = anchor.fetchone()
-        resolved = _history_scope(db, scope)
+        resolved = _history_scope(db, None if scope[0] is None else (scope[1], scope[2]))
         sources = None if resolved is None else MappingProxyType(dict(resolved))
         thread_results = {}
 
