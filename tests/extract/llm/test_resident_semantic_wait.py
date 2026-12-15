@@ -19,8 +19,9 @@ from extract_testkit import _message
 db = ledger_fixture(name="db")
 
 
-def _resident(monkeypatch, passes, waits, limits):
-    """Run main() over the given extraction results; record each semantic slot's lock wait."""
+def _resident(monkeypatch, passes, waits, limits, drains=None):
+    """Run main() over the given extraction results; record each semantic slot's lock wait
+    (and, given ``drains``, whether the slot was an idle drain)."""
     for module in (extract_llm, extract_llm_context, extract_llm_prepare, extract_llm_provider,
                    extract_llm_qc, extract_llm_resident, extract_llm_runner,
                    extract_llm_selection, extract_llm_store):
@@ -40,8 +41,10 @@ def _resident(monkeypatch, passes, waits, limits):
         limits.append(k["limit"])
         return passes.pop(0)
 
-    def background(ledger, stop, wait_s):
+    def background(ledger, stop, wait_s, *, idle_drain=False):
         waits.append(wait_s)
+        if drains is not None:
+            drains.append(idle_drain)
         return {"errors": []}
 
     monkeypatch.setattr(extract_llm_resident, "run_pending", run_pending)
@@ -94,3 +97,39 @@ def test_background_semantic_passes_the_callers_wait(monkeypatch):
         object(), None, extract_llm_resident._RESIDENT_WRITE_WAIT_S)
     assert out == {"skipped": "lock_busy"}
     assert waited == [extract_llm_resident._RESIDENT_WRITE_WAIT_S]
+
+
+def test_only_an_extraction_turn_that_found_nothing_drains_several_semantic_jobs(db, monkeypatch):
+    # Three committing passes keep one semantic job per turn; the empty fourth drains.
+    reports = _real_reports(db, monkeypatch, limit=1, admitted={1, 2, 3}, passes=4)
+    limits, waits, drains = [], [], []
+    _resident(monkeypatch, [dict(r) for r in reports], waits, limits, drains)
+    with pytest.raises(KeyboardInterrupt):
+        extract_llm.main()
+    assert drains == [False, False, False, True]
+    assert not extract_llm_resident._extraction_idle({"done": 0, "failed": 1, "selected": 1})
+    assert extract_llm_resident._extraction_idle({"done": 0, "failed": 0, "selected": 0, "left": 0})
+
+
+@pytest.mark.parametrize("idle_drain", [False, True])
+def test_idle_drain_bounds_the_semantic_pass_by_jobs_and_start_window(monkeypatch, idle_drain):
+    import os
+    import semantic_drain
+    fd = os.open(os.devnull, os.O_RDONLY)
+    seen = []
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: {})
+    monkeypatch.setattr(extract_llm_resident, "_jev_only_semantic", lambda cfg: False)
+    monkeypatch.setattr(writer_lock, "code_stamp", lambda: 7)
+    monkeypatch.setattr(writer_lock, "wait_run_lock", lambda *a, **k: fd)
+    monkeypatch.setattr(semantic_drain, "run_due", lambda *a, **k: seen.append(k) or {"done": 0})
+    started = extract_llm_resident.time.monotonic()
+    extract_llm_resident._background_semantic(object(), None, 1.0, idle_drain=idle_drain)
+    kwargs, = seen
+    assert kwargs["lane"] == "backlog"
+    if idle_drain:
+        assert kwargs["max_jobs"] == extract_llm_resident._IDLE_SEMANTIC_MAX_JOBS
+        assert started + extract_llm_resident._IDLE_SEMANTIC_BUDGET_S <= kwargs["start_by"]
+        assert kwargs["start_by"] <= (extract_llm_resident.time.monotonic()
+                                      + extract_llm_resident._IDLE_SEMANTIC_BUDGET_S)
+    else:
+        assert kwargs["max_jobs"] == 1 and kwargs["start_by"] is None

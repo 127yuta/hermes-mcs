@@ -59,8 +59,9 @@ _PASS_STATUSES = frozenset({"complete", "deferred", "source_changed", "error"})
 TOP_CODES = 3
 # A context worker that logged no pass for this long has stopped: it is above the longest gap a working
 # one leaves. Between two passes a local lane runs at most one context pass (900 s), one extraction batch
-# (900 s), one Jev turn (a 150 s lock wait, a 300 s start window and one job of job_budget_seconds, at most
-# 1260 s, plus 30 s) and one idle wait (300 s): about 3840 s. That is a guide, not a bound: an extraction
+# (900 s), one semantic turn (a 150 s lock wait, a start window of 300 s for a Jev-only drain or 600 s for
+# the drain after an idle extraction turn, and one job of job_budget_seconds, at most 1260 s, plus 30 s) and
+# one idle wait (300 s): about 4140 s. That is a guide, not a bound: an extraction
 # lease runs to its deadline plus TIMEOUT + 30 s (extract_llm_runner). A cloud child passes at least every
 # pass deadline (900 s) plus its longest wait (60 s). A lane waiting to save a carried result logs no pass
 # meanwhile.
