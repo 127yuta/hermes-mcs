@@ -884,7 +884,8 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
-                   on_reserved_tx=None, selection=None, input_binding=None, answer_current=None):
+                   on_reserved_tx=None, selection=None, input_binding=None, answer_current=None, pin=None,
+                   scan_snapshot=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -897,7 +898,8 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
 
     def reserve(body, timeout):
         meta = cloud_request_guard._request_identity(c, body, route=route, project_id=project_id, unit_key=unit_key,
-            message_id=message_id, owner=owner, selection=selection, input_binding=input_binding)
+            message_id=message_id, owner=owner, selection=selection, input_binding=input_binding, pin=pin,
+            scan_snapshot=scan_snapshot)
         if ledger.db.in_transaction:
             raise AnthropicError("budget_exceeded", "owner_transaction_active")
         bound, tokens, model = input_bound(body), meta['max_tokens'], meta['model']
@@ -924,6 +926,10 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                 raise AnthropicError("pricing_unverified" if reason == "pricing_unverified" else "budget_exceeded", reason)
 
         def write():
+            if scan_snapshot is not None:
+                import patient_context_scan_snapshot
+                if not patient_context_scan_snapshot.referenced_artifacts_present(ledger.db, scan_snapshot):
+                    raise AnthropicError("contract_error", "scan_snapshot_unverified")
             artifact_id = ledger.artifact_add_tx(KINDS[0], "{}", project_id=project_id, message_id=message_id,
                                                   model=model, meta=meta)
             if on_reserved_tx is not None:

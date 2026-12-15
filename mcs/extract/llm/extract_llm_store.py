@@ -629,11 +629,19 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
             (KIND, r['message_id'], r['project_id'], cur.lastrowid))]
         footprint = dependency_loss.capture_tx(ledger.db, r['project_id'], r['message_id'], artifact_ids=replaced_ids)
         dependency_loss.record_tx(ledger.db, footprint, replacement_id=cur.lastrowid)
-        ledger.db.execute(
-            "DELETE FROM artifacts WHERE kind=? AND message_id=? "
+        import patient_context_scan_snapshot
+        preserved = patient_context_scan_snapshot.preserved_artifact_ids(
+            ledger.db, r['project_id'], r['message_id'], replaced_ids)
+        patient_context_scan_snapshot.invalidate_preserved_tx(
+            ledger.db, KIND, r['project_id'], r['message_id'], preserved)
+        delete_sql = ("DELETE FROM artifacts WHERE kind=? AND message_id=? "
             "AND (project_id IS NULL OR project_id=?) AND "
-            + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND artifact_id != ?",
-            (KIND, r["message_id"], r["project_id"], cur.lastrowid))
+            + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND artifact_id != ?")
+        delete_params = [KIND, r["message_id"], r["project_id"], cur.lastrowid]
+        if preserved:
+            delete_sql += " AND artifact_id NOT IN (SELECT value FROM json_each(?))"
+            delete_params.append(json.dumps(sorted(preserved)))
+        ledger.db.execute(delete_sql, delete_params)
         if not _source_writable(ledger.db, r):
             raise RuntimeError("extract_source_changed_during_write")
         if changed:

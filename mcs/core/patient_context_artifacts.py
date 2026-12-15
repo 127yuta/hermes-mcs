@@ -585,7 +585,7 @@ def provenance(meta):
     if provider is not None:
         if (not isinstance(provider, dict) or not isinstance(sent, dict) or 'route_provider' in meta
                 or meta.get('local_fallback') is True
-                or stand_in is not None and sent.get('backend') == provider.get('backend')
+                or stand_in is not None and sent == provider
                 or value['backend'] != sent.get('backend') or value['backend'] == 'local'
                 or value['profile'] is not None and not isinstance(value['profile'], str)):
             return None
@@ -901,3 +901,14 @@ def verify_source_repair_rows(db, pid, source_key, origin, rows):
                 raise ValueError('patient_context_source_repair_invalid')
     finally:
         db.execute('RELEASE source_repair_replay')
+
+
+def ranges_complete(ranges, size):
+    """Whether chunk intervals cover the whole source body without gaps."""
+    return context_plan.ranges_complete(ranges, size)
+
+
+def reservation_may_hold_paid_work(db, row):
+    """Whether a cloud usage reservation is not proven to hold no paid work."""
+    import cloud_inference
+    return cloud_inference.reservation_may_hold_paid_work(db, row)

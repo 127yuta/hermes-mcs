@@ -126,7 +126,7 @@ def test_daytime_cloud_needs_no_local_gpu_capacity(runtime, cloud):
     meta = json.loads(scan[0])
     assert meta["provider"] == cloud_inference.cloud_provider_contract(
         CFG, route="patient_context", purpose="patient_context")
-    assert meta["model"] == "claude-sonnet-5-5"
+    assert meta["model"] == "claude-haiku-5-5"
     assert meta["contract"] == patient_context_refresh_state._contract()
     assert meta["provenance"] == {"backend": meta["provider"]["backend"], "model": meta["model"],
                                   "profile": meta["provenance"]["profile"]}
