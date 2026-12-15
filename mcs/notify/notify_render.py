@@ -601,6 +601,18 @@ def _thread_message_rows(db, card, *, legacy_scope=False):
         (card["root_message_id"], card["root_message_id"],
          card["project_id"], only, only, card["root_message_id"]))]
 
+def card_thread_on(card, cfg) -> bool:
+    """Use the same companion-thread decision for the card footer and delivery.
+
+    Slack post cards always use their own reply thread. The option still
+    controls other Slack cards and Discord. LINE WORKS groups posts in chat.
+    """
+    return card["kind"] != "patient_history" and (
+        notify_cfg(cfg).get("card_thread") is True
+        or presenter(card["transport"]).ALWAYS_THREAD
+        or (card["transport"] == "slack" and card["kind"] == "thread"))
+
+
 def card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=None,
                  audience_open=None, _provider_version=4) -> dict:
     """Build a deterministic card display on one bounded current-document snapshot.
@@ -821,7 +833,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     stamp_details = quiet_stamps or (kind == "thread" and layout >= 3
                      and "transport" in card.keys()
                      and getattr(presenter(card["transport"]), "STAMP_DETAILS", False)
-                     and notify_cfg(cfg).get("card_thread") is True
+                     and card_thread_on(card, cfg)
                      and card["thread_state"] not in ("failed", "deleted")
                      and card["delivery_state"] != "revoked")
     # card/generation/stamp_details are fixed for this render; only the shown

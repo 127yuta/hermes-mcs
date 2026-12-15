@@ -10,7 +10,8 @@ import uuid
 from mcs_contract import project_url
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict
-from notify_render import card_content, content_fingerprint, thread_notification_rows, presenter, quiet_thread_card
+from notify_render import (card_content, card_thread_on, content_fingerprint,
+                           thread_notification_rows, presenter, quiet_thread_card)
 from notify_preview import masked_name, preview_privacy
 from notify_card_identity import ACTION_FIRST_LAYOUT, TIERED_LAYOUT, anchor_keys, UNKNOWN_DATE, mmdd, project_display_name, own_post, reply_source
 import notify_parts
@@ -520,11 +521,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
         if card[k]:
             spec["delivery"][k] = card[k]
     context = {} if card["kind"] == "patient_history" else action_context.render_context(db, card)
-    # failed/deleted threads can never carry the body — those cards
-    # keep the 📄 button so the full text stays reachable. Slack honors
-    # the same card_thread switch: its posted ts is the thread root, so
-    # the body lands as channel-visible replies (T9), not an ephemeral
-    # answer only the clicker can see.
+    # Failed/deleted threads keep the full-text button when the body cannot be shown.
     present = presenter(card["transport"])
     # chat_format_version=1 opts Discord/LINE WORKS thread faces into the
     # shared chat layout — only while the transport's presenter declares
@@ -533,8 +530,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
     chat_v1 = (card["transport"] in ("discord", "lineworks")
                and card["kind"] == "thread" and op in ("create", "update")
                and getattr(present, "CHAT_BODY_ON_FACE", False))
-    thread_on = card["kind"] != "patient_history" and (notify_scope.notify_cfg(cfg).get("card_thread") is True
-                 or present.ALWAYS_THREAD or (card["transport"] == "slack" and card["kind"] == "thread"))
+    thread_on = card_thread_on(card, cfg)
     # a logical-grouping "thread" (LINE WORKS) has no failed state, so
     # a failed thread part never stops its body/overflow parts
     in_thread_body = thread_on and (
