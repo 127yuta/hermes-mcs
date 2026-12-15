@@ -1,7 +1,17 @@
 """Shared fixtures for the patient context tests."""
+from functools import lru_cache
+
 import pytest
 
+import clinical_scope
 import patient_context_schedule
+
+
+@pytest.fixture
+def memoized_source_scope(monkeypatch):
+    """Run real scope checks once per text and span in each workflow test."""
+    monkeypatch.setattr(clinical_scope, 'patient_source_scope',
+                        lru_cache(maxsize=4096)(clinical_scope.patient_source_scope))
 
 
 @pytest.fixture

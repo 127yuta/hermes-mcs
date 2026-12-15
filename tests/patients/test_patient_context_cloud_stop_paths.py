@@ -33,7 +33,7 @@ from test_patient_context_refresh import seed, step
 from common_testkit import follow_cloud_mode
 
 # These tests follow one source through scan, audit and overview in that order.
-pytestmark = pytest.mark.usefixtures('audit_before_overview')
+pytestmark = pytest.mark.usefixtures('audit_before_overview', 'memoized_source_scope')
 
 __all__ = ['cloud', 'real_cloud', 'runtime']
 
