@@ -1265,7 +1265,7 @@ async function checkRouteStaffRace() {
   run('hc.scope = "all"');
 }
 
-// ---------- Day screen: staff events, failed rounds, saved warnings and the print list (homecare.js) ----------
+// ---------- Day screen: staff events, failed rounds, saved warnings and the print list (schedule.js and homecare.js) ----------
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
@@ -1382,7 +1382,7 @@ async function checkDayScheduleAndOutput() {
   sandbox.api = realApi;
 }
 
-// ---------- Facility rounds and the facility card (homecare.js roundCard, roundForm, facilityCard) ----------
+// ---------- Facility rounds and the facility card (schedule.js roundCard, homecare.js roundForm and facilityCard) ----------
 async function checkFacilityRounds() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 30; i++) await Promise.resolve();};
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 薬剤師",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{"pharmacy.home_visit":"訪問"}}');
