@@ -1834,9 +1834,14 @@ async function checkSummaryScreen() {
       {key: "pharmacy", title: "薬局に関係する内容", short: "薬局", icon: "💊", entries: [entry(1, 10, "合成 <b>花子</b>", "合成薬Aの残薬確認"), entry(2, 11, "見本 太郎", null)]},
       {key: "admission", title: "入院の連絡", short: "入院", icon: "🏥", entries: [entry(1, 12, "合成 <b>花子</b>", "合成病院へ入院")]}]};
   const quiet = {...record, id: 1, slot: "2026-12-05T13:00:00+09:00", total: 0, other: 0, unfetched: 0, sections: []};
-  const asked = [], opened = [], realOpen = sandbox.openMcs;
+  const morning = {...quiet, morning_brief: {date: "2026-12-05", rows: [
+    {kind: "visit", project_id: 1, name: "合成 花子", visit_time: "09:30", reason: "直近の投稿あり"},
+    {kind: "action", project_id: 2, name: "見本 太郎", reason: "自分宛返信記録なし"}],
+    counts: {ocr_unacknowledged: 2}, ocr_partial: true}};
+  const asked = [], opened = [], realOpen = sandbox.openMcs, realMessage = sandbox.openLinkedMessage;
   sandbox.api = async (kind, values) => {asked.push([kind, values.cursor]); return values.cursor ? {items: [quiet], next_cursor: null} : {items: [record], next_cursor: "2"};};
-  sandbox.openMcs = async id => {opened.push(id);};
+  sandbox.openMcs = async id => {opened.push([id]);};
+  sandbox.openLinkedMessage = async (id, mid) => {opened.push([id, mid]);};
   try {
     await run("showSummaries()");
     const slots = () => all(panel, cls("summary-slot")), rows = () => all(panel, cls("summary-row"));
@@ -1853,7 +1858,8 @@ async function checkSummaryScreen() {
     // Staff text is drawn as text; a missing summary says so and never reads as "nothing happened". What was not read is said.
     assert.match(content(rows()[2]), /要約なし（本文を確認してください）/);
     assert.match(content(find(panel, cls("summary-notes"))), /本文未取得 1件（内容は未確認）/);
-    find(rows()[2], cls("summary-who")).onclick(); assert.deepEqual(opened, [2]);
+    await find(rows()[2], cls("summary-who")).onclick(); assert.deepEqual(opened, [[2, 11]]);
+    assert.match(content(rows()[2]), /MCS ID 2/);
     // Counts that list nothing are plain badges; the others narrow the list and release it again.
     assert.equal(count("その他").tagName, "span"); assert.equal(count("本文未取得").tagName, "span");
     count("入院").onclick(); assert.deepEqual(placed(), [["admission", "合成 <b>花子</b>"]]);
@@ -1874,7 +1880,18 @@ async function checkSummaryScreen() {
     assert.equal(document.activeElement, slots()[1]);
     assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に記録された新しい投稿はありません。/);
     assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
-  } finally {sandbox.openMcs = realOpen;}
+    for (const [key, target] of [["Home", 0], ["End", 1]]) {
+      find(panel, cls("summary-slots")).onkeydown({key, preventDefault() {}});
+      assert.equal(document.activeElement, slots()[target]);
+    }
+    sandbox.api = async () => ({items: [morning], next_cursor: null});
+    await run("showSummaries()");
+    const brief = find(panel, cls("summary-brief"));
+    assert.equal(rows().length, 0);
+    assert.match(content(brief), /朝の確認事項[\s\S]*09:30 訪問[\s\S]*直近の投稿あり[\s\S]*自分宛返信記録なし/);
+    assert.match(content(brief), /配信全体[\s\S]*2件以上/);
+    await find(brief, cls("summary-who")).onclick(); assert.deepEqual(opened, [[2, 11], [1]]);
+  } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage;}
 }
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);

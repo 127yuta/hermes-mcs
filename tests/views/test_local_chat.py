@@ -898,6 +898,29 @@ def test_summary_screen_lists_records_newest_first_within_the_staff_scope(tmp_pa
             chat.response(snapshot, {1}, "summaries", query)
 
 
+def test_morning_rows_share_the_reasons_on_chat_and_screen_and_respect_scope(monkeypatch):
+    import periodic_summary_view
+    from notify_periodic_summary import brief_rows
+    from types import SimpleNamespace
+
+    brief = {"visits": [{"project_id": 1, "visit_time": "09:30",
+                        "flags": ["late_task", "recent_post"], "counts": {"late": 2}}],
+             "late_projects": [1], "urgent_projects": [2], "addressed_projects": [1, 3],
+             "ocr_unacknowledged": 4, "ocr_state": "partial"}
+    all_rows = list(brief_rows(brief))
+    assert [row["project_id"] for row in all_rows] == [1, 2, 3]
+    assert all_rows[0]["reason"] == "期限切れタスク 2件・自分宛返信記録なし・直近の投稿あり"
+    assert all_rows[1]["reason"] == "緊急" and all_rows[2]["addressed"]
+    opened = []
+    monkeypatch.setattr(periodic_summary_view, "project_display_name", lambda _db, pid: opened.append(pid))
+    item = periodic_summary_view._item(SimpleNamespace(db=None), 5, {"morning_brief": brief}, {1, 3})
+    assert opened == [1, 3] and item["outside_scope"] == 1
+    assert periodic_summary_view.listed_projects({"items": [item]}) == [1, 3]
+    morning = item["morning_brief"]
+    assert morning["rows"][0]["reason"] == all_rows[0]["reason"]
+    assert morning["ocr_partial"] and morning["counts"]["ocr_unacknowledged"] == 4
+
+
 def test_summary_screen_follows_the_configured_switch(monkeypatch):
     import mcs_util
     import periodic_summary_view
