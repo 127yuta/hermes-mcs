@@ -53,7 +53,8 @@ def test_contracts_hold_code_and_versions_but_no_backend_name():
 BOUND = {'scan': (context_plan, patient_context_scan),
          'summary': (patient_context_selection, context_projection, dependency_loss)}
 REVIEWED = {
-    'scan': {1: 'd1b0bab24a01149b657ab6767036ddfeb72dc933b2444332ee818dd44051602c'},
+    # Only readback of malformed facts changed. Scans still copy the original source IDs and spans.
+    'scan': {1: 'b5859f9b465931a410fc61febf45d1383b7acad6266b41f5a1673d546a8d14f4'},
     'summary': {1: '9eb56a20e3b0125d7897dd481614cc585aad09249de609b570901bd42c26c127'},
 }
 

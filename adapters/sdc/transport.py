@@ -121,37 +121,46 @@ class Transport:
             response = self.opener.open(request, timeout=_TIMEOUT_S)
         except urllib.error.HTTPError as error:
             response = error
-        except (OSError, ValueError):
+        except Exception:
+            # urllib can also raise protocol errors outside the OSError hierarchy.
             raise TransportError() from None
         status = response.code
         terminal = self._terminal_read(path) and status in _TERMINAL_READ_STATUSES
-        with response:
-            # Keep an observed refusal through body I/O, response close and timer cleanup.
-            if observe_status is not None:
-                observe_status(status)
-            if 300 <= status < 400:
-                raise TransportError(403, 'SDC_REDIRECT_DENIED')
-            try:
+        if observe_status is not None:
+            observe_status(status)
+        try:
+            with response:
+                if 300 <= status < 400:
+                    raise TransportError(403, 'SDC_REDIRECT_DENIED')
                 raw_response = response.read(16385)
-                if len(raw_response) > 16384 or time.monotonic() - started > _TIMEOUT_S:
+                if (len(raw_response) > 16384 or getattr(response, 'length', None)
+                        or time.monotonic() - started > _TIMEOUT_S):
                     raise ValueError
-                data = self._decode_response(path, raw_response, status)
-                if not isinstance(data, dict):
-                    raise ValueError
-            except (OSError, ValueError, RecursionError):
-                if terminal:
-                    raise TransportError(status, 'SDC_REQUEST_DENIED') from None
-                raise TransportError() from None
-            if status not in (200, 202):
-                code = data.get('code', '')
-                code = code if isinstance(code, str) and re.fullmatch('[A-Z_]{1,64}', code) else 'SDC_REQUEST_DENIED'
-                retry = response.headers.get('Retry-After', '')
-                try:
-                    delay = int(retry) if retry.isdigit() else int(parsedate_to_datetime(retry).timestamp() - time.time())
-                except (ValueError, TypeError, OverflowError):
-                    delay = 0
-                raise TransportError(status, code, max(0, min(delay, 86400)))
-            return data
+                retry = response.headers.get('Retry-After', '') if status not in (200, 202) else ''
+        except TransportError:
+            raise
+        except Exception:
+            # Keep a refusal even when reading or closing the response failed.
+            if terminal:
+                raise TransportError(status, 'SDC_REQUEST_DENIED') from None
+            raise TransportError() from None
+        try:
+            data = self._decode_response(path, raw_response, status)
+            if not isinstance(data, dict):
+                raise ValueError
+        except (OSError, ValueError, RecursionError):
+            if terminal:
+                raise TransportError(status, 'SDC_REQUEST_DENIED') from None
+            raise TransportError() from None
+        if status not in (200, 202):
+            code = data.get('code', '')
+            code = code if isinstance(code, str) and re.fullmatch('[A-Z_]{1,64}', code) else 'SDC_REQUEST_DENIED'
+            try:
+                delay = int(retry) if retry.isdigit() else int(parsedate_to_datetime(retry).timestamp() - time.time())
+            except (ValueError, TypeError, OverflowError):
+                delay = 0
+            raise TransportError(status, code, max(0, min(delay, 86400)))
+        return data
 
 
 

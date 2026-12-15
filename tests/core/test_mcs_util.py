@@ -8,6 +8,16 @@ import pytest
 import mcs_util as util
 
 
+@pytest.mark.parametrize("parse", [util.json_object, util.json_answer_object])
+@pytest.mark.parametrize("text", [
+    r'{"summary":"\ud800"}', r'{"facts":[{"key":"\udff0"}]}',
+    '{"facts":[{"id":1}],"facts":[]}', '{"value":NaN}', '{"value":1e999}',
+])
+def test_model_object_rejects_ambiguous_or_unstorable_data(parse, text):
+    assert parse(text) is None
+    assert parse(r'{"summary":"\ud83d\ude00"}') == {"summary": "😀"}
+
+
 def test_sentence_boundary_keeps_complete_quote_in_prior_chunk():
     assert util.text_chunks("前文。次文。末尾", 3) == ["前文。", "次文。", "末尾"]
 

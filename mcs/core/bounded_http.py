@@ -160,10 +160,14 @@ def _http_worker_main() -> int:
             response = error
         try:
             payload = response.read(max_bytes + 1)
+            status = int(getattr(response, "status", getattr(response, "code", 0)))
+            # read(n) can return EOF before Content-Length. Keep oversized
+            # responses and provider refusals in their existing classifications.
+            if status == 200 and len(payload) <= max_bytes and getattr(response, "length", None):
+                raise OSError("incomplete_response")
             result = {
                 "ok": True,
-                "status": int(getattr(response, "status",
-                                       getattr(response, "code", 0))),
+                "status": status,
                 "headers": _worker_headers(response.headers),
                 "body": base64.b64encode(payload).decode("ascii"),
             }

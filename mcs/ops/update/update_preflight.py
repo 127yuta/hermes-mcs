@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import suppress
+from contextlib import closing, suppress
 import mcs_runtime  # noqa: E402
 import runtime_inspection  # noqa: E402
 import service_management  # noqa: E402
@@ -212,6 +212,26 @@ def _missing_model_bytes(model_dir: str, specs: list[tuple[str, int]]) -> int:
     return missing
 
 
+def _model_server_ready() -> bool:
+    """Only a complete model list can remove model bytes from the install budget."""
+    limit = 1024 * 1024
+    try:
+        with closing(http.client.HTTPConnection("127.0.0.1", 8080, timeout=3)) as conn:
+            conn.request("GET", "/v1/models")
+            response = conn.getresponse()
+            if response.status != 200:
+                return False
+            raw = response.read(limit + 1)
+            if len(raw) > limit or response.length:
+                return False
+        value = json.loads(raw.decode("utf-8"))
+        rows = value.get("data") if isinstance(value, dict) else None
+        return isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get("id"), str)
+                                              and row["id"].strip() for row in rows)
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        return False
+
+
 def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
                                install_sh: str = "", backup_reserve: int = 0) -> int:
     """Byte budget install.sh checks before a reinstall, plus the pre-update backup."""
@@ -227,19 +247,8 @@ def reinstall_disk_requirement(cfg: dict, install_args: list[str] | None,
     agents = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents")
     if os.path.isfile(os.path.join(agents, "ai.hermes.llamacpp.plist")):
         return need
-    if not os.path.isfile(os.path.join(agents, "ai.mcs.llamaserver.plist")):
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", 8080, timeout=3)
-            conn.request("GET", "/v1/models")
-            response = conn.getresponse()
-            raw = response.read(1048576)
-            conn.close()
-            rows = json.loads(raw.decode("utf-8")).get("data") if raw else None
-            if isinstance(rows, list) and any(isinstance(row, dict) and isinstance(row.get("id"), str)
-                                              and row["id"].strip() for row in rows):
-                return need
-        except (OSError, ValueError, UnicodeError, RecursionError):
-            pass
+    if not os.path.isfile(os.path.join(agents, "ai.mcs.llamaserver.plist")) and _model_server_ready():
+        return need
     model_dir = os.path.join(mcs_runtime.runtime_home(cfg, root=HOME), "models")
     need += _missing_model_bytes(model_dir, specs)
     return need

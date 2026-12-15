@@ -111,7 +111,7 @@ def test_classifier_covers_every_code_the_block_functions_return():
 
 # The corrected decision table (review of plan v2, owner decisions of 2026-11-16).
 TABLE = {
-    "defer/defer": ("cloud_capacity", "env_file_unreadable", "daily_cap", "daily_cost_cap",
+    "defer/defer": ("cloud_capacity", "env_file_unreadable", "reservation_day_changed", "daily_cap", "daily_cost_cap",
                     "provider_daily_cap", "circuit_open", "rate_limited", "http_429", "transport",
                     "timeout", "http_5xx", "http_529", "http_402", "contract_error", "provider_failover"),
     "local/local": ("expired", "monthly_cap", "provider_monthly_cap", "paused", "mode_off", "scope",

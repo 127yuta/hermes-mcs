@@ -498,16 +498,7 @@ def json_object(text: str) -> dict | None:
     JSON in prose, so the JSON object is located, not assumed.
     raw_decode stops at the object's own closing brace; a greedy
     first-{/last-} match would swallow trailing prose braces and fail."""
-    text = text or ""
-    decoder = json.JSONDecoder()
-    for m in re.finditer(r"\{", text):
-        try:
-            d, _end = decoder.raw_decode(text, m.start())
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(d, dict):
-            return d
-    return None
+    return _model_object(text, locate=True)
 
 
 def json_answer_object(text) -> dict | None:
@@ -517,16 +508,28 @@ def json_answer_object(text) -> dict | None:
     ``{``: when it does not parse, no inner object is salvaged in its place.
     Raw control characters inside strings are read as written (a verbatim
     quote of a source holding TABs); the grammar is otherwise unchanged."""
+    return _model_object(text, locate=False)
+
+
+def _model_object(text, *, locate):
+    """Reject ambiguous or unstorable model output before extraction and replay."""
     if not isinstance(text, str):
         return None
-    start = text.find("{")
-    if start < 0:
-        return None
-    try:
-        value, _end = json.JSONDecoder(strict=False).raw_decode(text, start)
-    except (ValueError, RecursionError):
-        return None
-    return value if isinstance(value, dict) else None
+    decoder = json.JSONDecoder(strict=locate, object_pairs_hook=unique_pairs,
+                               parse_constant=reject_constant, parse_float=_finite_json_float)
+    for match in re.finditer(r"\{", text):
+        try:
+            value, _end = decoder.raw_decode(text, match.start())
+            canonical(value)  # Escaped lone surrogates decode but cannot be stored as UTF-8.
+        except json.JSONDecodeError:
+            if locate:
+                continue
+            return None
+        except (ValueError, RecursionError):
+            # Never salvage a nested object after a failed integrity check.
+            return None
+        return value if isinstance(value, dict) else None
+    return None
 
 
 def unique_pairs(items):

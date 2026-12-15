@@ -47,6 +47,23 @@ def test_chat_returns_text_finish_reason_and_usage():
     assert response["usage"]["total_tokens"] == 12
 
 
+@pytest.mark.parametrize("body", [
+    b'{"choices":[{"message":{"content":"ok"},"finish_reason":"length","finish_reason":"stop"}]}',
+    br'{"choices":[{"message":{"content":"\ud800"},"finish_reason":"stop"}]}',
+])
+def test_chat_rejects_ambiguous_or_unencodable_answers(body):
+    error = {}
+    assert local_llm.chat("synthetic", request_fn=lambda *args: (200, {}, body), error_out=error) is None
+    assert error == {"kind": "protocol"}
+
+
+def test_format_rejection_marks_ignore_extreme_timestamps(tmp_path, monkeypatch):
+    path = tmp_path / "marks.json"
+    path.write_text(json.dumps({"large": 10**400, "negative": -10**400, "active": 99, "expired": 90, "future": 101}))
+    monkeypatch.setattr(local_llm.time, "time", lambda: 100.0)
+    assert local_llm.format_rejection_marks(path, retry_s=10) == {"active": 99}
+
+
 def test_canonical_acceptance_rejects_length_stop_and_empty():
     assert local_llm.acceptance_error(None) == "transport"
     assert local_llm.acceptance_error(
