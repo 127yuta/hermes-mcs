@@ -297,7 +297,10 @@ def _read_history_batch(db, params, ctx):
 
 
 def _read_visits(db, params, ctx):
+    visit_id = _id(params["visit"]) if "visit" in params else None
     if params.get("date"):
+        if visit_id is not None:
+            raise ValueError("bad_request")
         items = visits.for_day(db, params["date"])
         residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
         conditions = homecare_conditions.primary_of(db, [row["patient_id"] for row in items])
@@ -312,7 +315,7 @@ def _read_visits(db, params, ctx):
     allergies = homecare_conditions.allergies_of(db, [patient_id])
 
     def _visit_page(limit, offset):
-        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset)
+        rows = visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id)
         memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
         # Each visit shows where the patient lived on that visit's day (#787), not where they live today.
         residencies = {day: homecare_facilities.residencies_on(db, [patient_id], day).get(patient_id)
@@ -1079,7 +1082,9 @@ def _write_keyperson_deactivate(db, body, op, ctx):
 
 def _write_visit_memo_add(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor)}
+    return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor,
+                                         expected_memo_id=body.get("expected_memo_id"),
+                                         expected_visit_version=body.get("expected_visit_version"))}
 
 
 def _write_file_withdraw(db, body, op, ctx):

@@ -146,9 +146,12 @@ def update(db, registry, visit_id, values, *, expected_version, actor):
         return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
 
 
-def for_patient(db, patient_id, *, limit=50, offset=0):
+def for_patient(db, patient_id, *, limit=50, offset=0, visit_id=None):
     """A patient's visits, newest date first."""
     get(db, "patient", patient_id)
+    if visit_id is not None:
+        row = db.execute(_LISTED + "AND v.visit_id=?", (patient_id, visit_id)).fetchone()
+        return [dict(row)] if row is not None and not offset else []
     return [dict(row) for row in db.execute(
         _LISTED + "ORDER BY v.visit_date DESC, v.start_time IS NULL, v.start_time DESC, v.visit_id DESC "
         "LIMIT ? OFFSET ?", (patient_id, limit, offset))]

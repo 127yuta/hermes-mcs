@@ -1219,11 +1219,11 @@ const ledgerPatients = () => hc.mode === "patients" && hc.patientView === "unifi
 const ledgerPatientScreen = () => hc.mode.includes(".") || (hc.mode === "patients" && hc.patientView !== "mcs");
 function openNewHcPatient() {
   if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) return showHcPatient(null);
-  hc.patient = null;
   return setScreen("patients", {view: "register", newPatient: true});
 }
 // A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
 function showHcPatient(patientId, tab = "sheet") {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab));
   const current = hcScreen();
   if (patientId == null || patientId !== hc.patient) hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
@@ -2114,64 +2114,29 @@ function registerView(patientId, data, current) {
     ...parts,
   ]);
 }
-// One beforeunload guard for every memo editor: the page asks before leaving while any editor still on screen holds unsaved text.
-const dirtyMemos = new Set();
-const memoLeaveGuard = event => {
-  for (const area of dirtyMemos) if (!area.isConnected) dirtyMemos.delete(area);
-  if (dirtyMemos.size) {event.preventDefault(); event.returnValue = "";}
-};
-function setMemoDirty(area, yes) {
-  if (yes) dirtyMemos.add(area); else dirtyMemos.delete(area);
-  if (dirtyMemos.size) window.addEventListener("beforeunload", memoLeaveGuard); else window.removeEventListener("beforeunload", memoLeaveGuard);
-}
-function memoEditor(visit, reload) {
-  // One small write per save, no other read blocks it; a failed save keeps the text and the "未保存" state.
-  if (visit.status === "cancelled") return el("span");
-  const box = el("div", null, "hc-memo");
-  const state = el("span", "", "hc-quiet");
-  const area = el("textarea", null, "hc-memo-text");
-  area.rows = 3; area.maxLength = 4000;
-  area.placeholder = "訪問で気づいたことを書き留める欄です。";
-  area.value = visit.memo?.latest?.body || "";
-  let savedText = area.value, dirty = false;
-  const markDirty = yes => {dirty = yes; setMemoDirty(area, yes);};
-  const stateLine = () => { state.textContent = dirty ? "未保存" : (savedText ? "保存済み" : ""); };
-  stateLine();
-  area.addEventListener("input", () => { markDirty(area.value !== savedText); stateLine(); });
-  const save = el("button", "メモを保存", "text-button"); save.type = "button";
-  save.onclick = async () => {
-    if (!area.value.trim()) return;
-    save.disabled = true;
-    try {
-      await hcPost("visit_memo.add", {visit: visit.visit_id, body: area.value});
-      savedText = area.value; markDirty(false); stateLine();
-      if (reload) await reload();
-    } catch (error) {
-      // The input stays as typed; the person can press save again.
-      markDirty(true); stateLine();
-      fail(error);
-    }
-    save.disabled = false;
-  };
-  const actions = el("div", null, "hc-inline");
-  actions.append(save, state);
-  box.append(el("h4", "訪問のメモ"), area, actions);
-  const versions = visit.memo?.versions || [];
-  if (versions.length) {
-    const details = el("details", null, "hc-expand");
-    details.append(el("summary", "前の版（取り消されず残っています）"));
-    for (const version of [...versions].reverse()) details.append(el("p", version.body, "hc-memo-old"));
-    box.append(details);
-  }
-  return box;
-}
 async function patientVisits(box, patientId, reload, current) {
   const data = await api("hc/visits", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
   if (!current()) return;
   if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
+  if (hasEditors(box)) {
+    const keep = el("div", null, "visit-refresh", {role: "status"}, el("p", "訪問の一覧に変更があります。未保存の入力を残しています。"));
+    const read = el("button", "訪問を読み直す", "button", {type: "button"});
+    read.onclick = () => leaveEditors(box, reload);
+    keep.append(read); box.querySelector(".visit-refresh")?.remove(); box.prepend(keep);
+    return;
+  }
   const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
-  const visitRow = visit => expandRow([visitWhen(visit), kindLabel(visit.kind), visitChip(visit), visit.staff_name || "未定", clipped(visit.note)],
-    () => {const wrap = el("div"); wrap.append(recordForm("visit", visitForm(), visit, reload), memoEditor(visit, reload)); return wrap;}, 5);
+  table.classList.add("visit-records");
+  const visitRow = visit => {
+    const memo = el("small", visit.memo?.latest ? "メモあり" : "", "memo-mark");
+    const key = el("span", null, "memo-key", el("span", visitWhen(visit)), memo);
+    const changed = dirty => {
+      memo.textContent = dirty ? "メモ未保存" : visit.memo?.latest ? "メモあり" : "";
+      memo.classList.toggle("memo-dirty", dirty);
+    };
+    return expandRow([key, kindLabel(visit.kind), visitChip(visit), visit.staff_name || "未定", clipped(visit.note)],
+      () => el("div", null, "visit-edit", memoEditor(visit, null, changed), recordForm("visit", visitForm(), visit, reload)), 5);
+  };
   if (!data.items.length) body.append(emptyRow("訪問の記録はまだありません。", 5));
   box.replaceChildren(table, historyPages(body, data, visitRow, offset => api("hc/visits", {patient: patientId, offset}), "以前の訪問を表示", current));
 }
@@ -2891,6 +2856,12 @@ async function applyScope(scope) {
     }
   }
   if (request !== scopeRequest) return false;
+  if (hasEditors(hc.page)) {
+    select.value = hc.scope;
+    const proceed = await leaveEditors(hc.page, () => true);
+    if (request !== scopeRequest) return false;
+    if (!proceed) {scopeNote(); return false;}
+  }
   hc.scope = scope; hc.scopeResolved = resolved;
   select.value = scope;
   $("scope-name").textContent = [...select.options].find(option => option.value === scope)?.textContent || "全体";
@@ -3275,6 +3246,7 @@ async function showPatientsScreen(options = {}) {
   showDirectory();
 }
 function setScreen(key, options = {}) {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => setScreen(key, options));
   const resolved = screenRequest(key, options);
   if (pendingSnapshotGeneration) invalidateNavBadges();
   usePendingSnapshot();

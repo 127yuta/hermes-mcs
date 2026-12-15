@@ -2796,13 +2796,51 @@ async function checkMemoEditor() {
   assert.equal(reloaded, 0);
   errors.hidden = true; errors.textContent = "";
   // One save does not drop the guard while the other editor is still dirty; the last save does.
-  sandbox.fetch = async () => reply({record: {}, warnings: []});
+  sandbox.fetch = async (_url, init) => {
+    const {body, visit} = JSON.parse(init.body);
+    return reply({record: {memo_id: visit, visit_id: visit, body}, warnings: []});
+  };
   await button(first, "メモを保存").onclick();
   assert.match(content(first), /保存済み/);
   assert.equal(added.size, 1, "the other editor is still dirty");
   await button(second, "メモを保存").onclick();
   assert.equal(added.size, 0, "no editor is dirty: no leave prompt");
   assert.equal(reloaded, 2);
+  // A late response confirms only the submitted text. Later input is a separate unsaved draft.
+  let release;
+  sandbox.fetch = (_url, init) => new Promise(resolve => {
+    const {expected_memo_id, visit, body} = JSON.parse(init.body);
+    assert.equal(expected_memo_id, 1);
+    release = () => resolve(reply({record: {memo_id: 3, visit_id: visit, body}, warnings: []}));
+  });
+  type(area1, "送った文");
+  const pending = button(first, "メモを保存").onclick();
+  assert.ok(button(first, "メモを保存").disabled);
+  type(area1, "送信後の追記");
+  release(); await pending;
+  assert.equal(area1.value, "送信後の追記");
+  assert.match(content(first), /未保存/);
+  assert.equal(added.size, 1);
+  sandbox.fetch = async () => reply({error: "version_conflict"}, false, 409);
+  await button(first, "メモを保存").onclick();
+  assert.equal(area1.value, "送信後の追記");
+  assert.ok(button(first, "メモを保存").disabled);
+  assert.ok(button(first, "最新のメモを確認"));
+  assert.equal(reloaded, 3);
+  type(area1, "送った文");
+  const previous = sandbox.api;
+  let checked;
+  try {
+    sandbox.api = async (kind, options) => {
+      checked = [kind, options.visit];
+      return {items: [{visit_id: 1, status: "planned", memo: {latest: {memo_id: 8, body: "送信後の追記"}}}]};
+    };
+    await button(first, "最新のメモを確認").onclick();
+  } finally {sandbox.api = previous;}
+  assert.deepEqual(checked, ["hc/visits", 1]);
+  assert.equal(area1.value, "送った文", "reading back must not replace edits made during a conflict");
+  type(area1, "送信後の追記");
+  assert.equal(added.size, 0);
   delete sandbox.window;
 }
 async function checkNavBadgesAndPatientView() {

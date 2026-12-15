@@ -237,6 +237,23 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-team-row .hc-quiet { min-width: 7em; }
 
 /* Record tables: a row opens its edit form on the row below. */
+.visit-edit { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 16px; padding-block: 8px; }
+.hc-memo:empty, .memo-mark:empty, .memo-result:empty, .memo-versions:empty { display: none; }
+.hc-memo { display: grid; min-width: 0; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.memo-key, .memo-heading, .memo-actions, .visit-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.memo-key { gap: 2px 8px; }
+.memo-key .memo-mark { color: var(--accent-ink); }
+.memo-key .memo-dirty, [data-unsaved="true"] .memo-state { color: var(--warn-ink); font-weight: 600; }
+.memo-heading h4, .memo-heading .hc-quiet { margin: 0; }
+.hc-memo .hc-memo-text { width: 100%; min-width: 0; height: auto; min-height: 6em; padding: 8px 10px; resize: vertical; font-size: var(--fs); line-height: var(--lh); }
+.memo-state { font-size: var(--fs-sm); color: var(--muted); }
+.memo-compare, .memo-history { padding: 10px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.memo-history > summary { display: list-item; padding-block: 8px; color: var(--accent-ink); }
+.memo-result, .memo-compare { display: grid; gap: 8px; }
+.memo-compare p, .memo-result p, .visit-refresh p { margin: 0; }
+.hc-memo-old { white-space: pre-wrap; overflow-wrap: anywhere; }
+.visit-refresh { background: var(--warn-bg); color: var(--warn-ink); padding: 12px; }
+.visit-records .hc-toggle { min-height: 44px; }
 .hc-table td { vertical-align: middle; }
 .hc-table td.hc-none { color: var(--muted); }
 .hc-open { cursor: pointer; }
