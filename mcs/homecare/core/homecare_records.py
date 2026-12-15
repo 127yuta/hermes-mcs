@@ -179,10 +179,6 @@ def staff_for_login(db, login):
     return None if row is None else {**dict(row), "admin": bool(row["admin"])}
 
 
-def any_staff(db):
-    return db.execute("SELECT 1 FROM staff").fetchone() is not None
-
-
 def get(db, kind, record_id):
     table, key = ("staff", "staff_id") if kind == "staff" else ("patients", "patient_id")
     row = db.execute(f"SELECT * FROM {table} WHERE {key}=?", (record_id,)).fetchone()
