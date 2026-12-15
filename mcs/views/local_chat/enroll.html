@@ -35,6 +35,7 @@ details p+p { margin-top: .7rem; }
 <main>
   <h1>このブラウザを登録</h1>
   <p>Tailscaleに接続し、このブラウザ用の登録コードを入力してください。</p>
+  <p id="destination" hidden>登録後、閲覧権限を確認して通知の投稿を開きます。</p>
   <form id="f" autocomplete="off">
     <label for="t">登録コード</label>
     <p id="ttl">発行から30分以内に、1回だけ使えます。</p>
@@ -56,6 +57,10 @@ details p+p { margin-top: .7rem; }
 "use strict";
 const byId = id => document.getElementById(id);
 const token = byId("t"), nameField = byId("n"), message = byId("m"), button = byId("submit");
+// Preserve only the opaque item fragment of a notification opened before sign-in.
+// The authenticated item endpoint will check the registered staff member's scope.
+const item = !location.search && /^#item=[0-9a-f]{32}$/.test(location.hash) ? location.hash : "";
+byId("destination").hidden = !item;
 const incoming = new URLSearchParams(location.hash.slice(1)).get("t") || new URLSearchParams(location.search).get("t");
 if (incoming) {
   token.value = incoming;
@@ -79,7 +84,14 @@ byId("f").onsubmit = async event => {
     const response = await fetch("api/hc/enroll", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({token: token.value.trim(), name: nameField.value.trim()})});
     const data = await response.json();
-    if (response.ok && data.ok) { token.value = ""; location.replace("./"); return; }
+    if (response.ok && data.ok) {
+      token.value = "";
+      // The enrollment page can be served from / itself. A hash change alone
+      // would leave this document open, without loading the signed-in workspace.
+      history.replaceState(null, "", "./" + item);
+      location.reload();
+      return;
+    }
     message.textContent = problems[data.error] || "登録できませんでした。接続と登録コードを確認してください。";
   } catch {
     message.textContent = "登録結果を確認できません。固定URLを開き直し、登録画面が出る場合は管理者に確認してください。";

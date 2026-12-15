@@ -20,6 +20,14 @@ def test_thread_card_link_is_optional_and_carries_no_patient_values(tmp_path):
         assert "画面で開く: https://mac-mini.example.ts.net/#item=" + "c" * 32 in text
         assert "合成 花子" not in text
         assert "#item=123" not in text
+        direct = {**cfg["remote_access"], "viewer": "personal", "https_identity": "f" * 64}
+        footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg={**cfg, "remote_access": direct})
+        assert any("画面で開く: https://mac-mini.example.ts.net:8443/#item=" + "c" * 32 in item["text"]
+                   for item in footer)
+        store.db.execute("UPDATE followup_items SET item_id=?", ("g" * 32,))
+        footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg=cfg)
+        assert not any("画面で開く" in item["text"] for item in footer)
+        store.db.execute("UPDATE followup_items SET item_id=?", ("c" * 32,))
         footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True,
                                    cfg={"remote_access": cfg["remote_access"]})
         assert not any("画面で開く" in item["text"] for item in footer)

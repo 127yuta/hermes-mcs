@@ -1,4 +1,6 @@
 """常駐画面で開く1件へのリンクを、確認項目の識別子から作る。"""
+import re
+
 import mcs_config
 from snapshot_access import table_exists
 
@@ -31,12 +33,13 @@ def item_id_for_message(db, project_id, message_id, *, kinds=None):
 
 
 def screen_link(db, cfg, project_id, message_id, *, kinds=None):
-    """``https://<tailnet>/#item=<item-id>`` when the deployment explicitly enables card links."""
+    """Link a single follow-up on the configured HTTPS origin, only when enabled."""
     notify = cfg.get("notify") if isinstance(cfg, dict) and isinstance(cfg.get("notify"), dict) else {}
     remote = mcs_config.remote_access(cfg or {})
     if notify.get("card_local_link") is not True or remote is None:
         return None
     item_id = item_id_for_message(db, project_id, message_id, kinds=kinds)
-    if item_id is None:
+    if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{32}", item_id):
         return None
-    return f"https://{remote['tailnet_host']}/#item={item_id}"
+    authority = mcs_config.remote_authority(remote["tailnet_host"], remote.get("https_identity"))
+    return f"https://{authority}/#item={item_id}"

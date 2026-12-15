@@ -3616,7 +3616,42 @@ async function checkRoundFailures() {
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
   overlay.remove();
 }
-async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); await checkVisitMove(); await checkFacilityRounds();
+async function checkEnrollmentFromNotification() {
+  const path = require("node:path"), directory = path.dirname(process.argv[2]);
+  const source = fs.readFileSync(path.join(directory, "enroll.html"), "utf8").split("<script>")[1].split("</script>")[0];
+  const item = "#item=" + "d".repeat(32);
+  for (const fragment of [item, item + "&project=1", "#item=123", "#t=example", "#project=9", ""]) {
+    const fields = {}, navigations = [], attempts = [];
+    const document = {getElementById: id => fields[id] ||= new Element("input")};
+    const location = {pathname: fragment.startsWith("#t=") ? "/enroll" : "/", hash: fragment, search: "",
+      reload() {navigations.push(this.pathname + this.hash);}};
+    const history = {replaceState(_state, _title, url) {
+      const next = new URL(url, "https://site.example" + location.pathname);
+      assert.equal(next.origin, "https://site.example");
+      location.pathname = next.pathname;
+      location.hash = next.hash;
+    }};
+    const fetch = async (url, options) => {
+      assert.equal(url, "api/hc/enroll");
+      assert.equal(options.method, "POST");
+      attempts.push(JSON.parse(options.body));
+      const ok = attempts.length === 2;
+      return {ok, json: async () => ({ok, error: ok ? undefined : "enrollment_invalid"})};
+    };
+    vm.runInNewContext(source, {document, location, history, fetch, URLSearchParams});
+    assert.equal(fields.destination.hidden, fragment !== item);
+    if (fragment.startsWith("#t=")) assert.equal(location.hash, "");
+    else fields.t.value = "example";
+    await fields.f.onsubmit({preventDefault() {}});
+    assert.deepEqual(navigations, []);
+    await fields.f.onsubmit({preventDefault() {}});
+    assert.deepEqual(attempts, Array(2).fill({token: "example", name: ""}));
+    assert.deepEqual(navigations, [fragment === item ? "/" + item : "/"]);
+    assert.equal(fields.t.value, "");
+  }
+}
+
+async function main() {await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); await checkVisitMove(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
