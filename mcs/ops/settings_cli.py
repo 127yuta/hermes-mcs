@@ -83,8 +83,10 @@ def _cloud_state(cfg, root):
     fields = {key: _sourced(("all" if value is None else len(value)) if key in _PATIENT_SCOPES else value,
                             _config_source(block, key))
               for key, value in settings.items()}
-    # An omitted backlog end is absent from normalized settings; show its default.
-    fields.update({key: _sourced(cloud_policy.backlog_until(settings, key), "default")
+    # An omitted backlog end is absent from normalized settings; show its default, which
+    # sends only under spending caps.
+    capped = cloud_policy.backlog_spending_capped(settings)
+    fields.update({key: {**_sourced(cloud_policy.backlog_until(settings, key), "default"), "spending_capped": capped}
                    for key in cloud_policy.BACKLOG_KEYS if key not in settings})
     return {**fields, "decision": {"mode": mode, "stops": stops}, "config_errors": sorted(set(errors))}
 
@@ -213,7 +215,9 @@ def _shown(item, key=None):
     if key in _PATIENT_SCOPES:
         text = "全患者" if value == "all" else f"{value}件"
     elif key in cloud_policy.BACKLOG_KEYS and value == cloud_policy.BACKLOG_DEFAULT:
-        text = "期限なし（費用上限がある間は送信）"
+        text = "期限なし（送信）" if item.get("spending_capped") else "送信しない（費用上限なし）"
+    elif key in cloud_policy.BACKLOG_KEYS and value is None:
+        text = "停止中"
     elif value is None:
         text = "なし"
     elif isinstance(value, bool):
@@ -351,9 +355,12 @@ def _current(cfg, dotted, default=_MISSING):
 
 
 def _put(changes, cfg, dotted, value, default=_MISSING):
-    """Record ``dotted`` only when it differs from the saved value; ``None`` means removal."""
+    """Record ``dotted`` only when it differs from the saved value; ``None`` means removal,
+    except for a setting whose explicit null is kept (cloud_policy.NULL_KEPT_SETTINGS)."""
+    import cloud_policy
     current = _current(cfg, dotted, default)
-    if (current is _MISSING and value is None) or current == value:
+    removal = value is None and dotted not in cloud_policy.NULL_KEPT_SETTINGS
+    if (current is _MISSING and removal) or current == value:
         return False
     changes[dotted] = value
     return True

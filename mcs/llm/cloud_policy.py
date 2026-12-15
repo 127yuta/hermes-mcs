@@ -293,6 +293,10 @@ BACKLOG_KEYS = ("reextract_backlog_until", "semantic_backlog_until")
 BACKLOG_DEFAULT = "default"
 
 
+# Setting paths whose explicit null is a value of its own: a settings edit saves it, never removes the key.
+NULL_KEPT_SETTINGS = frozenset("cloud_llm." + key for key in BACKLOG_KEYS)
+
+
 def backlog_until(settings, key):
     """Show a normalized backlog end: a time, None for a stop, or BACKLOG_DEFAULT when omitted."""
     return settings.get(key, BACKLOG_DEFAULT)

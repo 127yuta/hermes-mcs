@@ -318,6 +318,22 @@ def test_omitted_backlog_ends_are_shown_open_without_an_end_under_spending_caps(
     assert "個別の投稿・添付OCR・意味解析の新規送信は行いません" not in output
 
 
+@pytest.mark.parametrize("change,reextract,semantic", [
+    ("mode_off", False, False), ("no_key", False, False), ("local_judge", True, False)])
+def test_backlog_display_follows_mode_key_and_local_judge(monkeypatch, capsys, change, reextract, semantic):
+    block = {"mode": "off" if change == "mode_off" else "on", "project_ids": [1], "provider": "anthropic",
+             "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+             "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+    cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
+    if change == "local_judge":
+        cfg["semantic"] = {"judge": "local"}
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": change != "no_key"})
+    output = capsys.readouterr().out
+    assert ("保存済み投稿の再抽出（期限なし）" in output) is reextract
+    assert ("意味解析の滞留分（期限なし）" in output) is semantic
+    assert ("個別の投稿・添付OCR・意味解析の新規送信は行いません" in output) is not reextract
+
 def test_closed_backlog_window_keeps_the_no_new_post_sends_statement(monkeypatch, capsys):
     cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")

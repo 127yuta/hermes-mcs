@@ -193,10 +193,8 @@ def budget_command(args):
         for key in policy.BACKLOG_KEYS:
             reopen = getattr(args, key, None)
             if reopen is not None:
+                # config_edit saves an explicit null here: removing the key would reopen the default.
                 changes["cloud_llm." + key] = _time_value(reopen, end=True)
-                if changes["cloud_llm." + key] is None:
-                    # Save an explicit null: removing the key would reopen the default window.
-                    defaults["cloud_llm." + key] = None
     except ValueError:
         print("予算: 金額はドル単位の0以上の数値、日時は 2026-10-30 または 2026-10-30T23:59:59+09:00 の形、"
               f"解除は none、--history は1〜{_LIMIT_HISTORY_MAX}の件数で指定してください")
