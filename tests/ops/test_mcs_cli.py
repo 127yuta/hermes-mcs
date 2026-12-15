@@ -126,11 +126,22 @@ def test_every_setup_subcommand_is_routable(pinned, monkeypatch, name):
     ["update", "apply", "--install-arg=--no-services"],
     ["update", "plan", "--to", "HEAD;echo unsafe"],
     ["update", "rollback", "--to", "v1.2.0"],
+    ["update", "status", "--to", "v1.2.0"],
+    ["update", "status", "--reinstall"],
+    ["update", "status", "--no-fetch"],
 ])
 def test_invalid_arguments_exit_two(pinned, argv):
     with pytest.raises(SystemExit) as result:
         mcs_cli.main(argv)
     assert result.value.code == 2
+
+
+def test_update_status_reads_existing_journal_without_planning_or_applying(pinned, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mcs_cli, "load_config", lambda: pytest.fail("must not plan or fetch"))
+    monkeypatch.setattr(mcs_cli.os, "execv", lambda exe, argv: calls.append((exe, argv)))
+    mcs_cli.main(["update", "status"])
+    assert calls == [(sys.executable, [sys.executable, str(ROOT / "mcs/ops/mcs_update.py"), "status"])]
 
 
 @pytest.mark.parametrize("phase", ["apply", "rollback"])

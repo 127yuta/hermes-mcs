@@ -20,6 +20,40 @@ from run_check_stage_testkit import _no_disk_guard as _no_disk_guard
 OCR_DISABLED_CFG = {"attachment_ocr": {"enabled": False}}
 
 
+def test_failed_recovery_check_reaches_alert_and_preserves_last_healthy_time(tmp_path, monkeypatch):
+    import health_alert_text
+    import health_watch
+    import recovery_postcheck
+
+    db = _ledger(tmp_path)
+    previous = time.time() - 7200
+    monkeypatch.setattr(health_report, "prev_health", lambda: {"overall": "ok", "at": previous})
+    monkeypatch.setattr(health_report, "attachment_free_mb", lambda path=None: 10000)
+    monkeypatch.setattr(recovery_postcheck, "last_failed", lambda: {"result": "failed", "errors": ["synthetic-private"]})
+    try:
+        for run, expected in (("ok", "degraded"), ("failed", "failed")):
+            state = health_report.build_health(db.db, {"errors": [], "notify": {}}, run, cfg=OCR_DISABLED_CFG)
+            assert state["run_status"] == run and state["overall"] == expected
+            assert state["last_ok_at"] == previous
+            assert state["state_reasons"].count("recovery_postcheck_failed") == 1
+            file = tmp_path / "health.json"
+            file.write_text(json.dumps(state))
+            report = health_watch.classify_health(str(file), state["at"] + 1, 600)
+            assert report["status"] == expected
+            lines = health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False})
+            alert = "\n".join(lines)
+            assert "MCS-HLT-RECOVERY-POSTCHECK-FAILED" in alert
+            assert "~/.local/bin/mcs update status" in alert and "synthetic-private" not in alert
+            if run == "failed":
+                assert "MCS-HLT-RUN-FAILED" in alert
+        monkeypatch.setattr(recovery_postcheck, "last_failed", lambda: None)
+        healthy = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok", cfg=OCR_DISABLED_CFG)
+        assert healthy["overall"] == "ok" and healthy["last_ok_at"] == healthy["at"]
+        assert "recovery_postcheck_failed" not in healthy["state_reasons"]
+    finally:
+        db.close()
+
+
 def test_health_counts_held_sends_and_age_from_creation(tmp_path):
     db = _ledger(tmp_path)
     db.save_messages([_message()])
