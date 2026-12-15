@@ -268,11 +268,19 @@ def _ensure_v1(ledger, r, hints) -> None:
             footprint = inference_dependency_loss.capture_tx(
                 ledger.db, r["project_id"], r["message_id"], artifact_ids=old_ids)
             inference_dependency_loss.record_tx(ledger.db, footprint, replacement_id=cur.lastrowid)
-            ledger.db.execute(
-                "DELETE FROM artifacts WHERE kind='extract_v1' "
+            import patient_context_scan_snapshot
+            preserved = patient_context_scan_snapshot.preserved_artifact_ids(
+                ledger.db, r["project_id"], r["message_id"], old_ids)
+            patient_context_scan_snapshot.invalidate_preserved_tx(
+                ledger.db, 'extract_v1', r["project_id"], r["message_id"], preserved)
+            delete_sql = ("DELETE FROM artifacts WHERE kind='extract_v1' "
                 "AND message_id=? AND (project_id IS NULL OR project_id=?) AND "
-                + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND artifact_id!=?",
-                (r["message_id"], r["project_id"], cur.lastrowid))
+                + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND artifact_id!=?")
+            delete_params = [r["message_id"], r["project_id"], cur.lastrowid]
+            if preserved:
+                delete_sql += " AND artifact_id NOT IN (SELECT value FROM json_each(?))"
+                delete_params.append(json.dumps(sorted(preserved)))
+            ledger.db.execute(delete_sql, delete_params)
             ledger.bump_inference_analysis_epoch_tx(r["project_id"])
             if not _source_writable(ledger.db, r):
                 raise RuntimeError("extract_source_changed_during_write")
