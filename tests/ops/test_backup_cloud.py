@@ -250,6 +250,24 @@ def test_download_writes_new_private_bounded_file(cloud_stub):
     assert target.stat().st_mode & 0o777 == 0o600
 
 
+def test_download_preserves_existing_destination_and_cleans_only_its_staging_file(cloud_stub):
+    _server, _state, policy, bundle = cloud_stub
+    _put(policy, bundle)
+    target = bundle.parent / "downloaded.mcsb"
+    target.write_bytes(b"existing")
+    before = set(bundle.parent.iterdir())
+
+    with pytest.raises(backup_evidence.BackupError, match="backup_cloud_download_failed"):
+        cloud_s3.get_object(policy, bundle.name, target, max_bytes=bundle.stat().st_size)
+    assert target.read_bytes() == b"existing"
+    assert set(bundle.parent.iterdir()) == before
+
+    with pytest.raises(backup_evidence.BackupError, match="backup_bundle_size_or_type_invalid"):
+        cloud_s3.get_object(policy, bundle.name, bundle.parent / "partial.mcsb",
+                            max_bytes=bundle.stat().st_size - 1)
+    assert set(bundle.parent.iterdir()) == before
+
+
 def test_redirect_is_never_followed(cloud_stub):
     _server, state, policy, bundle = cloud_stub
     state["redirect"] = True
