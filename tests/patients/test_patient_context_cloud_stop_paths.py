@@ -54,22 +54,42 @@ def _answer(payload, model):
     return 200, {'Request-Id': 'synthetic-stop'}, json.dumps(response).encode()
 
 
+def _openai_answer(payload, model):
+    if 'source' in payload:
+        answer = {'patient_context': [{'category': 'living', 'text': payload['source'],
+            'evidence': payload['source'], 'subject': 'unspecified', 'details': []}]}
+    else:
+        answer = {'fact_ids': [item['id'] for item in payload['reports']]}
+    response = {'status': 'completed', 'model': model, 'service_tier': 'default',
+        'output': [{'type': 'message', 'role': 'assistant',
+                    'content': [{'type': 'output_text', 'text': json.dumps(answer)}]}],
+        'usage': {'input_tokens': 10, 'output_tokens': 2, 'total_tokens': 12,
+                  'input_tokens_details': {'cached_tokens': 0, 'cache_write_tokens': 0}}}
+    return 200, {'x-request-id': 'synthetic-stop'}, json.dumps(response).encode()
+
+
 def _wire(monkeypatch, script):
     """Replace the synthetic transport: ``script(index, payload, limit)`` returns None for a
     normal answer, a status for a rejection, a response tuple, or an exception to raise."""
+    import openai_client
     sent = []
 
     def request(_client, method, body, timeout, *, deadline, max_bytes):
-        payload = json.loads(body['messages'][0]['content'])
+        openai_wire = 'input' in body and 'messages' not in body
+        payload = json.loads(body['input'] if openai_wire else body['messages'][0]['content'])
         sent.append(payload)
         outcome = script(len(sent) - 1, payload, max_bytes)
         if isinstance(outcome, BaseException):
             raise outcome
         if isinstance(outcome, int):
             return outcome, {}, b'{"error":{"type":"synthetic_rejection"}}'
-        return outcome if outcome is not None else _answer(payload, body['model'])
+        if outcome is not None:
+            return outcome
+        return (_openai_answer(payload, body['model']) if openai_wire
+                else _answer(payload, body['model']))
 
     monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', request)
+    monkeypatch.setattr(openai_client.OpenAIClient, 'request', request)
     monkeypatch.setattr(cloud_client, 'time', cloud_policy.time)
     return sent
 
@@ -969,6 +989,216 @@ def test_scan_answer_is_kept_when_another_publisher_writes_the_patient_during_it
     assert len(sent) == 1 and _reservations(ledger, 'scan:1') == [answered] and _usage(ledger) == paid
 
 
+def test_an_unsaved_answer_survives_a_profile_change_on_resume(runtime, real_cloud, monkeypatch):
+    """The owner's invariant across resume: a scan's first chunk was answered but no position
+    was stored. A mere profile change before the resume must not lose that paid answer:
+    the scan resumes the contract its paid work belongs to, adopts the answer, and sends
+    only the remaining chunks under that same contract."""
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    settings = cfg['cloud_llm']
+    settings['provider_profiles'] = {'anthropic': {'patient_context': 'sonnet-high'}}
+    sent = _unsaved_answer(runtime, cfg, monkeypatch)
+    assert len(sent) == 1
+    metas = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')]
+    first_model = metas[0]['model']
+    assert 'sonnet' in first_model
+    del settings['provider_profiles']
+    settings['provider'] = 'openai'
+    settings['provider_order'] = ['openai']
+    settings['model'] = 'gpt-6.2-sol'
+    outcome = step(runtime, cfg=cfg)
+    assert outcome['status'] == 'progressed'
+    # The paid answer is taken up: only the remaining chunk is ever sent, and it goes
+    # under the contract the scan's paid work belongs to, not the new provider or profile.
+    assert len(sent) == 2 and sent[1] != sent[0] and sent.count(sent[0]) == 1
+    assert sent[1]['source_identity']['span'] == sent[0]['source_identity']['span']
+    metas = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')]
+    assert len(metas) == 2 and metas[1]['model'] == first_model
+    assert not local_calls and not _dispositions(ledger)
+
+
+@pytest.mark.parametrize('switch', ['same_provider_profile', 'other_provider_model'])
+def test_a_partial_cloud_scan_survives_a_provider_or_profile_change(runtime, real_cloud, monkeypatch, switch):
+    """A multi-chunk scan with a saved checkpoint keeps its paid contract across preference changes."""
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    settings = cfg['cloud_llm']
+    settings['provider_profiles'] = {'anthropic': {'patient_context': 'sonnet-high'}}
+    sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=1)
+    first_chunk = sent[0]
+    first_model = json.loads(ledger.artifacts('cloud_usage_reserve')[0]['meta'])['model']
+    assert 'sonnet' in first_model
+    del settings['provider_profiles']
+    if switch == 'other_provider_model':
+        settings['provider'] = 'openai'
+        settings['provider_order'] = ['openai']
+        settings['model'] = 'gpt-6.2-sol'
+    for _ in range(12):
+        outcome = step(runtime, cfg=cfg)
+        if _scan_rows(ledger) and _scan_rows(ledger)[-1][0].get('complete'):
+            break
+        assert outcome['status'] == 'progressed', outcome
+    content, _meta = _scan_rows(ledger)[-1]
+    assert content['complete'] is True
+    assert sent.count(first_chunk) == 1
+    metas = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')]
+    assert len(metas) == len(sent) and all(meta['model'] == first_model for meta in metas)
+    assert not local_calls and not _dispositions(ledger)
+
+
+@pytest.mark.parametrize('binding_mode', ['unpinned', 'pinned'])
+@pytest.mark.parametrize('provider,old_profile,expected_model', [
+    ('anthropic', 'sonnet-high', 'claude-sonnet-5-5'),
+    ('openai', 'sol62-medium', 'gpt-6.2-sol'),
+])
+def test_a_pre_pin_unsaved_answer_survives_default_profile_upgrade(
+        runtime, real_cloud, monkeypatch, binding_mode, provider, old_profile, expected_model):
+    """A pre-PR reservation (no stored pin, whether unpinned or pinned) written under the old
+    default profile stays recoverable after upgrading to the cheaper default profiles."""
+    import patient_context_refresh_unit
+
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    settings = cfg['cloud_llm']
+    settings.pop('model', None)
+    settings['provider'] = provider
+    settings['provider_order'] = [provider]
+    settings['provider_profiles'] = {provider: {'patient_context': old_profile}}
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda name, root=None: 'synthetic-' + name)
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
+                        lambda c: cloud_policy.resolve_settings(c, cloud_inference.HOME)[0])
+    with monkeypatch.context() as pre_pr:
+        if binding_mode == 'unpinned':
+            pre_pr.setattr(patient_context_refresh_unit._Unit, '_scan_pin',
+                           lambda self: None)
+        sent = _unsaved_answer(runtime, cfg, monkeypatch)
+    assert len(sent) == 1
+    row, = ledger.artifacts('cloud_usage_reserve')
+    legacy_meta = json.loads(row['meta'])
+    assert legacy_meta['model'] == expected_model
+    legacy_meta.pop('pin', None)
+    legacy_meta.pop('scan_snapshot', None)
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                          (json.dumps(legacy_meta, ensure_ascii=False), row['artifact_id']))
+    del settings['provider_profiles']
+    outcome = step(runtime, cfg=cfg)
+    assert outcome['status'] == 'progressed', outcome
+    assert len(sent) == 2 and sent[1] != sent[0] and sent.count(sent[0]) == 1
+    assert sent[1]['source_identity']['span'] == sent[0]['source_identity']['span']
+    metas = [json.loads(r['meta']) for r in ledger.artifacts('cloud_usage_reserve')]
+    assert len(metas) == 2 and all(meta['model'] == expected_model for meta in metas)
+    assert not local_calls and not _dispositions(ledger)
+
+
+@pytest.mark.parametrize('stop_mode', ['not_enforce', 'paused', 'intake_held'])
+def test_semantic_stop_blocks_restoring_snapshotted_semantic_summary(runtime, monkeypatch, stop_mode):
+    """A snapshotted semantic_summary must not be restored or sent once semantic is stopped."""
+    import mcs_queries
+    import patient_context_artifacts
+    import semantic_policy
+    import semantic_send_gate
+
+    ledger, _, _ = runtime
+    seed(ledger, body=BODY)
+    summary_payload = {"summary": "合成のセマンティック要約"}
+    summary_id = ledger.artifact_add(
+        semantic_policy.KIND_SUMMARY, json.dumps(summary_payload, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-semantic",
+        meta={VERSION_KEY: CURRENT_VERSION})
+    cfg = {"semantic": {"mode": "enforce", "summary_mode": "enforce",
+                        "project_ids": [1], "threshold_mode": "calibrated", "calibration_version": "cal-1"}}
+    monkeypatch.setattr(semantic_send_gate, "current_summary",
+                        lambda db, pid, mid, bundle, fp: {"artifact_id": summary_id, "content": summary_payload})
+    monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: False)
+    source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=True)
+    assert any(entry["kind"] == "semantic_summary" and entry["artifact_id"] == summary_id
+               for entry in source["derived_summaries"])
+    occurrence = patient_context_artifacts.source_occurrence(ledger.db, 1, source)
+    snapshot = mcs_queries.scan_input_snapshot(source, occurrence)
+    ledger.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1,
+                        meta={"route": "patient_context", "unit_key": "scan:1",
+                              "scan_snapshot": snapshot})
+    # Even if live current_summary moves on, the birth snapshot stays pinned while semantic is allowed.
+    monkeypatch.setattr(semantic_send_gate, "current_summary", lambda *args, **kwargs: None)
+    pinned = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=True)
+    assert any(entry["kind"] == "semantic_summary" and entry["artifact_id"] == summary_id
+               for entry in pinned["derived_summaries"])
+    if stop_mode == 'not_enforce':
+        cfg = {"semantic": {"mode": "shadow", "summary_mode": "shadow"}}
+    elif stop_mode == 'paused':
+        monkeypatch.setattr(mcs_queries, "paused", lambda db, pid: True)
+    else:
+        monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: True)
+    stopped_hydrated = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=True)
+    stopped_shallow = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=False)
+    assert not any(entry["kind"] == "semantic_summary" for entry in stopped_hydrated["derived_summaries"])
+    assert stopped_hydrated["derived_summary_sig"] == stopped_shallow["derived_summary_sig"]
+    assert stopped_hydrated["derived_summary_sig"] != snapshot["summary_sig"]
+
+
+def test_blocked_older_semantic_snapshot_does_not_block_later_extract_snapshot(runtime, monkeypatch):
+    """An older unfinished snapshot blocked by a semantic stop must not shadow a newer
+    unfinished scan's valid extraction snapshot after the extraction summary drifts."""
+    import mcs_queries
+    import patient_context_artifacts
+    import semantic_policy
+    import semantic_send_gate
+
+    ledger, _, _ = runtime
+    seed(ledger, body=BODY)
+    body_hash = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
+    extract_a = ledger.artifact_add(
+        "extract_v1", json.dumps({"summary": "合成の抽出要約A"}, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-rules",
+        meta={VERSION_KEY: CURRENT_VERSION, "hash": body_hash})
+    summary_payload = {"summary": "合成のセマンティック要約"}
+    summary_id = ledger.artifact_add(
+        semantic_policy.KIND_SUMMARY, json.dumps(summary_payload, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-semantic",
+        meta={VERSION_KEY: CURRENT_VERSION})
+    enforce_cfg = {"semantic": {"mode": "enforce", "summary_mode": "enforce",
+                                "project_ids": [1], "threshold_mode": "calibrated",
+                                "calibration_version": "cal-1"}}
+    monkeypatch.setattr(semantic_send_gate, "current_summary",
+                        lambda db, pid, mid, bundle, fp: {"artifact_id": summary_id, "content": summary_payload})
+    monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: False)
+    first_source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=enforce_cfg, hydrate=True)
+    first_occ = patient_context_artifacts.source_occurrence(ledger.db, 1, first_source)
+    first_snapshot = mcs_queries.scan_input_snapshot(first_source, first_occ)
+    ledger.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1,
+                        meta={"route": "patient_context", "unit_key": "scan:1",
+                              "scan_snapshot": first_snapshot})
+
+    # Disable semantic, then start a follow-up scan with extract_v1(A) (no semantic_summary).
+    shadow_cfg = {"semantic": {"mode": "shadow", "summary_mode": "shadow"}}
+    second_source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=shadow_cfg, hydrate=True)
+    second_entries = [(e["kind"], e["artifact_id"]) for e in second_source["derived_summaries"]]
+    assert ("extract_v1", extract_a) in second_entries
+    assert all(kind != "semantic_summary" for kind, _ in second_entries)
+    second_occ = patient_context_artifacts.source_occurrence(ledger.db, 1, second_source)
+    second_snapshot = mcs_queries.scan_input_snapshot(second_source, second_occ)
+    ledger.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=1,
+                        meta={"route": "patient_context", "unit_key": "scan:1",
+                              "scan_snapshot": second_snapshot})
+
+    # Extraction summary drifts from A to B while A stays physically present (invalidated).
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
+                          (extract_a,))
+    ledger.artifact_add(
+        "extract_v1", json.dumps({"summary": "合成の抽出要約B"}, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-rules",
+        meta={VERSION_KEY: CURRENT_VERSION, "hash": body_hash})
+
+    hydrated = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=shadow_cfg, hydrate=True)
+    shallow = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=shadow_cfg, hydrate=False)
+    assert [(e["kind"], e["artifact_id"]) for e in hydrated["derived_summaries"]] == second_entries
+    assert hydrated["derived_summary_sig"] == second_snapshot["summary_sig"]
+    assert shallow["derived_summary_sig"] == second_snapshot["summary_sig"]
+
+
 def test_capacity_mid_unit_keeps_the_received_answer_recoverable(runtime, real_cloud, monkeypatch):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
@@ -990,13 +1220,14 @@ def test_capacity_mid_unit_keeps_the_received_answer_recoverable(runtime, real_c
     assert len(ledger.artifacts('cloud_usage_reserve')) == 2 and _scan_rows(ledger)[-1][1]['provider']
 
 
-def _unsaved_answer(runtime, cfg, monkeypatch, script=None):
+def _unsaved_answer(runtime, cfg, monkeypatch, script=None, summary=None):
     """A unit of two requests whose first one the cloud answered. The send slot was full for the
     second, so no position is stored: the unit's cloud work is that answered request alone."""
     ledger, _, local_calls = runtime
     seed(ledger, body=BODY * 170 + '\n\n' + '合成の通院記録です。' * 170)
     body_hash = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
-    ledger.artifact_add("extract_v1", json.dumps({"summary": '完全合成の補助要約。' * 1500}, ensure_ascii=False),
+    summary = '完全合成の補助要約。' * 1500 if summary is None else summary
+    ledger.artifact_add("extract_v1", json.dumps({"summary": summary}, ensure_ascii=False),
         project_id=1, message_id=1, model="synthetic-rules", meta={VERSION_KEY: CURRENT_VERSION, "hash": body_hash})
     sent = _wire(monkeypatch, script or (lambda index, payload, limit: None))
     slots = iter([True])
@@ -1557,17 +1788,75 @@ def test_rate_limit_still_waits_for_an_unsaved_answer_after_another_message_arri
     assert not [payload for payload in _local_sources(local_calls) if first(payload)]
 
 
-def test_derived_input_change_makes_the_unsaved_answer_no_cloud_work_for_the_source(runtime, real_cloud, monkeypatch):
+def test_derived_summary_drift_keeps_the_unsaved_answer_cloud_work_for_the_source(runtime, real_cloud, monkeypatch):
+    """A summary-only drift after the first paid request must not buy that request again.
+
+    The scan's birth snapshot restores the exact supplemental input its reservation was
+    written for. A newer extraction summary exists in the ledger, but it is not part of
+    this unchanged scan input."""
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
     sent = _unsaved_answer(runtime, cfg, monkeypatch)
     answered, = _reservations(ledger, 'scan:1')
-    paid = _usage(ledger)
-    # The body and its stored occurrence stay; a summary derived from it is replaced, which
-    # changes what a scan of this source is asked.
+    first_meta = next(json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')
+                      if json.loads(row['meta'])['reservation_id'] == answered)
+    snapshot = first_meta['scan_snapshot']
+    first_summary_id, = [entry['artifact_id'] for entry in snapshot['summaries'] if entry['kind'] == 'extract_v1']
+    assert any(summary['kind'] == 'extract_v1' for summary in sent[0]['derived_summaries'])
+    # The body and its stored occurrence stay; only the derived-summary generation moves on.
     body_hash = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
-    ledger.artifact_add("extract_v1", json.dumps({"summary": '完全合成の別の補助要約。'}, ensure_ascii=False),
+    replacement_id = ledger.artifact_add("extract_v1", json.dumps({"summary": '完全合成の別の補助要約。'}, ensure_ascii=False),
         project_id=1, message_id=1, model="synthetic-rules", meta={VERSION_KEY: CURRENT_VERSION, "hash": body_hash})
+    assert replacement_id != first_summary_id
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
+                          (first_summary_id,))
+    outcome = step(runtime, cfg=cfg)
+    # The paid answer is taken up. Only the request it did not pay for is sent;
+    # the newer summary does not move this scan's already paid input.
+    assert outcome['status'] == 'progressed', outcome
+    assert len(sent) == 2 and sent[1] != sent[0] and sent.count(sent[0]) == 1
+    assert sent[1]['source_identity']['span'] == sent[0]['source_identity']['span']
+    assert not local_calls and not _dispositions(ledger)
+    metas = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')]
+    assert len(metas) == 2
+    assert [entry['artifact_id'] for meta in metas for entry in meta['scan_snapshot']['summaries']
+            if entry['kind'] == 'extract_v1'] == [first_summary_id, first_summary_id]
+    source = next(mcs_queries.patient_context_sources(ledger.db, 1, mid=1, cfg=cfg))
+    assert first_summary_id in [summary['artifact_id'] for summary in source['derived_summaries']]
+    _drain(runtime, cfg)
+    source = next(mcs_queries.patient_context_sources(ledger.db, 1, mid=1, cfg=cfg))
+    assert replacement_id in [summary['artifact_id'] for summary in source['derived_summaries']]
+
+
+def test_extraction_input_change_makes_the_unsaved_answer_no_cloud_work_for_the_source(runtime, real_cloud, monkeypatch):
+    ledger, _, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _unsaved_answer(runtime, cfg, monkeypatch)
+    answered, = _reservations(ledger, 'scan:1')
+    first_meta = next(json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')
+                      if json.loads(row['meta'])['reservation_id'] == answered)
+    first_summary_id, = [entry['artifact_id'] for entry in first_meta['scan_snapshot']['summaries']
+                         if entry['kind'] == 'extract_v1']
+    paid = _usage(ledger)
+    body_hash = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
+    # A genuine extraction-input change is not summary-only drift: the birth snapshot
+    # belongs to another scan input and must not pin the newer read.
+    quote = BODY + '\n\n' + '合成の通院記録です。'
+    prior_llm = next(row for row in ledger.artifacts('extract_llm')
+                     if json.loads(row['meta']).get('hash') == body_hash
+                     and json.loads(row['meta']).get('invalidated') in (None, False, 0))
+    extraction = {"summary": "合成の経過報告", "patient_context": [{
+        "category": "living", "text": quote, "evidence": quote, "subject": "patient", "details": []}]}
+    ledger.artifact_add("extract_llm", json.dumps(extraction, ensure_ascii=False),
+        project_id=1, message_id=1, model=prior_llm['model'], meta=json.loads(prior_llm['meta']))
+    replacement_id = ledger.artifact_add("extract_v1", json.dumps({"summary": '完全合成の別の補助要約。'}, ensure_ascii=False),
+        project_id=1, message_id=1, model="synthetic-rules", meta={VERSION_KEY: CURRENT_VERSION, "hash": body_hash})
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
+                          (first_summary_id,))
+    source = next(mcs_queries.patient_context_sources(ledger.db, 1, mid=1, cfg=cfg))
+    assert replacement_id in [summary['artifact_id'] for summary in source['derived_summaries']]
     monkeypatch.setattr(cloud_policy, 'block_reason', lambda *args, **kwargs: 'auth_error')
     outcome = step(runtime, cfg=cfg)
     # A latched circuit makes only a unit with cloud work for its current input wait: the
