@@ -3730,6 +3730,37 @@ async function checkRoundFailures() {
   assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
   overlay.remove();
 }
+async function checkDeviceGuide() {
+  const person = {staff_id: 17, name: "合成 職員"};
+  const guidance = options => content(sandbox.deviceSteps(person, options)).replaceAll("\n", "");
+  assert.match(guidance({personal: true}), /remote-enroll --me --qr.*remote-enroll --me/);
+  assert.match(guidance({manage: true}), /mcs setup remote-enroll --staff-id 17/);
+  assert.doesNotMatch(guidance({}), /remote-enroll/);
+  assert.doesNotMatch(content(sandbox.deviceSteps({staff_id: "invalid"}, {manage: true})), /remote-enroll/);
+
+  const location = sandbox.location, saved = sandbox.navigator, copied = [];
+  const origin = "https://demo.example-tailnet.ts.net:8443";
+  try {
+    sandbox.location = {protocol: "http:", origin: "http://127.0.0.1:1234"};
+    assert.equal(sandbox.deviceBookmark(), null);
+    sandbox.location = {protocol: "https:", origin, href: origin + "/?example#item=" + "f".repeat(32)};
+    sandbox.navigator = {clipboard: {async writeText(value) {copied.push(value);}}};
+    const box = sandbox.deviceBookmark();
+    const copy = box.querySelector("button");
+    assert.deepEqual(copied, []);
+    await copy.onclick();
+    assert.deepEqual(copied, [origin + "/"]);
+    assert.doesNotMatch(content(box), /example#item|#item=/);
+    sandbox.navigator = {};
+    await copy.onclick();
+    assert.match(content(box), /コピーできません/);
+  } finally {
+    sandbox.location = location;
+    if (saved) sandbox.navigator = saved;
+    else delete sandbox.navigator;
+  }
+}
+
 async function checkEnrollmentRecovery(source, item) {
   for (const sessionCreated of [true, false]) {
     const fields = {}, requests = [], navigations = [];
@@ -3819,7 +3850,7 @@ async function checkEnrollmentFromNotification() {
   }
 }
 
-async function main() {await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();

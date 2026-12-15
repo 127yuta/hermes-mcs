@@ -597,6 +597,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         reader = getattr(self.server, "read_only", False)
         return {"csrf": self.server.csrf, "homecare": self.server.homecare is not None and not reader,
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
+                "personal_viewer": bool(reader and self.user and getattr(self.server, "viewer_login", None)),
                 "stamps": False if reader else local_chat_stamps.available(self),
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),

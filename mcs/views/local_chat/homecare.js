@@ -2030,12 +2030,13 @@ async function initHomecare() {
     if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}
     if (hc.resident && hc.user) watchResidentSession();
     hc.readOnly = session.read_only === true;
-    const account = $("viewer-session");
-    account.hidden = !(hc.readOnly && hc.user);
-    if (!account.hidden) {
+    const tools = $("viewer-tools");
+    tools.hidden = !(hc.readOnly && hc.resident && hc.user);
+    if (!tools.hidden) {
       hc.actor = hc.user.staff_id;
-      account.replaceChildren(icon("user"), el("span", hc.user.name), el("b", "サインアウト"));
-      account.onclick = signOut;
+      $("viewer-name").replaceChildren(icon("user"), el("span", hc.user.name));
+      $("viewer-session").onclick = signOut;
+      $("viewer-devices").onclick = () => showDeviceGuide(hc.user, {personal: session.personal_viewer === true});
     }
     $("read-only").hidden = Boolean(opsAvailable());
     $("local-badge").hidden = Boolean(hc.resident);

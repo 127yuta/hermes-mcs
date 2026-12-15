@@ -783,6 +783,7 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     status, data = resident_request(server, "GET", "/api/session", cookie=cookie)
     session = json.loads(data)
     assert status == 200 and session["resident"] is True and session["read_only"] is True
+    assert session["personal_viewer"] is True
     assert session["homecare"] is False and session["stamps"] is False and session["routes"] is False
     for endpoint in ["hc/file", "hc/staff", "hc/patients", "ops/system.status", "ops/receipt", "requests", "people"]:
         assert resident_request(server, "GET", "/api/" + endpoint, cookie=cookie)[0] == 403

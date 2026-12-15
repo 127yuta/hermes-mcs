@@ -100,7 +100,7 @@ def preview(env, body=CREATE, **kw):
 def test_session_carries_the_canonical_vocabulary(env):
     status, raw = call(env.server, "GET", "/api/session", cookie=env.cookie)
     answer = json.loads(raw)
-    assert status == 200
+    assert status == 200 and answer["personal_viewer"] is False
     vocabulary = answer["vocabulary"]
     assert vocabulary["followup_states"] == {
         "unseen": "未確認", "acknowledged": "確認済み", "assigned": "担当あり",

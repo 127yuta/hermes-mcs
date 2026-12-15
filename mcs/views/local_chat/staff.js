@@ -23,7 +23,7 @@ function installStaff(rows) {
 const IDENTITY_KINDS = {slack_user: "Slack", discord_user: "Discord", lineworks_user: "LINE WORKS", mcs_sender: "MCS"};
 
 const staffRef = person => ["職員", `${person.name}（職員ID ${person.staff_id}）`];
-const staffQualifications = codes => (codes || []).map(qualificationLabel).join("・") || "未登録";
+const staffQualifications = (codes, missing = "未登録") => (codes || []).map(qualificationLabel).join("・") || missing;
 const staffCanManage = () => hc.staff.some(person => person.staff_id === hc.actor && person.active && person.admin);
 
 function staffForm(person, refresh, first = false) {
@@ -118,7 +118,10 @@ function renderStaffDirectory(root, task, refresh) {
     root.append(el("p", hc.actor ? "職員・外部ID・当番の変更は管理者が行えます。" :
       "職員を登録・変更するには、画面上部で操作者を選んでください。管理者だけが操作できます。", "hc-quiet"));
   }
-  if (hc.resident && hc.user) tools.append(el("button", "サインアウト", "text-button", {type: "button", onclick: signOut}));
+  if (hc.resident && hc.user) {
+    tools.append(deviceGuideButton(hc.user, manage),
+      el("button", "サインアウト", "text-button", {type: "button", onclick: signOut}));
+  }
   const count = el("p", null, "hc-quiet", {role: "status"});
   const list = el("div", null, "staff-rows");
   const rows = hc.staff.map(person => {
@@ -158,7 +161,7 @@ function staffEntry(person, manage, refresh, initial) {
   if (hc.actor === person.staff_id) badges.append(chip("操作者", "info"));
   if (person.admin) badges.append(chip("管理者", "warn"));
   badges.append(person.active ? chip("在籍", "done") : chip("退職", "muted"));
-  const summary = el("summary", null, "staff-heading", name, el("span", staffQualifications(person.qualifications), "staff-roles"), badges);
+  const summary = el("summary", null, "staff-heading", name, el("span", staffQualifications(person.qualifications, "資格未登録"), "staff-roles"), badges);
   const inner = el("div", null, "staff-inner");
   card.append(summary, inner);
   const mount = () => {
@@ -190,11 +193,80 @@ function staffProfile(person, manage, reload) {
   return profile;
 }
 
+function deviceGuideButton(person, manage) {
+  const label = person.staff_id === hc.user.staff_id ? "自分の端末を追加" : "この職員の端末を追加";
+  return el("button", label, "button", {type: "button", "aria-haspopup": "dialog",
+    onclick: () => showDeviceGuide(person, {manage})});
+}
+
+// The bookmark has no patient fragment or enrollment token. Credentials are only issued on the host Mac.
+function deviceBookmark() {
+  if (location.protocol !== "https:") return null;
+  const address = location.origin + "/";
+  const value = el("code", address, "", {dir: "ltr"});
+  const copy = el("button", "固定URLをコピー", "button", {type: "button"});
+  const message = el("p", "", "hc-quiet", {role: "status"});
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(address);
+      message.textContent = "固定URLをコピーしました。";
+    } catch {
+      message.textContent = "コピーできませんでした。上の固定URLを選んでコピーしてください。";
+    }
+    message.scrollIntoView({block: "nearest"});
+  };
+  return el("section", null, "device-bookmark", el("h3", "この事業所の固定URL"), value, copy, message);
+}
+
+function deviceCommand(command) {
+  // Keep each flag together without inserting non-breaking spaces into a command someone will paste.
+  return el("code", null, "device-command", command.split(" ").flatMap((word, i) => [i ? " " : "", el("span", word)]));
+}
+
+function deviceSteps(person, {personal = false, manage = false}) {
+  const steps = el("ol");
+  steps.append(el("li", personal ? "追加する端末で、配信元のMacと同じTailscaleアカウントに接続します。"
+    : "追加する端末で、本人のTailscaleアカウントに接続します。"));
+  if (personal) {
+    steps.append(el("li", "配信元のMacのターミナルで、ブラウザごとにコードを発行します。", "",
+      el("strong", "iPhoneでQRコードを読み取る"), deviceCommand("mcs setup remote-enroll --me --qr"),
+      el("strong", "別のMacで登録リンクを開く"), deviceCommand("mcs setup remote-enroll --me")));
+  } else if (manage && Number.isSafeInteger(person.staff_id) && person.staff_id > 0) {
+    steps.append(el("li", "管理者が配信元のMacで登録リンクを発行し、本人だけに渡します。", "",
+      deviceCommand(`mcs setup remote-enroll --staff-id ${person.staff_id}`)));
+  } else {
+    steps.append(el("li", "管理者に上の職員IDを伝え、追加するブラウザ用の登録リンクを受け取ります。"));
+  }
+  steps.append(el("li", "追加する端末で登録リンクを開きます。氏名は空欄のまま「登録して開く」を押してください。"));
+  return steps;
+}
+
+function showDeviceGuide(person, options) {
+  if (!hc.resident || !hc.user || !person) return;
+  const title = el("h2", "端末を追加する手順", "", {id: "device-guide-title", tabIndex: -1, autofocus: true});
+  const close = el("button", "閉じる", "button", {type: "button"});
+  const identity = el("p", staffRef(person)[1], "device-owner");
+  const steps = deviceSteps(person, options);
+  const head = el("div", null, "review-header device-head", title, close);
+  const instructions = el("div", null, "device-body", identity, steps,
+    el("p", "登録コードは30分以内に1回だけ使えます。今の端末でも引き続き使えます。", "hc-quiet"),
+    deviceBookmark());
+  const details = el("div", null, "review-details", {role: "region", "aria-label": "登録方法と固定URL"}, head, instructions);
+  const dialog = el("dialog", null, "action-review device-guide", {"aria-labelledby": title.id}, details);
+  close.onclick = () => dialog.close();
+  dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+  document.body.append(dialog);
+  dialog.showModal();
+  const observer = fitReview(details, head, instructions);
+  dialog.onclose = () => {observer.disconnect(); dialog.remove();};
+}
+
 function staffSessions(person, reload) {
   const end = recordActions("端末の管理", reload);
   const self = person.staff_id === hc.user.staff_id;
   const revoke = el("button", "全端末のサインアウトを確認", "button", {type: "button"});
-  end.controls.append(el("p", "紛失などでこの職員の全端末をサインアウトします。再度開くには端末ごとに新しい登録コードかリンクが必要です。"), revoke);
+  end.controls.append(deviceGuideButton(person, true),
+    el("p", "紛失などでこの職員の全端末をサインアウトします。再度開くには端末ごとに新しい登録コードかリンクが必要です。"), revoke);
   revoke.onclick = () => end.submit({op: "session.revoke_staff", body: {staff_id: person.staff_id, expected_version: person.version},
     review: {title: "この職員の全端末をサインアウトしますか", fields: [staffRef(person), ["Tailscale", person.tailscale_login],
       ["対象", self ? "このブラウザを含む全端末" : "この職員の全端末"]],
