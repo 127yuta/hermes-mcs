@@ -32,7 +32,8 @@ _STANDALONE_RESTART = ("hostを再起動（macOS: launchctl kickstart -k gui/$(i
                        "Linux: systemctl --user restart mcs-standalone.service）")
 
 _REASON_JA = {
-    "recovery_postcheck_failed": "復旧ツールが適用済みと記録した更新の事後検証に失敗しています。mcs_update.py status で状態を確認してください",
+    "recovery_postcheck_failed": ("更新の復旧後に行った動作確認に失敗しました",
+                                  "このMacで ~/.local/bin/mcs update status を確認。再適用せず、管理者に照会コードを伝えてください"),
     "run_lock_starved": ("収集が実行ロックを繰り返し取得できていません", "収集と同時に実行中の台帳処理を確認してください"),
     'attachment_ocr_acknowledged_gap': ('過去のOCR警報は受付済みですが、本文は未回収です',
         '原本の確認状況は未確認です。必要な情報は元の添付で確認してください'),
@@ -273,7 +274,7 @@ _AREA_JA = (("run_lock", "収集の開始"), ("semantic", "意味チェック（
             ("notification", "通知"), ("card_delivery", "通知"),
             ("collection_incomplete", "一部患者の記録取得"), ("disk_low", "保存"),
             ("ledger", "保存データ"), ("backup", "バックアップ"), ("access_log", "閲覧・操作記録"),
-            ("heartbeat", "外部死活監視"))
+            ("heartbeat", "外部死活監視"), ("recovery_postcheck", "更新後の動作確認"))
 
 
 def _jst(ts, *, with_year: bool = False) -> str:

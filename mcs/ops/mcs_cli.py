@@ -174,8 +174,9 @@ def main(argv: list[str] | None = None) -> int:
             update = _JapaneseParser(
                 prog="mcs update", description="更新する前に mcs update plan で変更内容を確認できます。")
             update.add_argument("phase", nargs="?", default="guide",
-                                choices=("guide", "plan", "apply", "rollback"), metavar="操作",
+                                choices=("guide", "status", "plan", "apply", "rollback"), metavar="操作",
                                 help="guide    対話形式の更新案内（既定）\n"
+                                     "status   現在の版と更新履歴をこのMacで確認（JSON出力）\n"
                                      "plan     変更せず更新内容を確認（JSON出力）\n"
                                      "apply    更新を実行\n"
                                      "rollback 元の版に戻す")
@@ -190,11 +191,11 @@ def main(argv: list[str] | None = None) -> int:
                 update.guidance_error("--to には公開版を指定してください（例: --to v1.0.23）")
             if opts.phase != "apply" and (opts.reinstall or opts.install_arg):
                 update.guidance_error("--reinstall と --install-arg は更新の実行（apply）でのみ使えます")
-            if opts.phase == "rollback":
-                if opts.to or opts.no_fetch:
-                    update.guidance_error("元の版に戻す操作（rollback）では --to と --no-fetch は指定できません")
-                os.execv(sys.executable, [sys.executable,
-                         str(REPO / "mcs/ops/mcs_update.py"), "rollback"])
+            if opts.phase in ("status", "rollback"):
+                if opts.to is not None or opts.no_fetch:
+                    update.guidance_error("status と rollback では --to と --no-fetch は指定できません")
+                os.execv(sys.executable, [sys.executable, str(REPO / "mcs/ops/mcs_update.py"), opts.phase])
+                return 1
             cmd = [sys.executable, str(REPO / "scripts/mcs_upgrade.py"),
                    "--repo", str(REPO)]
             if mcs_runtime.standalone(load_config()):
