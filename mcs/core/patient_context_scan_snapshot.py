@@ -103,10 +103,10 @@ def snapshot_units_complete(db, pid, source_key, snapshot):
                         meta["source_sig"], span, meta["contract"],
                         meta.get("provider") or meta.get("route_provider"), local_model, occurrence])):
                 continue
+            binding_sig = payload_hash(patient_context_artifacts.backend_binding(meta))
         except (TypeError, ValueError, KeyError, RecursionError, OverflowError):
             continue
         unit_key = meta["unit_key"]
-        binding_sig = payload_hash(patient_context_artifacts.backend_binding(meta))
         unit = units.setdefault(unit_key, {"binding": binding_sig,
                                            "span": span, "parts": parts, "shards": set(), "duplicate": False})
         if unit["span"] != span or unit["parts"] != parts or unit["binding"] != binding_sig:
@@ -143,24 +143,23 @@ def active_summary_artifact_ids(db, pid, source_key):
     if not rows:
         return set()
     complete = db.execute(
-        "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
+        "SELECT meta,content FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? END "
         "AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
-        "AND CASE WHEN json_valid(content) THEN json_extract(content,'$.complete')=1 ELSE 0 END",
+        "AND CASE WHEN json_valid(content) THEN json_type(content,'$.complete')='true' ELSE 0 END",
         (pid, source_key)).fetchall()
     complete_sigs = set()
-    for raw, in complete:
+    for raw, raw_content in complete:
         try:
-            meta = strict_json(raw)
+            meta, content = strict_json(raw), strict_json(raw_content)
+            if not isinstance(meta, dict) or not isinstance(content, dict) or content.get("complete") is not True:
+                continue
+            occurrence = meta.get("source_occurrence")
+            if valid_hash(meta.get("source_sig")) and isinstance(occurrence, dict):
+                complete_sigs.add((meta["source_sig"], payload_hash(occurrence)))
         except (TypeError, ValueError, RecursionError, OverflowError):
             return None
-        if not isinstance(meta, dict):
-            return None
-        if valid_hash(meta.get("source_sig")):
-            occurrence = meta.get("source_occurrence")
-            occurrence_sig = payload_hash(occurrence) if isinstance(occurrence, dict) else None
-            complete_sigs.add((meta["source_sig"], occurrence_sig))
     refs = set()
     for row in rows:
         if not reservation_may_hold_paid_work(db, row):

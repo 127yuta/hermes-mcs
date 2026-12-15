@@ -256,6 +256,20 @@ def test_llm_replacement_preserves_a_snapshot_referenced_row_while_its_scan_is_u
     assert stored is not None and json.loads(stored[0])["invalidated"] is True
 
 
+@pytest.mark.parametrize("content", ['{"complete":1}', '{"complete":1.0}', '{"complete":true,"complete":false}'])
+def test_invalid_completion_does_not_release_a_reserved_snapshot(source, content):
+    led, row = source
+    prior = add(led, row, version=inference.CURRENT_VERSION)
+    _scan_snapshot_reservation(led, row, prior, "a" * 64, kind=llm.KIND)
+    led.artifact_add("patient_context_scan_v1", content, project_id=row["project_id"], message_id=row["message_id"],
+                     meta={inference.VERSION_KEY: inference.CURRENT_VERSION,
+                           "source_key": row["message_id"], "source_sig": "a" * 64,
+                           "source_occurrence": _SCAN_OCCURRENCE})
+    assert llm._replace_current(led, row, '{"summary":"合成の再生成済み要約"}')
+    stored = led.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (prior,)).fetchone()
+    assert stored is not None and json.loads(stored[0])["invalidated"] is True
+
+
 @pytest.mark.parametrize("writer", ["llm", "rules"])
 def test_rule_replacement_deletes_the_row_once_that_scan_input_is_complete(source, monkeypatch, writer):
     led, row = source
