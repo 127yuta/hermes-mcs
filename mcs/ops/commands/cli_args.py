@@ -78,6 +78,11 @@ def terminal_text(text: str) -> str:
     return _fold_lines(text) if sys.stdout.isatty() else text
 
 
+def print_guidance(text: str) -> None:
+    """Print human-readable guidance using the current terminal width."""
+    print(terminal_text(text))
+
+
 def _fold_lines(output):
     # argparse still measures the usage synopsis and option labels itself.
     width = _columns()

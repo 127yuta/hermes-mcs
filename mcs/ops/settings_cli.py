@@ -3,15 +3,22 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 import uuid
 
 import config_edit
 import install_options_contract
 import mcs_util
-from cli_args import JapaneseArgumentParser
+from cli_args import JapaneseArgumentParser, print_guidance as _tell, terminal_value
 from mcs_config import remote_access, validate_config
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
+_MORNING_OPTIONS = {
+    "--digest-compact": "daily_digest.compact_with_periodic",
+    "--digest-skip-quiet": "daily_digest.skip_when_quiet",
+    "--morning-brief": "periodic_summary.morning_brief",
+    "--morning-brief-suppress-digest": "periodic_summary.morning_brief_suppress_digest",
+}
 _MISSING = object()
 # What the notification runtime does when a notify key is absent (it reads card_thread with `is True`).
 NOTIFY_ABSENT = {"interactive": "off", "preview_privacy": "full", "card_thread": False}
@@ -218,7 +225,7 @@ def _shown(item, key=None):
         text = json.dumps(value, ensure_ascii=False, sort_keys=True) if value else "なし"
     else:
         text = str(value)
-    return f"{text}（{SOURCE_LABELS[item['source']]}）"
+    return f"{terminal_value(text)}（{SOURCE_LABELS[item['source']]}）"
 
 
 def _cloud_runtime(current):
@@ -231,40 +238,62 @@ def _print_cloud(cloud, runtime, root):
     import cloud_policy
     import environment_diagnostics
     import provider_registry
-    print("外部AI（Anthropic・OpenAI）:")
+    _tell("外部AI（Anthropic・OpenAI）:")
     for key, item in cloud.items():
         if key not in ("decision", "config_errors"):
-            print(f"  {_CLOUD_LABELS.get(key, key)}: {_shown(item, key)}")
+            _tell(f"  {_CLOUD_LABELS.get(key, key)}: {_shown(item, key)}")
     provider = provider_registry.display_name(cloud["provider"]["value"], "外部AI")
     stops = cloud["decision"]["stops"]
-    print(f"  実際の動作: {cloud['decision']['mode']}")
+    _tell(f"  実際の動作: {cloud['decision']['mode']}")
     for stop in stops:
-        print("  " + environment_diagnostics.cloud_stop_message(stop, provider, root))
+        _tell("  " + environment_diagnostics.cloud_stop_message(stop, provider, root))
     blocking = cloud_policy.blocking_errors(cloud["config_errors"])
     if blocking:
-        print("  設定の誤り: " + ", ".join(blocking))
+        _tell("  設定の誤り: " + ", ".join(blocking))
     stop = runtime["stop"]
-    print("  実行時の停止: " + _STOP_TEXT.get(stop, f"送信を一時停止中（{stop}）"))
+    _tell("  実行時の停止: " + _STOP_TEXT.get(stop, f"送信を一時停止中（{stop}）"))
     mode = cloud["mode"]
     if len(stops) == 1 and stops[0].startswith("key:"):
         # the decision names the key alone, so a usable key is all that is missing
         target = mode["value"] if mode["source"] == "config" else "on"
-        print(f"  {provider}のキーを使えるようにすると {target} になります。")
+        _tell(f"  {provider}のキーを使えるようにすると {target} になります。")
     if mode["source"] == "default":
-        print("  案内: cloud_llm.mode が設定に書かれていないため、APIキーと施設の確認から決めています。"
+        _tell("  案内: cloud_llm.mode が設定に書かれていないため、APIキーと施設の確認から決めています。"
               "mode を明示するには mcs settings plan / apply の --set で書きます"
               "（止めたままにする例: --set 'cloud_llm.mode=\"off\"'）。")
 
 
 def _print_semantic(semantic, root):
     import external_transfer
-    print("意味チェック:")
-    print(f"  mode: {_shown(semantic['mode'])}")
-    print(f"  judge: {_shown(semantic.get('judge'))}")
+    _tell("意味チェック:")
+    _tell(f"  mode: {_shown(semantic['mode'])}")
+    _tell(f"  judge: {_shown(semantic.get('judge'))}")
     if semantic["config_errors"]:
-        print("  設定の誤り: " + ", ".join(semantic["config_errors"]))
+        _tell("  設定の誤り: " + ", ".join(semantic["config_errors"]))
     if semantic["held"]:
-        print("  " + external_transfer.hold_message("Jev", external_transfer.status(root)))
+        _tell("  " + external_transfer.hold_message("Jev", external_transfer.status(root)))
+
+
+def _screen_mode(remote):
+    return {"personal": "個人用・閲覧専用（配信元と同じTailscaleアカウント）",
+            "staff": "職員用・閲覧専用"}.get(remote.get("viewer"), "職員用（職員の権限に応じて編集可能）")
+
+
+def _print_screen(cfg, local):
+    """Describe the saved policy. Only the remote command actually probes the workspace."""
+    remote = remote_access(cfg)
+    _tell("ローカル常駐画面")
+    if remote:
+        method = "Tailscale専用IPのHTTPS" if remote.get("https_identity") else "Tailscale Serve"
+        _tell(f"  利用設定: {_screen_mode(remote)}")
+        _tell(f"  接続方法: {method}")
+        _tell("  固定URLの確認: mcs setup remote --url")
+    elif cfg.get("remote_access"):
+        _tell("  設定を読み取れません。mcs settings doctor で内容を確認してください。")
+    else:
+        _tell("  利用設定: なし")
+    selected = local["tailscale_capability"] == "selected"
+    _tell(f"  導入時のTailscaleの選択: {'あり' if selected else 'なし'}")
 
 
 def _print_list(cfg, as_json):
@@ -275,38 +304,39 @@ def _print_list(cfg, as_json):
         print(json.dumps({**current, "cloud_runtime": runtime}, ensure_ascii=False, indent=2,
                          sort_keys=True, default=_json_default))
         return
-    ntf = current["notification"]
-    print("通知:")
-    print(f"  カード通知: {ntf['card']}")
     import notify_sender
-    system_target = notify_sender.target(cfg, 'run_failed')
-    print(f"  患者通知の送信先: {ntf['patient_target'] or 'なし'}")
-    print(f"  運用通知の送信先: {system_target or 'なし'}")
-    print(f"  通知プレビュー: {ntf['preview_privacy']}")
-    print("  接続設定: " + ", ".join(f"{k}={v}" for k, v in ntf["scopes"].items()))
-    print(f"  朝の配信: {current['morning_delivery']}")
-    print("  daily_digest.compact_with_periodic: " + _shown(current["daily_digest"]["compact_with_periodic"]))
-    print("  daily_digest.skip_when_quiet: " + _shown(current["daily_digest"]["skip_when_quiet"]))
-    print("  periodic_summary.morning_brief: " + _shown(current["periodic_summary"]["morning_brief"]))
-    print("  periodic_summary.morning_brief_suppress_digest: "
-          + _shown(current["periodic_summary"]["morning_brief_suppress_digest"]))
-    print("  無効化は mcs settings plan --digest-compact off などの朝の配信オプションで確認し、apply で保存します。")
-    local = current["local_screen"]
-    print("ローカル常駐画面:")
-    print(f"  利用: {'on' if local['enabled'] else 'off'}")
-    print(f"  Tailscale capability: {local['tailscale_capability']}")
+    from notify_preview import preview_privacy
+    from setup_wizard import FEATURES, choice_label
+    ntf = current["notification"]
+    system_target = notify_sender.target(cfg, "run_failed")
+    _tell("通知")
+    _tell(f"  カード通知: {terminal_value(ntf['card'])}")
+    _tell(f"  患者通知の送信先: {terminal_value(ntf['patient_target'] or 'なし')}")
+    _tell(f"  運用通知の送信先: {terminal_value(system_target or 'なし')}")
+    _tell("  通知プレビュー: " + choice_label("notify.preview_privacy", preview_privacy(cfg)))
+    _tell("  カードの本文は変わりません。")
+    scopes = [name for name, status in ntf["scopes"].items() if status == "configured"]
+    _tell("  接続設定があるサービス: " + ("・".join(scopes) or "なし"))
+    _tell(f"  朝の配信: {current['morning_delivery']}")
+    for dotted in _MORNING_OPTIONS.values():
+        section, key = dotted.split(".")
+        label = FEATURES[dotted][0] if sys.stdout.isatty() else dotted
+        _tell(f"  {label}: {_shown(current[section][key])}")
+    _tell("  日次サマリーの重複整理をやめる場合の確認例")
+    _tell("    mcs settings plan --digest-compact off")
+    _print_screen(cfg, current["local_screen"])
     ai = current["local_ai"]
-    print("ローカルAI:")
-    print(f"  接続先: {_shown(ai['address'])}")
-    print(f"  モデル: {_shown(ai['model'])}")
-    print(f"  受付の共通管理(admission): {_shown(ai['admission'])}")
-    print(f"  ディスク残量の下限(MB): {_shown(ai['disk_guard_mb'])}")
-    print(f"  installer: {ai['installer']}")
-    print("OCR:")
-    print(f"  利用: {'on' if current['ocr']['enabled'] else 'off'} / engine: {current['ocr']['engine_capability']}")
+    _tell("ローカルAI:")
+    _tell(f"  接続先: {_shown(ai['address'])}")
+    _tell(f"  モデル: {_shown(ai['model'])}")
+    _tell(f"  受付の共通管理(admission): {_shown(ai['admission'])}")
+    _tell(f"  ディスク残量の下限(MB): {_shown(ai['disk_guard_mb'])}")
+    _tell(f"  installer: {ai['installer']}")
+    _tell("OCR:")
+    _tell(f"  利用: {'on' if current['ocr']['enabled'] else 'off'} / engine: {current['ocr']['engine_capability']}")
     _print_semantic(current["semantic"], root)
     _print_cloud(current["cloud"], runtime, root)
-    print("認証情報は内容を表示せず、登録の有無だけを確認しています。")
+    _tell("認証情報は内容を表示せず、登録の有無だけを確認しています。")
 
 
 def _on_off(value, name):
@@ -316,11 +346,12 @@ def _on_off(value, name):
     return result
 
 
-def _json_value(text):
+def _json_value(text, position):
     try:
         return json.loads(text)
     except (ValueError, RecursionError):
-        raise ValueError(f"--set の値はJSONです: {text[:80]}") from None
+        raise ValueError(f"{position}個目の --set の値をJSONで指定してください。"
+                         "文字列は二重引用符で囲み、KEY=JSON 全体を単一引用符で囲みます。") from None
 
 
 def _target(value):
@@ -412,7 +443,7 @@ def _validate(changes):
     import settings_ops
     error = settings_ops.validate_changes(changes)
     if error == "settings_key_forbidden":
-        raise ValueError(f"{settings_ops.forbidden_setting(changes)} は認証情報か実行方式の項目のため、"
+        raise ValueError(f"{terminal_value(settings_ops.forbidden_setting(changes))} は認証情報か実行方式の項目のため、"
                          "mcs settings では保存できません。値は表示・保存していません")
     if error:
         raise ValueError(error)
@@ -466,12 +497,8 @@ def collect_changes(args, cfg):
     if args.local_llm_admission is not None:
         changes["local_llm.admission"] = _on_off(args.local_llm_admission, "--local-llm-admission")
         effects.append("local_ai")
-    for attr, key, option in (
-            ("digest_compact", "daily_digest.compact_with_periodic", "--digest-compact"),
-            ("digest_skip_quiet", "daily_digest.skip_when_quiet", "--digest-skip-quiet"),
-            ("morning_brief", "periodic_summary.morning_brief", "--morning-brief"),
-            ("morning_brief_suppress_digest", "periodic_summary.morning_brief_suppress_digest",
-             "--morning-brief-suppress-digest")):
+    for option, key in _MORNING_OPTIONS.items():
+        attr = option.removeprefix("--").replace("-", "_")
         raw = getattr(args, attr, None)
         if raw is not None and _put(changes, cfg, key, _on_off(raw, option), True):
             effects.append("config")
@@ -480,13 +507,13 @@ def collect_changes(args, cfg):
                          "先に導入環境を切り替えてから設定してください")
     for transport in ("slack", "discord", "lineworks"):
         _scope_changes(cfg, changes, effects, transport, args)
-    for item in args.set or []:
+    for position, item in enumerate(args.set or [], start=1):
         key, sep, raw = item.partition("=")
         if not sep or not key:
             raise ValueError("--set は KEY=JSON の形式で指定してください")
         if key.count(".") > 1:
             raise ValueError("--set は SECTION.KEY までです。通知接続範囲は --slack-channel などの専用オプションを使ってください")
-        value = _json_value(raw)
+        value = _json_value(raw, position)
         _validate({key: value})
         if not _put(changes, cfg, key, value):
             continue
@@ -507,10 +534,26 @@ def _capability_notes(cfg, changes):
     notes = []
     caps = _capabilities(cfg)
     if changes.get("attachment_ocr.enabled") is True and caps["yomitoku"] != "selected":
-        notes.append("OCR engine はinstall capabilityとして未選択です。--with-yomitoku 相当の導入が必要です")
+        notes.append("導入時に --with-yomitoku が選択されていません。OCRの実行ファイルを確認してください。")
     if changes.get("local_llm.url") is not None and caps["local_ai"] == "disabled_by_installer":
         notes.append("ローカルAIサーバーはinstallerで省略されています。--no-llm を外す再導入計画が必要です")
     return notes
+
+
+def _screen_note(cfg, changes, enable):
+    if not enable:
+        return "このMacの常駐画面を停止すると、登録済みの全端末で固定URLが使えなくなります。"
+    import settings_ops
+    # Publication runs after the approved settings are saved. Reflect a viewer
+    # change from the same command using the ledger's ordering and deletion rules.
+    try:
+        trial = settings_ops.edit_copy(cfg, changes)
+    except (TypeError, ValueError, RecursionError):
+        return "常駐画面の利用範囲を確認できません。設定内容を確認してください。"
+    remote = remote_access(trial)
+    if trial.get("remote_access") and not remote:
+        return "常駐画面の設定に誤りがあります。利用範囲を確認できません。"
+    return f"常駐画面を有効にする設定: {_screen_mode(remote or {})}。固定URLの確認だけなら mcs setup remote --url を使います。"
 
 
 def _settings_snapshot():
@@ -536,8 +579,9 @@ def plan(args):
     if args.local_screen is not None:
         action = _on_off(args.local_screen, "--local-screen")
         effects.append("local_screen_on" if action else "local_screen_off")
+        notes.append(_screen_note(cfg, changes, action))
         if action and before["local_screen"]["tailscale_capability"] != "selected":
-            notes.append("Tailscaleはinstall capabilityとして未選択です。導入にはinstall.sh --with-tailscale 相当が必要です")
+            notes.append("導入時に --with-tailscale が選択されていません。このMacでTailscaleに接続できるか確認してください。")
     report = {
         "route": "apply" if changes or args.local_screen is not None else "noop",
         "changes": changes,
@@ -625,7 +669,7 @@ def _human_ok(args):
     if args.confirm_human is True and isinstance(args.reason, str) and args.reason.strip() \
             and len(args.reason) <= settings_ops.REASON_MAX:
         return True
-    print(f"設定の変更には --confirm-human と{settings_ops.REASON_MAX}字以内の --reason が必要です。"
+    _tell(f"設定の変更には --confirm-human と{settings_ops.REASON_MAX}字以内の --reason が必要です。"
           "先に mcs settings plan で内容を確認してください。")
     return False
 
@@ -641,30 +685,30 @@ def apply_settings(args):
     try:
         persistent, cfg, current_hash = _settings_snapshot()
     except config_edit.ConfigConflict as exc:
-        print("ほかの設定保存処理と競合したため変更していません。"
+        _tell("ほかの設定保存処理と競合したため変更していません。"
               f"少し待って再試行してください。理由={mcs_util.safe_error_code(exc)}")
         return 3
     except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable):
-        print("設定ファイルを読み取れないため変更していません。mcs doctor で確認してください。")
+        _tell("設定ファイルを読み取れないため変更していません。mcs doctor で確認してください。")
         return 1
     expected_hash = current_hash
     if getattr(args, "expected_config_hash", None) is not None:
         if not mcs_util.valid_hash(args.expected_config_hash):
-            print("--expected-config-hash は mcs settings plan が出した64桁の値を指定してください。")
+            _tell("--expected-config-hash は mcs settings plan が出した64桁の値を指定してください。")
             return 2
         if args.expected_config_hash != current_hash and not args.command_id:
-            print("planを確認した後に設定が変わったため適用していません。"
+            _tell("planを確認した後に設定が変わったため適用していません。"
                   "mcs settings plan を実行し直して内容を確認してください。")
             return 3
         expected_hash = args.expected_config_hash
     try:
         changes, effects = collect_changes(args, cfg)
     except ValueError as exc:
-        print(f"指定内容に誤りがあります: {exc}")
+        _tell(f"指定内容に誤りがあります: {exc}")
         return 2
     local_screen = None if args.local_screen is None else _on_off(args.local_screen, "--local-screen")
     if not changes and local_screen is None and not args.command_id:
-        print("変更はありません。")
+        _tell("変更はありません。")
         return 0
     if not _human_ok(args):
         return 2
@@ -678,7 +722,7 @@ def apply_settings(args):
             home / ".config/systemd/user" / service_contract.LINEWORKS_UNIT,
         )
         if not any(path.is_file() for path in service_files):
-            print("LINE WORKSアダプターの常駐設定がないため切替を保存していません。"
+            _tell("LINE WORKSアダプターの常駐設定がないため切替を保存していません。"
                   "lineworks_adapter service で常駐設定を登録してから再実行してください。")
             return 1
     command_id = args.command_id or str(uuid.uuid4())
@@ -693,28 +737,28 @@ def apply_settings(args):
     except config_edit.ConfigConflict as exc:
         reason = exc.args[0] if len(exc.args) == 1 else ""
         if reason in ("config_busy", "config_lock_changed"):
-            print("ほかの設定保存処理と競合したため変更を確定していません。"
+            _tell("ほかの設定保存処理と競合したため変更を確定していません。"
                   f"少し待って同じ command_id={command_id} で再試行してください。理由={mcs_util.safe_error_code(exc)}")
         else:
-            print("ほかの設定保存で設定が変わったため変更を確定していません。"
+            _tell("ほかの設定保存で設定が変わったため変更を確定していません。"
                   "mcs settings plan からやり直し、新しい command_id で適用してください。"
                   f"理由={mcs_util.safe_error_code(exc)}")
         return 3
     except ValueError as exc:
         if str(exc) == "settings_changed":
-            print("承認後に別の設定変更が入ったため、この承認内容は再開できません。"
+            _tell("承認後に別の設定変更が入ったため、この承認内容は再開できません。"
                   "mcs settings plan からやり直してください。")
             return 3
-        print("承認記録または設定保存を完了できなかったため変更を確定していません。"
+        _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
     except (OSError, RecursionError, mcs_util.ProviderSettingsUnreadable) as exc:
-        print("承認記録または設定保存を完了できなかったため変更を確定していません。"
+        _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
               f"command_id={command_id}、理由={mcs_util.safe_error_code(exc)}")
         return 1
     receipt_error = None
     if receipt is None:
-        print("ほかの設定保存処理が終わってから再試行してください。")
+        _tell("ほかの設定保存処理が終わってから再試行してください。")
         return 3
     if receipt is not None and receipt.get("outcome") != "applied":
         receipt_error = receipt.get("error")
@@ -734,42 +778,42 @@ def apply_settings(args):
                     "profile": scope.get("profile"), "channel_id": scope.get("channel_id")}}}
         else:
             if receipt_error == "settings_changed":
-                print("planを確認した後に設定が変わったため適用していません。"
+                _tell("planを確認した後に設定が変わったため適用していません。"
                       "mcs settings plan を実行し直して内容を確認してください。")
                 return 3
-            print("承認記録または設定保存を完了できなかったため変更を確定していません。"
+            _tell("承認記録または設定保存を完了できなかったため変更を確定していません。"
                   f"command_id={command_id}" + (f"、理由={receipt_error}" if receipt_error else ""))
             return 1
     saved = cfg
     if changes:
         saved, read_error = _read_config()
         if read_error:
-            print("承認記録は作成しましたが、保存後の設定を確認できません。"
+            _tell("承認記録は作成しましたが、保存後の設定を確認できません。"
                   f"同じ command_id={command_id} で再試行する前に mcs doctor を実行してください。")
             return 1
-        print("設定を保存しました。")
+        _tell("設定を保存しました。")
     if any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.")
            for key in effect_changes):
         if not sync_hermes_card_scope(saved, retry_previous or cfg):
-            print("設定は保存しましたが、Hermesのカード権限・接続範囲へ反映できませんでした。"
+            _tell("設定は保存しましたが、Hermesのカード権限・接続範囲へ反映できませんでした。"
                   "mcs setup init で接続設定を確認してください。")
             return 1
     if local_screen is not None:
         import mcs_setup
         rc = mcs_setup.main(["remote"] + (["--off"] if not local_screen else []))
         if rc:
-            print("ローカル常駐画面の切替は完了していません。表示された対処を確認してください。")
+            _tell("ローカル常駐画面の切替は完了していません。表示された対処を確認してください。")
             return rc
     if effect_changes:
         rc = sync_services()
         if rc:
-            print("設定は保存しましたが、常駐サービスへの反映を完了できませんでした。"
+            _tell("設定は保存しましたが、常駐サービスへの反映を完了できませんでした。"
                   "mcs setup services を再実行してください。")
             return rc
     if effect_changes and (any(effect in effects for effect in ("notification_worker", "notification_cards"))
                            or any(key in ("notify", "notify_target", "notify_system_target") or key.startswith("notify.") for key in effect_changes)):
         restart_connections(saved)
-    print("反映しました。mcs settings doctor で設定と稼働状態を確認してください。")
+    _tell("反映しました。設定は mcs settings doctor で、稼働状態は mcs doctor で確認してください。")
     return 0
 
 
@@ -794,9 +838,9 @@ def doctor(args):
     if card == "lineworks" and not current["credentials_present"]["lineworks"]:
         warnings.append("lineworks: 認証情報ファイルを確認できません。adapter initが必要な場合があります")
     if current["local_screen"]["enabled"] and current["local_screen"]["tailscale_capability"] != "selected":
-        problems.append("local_screen: 有効ですがTailscaleはinstall capabilityとして選択されていません")
+        problems.append("local_screen: 常駐画面の設定がありますが、導入時にTailscaleが選択されていません。mcs setup remote --url で接続先を確認してください")
     if current["ocr"]["enabled"] and current["ocr"]["engine_capability"] != "selected":
-        warnings.append("ocr: 有効ですがYomitokuはinstall capabilityとして選択されていません")
+        warnings.append("ocr: OCRが有効ですが、導入時にYomitokuが選択されていません")
     report = {"ok": not problems, "problems": problems, "warnings": warnings,
               "state": current}
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True, default=_json_default))
@@ -804,71 +848,94 @@ def doctor(args):
 
 
 def edit(args):
-    print("対話式の設定変更は現在、通知カード・通知先・ローカル常駐画面の基本項目に対応しています。")
-    print("詳細な変更は mcs settings plan / apply と --set KEY=JSON を使ってください。")
-    print("まず現在値を表示します。")
     cfg, error = _read_config()
     if error:
-        print("設定ファイルを読み取れません。mcs doctor で確認してください。")
+        _tell("設定ファイルを読み取れません。mcs doctor で確認してください。")
         return 1
+    _tell("現在の設定と変更手順を表示します。ここでは入力や保存は行いません。\n")
     _print_list(cfg, False)
-    print("\n次のコマンド例をAIエージェントまたは担当者へそのまま渡せます:")
-    print("  mcs settings plan --notify-card slack --notify-text slack:<チャンネルID> --local-screen on")
+    _tell("\n設定を変更する手順")
+    _tell("  1. mcs settings plan で変更内容を確認します。")
+    _tell("     例として、通知のプレビューから患者名と本文を省く場合")
+    _tell("     mcs settings plan --preview-privacy minimal")
+    _tell("  2. changes（変更内容）と effects（影響）、notes（注意点）を確認します。")
+    _tell("  3. 人が承認した場合だけ、同じ指定で mcs settings apply を使います。")
+    _tell("     --expected-config-hash に plan の値を指定し、--confirm-human と --reason を付けます。")
+    _tell("     詳細は mcs settings apply --help で確認できます。")
     return 0
 
 
 def _add_change_args(p):
-    p.add_argument("--notify-card", choices=CARD_CHOICES)
-    p.add_argument("--notify-text")
-    p.add_argument("--notify-system")
-    p.add_argument("--preview-privacy", choices=("full", "initial", "minimal"))
-    p.add_argument("--card-thread", choices=("on", "off"))
-    p.add_argument("--local-screen", choices=("on", "off"))
-    p.add_argument("--semantic-mode", choices=("auto", "off", "shadow", "assist", "enforce"))
-    p.add_argument("--ocr", choices=("on", "off"))
-    p.add_argument("--ocr-executable")
-    p.add_argument("--local-llm-url")
-    p.add_argument("--local-llm-model")
-    p.add_argument("--local-llm-admission", choices=("on", "off"))
-    p.add_argument("--digest-compact", choices=("on", "off"), help="まとめ配信利用時の日次サマリー重複整理")
-    p.add_argument("--digest-skip-quiet", choices=("on", "off"), help="静かな朝の日次サマリー省略")
-    p.add_argument("--morning-brief", choices=("on", "off"), help="朝のまとめ配信への要対応同梱")
-    p.add_argument("--morning-brief-suppress-digest", choices=("on", "off"), help="同梱成功日の単独日次サマリー抑止")
-    p.add_argument("--runtime-mode", choices=("hermes", "standalone"))
+    notice = p.add_argument_group("通知と常駐画面")
+    notice.add_argument("--notify-card", choices=CARD_CHOICES, help="操作ボタン付きのカードを送るサービス")
+    target = "slack:ID、discord:ID、lineworks:ID、local、off、none（設定を削除）"
+    notice.add_argument("--notify-text", metavar="TARGET", help="患者通知の送信先。" + target)
+    notice.add_argument("--notify-system", metavar="TARGET", help="運用通知の送信先。" + target)
+    notice.add_argument("--preview-privacy", choices=("full", "initial", "minimal"),
+                        help="full は氏名を表示。initial は患者名の各部分の先頭だけ表示し、本文中の氏名は残します。"
+                             "minimal は患者名と本文を省略。カード本文は変わりません")
+    notice.add_argument("--card-thread", choices=("on", "off"), help="詳細のスレッド表示を設定。Slackの投稿への返信は常にスレッドに表示")
+    notice.add_argument("--local-screen", choices=("on", "off"),
+                        help="常駐画面を有効化または停止。初回の on は職員の権限に応じて編集可能。"
+                             "固定URLの確認だけなら mcs setup remote --url")
+    from setup_wizard import FEATURES
+    daily = p.add_argument_group("朝の配信")
+    for option, key in _MORNING_OPTIONS.items():
+        daily.add_argument(option, choices=("on", "off"), help=FEATURES[key][1])
+    analysis = p.add_argument_group("解析と文字の読み取り")
+    analysis.add_argument("--semantic-mode", choices=("auto", "off", "shadow", "assist", "enforce"),
+                          help="意味チェックの方式。auto は明示した設定を削除")
+    analysis.add_argument("--ocr", choices=("on", "off"), help="添付から文字を読み取る")
+    analysis.add_argument("--ocr-executable", metavar="FILE", help="OCRの実行ファイル")
+    analysis.add_argument("--local-llm-url", metavar="URL", help="ローカルAIの接続先")
+    analysis.add_argument("--local-llm-model", metavar="NAME", help="ローカルAIのモデル")
+    analysis.add_argument("--local-llm-admission", choices=("on", "off"), help="ローカルAIへの依頼を一括で管理")
+    scope = p.add_argument_group("設定済みの通知先と操作できる人")
     for transport in ("slack", "discord", "lineworks"):
-        p.add_argument(f"--{transport}-channel")
-        p.add_argument(f"--{transport}-application")
-        p.add_argument(f"--{transport}-profile")
-        p.add_argument(f"--{transport}-users", help="操作を許可するユーザーID（カンマ区切り）")
-        p.add_argument(f"--{transport}-projects", help="対象project ID（カンマ区切り）")
-    p.add_argument("--slack-team")
-    p.add_argument("--discord-guild")
-    p.add_argument("--lineworks-team")
-    p.add_argument("--set", action="append", metavar="KEY=JSON")
+        scope.add_argument(f"--{transport}-channel", metavar="ID", help="通知先のチャンネルID")
+        scope.add_argument(f"--{transport}-application", metavar="ID", help="接続アプリのID")
+        scope.add_argument(f"--{transport}-profile", metavar="NAME", help="接続プロファイル")
+        scope.add_argument(f"--{transport}-users", metavar="IDS", help="操作を許可するユーザーID（カンマ区切り）")
+        scope.add_argument(f"--{transport}-projects", metavar="IDS", help="対象のMCS ID（数字をカンマ区切り）")
+    scope.add_argument("--slack-team", metavar="ID", help="SlackのワークスペースID")
+    scope.add_argument("--discord-guild", metavar="ID", help="DiscordのサーバーID")
+    scope.add_argument("--lineworks-team", metavar="ID", help="LINE WORKSのチームID")
+    other = p.add_argument_group("個別の設定と制限")
+    other.add_argument("--set", action="append", metavar="KEY=JSON",
+                       help="項目ごとに指定。null で削除。認証情報や実行方式の変更はできません")
+    other.add_argument("--runtime-mode", choices=("hermes", "standalone"),
+                       help="実行方式の変更には導入作業が必要です。このコマンドでは保存できません")
 
 
 def main(argv=None):
     ap = JapaneseArgumentParser(
         prog="mcs settings", description="運用設定を確認・変更します。現在の設定は mcs settings list で確認できます。\n"
-                                         "変更前に plan で内容を確認してください。対話形式で進めるには edit を使います。")
+                                         "変更手順は edit で表示します。plan で内容を確認し、承認後に apply で保存します。")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("list", help="現在の設定を表示します")
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--json", action="store_true", help="設定をJSONで表示します")
     p.set_defaults(fn=lambda args: _list_command(args))
-    p = sub.add_parser("doctor", help="設定と稼働状態の差分を診断します")
+    p = sub.add_parser("doctor", help="設定の誤り、認証情報の有無、導入時の選択をJSONで確認します")
     p.set_defaults(fn=doctor)
-    for name, fn, help_text in (("plan", plan, "変更せずに適用内容をJSONで確認します"),
+    for name, fn, help_text in (("plan", plan, "保存前に変更内容と影響をJSONで確認します"),
                                 ("apply", apply_settings, "確認済みの設定変更を保存し反映します")):
-        p = sub.add_parser(name, help=help_text)
-        _add_change_args(p)
-        p.add_argument("--confirm-human", action="store_true")
-        p.add_argument("--reason")
-        p.add_argument("--command-id")
-        p.add_argument("--actor", default="local-human")
-        if name == "apply":
-            p.add_argument("--expected-config-hash", help="mcs settings plan が出力した設定hash")
+        saving = name == "apply"
+        usage = "%(prog)s [変更する項目]" + (" --confirm-human --reason REASON [記録の指定]" if saving else "")
+        description = ("plan で確認した変更と同じ項目、値を指定します。人の承認と理由が必要です。" if saving else
+                       "設定を保存せず、変更内容と影響をJSONで表示します。\n"
+                       "例: mcs settings plan --preview-privacy minimal")
+        p = sub.add_parser(name, help=help_text, description=description, usage=usage)
         p.set_defaults(fn=fn)
-    p = sub.add_parser("edit", help="対話式の設定変更案内を表示します")
+        _add_change_args(p)
+        approval = p.add_argument_group("保存時の承認と記録" if saving else "保存時の指定（plan では使いません）")
+        approval.add_argument("--confirm-human", action="store_true", help="人が変更内容を承認したことを記録")
+        approval.add_argument("--reason", metavar="REASON", help="人が承認した理由（200字以内）")
+        approval.add_argument("--command-id", metavar="ID", help="同じ変更を再開するときに使う操作ID")
+        approval.add_argument("--actor", metavar="ACTOR", help="承認記録に残す実行者", default="local-human")
+        if saving:
+            approval.add_argument("--expected-config-hash", metavar="HASH",
+                                  help="plan が返す expected_config_hash。確認後に設定が変わったら保存を止めます")
+    p = sub.add_parser("edit", help="現在の設定と変更手順を表示します。保存はしません")
     p.set_defaults(fn=edit)
     args = ap.parse_args(argv)
     return args.fn(args)
@@ -877,7 +944,7 @@ def main(argv=None):
 def _list_command(args):
     cfg, error = _read_config()
     if error:
-        print("設定ファイルを読み取れません。mcs doctor で確認してください。")
+        _tell("設定ファイルを読み取れません。mcs doctor で確認してください。")
         return 1
     _print_list(cfg, args.json)
     return 0

@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 import re
 
-from cli_args import terminal_text, terminal_value
+from cli_args import print_guidance as _tell, terminal_text, terminal_value
 from mcs_config import positive_number_problem, transport_enabled
 from summary_schedule import configured_target as _summary_target
 
@@ -15,7 +15,7 @@ from summary_schedule import configured_target as _summary_target
 #   gate(cfg) hides keys whose feature is off — discord.* only exists
 #   when interactive delivery is on, digest knobs only when signals
 #   notify, semantic details only when a mode is enabled.
-# Every on/off item also has a FEATURE_NOTES entry: the one-line explanation
+# Every on/off item also has a FEATURES entry: the one-line explanation
 # shown above its question.
 UNSET = object()
 BACK = object()
@@ -556,10 +556,6 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     return None
 
 
-def _tell(text: str) -> None:
-    print(terminal_text(text))
-
-
 def _fmt(v) -> str:
     if type(v) is bool:
         return "オン" if v else "オフ"
@@ -639,7 +635,7 @@ _CHOICE_LABELS = {
 }
 
 
-def _choice_label(key: str, option: str) -> str:
+def choice_label(key: str, option: str) -> str:
     """The label for this item's option, else the label shared by every item."""
     return _CHOICE_LABELS.get(f"{key}={option}") or _CHOICE_LABELS.get(option, terminal_value(option))
 
@@ -682,7 +678,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     elif kind.startswith("choice:"):
         _tell(f"\n  {desc}")
         for number, option in enumerate(kind.split(":", 1)[1].split(","), 1):
-            label = _choice_label(key, option)
+            label = choice_label(key, option)
             suffix = "（現在の設定・Enter で保持）" if option == cur else (
                 f"（{default_label}・Enter で選択）" if cur is None and option == default
                 else f"（{default_label}）" if option == default else "")
@@ -967,7 +963,7 @@ def feature_summary(cfg: dict) -> list[str]:
         if value is None:
             return "未設定（その版の既定）"
         if kind.startswith("choice:"):
-            return _choice_label(key, value)
+            return choice_label(key, value)
         return "オン" if value is True else "オフ" if value is False else _fmt(value)
 
     lines = []
@@ -1047,7 +1043,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         _tell(f"  ボタン付き通知: {shown(interactive)} / 接続設定名 {shown(scope.get('profile'))}"
               f" / チャンネルID {shown(scope.get('channel_id'))}")
         from notify_preview import preview_privacy
-        privacy = _choice_label("notify.preview_privacy", preview_privacy(cfg))
+        privacy = choice_label("notify.preview_privacy", preview_privacy(cfg))
         _tell(f"  通知プレビュー: {privacy}。\n  カードの本文は変わりません。")
     else:
         _tell("  ボタン付き通知: 使いません（文章のみの通知）")
