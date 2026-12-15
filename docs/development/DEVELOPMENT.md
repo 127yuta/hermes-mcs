@@ -1373,7 +1373,7 @@ full mode では skip を一切認めず、`scope`の失敗・不明な mode・�
 
 `pytest-linux`は`tests/`・`integration/`全体を、`pytest-macos`は`tests/meta`・`tests/ops`を shard に分けて並列で実行します。
 CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で7 slice×2 shard＝14、docs で1 slice×2、
-`pytest-macos`は3 slice×3 shard＝9 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
+`pytest-macos`は2 slice×3 shard＝6 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
 全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と収集集合の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。

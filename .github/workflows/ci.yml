@@ -340,7 +340,7 @@ jobs:
     # script(1) and /usr/bin/perl timeouts are only exercised here (their
     # tests skip on Linux). meta/ and ops/ hold the installer, updater,
     # setup and service tests; -r fEs lists every skip so a macOS-only test
-    # that silently skipped is visible in the log. 3 slices x 3 shards = 9
+    # that silently skipped is visible in the log. 2 slices x 3 shards = 6
     # (hosted macOS runners have 3 vCPU), full mode only.
     needs: scope
     if: needs.scope.outputs.mode == 'full'
@@ -349,10 +349,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        slice: [1, 2]
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
-      MCS_CI_SLICES: "3"
+      MCS_CI_SLICES: "2"
       MCS_CI_PER_SLICE: "3"
       MCS_CI_SKIP_PERF: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
@@ -421,7 +421,7 @@ jobs:
         if: steps.gate.outputs.tests == 'ran'
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
-          MCS_CI_SLICES: "3"
+          MCS_CI_SLICES: "2"
           MCS_CI_PER_SLICE: "3"
         run: python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       - name: gate evidence

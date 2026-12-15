@@ -51,7 +51,7 @@ def test_every_lane_file_is_selected_by_exactly_one_shard(lane):
     files = _test_files(targets)
     nodeids = [f"{name}::test_{case}" for name in files for case in ("a", "b")]
     table, split = shards.load_durations(ROOT / f"ci/pytest_durations.{lane}.json")
-    for count in (1, 2, 3, 8, 9, 14, len(files) + 3):
+    for count in (1, 2, 3, 6, 8, 14, len(files) + 3):
         assignment, info = shards.plan(nodeids, count, table, split)
         assert set(assignment) == set(nodeids)
         assert set(assignment.values()) <= set(range(count))

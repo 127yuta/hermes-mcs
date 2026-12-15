@@ -391,7 +391,7 @@ def _ci_local_body(job):
     return RUNNER.read_text().split(f"job_{job.replace('-', '_')}() {{\n", 1)[1].split("\n}\n", 1)[0]
 
 
-@pytest.mark.parametrize("lane,slices,per_slice", [("linux", 7, 2), ("macos", 3, 3)])
+@pytest.mark.parametrize("lane,slices,per_slice", [("linux", 7, 2), ("macos", 2, 3)])
 def test_matrix_slices_and_shards_agree_everywhere(lane, slices, per_slice):
     jobs = _jobs()
     job, gate_job = f"pytest-{lane}", {"linux": "lint-test", "macos": "macos"}[lane]
