@@ -366,7 +366,8 @@ def _route_counts(db, cfg, settings, deadline):
                 item["basic_requests_estimate"] += 1
                 item["chunk_extra_requests_estimate"] += requests - 1
                 item["requests_estimate"] += requests
-    if policy.semantic_planned(cfg):
+    # semantic_planned names the contract; judge=local still sends nothing.
+    if policy.semantic_planned(cfg) and not policy.semantic_kept_local(cfg):
         scope, params = _source_scope(settings, "j")
         rows = db.execute(
             "SELECT j.project_id,j.message_id,length(m.body_text) AS body_length FROM fetch_jobs j "
@@ -721,7 +722,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
                     retained_observation = cloud_observation.unknown("observation_unavailable")
             if isinstance(retained_observation, dict) and retained_observation.get('state') == 'complete':
                 completed.append('retained_records')
-            return _incomplete_report(settings, key=key, error=error, interrupted=phase,
+            return _incomplete_report(settings, cfg=cfg, key=key, error=error, interrupted=phase,
                                       completed=completed, accounting=accounting,
                                       evidence_holds=evidence_holds, log=log,
                                       holds_wanted=evidence_holds_wanted,
@@ -767,7 +768,7 @@ def observe(cfg, *, root=None, days=14, since=None, project=None, evidence_holds
         **({"retained_records_observation": retained_observation} if retained_observation is not None else {}),
         "period_budget": period, "until": settings["until"],
         "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract"),
-        "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog"),
+        "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
         "days": days, "history_days_observed": len(counts),
         "new_posts": sum(row["posts"] for row in counts.values()),
         "daily_patient_context_requests_estimate": sum(row["patients"] for row in counts.values()) / days,
@@ -825,7 +826,7 @@ def _reader_failure_reason(error):
     return getattr(error, "kind", None) or "policy_unverified"
 
 
-def _incomplete_report(settings, *, key, error, interrupted, completed, accounting,
+def _incomplete_report(settings, *, cfg, key, error, interrupted, completed, accounting,
                        evidence_holds, log, holds_wanted, retained, days, period, reason, calibration, routes, counts):
     """Honest partial report once a bounded read is spent: verified sections keep their
     data, interrupted and untouched sections are named unknown, nothing is guessed."""
@@ -842,7 +843,7 @@ def _incomplete_report(settings, *, key, error, interrupted, completed, accounti
                   "unresolved_requests": None, "pricing_unverified": True},
               "period_budget": period if 'period_budget' in completed else None,
               "reextract_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "reextract"),
-              "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog"),
+              "semantic_backlog_blockers": cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg),
               "block_reason": reason if 'block_reason' in completed else None,
               "usage_calibration": ({key: str(value) if isinstance(value, Decimal) else value
                                      for key, value in calibration.items()}

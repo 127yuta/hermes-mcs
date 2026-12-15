@@ -293,6 +293,7 @@ def worker(parent, *, index=None, context_only=False):
                 _note_provider(provider_seen, settings)
                 extract_open = cloud_policy.reextract_planned(settings)
                 semantic_open = ("semantic_backlog" in settings["routes"]
+                                 and not cloud_policy.semantic_kept_local(cfg)
                                  and cloud_policy.route_open("semantic_backlog", settings))
                 routes_open = extract_open or semantic_open
                 if index is not None:

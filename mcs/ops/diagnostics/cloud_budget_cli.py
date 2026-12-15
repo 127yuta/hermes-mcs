@@ -11,8 +11,10 @@ import cloud_policy as policy
 import mcs_util
 
 
-def _backlog_setting_blockers(settings, route):
-    """Report settings-only blockers, without claiming accounting or key availability."""
+def _backlog_setting_blockers(settings, route, cfg=None):
+    """Report settings-only blockers, without claiming accounting or key availability.
+
+    ``cfg``, the whole config, names a semantic.judge=local that keeps semantic work local."""
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     if key in settings and settings[key] is None:
         return []  # explicitly stopped
@@ -22,7 +24,8 @@ def _backlog_setting_blockers(settings, route):
         ("route_missing", route not in settings["routes"]),
         # An omitted end is open by default, closed only without spending caps.
         ("window_ended" if key in settings else "spending_caps_missing", not window(settings)),
-        ("project_scope_empty", settings["project_ids"] == [])) if blocked]
+        ("project_scope_empty", settings["project_ids"] == []),
+        ("semantic_judge_local", route == "semantic_backlog" and policy.semantic_kept_local(cfg))) if blocked]
     reason = policy.setting_block_reason(settings)
     if reason:
         reasons.append(reason)
@@ -235,6 +238,6 @@ def budget_command(args):
                       **{key: policy.backlog_until(settings, key) for key in policy.BACKLOG_KEYS},
                       "provider_budgets": settings["provider_budgets"],
                       "reextract_backlog_blockers": _backlog_setting_blockers(blocker_settings, "reextract"),
-                      "semantic_backlog_blockers": _backlog_setting_blockers(blocker_settings, "semantic_backlog"),
+                      "semantic_backlog_blockers": _backlog_setting_blockers(blocker_settings, "semantic_backlog", cfg),
                       "saved": bool(changes), **_limit_audit(cfg, history)}, ensure_ascii=False))
     return 0

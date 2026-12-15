@@ -12,7 +12,8 @@
     "cloud-llm budget は項目がない終了日時を default と表示します。mcs settings は、費用上限がある場合は「期限なし（送信）」、ない場合は「送信しない（費用上限なし）」、null は「停止中」と表示します。セットアップの確認画面は mode=on・APIキー・semantic.judge を反映して送信の有無を表示します。",
     "既定で送信できる導入先が初めて --semantic-backlog-until none を実行すると、項目の追加として意味解析の契約の世代が1回変わり、承認の再照合が必要になる場合があります。",
     "cloud_policy.py・cloud_history_scope.py・semantic_transport.py は意味解析の候補指紋の対象です。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
-    "cloud-llm stop・resume の --confirm-human と reason、DB 復元後の自動停止、投稿の本文1つにつきクラウド再抽出1回の上限は変わりません。"
+    "cloud-llm stop・resume の --confirm-human と reason、DB 復元後の自動停止、投稿の本文1つにつきクラウド再抽出1回の上限は変わりません。",
+    "semantic.judge=local の間は、意味解析の未処理分のために保存済み投稿用のクラウドworkerを起動せず（患者コンテキストのworkerの枠も減らしません）、cloud-llm plan・estimate は意味解析の送信対象を数えず、semantic_backlog_blockers に semantic_judge_local と表示します。意味解析の契約の世代は変えません。"
   ],
   "refs": [
     "mcs/llm/cloud_policy.py",
@@ -23,6 +24,8 @@
     "mcs/ops/setup/setup_wizard.py",
     "mcs/semantic/semantic_transport.py",
     "mcs/ops/setup/config_edit.py",
-    "mcs/ops/settings_ops.py"
+    "mcs/ops/settings_ops.py",
+    "mcs/llm/cloud_backlog_pool.py",
+    "mcs/llm/cloud_backlog.py"
   ]
 }

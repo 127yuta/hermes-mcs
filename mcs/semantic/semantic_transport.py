@@ -274,8 +274,7 @@ def cloud_send_capabilities(cfg, *, settings=None) -> dict:
 
     ``semantic.judge=local`` keeps every semantic phase local, the summary stage included."""
     import cloud_policy
-    from semantic_policy import local_judge
-    if isinstance(cfg, dict) and local_judge(cfg.get("semantic")):
+    if cloud_policy.semantic_kept_local(cfg):
         return {"worker": False, "summary": False, "any": False}
     cfg_dict = settings if isinstance(settings, dict) else cfg if isinstance(cfg, dict) else {}
     worker = cloud_policy.route_open("semantic_backlog", cfg_dict)
