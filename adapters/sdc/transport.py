@@ -1,4 +1,5 @@
 """Send one bounded request to a locally approved HTTPS origin."""
+import http.client
 import re
 from email.utils import parsedate_to_datetime
 import signal
@@ -83,9 +84,11 @@ class Transport:
             if terminal_status is not None:
                 raise TransportError(terminal_status, 'SDC_REQUEST_DENIED') from None
             raise TransportError() from None
-        except (OSError, ValueError, RecursionError):
+        except (OSError, ValueError, RecursionError, http.client.HTTPException) as error:
             if terminal_status is not None:
                 raise TransportError(terminal_status, 'SDC_REQUEST_DENIED') from None
+            if isinstance(error, http.client.HTTPException):
+                raise TransportError() from None
             raise
         finally:
             if installed:
@@ -133,7 +136,8 @@ class Transport:
                 raise TransportError(403, 'SDC_REDIRECT_DENIED')
             try:
                 raw_response = response.read(16385)
-                if len(raw_response) > 16384 or time.monotonic() - started > _TIMEOUT_S:
+                if (len(raw_response) > 16384 or getattr(response, 'length', None)
+                        or time.monotonic() - started > _TIMEOUT_S):
                     raise ValueError
                 data = self._decode_response(path, raw_response, status)
                 if not isinstance(data, dict):

@@ -1,6 +1,7 @@
 """Synthetic restart transport boundaries; no live sockets or service operations."""
 import hashlib
 import hmac
+import http.client
 import io
 import json
 from pathlib import Path
@@ -104,7 +105,8 @@ def test_registration_read_error_is_one_dispatch_without_automatic_retry(status,
 
 @pytest.mark.parametrize('status', [400, 401, 403, 404, 405, 408, 409, 413, 415, 422, 429, 499])
 @pytest.mark.parametrize('body', [b'<html>synthetic private error</html>', b'x' * 16385,
-                                  b'[]', b'{"code":"A","code":"B"}', OSError('private error')])
+                                  b'[]', b'{"code":"A","code":"B"}', OSError('private error'),
+                                  http.client.IncompleteRead(b'synthetic')])
 def test_registration_refusal_survives_unusable_body(status, body):
     wire, calls = client()
     class Refusal(Response):
