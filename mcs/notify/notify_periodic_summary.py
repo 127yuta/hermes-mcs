@@ -140,16 +140,44 @@ def _deferred_ids(record) -> list[int]:
     return sorted(ids | _unsummarized_entry_ids(record))
 
 
-def _carryover_ids(db, latest) -> list[int]:
-    """The live carryover chain, plus waiting rows left behind by pre-carryover records.
+def _record_content_ids(record) -> set[int]:
+    """The posts represented in a record's visible content, reading records from before
+    ``content_ids`` existed through their listed entries."""
+    if not isinstance(record, dict):
+        return set()
+    ids = {mid for mid in (record.get("content_ids") if isinstance(record.get("content_ids"), list) else [])
+           if type(mid) is int and mid > 0}
+    entries = record.get("entries") if isinstance(record.get("entries"), list) else []
+    ids.update(entry.get("message_id") for entry in entries
+               if isinstance(entry, dict) and type(entry.get("message_id")) is int and entry.get("message_id") > 0)
+    return ids
 
-    A record with ``deferred`` is authoritative: every unresolved post was copied into it.
-    Before that key existed, a waiting post appeared only in the one record that first reported it,
-    so the upgrade scan reads the waiting entries of the earlier records once.
-    """
-    if isinstance(latest, dict) and "deferred" in latest:
-        return _deferred_ids(latest)
+
+def _missed_delivery_content_ids(db) -> set[int]:
+    """The visible and still-pending posts of the consecutive terminal-undelivered records
+    at the end of the artifact chain. Their original window may be too old to be scanned again."""
     ids = set()
+    rows = db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 100",
+        (KIND,)).fetchall()
+    for row in rows:
+        record = mcs_queries.loads_dict(row["content"])
+        if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
+            continue
+        if not _terminal_delivery_miss(db, row["artifact_id"], record):
+            break
+        ids.update(_record_content_ids(record))
+        ids.update(_deferred_ids(record))
+    return ids
+
+
+def _carryover_ids(db, latest) -> list[int]:
+    """The live extraction-pending chain, waiting rows left behind by pre-carryover records,
+    and visible content whose terminal-undelivered record may fall outside the next time window."""
+    ids = _missed_delivery_content_ids(db)
+    if isinstance(latest, dict) and "deferred" in latest:
+        return sorted(ids | set(_deferred_ids(latest)))
+    legacy = set()
     for row in db.execute("SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id", (KIND,)):
         record = mcs_queries.loads_dict(row["content"])
         entries = record.get("entries") if isinstance(record, dict) else None
@@ -158,10 +186,10 @@ def _carryover_ids(db, latest) -> list[int]:
             if type(mid) is not int or mid <= 0:
                 continue
             if entry.get("section") == "unsummarized":
-                ids.add(mid)
+                legacy.add(mid)
             else:
-                ids.discard(mid)
-    return sorted(ids)
+                legacy.discard(mid)
+    return sorted(ids | legacy)
 
 
 def _merge_rows(*groups) -> list:
@@ -249,7 +277,7 @@ def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) ->
     # before the send leaves the counts as well as the entries (text_without_archived)
     record = {"since": since, "until": now, "total": 0, **dict.fromkeys(COUNTED, 0),
               "own": own_names[0] if own_names else None, "entries": [], "project_counts": {},
-              "deferred": []}
+              "deferred": [], "content_ids": []}
 
     def count(row, bucket):
         record[bucket] += 1
@@ -257,6 +285,7 @@ def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) ->
         room[bucket] += 1
 
     pending = []
+    content_ids = set()
     for row in rows:
         if not (row["body_text"] or "").strip():
             # an empty fetched body is an attachment-only post (attachments are not read here);
@@ -264,6 +293,7 @@ def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) ->
             bucket = "attachment_only" if row["body_state"] == "full" else "unfetched"
             if wanted(bucket):
                 count(row, bucket)
+                content_ids.add(row["message_id"])
             continue
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not isinstance(facts, dict):
@@ -278,13 +308,16 @@ def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) ->
         if section == "other":
             if wanted("other"):
                 count(row, "other")
+                content_ids.add(row["message_id"])
             continue
         if not wanted(section):
             continue
         entry = {"section": section, "project_id": row["project_id"], "message_id": row["message_id"],
                  "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary}
         record["entries"].append(entry)
+        content_ids.add(row["message_id"])
     record["deferred"] = sorted(set(pending))
+    record["content_ids"] = sorted(content_ids)
     record["total"] = len(record["entries"]) + sum(record[key] for key in COUNTED)
     return record
 
@@ -466,6 +499,13 @@ def _uncertain_delivery_hold(event) -> bool:
         "send_outcome_unknown", "restore_text_unverified")
 
 
+def _terminal_delivery_miss(db, artifact_id: int, record) -> bool:
+    """Whether the record's chat copy ended before any part could have been delivered."""
+    event = _delivery_event(db, artifact_id, record.get("slot") if isinstance(record, dict) else None)
+    return (event is not None and event["state"] == "failed" and event["next_try"] is None
+            and not _has_sent_progress(event) and not _uncertain_delivery_hold(event))
+
+
 def _reported_until(db):
     """Start of the next reporting window, carrying forward consecutive summaries
     quarantined before any part of their chat copy could have been delivered."""
@@ -480,10 +520,7 @@ def _reported_until(db):
             continue
         if not isinstance(record, dict) or type(record.get("until")) not in (int, float):
             continue
-        event = _delivery_event(db, row["artifact_id"], record.get("slot"))
-        terminal_miss = (event is not None and event["state"] == "failed" and event["next_try"] is None
-                         and not _has_sent_progress(event) and not _uncertain_delivery_hold(event))
-        if terminal_miss:
+        if _terminal_delivery_miss(db, row["artifact_id"], record):
             since = record.get("since")
             if type(since) in (int, float) and 0 < since < record["until"]:
                 carried_since = since if carried_since is None else min(carried_since, since)

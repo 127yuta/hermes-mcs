@@ -535,6 +535,34 @@ def test_a_summary_proven_undelivered_is_carried_into_the_next_window(led):
     assert "新着 2件" in text and "一度伝えた内容" in text and "新しい内容" in text
 
 
+def test_a_carried_post_resolved_in_a_proven_undelivered_summary_is_carried_by_id(led):
+    """A carried post can be older than the failed record's window; its first readable summary
+    must still reach the next chat copy, whether it is listed or only counted."""
+    _patient(led)
+    _post(led, 100, T - 1200)
+    _post(led, 101, T - 1100)
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    assert _records(led)[-1]["deferred"] == [100, 101]
+
+    _llm_extract(led, 100, {"summary": "遅れた薬の確認", "meds": [{"name": "合成薬A"}]})
+    _llm_extract(led, 101, {"summary": "世間話"})
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 13, 1)) == 1
+    second = _records(led)[-1]
+    assert second["deferred"] == [] and second["content_ids"] == [100, 101]
+    assert second["other"] == 1 and [e["message_id"] for e in second["entries"]] == [100]
+    second_event = _events(led)[-1]["event_id"]
+    led.db.execute("UPDATE notify_outbox SET state='failed',next_try=NULL WHERE event_id=?", (second_event,))
+    led.db.commit()
+
+    _post(led, 102, T + 1800, facts={"summary": "新しい薬の確認", "meds": [{"name": "合成薬B"}]})
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 14, 1)) == 1
+    third = _records(led)[-1]
+    assert third["content_ids"] == [100, 101, 102]
+    assert third["other"] == 1 and [e["message_id"] for e in third["entries"]] == [100, 102]
+    text = _text(led)
+    assert "遅れた薬の確認" in text and "新しい薬の確認" in text and "その他 1" in text
+
+
 def test_retrying_or_partly_sent_summaries_are_not_carried_forward(led):
     _patient(led)
     facts = {"summary": "一度伝えた内容", "meds": [{"name": "合成薬A"}]}
