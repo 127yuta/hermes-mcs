@@ -1295,64 +1295,90 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     return out
 
 
-# Bounded automatic retry of exhausted semantic jobs (owner request
-# 2026-09-30). Bounded three ways so a permanently broken input cannot
-# burn the Jev budget: at most REVIVE_MAX jobs per pass, each
-# job at most REVIVE_PER_INPUT times for the same input
-# generation, and only after REVIVE_COOLDOWN_S since it failed.
+# Bounded automatic retry of exhausted semantic and extract_qc jobs (owner
+# requests 2026-09-30 and 2026-12-16). Bounded three ways so a permanently
+# broken input cannot burn the Jev or local-model budget: at most REVIVE_MAX
+# jobs of each kind per pass, each job at most REVIVE_PER_INPUT times for the
+# same input generation, and only after REVIVE_COOLDOWN_S since it failed.
+# A job at the cap gets exactly one more revival when the execution
+# generation (model, registry, interpretation policy) changed since its last
+# revival: the same input under different execution is a new chance.
 # Each revival grants exactly one more attempt (manual_attempt_limit =
 # attempts + 1); an input change still resets everything as before.
 REVIVE_MAX = 20
 REVIVE_PER_INPUT = CLOUD_MAX_RETRIES
 REVIVE_COOLDOWN_S = 6 * 3600
+# payload key: the execution generation of the job's latest revival
+REVIVE_EXECUTION_KEY = "auto_retry_execution"
 
 
 def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
-    """Give exhausted 'failed' semantic jobs one more bounded attempt.
+    """Give exhausted 'failed' semantic/QC jobs one more bounded attempt.
 
-    Oldest failures first. The job keeps its generation and accumulated
-    attempts; ``auto_retry`` counts revivals of the current input so the
-    per-input cap survives restarts, and ``retry_command_id`` fences a
-    worker that captured the pre-revival payload (same mechanism as the
-    human retry command). A revived job is pending again, so its failure
-    ``reason_code`` is cleared; the next outcome writes its own."""
+    Oldest failures first. With ``cfg`` only the kinds the drain runs
+    (``drain_kinds``) are revived; without it, semantic jobs only. The job
+    keeps its generation and accumulated attempts; ``auto_retry`` counts
+    revivals of the current input so the per-input cap survives restarts,
+    and ``retry_command_id`` fences a worker that captured the pre-revival
+    payload (same mechanism as the human retry command). A revived job is
+    pending again, so its failure ``reason_code`` is cleared; the next
+    outcome writes its own."""
     now = time.time() if now is None else now
     out = {"revived": 0, "skipped_cap": 0}
+    kinds, execution = (JOB_KIND,), None
     if cfg is not None:
         scfg, errors = runtime_config(cfg)
-        if errors or not primary_verdicts_consumed(scfg):
+        kinds = () if errors else drain_kinds(scfg)
+        if errors or JOB_KIND not in kinds:
             out["skipped_no_result_reader"] = not errors
             out["skipped_config_invalid"] = bool(errors)
+        if not kinds:
             return out
+        execution = runtime.execution_generation(scfg)
+    for kind in kinds:
+        _revive_kind(ledger, kind, now, execution, out)
+    return out
+
+
+def _revive_kind(ledger, kind, now, execution, out) -> None:
+    """Revive up to REVIVE_MAX failed jobs of one kind (see revive_failed)."""
     # capped jobs are excluded BEFORE the LIMIT — selecting them first
     # let a capped prefix starve every eligible job behind it
     capped = ("(CASE WHEN json_valid(payload) AND "
               "json_type(payload,'$.auto_retry')='integer' "
               "THEN json_extract(payload,'$.auto_retry') ELSE 0 END)")
+    # a capped job whose last revival ran under another execution generation
+    # (or under none recorded) is due one more revival
+    renewed = ("(? IS NOT NULL AND (CASE WHEN json_valid(payload) THEN "
+               f"json_extract(payload,'$.{REVIVE_EXECUTION_KEY}') END) IS NOT ?)")
     where = ("WHERE kind=? AND state='failed' AND updated_at<=? "
              "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' AND ")
     rows = ledger.db.execute(
         "SELECT job_id,attempts,payload,updated_at FROM fetch_jobs " + where
-        + capped + "<? ORDER BY updated_at LIMIT ?",
-        (JOB_KIND, now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT,
+        + "(" + capped + "<? OR " + renewed + ") ORDER BY updated_at LIMIT ?",
+        (kind, now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT, execution, execution,
          REVIVE_MAX * 4)).fetchall()
-    out["skipped_cap"] = ledger.db.execute(
-        "SELECT COUNT(*) FROM fetch_jobs " + where + capped + ">=?",
-        (JOB_KIND, now - REVIVE_COOLDOWN_S,
-         REVIVE_PER_INPUT)).fetchone()[0]
+    out["skipped_cap"] += ledger.db.execute(
+        "SELECT COUNT(*) FROM fetch_jobs " + where + capped + ">=? AND NOT " + renewed,
+        (kind, now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT, execution,
+         execution)).fetchone()[0]
+    revived = 0
     for row in rows:
-        if out["revived"] >= REVIVE_MAX:
+        if revived >= REVIVE_MAX:
             break
         pl = loads_dict(row["payload"] or "{}")
         if pl is None:
             continue
         n = pl.get("auto_retry")
         n = n if type(n) is int and n >= 0 else 0
-        if n >= REVIVE_PER_INPUT:
+        if n >= REVIVE_PER_INPUT and (execution is None
+                                      or pl.get(REVIVE_EXECUTION_KEY) == execution):
             out["skipped_cap"] += 1
             continue
         attempts = int(row["attempts"] or 0)
         pl["auto_retry"] = n + 1
+        if execution is not None:
+            pl[REVIVE_EXECUTION_KEY] = execution
         pl["manual_attempt_limit"] = max(
             attempts + 1, runtime.attempt_limit(pl))
         pl["retry_command_id"] = f"auto-{int(now)}-{row['job_id']}"
@@ -1364,8 +1390,8 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
                 (json.dumps(pl, ensure_ascii=False, sort_keys=True),
                  now, now, row["job_id"], row["attempts"], row["payload"],
                  row["updated_at"])).rowcount
-        out["revived"] += changed
-    return out
+        revived += changed
+    out["revived"] += revived
 
 
 def main() -> int:

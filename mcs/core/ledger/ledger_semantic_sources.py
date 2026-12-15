@@ -562,6 +562,7 @@ class LedgerSemanticSourcesMixin:
                     pl.pop("manual_attempt_limit", None)
                     pl.pop("retry_command_id", None)
                     pl.pop("auto_retry", None)
+                    pl.pop("auto_retry_execution", None)
                     state = "pending"
                 else:
                     from semantic_runtime import attempt_limit
