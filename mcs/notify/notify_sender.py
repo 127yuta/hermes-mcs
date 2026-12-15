@@ -268,6 +268,17 @@ _HERMES_PRE_SEND_PREFIXES = (
 
 _PLATFORM_NOT_CONFIGURED_RE = re.compile(r"Platform '[^']+' is not configured\.")
 _SLACK_API_ERROR_RE = re.compile(r"Slack API error: ([a-z0-9_]{2,54})")
+# Slack documents these post-target/auth/rate errors as rejections of the
+# request. Keep transient server-side and unknown future errors uncertain.
+_SLACK_API_NOT_SENT = frozenset({
+    "access_denied", "accesslimited", "account_inactive", "app_access_restricted",
+    "cannot_reply_to_message", "channel_not_found", "ekm_access_denied",
+    "invalid_auth", "is_archived", "missing_scope", "no_permission", "not_authed",
+    "not_in_channel", "rate_limited", "ratelimited", "restricted_action",
+    "restricted_action_non_threadable_channel", "restricted_action_read_only_channel",
+    "restricted_action_thread_locked", "restricted_action_thread_only_channel",
+    "team_access_not_granted", "team_not_found", "token_expired", "token_revoked",
+})
 _SLACK_TOKEN_NOT_CONFIGURED_RE = re.compile(
     r"Slack send failed: [A-Z0-9_]*TOKEN not configured")
 
@@ -277,7 +288,7 @@ def _hermes_error(payload: dict | None) -> str:
     return error if isinstance(error, str) else ""
 
 
-def _hermes_pre_send_code(payload: dict | None) -> str | None:
+def _hermes_pre_send_code(payload: dict | None, *, text_only: bool) -> str | None:
     """Stable code when Hermes proved the send never reached a platform post."""
     error = _hermes_error(payload)
     if not error:
@@ -289,6 +300,10 @@ def _hermes_pre_send_code(payload: dict | None) -> str | None:
         return "hermes_interrupted"
     if error == "Send failed: name '_run_async' is not defined":
         return "hermes_async_runner_missing"
+    if text_only:
+        match = _SLACK_API_ERROR_RE.fullmatch(error)
+        if match and match[1] in _SLACK_API_NOT_SENT:
+            return "slack_api_" + match[1]
     if _SLACK_TOKEN_NOT_CONFIGURED_RE.fullmatch(error):
         return "slack_bot_token_not_configured"
     if _PLATFORM_NOT_CONFIGURED_RE.match(error):
@@ -399,7 +414,7 @@ def send(argv: list[str], content: str,
         # Hermes's JSON envelope can nevertheless prove selected failures
         # never reached a platform post; only those become SendFailed.
         payload = None if direct else _json_object(r.stdout)
-        code = _hermes_pre_send_code(payload)
+        code = _hermes_pre_send_code(payload, text_only=not files)
         if code is not None:
             exc = SendFailed(detail or "send not accepted")
             exc.code = code

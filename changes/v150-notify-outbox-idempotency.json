@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "通知登録の再実行で重複通知が増えないように修正",
+  "summary": "収集や更新処理の途中で通知登録が完了したか分からず同じ処理をやり直した場合でも、同じ通知intentを再利用するため、Slackに同じ通知が二重に登録されにくくなります。通常の通知条件、送信内容、再送条件は変わりません。",
+  "upgrade": "通知workerと通知を登録する処理を新しいコードへ切り替えてください。利用者の追加操作は不要です。初回起動時に既存の通知登録へ冪等キーを補完します。",
+  "details": [
+    "通知outboxの冪等キーを1か所の共有契約で管理し、新着投稿通知・更新通知の再実行では既存の通知intentを再利用します。",
+    "冪等キーと通知intentは同じデータベーストランザクションで登録され、処理が途中で失敗した場合は両方とも取り消されます。"
+  ],
+  "refs": [
+    "mcs/core/notify_outbox_contract.py",
+    "mcs/core/ledger/ledger_outbox.py",
+    "mcs/core/ledger/ledger_capture.py",
+    "mcs/core/ledger_migrations.py",
+    "mcs/notify/notify_flush.py",
+    "mcs/ops/update/update_lifecycle_context.py"
+  ]
+}

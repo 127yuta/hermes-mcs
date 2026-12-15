@@ -340,6 +340,7 @@ def test_deep_source_progress_preserves_degraded_send_hold(
             semantic_send_gate.semantic_gate(db.db, event, payload, notify_flush._config(), in_progress=in_progress)
         assert list(db.db.iterdump()) == before
         with db.db:
+            db.db.execute("DELETE FROM notification_outbox_idempotency WHERE event_id=?", (payload["src_event_id"],))
             db.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (payload["src_event_id"],))
         error = semantic_send_gate.FreezeSend if in_progress else semantic_send_gate.StaleSend
         with pytest.raises(error, match="src_event_ineligible"):
