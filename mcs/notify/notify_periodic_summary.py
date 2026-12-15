@@ -554,22 +554,15 @@ def text_without_archived(db, payload, archived) -> str | None:
 
 def morning_brief_committed(db, day) -> bool:
     """Whether today's brief artifact and its pending/accepted outbox row were committed."""
-    rows = db.execute("SELECT artifact_id, content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC",
-                      (KIND,)).fetchall()
-    for row in rows:
-        try:
-            record = json.loads(row["content"])
-        except (ValueError, TypeError):
+    for row in mcs_queries.iter_artifacts(db, KIND, descending=True):
+        record = mcs_queries.loads_dict(row["content"])
+        if not record or record.get("morning_brief_day") != day:
             continue
-        if not isinstance(record, dict) or record.get("morning_brief_day") != day:
-            continue
-        events = db.execute("SELECT payload FROM notify_outbox WHERE kind=? AND state IN ('pending','accepted')",
-                            (KIND,)).fetchall()
-        for event in events:
-            try:
-                payload = json.loads(event["payload"])
-            except (ValueError, TypeError):
-                continue
-            if isinstance(payload, dict) and payload.get("record_id") == row["artifact_id"]:
+        for event in db.execute(
+                "SELECT payload FROM notify_outbox WHERE kind=? AND state IN ('pending','accepted') "
+                "ORDER BY event_id DESC", (KIND,)):
+            payload = mcs_queries.loads_dict(event["payload"])
+            record_id = payload.get("record_id") if payload else None
+            if type(record_id) is int and record_id == row["artifact_id"]:
                 return True
     return False
