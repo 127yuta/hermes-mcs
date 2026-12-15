@@ -1,4 +1,5 @@
 """監視・支援の個別配布を本人確認付きで取り込み、登録後の受領を照合する。"""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -28,15 +29,24 @@ class _Cancelled(Exception):
     pass
 
 
-def add_arguments(parser):
+def add_arguments(parser, *, operation=None):
     """Add exclusive provision actions to the existing connection entry."""
+    setup = operation in (None, "connect")
+    inquiry = operation in (None, "connection")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument('--prepare-provision-root', action='store_true', help='新しい私有領域を準備し、Console発行用のroot IDを保存する')
-    group.add_argument('--import-provision', type=Path, metavar='FILE', help='Consoleから受け取った公開bundleを取り込む')
-    group.add_argument('--provision-ack', choices=('monitor', 'support', 'restart', 'auto'), metavar='PROFILE', help='R1登録後に対象profileの配布受領を中央へ照合・送信する')
-    group.add_argument('--provision-status', choices=('monitor', 'support', 'restart', 'auto'), metavar='PROFILE', help='対象profileの配布状態を中央へ照会する')
-    parser.add_argument('--confirm-human', action='store_true', help='この配布操作、または connect / rotate-key / disconnect の資格情報変更を本人が確認した')
-    parser.add_argument('--reason', help='配布操作・資格情報変更の記録用理由（秘密を含まない半角文字、128文字以内）')
+    group.add_argument("--prepare-provision-root", action="store_true",
+                       help="新しい保存先を準備し、管理画面で使う領域IDを保存する" if setup else argparse.SUPPRESS)
+    group.add_argument("--import-provision", type=Path, metavar="FILE",
+                       help="管理画面から受け取った公開設定ファイルを取り込む" if setup else argparse.SUPPRESS)
+    profiles = ("monitor", "support", "restart", "auto")
+    group.add_argument("--provision-ack", choices=profiles, metavar="PROFILE",
+                       help="監視登録後に配布の受領を中央へ送信する" if inquiry else argparse.SUPPRESS)
+    group.add_argument("--provision-status", choices=profiles, metavar="PROFILE",
+                       help="中央に配布状態を照会する。PROFILE は " + " / ".join(profiles)
+                       if inquiry else argparse.SUPPRESS)
+    parser.add_argument("--confirm-human", action="store_true",
+                        help="本人が保存・受領または認証情報の変更を確認したときに --reason と併せて指定する")
+    parser.add_argument("--reason", help="記録用の理由（秘密や個人情報を含めず、半角英数字や記号で1〜128文字）")
 
 
 def requested(args):
@@ -52,16 +62,16 @@ def validate_arguments(parser, args):
     if not requested(args):
         if (args.confirm_human or args.reason is not None) and (
                 args.command not in ('connect', 'rotate-key', 'disconnect') or not _reason_ok(args)):
-            parser.error('--confirm-human / --reason は配布操作か connect / rotate-key / disconnect の資格情報変更と一緒に、'
+            parser.guidance_error('--confirm-human / --reason は配布操作か connect / rotate-key / disconnect の資格情報変更と一緒に、'
                          '秘密を含まない半角の理由で指定してください')
         return
     command = 'connect' if args.prepare_provision_root or args.import_provision else 'connection'
     if args.command != command or (args.customer and not args.import_provision) or args.state_root is None:
-        parser.error('配布操作は対応する connect / connection と --state-root で指定し、--customer は import 後の登録だけに指定してください')
+        parser.guidance_error('配布操作は対応する connect / connection と --state-root で指定し、--customer は import 後の登録だけに指定してください')
     if not args.provision_status and not _reason_ok(args):
-        parser.error('保存・受領操作には --confirm-human と秘密を含まない半角の --reason が必要です')
+        parser.guidance_error('保存・受領操作には --confirm-human と秘密を含まない半角の --reason が必要です')
     if args.provision_status and (args.confirm_human or args.reason is not None):
-        parser.error('状態照会は新しい同意を作りません。--confirm-human / --reason は指定しないでください')
+        parser.guidance_error('状態照会は新しい同意を作りません。--confirm-human / --reason は指定しないでください')
 
 
 def _read_bundle(path):

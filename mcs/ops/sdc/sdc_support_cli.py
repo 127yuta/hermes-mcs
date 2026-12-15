@@ -1,6 +1,7 @@
 """遠隔支援の内容確認・本人同意登録・ローカル停止を前景で行います。"""
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import argparse
 import json
 from pathlib import Path
 import signal
@@ -155,24 +156,31 @@ def _confirm_restart(stage, value, endpoint):
         return False
 
 
-class _SupportParser(JapaneseArgumentParser):
-    def error(self, message):
-        # Untrusted positional values/flags can contain secrets; discard parser detail.
-        self.print_usage(sys.stderr)
-        self.exit(2, '引数が正しくありません。mcs support --helpで確認してください。\n')
-
-
 def main(argv=None, *, provider=None, restart_provision=None):
-    ap = _SupportParser(prog='mcs support', description=__doc__)
-    ap.add_argument('command', choices=('connect', 'status', 'stop', 'run', 'watch', 'plan-restart', 'consent-restart'))
-    ap.add_argument('case_id', nargs='?', help='本人確認済みcase UUID（connect/plan-restart）またはoperation UUID（consent-restart）')
-    ap.add_argument('--interval', type=int, choices=(30, 60), default=None, help='watchの待機中poll間隔（秒、既定60。完了時間の保証ではありません）')
+    ap = JapaneseArgumentParser(
+        prog="mcs support", usage="mcs support 操作 [ID] [オプション]",
+        description="遠隔支援の状態と同意を管理します。\n"
+                    "status   このMacの支援状態を確認\n"
+                    "connect  案件の内容を確認し、本人の同意を登録\n"
+                    "run      同意済みの診断を1回照会\n"
+                    "watch    同意期限内で最長300秒間、診断を照会\n"
+                    "stop     このMacの新規支援受付を停止（通常の状態監視は継続）\n\n"
+                    "サービスの再起動には個別の同意が必要です。\n"
+                    "plan-restart     再起動の準備。確認後に稼働情報を送信\n"
+                    "consent-restart  対象の操作に限り再起動を許可")
+    ap.error_title = "引数が正しくありません。"
+    ap.add_argument("command", choices=("connect", "status", "stop", "run", "watch", "plan-restart", "consent-restart"),
+                    help=argparse.SUPPRESS)
+    ap.add_argument("case_id", nargs="?", metavar="ID",
+                    help="connect と plan-restart は本人確認済みの案件ID、consent-restart は操作ID（いずれもUUID）")
+    ap.add_argument("--interval", type=int, choices=(30, 60), default=None,
+                    help="watch の照会間隔（秒、既定60）。診断の完了時刻は保証しません")
     ap.add_argument('--state-root', help='承認済みのローカル監視領域')
     args = ap.parse_args(argv)
     if (args.command in ('connect', 'plan-restart', 'consent-restart')) != (args.case_id is not None):
-        ap.error('connect/plan-restart/consent-restartにはUUIDを1つ指定します')
+        ap.guidance_error('IDを1つ指定するのは connect、plan-restart、consent-restart のときだけです。')
     if args.interval is not None and args.command != 'watch':
-        ap.error('intervalはwatchでのみ指定できます')
+        ap.guidance_error('--interval を指定できるのは mcs support watch のときだけです。')
     try:
         cfg = None
         if args.state_root:

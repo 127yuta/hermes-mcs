@@ -608,7 +608,7 @@ def enroll_command(args) -> int:
             return 1
     except (OSError, sqlite3.Error, RuntimeError):
         # RuntimeError: homecare_store refuses a file that is not its ledger.
-        print("台帳を開けませんでした。mcs_setup.py check で確認してください。")
+        print("台帳を開けませんでした。mcs setup check で確認してください。")
         return 1
     finally:
         if db is not None:
@@ -648,17 +648,26 @@ def add_parser(sub, services) -> None:
     action.add_argument("--url", action="store_true", help="公開範囲と常駐画面を確認し、固定URLを表示します")
     action.add_argument("--off", action="store_true", help="遠隔接続をやめ、常駐サーバーを止めます")
     p.set_defaults(fn=lambda args: command(args, services=services))
-    e = sub.add_parser("remote-enroll",
-                       help="常駐画面で職員が使う登録リンク（単回・30分）を発行します")
+    e = sub.add_parser(
+        "remote-enroll", help="職員の初回登録や端末の追加に使うリンクを発行します",
+        description="同じ職員で複数の端末を使うときは、端末のブラウザごとに発行します。\n"
+                    "登録リンクは30分以内に1回だけ使えます。リンクやコードの共有は避けてください。\n\n"
+                    "個人用の閲覧画面に端末を追加する例\n"
+                    "  mcs setup remote-enroll --me --qr\n"
+                    "    iPhoneでQRコードを読み取ります。\n"
+                    "  mcs setup remote-enroll --me\n"
+                    "    ほかのMacでリンクを開きます。\n"
+                    "    2台目から氏名欄は空欄で進めます。\n\n"
+                    "職員ごとに管理する画面では、同じ職員のIDを --staff-id に指定します。")
     group = e.add_mutually_exclusive_group(required=True)
     group.add_argument("--me", action="store_true",
-                       help="このMacと同じTailscaleアカウントの端末を登録します。2台目以降も同じ職員で使えます")
+                       help="個人用。このMacと同じTailscaleアカウントで登録")
     group.add_argument("--first-admin", action="store_true",
-                       help="職員がまだいない台帳で最初の管理者を登録するリンクを発行します")
-    group.add_argument("--staff-id", type=int, help="登録済み職員へログイン用のリンクを発行します")
+                       help="職員がいない台帳で最初の管理者を登録")
+    group.add_argument("--staff-id", type=int, help="登録済みの職員にログイン用のリンクを発行")
     display = e.add_mutually_exclusive_group()
     display.add_argument("--open", dest="open_here", action="store_true",
-                         help="--me の登録リンクを出力せず、このMacのブラウザで開きます")
+                         help="--me のリンクを表示せず、このMacで開く")
     display.add_argument("--qr", action="store_true",
-                         help="--me の登録リンクを出力せず、このMacでiPhone用のQRコードを表示します")
+                         help="--me のリンクを表示せず、iPhone用のQRを表示")
     e.set_defaults(fn=enroll_command)
