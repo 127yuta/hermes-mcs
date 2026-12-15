@@ -34,7 +34,6 @@ GATEWAY_URL = "http://127.0.0.1:3149/call"
 TOKEN_PATH = Path.home() / ".local/state/tinyfish-free/local-token"
 STATE_DIR = Path(HOME) / "data" / "drug-info"
 MENU = "https://shinryohoshu.mhlw.go.jp/shinryohoshu/downloadMenu/"
-MENU_DOMAIN = "shinryohoshu.mhlw.go.jp"
 PMDA = "pmda.go.jp"
 MINDS = "minds.jcqhc.or.jp"
 INSERT_URL = re.compile(r"https://www\.pmda\.go\.jp/PmdaSearch/iyakuDetail/ResultDataSetPDF/[0-9A-Za-z_]+")

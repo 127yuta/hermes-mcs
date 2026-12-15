@@ -34,8 +34,6 @@ REQUEST_STATUSES = {
     "cancelled": "取り消し",
 }
 
-FORBIDDEN_TERMS = ("未対応", "見ていない", "放置")
-
 
 def payload():
     """The browser-visible vocabulary as plain JSON-compatible mappings."""
