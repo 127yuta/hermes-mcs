@@ -1495,7 +1495,7 @@ python mcs/extract/eval/extract_bench.py report /tmp/bench_v1.json /tmp/bench_v2
 - `max_drop`: 最初の報告からの許容低下幅。`min_support` を指定すると、基準の分母がそれより小さい項目は判定せず「判定対象外」として表示します。`minimums` に名前を挙げた項目は分母にかかわらず判定します。
 - `maximums.false_assertion`: 誤断定（forbid 違反）の件数の上限。
 
-`overall` は項目の tp・fp・fn を合算した値です。内訳（`patient_context.<分類>` など）、`med_<属性>`、投稿ごとに1件の `urgency`・`reply`（誤りが fp と fn の両方に数えられる）、`allergies`（`patient_context` の言及と同じ事実を主体・時制の軸で採点し直す）は合算しないので、必要なら項目名で指定します。値は報告の `fields` と同じく小数3桁に丸めて比べます。分母が0の値や報告にない項目は未測定として不合格にします。閾値ファイルが壊れているとき、資料や採点範囲が報告と違うとき、`max_drop` があるのに報告が1つだけのときは終了コード2です。
+`overall` は項目の tp・fp・fn を合算した値です。内訳（`patient_context.<分類>` など）と `med_<属性>`、投稿ごとに1件の `urgency`・`reply`、`allergies` は合算しないので、必要なら項目名で指定します。`urgency`・`reply` は誤りが fp と fn の両方に数えられ、`allergies` は `patient_context` の言及と同じ事実を主体・時制の軸で採点し直すためです。値は報告の `fields` と同じく小数3桁に丸めて比べます。分母が0の値や報告にない項目は未測定として不合格にします。閾値ファイルが壊れているとき、資料や採点範囲が報告と違うとき、`max_drop` があるのに報告が1つだけのときは終了コード2です。
 
 CI ではローカルLLMを動かせないため、LLM 抽出の品質を閾値で確かめていません。通常のテストが確かめるのは、合成の報告に対する閾値の判定と、`evaluation/extract_thresholds_gen11_safety_history.json` の形式（資料の sha256 と採点範囲が基準値と合うこと）です。基準値の採点結果は既存のテストが件数で固定しています。
 
