@@ -146,9 +146,16 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
     if not isinstance(cfg, dict):
         return []
     import chat_destination
+    import mcs_runtime
     expected, patient_bearing = chat_destination.configured_channels(cfg, "slack")
     if not expected:
         return []
+    notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    card_channels = (
+        {ch for (tr, ch) in chat_destination.route_identities(notify) if tr == "slack"}
+        if notify.get("interactive") == "slack" else set()
+    )
+    standalone = mcs_runtime.mode(cfg) == "standalone"
     path = os.path.join(home, "data", "slack_state", "channel_kinds.json")
     try:
         record = read_json_nofollow(path, 65536)
@@ -178,7 +185,10 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
             else:
                 out.append(f"{target} は公開チャンネルです。非公開チャンネルへ移してください")
         elif kind == "external_shared":
-            out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除し、gateway を再起動してください")
+            if channel in card_channels or (standalone and channel in patient_bearing):
+                out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除し、gateway を再起動してください")
+            else:
+                out.append(f"{target} は外部共有チャンネルです（テキスト通知は自動では保留されません）。Slack Connect / 外部共有を解除するか非公開チャンネルへ移し、gateway を再起動してください")
         elif kind == "unverified":
             out.append(f"{target} の種別を確認できていません（Slackへの照会に失敗）。問題なしとは判断できません。gateway の再起動後に再確認してください")
         else:

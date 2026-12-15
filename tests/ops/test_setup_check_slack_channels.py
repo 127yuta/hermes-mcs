@@ -33,10 +33,24 @@ def test_setup_warning_distinguishes_public_unverified_external_private_and_miss
     text = "\n".join(warnings)
     assert "公開チャンネルで、患者情報を送っています" in text
     assert "Slackへの照会に失敗" in text
-    assert "外部共有チャンネルのため送信を保留中" in text
+    assert "外部共有チャンネルです（テキスト通知は自動では保留されません）" in text
     assert "gateway を再起動" in text
     assert "C0CARDS00" not in text
     assert all("患者名" not in warning and "本文" not in warning for warning in warnings)
+
+
+def test_setup_warning_reports_hold_only_for_card_or_standalone_patient_channels(tmp_path):
+    cfg = _cfg()
+    _write(tmp_path, {"C0PUBLIC00": "private", "C0SYSTEM00": "private",
+                      "C0SUMMARY": "private", "C0CARDS00": "external_shared"})
+    warnings = setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path)
+    assert any("C0CARDS00" in w and "送信を保留中" in w for w in warnings)
+
+    text_only = {"notify_target": "slack:C0EXTTEXT", "notify": {"interactive": "off"}}
+    _write(tmp_path, {"C0EXTTEXT": "external_shared"})
+    text_warnings = setup_check_warnings._slack_channel_warnings(text_only, home=tmp_path)
+    assert any("C0EXTTEXT" in w and "テキスト通知は自動では保留されません" in w for w in text_warnings)
+    assert all("送信を保留中" not in w for w in text_warnings)
 
 
 def test_setup_warning_missing_or_stale_record_never_means_ok(tmp_path):
