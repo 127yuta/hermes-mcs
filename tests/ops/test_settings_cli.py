@@ -117,7 +117,10 @@ def test_set_null_on_a_backlog_end_saves_a_stop_instead_of_reopening_the_default
     assert settings_cli.apply_settings(_args(set=[f"{key}=null"])) == 0    # missing key: null is recorded
     saved = json.loads(conf.read_text())
     assert name in saved[section] and saved[section][name] is None
-    assert settings_cli.apply_settings(_args(set=[f'{key}="2999-01-01T00:00:00+09:00"'])) == 0
+    # A dated end is valid only under spending caps; a period budget provides them.
+    assert settings_cli.apply_settings(_args(set=[
+        'cloud_llm.window_start="2026-11-01T00:00:00+09:00"', "cloud_llm.window_budget_usd=60",
+        f'{key}="2999-01-01T00:00:00+09:00"'])) == 0
     assert settings_cli.apply_settings(_args(set=[f"{key}=null"])) == 0
     assert json.loads(conf.read_text())[section][name] is None
     assert settings_ops.edit_copy({section: {name: "2999-01-01T00:00:00+09:00"}}, {key: None}) \
