@@ -69,7 +69,7 @@ async function api(kind, values = {}) {
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。"), {code: data.error});
   if (!data.snapshot) return data;
-  if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error("スナップショットが更新されました。「更新」で読み直してください。");
+  if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
   snapshotNote();
@@ -136,47 +136,51 @@ function snapshotEditing() {
   return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
     .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
 }
-async function reloadMcsSnapshotData() {
-  const project = state.project;
-  await loadPatients(false, {autoSelect: false});
-  if (!project || state.project !== project) return;
-  await Promise.all([loadPatientContext(state.project), loadSideStatus(), loadCounts()]);
-  loadMain();
+// Do not tear down the reader's position, keyboard focus, selection or an open
+// decision. The small generation check can still run without requesting any rows.
+function readingSnapshot() {
+  if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .stamp-picker details[open], [data-keep-snapshot]")) return true;
+  if (globalThis.getSelection?.()?.isCollapsed === false) return true;
+  const active = document.activeElement;
+  if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
+  const panel = scroller();
+  if (hc.mode !== "patients" || hc.patientView !== "mcs") return panel.scrollTop > 2;
+  if (!state.project || state.query || state.panel || $("message-search").value || $("patients").scrollTop > 2) return true;
+  return panel.scrollHeight - panel.clientHeight - panel.scrollTop > 2;
 }
-async function reloadSnapshotData() {
-  if (typeof hc !== "undefined") {
-    if (hc.mode === "today") return showToday();
-    if (hc.mode === "summary" && typeof showSummaries === "function") return showSummaries();
-    if (hc.mode !== "patients" || hc.patientView !== "mcs") return;  // ledger-backed places do not change with the MCS generation
-  }
-  return reloadMcsSnapshotData();
+function pendingSnapshot(latest) {
+  pendingSnapshotGeneration = latest;
+  $("snapshot-update").hidden = !latest;
+  $("refresh-label").hidden = Boolean(latest);
+  $("refresh").title = latest ? "新しい内容があります。更新して読み直す" : "公開済みの内容を読み直す";
+}
+// Use a single generation for the whole screen. Reuse the normal entry point so
+// identity, access checks, and the rows under a heading cannot age independently.
+function usePendingSnapshot() {
+  if (!pendingSnapshotGeneration) return;
+  state.generation = pendingSnapshotGeneration.generation_id;
+  state.snapshotAt = pendingSnapshotGeneration.generated_at;
+  pendingSnapshot(null);
+  snapshotNote();
 }
 async function checkSnapshotGeneration() {
   if (generationCheckBusy || document.hidden || !state.generation) return;
   generationCheckBusy = true;
+  const initial = state.generation, screen = hc.view;
   try {
-    const latest = pendingSnapshotGeneration || await generationProbe();
-    if (!latest || latest.generation_id === state.generation) return;
-    if (snapshotEditing()) {
-      pendingSnapshotGeneration = latest;
-      $("snapshot-update").hidden = false;
-      return;
+    const latest = await generationProbe();
+    if (state.generation !== initial) return;
+    if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
+    pendingSnapshot(latest);
+    if (document.hidden || screen !== hc.view || readingSnapshot()) return;
+    if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
+    else if (hc.mode === "patients" && hc.patientView === "mcs") {
+      await setScreen("patients", {view: "mcs", project: state.project});
     }
-    const previous = state.generation;
-    state.generation = latest.generation_id;
-    try {
-      await reloadSnapshotData();
-      pendingSnapshotGeneration = null;
-      state.snapshotAt = latest.generated_at;
-      $("snapshot-update").hidden = true;
-      snapshotNote();
-    } catch (error) {
-      state.generation = previous;
-      pendingSnapshotGeneration = latest;
-      $("snapshot-update").hidden = false;
-    }
+    // A ledger-backed screen stays put. The next full navigation can take the update.
   } catch {
-    // A probe failure must not replace the open data or create patient reads; the next tick tries again.
+    // A failed probe cannot replace open data. The next tick uses the current ETag.
   } finally {generationCheckBusy = false;}
 }
 const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
@@ -247,7 +251,8 @@ function patientList() {
     count.setAttribute("aria-label", count.title);
     button.append(label, count);
     button.onclick = () => {
-      selectPatient(patient);
+      if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
+      else selectPatient(patient);
       $("patient-name").focus({preventScroll: true});
     };
     $("patients").append(button);

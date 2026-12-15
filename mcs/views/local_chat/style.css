@@ -271,12 +271,13 @@ body:not([data-list-kind="mcs"]) .patient-filters { display: none; }
 .page-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 0 var(--gutter) 10px; background: var(--bg); border-bottom: 1px solid var(--line); }
 body:not([data-view="mcs"]) .page-sub:not(:has(#patient-chips:not(:empty), .heading-actions:not(:empty))) { padding-bottom: 0; }
 .heading-actions { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
-.snapshot-time, .snapshot-update { font-size: var(--fs-xs); color: var(--muted); }
+.snapshot-time { font-size: var(--fs-xs); color: var(--muted); }
 .snapshot-time { margin-left: auto; }
 #patient-chips:not(:empty) { display: contents; }
 body[data-view="mcs"] .page-sub { max-height: 22dvh; overflow-y: auto; }
 #show-context { display: none; }
-.snapshot-time.stale, .snapshot-update { color: var(--warn-ink); }
+.snapshot-time.stale { color: var(--warn-ink); }
+#refresh:has(#snapshot-update:not([hidden])) { color: var(--warn-ink); border-color: currentColor; }
 body:not([data-view="mcs"]) .mcs-only { display: none !important; }
 body:is([data-patient-sheet="false"], [data-list-kind="none"]) .patients-toggle { display: none; }
 

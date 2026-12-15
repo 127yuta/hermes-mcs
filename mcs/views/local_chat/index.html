@@ -90,14 +90,13 @@
         <span id="patient-id" class="patient-id"></span>
       </div>
       <span id="patient-meta" class="page-meta"></span>
-      <button id="refresh" class="button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>更新</button>
+      <button id="refresh" class="button" type="button" title="公開済みの内容を読み直す"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span aria-live="polite"><span id="refresh-label">更新</span><span id="snapshot-update" hidden>更新あり</span></span></button>
     </header>
     <div id="page-sub" class="page-sub">
       <div id="heading-actions" class="heading-actions"></div>
       <span id="read-only" class="chip chip-muted mcs-only">閲覧専用</span>
       <span id="patient-chips" class="chips"></span>
       <span id="snapshot-time" class="snapshot-time mcs-only">記録の時点を確認しています…</span>
-      <span id="snapshot-update" class="snapshot-update mcs-only" hidden>新しい内容があります</span>
     </div>
     <div id="error" class="error" role="alert" hidden></div>
     <section id="patient-context" class="patient-context mcs-only" aria-label="患者コンテキスト"></section>

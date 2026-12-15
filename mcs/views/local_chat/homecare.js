@@ -4126,7 +4126,8 @@ async function showPatientsScreen(options = {}) {
     return;
   }
   if (hc.patientView === "mcs") {
-    shell.heading("患者を選んでください");
+    if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
+    else shell.heading("患者を選んでください");
     ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
     $("timeline").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
@@ -4149,6 +4150,7 @@ async function showPatientsScreen(options = {}) {
 }
 function setScreen(key, options = {}) {
   const resolved = screenRequest(key, options);
+  usePendingSnapshot();
   key = resolved.screen; options = resolved.options;
   const definition = resolved.definition || hcScreens.definition(key);
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it

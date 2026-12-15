@@ -479,6 +479,28 @@ async function checkDisplayGaps() {
   await run("api")("timeline");
   assert.match(byId("snapshot-time").textContent, /スナップショット .* JST · 10分前/);
   assert.match(byId("snapshot-note").textContent, /（10分前）時点[\s\S]*すべて取得できたかは確認できていません[\s\S]*synthetic_new_warning/);
+  // Never replace a detail under the reader. A pending generation must not
+  // mask a second replacement, or trigger any patient read from the timer.
+  let probes = 0;
+  sandbox.fetch = async (url, init) => {
+    assert.equal(url, "api/generation");
+    assert.equal(init.headers["If-None-Match"], '"g"');
+    const generation_id = "next" + ++probes;
+    return {ok: true, json: async () => ({generation_id, generated_at: 1797000000})};
+  };
+  byId("detail").classList.add("open");
+  await run("checkSnapshotGeneration()");
+  assert.equal(byId("snapshot-update").hidden, false);
+  assert.equal(byId("refresh-label").hidden, true);
+  assert.equal(run("state.generation"), "g");
+  await run("checkSnapshotGeneration()");
+  assert.equal(probes, 2);
+  assert.equal(run("state.generation"), "g");
+  byId("detail").classList.remove("open");
+  run("usePendingSnapshot()");
+  assert.equal(run("state.generation"), "next2");
+  assert.equal(byId("snapshot-update").hidden, true);
+  assert.equal(byId("refresh-label").hidden, false);
   sandbox.fetch = () => new Promise(() => {});
   // F4: a context item opens the full record at its group, by keyboard or touch.
   run("state.project = 101");

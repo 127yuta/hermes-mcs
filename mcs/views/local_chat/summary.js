@@ -169,6 +169,7 @@ async function showSummaries() {
   const buttons = new Map();
   let cursor = null, picked = null;
   const draw = focus => {
+    if (focus || picked !== records[0] || view.filter || view.by !== "section") layout.dataset.keepSnapshot = "1";
     pane.replaceChildren(...summaryPane(picked, view, picked === records[0], draw));
     if (focus) pane.querySelector(focus)?.focus();
   };
@@ -214,7 +215,7 @@ async function showSummaries() {
     if (first && records.length) pick(records[0]);
     if (held) (buttons.get(data.items[0]) || (cursor ? more : buttons.get(picked)))?.focus();
   }
-  more.onclick = load;
+  more.onclick = () => {layout.dataset.keepSnapshot = "1"; return load();};
   await load();
 }
 hcScreens.register("summary", {label: "まとめ配信", order: 45, show: () => showSummaries(), available: () => Boolean(hc.summary), listKind: "none"});
