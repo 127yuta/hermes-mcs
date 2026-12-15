@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "個人用HTTPSの固定URLから、自分の端末で訪問台帳を編集できます",
+  "summary": "`mcs setup remote --tailnet-https` で設定した個人用の画面は、閲覧専用ではなくなりました。このMacと同じTailscaleアカウントの端末から、通常の常駐画面と同じく職員の権限に応じて訪問記録の閲覧・編集、スタンプの送信、依頼の作成・変更ができます。転送方式の `--my-devices` と `--read-only` の画面は閲覧専用のままです。",
+  "upgrade": "すでに `--tailnet-https` を設定している導入先は、更新後に常駐画面が再起動すると編集できる画面に変わります。設定の変更は不要です。閲覧専用のまま使う場合は、`mcs setup remote --off` で止めてから、転送方式の `mcs setup remote --my-devices` で設定し直してください（Unixソケットへの転送に対応した環境だけ）。通知・収集・既読化・モデル・既定値は変わりません。",
+  "details": [
+    "書込みには、接続ごとの本人のTailscaleアカウントの照合、設定時に固定したログインとの一致、このブラウザの職員セッション、Originの一致、CSRFトークンをすべて求めます。",
+    "常駐画面の起動引数に、台帳とコマンドの書込み経路（cmd_int・cmd・ledger.db の参照）と自分の端末への制限を両方付けます。",
+    "個人用HTTPS以外で `--my-devices` を書込み可能な画面として起動しようとすると、起動を止めます。",
+    "訪問ルートの設定は、閲覧専用の画面と同じく個人用の画面でも使えません。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/local_chat/tailnet_https.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/ops/setup/account_setup.py"
+  ]
+}
