@@ -1084,8 +1084,11 @@ def test_register_script_is_served_and_never_builds_html():
     kit = (chat.ASSETS / "ui_kit.js").read_text()
     assert '"X-MCS-CSRF"' in kit and 'credentials: "same-origin"' in kit and 'credentials: "omit"' not in kit + js
     assert "csrfPost(" in js
-    # the binary upload is the one place raw fetch is allowed, and it must carry the same two protections
-    assert js.count("fetch(") == 1 and "X-MCS-CSRF" in js and 'credentials: "same-origin"' in js
+    # Binary uploads also use the shared protected POST. Only that helper may issue a request.
+    assert "fetch(" not in js and 'const upload = op === "file.upload"' in js and "{binary: upload}" in js
+    assert kit.count("fetch(") == 1 and "fetch(workspaceRequest(route)" in kit
+    assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
+    assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
     pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy.js")
     for name in pharmacy_scripts:
