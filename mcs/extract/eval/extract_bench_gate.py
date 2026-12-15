@@ -10,7 +10,8 @@ Thresholds file (kept under evaluation/, one per frozen corpus):
   {"version": 1, "corpus_sha256": "<sha256 of the corpus file>",
    "minimums": {"overall": {"precision": 0.9, "recall": 0.8},
                 "meds": {"recall": 0.9}},
-   "max_drop": {"precision": 0.02, "recall": 0.02}}
+   "max_drop": {"precision": 0.02, "recall": 0.02},
+   "maximums": {"false_assertion": 0}}
 
 `minimums` apply to the last report given. `max_drop` compares the last
 report with the first (the baseline) for "overall" and every field the
@@ -21,6 +22,9 @@ prefix (med_<attribute> checks an attribute of an already matched med).
 Values are compared as the report prints them, rounded to 3 decimals. A
 metric whose denominator is 0, or a field the report does not carry, is
 unmeasured and fails: an unmeasured metric is never read as a pass.
+`maximums.false_assertion` caps the last report's violated forbid labels
+(false_assertion.total), which precision does not see; a report that did not
+count them fails as unmeasured.
 """
 from __future__ import annotations
 
@@ -31,7 +35,9 @@ from pathlib import Path
 
 OVERALL = "overall"
 METRICS = ("precision", "recall")
-_TOP_KEYS = frozenset({"version", "note", "corpus", "corpus_sha256", "minimums", "max_drop"})
+_TOP_KEYS = frozenset({"version", "note", "corpus", "corpus_sha256", "minimums", "max_drop",
+                       "maximums"})
+_MAXIMUM_KEYS = frozenset({"false_assertion"})
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 # a tolerance for float subtraction only; the values themselves are rounded
 _EPS = 1e-9
@@ -67,7 +73,11 @@ def load(path: str) -> dict:
         raise ValueError("thresholds_minimums_invalid")
     if "max_drop" in thresholds and not _metric_map(thresholds["max_drop"]):
         raise ValueError("thresholds_max_drop_invalid")
-    if not minimums and "max_drop" not in thresholds:
+    maximums = thresholds.get("maximums", {})
+    if not isinstance(maximums, dict) or not set(maximums) <= _MAXIMUM_KEYS or not all(
+            type(cap) is int and cap >= 0 for cap in maximums.values()):
+        raise ValueError("thresholds_maximums_invalid")
+    if not minimums and not maximums and "max_drop" not in thresholds:
         raise ValueError("thresholds_empty")
     return thresholds
 
@@ -107,6 +117,14 @@ def check(thresholds: dict, baseline: dict, candidate: dict) -> list[str]:
                 failures.append(f"{field} {metric}: 未測定（下限 {floor:.3f}）")
             elif got < floor - _EPS:
                 failures.append(f"{field} {metric}: {got:.3f} < 下限 {floor:.3f}")
+    if "false_assertion" in thresholds.get("maximums", {}):
+        cap = thresholds["maximums"]["false_assertion"]
+        counted = candidate.get("false_assertion")
+        total = counted.get("total") if isinstance(counted, dict) else None
+        if type(total) is not int:
+            failures.append(f"false_assertion: 未集計（上限 {cap}）")
+        elif total > cap:
+            failures.append(f"false_assertion: {total} > 上限 {cap}")
     allowed = thresholds.get("max_drop")
     if allowed:
         for field in [OVERALL, *sorted(baseline["fields"])]:

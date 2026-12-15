@@ -106,6 +106,30 @@ def test_an_unmeasured_metric_fails_instead_of_passing(tmp_path, capsys):
     assert "symptoms precision: 未測定（基準 1.000）" in out
 
 
+def test_false_assertions_are_capped_and_an_uncounted_report_fails(tmp_path, capsys):
+    path = Path(_report(tmp_path, "after", GOOD))
+    report = json.loads(path.read_text())
+    report["false_assertion"] = {"total": 2, "by_field": {"meds": 2}, "by_detail": {}}
+    path.write_text(json.dumps(report))
+    capped = _thresholds(tmp_path, maximums={"false_assertion": 1})
+    assert _gate([str(path)], capped) == 1
+    assert "false_assertion: 2 > 上限 1" in capsys.readouterr().out
+    report["false_assertion"]["total"] = 1
+    path.write_text(json.dumps(report))
+    assert _gate([str(path)], capped) == 0
+    # an older report did not count them: "not counted" is not zero
+    report.pop("false_assertion")
+    path.write_text(json.dumps(report))
+    capsys.readouterr()
+    assert _gate([str(path)], capped) == 1
+    assert "false_assertion: 未集計（上限 1）" in capsys.readouterr().out
+
+
+def test_an_empty_thresholds_path_is_refused_not_ungated(tmp_path):
+    files = [_report(tmp_path, "before", GOOD)]
+    assert _gate(files, "") == 2
+
+
 def test_overall_counts_item_fields_once():
     fields = {"meds": {"tp": 2, "fp": 1, "fn": 0}, "med_dose": {"tp": 0, "fp": 0, "fn": 5},
               "patient_context": {"tp": 3, "fp": 0, "fn": 1},
@@ -121,6 +145,9 @@ def test_overall_counts_item_fields_once():
     {"minimums": {}},
     {"max_drop": {"recall": -0.1}},
     {"minimums": {"meds": {"recall": 0.5}}, "maximum": {}},
+    {"maximums": {"false_assertion": -1}},
+    {"maximums": {"false_assertion": 0.5}},
+    {"maximums": {"errors": 0}},
 ])
 def test_a_malformed_thresholds_file_is_refused(tmp_path, body, capsys):
     files = [_report(tmp_path, "before", GOOD)]

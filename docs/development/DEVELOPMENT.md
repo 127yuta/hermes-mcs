@@ -1487,7 +1487,7 @@ python mcs/extract/eval/extract_bench.py report /tmp/bench_v1.json /tmp/bench_v2
     --thresholds evaluation/<閾値>.json
 ```
 
-`--thresholds` を付けないときの `report` の出力と終了コードは従来のままです。閾値ファイルの形式は `mcs/extract/eval/extract_bench_gate.py` の冒頭にあります。ファイルは資料（`corpus_sha256`）ごとに作り、`minimums`（`overall` と項目別の precision・recall の下限）と `max_drop`（最初の報告からの許容低下幅）を持ちます。分母が0の値や報告にない項目は未測定として不合格にします。閾値ファイルが壊れているとき、資料が違うとき、`max_drop` があるのに報告が1つだけのときは終了コード2です。
+`--thresholds` を付けないときの `report` の出力と終了コードは従来のままです。閾値ファイルの形式は `mcs/extract/eval/extract_bench_gate.py` の冒頭にあります。ファイルは資料（`corpus_sha256`）ごとに作り、`minimums`（`overall` と項目別の precision・recall の下限）と `max_drop`（最初の報告からの許容低下幅）、`maximums.false_assertion`（誤断定の件数の上限）を持ちます。分母が0の値や報告にない項目は未測定として不合格にします。閾値ファイルが壊れているとき、資料が違うとき、`max_drop` があるのに報告が1つだけのときは終了コード2です。
 
 CI ではローカルLLMを動かせないため、LLM 抽出の品質は閾値で確かめていません。通常のテストで確かめるのは、記録済みの世代11基準値（ルール抽出の `patient_context`）を `score` で採点し、`evaluation/extract_thresholds_gen11_safety_history.json` を満たすことと、`--mock-ok` の期待値整合です。
 

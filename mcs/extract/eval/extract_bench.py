@@ -925,7 +925,8 @@ def cmd_report(args) -> int:
         print("Cannot compare: reports must identify the same frozen corpus.")
         return 2
     thresholds = None
-    if getattr(args, "thresholds", None):
+    # `is not None`: an empty path (an unset shell variable) is refused, not ungated
+    if getattr(args, "thresholds", None) is not None:
         try:
             thresholds = bench_gate.load(args.thresholds)
             if thresholds["corpus_sha256"] not in fingerprints:
