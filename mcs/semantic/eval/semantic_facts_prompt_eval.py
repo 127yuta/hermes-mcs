@@ -75,13 +75,6 @@ CASES = [
 ]
 
 
-def build_prompts(fact_prompt_plain, scaffold_module):
-    """(variant name, prompt builder) for bare / fewshot-only / fewshot+scaffold."""
-    def bare(body, _lines):
-        return fact_prompt_plain % body
-    return [("bare+scaffoldless", bare)]
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", default=None)

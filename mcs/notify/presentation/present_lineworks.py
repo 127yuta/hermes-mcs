@@ -116,7 +116,6 @@ def mark_reposted(containers) -> list:
 # A face carries an original only when all visible text still fits the
 # conservative existing card ceiling. Overflow stays in durable body parts.
 CHAT_BODY_ON_FACE = True
-CHAT_STAMP_DETAILS = True
 FACE_ORIGINAL_MAX = CARD_LIMIT
 BLOCK_MAX = CARD_LIMIT
 

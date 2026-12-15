@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "動作を変えずに未使用の内部定義を整理",
+  "summary": "通知・スタンプ表示、算定要件の確認、セットアップ、更新時の確認は従来どおりです。参照されていない内部関数・定数と、LINE WORKS のスタンプ表示の判定に使われていないフラグを削除しました。",
+  "upgrade": "設定変更や追加操作は不要です。既定値は変わりません。",
+  "details": ["設定の CSDC 案内と、意味解析の候補指紋に含まれる定数は変更していません。"],
+  "refs": [
+    "adapters/common/paths.py",
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/homecare/pharmacy/pharmacy_requirements.py",
+    "mcs/medications/drug_info.py",
+    "mcs/notify/presentation/present_lineworks.py",
+    "mcs/ops/semantic_observe.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/ops/update/release_quarantine.py",
+    "mcs/semantic/eval/semantic_facts_prompt_eval.py",
+    "mcs/views/local_chat_vocabulary.py"
+  ]
+}

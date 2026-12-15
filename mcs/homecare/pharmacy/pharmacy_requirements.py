@@ -12,8 +12,6 @@ import pharmacy_counting as counting
 
 MONTHLY_LIMIT = 4
 EXCEPTION_MONTHLY_LIMIT = 8
-EXCEPTION_WEEKLY_LIMIT = 2
-STAFF_WEEKLY_LIMIT = 40
 ROAD_LIMIT_KM = 16.0
 _CHECK_NEAR = 0.85  # 上限に近い、の目安
 

@@ -28,7 +28,6 @@ POLL_S, POLLS = 0.5, 40
 # A path no page uses: the resident workspace answers it with its fixed unregistered-login refusal.
 # The answer carries no clinical data and is also the only route owner-local probes may reach.
 PROBE_PATH = "/mcs-setup-probe"
-PROBE_LOGIN = "mcs-setup-probe"
 
 
 def tailscale_cli():

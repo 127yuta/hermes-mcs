@@ -48,7 +48,6 @@ OBSERVE_BUDGET_S = 30.0
 # deadline is unchanged; caps are sized so the healthy path never nears
 # them (extract count 17s worst measured, jev 8.8s, audit 5.7s).
 SECTION_CAP_EXTRACT_LEFT_S = 9.0
-SECTION_CAP_AUDIT_S = 6.0
 SECTION_CAP_JEV_S = 6.0
 SECTION_CAP_RECENT_S = 4.0
 SECTION_CAP_AUDIT_HISTORY_S = 7.0
