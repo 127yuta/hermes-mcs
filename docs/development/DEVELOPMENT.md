@@ -1372,8 +1372,8 @@ full mode では skip を一切認めず、`scope`の失敗・不明な mode・�
 ### CIの並列実行と診断
 
 `pytest-linux`は`tests/`・`integration/`全体を、`pytest-macos`は`tests/meta`・`tests/ops`を shard に分けて並列で実行します。
-CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で4 slice×2 shard＝8、docs で1 slice×2、
-`pytest-macos`は2 slice×3 shard＝6 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
+CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で7 slice×2 shard＝14、docs で1 slice×2、
+`pytest-macos`は3 slice×3 shard＝9 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
 全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と収集集合の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。
@@ -1401,11 +1401,11 @@ JUnit 出力に依存するため）。固定版 pytest を更新した最初の
 表にないファイルは表の中央値、表が空なら各ファイルのテスト数で重み付けします（runner が
 「durations: none usable …」と1行表示します）。0.0秒と記録されたファイルも最小0.05秒として扱い、ファイルがある限り空の
 shard を作りません。有限でない値・負の値・巨大な整数は表から除きます。テスト数による配分は実行時間の近似として粗く、
-特に`tests/meta`（install.sh を起動する）では偏るため、表を CI の実測で埋めるまでは高速化を見込まないでください。1ファイルが1 shard 分を超えると
+特に`tests/meta`（install.sh を起動する）では偏ります。1ファイルが1 shard 分を超えると
 runner が警告するので、そのファイルを`split`に加えると node id 単位の連続した塊に分けます。表は同じ lane の
 CIの「pytest diagnostics」artifact（`pytest-<lane>-<slice>-<attempt>`）の全 slice 分を合わせて更新します
-（失敗を含む実行は拒否されます。root 実行や別OSの計測は使わないこと）。pull request の run は`perf`テストを外すので、
-タグ・schedule・手動実行の run から作ってください。
+（失敗を含む実行は拒否されます。root 実行や別OSの計測は使わないこと）。full mode の run を使用し、
+直列の性能テストは shard の外で実行するため、`perf.xml`ではなく`shard-*.xml`だけを入力します。
 
 ```bash
 python3 ci/update_pytest_durations.py --output ci/pytest_durations.linux.json */shard-*.xml

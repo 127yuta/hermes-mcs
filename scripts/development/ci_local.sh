@@ -221,8 +221,8 @@ job_pytest_linux() {
     # another (2 shard processes at a time) and keep their reports for lint-test
     export RUNNER_TEMP="$out/pytest-linux"
     mkdir -p "$RUNNER_TEMP"
-    MCS_CI_SLICES=4 MCS_CI_PER_SLICE=2 failed=0
-    for MCS_CI_SLICE in 1 2 3 4; do
+    MCS_CI_SLICES=7 MCS_CI_PER_SLICE=2 failed=0
+    for MCS_CI_SLICE in 1 2 3 4 5 6 7; do
         MCS_CI_SKIP_PERF=1 python3 ci/run_pytest_groups.py linux --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE" || failed=1
     done
     # the perf-marked tests run serially after the slices (local runs are
@@ -238,7 +238,7 @@ job_pytest_linux() {
 job_lint_test() {
     # gate: ci/ci_gate.py judges the needed jobs in CI (this runner's job rows do
     # here); the slices' shard reports must cover the collection exactly once
-    MCS_CI_REPORTS="$out/pytest-linux" MCS_CI_SLICES=4 MCS_CI_PER_SLICE=2
+    MCS_CI_REPORTS="$out/pytest-linux" MCS_CI_SLICES=7 MCS_CI_PER_SLICE=2
     python3 ci/run_pytest_groups.py linux --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
 }
 job_hygiene() {
@@ -278,15 +278,15 @@ job_incident_gates() {
 job_pytest_macos() {
     export RUNNER_TEMP="$out/pytest-macos"   # see job_pytest_linux
     mkdir -p "$RUNNER_TEMP"
-    MCS_CI_SLICES=2 MCS_CI_PER_SLICE=3 failed=0
-    for MCS_CI_SLICE in 1 2; do
+    MCS_CI_SLICES=3 MCS_CI_PER_SLICE=3 failed=0
+    for MCS_CI_SLICE in 1 2 3; do
         python3 ci/run_pytest_groups.py macos --slice "$MCS_CI_SLICE/$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE" || failed=1
     done
     return "$failed"
 }
 job_macos() {
     # gate: see job_lint_test
-    MCS_CI_REPORTS="$out/pytest-macos" MCS_CI_SLICES=2 MCS_CI_PER_SLICE=3
+    MCS_CI_REPORTS="$out/pytest-macos" MCS_CI_SLICES=3 MCS_CI_PER_SLICE=3
     python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
 }
 job_hermes_integration() {
