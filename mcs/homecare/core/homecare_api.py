@@ -34,7 +34,6 @@ from homecare_records import record_id as _id
 from homecare_store import read_snapshot, transaction
 
 # Route handlers' dependencies, hoisted to module level; none of these modules imports this api.
-from datetime import date as _date
 import datetime
 import homecare_availability
 import homecare_checks
@@ -133,9 +132,25 @@ def _read_meetings_on(db, params, ctx):
 
 def _read_suggestions(db, params, ctx):
     patient = params.get("patient")
-    return {"items": suggestions.pending(db, patient_id=_id(patient) if patient else None,
-                                         kind=params.get("kind") or None),
+    scope, actor = _ledger_scope(params)
+    ids = homecare_scope.visit_filter(db, scope, actor=actor)
+    items = suggestions.pending(db, patient_id=_id(patient) if patient else None, patient_ids=ids,
+                                before=_id(params["before"]) if params.get("before") else None,
+                                kind=params.get("kind") or None, limit=101)
+    current = links.personal_projects(links.current_rows(db))
+    for item in items:
+        if item["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
+            item["source_current"] = _current_visit_source(item["patient_id"], item["evidence"], current)
+    return {"items": items[:100], "next_before": items[99]["suggestion_id"] if len(items) > 100 else None,
+            "retention_days": suggestions.RETENTION_DAYS,
             "statuses": suggestions.STATUSES, "reject_reasons": suggestions.REJECT_REASONS}
+
+
+def _current_visit_source(patient_id, evidence, current):
+    return (isinstance(evidence, dict) and patient_id in current
+            and type(evidence.get("project_id")) is int and current[patient_id] == evidence["project_id"]
+            and type(evidence.get("visit_id")) is int and evidence["visit_id"] > 0
+            and type(evidence.get("post_id")) is int and evidence["post_id"] > 0)
 
 
 def _check_proposal_scope(db, params, ids):
@@ -706,9 +721,24 @@ def _write_visit_suggestions_generate(db, body, op, ctx):
     actor = body.get("actor")
     if ctx.room_posts is None:
         raise ValueError("route_unavailable")
-    upto = body.get("upto_day") or _date.today().isoformat()
-    actor = body.get("actor")
-    return post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts, actor=actor)
+    records.require_actor(db, actor)
+    upto = body.get("upto_day") or visits.site_today()
+    if not records.calendar_date(upto):
+        raise records.InvalidFields(["upto_day"])
+    with transaction(db):
+        patients = homecare_scope.visit_filter(db, body.get("scope", "all"), actor=actor)
+        return post_suggestions.generate(db, ctx.registry, upto_day=upto, room_posts=ctx.room_posts,
+                                         actor=actor, patient_ids=patients)
+
+
+def _check_suggestion_patient(db, body, actor, row):
+    records.require_actor(db, actor)
+    patient = row["patient_id"]
+    _check_proposal_scope(db, body, [patient])
+    if body.get("patient_version") is not None:
+        current = db.execute("SELECT version FROM patients WHERE patient_id=?", (patient,)).fetchone()
+        if not current or current["version"] != body["patient_version"]:
+            raise homecare_store.Conflict("version_conflict")
 
 
 def _write_suggestion_accept(db, body, op, ctx):
@@ -723,7 +753,9 @@ def _write_suggestion_accept(db, body, op, ctx):
     if row["version"] != body.get("expected_version"):
         raise homecare_store.Conflict("version_conflict")
     payload = json.loads(row["payload_json"])
-    target_op, target_body = payload.get("op"), dict(payload.get("body") or {})
+    if not isinstance(payload, dict) or not isinstance(payload.get("body"), dict):
+        raise ValueError("invalid_fields")
+    target_op, target_body = payload.get("op"), dict(payload["body"])
     if not isinstance(target_op, str) or not target_op or target_op.startswith("suggestion."):
         raise ValueError("invalid_fields")
     overrides = body.get("overrides")
@@ -731,6 +763,23 @@ def _write_suggestion_accept(db, body, op, ctx):
         target_body.update(overrides)
     target_body["actor"] = actor
     with transaction(db):
+        _check_suggestion_patient(db, body, actor, row)
+        if target_op == "visit.update" and row["patient_id"] is not None:
+            visit = visits.visit(db, _id(target_body.get("id")))
+            if visit["patient_id"] != row["patient_id"]:
+                raise homecare_store.Conflict("version_conflict")
+        if target_op == "visit.create" and row["patient_id"] is not None:
+            values = target_body.get("values")
+            if not isinstance(values, dict) or values.get("patient_id") != row["patient_id"]:
+                raise records.InvalidFields(["patient_id"])
+        if row["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
+            current = links.personal_projects(links.current_rows(db))
+            evidence = json.loads(row["evidence_json"])
+            if (not _current_visit_source(row["patient_id"], evidence, current) or target_op != "visit.update"
+                    or evidence.get("visit_id") != target_body.get("id")
+                    or target_body.get("expected_version") != payload["body"].get("expected_version")
+                    or ctx.allowed is not None and evidence["project_id"] not in ctx.allowed):
+                raise homecare_store.Conflict("version_conflict")
         result = write(db, target_op, target_body, registry=ctx.registry, allowed=ctx.allowed,
                        mcs_patients=ctx.mcs_patients, route_settings=ctx.route_settings,
                        followup_items=ctx.followup_items, actor_context=ctx.actor_context)
@@ -749,6 +798,10 @@ def _write_suggestion_accept(db, body, op, ctx):
 def _write_suggestion_reject(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
+        row = db.execute("SELECT patient_id FROM suggestions WHERE suggestion_id=?", (_id(body.get("id")),)).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        _check_suggestion_patient(db, body, actor, row)
         decided = suggestions.decide_tx(db, _id(body.get("id")), "rejected",
                                         expected_version=body.get("expected_version"), actor=actor,
                                         reason=body.get("reason") or "", note=body.get("note") or "")

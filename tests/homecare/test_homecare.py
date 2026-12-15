@@ -481,6 +481,19 @@ def test_bulk_link_audit_subject_reads_the_ui_project_key():
     assert hc.mcs_subject("POST", "link.bulk", None, body, None) == (None, [11, 12])
 
 
+def test_suggestion_access_logs_each_room_once_and_stops_if_recording_fails(db, tmp_path):
+    from access_log import AccessLogError
+    result = {"items": [{"evidence": data} for data in ({"project_id": 11}, [], {"project_id": "11"}, {"project_id": 12})]}
+    assert hc.mcs_subject("GET", "suggestions", None, None, result) == (None, [11, 12])
+    assert hc.mcs_subject("GET", "suggestions", None, None, {"items": []}) is None
+    actor = first_staff(db)["staff_id"]
+    pid = patient(db, actor)["patient_id"]
+    links.link(db, pid, 11, actor=actor)
+    read = hc.room_posts_reader(db, tmp_path / "missing-snapshot.db", {11}, record_access=lambda project: False)
+    with pytest.raises(AccessLogError):
+        read(pid, "2026-01-08", "2026-01-09")
+
+
 def test_mcs_context_audit_subject_reads_the_returned_project_keys():
     import local_chat_homecare as hc
     result = {"projects": {"11": {"kind": "patient_room"}, 12: {"kind": "facility_group"}, "bad": {}}}
@@ -1056,10 +1069,11 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["round_planner.js"][0] == "round_planner.js"
     assert chat.FILES["staff.js"][0] == "staff.js"
     assert chat.FILES["urgent.js"][0] == "urgent.js"
+    assert chat.FILES["suggestions.js"][0] == "suggestions.js"
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()

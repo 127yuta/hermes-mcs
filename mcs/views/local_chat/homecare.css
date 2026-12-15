@@ -2,6 +2,32 @@
    Built on the shared kit in style.css (chips, cards, kv, tabs, .rows tables). Phones are below 700px. */
 
 .hc-page { max-width: 1320px; }
+.suggestion-generate, .decision-actions, .suggestion-tools, .suggestion-heading {
+  display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+}
+.suggestion-generate .hc-quiet { flex: 1 1 330px; }
+.suggestion-tools { margin-block: 14px 8px; }
+.suggestion-tools input { flex: 1 1 220px; min-width: 0; }
+.suggestion-tools select { flex: 1 1 135px; max-width: 260px; }
+.suggestion-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-block: 10px; }
+.suggestion-heading { margin: 0 0 10px; font-size: var(--fs-lg); justify-content: space-between; }
+.suggestion-row > .kv { margin-block: 6px; }
+.suggestion-source { margin-block: 6px 12px; padding-inline: 10px; background: var(--bg-soft); border-inline-start: 3px solid var(--accent); }
+.suggestion-source > summary { color: var(--accent-ink); min-height: var(--control); font-weight: 700; padding-block: 9px; }
+.suggestion-source > summary span { display: inline-block; font-variant-numeric: tabular-nums; }
+@media (min-width: 920px) {
+  .suggestion-row > .kv { grid-template-columns: 1fr 1fr; display: grid; gap: 6px 24px; }
+}
+.suggestion-source .review-post { padding: 10px 0; margin: 0; border: 0; }
+.suggestion-report, .decision-receipt:not(:empty) { margin: 10px 0; padding: 10px 14px; background: var(--accent-soft); color: var(--accent-ink); }
+.suggestion-report p { margin: 4px 0 0; }
+.decision-receipt:empty { display: none; }
+.decision-actions { margin-top: 10px; }
+@media (max-width: 540px) {
+  .suggestion-tools select { max-width: none; }
+  .decision-actions .button { flex: 1 1 138px; }
+}
+
 .urgent-form .record-actions { min-inline-size: 0; }
 .urgent-form .card + .card { margin-top: 12px; }
 .urgent-fields, .urgent-roster { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.3fr); }

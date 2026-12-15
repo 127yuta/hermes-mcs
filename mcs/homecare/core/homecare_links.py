@@ -25,6 +25,11 @@ def current(db):
     return {row["patient_id"]: row["project_id"] for row in current_rows(db)}
 
 
+def personal_projects(rows):
+    """The individual rooms whose posts can be attributed to one patient."""
+    return {row["patient_id"]: row["project_id"] for row in rows if row["kind"] == "patient_room"}
+
+
 def link_of(db, patient_id):
     """The patient's active link row (``project_id``, ``kind``), or None."""
     return next((row for row in current_rows(db) if row["patient_id"] == patient_id), None)
