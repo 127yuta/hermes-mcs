@@ -112,14 +112,16 @@ def test_send_cap_does_not_reset_partial_cloud_chunks(routed, monkeypatch):
 
 
 def test_owned_unit_defers_when_history_unverifiable(routed, monkeypatch):
-    """No captured scope: the owned unit holds; the independent row still goes local."""
+    """An unreadable scope record: the owned unit holds; the independent row still goes local."""
     ledger, cfg, calls, _reserves, _results = routed
     old(ledger)
     ledger.save_messages([_message(2, "別の合成本文。", project_id=1)])
     with ledger.db:
         ledger.db.execute('UPDATE messages SET first_seen=?', (time.time() - 601,))
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
-        # Deliberately no capture_history_tx: the scope snapshot cannot be taken.
+        # An unreadable scope record: the snapshot cannot be taken (no record at all
+        # would be the continuous default and verify).
+        ledger.db.execute("INSERT INTO artifacts(kind,content,meta) VALUES('cloud_history_scope','not json','{}')")
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
     monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
@@ -226,7 +228,9 @@ def test_unverifiable_owned_head_holds_and_tail_goes_local(routed, monkeypatch):
     with ledger.db:
         ledger.db.execute('UPDATE messages SET first_seen=?', (time.time() - 601,))
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
-        # Deliberately no capture_history_tx: the scope snapshot cannot be taken.
+        # An unreadable scope record: the snapshot cannot be taken (no record at all
+        # would be the continuous default and verify).
+        ledger.db.execute("INSERT INTO artifacts(kind,content,meta) VALUES('cloud_history_scope','not json','{}')")
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
     monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
@@ -347,6 +351,8 @@ def test_owned_unit_scope_proven_on_resolved_settings(routed, monkeypatch, varia
     with ledger.db:
         ledger.db.execute('UPDATE messages SET first_seen=?', (time.time() - 601,))
         ledger.db.execute('UPDATE message_revisions SET observed_at=?', (time.time() - 601,))
+        # An unreadable scope record makes the history unverifiable, so a kept unit shows as held.
+        ledger.db.execute("INSERT INTO artifacts(kind,content,meta) VALUES('cloud_history_scope','not json','{}')")
     monkeypatch.setattr(cloud_policy, 'usage_reserver', real_usage_reserver)
     monkeypatch.setattr(cloud_usage_record, 'record_result', real_record_result)
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)

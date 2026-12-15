@@ -75,15 +75,15 @@ def test_estimate_scans_completed_cloud_before_raw_history_without_prior(local_t
         assert len(cloud_calls) == before
 
 
-@pytest.mark.parametrize('boundary', ['no_scope', 'edited_scope', 'recent', 'lease', 'hold', 'excluded'])
+@pytest.mark.parametrize('boundary', ['fixed_empty_scope', 'edited_scope', 'recent', 'lease', 'hold', 'excluded'])
 def test_estimate_preserves_worker_admission_and_ownership_boundaries(local_then_cloud, boundary):
     ledger, cfg, _local_calls, cloud_calls, _answers = local_then_cloud
     assert _local_pass(ledger)['done'] == 1
     cfg['cloud_llm']['mode'] = 'on'
     source = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
     with ledger.db:
-        if boundary == 'no_scope':
-            ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_history_scope'")
+        if boundary == 'fixed_empty_scope':
+            ledger.artifact_add_tx('cloud_history_scope', '{"version":1,"sources":{}}')
         elif boundary == 'edited_scope':
             ledger.save_messages([_message(body='完全合成の承認後に訂正した記録です。')])
         elif boundary == 'recent':
@@ -100,6 +100,18 @@ def test_estimate_preserves_worker_admission_and_ownership_boundaries(local_then
     with legacy_cloud_routes():
         # Under the open regime the boundary, not the route gate, excludes it.
         assert _count(ledger, cfg)['targets'] == 0
+    assert not cloud_calls
+
+
+def test_estimate_counts_an_aged_target_when_no_history_scope_was_ever_recorded(local_then_cloud):
+    ledger, cfg, _local_calls, cloud_calls, _answers = local_then_cloud
+    assert _local_pass(ledger)['done'] == 1
+    cfg['cloud_llm']['mode'] = 'on'
+    with ledger.db:
+        ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_history_scope'")
+    assert _count(ledger, cfg)['targets'] == 0           # the route gate alone, not the scope
+    with legacy_cloud_routes():
+        assert _count(ledger, cfg)['targets'] == 1       # no record is the continuous default
     assert not cloud_calls
 
 
@@ -131,11 +143,15 @@ def test_estimate_skips_attested_attention_without_promoting_quality(local_then_
         assert len(cloud_calls) == before
 
 
-def test_estimate_without_history_permission_never_counts_legacy(world):
+@pytest.mark.parametrize('scope,counted', [('fixed_empty', 0), ('missing', 1)])
+def test_estimate_follows_a_fixed_history_scope_or_the_continuous_default(world, scope, counted):
     root, path, cfg = world
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("DELETE FROM artifacts WHERE kind='cloud_history_scope'")
+        if scope == 'fixed_empty':
+            db.execute("INSERT INTO artifacts(kind,content,meta,created_at) VALUES('cloud_history_scope',?,'{}',?)",
+                       ('{"version":1,"sources":{}}', time.time()))
     assert cli.observe(cfg, root=str(root))['routes']['reextract']['targets'] == 0
     with legacy_cloud_routes():
-        # Missing history permission still counts nothing under the open regime.
-        assert cli.observe(cfg, root=str(root))['routes']['reextract']['targets'] == 0
+        # Under the open regime a fixed scope without the post counts nothing; no record counts it.
+        assert cli.observe(cfg, root=str(root))['routes']['reextract']['targets'] == counted

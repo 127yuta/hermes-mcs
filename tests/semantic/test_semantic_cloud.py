@@ -813,7 +813,7 @@ def test_selection_reads_receipt_once_for_multiple_candidates(cloud, lane):
     finally:
         led.db.set_trace_callback(None)
     assert len(selected) >= 10
-    assert sum(s.lstrip('- ').startswith("SELECT content,meta FROM (SELECT content,meta FROM artifacts")
+    assert sum(s.lstrip('- ').startswith("SELECT artifact_id AS scope_id,content,meta FROM (SELECT artifact_id,content,meta")
                for s in statements) == 1
 
 

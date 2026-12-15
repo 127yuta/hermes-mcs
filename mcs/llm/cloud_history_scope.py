@@ -208,8 +208,9 @@ def history_selection_check(db):
     """Bind one validated receipt and selection to the same SQLite read snapshot."""
     # Keep a statement open to retain the read snapshot without creating a
     # savepoint that an active cancellation handler could prevent releasing.
-    anchor = db.execute("SELECT artifact_id,content,meta FROM (SELECT artifact_id,content,meta FROM artifacts "
-                        "WHERE kind='cloud_history_scope' ORDER BY artifact_id DESC LIMIT 1) "
+    # The scope_id alias keeps this one read per selection apart from per-thread snapshots.
+    anchor = db.execute("SELECT artifact_id AS scope_id,content,meta FROM (SELECT artifact_id,content,meta "
+                        "FROM artifacts WHERE kind='cloud_history_scope' ORDER BY artifact_id DESC LIMIT 1) "
                         "UNION ALL SELECT NULL,NULL,NULL UNION ALL SELECT NULL,NULL,NULL")
     active = [True]
     try:

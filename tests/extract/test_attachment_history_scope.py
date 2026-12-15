@@ -12,14 +12,14 @@ from test_cloud_response_recovery import legacy_cloud_routes
 __all__ = ['page_store', 'routed', 'local_then_cloud']
 
 
-@pytest.mark.parametrize('mutation', ['missing_scope', 'excluded_parent', 'recent_parent', 'recent_notification'])
-def test_cloud_requires_receipted_parent_history_and_age(page_store, mutation):
+@pytest.mark.parametrize('mutation', ['unreadable_scope', 'excluded_parent', 'recent_parent', 'recent_notification'])
+def test_cloud_requires_admitted_parent_history_and_age(page_store, mutation):
     ledger, cfg, key, _, cloud_calls, _ = page_store
     assert run(ledger, cfg, 'local')['done'] == 1
     cfg['cloud_llm']['mode'] = 'on'
     with ledger.db:
-        if mutation == 'missing_scope':
-            ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_history_scope'")
+        if mutation == 'unreadable_scope':
+            ledger.artifact_add_tx('cloud_history_scope', 'not json')
         elif mutation == 'excluded_parent':
             ledger.artifact_add_tx('cloud_history_scope', '{"version":1,"sources":{}}')
         elif mutation == 'recent_parent':
@@ -32,6 +32,18 @@ def test_cloud_requires_receipted_parent_history_and_age(page_store, mutation):
     assert not cloud_calls and not ledger.artifacts('cloud_usage_reserve')
     with legacy_cloud_routes():
         assert worker.current(ledger.db, 1, key, cfg=cfg)['ready'] is False
+
+
+def test_no_recorded_scope_admits_the_aged_parent_as_the_continuous_default(page_store):
+    ledger, cfg, key, _, cloud_calls, _ = page_store
+    assert run(ledger, cfg, 'local')['done'] == 1
+    cfg['cloud_llm']['mode'] = 'on'
+    with ledger.db:
+        ledger.db.execute("DELETE FROM artifacts WHERE kind='cloud_history_scope'")
+    with legacy_cloud_routes():
+        assert run(ledger, cfg, 'cloud')['done'] == 1
+    assert len(cloud_calls) == 1
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['stage'] == 'cloud'
 
 
 def test_scope_revoked_after_unit_creation_stops_send(page_store, monkeypatch):
