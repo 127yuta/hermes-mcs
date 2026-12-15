@@ -16,6 +16,7 @@
     "mcs/ops/setup/setup_check_warnings.py",
     "mcs/notify/notify_spool.py",
     "hermes_plugin/card_workers.py",
+    "adapters/slack/channel_kind.py",
     "adapters/slack/delivery.py",
     "mcs/ops/diagnostics/cloud_provider_cli.py",
     "docs/guides/CLOUD_LLM.md"

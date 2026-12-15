@@ -88,10 +88,11 @@ def _attach_published_routes(settings, transport, flags) -> bool:
     if transport == "discord":
         settings["allowed_chat_ids"] = frozenset(settings.get("allowed_chat_ids") or ()) | channels
     elif transport == "slack":
+        from adapters.slack.channel_kind import is_channel_id
         extra = flags.get("slack_diagnostic_channels")
         if isinstance(extra, list):
             settings["diagnostic_channel_ids"] = tuple(
-                cid for cid in extra if isinstance(cid, str) and cid and "\x00" not in cid
+                cid for cid in extra if is_channel_id(cid)
             )
     return True
 
@@ -307,13 +308,60 @@ def _start_slack_setup(ctx, native, adapter):
     return task
 
 
+def _start_slack_channel_diagnostics(ctx, adapter):
+    """Read-only Slack channel-kind classification for text-only Hermes setups."""
+    _ensure_repo_root()
+    from adapters.common import paths
+    from adapters.slack.channel_kind import classify_channels, is_channel_id
+    from adapters.slack.delivery import single_attempt
+
+    get_config = getattr(ctx, "get_config", None)
+    if not callable(get_config):
+        return None
+    data = get_config("data_root", None)
+    team_id = get_config("slack_team_id", None)
+    if (not isinstance(data, str) or not data.strip() or "\x00" in data
+            or not isinstance(team_id, str) or not team_id.strip() or "\x00" in team_id):
+        return None
+    data = data.strip()
+    team_id = team_id.strip()
+    if _standalone_owned(data):
+        return None
+    flags = paths.read_flags(data)
+    if flags.get("runtime_mode") == "standalone":
+        return None
+    raw_ids = flags.get("slack_diagnostic_channels")
+    channel_ids = [cid for cid in raw_ids if is_channel_id(cid)] if isinstance(raw_ids, list) else []
+    if not channel_ids:
+        return None
+    expected_profile = (get_config("slack_profile", None)
+                        or getattr(ctx, "profile_name", None) or "default")
+    profile, _ = _owner_identity(ctx, adapter)
+    if profile != expected_profile:
+        return None
+    clients = getattr(adapter, "_team_clients", None)
+    get_client = getattr(adapter, "_get_client", None)
+    if not isinstance(clients, dict) or team_id not in clients or not callable(get_client):
+        return None
+    client = single_attempt(get_client("", team_id=team_id))
+    task = ctx.spawn_task(
+        classify_channels(client, data, channel_ids, log=_event_logger("mcs_slack")),
+        name="mcs-slack-channel-diagnostics",
+    )
+    if task is not None:
+        task.add_done_callback(lambda finished: None if finished.cancelled() else finished.exception())
+    return task
+
+
 class _SlackSetupOwner:
-    def __init__(self, task, supervisor=None):
-        self.task, self.supervisor = task, supervisor
+    def __init__(self, task, supervisor=None, *, diag_task=None):
+        self.task, self.supervisor, self.diag_task = task, supervisor, diag_task
 
     def unload(self):
         if self.task is not None and not self.task.done():
             self.task.cancel()
+        if self.diag_task is not None and not self.diag_task.done():
+            self.diag_task.cancel()
         if self.supervisor is not None:
             self.supervisor.unload()
 
@@ -325,12 +373,23 @@ def make_slack_factory(ctx):
             bootstrap = _start_slack_setup(ctx, native, adapter)
         except (OSError, ValueError, ImportError):
             _event_logger("mcs_slack")("worker_disabled", reason="setup_unverified")
+
+        def _non_card_owner():
+            diag = None
+            try:
+                diag = _start_slack_channel_diagnostics(ctx, adapter)
+            except (OSError, ValueError, ImportError):
+                pass
+            if bootstrap is not None or diag is not None:
+                return _SlackSetupOwner(bootstrap, diag_task=diag)
+            return None
+
         settings = _slack_adapter_settings(ctx)
         if settings is None:
             if ctx.get_config("slack_adapter_enabled", False) is True:
                 _event_logger("mcs_slack")("worker_disabled",
                                             reason="config_incomplete")
-            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
+            return _non_card_owner()
         if _standalone_owned(settings["data_root"]):
             _event_logger("mcs_slack")("worker_disabled", reason="standalone_owned")
             return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
@@ -344,7 +403,8 @@ def make_slack_factory(ctx):
                 or flags.get("runtime_mode") == "standalone":
             _event_logger("mcs_slack")("worker_disabled", reason="route_flags_unready")
             _worker_witness(settings, "slack", "route_flags_unready")
-            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
+            return _non_card_owner() if flags.get("runtime_mode") != "standalone" else (
+                _SlackSetupOwner(bootstrap) if bootstrap is not None else None)
         # /mcs commands gate on the published route epoch
         settings["route_epoch"] = flags.get("route_epoch")
         if not _attach_published_routes(settings, "slack", flags):

@@ -102,3 +102,95 @@ def test_bind_classifies_diagnostic_channels_without_widening_card_routes(tmp_pa
     )
     assert asyncio.run(adapter.bind())
     assert setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path) == []
+
+
+def test_channel_name_targets_are_excluded_from_flags_and_warned_without_leaking_name(tmp_path):
+    import notify_spool
+    import setup_check_warnings
+    from adapters.common import paths as adapter_paths
+
+    data_root = tmp_path / "data"
+    notify_spool.ensure_dirs(str(data_root))
+    secret_name = "#synthetic-private-room"
+    cfg = {
+        "notify_target": f"slack:{secret_name}",
+        "notify_system_target": "slack:C0SYSTEM99",
+    }
+    assert notify_spool.publish_flags(cfg, str(data_root))
+    raw_flags = (data_root / "flags" / "notify.json").read_bytes()
+    assert secret_name.encode() not in raw_flags
+    flags = adapter_paths.read_flags(str(data_root))
+    assert flags["slack_diagnostic_channels"] == ["C0SYSTEM99"]
+    warnings = setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path)
+    joined = "\n".join(warnings)
+    assert secret_name not in joined
+    assert "チャンネル名で指定されている" in joined
+    assert "C0SYSTEM99" in joined
+
+
+def test_text_only_hermes_factory_classifies_slack_channels_without_card_worker(tmp_path):
+    import notify_spool
+    import setup_check_warnings
+    from hermes_plugin import card_workers
+
+    data_root = tmp_path / "data"
+    notify_spool.ensure_dirs(str(data_root))
+    cfg = {
+        "notify_target": "slack:C0TEXT0001",
+        "notify_system_target": "slack:C0SYSTEM99",
+        "periodic_summary": {"enabled": True, "target": "slack:C0SUMMARY99"},
+        "notify": {"interactive": "off"},
+    }
+    assert notify_spool.publish_flags(cfg, str(data_root))
+
+    client = FakeClient()
+
+    async def info(**_kwargs):
+        return {"ok": True, "channel": {"is_private": True}}
+
+    client.conversations_info = info
+    spawned = []
+    config_map = {
+        "slack_adapter_enabled": False,
+        "data_root": str(data_root),
+        "slack_team_id": SCOPE["team_id"],
+        "slack_profile": SCOPE["profile"],
+    }
+
+    class FakeCtx:
+        profile_name = SCOPE["profile"]
+
+        def get_config(self, key, default=None):
+            return config_map.get(key, default)
+
+        def spawn_task(self, coro, name=None):
+            spawned.append((name, coro))
+
+            class _DoneTask:
+                def done(self):
+                    return True
+
+                def cancelled(self):
+                    return False
+
+                def exception(self):
+                    return None
+
+                def add_done_callback(self, _cb):
+                    return None
+
+                def cancel(self):
+                    return None
+
+            return _DoneTask()
+
+    adapter = SimpleNamespace(
+        _owner_profile=SCOPE["profile"],
+        _team_clients={SCOPE["team_id"]: client},
+        _get_client=lambda _tok, team_id=None: client if team_id == SCOPE["team_id"] else None,
+    )
+    owner = card_workers.make_slack_factory(FakeCtx())(SimpleNamespace(client=client), adapter)
+    assert owner is not None and owner.supervisor is None
+    assert len(spawned) == 1 and spawned[0][0] == "mcs-slack-channel-diagnostics"
+    asyncio.run(spawned[0][1])
+    assert setup_check_warnings._slack_channel_warnings(cfg, home=tmp_path) == []

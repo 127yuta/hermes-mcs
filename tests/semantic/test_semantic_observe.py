@@ -975,14 +975,15 @@ def test_all_sections_present_when_everything_fits(tmp_path):
 def test_main_formats_unavailable_sections_without_crashing(monkeypatch, capsys):
     """Text CLI prints unavailable markers and returns exit code 2 on partial snapshots."""
     unavailable = {"status": "unavailable", "reason": "observation_deadline_exceeded"}
+    # Match _observe()'s real degraded shapes:
+    # - queue_stats timeout sets queue_ages_s=unavailable and cohorts/scheduler={}
+    # - audit_history timeout sets history=unavailable and omits audit_statuses/repaired_audits/finding_codes
     partial_snap = {
         "jobs": {"done": 1, "pending": 2, "failed": 0},
         "runnable_semantic_pending": 2,
         "unread_semantic_pending": 0,
         "eligible_pending": 0,
-        "audit_statuses": {},
-        "repaired_audits": {},
-        "finding_codes": {},
+        "history": unavailable,
         "current_quality": {"available": False, "reason": "observation_deadline_exceeded"},
         "jev_requests_today": 1,
         "jev_daily_budget": 100,
@@ -990,12 +991,12 @@ def test_main_formats_unavailable_sections_without_crashing(monkeypatch, capsys)
         "extract_quality_observation": unavailable,
         "jev_effect": unavailable,
         "queue_ages_s": unavailable,
-        "cohorts": unavailable,
-        "scheduler": unavailable,
+        "cohorts": {},
+        "scheduler": {},
         "recent_drain": unavailable,
         "pipeline_progress": unavailable,
         "collection_progress": unavailable,
-        "observation": {"status": "partial", "unavailable_components": ["jev_effect"]},
+        "observation": {"status": "partial", "unavailable_components": ["history", "queue_ages_s", "jev_effect"]},
     }
     import mcs_util
 
@@ -1005,6 +1006,8 @@ def test_main_formats_unavailable_sections_without_crashing(monkeypatch, capsys)
     rc = semantic_observe.main()
     out = capsys.readouterr().out
     assert rc == 2
+    assert "audit history: unavailable (observation_deadline_exceeded)" in out
+    assert "audit history: none yet" not in out
     assert "jev last: unavailable (observation_deadline_exceeded)" in out
     assert "queue ages: unavailable (observation_deadline_exceeded)" in out
     assert "cohorts pending: unavailable (observation_deadline_exceeded)" in out

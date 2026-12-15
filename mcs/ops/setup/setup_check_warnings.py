@@ -160,7 +160,13 @@ def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
     if not isinstance(channels, dict):
         channels = {}
     out = []
+    name_target_warned = False
     for channel in sorted(expected):
+        if not chat_destination.is_slack_channel_id(channel):
+            if not name_target_warned:
+                out.append("Slackの送り先がチャンネル名で指定されているため、種別を確認できません。チャンネルID（例: slack:C…）で指定してください")
+                name_target_warned = True
+            continue
         entry = channels.get(channel)
         kind = entry.get("kind") if isinstance(entry, dict) else None
         if kind == "private" or kind == "dm":

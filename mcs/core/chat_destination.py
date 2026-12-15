@@ -14,6 +14,12 @@ import re
 
 TRANSPORTS = ("slack", "discord", "lineworks")
 _DIGITS = re.compile(r"[0-9]+")
+_SLACK_CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9_]+$")
+
+
+def is_slack_channel_id(channel) -> bool:
+    """Whether ``channel`` is an opaque Slack channel ID (not a channel name like ``#ch``)."""
+    return isinstance(channel, str) and _SLACK_CHANNEL_ID.fullmatch(channel) is not None
 
 
 def identity(transport, channel) -> tuple[str, str] | None:

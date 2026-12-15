@@ -961,11 +961,15 @@ def main() -> int:
               f"(runnable: {snap.get('runnable_semantic_pending')}, "
               f"unread: {snap.get('unread_semantic_pending')}, "
               f"notify-eligible queued: {snap.get('eligible_pending')})")
-    print(f"audit history: {snap.get('audit_statuses') or 'none yet'}")
-    if snap.get("repaired_audits"):
-        print(f"repaired history: {snap['repaired_audits']}")
-    if snap.get("finding_codes"):
-        print(f"findings history: {snap['finding_codes']}")
+    history_reason = _unavailable_reason(snap.get("history"))
+    if history_reason is not None:
+        print(f"audit history: unavailable ({history_reason})")
+    else:
+        print(f"audit history: {snap.get('audit_statuses') or 'none yet'}")
+        if snap.get("repaired_audits"):
+            print(f"repaired history: {snap['repaired_audits']}")
+        if snap.get("finding_codes"):
+            print(f"findings history: {snap['finding_codes']}")
     quality = snap.get("current_quality") or {}
     if quality.get("available"):
         print(f"current audit coverage: {quality['complete']}/{quality['denominator']} "
@@ -1040,9 +1044,11 @@ def main() -> int:
     sched = snap.get("scheduler")
     co_reason = _unavailable_reason(co)
     sched_reason = _unavailable_reason(sched)
-    if (co_reason is not None or sched_reason is not None
-            or not isinstance(co, dict) or not isinstance(sched, dict)):
-        print(f"cohorts pending: unavailable ({co_reason or sched_reason or 'unavailable'})")
+    if (ages_reason is not None or co_reason is not None or sched_reason is not None
+            or not isinstance(co, dict) or not isinstance(sched, dict)
+            or "arrival" not in co or "backfill" not in co
+            or "arrival_selected" not in sched or "backfill_selected" not in sched):
+        print(f"cohorts pending: unavailable ({ages_reason or co_reason or sched_reason or 'unavailable'})")
     else:
         print(f"cohorts pending: arrival={co['arrival']} "
               f"backfill={co['backfill']} | "

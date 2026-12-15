@@ -158,8 +158,9 @@ def _notify_flags(cfg: dict, root: str) -> dict:
         "runtime_mode": mcs_runtime.mode(cfg),
     }
     slack_channels, _ = chat_destination.configured_channels(cfg, "slack")
-    if slack_channels:
-        flags["slack_diagnostic_channels"] = sorted(slack_channels)
+    slack_ids = sorted(cid for cid in slack_channels if chat_destination.is_slack_channel_id(cid))
+    if slack_ids:
+        flags["slack_diagnostic_channels"] = slack_ids
     return flags
 
 
