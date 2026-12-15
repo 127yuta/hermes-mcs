@@ -1066,13 +1066,15 @@ def _write_keyperson_update(db, body, op, ctx):
 
 def _write_keyperson_reorder(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": homecare_keypersons.reorder(db, _id(body.get("patient")), body.get("keypersons"), actor=actor)}
+    return {"record": homecare_keypersons.reorder(db, _id(body.get("patient")), body.get("keypersons"), actor=actor,
+                                                  expected_contacts=body.get("expected_contacts"))}
 
 
 def _write_keyperson_deactivate(db, body, op, ctx):
     actor = body.get("actor")
     return {"record": homecare_keypersons.deactivate(db, _id(body.get("id")),
-                                                     expected_version=body.get("expected_version"), actor=actor)}
+                                                     expected_version=body.get("expected_version"), actor=actor,
+                                                     expected_contacts=body.get("expected_contacts"))}
 
 
 def _write_visit_memo_add(db, body, op, ctx):

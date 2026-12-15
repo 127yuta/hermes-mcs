@@ -2583,6 +2583,15 @@ async function checkKeypersonContacts() {
     {keyperson_id: 1, active: 1, contact_order: 1, name: "合成 一夫", relation: "夫", phone: "111", roles: []}]});`);
   const row = single.find(([label]) => label === "キーパーソン");
   assert.ok(row && !row[1].querySelector?.("details"), "one person needs no details");
+  const preview = run("contactChange"), patient = {name: "合成 花子", preferred_contact: "keyperson", patient_id: 2};
+  const people = [{keyperson_id: 10, version: 3, name: "合成 一夫", phone: "000"}, {keyperson_id: 11, version: 4, name: "合成 次郎", phone: ""}];
+  assert.match(preview(patient, people, 0, 0).notice, /電話番号/);
+  assert.match(preview(patient, people, 1, -1).notice, /電話番号/);
+  people[1].phone = "111";
+  const change = preview(patient, people, 1, -1);
+  assert.deepEqual([...change.body.keypersons], [11, 10]);
+  assert.deepEqual(JSON.parse(JSON.stringify(change.body.expected_contacts)), {preferred: "keyperson", order: [[10, 3], [11, 4]]});
+  assert.match(content(change.review.fields.find(([label]) => label === "変更後の1番")[1]), /合成 次郎[\s\S]*111/);
   // The patient registration form carries the add-row keyperson editor.
   const editor = run("keypersonsEditor()");
   assert.ok(editor.collect, "the editor collects rows");

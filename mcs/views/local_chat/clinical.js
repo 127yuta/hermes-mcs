@@ -185,38 +185,15 @@ function newAllergy(patient, currentMarkers, saved, refresh) {
 
 function clinicalSections(patient, current) {
   const id = patient.patient_id;
-  function section(kind, title, label, render) {
-    const isAllergy = kind === "allergies";
-    let turn = 0, state = patient[kind];
-    const body = el("div", null, "hc-section-body");
-    const updateNotices = value => {
-      if (isAllergy) for (const notice of body.closest(".hc-register")?.querySelectorAll(".rx-allergies") || []) notice.updateFor(id, value);
-    };
-    const reload = async () => {
-      const request = ++turn;
-      updateNotices(null);
-      const fresh = await api("hc/patient", {patient: id}).catch(() => null);
-      if (request !== turn || !current()) return;
-      state = fresh?.patient?.[kind];
-      updateNotices(state ?? undefined);
-      draw();
-      const target = body.closest(".card")?.querySelector("h3");
-      if (target) {target.tabIndex = -1; target.focus();}
-    };
-    const add = adder(label, () => {
-      const saved = async () => {add.close(); await reload();};
-      return isAllergy ? newAllergy(patient, () => state?.none, saved, reload) :
-        recordForm("condition", CONDITION_FORM, null, saved, {fixed: {patient_id: id}});
-    });
-    const draw = () => {
-      const available = Array.isArray(isAllergy ? state?.items : state);
-      add.button.disabled = !available;
-      body.replaceChildren(...(available ? render(patient, state, reload) :
-        [readProblem(`${title}の記録を読み込めませんでした。`, null, reload)]));
-    };
-    draw();
-    return card(title, [add.area, body], {wide: true, actions: [add.button]});
-  }
-  return [section("conditions", "病名", "＋ 病名を登録する", renderConditions),
-    section("allergies", "アレルギー・副作用歴", "＋ アレルギー・副作用歴を登録する", renderAllergies)];
+  return [
+    patientRecordSection(patient, current, {key: "conditions", title: "病名", label: "＋ 病名を登録する",
+      render: renderConditions,
+      makeForm: saved => recordForm("condition", CONDITION_FORM, null, saved, {fixed: {patient_id: id}})}),
+    patientRecordSection(patient, current, {key: "allergies", title: "アレルギー・副作用歴", label: "＋ アレルギー・副作用歴を登録する",
+      rows: state => state?.items, render: renderAllergies,
+      makeForm: (saved, state, reload) => newAllergy(patient, () => state()?.none, saved, reload),
+      notify: (body, state) => {
+        for (const notice of body.closest(".hc-register")?.querySelectorAll(".rx-allergies") || []) notice.updateFor(id, state);
+      }}),
+  ];
 }

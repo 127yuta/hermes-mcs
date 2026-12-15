@@ -2,6 +2,34 @@
 // Shared ledger fields and forms. The server owns validation, permissions and record versions.
 let recordControlId = 0;
 
+// Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.
+function patientRecordSection(patient, current, {key, title, label, render, makeForm, notify = null, rows = state => state, limit = null, sync = null}) {
+  let request = 0, state = patient[key];
+  const body = el("div", null, "hc-section-body");
+  const reload = async () => {
+    const turn = ++request;
+    notify?.(body, null);
+    const fresh = await api("hc/patient", {patient: patient.patient_id}).catch(() => null);
+    if (turn !== request || !current()) return;
+    state = fresh?.patient?.[key];
+    if (fresh?.patient) sync?.(patient, fresh.patient);
+    notify?.(body, state ?? undefined);
+    draw();
+    const target = body.closest(".card")?.querySelector("h3");
+    if (target) {target.tabIndex = -1; target.focus();}
+  };
+  const add = adder(label, () => makeForm(async () => {add.close(); await reload();}, () => state, reload));
+  const draw = () => {
+    const available = Array.isArray(rows(state));
+    add.button.disabled = !available || Boolean(limit?.(state));
+    add.area.inert = !available;
+    body.replaceChildren(...(available ? render(patient, state, reload) :
+      [readProblem(`${title}の記録を読み込めませんでした。`, null, reload)]));
+  };
+  draw();
+  return card(title, [add.area, body], {wide: true, actions: [add.button]});
+}
+
 function requiredField(input, required) {
   if (!input) return;
   const label = input.closest(".hc-field")?.firstChild;

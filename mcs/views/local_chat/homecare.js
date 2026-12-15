@@ -1418,50 +1418,77 @@ function keypersonsEditor() {
   return {node: box, collect, prefer, row: index => submitted[index - 1]};
 }
 // One patient's key persons on the ledger tab: add rows, edit, reorder by one step, deactivate. No row is deleted.
-function keypersonSection(patientId, keypersons, reload) {
-  const body = el("div");
-  const entries = keypersons.filter(row => row.active).sort((a, b) => a.contact_order - b.contact_order);
-  const ended = keypersons.filter(row => !row.active);
-  if (!entries.length && !ended.length) body.append(el("p", "キーパーソンはまだ登録されていません。", "hc-quiet"));
-  entries.forEach((row, index) => {
-    const item = el("details", null, "keyperson-item");
+function contactLabel(row, position = null) {
+  if (!row) return "登録なし";
+  const name = personText(row.name, row.relation) || "氏名未登録";
+  return el("span", null, "review-contact", el("span", position ? `${position}番　${name}` : name),
+    el("bdi", row.phone || "電話未登録"));
+}
+function contactChange(patient, entries, index, shift) {
+  const row = entries[index], next = [...entries];
+  const remove = !shift;
+  if (remove) next.splice(index, 1);
+  else [next[index], next[index + shift]] = [next[index + shift], next[index]];
+  const preferred = patient.preferred_contact === "keyperson";
+  const fields = [patientRef(patient)];
+  if (index || !remove) fields.push(["対象", contactLabel(row, index + 1)]);
+  if (entries[0] !== next[0]) {
+    if (preferred && !/[0-9０-９]/.test(next[0]?.phone || "")) {
+      return {notice: next.length ? "1番の人に電話番号が必要です。先に繰り上がる人の電話番号を登録してください。" :
+        "この人が優先連絡先です。電話番号のある人を追加するか、基本情報で優先連絡先を変更してください。"};
+    }
+    fields.push(["現在の1番", contactLabel(entries[0])], ["変更後の1番", contactLabel(next[0])]);
+  } else fields.push(["変更後の1番", contactLabel(next[0])]);
+  if (!remove) fields.push(["変更後の順番", el("ol", null, "review-contacts",
+    next.map((item, i) => el("li", null, "", contactLabel(item, i + 1))))]);
+  const impact = preferred && entries[0] !== next[0] ? "1番の人が優先連絡先になります。" : "";
+  const expected_contacts = {preferred: patient.preferred_contact, order: entries.map(item => [item.keyperson_id, item.version])};
+  return {
+    op: remove ? "keyperson.deactivate" : "keyperson.reorder",
+    body: remove ? {id: row.keyperson_id, expected_version: row.version, expected_contacts} :
+      {patient: patient.patient_id, keypersons: next.map(item => item.keyperson_id), expected_contacts},
+    review: {title: remove ? "キーパーソンの登録を終了しますか" : "連絡する順番を変えますか", fields,
+      description: impact + (remove ? "連絡先の一覧から外れます。記録は残ります。" : ""), accept: remove ? "登録を終了" : "順番を変更"},
+    saved: remove ? "キーパーソンの登録を終了しました。" : "連絡する順番を変更しました。",
+  };
+}
+function renderKeypersons(patient, contacts, reload) {
+  const entries = keypersonEntries({keypersons: contacts}), ended = contacts.filter(row => !row.active);
+  const rows = entries.map((row, index) => {
+    const title = el("h4", null, "", chip(`${index + 1}番`, index ? "muted" : "info"), keypersonNode(row));
+    const item = el("article", null, index ? "contact-entry" : "contact-entry contact-first", title);
     const roles = (row.roles || []).map(code => KEYPERSON_ROLES[code] || code);
-    const summary = el("summary");
-    summary.append(el("span", `${index + 1}番: ${personText(row.name, row.relation) || "氏名未登録"}${row.phone ? ` ${row.phone}` : ""}${roles.length ? `（${roles.join("・")}）` : ""}`));
-    item.append(summary);
-    item.append(recordForm("keyperson", KEYPERSON_FORM, row, async () => {await reload();}, {idField: "keyperson_id"}));
-    const tools = el("div", null, "hc-keyperson-tools");
-    const move = (direction, label) => {
-      const button = el("button", label, "text-button"); button.type = "button";
-      button.onclick = async () => {
-        const order = entries.map(entry => entry.keyperson_id);
-        const other = index + direction;
-        [order[index], order[other]] = [order[other], order[index]];
-        try {await hcPost("keyperson.reorder", {patient: patientId, keypersons: order}); await reload();}
-        catch (error) {fail(error);}
-      };
-      return button;
+    if (roles.length) item.append(el("p", roles.join("・"), "hc-quiet"));
+    if (row.note) item.append(el("p", row.note, "hc-note"));
+    const edit = adder("編集", () => {
+      const form = recordForm("keyperson", KEYPERSON_FORM, row, reload);
+      if (!index) requiredField(form.querySelector('[name="phone"]'), patient.preferred_contact === "keyperson");
+      return form;
+    });
+    const actions = recordActions(`${index + 1}番の連絡先の操作`, reload);
+    const change = (amount, text) => {
+      const btn = el("button", text, "text-button", {type: "button"});
+      btn.onclick = () => actions.submit(() => contactChange(patient, entries, index, amount));
+      actions.controls.append(btn);
     };
-    if (index > 0) tools.append(move(-1, "ひとつ前へ"));
-    if (index < entries.length - 1) tools.append(move(1, "ひとつ後へ"));
-    const drop = el("button", "登録を終える", "text-button"); drop.type = "button";
-    drop.onclick = async () => {
-      if (!globalThis.confirm(`${row.name || "このキーパーソン"}の登録を終えます。一覧から外れますが、記録は残ります。`)) return;
-      try {await hcPost("keyperson.deactivate", {id: row.keyperson_id, expected_version: row.version}); await reload();}
-      catch (error) {fail(error);}
-    };
-    tools.append(drop);
-    item.append(tools);
-    body.append(item);
+    actions.controls.append(edit.button);
+    if (index) change(-1, "1つ前へ");
+    if (index < entries.length - 1) change(1, "1つ後へ");
+    change(0, "登録を終了");
+    item.append(actions.box, edit.area);
+    return item;
   });
-  if (ended.length) {
-    const note = el("p", `登録を終えた人: ${ended.map(row => row.name || "氏名未登録").join("、")}`, "hc-quiet");
-    body.append(note);
-  }
-  const adder2 = adder("＋ キーパーソンを登録する",
-    () => recordForm("keyperson", KEYPERSON_FORM, null, async () => {adder2.close(); await reload();}, {fixed: {patient_id: patientId}}));
-  body.append(adder2.button, adder2.area);
-  return card("キーパーソン", [body], {wide: true});
+  if (!entries.length) rows.push(el("p", "現在のキーパーソンは未登録です。", "hc-quiet"));
+  if (entries.length === 10) rows.push(el("p", "登録上限の10人に達しました。", "hc-quiet"));
+  if (ended.length) rows.push(el("details", null, "clinical-history", el("summary", `登録を終了した人　${ended.length}人`),
+    ended.map(row => el("p", personText(row.name, row.relation) || "氏名未登録"))));
+  return rows;
+}
+function keypersonSection(patient, current) {
+  return patientRecordSection(patient, current, {key: "keypersons", title: "キーパーソン", label: "＋ キーパーソンを登録する",
+    render: renderKeypersons, limit: entries => entries.filter(row => row.active).length >= 10,
+    sync: (saved, latest) => {saved.preferred_contact = latest.preferred_contact;},
+    makeForm: saved => recordForm("keyperson", KEYPERSON_FORM, null, saved, {fixed: {patient_id: patient.patient_id}})});
 }
 
 // ---------- 訪問時の情報 ----------
@@ -2038,7 +2065,13 @@ function registerView(patientId, data, current) {
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
     if (!current()) return;
     await loadHcPatients();
-    if (current()) {data.patient.name = saved.name; patientHeading(saved, "edit");}
+    if (current()) {
+      data.patient.name = saved.name;
+      data.patient.preferred_contact = saved.preferred_contact;
+      const first = keypersonBody.querySelector('.contact-first [name="phone"]');
+      if (first) requiredField(first, saved.preferred_contact === "keyperson");
+      patientHeading(saved, "edit");
+    }
   }, {groups: PATIENT_GROUPS})], {wide: true});
   // Team and link actions redraw only their own sections, so unsaved edits in the record form stay.
   const teamBody = el("div"), linkBody = el("div");
@@ -2070,13 +2103,7 @@ function registerView(patientId, data, current) {
     {label: "＋ 繰り返しを作る", form: added => seriesForm(patientId, async () => {await added(); await reloadVisits?.();})});
   const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient)
     .map(module => [module.label, hc.modules[module.name].patient(patientId, current)]);
-  const keypersonBody = el("div");
-  const drawKeypersons = async () => {
-    const fresh = await api("hc/patient", {patient: patientId});
-    if (!current()) return;
-    keypersonBody.replaceChildren(keypersonSection(patientId, fresh.patient.keypersons || [], drawKeypersons));
-  };
-  keypersonBody.append(keypersonSection(patientId, data.patient.keypersons || [], drawKeypersons));
+  const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   const team = card("ケアチーム（この事業所の担当）", [teamBody], {wide: true});
   const link = card("MCS の患者", [linkBody], {wide: true});
