@@ -439,6 +439,43 @@ def test_personal_registration_binds_first_and_next_devices_to_the_local_account
         db.close()
 
 
+@pytest.mark.parametrize("option", ["--qr", "--open"])
+def test_registration_gui_hands_off_the_link_privately(tailnet, tmp_path, monkeypatch, capsys, option):
+    import homecare_catalog
+    import homecare_store
+    import mcs_util
+    import remote_registration as ui
+
+    parser = argparse.ArgumentParser()
+    remote.add_parser(parser.add_subparsers(), services=None)
+    args = parser.parse_args(["remote-enroll", "--me", option])
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(ui, "available", lambda: True)
+    monkeypatch.setattr(remote, "device_login", lambda host: "staff@example.invalid")
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal"}}
+    db_path = homecare_store.default_path(tmp_path)
+    db_path.parent.mkdir(exist_ok=True)
+    db = homecare_store.connect(db_path, homecare_catalog.registry(["pharmacy"]).modules)
+    calls = []
+    monkeypatch.setattr(ui.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
+    try:
+        assert remote.enroll_command(args) == 1 and not calls
+        assert not db.execute("SELECT 1 FROM staff_enrollments").fetchone()
+        tailnet.serve_status = {"Web": {HOST + ":443": {"Handlers": {
+            "/": {"Proxy": "unix:/private/local-chat.sock"}}}}}
+        assert remote.enroll_command(args) == 0
+        (argv, kwargs), = calls
+        assert argv[-1] == (ui._QR if option == "--qr" else ui._OPEN)
+        address = kwargs["input"]
+        assert address.startswith(f"https://{HOST}/enroll#t=")
+        assert address not in str(argv)
+        assert kwargs["stdout"] == kwargs["stderr"] == ui.subprocess.DEVNULL
+        assert address.split("#t=")[1] not in capsys.readouterr().out
+        assert db.execute("SELECT count(*) FROM staff_enrollments").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
 def test_setup_stops_before_saving_until_tailscale_is_signed_in(tailnet, capsys):
     tailnet.status = {"BackendState": "NeedsLogin"}
     assert tailnet.run() == 1

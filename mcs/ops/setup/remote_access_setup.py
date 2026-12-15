@@ -451,7 +451,8 @@ def command(args, *, services) -> int:
     print("URLの再表示は mcs setup remote --url で行えます。")
     if viewer == "personal":
         print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧できます。")
-        print("各ブラウザの登録には、このMacで mcs setup remote-enroll --me を実行してください。")
+        print("このMacで開くには mcs setup remote-enroll --me --open を実行してください。")
+        print("iPhone用の登録コードは mcs setup remote-enroll --me --qr で表示します。")
         return 0
     if viewer:
         print("職員認証後も閲覧専用です。")
@@ -500,6 +501,18 @@ def enroll_command(args) -> int:
     if getattr(args, "me", False) and not personal:
         print("このアカウント用の登録には、先に mcs setup remote --my-devices を設定してください。")
         return 1
+    qr = getattr(args, "qr", False)
+    interactive = qr or getattr(args, "open_here", False)
+    if interactive:
+        import remote_registration
+        if not (personal and getattr(args, "me", False) and remote_registration.available()):
+            print("--open と --qr は、このMacから個人用の登録を行うときに --me と一緒に指定してください。")
+            return 1
+        cli, sock = tailscale_cli(), workspace_socket()
+        if not cli or publication_state(cli, host, serve_target(sock)) != "ready" or not workspace_answers(
+                sock, host, viewer="personal"):
+            print("固定URLを確認できません。mcs setup remote --url で接続状態を確認してください。")
+            return 1
     login = device_login(host) if personal else None
     if personal and not login:
         print("このMacのTailscaleアカウントを確認できないため登録リンクは発行していません。")
@@ -528,10 +541,18 @@ def enroll_command(args) -> int:
     finally:
         if db is not None:
             db.close()
-    print("登録リンクは発行から30分以内に1回だけ使えます。コードやリンクは共有しないでください。")
+    print("登録リンクは発行から30分以内に1回だけ使えます。コードやリンクは共有しないでください。", flush=True)
     if host:
         marker = "#" if personal else "?"
-        print(f"URL: https://{host}/enroll{marker}t={token}")
+        address = f"https://{host}/enroll{marker}t={token}"
+        if interactive:
+            if remote_registration.present(address, qr=qr):
+                print("QRコードを閉じました。" if qr else "ブラウザで登録を完了してください。")
+                return 0
+            print("登録リンクを発行しましたが、画面を表示できないか、表示時間が終了しました。"
+                  "登録に進めなかった場合は、このMacのターミナルから改めて実行してください。")
+            return 1
+        print(f"URL: {address}")
     print(f"トークン: {token}")
     return 0
 
@@ -556,4 +577,9 @@ def add_parser(sub, services) -> None:
     group.add_argument("--first-admin", action="store_true",
                        help="職員がまだいない台帳で最初の管理者を登録するリンクを発行します")
     group.add_argument("--staff-id", type=int, help="登録済み職員へログイン用のリンクを発行します")
+    display = e.add_mutually_exclusive_group()
+    display.add_argument("--open", dest="open_here", action="store_true",
+                         help="--me の登録リンクを出力せず、このMacのブラウザで開きます")
+    display.add_argument("--qr", action="store_true",
+                         help="--me の登録リンクを出力せず、このMacでiPhone用のQRコードを表示します")
     e.set_defaults(fn=enroll_command)
