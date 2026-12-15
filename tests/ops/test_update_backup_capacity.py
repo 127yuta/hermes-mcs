@@ -205,8 +205,17 @@ def test_reinstall_budget_includes_homecare_backup_copy(capacity, monkeypatch, t
     assert ("insufficient_disk" in result["blockers"]) is blocked
 
 
-def test_reinstall_budget_reuses_a_running_openai_compatible_model(monkeypatch, tmp_path):
-    import json
+@pytest.mark.parametrize("status,body,remaining,reuse", [
+    (200, b'{"data":[{"id":"synthetic-local-model"}]}', 0, True),
+    (200, b'[]', 0, False),
+    (200, b'null', 0, False),
+    (503, b'{"data":[{"id":"unavailable"}]}', 0, False),
+    (200, b'{"data":[{"id":"short"}]}', 1, False),
+    (200, b'{"data":[{"id":"large"}]}' + b" " * 1048576, None, False),
+], ids=["available", "array", "null", "unavailable", "truncated", "oversized"])
+def test_reinstall_budget_reuses_only_a_complete_model_list(monkeypatch, tmp_path, status, body, remaining, reuse):
+    monkeypatch.setenv("MCS_LOCAL_MODEL", "qwen3.8-27b")
+    closed = []
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(update_preflight, "HOME", str(home))
@@ -221,16 +230,16 @@ def test_reinstall_budget_reuses_a_running_openai_compatible_model(monkeypatch, 
             pass
 
         def getresponse(self):
-            return SimpleNamespace(read=lambda _limit: json.dumps(
-                {"data": [{"id": "synthetic-local-model"}]}).encode())
+            return SimpleNamespace(status=status, length=remaining, read=lambda limit: body[:limit])
 
         def close(self):
-            pass
+            closed.append(True)
 
     monkeypatch.setattr(update_preflight.http.client, "HTTPConnection", Connection)
     install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
     assert update_preflight.reinstall_disk_requirement(
-        {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3
+        {"runtime_mode": "standalone"}, [], install_sh) == 6 * 1024 ** 3 + (0 if reuse else 16_564_259_744)
+    assert closed == [True]
 
 
 def test_reinstall_budget_follows_the_model_the_installer_is_told_to_use(monkeypatch, tmp_path):

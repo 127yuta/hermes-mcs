@@ -741,7 +741,8 @@ def window_spend(ledger, cfg):
     return tally.total
 
 
-def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bound=INPUT_RESERVATION_MARGIN, selection=None):
+def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bound=INPUT_RESERVATION_MARGIN,
+                        selection=None, reservation_time=None):
     """Read the exact current JST reservation totals without spending or changing state.
     ``input_bound`` is the next request's reserved input (the margin alone for a
     pre-check without a request)."""
@@ -756,7 +757,7 @@ def budget_block_reason(ledger, cfg, *, max_tokens=ORIGINAL_MAX_TOKENS, input_bo
     if not pricing_valid(model=selected_model):
         return "pricing_unverified"
     try:
-        now = time.time()
+        now = time.time() if reservation_time is None else reservation_time
         tally = cloud_usage_tally._tally(ledger, now)
     except (AnthropicError, ValueError, InvalidOperation):
         return "pricing_unverified"
@@ -921,7 +922,8 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
             reason = block_reason(ledger, c, route, project_id, model=model, owner=owner)
             if reason:
                 raise AnthropicError(reason if reason == "pricing_unverified" else "budget_exceeded", reason)
-            reason = budget_block_reason(ledger, c, max_tokens=tokens, input_bound=bound, selection=selection)
+            reason = budget_block_reason(ledger, c, max_tokens=tokens, input_bound=bound, selection=selection,
+                                         reservation_time=now)
             if reason:
                 raise AnthropicError("pricing_unverified" if reason == "pricing_unverified" else "budget_exceeded", reason)
 
@@ -932,6 +934,12 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                     raise AnthropicError("contract_error", "scan_snapshot_unverified")
             artifact_id = ledger.artifact_add_tx(KINDS[0], "{}", project_id=project_id, message_id=message_id,
                                                   model=model, meta=meta)
+            # The ledger timestamps the insert independently. Never charge a
+            # different JST day from the one whose caps were checked.
+            created_at = ledger.db.execute("SELECT created_at FROM artifacts WHERE artifact_id=?",
+                                           (artifact_id,)).fetchone()[0]
+            if _periods(created_at)[0] != _periods(now)[0]:
+                raise AnthropicError("budget_exceeded", "reservation_day_changed")
             if on_reserved_tx is not None:
                 from copy import deepcopy
                 row = ledger.db.execute("SELECT kind,project_id,message_id,model,content,meta FROM artifacts "

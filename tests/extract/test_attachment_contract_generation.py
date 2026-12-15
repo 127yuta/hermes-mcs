@@ -128,11 +128,14 @@ REVIEWED = {
 # downgrade order), the parse of its answer, the rule hints put into the prompt and the chunk size.
 # An edit of one is classified like an edit of a bound source.
 PINNED = {
-    ('local_llm', 'chat'): 'aae358d9adfb0222812f0373d30cd76b4c1ecd8890239d70734f150a2ac2618f',
+    # Reject malformed wire responses before extraction. Valid requests and stored outputs are unchanged.
+    ('local_llm', 'chat'): '1ecbd3d884f48436ae9e7812701c279875857ad94d1cc2839a9481063695db35',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '4a8c6bfea0487a80811108dd4b68450060cc337efdcc26684bda9f177117d5bb',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
-    ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
+    ('mcs_util', 'json_object'): '4adb5c167830fc880e6258eee24718160cfad87c9f9177148ac3765a15700a0e',
+    ('mcs_util', '_model_object'): 'ee49abb5ac0f9c3ed58bbbee3e068b503c3a77b93861744a8bf35c2dd2719c81',
+    ('mcs_util', 'strict_json'): '0caf97dafd2e1de42ab1ce14ac35edd2872a6fa5570d7f70b5f8a5a9eee4efd0',
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',
 }
 PINNED_VALUES = {

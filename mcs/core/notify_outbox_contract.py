@@ -3,7 +3,7 @@ import json
 import re
 import time
 
-from mcs_util import loads_dict, payload_hash, positive
+from mcs_util import payload_hash, positive, strict_json
 
 INTERACTIVE_KINDS = frozenset({"new_messages", "signal", "daily_digest", "urgent_notice", "patient_history"})
 _KEY_RE = re.compile(r"[0-9a-f]{64}\Z")
@@ -26,16 +26,25 @@ def update_notice_key(notice_id):
 
 
 def _stored_intent_key(row):
-    payload = loads_dict(row["payload"])
-    if payload is None:
+    try:
+        payload = strict_json(row[3])
+    except (TypeError, ValueError, RecursionError):
         return None
-    kind = row["kind"]
+    if not isinstance(payload, dict):
+        return None
+    kind = row[1]
     if kind == "new_messages":
         ids = payload.get("message_ids")
-        if isinstance(ids, list) and ids and all(positive(mid) for mid in ids):
-            return new_messages_key(row["project_id"], ids, payload.get("rescue_of"))
+        rescue = payload.get("rescue_of")
+        if (isinstance(ids, list) and ids and all(positive(mid) for mid in ids)
+                and (rescue is None or positive(rescue))):
+            return new_messages_key(row[2], ids, rescue)
     elif kind == "update_notice" and isinstance(payload.get("notice_id"), str) and payload["notice_id"]:
-        return update_notice_key(payload["notice_id"])
+        try:
+            return update_notice_key(payload["notice_id"])
+        except UnicodeEncodeError:
+            # JSON permits escaped lone surrogates, but the key requires UTF-8.
+            return None
     return None
 
 
@@ -55,7 +64,7 @@ def backfill_intent_keys_tx(db):
             continue
         db.execute(
             "INSERT INTO notification_outbox_idempotency(dedupe_key,event_id) VALUES(?,?)",
-            (key, row["event_id"]))
+            (key, row[0]))
 
 
 def insert_intent_once_tx(db, kind, project_id, payload, dedupe_key,
@@ -73,7 +82,7 @@ def insert_intent_once_tx(db, kind, project_id, payload, dedupe_key,
         "SELECT event_id FROM notification_outbox_idempotency WHERE dedupe_key=?",
         (dedupe_key,)).fetchone()
     if row is not None:
-        return row["event_id"]
+        return row[0]
     event_id = insert_intent_tx(db, kind, project_id, payload, next_try, route)
     db.execute(
         "INSERT INTO notification_outbox_idempotency(dedupe_key,event_id) VALUES(?,?)",

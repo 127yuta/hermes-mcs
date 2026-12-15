@@ -1,4 +1,5 @@
 """Unused attachment HTTPError responses close without reading their bodies."""
+import http.client
 import io
 import urllib.error
 
@@ -73,3 +74,29 @@ def test_attachment_closes_every_consumed_http_error(tmp_path, monkeypatch, case
     assert requests[0].get_header("Authorization") == "Bearer synthetic-token"
     if len(requests) > 1:
         assert requests[1].get_header("Authorization") is None
+
+
+@pytest.mark.parametrize(("status", "length", "body"), [
+    (200, 8, b"abc"), (200, 8, b""), (206, 3, b"abc"),
+])
+def test_partial_attachment_is_retryable_and_never_published(tmp_path, monkeypatch, status, length, body):
+    import mcs_adapter
+    import mcs_worker
+
+    class Socket:
+        def makefile(self, mode):
+            return io.BytesIO(b"HTTP/1.1 %d OK\r\nContent-Length: %d\r\n\r\n" % (status, length) + body)
+
+    response = http.client.HTTPResponse(Socket())
+    response.begin()
+    monkeypatch.setattr(mcs_download, "_open_download", lambda *args: response)
+    adapter = mcs_adapter.MCSAdapter(worker=lambda payload, timeout, deadline:
+                                     mcs_worker._execute(dict(payload, timeout=timeout)))
+    adapter._token = "synthetic"
+    destination = tmp_path / "attachment"
+    destination.write_bytes(b"previous")
+    with pytest.raises(MCSError) as raised:
+        adapter.download("https://www.medical-care.net/f", str(destination))
+    assert raised.value.kind == "download_failed" and raised.value.retryable
+    assert response.closed and destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [destination]

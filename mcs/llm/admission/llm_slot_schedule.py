@@ -10,6 +10,8 @@ from pathlib import Path
 import time
 
 import safe_io
+from mcs_util import loads_dict
+from stats_math import finite_number
 from site_time import JST
 
 SLOTS = (0, 1, 2)
@@ -75,14 +77,21 @@ def _health_path(directory, slot):
     return Path(directory) / f"llm_slot_{slot}.health"
 
 
+def _health(path):
+    try:
+        state = loads_dict(path.read_text()) or {}
+    except (OSError, UnicodeError):
+        return 0, None
+    streak = state.get("streak")
+    if type(streak) is not int or not finite_number(streak) or streak < 0:
+        return 0, None
+    return streak, state.get("until")
+
+
 def mark_stuck(directory, slot) -> None:
     """Count one request that died on *slot* without the slot coming idle."""
     path = _health_path(directory, slot)
-    try:
-        streak = json.loads(path.read_text()).get("streak", 0)
-        streak = streak if type(streak) is int and streak >= 0 else 0
-    except (OSError, ValueError, AttributeError):
-        streak = 0
+    streak, _ = _health(path)
     streak += 1
     payload = json.dumps({"streak": streak, "until": time.time() + COOL_S})
     # shortcut: a lost concurrent update only delays the skip by one failure
@@ -107,14 +116,8 @@ def _cooling(directory) -> set:
     now = time.time()
     out = set()
     for slot in SLOTS:
-        try:
-            state = json.loads(_health_path(directory, slot).read_text())
-            streak, until = state["streak"], state["until"]
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-        if (type(streak) is int and streak >= STUCK_TRIP
-                and type(until) in (int, float)
-                and now < until <= now + COOL_S):
+        streak, until = _health(_health_path(directory, slot))
+        if streak >= STUCK_TRIP and finite_number(until) and now < until <= now + COOL_S:
             out.add(slot)
     return out
 

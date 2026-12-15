@@ -854,10 +854,11 @@ def test_only_a_verified_spend_limit_429_is_payment(raw):
     assert a.AnthropicClient("synthetic").response_error(429, raw, {"Retry-After": "1"})[:2] == ("rate_limited", True)
 
 
-def test_a_200_refusal_carries_its_bounded_detail_to_the_result_metadata():
+@pytest.mark.parametrize("content", [[], None, [None], [{"type": "unknown"}]])
+def test_a_200_refusal_carries_its_bounded_detail_to_the_result_metadata(content):
     recorded = []
     provider = a.AnthropicClient("synthetic", post_fn=lambda *args: (
-        200, {}, json.dumps(_reply(stop_reason="refusal", content=[])).encode()))
+        200, {}, json.dumps(_reply(stop_reason="refusal", content=content)).encode()))
     with pytest.raises(a.AnthropicError, match="contract_error"):
         provider.complete("synthetic", deadline=time.monotonic() + 10,
                           after_result=lambda _reservation, meta, **_answer: recorded.append(meta),

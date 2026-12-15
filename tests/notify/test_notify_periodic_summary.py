@@ -673,15 +673,22 @@ def test_a_mistyped_destination_keeps_the_queued_summary_for_a_retry(led, monkey
     assert _events(led)[0]["state"] != "suppressed"
 
 
-def test_a_mistyped_enabled_keeps_a_queued_summary(led, monkeypatch, tmp_path):
+@pytest.mark.parametrize("block", [{**ON["periodic_summary"], "enabled": "true"}, None, [], "off", False])
+def test_invalid_summary_settings_keep_a_queued_summary(led, monkeypatch, tmp_path, block):
     _patient(led)
     _post(led, 100, T - 600, facts={"summary": "残薬の確認", "meds": [{"name": "合成薬A"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
-    typo = {**ON, "runtime_mode": "standalone", "periodic_summary": {**ON["periodic_summary"], "enabled": "true"}}
+    typo = {**ON, "runtime_mode": "standalone", "periodic_summary": block}
     assert not summary_schedule.turned_off(typo)
     monkeypatch.setattr(notify_flush, "_config", lambda: typo)
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: str(tmp_path / "hermes"))
     assert notify_flush.flush(led)["suppressed"] == 0
+    [event] = _events(led)
+    assert event["state"] == "failed" and event["next_try"] is not None
+    with pytest.raises(DeferredSend, match="periodic_summary_config_invalid"):
+        notify_flush._format_event(led, event)
+    monkeypatch.setattr(notify_flush, "_config", lambda: ON)
+    assert notify_flush._format_event(led, event)[0] == _text(led)
 
 
 def test_a_turned_off_summary_is_dropped_even_when_hermes_is_missing(led, monkeypatch, tmp_path):
@@ -1106,6 +1113,15 @@ def test_a_morning_new_post_commits_the_brief_and_suppresses_the_digest(led):
     rows = led.db.execute("SELECT state,payload FROM notify_outbox WHERE kind='daily_digest'").fetchall()
     assert [row["state"] for row in rows] == ["suppressed"]
     assert json.loads(rows[0]["payload"])["date"] == "2026-10-01"
+
+
+def test_morning_brief_requires_an_integer_record_id(led):
+    rid = led.artifact_add(summary.KIND, json.dumps({"morning_brief_day": DAY}))
+    led.outbox_add(summary.KIND, None, {"record_id": float(rid)})
+    assert not summary.morning_brief_committed(led.db, DAY)
+    led.outbox_add(summary.KIND, None, {"record_id": rid})
+    assert summary.morning_brief_committed(led.db, DAY)
+    assert not summary.morning_brief_committed(led.db, "2026-10-02")
 
 
 def test_morning_matrix_periodic_missing_target_falls_back_to_the_digest(led):

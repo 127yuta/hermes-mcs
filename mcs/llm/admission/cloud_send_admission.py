@@ -55,7 +55,7 @@ def tightened(reserved, now):
 # Every code the send checks can return is declared below; an unlisted code holds.
 FRESH_DEFER = frozenset({
     # transient: the send slot, a temporary key read failure, the day's caps, a cooling-down circuit
-    "cloud_capacity", "env_file_unreadable", "daily_cap", "daily_cost_cap", "provider_daily_cap",
+    "cloud_capacity", "env_file_unreadable", "reservation_day_changed", "daily_cap", "daily_cost_cap", "provider_daily_cap",
     "circuit_open", "rate_limited", "http_429", "transport", "timeout", "http_5xx", "http_529",
     "http_402", "contract_error",
     # the unit's provider stopped for its account while ``provider: auto`` can send through
