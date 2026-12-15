@@ -198,6 +198,10 @@ button.chip:hover { filter: brightness(.96); }
 .local-badge::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #65e3be; }
 .hc-tools[hidden] + .local-badge { margin-left: auto; }
 .hc-tools { display: contents; }
+#viewer-session { display: flex; align-items: center; gap: 8px; min-height: 44px; min-width: 0; margin-left: auto; padding: 6px 10px; border: 1px solid #83a4ae; border-radius: var(--radius-sm); color: white; background: var(--nav-hover); font-size: var(--fs-sm); }
+#viewer-session span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#viewer-session b { white-space: nowrap; font-weight: 550; }
+#viewer-session .icon { flex: none; color: var(--nav-light); }
 .hc-modes { min-width: 0; margin-right: auto; display: flex; align-items: stretch; flex-wrap: wrap; gap: 3px; }
 .hc-modes > button, .nav-other > summary { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border-radius: 8px; padding: 5px clamp(9px, .9vw, 16px); min-height: 44px; color: #e0eeef; font-size: var(--fs-sm); font-weight: 600; line-height: 1.35; white-space: nowrap; }
 .hc-modes > button:hover, .nav-other > summary:hover, .nav-other[open] > summary { background: var(--nav-hover); }

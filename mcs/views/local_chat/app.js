@@ -405,7 +405,7 @@ function selectPatient(patient) {
     patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`, patient.last_complete_fetch != null && `最終取得 ${postTime(patient.last_complete_fetch)}`];
   state.countBox = el("span", null, "count-chips");
   const actions = [];
-  if (typeof hc !== "undefined" && hc.resident && hc.user) {
+  if (opsAvailable()) {
     const requestsButton = el("button", "依頼一覧", "chip chip-link");
     requestsButton.type = "button";
     requestsButton.onclick = () => showView(requestsTab);

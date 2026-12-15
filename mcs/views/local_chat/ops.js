@@ -27,7 +27,7 @@ function renderStampAttempt(box, attempt) {
 }
 
 function localStampControls(row, room = null) {
-  if (typeof hc === "undefined" || !hc.resident || !hc.user || row.body_state === "deleted") return null;
+  if (!opsAvailable() || row.body_state === "deleted") return null;
   if (hc.stamps !== true) {
     if (hc.stamps === "intake_unavailable") {
       return el("span", "スタンプ送信は現在使えません（コマンド取込みの準備ができていません）", "stamp-unavailable");
@@ -169,7 +169,7 @@ const requestErrors = {
 const requestErrorText = error => requestErrors[error.message] || "送信できませんでした。入力と状態を確かめてください。";
 
 function opsAvailable() {
-  return typeof hc !== "undefined" && hc.resident && hc.user;
+  return typeof hc !== "undefined" && hc.resident && !hc.readOnly && hc.user;
 }
 
 // csrfPost decides what is definite; an `unknown` answer is thrown with `unknown` set.

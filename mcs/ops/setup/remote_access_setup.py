@@ -61,6 +61,25 @@ def this_mac(cli):
     return host, None
 
 
+def device_login(host):
+    """The signed-in, untagged owner of this exact device. An unknown login is never a wildcard."""
+    cli = tailscale_cli()
+    done = _run(cli, "status", "--json", "--peers=false") if cli else None
+    if done is None or done.returncode:
+        return None
+    try:
+        status = json.loads(done.stdout)
+        node = status["Self"]
+        if status["BackendState"] != "Running" or node.get("Tags") or not node["UserID"]:
+            return None
+        if node["DNSName"].rstrip(".").lower() != host or not TAILNET_HOST.fullmatch(host):
+            return None
+        login = status["User"][str(node["UserID"])]["LoginName"]
+        return (login.strip().lower() or None) if isinstance(login, str) else None
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return None
+
+
 def _route_settings(path):
     if path is None:
         return None, None

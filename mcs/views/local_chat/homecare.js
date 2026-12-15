@@ -79,7 +79,7 @@ async function hcPost(op, body, {quiet = false} = {}) {
   if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.
   if (!quiet) showNotice(warningText(data.record, data.warnings || []));
-  navBadgesStale();
+  if (op !== "session.signout") navBadgesStale();
   return data;
 }
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
@@ -519,11 +519,7 @@ function showStaff() {
   const sessionActions = [add.button];
   if (hc.resident && hc.user) {
     const out = el("button", "サインアウト", "reply-link");
-    out.onclick = async () => {
-      if (!globalThis.confirm("この端末のセッションを終了します。再度使うには登録リンクが必要です。")) return;
-      await hcPost("session.signout", {}).catch(() => {});
-      location.reload();
-    };
+    out.onclick = signOut;
     sessionActions.push(out);
     const me = hc.staff.find(s => s.staff_id === hc.user.staff_id);
     if (me?.admin) {
@@ -4578,11 +4574,35 @@ async function showLinkedPharmacyPatient(projectId) {
     }
   } catch (error) {if (request === hc.linkRequest) fail(error);}
 }
+async function signOut(event) {
+  const button = event.currentTarget || event.target;
+  if (button.disabled || !hc.user) return;
+  const proceed = await reviewAction({title: "このブラウザからサインアウトしますか",
+    fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
+    description: "次回の利用には新しい登録リンクか登録コードが必要です。", accept: "サインアウト"});
+  if (!proceed || button.disabled) return;
+  button.disabled = true;
+  try {
+    await hcPost("session.signout", {}, {quiet: true});
+    location.replace("./");
+  } catch {
+    button.disabled = false;
+    fail(new Error("サインアウトの完了を確認できませんでした。画面を更新し、職員名が表示されていればもう一度サインアウトしてください。"));
+  }
+}
 async function initHomecare() {
   try {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
+    hc.readOnly = session.read_only === true;
+    const account = $("viewer-session");
+    account.hidden = !(hc.readOnly && hc.user);
+    if (!account.hidden) {
+      hc.actor = hc.user.staff_id;
+      account.replaceChildren(icon("user"), el("span", hc.user.name), el("b", "サインアウト"));
+      account.onclick = signOut;
+    }
     $("read-only").hidden = Boolean(opsAvailable());
     $("local-badge").hidden = Boolean(hc.resident);
     loadSections();

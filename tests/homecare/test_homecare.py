@@ -743,6 +743,33 @@ def test_the_sender_adds_answer_specific_headers_to_the_fixed_ones():
     assert any(row[0] == "Content-Security-Policy" for row in sent[1:])
 
 
+def test_private_viewer_requires_both_identities_and_denies_every_record_write(server, tmp_path):
+    """A staff session can open the snapshot but cannot change a record or queue an operation."""
+    server.tailnet_host, server.access_log_dir = TAILNET, tmp_path
+    server.read_only, server.viewer_login = True, "nurse@example.invalid"
+    assert resident_request(server, "GET", "/", login=None)[0] == 403
+    assert resident_request(server, "GET", "/", serve_peer=False)[0] == 403
+    assert resident_request(server, "GET", "/") == (403, chat.ENROLL_PAGE)
+    assert resident_request(server, "GET", "/api/session", login="other@example.invalid")[0] == 403
+    assert resident_request(server, "GET", "/enroll", login="other@example.invalid")[0] == 403
+    assert resident_request(server, "GET", "/api/patients")[0] == 403
+    assert resident_request(server, "GET", "/app.js")[0] == 403
+    cookie, _staff = enroll_session(server)
+    assert resident_request(server, "GET", "/", cookie=cookie)[0] == 200
+    assert resident_request(server, "GET", "/", login="other@example.invalid", cookie=cookie)[0] == 403
+    status, data = resident_request(server, "GET", "/api/session", cookie=cookie)
+    session = json.loads(data)
+    assert status == 200 and session["resident"] is True and session["read_only"] is True
+    assert session["homecare"] is False and session["stamps"] is False and session["routes"] is False
+    for route in ["hc/file", "hc/staff", "hc/patients", "ops/system.status", "ops/receipt", "requests", "people"]:
+        assert resident_request(server, "GET", "/api/" + route, cookie=cookie)[0] == 403
+    for route in [*chat.REQUEST_OPS, "api/hc/staff.create", "api/hc/visit.create", "api/hc/stamp",
+                  "api/hc/file.upload", "api/hc/session.revoke_staff", "api/hc/future", "api/patients"]:
+        assert resident_request(server, "POST", "/" + route, BODY, cookie=cookie)[0] == 403
+    assert resident_request(server, "POST", "/api/hc/session.signout", {}, cookie=cookie)[0] == 200
+    assert resident_request(server, "GET", "/", cookie=cookie)[0] == 403
+
+
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     server.tailnet_host = TAILNET
     assert resident_request(server, "GET", "/", login=None)[0] == 403  # no login: serve did not identify anyone
