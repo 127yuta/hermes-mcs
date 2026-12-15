@@ -215,8 +215,8 @@
 
 このMacでTailscaleにサインインし、MagicDNSとHTTPS証明書を有効にします。証明書の発行時には端末名とtailnetのDNS名が[公開の証明書台帳に記録されます](https://tailscale.com/docs/how-to/set-up-https-certificates)。端末名に患者名や秘密情報を入れないでください。
 
-1. このMacで `mcs setup remote --my-devices` を実行します。次回以降も同じTailscaleアカウントの端末だけが対象です。公開済みのMCS情報を閲覧できます。訪問記録の閲覧・編集、スタンプの送信、依頼の作成・変更はできません。
-2. `mcs setup remote --url` で表示した固定URLをブックマークします。URLは `https://<このMacの名前>.<tailnet名>.ts.net/` の形で、登録コードを含みません。Macの起動後に利用者がログインし、Tailscaleと常駐画面が起動すると、同じ名前のまま使えます。Macの電源が切れているときやスリープ中はつながらないことがあります。
+1. このMacで `mcs setup remote --tailnet-https` を実行します。標準のmacOSアプリでUnixソケットへの転送が使えない場合も、この方式で個人用の閲覧画面を開けます。初回は証明書の発行に時間がかかります。
+2. `mcs setup remote --url` が表示する `https://<このMacの名前>.<tailnet名>.ts.net:8443/` をブックマークします。末尾の `:8443` も含めて保存してください。固定URLに登録コードは含まれません。
 3. このMacで `mcs setup remote-enroll --me --open` を実行します。初回の管理者だけ、開いたブラウザで氏名を入力し「登録して開く」を押します。
 4. iPhoneを追加するときは、このMacで `mcs setup remote-enroll --me --qr` を実行します。iPhoneのカメラでQRコードを読み取り、「登録して開く」を押します。登録できたらQRコードを閉じてください。QRコードはこのMacで作成します。
 
@@ -224,11 +224,25 @@
 
 登録リンクとコードは1回限りで、発行から30分後に失効します。他人には渡さないでください。「サインアウト」はそのブラウザだけに適用されます。再登録には新しいコードが必要です。
 
+### 接続できないとき
+
+1. このMacの電源が入り、利用者がログインしていて、スリープしていないことを確認します。再起動後はログインすると常駐画面が立ち上がります。
+2. 両方の端末でTailscaleに同じアカウントで接続します。タグ付き端末や別の利用者が所有する端末は対象外です。端末間の通信許可はTailscaleの管理設定に従います。
+3. このMacで `mcs setup remote --url` を実行します。HTTPSで接続する場合、このMac自身のTailscaleアドレスと証明書、職員登録前の応答を検証します。固定URLが出ない場合、初回は少し待って同じコマンドで確認します。登録画面まで開ける場合は、そのブラウザ用の新しい登録コードを発行します。
+
+この方式では、Tailscale専用のアドレスだけでHTTPSを受け付けます。端末名をほかのHTTPSサービスと共用しないでください。Tailscale ServeやFunnelの設定がある場合は起動しません。接続元は[Tailscaleの照会機能](https://tailscale.com/docs/reference/tailscale-cli#whois)と同じアカウントの端末一覧で確認します。端末名、アカウント、端末の識別情報が変わった場合は接続を止めます。証明書は常駐中に定期的に更新します。
+
+公開済みのMCS情報を閲覧できます。訪問記録の閲覧・編集、スタンプの送信、依頼の作成・変更はできません。転送方式に対応した環境では `mcs setup remote --my-devices` も選べます。こちらの固定URLは `https://<このMacの名前>.<tailnet名>.ts.net/` です。
+
+### 職員ごとに登録する場合
+
 同じ事業所の登録済み職員にも閲覧を許可する場合、初期設定で `mcs setup remote --read-only` を使います。職員ごとのTailscaleログイン名を登録し、下記の手順で登録リンクを発行します。[端末の外部共有を受けた相手にもTailscaleの本人識別情報が付きます](https://tailscale.com/docs/features/tailscale-serve)。事業所外へ端末を共有せず、登録対象を確認してください。Funnelは使いません。
 
 `mcs setup remote` を再実行しても、閲覧専用や自分の端末への制限は維持されます。範囲を広げる場合は `mcs setup remote --off` で接続を止め、改めて設定します。接続を止めても、職員の登録や既存のセッションは削除されません。通常の常駐画面では、職員の権限に応じて訪問台帳を編集できます。
 
 ### インストーラーで設定する
+
+次はUnixソケットへの転送を使う構成です。Tailscaleアプリが転送に対応しない場合、管理者権限で再試行しても解決しません。自分の端末から閲覧するときは、上記の個人用HTTPSを使ってください。
 
 1. 導入時に `install.sh --with-tailscale`（または `mcs install --with-tailscale`）を実行します。段階1で Tailscale アプリ（Homebrew の `tailscale-app`）を入れます。この選択は保存され、後の更新・再導入でも引き継ぎます。`--with-tailscale` を付けない Mac には入れません。
 2. Tailscale アプリを開き、事業所の Tailscale アカウントでサインインします。管理画面で MagicDNS と HTTPS 証明書を有効にします。
@@ -238,7 +252,7 @@
 
 常駐モードの認証は、Tailscale のログイン名だけでは成立しません。登録済みのセッション（HttpOnly・Secure・SameSite=Strict の `__Host-` 付き Cookie。サーバー側の有効期限は14日で、Cookie 自体はブラウザを閉じるまで）を持ち、リクエストの Tailscale ログインがセッションに登録されたものと一致する場合だけ、患者情報・台帳・静的ファイルを返します。セッションは職員の無効化・ログイン名の変更で自動的に失効し、本人は「サインアウト」、管理者は職員の全セッションを失効できます。トークン・セッションの本体は台帳に保存せず、hash だけを保存します。なりすまし・無効なセッション・登録の失敗は患者情報を含まない監査として記録します。残る前提: 同じ OS ユーザーのプロセスは Unix socket へ直接接続できますが、serve 経由と証明できない接続は患者情報を返しません（#413 の脅威モデル）。通常起動（capability URL）は本人確認ではありません。常駐利用は enrollment 済みの端末だけにしてください。
 
-やめるときは `mcs setup remote --off` で常駐サービスを止め、この機能が公開した Unix socket と旧版の TCP 公開だけを個別に止めます。`tailscale serve reset` は無関係の公開も消えるため使わないでください。 Tailscale 自体を削除したあとでも、Mac 側の常駐サービスは `launchctl bootout gui/$(id -u) ai.mcs.local-chat` と `rm ~/Library/LaunchAgents/ai.mcs.local-chat.plist` で止めてから削除でき、設定は `mcs setup remote --off` が残っていればそのまま消えます（Tailscale コマンドが無い場合は公開の停止だけ省略されます）。
+やめるときは `mcs setup remote --off` で常駐サービスを止めます。個人用の直接接続では、Tailscaleの設定に触れません。転送方式では、この機能が公開したUnixソケットと旧版のTCP公開だけを個別に止めます。Tailscaleコマンドが見つからないと公開の停止を確認できないため、設定を保持します。Tailscaleを使える状態に戻してから再実行してください。無関係の公開も消える `tailscale serve reset` は使わないでください。
 
 ### 公開を手で止める
 

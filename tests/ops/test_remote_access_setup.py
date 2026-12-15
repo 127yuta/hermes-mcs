@@ -39,6 +39,12 @@ def test_remote_help_names_the_workspace_and_access_boundary(capsys):
     ({"tailnet_host": "mac-mini.local"}, False),
     ({"tailnet_host": HOST, "viewer": "personal"}, True),
     ({"tailnet_host": HOST, "viewer": "staff"}, True),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": "a" * 64}, True),
+    ({"tailnet_host": HOST, "viewer": "staff", "https_identity": "a" * 64}, False),
+    ({"tailnet_host": HOST, "https_identity": "a" * 64}, False),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": "a" * 64, "port": 8443}, False),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": True}, False),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": "short"}, False),
     ({"tailnet_host": HOST, "viewer": "personal", "route_settings": "/private/route.json"}, False),
     ({"tailnet_host": HOST, "viewer": True}, False),
     ({"tailnet_host": HOST, "port": 80}, False),
@@ -380,6 +386,36 @@ def test_an_existing_exact_publication_is_not_republished(tailnet, monkeypatch):
     assert not any(call[:2] == ["serve", "--bg"] for call in tailnet.calls)
 
 
+def test_private_https_setup_is_sticky_without_publishing_a_proxy(tailnet, monkeypatch, capsys):
+    import tailnet_client
+    import tailnet_https
+
+    local = tailnet_client.Device(HOST, "staff@example.invalid", 12, "node", ("100.100.1.1",), 8)
+    monkeypatch.setattr(tailnet_client, "device", lambda *a: local)
+    monkeypatch.setattr(tailnet_https, "dedicated", lambda cli: not tailnet.serve_status)
+    monkeypatch.setattr(tailnet_https, "answers", lambda device: device == local)
+    url = f"https://{HOST}:8443/"
+    tailnet.serve_status = {"AllowFunnel": {HOST + ":8443": True}}
+    assert tailnet.run(tailnet_https=True) == 1 and not tailnet.saved
+    tailnet.serve_status = {}
+    assert tailnet.run(tailnet_https=True) == 0
+    assert url in capsys.readouterr().out
+    assert tailnet.saved[0] == {"remote_access.tailnet_host": HOST, "remote_access.port": None,
+                                "remote_access.viewer": "personal", "remote_access.https_identity": local.identity}
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": local.identity}}
+    assert tailnet.run(url=True) == 0 and capsys.readouterr().out.strip() == url
+    assert len(tailnet.saved) == tailnet.services == 1
+    assert tailnet.run(read_only=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
+    capsys.readouterr()
+    monkeypatch.setattr(tailnet_https, "answers", lambda _: False)
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    local = tailnet_client.Device(HOST, "other@example.invalid", 13, "node", ("100.100.1.1",), 8)
+    assert tailnet.run(tailnet_https=True) == 1 and len(tailnet.saved) == 2
+    assert tailnet.run(off=True) == 0
+    assert tailnet.saved[-1] == {f"remote_access.{key}": None for key in tailnet.cfg["remote_access"]}
+    assert not any(call[:1] == ["serve"] for call in tailnet.calls)
+
+
 def test_personal_url_is_stable_and_printing_it_does_not_restart_or_issue_anything(tailnet, capsys):
     assert tailnet.run(my_devices=True) == 1 and tailnet.saved == []
     tailnet.status["Self"]["UserID"] = 12
@@ -665,6 +701,21 @@ def test_a_kept_route_file_is_checked_before_the_workspace_restarts(tailnet, tmp
     assert tailnet.run() == 1 and tailnet.saved == [] and tailnet.services == 0
 
 
+def test_sandboxed_app_suggests_opt_in_instead_of_a_privileged_retry(tailnet, monkeypatch, capsys):
+    run = remote._run
+
+    def sandbox(cli, *argv):
+        if argv[:2] == ("serve", "--bg"):
+            return SimpleNamespace(returncode=1, stderr="Unix socket not supported on sandboxed macOS builds")
+        return run(cli, *argv)
+
+    monkeypatch.setattr(remote, "_run", sandbox)
+    assert tailnet.run(my_devices=False) == 1
+    out = capsys.readouterr().out
+    assert "--tailnet-https" in out and "sudo" not in out
+    assert not tailnet.present and "remote_access.https_identity" not in tailnet.saved[0]
+
+
 def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, monkeypatch, capsys):
     monkeypatch.setattr(remote, "root_controlled", lambda path: path)
     tailnet.serve_rc = 1
@@ -677,6 +728,8 @@ def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, m
 
 
 def test_launch_agent_uses_the_tailscale_cli_even_without_a_shell(monkeypatch):
+    import subprocess
+
     monkeypatch.setattr(remote.shutil, "which", lambda *_: None)
     monkeypatch.setattr(remote.os, "access", lambda *_: True)
     for key in ("SHLVL", "TERM", "TERM_PROGRAM", "PS1"):
@@ -689,13 +742,13 @@ def test_launch_agent_uses_the_tailscale_cli_even_without_a_shell(monkeypatch):
         calls.append(argv)
         env = kwargs["env"]
         assert env["TAILSCALE_BE_CLI"] == "1" and "UNRELATED_TOKEN" not in env
-        assert kwargs["stdin"] == remote.subprocess.DEVNULL
+        assert kwargs["stdin"] == subprocess.DEVNULL
         return SimpleNamespace(returncode=0, stdout=json.dumps({
             "BackendState": "Running", "Self": {"UserID": 1, "DNSName": HOST + "."},
             "User": {"1": {"LoginName": "Staff@example.invalid"}},
         }))
 
-    monkeypatch.setattr(remote.subprocess, "run", status)
+    monkeypatch.setattr(subprocess, "run", status)
     assert remote.device_login(HOST) == "staff@example.invalid"
     assert calls == [[remote.APP_CLI, "status", "--json", "--peers=false"]]
     assert remote.os.environ.get("TAILSCALE_BE_CLI") == "0"

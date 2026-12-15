@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
-from mcs_config import TAILNET_HOST, remote_access
+from mcs_config import TAILNET_HOST, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
@@ -43,7 +43,7 @@ import homecare_store
 
 ASSETS = Path(__file__).resolve().parents[1] / "views" / "local_chat"
 MAX_BODY = 64 * 1024
-# Resident mode sits behind `tailscale serve`, which strips any copy a client sends and sets this for tailnet users.
+# Only the root-owned Serve proxy may supply this header. Direct TLS always refuses it.
 IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
 RESIDENT_SOCKET_NAME = "local-chat.sock"
@@ -331,9 +331,8 @@ class DenialRecords:
 
 
 class ChatServer(ThreadingHTTPServer):
-    """Serves one launch: on this computer behind a per-launch capability URL, or resident behind
-    ``tailscale serve`` (``tailnet_host``), where each request is a registered staff member's Tailscale login
-    and every MCS read is first written to the access log under ``access_log_dir`` (the site's data directory)."""
+    """A loopback capability URL or a resident workspace. Both resident transports share staff sessions,
+    access logging and the same read-only route restrictions."""
 
     # One page load can open a socket for each stylesheet, script and initial API read
     # at once. The small default listen backlog can reject part of that burst on macOS.
@@ -341,13 +340,16 @@ class ChatServer(ThreadingHTTPServer):
 
     def __init__(self, snapshot, allowed, port=0, homecare=None, modules=None, route_settings=None,
                  tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None,
-                 command_inbox=None, live_ledger=None, read_only=False, viewer_login=None):
+                 command_inbox=None, live_ledger=None, read_only=False, viewer_login=None, https_identity=None):
         resident = tailnet_host is not None
         if read_only and (not resident or any(v is not None for v in
                                              (route_settings, cmd_int, command_inbox, live_ledger))):
             raise ValueError("read-only mode needs a resident workspace without write or route settings")
         if viewer_login is not None and (not read_only or not viewer_login.strip()):
             raise ValueError("a restricted login needs a read-only workspace and a nonempty login")
+        if https_identity is not None and (not viewer_login or not https_identity or port):
+            raise ValueError("direct TLS requires a pinned personal viewer and a fixed port")
+        self.https_identity = https_identity
         self.read_only = read_only
         self.viewer_login = viewer_login.strip().lower() if viewer_login is not None else None
         if resident and (homecare is None or socket_path is None or not TAILNET_HOST.match(tailnet_host)
@@ -405,7 +407,7 @@ class ChatServer(ThreadingHTTPServer):
     @property
     def url(self):
         if self.tailnet_host:
-            return f"https://{self.tailnet_host}/"
+            return f"https://{remote_authority(self.tailnet_host, self.https_identity)}/"
         return f"http://127.0.0.1:{self.server_port}/{self.token}/"
 
     def handle_error(self, request, client_address):
@@ -423,9 +425,16 @@ def etag_matches(header, etag):
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
+    verified_login = None
+
+    def __init__(self, request, client_address, server, *, verified_login=None):
+        self.verified_login = verified_login
+        super().__init__(request, client_address, server)
+
     def setup(self):
         self.request.settimeout(10)
-        self.serve_peer = (self.server.tailnet_host is not None and _peer_uid(self.request) == 0)
+        self.serve_peer = (self.server.tailnet_host is not None and not self.server.https_identity
+                           and _peer_uid(self.request) == 0)
         super().setup()
 
     # URLs contain a per-launch capability; never write them or clinical queries to logs.
@@ -496,18 +505,34 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (access_log.AccessLogError, OSError, ValueError):
             self.server.denials.forget(login, reason)
 
+    def _peer_login(self):
+        if getattr(self.server, "https_identity", None):
+            forbidden = ("tailscale-", "x-forwarded-", "forwarded", "x-real-ip")
+            if not self.verified_login or any(name.lower().replace("_", "-").startswith(forbidden)
+                                              for name in self.headers):
+                return None
+            return self.verified_login
+        logins = self.headers.get_all(IDENTITY) or []
+        if self.serve_peer and len(logins) == 1:
+            return logins[0].strip().lower() or None
+        return None
+
     def _route(self, *, write=False):
         """The route after the capability prefix, or None once a refusal was sent.
 
         Resident mode has no capability: the page is the tailnet name's root, and every request must carry one
         Tailscale login that belongs to active staff (``self.user``), except the very first registration."""
         local, resident = f"127.0.0.1:{self.server.server_port}", self.server.tailnet_host
-        hosts, page_origin = ([resident], "https://" + resident) if resident else ([local], "http://" + local)
+        identity = getattr(self.server, "https_identity", None)
+        authority = remote_authority(resident, identity if self.verified_login else None) if resident else local
+        page_origin = ("https://" if resident else "http://") + authority
         origin = self.headers.get("Origin")
         host = self.headers.get_all("Host") or []
-        if len(host) != 1 or host[0] not in hosts or origin not in (None, page_origin) \
-                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") \
-                or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+        if (host != [authority] or origin not in (None, page_origin)
+                or len(self.headers.get_all("Origin") or []) > 1
+                or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
             self._send(403)
             return None
         if len(self.path) > 8192:
@@ -521,24 +546,22 @@ class ChatHandler(BaseHTTPRequestHandler):
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
         if resident:
-            # The setup probe proves the workspace without clinical data.  Owner-local direct
-            # clients may reach only this proof; tailnet traffic arrives through the root-owned
-            # Tailscale daemon over the private Unix socket, so a direct process cannot assert
-            # a Tailscale login by choosing headers itself.
-            if route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/"):
+            # In direct HTTPS mode the private Unix socket can only answer this owner-local probe.
+            if not self.verified_login and (route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/")):
                 mode = "personal" if getattr(self.server, "viewer_login", None) else "staff"
+                if identity:
+                    mode = "personal-https"
                 matches = getattr(self.server, "read_only", False) and route == f"{SERVE_PROBE_PATH}/{mode}"
                 self._send(403, UNREGISTERED if route == SERVE_PROBE_PATH or matches else b"")
                 return None
-            if not self.serve_peer:
+            if not self.serve_peer and not self.verified_login:
                 self._send(403)
                 return None
-            logins = self.headers.get_all(IDENTITY) or []
-            if len(logins) != 1 or not logins[0].strip():
+            self.login = self._peer_login()
+            if not self.login:
                 self._denied(None, "header_invalid")
                 self._send(403)
                 return None
-            self.login = logins[0].strip().lower()
             # Serve also sets identity headers for invited users of shared devices. In personal
             # mode even an enrollment token and a valid staff session cannot widen this boundary.
             restricted = getattr(self.server, "viewer_login", None)
@@ -822,12 +845,14 @@ def configured_modules():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    https_identity = None
     if argv == ["--resident"]:
         # The LaunchAgent form: every setting comes from config.json, so the agent's plist stays fixed.
         import mcs_util
         cfg = mcs_util.load_config_checked()
         try:
             argv = resident_argv(cfg or {}, mcs_util.HOME)
+            https_identity = remote_access(cfg).get("https_identity")
         except ValueError as exc:
             if str(exc) == "remote_access_not_configured":
                 sys.exit("remote_access is not configured; run `mcs setup remote` first. No server started.")
@@ -912,12 +937,22 @@ def main(argv=None):
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
                             socket_path=args.socket, cmd_int=args.cmd_int,
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger,
-                            read_only=args.read_only, viewer_login=viewer_login)
+                            read_only=args.read_only, viewer_login=viewer_login, https_identity=https_identity)
     except ValueError as exc:
         parser.exit(2, f"Resident socket unavailable ({exc}); no server started.\n")
     except (OSError, sqlite3.Error, RuntimeError):
         parser.exit(2, "Home-care database unavailable; no server started.\n")
     with server:
+        if server.https_identity:
+            import tailnet_https
+            from remote_access_setup import tailscale_cli
+            try:
+                tailnet_https.serve(server, tailscale_cli(), ChatHandler)
+            except (OSError, ValueError, RuntimeError):
+                parser.exit(2, "個人用のHTTPS画面を開始できません。Tailscaleの接続と証明書を確認してください。\n")
+            except KeyboardInterrupt:
+                pass
+            return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
             if not snapshot_ready:

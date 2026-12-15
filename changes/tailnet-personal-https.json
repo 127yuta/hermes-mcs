@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "自分のiPhoneとMacで使える閲覧専用の固定URL",
+  "summary": "TailscaleのMacアプリでUnixソケットに転送できない場合も、専用のHTTPSアドレスで保存済みのMCS情報を開けます。自分のTailscaleアカウントと職員登録の両方が必要です。",
+  "upgrade": "自分の端末だけで閲覧する場合は、このMacで mcs setup remote --tailnet-https を実行します。従来の接続設定は自動では切り替わりません。",
+  "details": [
+    "選択した場合だけ、Tailscale専用のアドレスの8443番でHTTPS接続を受け付けます。登録時の端末とアカウントを照合し、一般公開や書き込みを許しません。",
+    "mcs setup remote --url で接続を確認し、登録コードを含まないURLを再表示できます。初めて使うブラウザは30分以内に1回だけ使える登録コードで登録します。",
+    "証明書の発行に伴い、端末名とtailnetのDNS名が公開の証明書台帳に載ります。収集、通知、既読化、人による承認条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/tailnet_https.py",
+    "mcs/ops/local_chat/tailnet_client.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

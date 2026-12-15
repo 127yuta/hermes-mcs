@@ -41,7 +41,12 @@ def flow_lines(mode: str) -> list[str]:
 def overview(cfg: dict, mode: str | None = None) -> list[str]:
     """The account path this configuration takes, as printed after init and by `mcs setup accounts`."""
     lines = ["\nアカウント初期設定の分岐:"]
-    lines += [f"  {index}. {line}" for index, line in enumerate(flow_lines(mode or branch(cfg or {})), 1)]
+    selected = mode or branch(cfg or {})
+    steps = flow_lines(selected)
+    if selected == "local-staff" and (remote_access(cfg) or {}).get("viewer") == "personal":
+        steps = [steps[0], "このMacのTailscaleアカウントで固定URLを確認する",
+                 "自分のブラウザごとに職員として登録し、閲覧専用で開く"]
+    lines += [f"  {index}. {line}" for index, line in enumerate(steps, 1)]
     guidance = stamp_actor_guidance(cfg)
     if guidance is not None:
         lines.append("  " + guidance)
@@ -115,6 +120,12 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
     if remote_access(current) is None:
         out("公開設定を確認できませんでした。`mcs setup remote` の結果を確認してください。")
         return 1
+
+    if remote_access(current).get("viewer") == "personal":
+        out("個人用の閲覧画面です。ほかの職員の登録リンクは発行しません。")
+        out("このMacで登録するには mcs setup remote-enroll --me --open を実行してください。")
+        out("自分のiPhoneを追加するには mcs setup remote-enroll --me --qr を使います。")
+        return mcs_result
 
     ledger = homecare_store.default_path(home)
     try:
