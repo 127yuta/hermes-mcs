@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "note": "extract_cases_safety_history.json の世代11基準値（ルール抽出の patient_context）を採点した値を下限にした回帰ゲート。extract_bench.py report --thresholds で使う。下限は記録済みの基準値そのもので、品質の目標値ではない。LLM 抽出の閾値は未測定のため持たない。",
+  "corpus": "extract_cases_safety_history.json",
+  "corpus_sha256": "7006056eb3ddf588ad96c2616fbd2db11cd7b57e0ec5bdc4ebc8a64d7fecb6a2",
+  "minimums": {
+    "overall": {"precision": 1.0, "recall": 0.667},
+    "patient_context": {"precision": 1.0, "recall": 0.667},
+    "patient_context.allergies": {"precision": 1.0, "recall": 0.75},
+    "patient_context.adverse_events": {"precision": 1.0, "recall": 0.75},
+    "patient_context.preferences": {"precision": 1.0, "recall": 0.5}
+  }
+}

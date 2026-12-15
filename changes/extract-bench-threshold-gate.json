@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "抽出ベンチの比較で品質の低下を終了コードで検出",
+  "summary": "開発用の抽出ベンチ（extract_bench.py report）に --thresholds を足しました。閾値ファイルを指定すると、最後の報告が全体や項目別の precision・recall の下限を下回ったとき、または最初の報告から許容幅より下がったときに、該当する項目を一覧して終了コード1で終わります。分母が0の値や報告にない項目は未測定として不合格にします。指定しないときの出力と終了コードは従来のままです。収集・解析・通知・既読化の動作、抽出の世代やプロンプトは変わりません。",
+  "upgrade": "追加操作は不要です。使うときだけ report に --thresholds を付けます。",
+  "details": [
+    "閾値ファイルは資料の corpus_sha256 に結び付き、資料が違う報告や壊れた閾値ファイル、max_drop があるのに報告が1つだけの指定は終了コード2で止まります。",
+    "evaluation/extract_thresholds_gen11_safety_history.json は、記録済みの世代11基準値（ルール抽出の patient_context）を採点した値を下限にしたものです。LLM 抽出の閾値は未測定のため持ちません。"
+  ],
+  "refs": [
+    "mcs/extract/eval/extract_bench.py",
+    "mcs/extract/eval/extract_bench_gate.py",
+    "evaluation/extract_thresholds_gen11_safety_history.json"
+  ]
+}
