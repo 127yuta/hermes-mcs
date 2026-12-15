@@ -1333,7 +1333,7 @@ async function checkDayScheduleAndOutput() {
   sandbox.api = async kind => {
     if (kind === "hc/schedule") return {visits: [visit(1, "10:00", 5), visit(2, null, null)], events};
     if (kind === "hc/rounds") throw new Error("rounds unavailable");
-    return {days: []};
+    return {days: Array.from({length: 7}, (_, i) => ({date: `2026-06-${16 + i}`, planned: 2, done: 0, cancelled: i === 3 ? 1 : 0}))};
   };
   await run('showDay("2026-06-16")');
   const text = content(page());
@@ -1345,9 +1345,45 @@ async function checkDayScheduleAndOutput() {
   assert.match(text, /合成の休み[\s\S]*合成 患者1[\s\S]*合成 患者2/);
   const pick = page().querySelectorAll("button").find(node => node.className === "chip chip-filter" && node.textContent === "合成 二");
   assert.ok(pick, "a staff member with only events is in the filter");
-  pick.onclick();
+  const week = page().querySelectorAll(".week-day");
+  assert.equal(week.length, 7);
+  assert.equal(week[0].getAttribute("aria-current"), "date");
+  assert.match(week[3].getAttribute("aria-label"), /中止1件/);
+  assert.match(content(week[3].querySelector(".week-cancelled")), /1/);
+  week[0].onkeydown({key: "End", preventDefault() {}});
+  assert.equal(document.activeElement, week[6]);
+  week[6].onkeydown({key: "ArrowLeft", preventDefault() {}});
+  assert.equal(document.activeElement, week[5]);
+  const axis = page().querySelector(".day-tools").querySelectorAll("button")[0];
+  axis.onclick();
+  assert.equal(axis.getAttribute("aria-expanded"), "true");
+  assert.equal(page().querySelector(".day-grid").hidden, false);
+  const formBefore = page().querySelector(".event-add").querySelector("form");
+  pick.focus(); pick.onclick();
+  assert.equal(document.activeElement, pick);
+  assert.equal(pick.getAttribute("aria-pressed"), "true");
+  assert.equal(page().querySelector(".event-add").querySelector("form"), formBefore);
+  assert.equal(page().querySelector(".day-grid").hidden, false);
+  assert.equal(page().querySelectorAll(".time-grid-visit").length, 0);
   assert.match(content(page()), /対象: 合成 二/);
   assert.doesNotMatch(content(page().querySelector(".day-visits")), /合成 患者1/);
+  const grid = run("timeGrid")("2026-06-16", [visit(3, "05:58"), visit(4, "20:26"), visit(5, null)], [],
+    [...events, {...events[0], title: "会議", all_day: 0, start_time: "12:09", end_time: "13:05"}]);
+  const rows = grid.querySelector("tbody").querySelectorAll("tr");
+  assert.match(content(rows[0]), /終日.*合成の休み/s);
+  assert.match(content(rows[1]), /05:30.*05:58.*合成 患者3/s);
+  assert.ok(rows.some(row => /12:00.*12:09〜13:05.*会議/s.test(content(row))));
+  assert.match(content(rows.at(-2)), /20:00.*20:26.*合成 患者4/s);
+  assert.match(content(rows.at(-1)), /未定.*合成 患者5/s);
+  const failed = run("dayBoard")("2026-06-16", null, null);
+  assert.match(content(failed), /この日の訪問と職員の予定を読み込めませんでした/);
+  assert.equal(failed.querySelector(".output-form"), null, "a failed daily read must not offer output for all staff");
+  const many = run("dayBoard")("2026-06-16", {items: [1, 2, 3, 4].map(id => ({...visit(id, "12:00"), staff_id: id, staff_name: `合成職員${id}`}))}, {items: []});
+  const chosen = many.querySelector(".day-staff").querySelector("select");
+  chosen.selectedIndex = 3; chosen.onchange();
+  assert.match(content(many.querySelector(".output-target")), /対象: 合成職員3/);
+  assert.equal(many.querySelectorAll(".time-grid-visit").length, 1);
+  assert.equal(many.querySelectorAll(".visit-card").length, 1);
   // The event form: date editable, 終日 clears and locks the times, a switched-off kind stays selectable as held.
   const form = run('staffEventForm("2026-06-16", {event_id: 3, version: 1, staff_id: 1, kind: "pharmacy.counter_shift", event_date: "2026-06-16", all_day: 0, start_time: "09:00", end_time: "10:00", title: "合成", note: ""}, () => {})');
   const kind = form.querySelector('[name="kind"]'), held = kind.options.find(option => option.value === "pharmacy.counter_shift");
