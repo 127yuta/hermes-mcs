@@ -8,9 +8,7 @@ from mcs_view import View
 
 def _homecare_files(handler):
     """Content-check counts and the last file-backup day; patients are never named, only counted."""
-    import glob
     import os
-    import re
 
     import homecare_files
     import homecare_store
@@ -27,15 +25,7 @@ def _homecare_files(handler):
             db.close()
     except (OSError, sqlite3.Error, ValueError):
         return {"available": False}
-    days = sorted(re.sub(r"^homecare-(\d{8})\.db$", r"\1", os.path.basename(each))
-                  for each in glob.glob(os.path.join(local_backup.FILES_BACKUP_DIR, "*.files")))
-    last = None
-    daily = sorted(glob.glob(os.path.join(local_backup.BACKUP_DIR, "homecare-2*.db")))
-    if daily:
-        match = re.search(r"homecare-(\d{8})\.db$", daily[-1])
-        if match:
-            last = match.group(1)
-    return {"available": True, **counts, "last_backup": last, "days_with_content": len(days)}
+    return {"available": True, **counts, **local_backup.homecare_copy_status()}
 
 
 def status(handler, query):

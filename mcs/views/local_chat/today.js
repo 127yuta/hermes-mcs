@@ -184,7 +184,7 @@ async function closingReceipt({command_id}, {payload}) {
 function closingFields(counts = {}) {
   return [["確認済み", counts.confirmed], ["担当あり", counts.assigned], ["まとめ済み", counts.deferred],
     ["外部対応済み", counts.external_done], ["未確認", counts.unconfirmed]]
-    .map(([name, value]) => [name, Number.isInteger(value) ? `${value}件` : "未取得"]);
+    .map(([name, value]) => [name, observedCount(value)]);
 }
 
 async function submitClosing(button, status) {
@@ -208,18 +208,14 @@ function closingHistory() {
     const current = ++turn;
     rows.replaceChildren(el("p", "履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const {items} = await api("ops/closing.history");
+      const {items, restricted} = await api("ops/closing.history");
       if (turn !== current || !panel.isConnected || !panel.open) return;
       const refresh = el("button", "履歴を更新", "text-button", {onclick: read});
       rows.replaceChildren(refresh);
       if (!items.length) rows.append(el("p", "締めの記録はありません。", "hc-quiet"));
-      else rows.append(el("p", "各回の締めで集計した範囲の件数です。画面の絞り込みは反映されません。", "hc-quiet"));
-      for (const row of items) {
-        const label = `${row.close_date}　第${row.version}版`;
-        const record = el("details", null, "closing-entry", el("summary", label));
-        record.append(kv([["記録日時", postTime(row.at)], ...closingFields(row.counts || {})]));
-        rows.append(record);
-      }
+      else rows.append(el("p", "直近100件まで。各回の締めで集計した範囲の件数です。画面の絞り込みは反映されません。" +
+        (restricted ? "未集計の部屋数は、この画面で閲覧できる範囲の件数です。" : ""), "hc-quiet"));
+      for (const row of items) rows.append(closingEntry(row));
     } catch (error) {
       if (current === turn) rows.replaceChildren(readProblem("締めの履歴を読み込めませんでした。", error, read));
     }

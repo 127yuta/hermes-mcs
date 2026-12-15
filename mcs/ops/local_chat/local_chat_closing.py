@@ -176,33 +176,55 @@ def carryover(handler, query):
     handler._json(200, {"close_date": close_date, "items": items, "count": len(items)})
 
 
+def _version_page(db, close_date, before, allowed):
+    limit = closing_view.HISTORY_LIMIT
+    rows = closing_view.latest(db, close_date, limit=limit + 1, before=before)
+    page = rows[:limit]
+    next_before = page[-1]["version"] if close_date and len(rows) > limit else None
+    if allowed is not None:
+        # Keep the recorded closing totals, but never return a room/message id outside the viewer's permission.
+        message_ids = sorted({mid for row in page for mid in (row.get("unconfirmed") or []) if type(mid) is int})
+        owners = {}
+        if message_ids:
+            marks = ",".join("?" for _ in message_ids)
+            owners = {row["message_id"]: row["project_id"] for row in db.execute(
+                f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})", message_ids)}
+        for row in page:
+            if row.get("unconfirmed") is not None:
+                row["unconfirmed"] = [mid for mid in row["unconfirmed"] if type(mid) is int and owners.get(mid) in allowed]
+            if row.get("uncounted") is not None:
+                row["uncounted"] = [pid for pid in row["uncounted"] if type(pid) is int and pid in allowed]
+    return {"items": page, "next_before": next_before, "restricted": allowed is not None}
+
+
 def history(handler, query):
     denied = local_chat_rounds.local_gate(handler)
     if denied:
         handler._send(denied)
         return
-    close_date = (parse_qs(query or "").get("date") or [None])[0]
-    if close_date is not None and not closing_view.valid_close_date(close_date):
+    try:
+        params = parse_qs(query or "", keep_blank_values=True, max_num_fields=2)
+        if (params.keys() - {"date", "through", "before"} or any(len(values) != 1 for values in params.values())
+                or "through" in params and len(params) != 1 or "before" in params and "date" not in params):
+            raise ValueError("bad_request")
+        close_date = params.get("date", [None])[0]
+        through = params.get("through", [None])[0]
+        before = int(params["before"][0]) if "before" in params else None
+        if before is not None and not 0 < before < 2**63:
+            raise ValueError("bad_request")
+    except ValueError:
+        handler._error(400, "bad_request")
+        return
+    if any(day is not None and not closing_view.valid_close_date(day) for day in (close_date, through)):
         handler._error(400, "bad_close_date")
         return
     db = None
     try:
         db = _live(handler)
-        rows = closing_view.latest(db, close_date)
-        if handler.server.allowed is not None:
-            # 閲覧範囲を限定した画面には範囲外の部屋・投稿の識別子を返さない。件数は事業所全体の集計のまま。
-            allowed = set(handler.server.allowed)
-            message_ids = sorted({mid for row in rows for mid in (row.get("unconfirmed") or []) if type(mid) is int})
-            owners = {}
-            if message_ids:
-                marks = ",".join("?" for _ in message_ids)
-                owners = {row["message_id"]: row["project_id"] for row in db.execute(
-                    f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})", message_ids)}
-            for row in rows:
-                row["unconfirmed"] = [mid for mid in (row.get("unconfirmed") or [])
-                                      if owners.get(mid) in allowed]
-                row["uncounted"] = [pid for pid in (row.get("uncounted") or []) if pid in allowed]
-    except (OSError, sqlite3.Error):
+        allowed = handler.server.allowed
+        answer = (closing_view.fortnight(db, through, allowed) if through is not None
+                  else _version_page(db, close_date, before, allowed))
+    except (OSError, sqlite3.Error, OverflowError):
         handler._error(503, "closing_unavailable")
         return
     finally:
@@ -211,4 +233,4 @@ def history(handler, query):
     if not handler._audit("view", "closing_history", outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return
-    handler._json(200, {"items": rows})
+    handler._json(200, answer)

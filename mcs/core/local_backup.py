@@ -733,6 +733,18 @@ def marker_matches(path: str, st: os.stat_result | None = None) -> bool:
     return sig is not None and _read_ok_marker(path) == sig
 
 
+def homecare_copy_status():
+    """Read only the owned daily ledger copy and manifest names. A list is no proof that every file was copied."""
+    copies = [path for path in _daily_backups("homecare_daily", "homecare")
+              if not os.path.islink(path) and os.path.isfile(path)]
+    if not copies:
+        return {"last_backup": None, "days_with_content": 0, "copy_state": "missing"}
+    last = copies[-1]
+    manifests = sum(1 for path in copies if os.path.isfile(path + ".files") and not os.path.islink(path + ".files"))
+    return {"last_backup": os.path.basename(last).removeprefix("homecare-").removesuffix(".db"),
+            "copy_state": "verified" if marker_matches(last) else "unverified", "days_with_content": manifests}
+
+
 def ledger_staged_backup_present() -> bool | None:
     """Whether a completed staged ledger copy exists; None when a bounded scan cannot tell."""
     stop = monotonic() + LOCAL_STATUS_SCAN_S
