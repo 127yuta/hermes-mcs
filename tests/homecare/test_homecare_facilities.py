@@ -336,6 +336,16 @@ def test_transaction_inner_writes_fail_before_writing_outside_a_transaction(db):
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
 
 
+def test_candidate_rooms_keep_their_shared_fullwidth_digits(db):
+    actor = _actor(db)
+    for room in ("２３１", "２３２"):
+        records.create(db, "patient", {"name": "合成 " + room, "address": "合成市1-2",
+                                       "phone": "000-0000-0000", "residence": "合成施設 " + room}, actor=actor, registry=REGISTRY)
+    [group] = facilities.candidates(db)
+    assert group["residence_prefix"] == "合成施設"
+    assert {row["room_label"] for row in group["patients"]} == {"２３１", "２３２"}
+
+
 def test_same_address_candidates_can_be_reviewed_and_imported_as_one_facility(db):
     actor = _actor(db)
     values = {"address": "東京都合成区1-2-3", "phone": "000-0000-0000"}
