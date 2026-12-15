@@ -65,14 +65,14 @@ def _call_prompt(prompt, thead, piece, start, body, piece_hints,
 
 
 def first_request_prompt(body, *, context, hints, medication_hints, references,
-                         feedback, posted_at):
+                         feedback, posted_at, example_ids=None):
     """The exact first-call prompt of a single-piece local request.
 
     llm_extract resolves piece hints per piece; for the one-piece case the
     migration guards this is `hints` verbatim (or the rule fallback when
     absent), composed through the same _call_prompt the dispatch uses, so
     the guarded request and the sent request cannot diverge."""
-    prompt, _ = _extract_prompt_context(context, references, feedback)
+    prompt, _ = _extract_prompt_context(context, references, feedback, example_ids=example_ids)
     piece_hints = hints if isinstance(hints, dict) else _rule_hints(
         {"body_text": body, "posted_at": posted_at})
     return _call_prompt(prompt, _target_head(posted_at), body, 0, body,
@@ -80,7 +80,7 @@ def first_request_prompt(body, *, context, hints, medication_hints, references,
 
 
 def first_request_prompts(body, *, context, hints, medication_hints, references,
-                          feedback, posted_at, chunk_size=_CHUNK_SIZE):
+                          feedback, posted_at, chunk_size=_CHUNK_SIZE, example_ids=None):
     """The exact first-call prompts of a local request's root plan, one per piece.
 
     A one-piece body is first_request_prompt itself; a longer body composes
@@ -90,8 +90,8 @@ def first_request_prompts(body, *, context, hints, medication_hints, references,
     if len(pieces) <= 1:
         return [first_request_prompt(body, context=context, hints=hints,
                                      medication_hints=medication_hints, references=references,
-                                     feedback=feedback, posted_at=posted_at)]
-    prompt, _ = _extract_prompt_context(context, references, feedback)
+                                     feedback=feedback, posted_at=posted_at, example_ids=example_ids)]
+    prompt, _ = _extract_prompt_context(context, references, feedback, example_ids=example_ids)
     thead = _target_head(posted_at)
     prompts, start = [], 0
     for piece in pieces:
@@ -141,8 +141,8 @@ def llm_extract(body: str, *, context: str | None = None,
                 chunk_size: int | None = None, on_split=None, splits_in: dict | None = None,
                 references: dict | None = None, provider=None, quality_qc_src=None,
                 medication_hints=None, medication_guard=None, request_guard=None,
-                protected_prior=None, protected_prior_ref=None, resume_refused=None
-                ) -> dict | None | object:
+                protected_prior=None, protected_prior_ref=None, resume_refused=None,
+                example_ids=None) -> dict | None | object:
     """One message -> validated structured dict, None on failure, or
     _DEFERRED when `deadline` (time.monotonic()) ran out mid-chunk.
     Other safe deferrals, including source/currentness, provider and checkpoint
@@ -155,6 +155,8 @@ def llm_extract(body: str, *, context: str | None = None,
     into one call instead of a second pipeline. `feedback` carries Jev
     QC findings on the current extraction — unsupported items to drop
     or re-anchor, applied as a one-shot repair steer.
+    `example_ids` is the frame's optional few-shot selection (None keeps
+    every example).
 
     Long bodies are covered in full via plan_chunks; each piece's output
     validates against the piece first and then the WHOLE body so evidence
@@ -168,7 +170,7 @@ def llm_extract(body: str, *, context: str | None = None,
     the error+backoff path exists to avoid."""
     call = _llm_call if provider is None else functools.partial(_llm_call, provider=provider)
     has_ctx = bool(context)   # thread and/or summary: lift guard on
-    prompt, context = _extract_prompt_context(context, references, feedback)
+    prompt, context = _extract_prompt_context(context, references, feedback, example_ids=example_ids)
     thead = _target_head(posted_at)
     notes = _note_list()
     notes.clear()

@@ -27,6 +27,7 @@ from mcs_util import json_object
 
 from extract_llm_context import (
     _chunk_context,
+    _frame_example_ids,
     _frame_medications,
     _frame_refs,
 )
@@ -243,7 +244,8 @@ def _checkpoint_quality_origin(db, r, context, key, chunk_size, splits, origin, 
         if origin["qc_src"] is not None and qc is None:
             return None
         references = _frame_refs(r)
-        prefix, trimmed_context = _extract_prompt_context(context, references, qc["notes"] if qc else None)
+        prefix, trimmed_context = _extract_prompt_context(context, references, qc["notes"] if qc else None,
+                                                          example_ids=_frame_example_ids(r))
         hints = _rule_hints(r) if piece == r["body_text"] else _rule_hints(
             {"body_text": piece, "posted_at": r["posted_at"]})
         reference = _piece_reference(r["body_text"], start, len(piece))

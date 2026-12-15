@@ -188,6 +188,17 @@ def _frame_medications(r):
     return (r.get("_frame") or {}).get("medication_hints") if isinstance(r, dict) else None
 
 
+def _frame_example_ids(r):
+    """The frozen few-shot selection, or None (every example) when the frame has none."""
+    return (r.get("_frame") or {}).get("example_ids") if isinstance(r, dict) else None
+
+
+def _example_kwargs(r):
+    """Prompt-builder keywords for the frozen selection; none when the frame keeps every example."""
+    ids = _frame_example_ids(r)
+    return {} if ids is None else {"example_ids": ids}
+
+
 def _medication_reference_current(db, r, *, cfg=None, deadline=None):
     try:
         snapshot = _frame_medications(r)

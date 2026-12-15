@@ -226,13 +226,27 @@ def format_state(reports, *, budget=STATE_MAX):
     return (text if refs else ""), refs
 
 
-def _binding(target, model, contract, attempt, enabled, medication_hints=None):
+def _binding(target, model, contract, attempt, enabled, medication_hints=None, example_ids=None):
     payload = {"target": _source(target),
         "source_binding": target.get("_source_binding"),
         "model": model, "contract": contract, "attempt": attempt, "enabled": enabled}
     if medication_hints is not None:
         payload["medication_hints"] = medication_hints
+    if example_ids is not None:
+        payload["example_ids"] = example_ids
     return _digest(payload)
+
+
+def _example_ids_valid(value):
+    """A frozen few-shot selection: the exact example ids the prompt head was built from."""
+    if type(value) is not list:
+        return False
+    try:
+        import extract_llm_prompts
+        extract_llm_prompts._prompt_head(value)
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return False
+    return True
 
 
 def _medication_hints_valid(snapshot, body):
@@ -249,6 +263,8 @@ def _frame_payload(frame):
     payload = {key: frame.get(key) for key in ("binding", "source", "text", "refs", "enabled")}
     if "medication_hints" in frame:
         payload["medication_hints"] = frame["medication_hints"]
+    if "example_ids" in frame:
+        payload["example_ids"] = frame["example_ids"]
     return payload
 
 
@@ -265,10 +281,13 @@ def _matches_any_attempt(frame, target, *, model, contracts, attempts, enabled):
     snapshot = frame.get("medication_hints")
     if "medication_hints" in frame and not _medication_hints_valid(snapshot, target.get("body_text")):
         return False
+    if "example_ids" in frame and not _example_ids_valid(frame["example_ids"]):
+        return False
     try:
         return (frame.get("source") == _source(target) and frame.get("enabled") is enabled
                 and frame.get("digest") == _digest(_frame_payload(frame))
-                and any(frame.get("binding") == _binding(target, model, contract, attempt, enabled, snapshot)
+                and any(frame.get("binding") == _binding(target, model, contract, attempt, enabled, snapshot,
+                                                         frame.get("example_ids"))
                         for attempt in attempts for contract in contracts))
     except (TypeError, ValueError, RecursionError):
         return False
@@ -293,6 +312,8 @@ def load(db, artifact_id, target):
             or target.get("_source_binding", current_binding) != current_binding):
         return None
     if "medication_hints" in doc and not _medication_hints_valid(doc["medication_hints"], target.get("body_text")):
+        return None
+    if "example_ids" in doc and not _example_ids_valid(doc["example_ids"]):
         return None
     payload = _frame_payload(doc)
     if (meta.get("hash") != target["content_hash"] or not patient_context.valid_reference_hash(doc.get("binding"))
@@ -379,13 +400,14 @@ def _earlier_attempts(attempt):
 
 
 def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, version, medication_hints=None,
-            compatible_contracts=(), guard=None):
+            compatible_contracts=(), guard=None, example_ids=None):
     """Persist the full attempt frame before inference; retries reuse it byte for byte.
 
     ``guard`` optionally receives the built (or reused) frame document after
     candidate construction and before it is persisted or returned — the
     superseded migration uses it to clear the financial guard on the exact
-    request this frame will serve, so a held candidate never becomes durable."""
+    request this frame will serve, so a held candidate never becomes durable.
+    ``example_ids`` (optional few-shot selection) is written and bound only when given."""
     if ledger.db.in_transaction:
         raise ValueError("context_transaction_owned")
     target = dict(target)
@@ -402,11 +424,15 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
         if not _medication_hints_valid(medication_hints, target.get("body_text")):
             raise ValueError("context_medication_hints_invalid")
         medication_hints = json.loads(json.dumps(medication_hints, allow_nan=False))
+    if example_ids is not None:
+        example_ids = list(example_ids) if isinstance(example_ids, (list, tuple)) else example_ids
+        if not _example_ids_valid(example_ids):
+            raise ValueError("invalid_context_options")
     if (not isinstance(compatible_contracts, tuple)
             or any(not isinstance(known, str) or not known for known in compatible_contracts)):
         raise ValueError("invalid_context_options")
-    binding = _binding(target, model, contract, attempt, enabled, medication_hints)
-    bindings = {binding, *(_binding(target, model, known, attempt, enabled, medication_hints)
+    binding = _binding(target, model, contract, attempt, enabled, medication_hints, example_ids)
+    bindings = {binding, *(_binding(target, model, known, attempt, enabled, medication_hints, example_ids)
                           for known in compatible_contracts)}
     # Do not include mutable history or summary text in the lookup binding.
     with ledger.db:
@@ -468,6 +494,8 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
         payload = {"binding": binding, "source": _source(target), "text": text, "refs": refs, "enabled": enabled}
         if medication_hints is not None:
             payload["medication_hints"] = medication_hints
+        if example_ids is not None:
+            payload["example_ids"] = example_ids
         doc = {**payload, "digest": _digest(payload)}
         if guard is not None:
             guard(doc)
