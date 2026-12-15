@@ -1,11 +1,14 @@
 """Synthetic provider visibility through the card writer and Slack reader."""
 import copy
+import time
+from types import SimpleNamespace
 
 import pytest
 
 import mcs_util
 import notify_card_maintenance
 import notify_render
+import patient_context_refresh_state
 import processing_route
 from adapters.slack.cards import validate
 from adapters.slack.presentation import render_parts
@@ -19,6 +22,13 @@ from test_notify_slack import _command, _drain, _settle_parts
 SHOWN = {**dict.fromkeys(processing_route.PROVIDERS, "done"), "local": "attention"}
 
 
+@pytest.fixture
+def pinned_context_progress_clock(monkeypatch):
+    monkeypatch.setattr(patient_context_refresh_state, "time",
+                        SimpleNamespace(monotonic=lambda: 0.0, time=lambda: time.time()))
+
+
+@pytest.mark.usefixtures("pinned_context_progress_clock")
 @pytest.mark.parametrize("cloud", [(), ("anthropic",), ("openai",), ("anthropic", "openai")])
 def test_registered_providers_flow_from_writer_to_slack(led, monkeypatch, cloud):
     requested = []
@@ -98,7 +108,7 @@ def test_registered_cloud_logos_stay_hidden_when_cloud_mode_is_off(led, monkeypa
     assert "Jev" in str(blocks) and "💻" in str(blocks)
 
 
-@pytest.mark.usefixtures("pinned_clock")
+@pytest.mark.usefixtures("pinned_clock", "pinned_context_progress_clock")
 @pytest.mark.parametrize("removed", ["anthropic", "openai"])
 def test_removing_registered_key_redraws_delivered_card_on_sweep(led, monkeypatch, removed):
     key_names = {"MCS_ANTHROPIC_API_KEY": "anthropic", "MCS_OPENAI_API_KEY": "openai"}
