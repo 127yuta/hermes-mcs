@@ -969,6 +969,7 @@ function registerView(patientId, data, current) {
     }
   }, {groups: PATIENT_GROUPS})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
+  const organizations = organizationSection(data.patient, current);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
   const visits = patientVisitSection(data.patient, current, "訪問");
   const reloadVisits = visits.reload;
@@ -989,7 +990,7 @@ function registerView(patientId, data, current) {
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   return registerIndex([
-    ["本人・連携", [basic, keypersonBody, team, link]],
+    ["本人・連携", [basic, keypersonBody, team, organizations, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
     ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,

@@ -628,6 +628,25 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .contact-entry > p { margin: 0; }
 .contact-entry .hc-contact { min-width: 0; flex: 1; display: flex; align-items: center; gap: 0 12px; flex-wrap: wrap; }
 .contact-entry .tel { min-height: 44px; display: inline-flex; align-items: center; }
+.organization-entry { overflow-wrap: anywhere; }
+.organization-entry .hc-contact { flex: none; }
+.organization-entry .hc-contact:first-of-type { font-weight: 600; }
+.organization-entry .record-actions, .org-choice { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: end; justify-content: space-between; }
+.organization-entry .record-actions { align-items: center; }
+.organization-note { white-space: pre-wrap; }
+.organization-editor, .organization-editor .record-actions, .org-choice, .org-choice .hc-field { min-inline-size: 0; overflow-wrap: anywhere; }
+.organization-editor .record-actions, .organization-new:not(:empty), .org-dates { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.org-dates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14em), 1fr)); }
+.org-choice .hc-field { flex: 1 1 18em; }
+/* WebKit includes the widest option in a grid label's scroll area, even for a closed select. */
+.organization-editor .hc-field:has(> select) { min-inline-size: 0; overflow: clip; grid-template-columns: minmax(0, 1fr); }
+.organization-editor .hc-field select:focus-visible { outline-offset: -3px; }
+.org-choice:empty { display: none; }
+.org-choice[role="status"], .org-period { color: var(--muted); font-size: var(--fs-sm); }
+.org-period.conflict { color: var(--danger); font-weight: 600; }
+.organization-new > :is(h4, p), .org-period { margin: 0; }
+.organization-editor :is(.text-button, .button) { justify-self: start; min-height: 44px; }
+.organization-new > .text-button { margin-top: 6px; }
 .clinical-history { border-top: 1px solid var(--line); margin-top: 12px; }
 .clinical-history summary { cursor: pointer; padding-block: 10px; min-height: 44px; color: var(--accent-ink); font-weight: 600; }
 .rx-allergies { grid-column: 1 / -1; display: grid; align-items: start; gap: 6px; }

@@ -1141,6 +1141,55 @@ async function checkBulkLinkReview() {
 }
 
 // Individual preferences and a shared end date must survive the form/confirmation boundary.
+async function checkPatientOrganizations() {
+  const run = code => vm.runInContext(code, sandbox);
+  const patient = {name: "合成 患者", patient_id: 7}, today = "2026-12-10";
+  const row = {link_id: 14, relation: "physician", relation_label: "主治医", organization_id: 3, organization_name: "合成 医院",
+    organization_phone: "000-0000-0000", contact: {contact_id: 21, role: "窓口", hours: "平日"}, started_on: "2026-12-05", version: 4};
+  const ended = {...row, ended_on: today};
+  assert.equal(run("relationState")(ended, "2026-12-04"), "開始予定");
+  assert.equal(run("relationState")(ended, row.started_on), "現在");
+  assert.equal(run("relationState")(ended, today), "現在");
+  assert.equal(run("relationState")(ended, "2026-12-11"), "終了");
+  assert.equal(run("overlappingRelation")([ended], {...row, started_on: today}), ended);
+  assert.equal(run("overlappingRelation")([ended], {...row, started_on: "2026-12-11"}), undefined);
+  assert.equal(run("overlappingRelation")([ended], {...row, relation: "nursing"}), undefined);
+  const display = run("relatedOrganization")(patient, ended, today, () => {});
+  assert.equal(display.querySelector(".tel").href, "tel:00000000000");
+  assert.match(content(display), /窓口.*平日/);
+  assert.equal(button(display, "終了日を記録"), null);
+  const priorReview = sandbox.reviewAction, priorFetch = sandbox.fetch;
+  const posted = [];
+  let question, accept = false, reads = 0;
+  try {
+    run("hc.actor = 1");
+    sandbox.reviewAction = async review => {
+      question = review;
+      if (!accept) return null;
+      const date = review.controls[0].querySelector("input");
+      assert.equal(date.min, row.started_on);
+      date.value = today;
+      return review.collect();
+    };
+    sandbox.fetch = async (url, options) => {
+      posted.push([url, JSON.parse(options.body)]);
+      return reply({done: true});
+    };
+    const entry = run("relatedOrganization")(patient, row, today, () => {reads++;});
+    const end = button(entry, "終了日を記録");
+    end.click(); await tick();
+    assert.match(question.fields[0][1], /台帳ID 7/);
+    assert.match(question.fields[1][1], /事業所ID 3/);
+    assert.match(question.fields[2][1], /担当者ID 21/);
+    assert.equal(posted.length, 0);
+    accept = true; end.click(); await tick();
+    assert.deepEqual(posted, [["api/hc/patient-organization.end", {id: 14, expected_version: 4, ended_on: today, actor: 1}]]);
+    assert.equal(reads, 1);
+  } finally {
+    sandbox.reviewAction = priorReview; sandbox.fetch = priorFetch;
+  }
+}
+
 async function checkCoordination() {
   const run = code => vm.runInContext(code, sandbox);
   const previousFetch = sandbox.fetch, posted = [];
@@ -3497,7 +3546,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
