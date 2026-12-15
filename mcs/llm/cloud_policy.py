@@ -619,6 +619,15 @@ def _backlog_window(cfg, key, now):
     return until is not None and (time.time() if now is None else now) < until_epoch(until)
 
 
+def semantic_kept_local(cfg):
+    """Whether ``semantic.judge=local`` keeps every semantic phase off the cloud.
+
+    Send, worker and display decisions share it; the semantic contract
+    (semantic_planned) does not, so a judge change never renames past answers."""
+    block = cfg.get("semantic") if isinstance(cfg, dict) else None
+    return isinstance(block, dict) and block.get("judge") == "local"
+
+
 def semantic_planned(cfg):
     """Name the semantic cloud contract from raw config, retaining explicit null."""
     c, errors = cloud_config(cfg)

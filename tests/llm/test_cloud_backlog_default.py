@@ -96,3 +96,21 @@ def test_a_local_judge_keeps_every_semantic_phase_local_under_the_open_default(m
     assert semantic_transport.cloud_send_capabilities(local) == {"worker": False, "summary": False, "any": False}
     assert semantic_transport.cloud_send_capabilities(
         local, settings=cloud_policy.cloud_config(cfg)[0]) == {"worker": False, "summary": False, "any": False}
+
+
+def test_a_local_judge_starts_no_backlog_worker_and_shows_no_semantic_send(monkeypatch, tmp_path):
+    import cloud_backlog_pool
+    import cloud_budget_cli
+    cfg = _cfg(**CAPS, reextract_backlog_until=None)
+    local = {**cfg, "semantic": {"judge": "local"}}
+    settings = cloud_policy.cloud_config(cfg)[0]
+    assert not cloud_policy.semantic_kept_local(cfg) and cloud_policy.semantic_kept_local(local)
+    # The contract keeps its name: a judge change never renames past answers.
+    assert cloud_policy.semantic_planned(local)
+    monkeypatch.setattr(cloud_policy, "selected_key", lambda *a: "synthetic-key")
+    monkeypatch.setattr(cloud_backlog_pool, "_backlog_admission", lambda *a: (None, None))
+    assert cloud_backlog_pool.backlog_admits(tmp_path, cfg, settings, None)
+    assert not cloud_backlog_pool.backlog_admits(tmp_path, local, settings, None)
+    assert "semantic_judge_local" not in cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", cfg)
+    assert cloud_budget_cli._backlog_setting_blockers(settings, "semantic_backlog", local) == ["semantic_judge_local"]
+    assert "semantic_judge_local" not in cloud_budget_cli._backlog_setting_blockers(settings, "reextract", local)
