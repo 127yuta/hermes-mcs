@@ -27,6 +27,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 
 import bounded_http
+from mcs_util import strict_json
 
 ENDPOINT = "http://127.0.0.1:8080/v1/chat/completions"
 MODEL = "Qwen3.5-9B"
@@ -976,7 +977,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
     # body is unusable — report "protocol" so admission retires the
     # permit instead of holding it as an unknown transport failure.
     try:
-        out = json.loads(raw.decode("utf-8"))
+        out = strict_json(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         return _malformed(error_out)
     if not isinstance(out, dict) \
@@ -989,8 +990,13 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
     if not isinstance(message, dict):
         return _malformed(error_out)
     text = message.get("content")
-    if text is not None and not isinstance(text, str):
-        return _malformed(error_out)
+    if text is not None:
+        if not isinstance(text, str):
+            return _malformed(error_out)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            return _malformed(error_out)
     finish = choice.get("finish_reason")
     if finish is not None and not isinstance(finish, str):
         finish = str(finish)
@@ -1205,7 +1211,7 @@ def format_rejection_marks(path: str, retry_s: float = FORMAT_PROBE_RETRY_S) -> 
         return {}
     now = time.time()
     return {k: v for k, v in marks.items()
-            if type(v) in (int, float) and 0 <= now - v < retry_s}
+            if type(v) in (int, float) and now - retry_s < v <= now}
 
 
 def remember_plain_format(path: str, endpoint: str, model: str, *,
@@ -1442,6 +1448,6 @@ def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = 
 
 def _json_obj(text: str):
     try:
-        return json.loads(text)
-    except (json.JSONDecodeError, ValueError, RecursionError):
+        return strict_json(text)
+    except (ValueError, RecursionError):
         return None
