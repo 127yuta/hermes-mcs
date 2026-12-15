@@ -1139,10 +1139,15 @@ def add_parsers(sub):
                    help=f"上限の変更記録を新しい順にN件（1〜{cloud_budget_cli._LIMIT_HISTORY_MAX}）表示。記録はこの版以降の分割形式の保存だけ")
     q.set_defaults(fn=cloud_budget_cli.budget_command, cloud_action="budget")
     for action in ("stop", "resume"):
-        q = actions.add_parser(action, help="人の確認と記録を伴うクラウド処理の" + ("停止" if action == "stop" else "再開"))
-        q.add_argument("--confirm-human", action="store_true")
-        q.add_argument("--reason", required=True)
-        q.add_argument("--actor", default="local-human")
+        title = "外部AIへの送信を" + ("停止" if action == "stop" else "再開")
+        notice = "停止の操作には本人の確認と理由の記録が必要です。" if action == "stop" else (
+            "再開後は送信と費用が発生する場合があります。\n"
+            "DB復元後は同じ内容を再送する可能性があります。先に提供元の利用明細を確認してください。")
+        q = actions.add_parser(action, help=title + "（本人の確認と記録が必要）",
+                               description=title + "します。\n" + notice)
+        q.add_argument("--confirm-human", action="store_true", help="内容を確認した本人が実行時に指定します（必須）")
+        q.add_argument("--reason", required=True, help="実際に確認した理由。患者情報や認証情報は含めないでください")
+        q.add_argument("--actor", default="local-human", help="確認者の識別子（既定 local-human）")
         q.add_argument("--command-id", help="同じ操作を再試行する場合の承認記録UUID")
         q.set_defaults(fn=command, cloud_action=action)
     q = actions.add_parser("local-rebuild-plan", help="支払い済みで回答が保存されていない再抽出のうち、ローカルで作り直せる束を確認（送信・変更しない）")

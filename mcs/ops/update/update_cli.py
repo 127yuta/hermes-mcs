@@ -369,7 +369,7 @@ def cmd_restore_approve(args) -> int:
         print("復元の承認: 承認を受け付けられませんでした（" + mcs_util.safe_error_code(exc) + "）")
         return 1
     print(json.dumps(receipt, ensure_ascii=False))
-    print("承認を受け付けました。次の確認で復元の処理に渡します。結果は mcs_update.py status で確認してください。")
+    print("承認を受け付けました。次の確認で復元の処理に渡します。結果は mcs update status で確認してください。")
     return 0 if receipt.get("outcome") == "queued" else 1
 
 

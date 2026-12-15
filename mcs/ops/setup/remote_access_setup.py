@@ -303,7 +303,7 @@ def _turn_off(args, services, current, cli, socket_path):
         except (config_edit.ConfigConflict, OSError, ValueError):
             errors = ["config"]
         if errors:
-            print("公開は止めましたが設定を保存できませんでした。mcs_setup.py check で確認してください。")
+            print("公開は止めましたが設定を保存できませんでした。mcs setup check で確認してください。")
             return 1
     print("遠隔接続をやめました。常駐サーバーを止めます。")
     return services(args)
@@ -415,7 +415,7 @@ def command(args, *, services) -> int:
 
     cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
-        print("設定を読み取れないため変更していません。mcs_setup.py check で確認してください。")
+        print("設定を読み取れないため変更していません。mcs setup check で確認してください。")
         return 1
     current = remote_access(cfg) or {}
     if cfg.get("remote_access") and not current:
@@ -486,7 +486,7 @@ def command(args, *, services) -> int:
     if route is not None:
         changes["remote_access.route_settings"] = route
     if not _save(config_edit, changes):
-        print("設定を保存できなかったため、遠隔接続は設定していません。mcs_setup.py check で確認してください。")
+        print("設定を保存できなかったため、遠隔接続は設定していません。mcs setup check で確認してください。")
         return 1
     status = services(args)
     if status != 0:
@@ -500,7 +500,7 @@ def command(args, *, services) -> int:
     else:
         if not _workspace_listening(socket_path, host, viewer):
             print(f"常駐サーバーが {socket_path} で応答していることを確認できなかったため、tailnet には公開していません。"
-                  "mcs_setup.py check で常駐サービスの状態を確かめ、少し待ってから mcs setup remote をもう一度実行してください。")
+                  "mcs setup check で常駐サービスの状態を確かめ、少し待ってから mcs setup remote をもう一度実行してください。")
             return 1
         if _publish(cli, host, target, legacy):
             return 1
@@ -547,7 +547,7 @@ def enroll_command(args) -> int:
         return 1
     cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
-        print("config.json を読めないため、有効にするモジュールが分かりません。mcs_setup.py check で確認してください。")
+        print("config.json を読めないため、有効にするモジュールが分かりません。mcs setup check で確認してください。")
         return 1
     try:
         modules = homecare_catalog.configured(cfg)

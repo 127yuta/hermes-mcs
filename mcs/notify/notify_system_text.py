@@ -14,25 +14,25 @@ _SYSTEM_TEXT = {
     'session_recovered': ('🟢 自動再ログインで復旧', '認証を復旧しました。収集の完了とは別です。',
                           '次回の収集状況を確認してください。'),
     'run_failed': ('🔴 収集処理の失敗', '新しい患者情報の更新が遅れる可能性があります。',
-                   'python3 mcs/ops/mcs_setup.py check で確認してください。'),
+                   '~/.local/bin/mcs setup check で確認してください。'),
     'health_write_failed': ('🔴 監視記録の保存失敗', '最新の稼働状況を確認できません。',
                             '保存先の空き容量と書込み権限を確認してください。'),
     'health_watch_stalled': ('🔴 監視処理の停止', '収集・通知の異常があっても監視警報が届かない状態です。収集は動いています。',
-                             'python3 mcs/ops/mcs_setup.py check で監視（local.mcs-health / mcs-health.timer）の登録と稼働を確認してください。'),
-    'backup_receipt': ('✅ 外部backupのSHA控え', '復元用bundleを照合するための控えの写しです。',
-                       'この通知への対応は不要です。正式な独立保管先と認めるかはオーナーの決定に従ってください。'),
+                             '~/.local/bin/mcs setup check で監視（local.mcs-health / mcs-health.timer）の登録と稼働を確認してください。'),
+    'backup_receipt': ('✅ 外部バックアップの照合用控え', '復元時にファイルを照合するためのSHA-256を記載しています。',
+                       '対応は不要です。この通知を独立した保管先として使うかは、オーナーの決定に従ってください。'),
 }
 
 
-_UPDATE_STATUS = 'python3 mcs/ops/mcs_update.py status で更新記録を確認してください。'
+_UPDATE_STATUS = '~/.local/bin/mcs update status で更新記録を確認してください。'
 
 
-_UPDATE_CHECK = 'python3 mcs/ops/mcs_setup.py check で稼働状況を確認してください。'
+_UPDATE_CHECK = '~/.local/bin/mcs setup check で稼働状況を確認してください。'
 
 
 _UPDATE_TEXT = {
     'available': ('ℹ️ 新しいバージョンがあります', 'この通知ではプログラムを切り替えていません。',
-                  '変更点を確認し、更新する場合は適用前の確認を実行してください。'),
+                  '変更点を読み、次のどちらかの方法で更新内容を確認してください。'),
     'applied': ('✅ 更新を適用しました', 'プログラムの切り替えと更新記録の保存を完了しました。',
                 'この通知への対応は不要です。'),
     'aborted': ('🟠 更新を中止しました', '今回の更新は完了していません。', _UPDATE_STATUS),
@@ -45,14 +45,14 @@ _UPDATE_TEXT = {
                           _UPDATE_STATUS + ' 管理者へこのコードを伝えてください。'),
     'runtime_rolled_back': ('🟠 Pythonの移行を元に戻しました', '実行環境の更新は完了していません。', _UPDATE_STATUS),
     'gateway_restart_failed': ('🔴 Hermesの再起動要求に失敗しました',
-                               'プログラムは切り替わっていても、旧版の通知処理が稼働している可能性があります。', _UPDATE_CHECK),
+                               '更新前の通知処理が動き続けている可能性があります。', _UPDATE_CHECK),
     'lineworks_restart_failed': ('🔴 LINE WORKSの再起動要求に失敗しました',
                                  'LINE WORKSの通知処理へ更新が反映されていない可能性があります。', _UPDATE_CHECK),
     'standalone_restart_failed': ('🔴 MCS常駐処理の再起動要求を確認できません',
                                   '収集・解析・通知が旧版のまま、または停止している可能性があります。', _UPDATE_CHECK),
     'delivery_reconcile_held': ('🟠 DB復元後の通知を照合待ちにしています',
                                '送信済みか確認できない通知があります。自動では再送しません。',
-                               'python3 mcs/ops/mcs_setup.py doctor --share で診断を確認し、送信先と配送記録を照合してください。'),
+                               '~/.local/bin/mcs doctor --share で診断を確認し、送信先と配送記録を照合してください。'),
     'drug_master_changed': ('ℹ️ 医薬品マスターの確認が必要です',
                             '公式原本と同梱版の差異を検出しました。辞書は自動で有効化していません。',
                             '管理者へこのコードを伝え、公式原本と同梱版を照合してください。'),
@@ -140,6 +140,7 @@ def _system_event_text(kind, payload):
     if tag:
         lines.append(('候補版: ' if code == 'available' else '対象版: ') + tag)
     if code == 'available':
+        lines.append("稼働中のMacで確認（適用しません）: ~/.local/bin/mcs update plan --to " + tag)
         command = {'op': 'control', 'phase': 'preview', 'action': 'update_apply',
                    'tag': tag, 'reason': '<理由>'}
         lines.append('/mcsの操作を許可したチャンネルで実行（適用前の確認）: /mcs ' + json.dumps(command, ensure_ascii=False, separators=(',', ':')))
