@@ -949,7 +949,7 @@ def main(argv=None):
         from remote_access_setup import device_login
         viewer_login = device_login(args.tailnet_host)
         if viewer_login is None:
-            parser.exit(2, "このMacのTailscaleアカウントを確認できません。閲覧画面は起動していません。\n")
+            parser.exit(2, "このMacのTailscaleアカウントを確認できません。画面は起動していません。\n")
     if args.tailnet_host and (not args.homecare_db or args.socket is None
                               or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
         parser.error("--tailnet-host needs --homecare-db, --socket, a *.ts.net name and --access-log-dir")

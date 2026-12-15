@@ -412,7 +412,10 @@ def test_private_https_setup_is_sticky_without_publishing_a_proxy(tailnet, monke
     tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": local.identity}}
     assert tailnet.run(url=True) == 0 and capsys.readouterr().out.strip() == url
     assert len(tailnet.saved) == tailnet.services == 1
-    assert tailnet.run(read_only=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
+    assert tailnet.run(tailnet_https=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
+    # The direct workspace writes: a read-only request is refused, never saved as a writable one.
+    assert tailnet.run(read_only=True) == 1 and tailnet.run(tailnet_https=True, read_only=True) == 1
+    assert len(tailnet.saved) == 2 and "--my-devices" in capsys.readouterr().out
     capsys.readouterr()
     tailnet.answering = False
     assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out

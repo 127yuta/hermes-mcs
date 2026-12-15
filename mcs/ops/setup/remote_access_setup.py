@@ -454,11 +454,16 @@ def command(args, *, services) -> int:
     elif read_only and not viewer:
         viewer = "staff"
     direct = request_https or bool(current.get("https_identity"))
+    if read_only and direct:
+        # The direct personal workspace always writes; a read-only request must not be dropped silently.
+        print("個人用のHTTPS画面は閲覧専用にできません。閲覧専用で使う場合は mcs setup remote --off で止めてから、"
+              "mcs setup remote --my-devices で設定し直してください。現在の設定は変更していません。")
+        return 1
     if viewer == "personal" and not direct and device_login(host) is None:
         print("このMacのTailscaleアカウントを確認できません。個人用の設定は変更していません。")
         return 1
     if viewer and (args.route_settings or current.get("route_settings")):
-        print("閲覧専用の画面では訪問ルートを使えません。現在の設定は変更していません。")
+        print("閲覧専用の画面と個人用の画面では訪問ルートを使えません。現在の設定は変更していません。")
         return 1
     local = None
     if direct:
