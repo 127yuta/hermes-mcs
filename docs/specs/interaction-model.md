@@ -1,6 +1,6 @@
 # Hermes MCS の画面・通知・操作案内を設計する
 
-勤務中に別の仕事が割り込んでも、**誰の、いつの記録を見ているか。次に何ができるか。どこまで済んだか。** この3点を、元の画面に戻らずに確かめられるようにする。
+勤務中に別の仕事が割り込んでも、**誰の、いつの記録を見ているか。次に何ができるか。どこまで済んだか。** この3点を元の画面に戻らずに確かめられるようにする。
 
 訪問前の薬剤師、依頼を引き継ぐ職員、設定や復旧を行う管理者を想定した設計方針。ローカルの患者画面、帳票、Slack・Discord・LINE WORKS、端末の操作案内に適用する。台帳の公開範囲、通知先、医療上の判定、人の承認条件はそれぞれの契約に従う。
 
@@ -14,7 +14,7 @@
 | 4. 操作 | どこに何が残るか | 「確認する」「担当する」「登録する」など、結果が分かる動詞を使う。保存先や送信先が変わる場面では、対象と影響を実行前に示す。 |
 | 5. 結果と復帰 | 何が済み、何が残ったか | 受理・反映・拒否・結果不明を分ける。失敗した項目に戻り、入力を保ったまま直せるようにする。不明な操作は連打や自動再送を促さない。 |
 
-すべての情報を毎回並べる必要はない。特にスマートフォンでは、対象と現在の操作を残し、長い根拠や絞り込み条件は名前の付いた操作で開く。対象が切り替わったら古い記録を消し、遅れて届いた結果で新しい画面を上書きしない。指定した患者が見つからない場合は理由と選び直す入口を出す。
+すべての情報を毎回並べる必要はない。特にスマートフォンでは対象と現在の操作を残し、長い根拠や絞り込み条件は名前の付いた操作で開く。対象が切り替わったら古い記録を消し、遅れて届いた結果で新しい画面を上書きしない。指定した患者が見つからない場合は理由と選び直す入口を出す。
 
 ## 仕事の流れから入口を選ぶ
 
@@ -24,12 +24,19 @@
 | 患者を探す | 名前、識別情報、施設、台帳との対応関係 | 一覧を絞る、患者を選ぶ。同じ患者の中で画面を切り替える操作と区別する |
 | 投稿を読む | 記録の時点、取得状態、アレルギー、投稿の流れ | 本文・添付の文字・投稿者を検索し、該当する投稿と前後の記録を確かめる |
 | 訪問と施設巡回 | 日付、時間、患者、場所、担当、予定と実施の別 | シートで連絡先と注意事項を確認し、移動や記録の対象を選ぶ。まとめ操作の対象外を示す |
-| 台帳・薬局業務 | 本人と連携先、記録の版、入力の目的 | 処方、計画、訪問記録、報告、書類を扱う。下書きや取り下げを確定した記録と区別する |
+| 台帳・薬局業務 | 本人と連携先、どの時点の記録か、入力の目的 | 処方、計画、訪問記録、報告、書類を扱う。下書きや取り下げを確定した記録と区別する |
 | 事業所の管理 | 職員、権限、稼働状況、期間と集計の母数 | 登録、予定の確認、集計、印刷を行う。入力エラーと権限不足を分ける |
 | 通知を受ける | 投稿ごとの要点、時点、確認・担当の状態 | 原文を開く、担当する、本人向けの入力と確定を行う。まとめでは区分から該当の記録に戻る |
 | 導入・復旧・CSDC | 目的別のコマンド、変更の有無、必要な同意 | 状態を調べてから、該当する設定や復旧の手順へ。登録と個々の送信許可を区別する |
 
 初回の職員登録、特定の投稿へのリンク、閲覧専用の起動にはそれぞれ目的がある。一律に先頭の患者を開いてから目的の画面に移らない。権限や設定で使えない操作は、既存の案内の範囲で理由と必要な条件を伝える。操作を可能にするために自動で設定を変えない。
+
+### 同じ職員が別の端末で開くとき
+
+- 固定URLと、本人が端末を登録するためのコードを分ける。固定URLを知っていても、接続元と職員を確認できるまでは患者情報を返さない。個人用は配信元と同じアカウントに限る。別の端末を追加するときに職員を作り直さない。
+- 登録前に、最初の管理者だけ氏名が必要なこと、コードを使える時間と回数を伝える。サインアウトが今のブラウザにだけ適用されることも伝える。[端末追加と登録解除の手順](../guides/LOCAL_CHAT.md#同じ職員で端末を追加する)を参照。
+- 通知には設定で許可されたときだけリンクを付ける。接続先には固定URLと同じポートを使う。投稿の識別には患者名やMCS IDを含まない参照番号を使う。登録を挟んだときに引き継ぐのは、形式が正しい投稿の参照番号だけとする。
+- 登録後、参照先が職員の閲覧範囲に入ることをサーバーで確認する。対象が見つからないときや権限がないときは、別の患者の投稿に移さない。
 
 ## 状態を言葉で伝える
 
@@ -53,7 +60,8 @@
 - **場所を見失わせない。** キーボードで主要領域に移り、タブを矢印キーで選び、Enterまたは空白キーで開く。通信を伴う画面を矢印だけで次々と読み込まない。画面を覆う詳細を開いたらフォーカスを中に保つ。閉じたら元の操作か、残っている近くの入口へ戻す。
 - **入力を助ける。** ラベルと必須条件は入力後にも残す。エラーは何を直すかを示し、該当欄と関連付ける。入力のたびにエラーを読み上げさせない。操作の結果だけを必要な範囲で知らせ、画面全体や患者情報を繰り返し読み上げさせない。
 - **媒体に合わせる。** Slackの本文と読み上げ用テキスト、Discordの操作列、LINE WORKSのボタンやテキストで同じ対象と結果を伝える。通知プレビューに含める情報を増やさない。CLIは人向けの説明を目的別に整理し、機械向けのJSON、終了コード、既定の同意状態を保つ。
-- **端末に残す情報を増やさない。** 個人情報の追加取得、外部フォント、解析用の通信、ブラウザ保存を必要としない。画面を開くだけで既読、確認、登録、送信を実行しない。掲載例と検証には完全合成の記録だけを使う。
+- **端末に残る情報を抑える。** 画面を表示するためだけに個人情報を追加で取得したり、患者の記録をブラウザの保存領域に書いたりしない。外部フォントや利用状況を測る通信も使わない。画面を開くだけで既読化、確認済みへの変更、登録、送信を実行しない。掲載例と検証には完全合成の記録だけを使う。
+- **複数の端末から使えるようにする。** 常駐画面では読み込む順序を保ったままスクリプトとスタイルをそれぞれ1ファイルにまとめる。静的なファイルに患者情報を含めず、圧縮の対象を限定する。通信を減らしても、リクエストごとの接続元と職員の確認、閲覧範囲の制限は維持する。
 
 ## 改修前の課題と、合成データで試すこと
 
@@ -69,6 +77,21 @@
 
 さらに、同名の患者、長い文字列、空の一覧、未取得、権限不足、入力不備、保存時の競合、応答が途切れる場合を分けて試す。送信先の代わりにスタブを使い、操作値、私的な返答の宛先、通知の分割、重複操作の防止を調べる。コマンドはヘルプから実行前の条件を読み取れるか、パーサーが同じ引数を受け付けるかを確かめる。
 
+### 改修後に確かめた操作
+
+次の例は合成データでの観察結果。実機や実際の職員での評価とは区別する。
+
+| 場面 | 確かめた結果 | 比較や検証の条件 |
+|---|---|---|
+| 患者を選んで投稿を読む | MCSと台帳の両方で、要約の項目を選ぶと原文が開いた。検索に一致した原文と要約のない投稿も、その場で読めた | 取得済み、本文未取得、一部未取得、要約の処理待ちを混ぜ、原文を閉じても取得状況が残ることを確認 |
+| 患者シートから台帳を直す | 基本情報、担当職員、関係機関、処方歴を直接開けた。画面幅が狭くても次の訪問の注意事項と記録の末尾を読めた | 幅320pxの縦画面、横向き、長い記録、別の患者への移動、未保存の入力を含めて確認 |
+| 計画書を印刷する | 選択した患者と計画番号、改訂内容が印刷対象と一致した。確認後に内容が変わると発行を止めた | 複数の計画と下書きがある台帳を使い、印刷を中止した場合の発行記録、ブラウザの余白に出るURLも確認 |
+| 通知を初めて開く | 登録後に通知の元の投稿を開けた。別の閲覧範囲にある投稿は開けなかった | 端末ごとにブラウザの保存領域を分け、同じ職員の別の端末で閲覧を継続できることを確認 |
+| 同時に画面を開く | 改修前は画面に必要なファイルが一部届かず、操作できなかった。改修後は6条件、延べ30画面ですべて読み込めた | 1台のMacで接続元の照会を模擬。1回の応答に45ミリ秒または150ミリ秒の遅れを入れ、4、5、6個のブラウザ環境から同時に接続。実際のTailscale回線の測定ではない |
+| 通知で対応を記録する | 「MCSの外で対応済み」を記録すると、候補の却下と区別して結果を読めた。結果が分からない場合に自動で再送しなかった | 各サービスの代わりにスタブを使用。操作する職員、送信先、入力不備、応答の欠落を変えて確認 |
+
+[患者画面の操作例](../screenshots/local-chat/01-patient-workspace.png)と[スマートフォンでの訪問予定](../screenshots/visit-pharmacy/05-mobile-visits.png)は、実在の患者や投稿に由来しないデータで作成した。
+
 実際の職員と評価する場合は、合成データで「同姓同名のうち指定された患者の投稿を開く」「担当を引き受け、送信の結果を確認する」「入力を一つ誤った訪問記録を直す」などの課題を渡す。手順は先に教えず、取り違え、途中で迷った場所、助けが必要だった操作、完了までの時間を記録する。別の合成事例でもう一度試す。自動検査や画面の目視だけで、臨床現場での安全性や使いやすさの向上を結論付けない。
 
 ## 設計の根拠と適用範囲
@@ -76,10 +99,14 @@
 - [NIST IR 7804-1（特に36〜39ページ）](https://nvlpubs.nist.gov/nistpubs/ir/2015/nist.ir.7804-1.pdf)の患者識別、記録の混在防止、入力と閲覧の区別を参考にした。表示できる識別情報は既存の権限に従う。[オーストラリアの医療記録閲覧指針](https://implementer.digitalhealth.gov.au/resources/usability-guidance-for-optimising-my-health-record-viewing-platforms-in-acute-care)も、情報の時点と現在地を示す判断に使った。
 - [臨床情報の表示に関するレビュー](https://pmc.ncbi.nlm.nih.gov/articles/PMC6696941/)と[アラートに関する研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC6938713/)を参考に、要点、時系列、詳細を分ける。表示順の工夫を理由に通知の判定や配信先は変えない。
 - [WCAG 2.2](https://www.w3.org/TR/WCAG22/)のリフロー、コントラスト、操作対象、フォーカス、状態通知を評価の目安にした。[デジタル庁のボタン](https://design.digital.go.jp/dads/components/button/accessibility/)と[文字組み](https://design.digital.go.jp/dads/foundations/typography/)を日本語画面の寸法の参考にした。44pxは主要操作の設計目標であり、あらゆる操作に一律に適用される適合要件ではない。
+- 幅を狭めたときは[リフロー](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html)、文字を200%にしたときは[文字サイズの変更](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html)を基に、読み進められるかを確かめる。見出しや操作欄を固定した場合、[フォーカスした要素が隠れないか](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html)を確認する。項目への移動には[スクロールの位置指定](https://developer.mozilla.org/en-US/docs/Web/API/Element/scrollIntoView)と、表示後の見出しの高さを使う。
 - W3Cの[タブ](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)、[開閉式ナビゲーション](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/)、[モーダルダイアログ](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)を参考に、各部品のキー操作とフォーカスの戻し先を決めた。
 - [入力欄の説明](https://design.digital.go.jp/dads/components/input-text/accessibility/)、[入力結果の通知](https://www.w3.org/WAI/tutorials/forms/notifications/)、[NHSのエラー要約](https://service-manual.nhs.uk/design-system/components/error-summary)、[GOV.UKのエラー一覧](https://design-system.service.gov.uk/components/error-summary/)と[入力確認](https://design-system.service.gov.uk/patterns/check-answers/)を修正・確定の導線に、[表の指針](https://design.digital.go.jp/dads/components/table/accessibility/)と[文書のアクセシビリティ](https://www.gov.uk/guidance/publishing-accessible-documents)を集計と帳票に用いた。
 - 訪問予定は、[デジタル庁の日付選択の指針](https://design.digital.go.jp/dads/components/date-picker/usage/)を参考に、近い日は曜日を見ながら選び、離れた日は日付で指定できるようにした。[W3Cの入力ミス防止の解説](https://www.w3.org/WAI/WCAG22/Understanding/error-prevention-legal-financial-data.html)に沿い、確定前に対象と変更前後の値を並べ、戻って修正できるようにする。
-- 投稿は要約を先に、原文は[HTMLの開閉要素](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details)に置く。[W3Cの開閉操作](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)を参考に、キーボードでも開閉できる見出しを使う。要約がない投稿は原文を出し、未取得の印はどの状態でも残す。印刷は[ブラウザが余白に載せる内容](https://developer.chrome.com/blog/print-margins)を考慮し、プレビューに入った時点で一時URLの秘密部分と患者の指定をアドレスから外す。
+- 投稿は要約を先に、原文は[HTMLの開閉要素](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details)に置く。[W3Cの開閉操作](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/)を参考に、キーボードでも開閉できる見出しを使う。要約がない投稿は原文を出し、未取得の表示はどの状態でも残す。印刷は[ブラウザが余白に載せる内容](https://developer.chrome.com/blog/print-margins)を考慮し、プレビューに入った時点で一時URLの秘密部分と患者の指定をアドレスから外す。
 - [Slack Block Kit](https://docs.slack.dev/block-kit/)と[ボタンの仕様](https://docs.slack.dev/reference/block-kit/block-elements/button-element/)、[Discordの部品](https://docs.discord.com/developers/components/reference)と[メッセージ](https://docs.discord.com/developers/resources/message)、LINE WORKSの[クイックリプライ](https://developers.worksmobile.com/jp/docs/bot-quickreply)と[ボタン](https://developers.worksmobile.com/jp/docs/bot-send-button)に合わせて、読み上げ、操作数、長さを媒体ごとに確かめる。
+- Slackでは[入力欄の補足](https://docs.slack.dev/reference/block-kit/blocks/input-block/)に書き方を示し、[日付の選択](https://docs.slack.dev/reference/block-kit/block-elements/date-picker-element/)で期限を指定する。[入力エラー](https://docs.slack.dev/surfaces/modals/)は入力欄に対応付ける。LINE WORKSでは[テキストの大きさと色](https://developers.worksmobile.com/jp/docs/bot-send-flex-text)を見直し、固定の背景色を使う場合は[文字のコントラスト](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)を背景との組み合わせで測る。
 - [Command Line Interface Guidelines](https://clig.dev/)と[Microsoftのコマンドライン設計指針](https://learn.microsoft.com/en-us/dotnet/standard/commandline/design-guidance)を目的別ヘルプと例示の参考にした。
+- ターミナルのヘルプは[Pythonの引数処理](https://docs.python.org/3/library/argparse.html)を使い、[東アジアの文字幅](https://www.unicode.org/reports/tr11/)と[日本語組版](https://www.w3.org/TR/jlreq/)を参考に、表示幅と改行位置を決める。実際の文字幅は端末とフォントでも変わるので、コピーするコマンドやURLの中に改行を入れない。
+- 常駐画面の読み込みでは[スクリプトの実行順序](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/script)と[HTTPの圧縮方式の指定](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)を確認した。ブラウザが圧縮なしの応答を求めた場合にも同じ画面を返す。
 - [NIST IR 7804](https://nvlpubs.nist.gov/nistpubs/ir/2012/NIST.IR.7804.pdf)と[デジタル庁の利用者視点導入ガイドブック](https://www.digital.go.jp/assets/contents/node/basic_page/field_ref_resources/7244b8b0-b9de-4870-83c0-5af2f06a3904/9881cc7d/20250401_user_centered_approach_guidebook.pdf)を参考に、検査で再現できる問題と、職員との評価で確かめることを分けた。
