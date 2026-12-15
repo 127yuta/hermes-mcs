@@ -195,7 +195,7 @@ function recordActions(label, reload) {
       const choice = await reviewAction(review);
       if (!choice || !box.isConnected || actor !== hc.actor) return;
       controls.disabled = true;
-      message.textContent = "保存しています…";
+      message.textContent = request.progress || "保存しています…";
       box.closest("form")?.setAttribute("aria-busy", "true");
       let data;
       try {
@@ -206,7 +206,7 @@ function recordActions(label, reload) {
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
-        message.textContent = stale ? "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
+        message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack();
         else controls.disabled = false;

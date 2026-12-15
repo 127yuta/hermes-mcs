@@ -214,7 +214,10 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
       const input = values(), before = JSON.stringify(input);
       const details = [rxPatient(patientId), ["処方日", input.issued_on], ["医療機関", input.institution], ["診療科", input.department],
         ["処方医", input.prescriber], ["メモ", input.note], ["薬剤", `${rows.length}件`]];
-      if (copiedFrom) details.push(["写し元の処方", `処方ID ${copiedFrom}`]);
+      if (copiedFrom && !current) {
+        if (record.patient_id !== patientId) details.push(["写し元の患者", rxPatient(record.patient_id)[1]]);
+        details.push(["写し元の処方", `処方ID ${copiedFrom.id}`]);
+      }
       const accepted = await reviewAction({
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details,
         controls: [rxTable(input.lines)], accept: current ? "変更を保存" : "処方を登録",
@@ -228,7 +231,10 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
       }
       const result = current ? await hcPost("pharmacy/prescription.update",
         {id: current.prescription_id, values: input, expected_version: current.version}) :
-        await hcPost("pharmacy/prescription.create", {values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom} : {})}});
+        await hcPost("pharmacy/prescription.create", {
+          values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
+          ...(copiedFrom ? {expected_source_version: copiedFrom.version, expected_patient_version: copiedFrom.patient.version} : {}),
+        });
       current = result.record;
     } catch (error) {
       lock(false);

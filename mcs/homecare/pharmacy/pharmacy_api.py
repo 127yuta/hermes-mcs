@@ -226,6 +226,15 @@ def _read_sources(db, params, ctx):
             "candidates": sources.candidates(db)}
 
 
+def _copy_selection(params):
+    position = params.get("position")
+    return _id(params.get("id")), params.get("format"), None if position in (None, "") else _id(position)
+
+
+def _read_prescription_copy(db, params, ctx):
+    return copying.review(db, *_copy_selection(params))
+
+
 def _read_prescriptions(db, params, ctx):
     patient_id = _id(params.get("patient"))
     return page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
@@ -260,6 +269,7 @@ READS = {
     "usage": homecare_registry.read(_read_usage),
     "sources": homecare_registry.read(_read_sources),
     "prescriptions": homecare_registry.read(_read_prescriptions),
+    "prescription-copy": homecare_registry.read(_read_prescription_copy),
 }
 
 
@@ -405,7 +415,9 @@ def _usage_preview(db, body, op, ctx):
 
 def _write_prescription_create(db, body, op, ctx):
     actor = ctx.actor
-    return {"record": prescriptions.create(db, body.get("values"), actor=actor)}
+    return {"record": prescriptions.create(db, body.get("values"), actor=actor,
+                                            expected_source_version=body.get("expected_source_version"),
+                                            expected_patient_version=body.get("expected_patient_version"))}
 
 
 def _write_prescription_update(db, body, op, ctx):
@@ -457,10 +469,8 @@ def _write_coverage_update(db, body, op, ctx):
 
 
 def _write_prescription_copy_text(db, body, op, ctx):
-    actor = ctx.actor
-    position = body.get("position")
-    return {"record": copying.copy_text(db, _id(body.get("id")), body.get("format"),
-                                        position=None if position in (None, "") else _id(position), actor=actor)}
+    return {"record": copying.copy_text(db, *_copy_selection(body), actor=ctx.actor,
+                                        expected_digest=body.get("expected_digest"))}
 
 
 def _write_prescription_confirm_periods(db, body, op, ctx):

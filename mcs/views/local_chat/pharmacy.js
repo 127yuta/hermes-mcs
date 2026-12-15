@@ -6,6 +6,8 @@ Object.assign(HC_ERRORS, {
   already_ended: "この期間はすでに終わっています。",
   pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
+  copy_not_allowed: "この処方から別の患者へは写せません。取り消した理由を確認してください。",
+  not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
 function carePlanForm(patientId, record, onSaved, revise = false) {
@@ -126,41 +128,6 @@ function visitRecordForm(patientId, record, onSaved, correct = false) {
 }
 
 
-function rxTable(lines) {
-  // One 服用期間 column holds both dates, so the headings match the cells.
-  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "服用期間", "区分"];
-  const {table, body} = rowTable(labels, {label: "処方薬と服用期間", className: "rx-table"});
-  for (const line of lines) {
-    const row = el("tr", null, "", {role: "row"});
-    // Each cell names its field, which phones show in place of the hidden column headings.
-    const period = line.started_on || line.ended_on ? `${line.started_on ? dayLabel(line.started_on) : ""}〜${line.ended_on ? dayLabel(line.ended_on) : ""}` : "";
-    const kind = line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
-    [line.drug_name, line.dose, line.usage, line.days ? `${line.days}日分` : "", period, kind].forEach((value, index) => {
-      const more = [];
-      if (index === 0 && line.drug_code) more.push("コード " + line.drug_code);
-      if (index === 2) {
-        if (line.timings?.length) more.push(Object.keys(RX_TIMINGS).filter(key => line.timings.includes(key)).map(key => RX_TIMINGS[key]).join("・"));
-        if (line.per_day) more.push(`1日${line.per_day}回`);
-        if (line.daily_quantity) more.push(`1日量 ${line.daily_quantity}${line.quantity_unit || ""}`);
-        if (line.interval_days) more.push(`間隔 ${line.interval_days}日`);
-      }
-      const cell = el("td", value || (more.length ? "" : "—"), !value && !more.length ? "hc-none" : "", {role: "cell"});
-      if (more.length) cell.append(el("small", more.join(" ／ ")));
-      cell.dataset.label = labels[index]; row.append(cell);
-    });
-    body.append(row);
-  }
-  return table;
-}
-function rxSummary(rx) {
-  const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
-  head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
-  if (rx.voided_at) head.append(el("span", `取消し（${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
-  box.append(head, rxTable(rx.lines));
-  if (rx.note) box.append(el("p", rx.note, "hc-note"));
-  return box;
-}
-
 hcScreens.register("pharmacy.episode", {
   label: "訪問記録", order: 45, nav: true, available: () => hc.enabled,
   listKind: "hc", usesPatientSheet: true,
@@ -174,89 +141,6 @@ hcScreens.register("pharmacy.episode", {
   }
 });
 
-// A void keeps the row readable: the reason and the actor are part of the history, and undoing needs a note too.
-const RX_VOID_KINDS = {wrong_patient: "患者の取り違え", entry_error: "入力の誤り", reissued: "出し直しで不要", duplicate: "二重の登録", other: "その他"};
-function rxVoidForm(rx, refresh) {
-  const box = el("div", null, "hc-inline"), kind = el("select");
-  for (const [value, label] of Object.entries(RX_VOID_KINDS)) kind.append(el("option", label, null, {value}));
-  const note = el("input"); note.placeholder = "理由のメモ（「その他」では必須）"; note.setAttribute("aria-label", "理由のメモ");
-  const go = el("button", "取消しを確定", "button"); go.type = "button";
-  go.onclick = async () => {
-    if (!confirm(`${dayLabel(rx.issued_on)}の処方を取り消しますか？行は残り、見込み日やお知らせの計算から外れます。`)) return;
-    go.disabled = true;
-    try {
-      await hcPost("pharmacy/prescription.void", {id: rx.prescription_id, kind: kind.value, note: note.value.trim(), expected_version: rx.version});
-      await refresh();
-    } catch (error) { fail(error); go.disabled = false; }
-  };
-  box.append(kind, note, go);
-  return box;
-}
-function rxRestore(rx, refresh) {
-  const box = el("div", null, "hc-inline"), note = el("input");
-  note.placeholder = "戻す理由（必須）"; note.setAttribute("aria-label", "戻す理由");
-  const go = el("button", "取消しを戻す", "button"); go.type = "button";
-  go.onclick = async () => {
-    go.disabled = true;
-    try {
-      await hcPost("pharmacy/prescription.restore", {id: rx.prescription_id, note: note.value.trim(), expected_version: rx.version});
-      await refresh();
-    } catch (error) { fail(error); go.disabled = false; }
-  };
-  box.append(note, go);
-  return box;
-}
-async function rxCopy(rx, format, position) {
-  // The server writes the output record first; without the record no text comes back.
-  const data = await hcPost("pharmacy/prescription.copy-text", {id: rx.prescription_id, format, position});
-  const text = data.record.text;
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return text;  // browsers that refuse the clipboard get a selectable box instead
-  }
-}
-function rxCopyButtons(rx, refresh) {
-  const box = el("div", null, "hc-inline");
-  const copy = async (format, position, button) => {
-    button.disabled = true;
-    try {
-      const copied = await rxCopy(rx, format, position);
-      if (copied === true) { button.textContent = "写しました"; setTimeout(() => { button.textContent = button.dataset.label; button.disabled = false; }, 1500); }
-      else {
-        const area = el("textarea", null, "hc-copybox"); area.value = copied; area.rows = 6; area.readOnly = true;
-        box.append(el("p", "クリップボードに入れられませんでした。枠の文字を選んで写してください。", "state-note"), area);
-        area.focus(); area.select();
-        button.disabled = false;
-      }
-    } catch (error) { fail(error); button.disabled = false; }
-  };
-  for (const [format, label] of [["full", "全体を写す"], ["diff", "前回との違いを写す"]]) {
-    const button = el("button", label, "text-button"); button.type = "button"; button.dataset.label = label;
-    button.onclick = () => copy(format, null, button);
-    box.append(button);
-  }
-  (rx.lines || []).forEach((line, index) => {
-    const button = el("button", `「${line.drug_name}」だけ写す`, "text-button"); button.type = "button"; button.dataset.label = `「${line.drug_name}」だけ写す`;
-    button.onclick = () => copy("line", index + 1, button);
-    box.append(button);
-  });
-  return box;
-}
-function rxDraftFrom(rx, patientId, refresh) {
-  // Any row of the history opens as a draft with an empty issue date; nothing is saved until the person saves it.
-  const box = el("div", null, "hc-inline");
-  const go = el("button", "この処方から作る", "text-button"); go.type = "button";
-  go.onclick = () => {
-    const area = el("div");
-    const draft = {...rx, issued_on: "", prescription_id: undefined, version: undefined, voided_at: null, copied_from: rx.prescription_id};
-    area.append(rxForm(patientId, {...draft, lines: rx.lines.map(line => ({...line}))}, refresh, rx.prescription_id));
-    box.replaceChildren(area);
-  };
-  box.append(go);
-  return box;
-}
 const COVERAGE_METHODS = {card: "被保険者証", online: "オンラインの資格確認", hearing: "本人や家族から聞いた", facility: "施設からの情報", other: "その他"};
 function coverageForm(patientId, onSaved) {
   // Clerk-level staff register it; the kind and period decide the insurance of each day, never an assumption.
@@ -398,74 +282,11 @@ hc.modules.pharmacy = {
       if (sheet.note) nodes.push(el("p", sheet.note, "hc-quiet"));
       box.replaceChildren(...nodes);
     });
-    const prescriptions = registerSection("処方", async (box, reload) => {
-      const data = await api("hc/pharmacy/prescriptions", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
-      if (!current()) return;
-      if (!data) {box.replaceChildren(el("p", "処方の記録を読み込めませんでした。", "state-note")); return;}
-      const {table, body} = rowTable(["処方日", "医療機関", "処方医", "薬剤"], {label: "処方の履歴", className: "hc-table rx-history"});
-      const rxRow = rx => {
-        const cells = [dayLabel(rx.issued_on), rx.institution, rx.prescriber, el("span", `${rx.lines.length}件　${rx.lines[0]?.drug_name || "薬剤名未取得"}${rx.lines.length > 1 ? " ほか" : ""}`, "rx-primary-name")];
-        if (rx.voided_at) {
-          cells[0] = `${dayLabel(rx.issued_on)}（取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`;
-          return expandRow(cells, () => {
-            const box = el("div");
-            box.append(el("p", `取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}${rx.void_note ? ` — ${rx.void_note}` : ""}`, "hc-caution"), rxSummary(rx), rxCopyButtons(rx, reload), rxRestore(rx, reload));
-            if (rx.void_kind === "wrong_patient") {
-              // Re-entry to the right patient: both names are confirmed side by side before the draft opens.
-              const row = el("div", null, "hc-inline"), picker = el("select");
-              picker.append(el("option", "正しい患者を選ぶ", null, {value: ""}));
-              for (const entry of ledgerPatients()) if (entry.patient_id !== patientId)
-                picker.append(el("option", patientRef(entry)[1], null, {value: entry.patient_id}));
-              const open = el("button", "この患者へ下書きを作る", "text-button"); open.type = "button";
-              open.onclick = () => {
-                const target = ledgerPatients().find(entry => entry.patient_id === Number(picker.value));
-                if (!target) return;
-                const source = ledgerPatients().find(entry => entry.patient_id === patientId);
-                if (!confirm(`元の患者: ${source?.name || patientId}（ID ${patientId}）\n写す先の患者: ${target.name}（ID ${target.patient_id}）\nこの2人で合っていますか？`)) return;
-                box.append(rxForm(target.patient_id, {...rx, issued_on: ""}, reload, rx.prescription_id));
-                open.disabled = true;
-              };
-              row.append(picker, open);
-              box.append(el("h4", "患者の取り違え: 正しい患者へ写し直す"), row);
-            }
-            return box;
-          }, 4);
-        }
-        return expandRow(cells, () => {
-          const box = el("div");
-          box.append(rxForm(patientId, rx, reload), el("h4", "写す・下書きに使う"), rxCopyButtons(rx, reload), rxDraftFrom(rx, patientId, reload),
-                     el("h4", "この処方を取り消す"), rxVoidForm(rx, reload));
-          return box;
-        }, 4);
-      };
-      if (!data.items.length) body.append(emptyRow("処方の記録はまだありません。", 4));
-      // Folded-spelling candidates only ever list: merging is a deliberate write with a reason, and can be undone.
-      const merging = api("hc/pharmacy/sources").then(found => {
-        if (!(found.candidates || []).length) return null;
-        const detail = el("details", null, "hc-note");
-        detail.append(el("summary", `同じ処方元かもしれない表記が${found.candidates.length}組あります`));
-        for (const pair of found.candidates) {
-          const line = el("div", null, "hc-inline");
-          const go = el("button", "1つにまとめる", "text-button"); go.type = "button";
-          go.onclick = async () => {
-            const note = prompt(`「${pair.from.name}」を「${pair.into.name}」にまとめる理由（必須）`);
-            if (note === null) return;
-            go.disabled = true;
-            try {
-              await hcPost("pharmacy/source.merge", {from: pair.from.source_id, into: pair.into.source_id, note: note.trim(), expected_version: pair.from.version});
-              await reload();
-            } catch (error) { fail(error); go.disabled = false; }
-          };
-          line.append(el("span", `${pair.from.name}${pair.from.department ? `（${pair.from.department}）` : ""} → ${pair.into.name}${pair.into.department ? `（${pair.into.department}）` : ""}`), go);
-          detail.append(line);
-        }
-        return detail;
-      }).catch(() => null);
-      const coverage = await coverageBlock(patientId, reload, current);
-      const mergeCandidates = await merging;
-      if (!current()) return;
-      box.replaceChildren(...[mergeCandidates, coverage].filter(Boolean), table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
-    }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
+    const prescriptions = rxHistory(patientId, current);
+    const coverage = registerSection("保険・回数の例外", async (box, reload) => {
+      const content = await coverageBlock(patientId, reload, current);
+      if (current()) box.replaceChildren(content);
+    });
     const requirements = registerSection("算定の確認", async (box, reload) => {
       const month = siteToday().slice(0, 7);
       const data = await api("hc/pharmacy/requirements", {patient: patientId, month}).catch(() => null);
@@ -681,7 +502,7 @@ hc.modules.pharmacy = {
       if (!data.plans || !data.plans.length) rows.push(el("p", "計画はまだありません。確定は薬剤師だけができます。", "state-note"));
       box.replaceChildren(...rows);
     }, {label: "＋ 計画を作る", form: added => carePlanForm(patientId, null, added)});
-    return [previsit, prescriptions, requirements, visitRecords, reports, carePlans];
+    return [previsit, prescriptions, coverage, requirements, visitRecords, reports, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {

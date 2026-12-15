@@ -3074,7 +3074,9 @@ async function checkElementAttributes() {
   assert.equal(series.querySelectorAll("input")[0].required, true);
   if (typeof sandbox.rxVoidForm === "function") {
     const voided = run("rxVoidForm({prescription_id: 1, version: 1, issued_on: '2026-12-01'}, () => {})");
-    assert.equal(voided.querySelector("select").options[0].value, "wrong_patient", "void kind posts the enum, not the Japanese label");
+    assert.equal(voided.querySelector("select").options[0].value, "", "a reason must be chosen deliberately");
+    assert.deepEqual(voided.querySelector("select").options.map(item => item.value),
+      ["", "wrong_patient", "entry_error", "reissued", "duplicate", "other"], "void kind posts the enum, not the Japanese label");
     const coverage = run("coverageForm(1, () => {})");
     assert.deepEqual(coverage.querySelector('[name="kind"]').options.map(option => option.value), ["medical", "care"]);
     assert.equal(coverage.querySelector('[name="started_on"]').type, "date");

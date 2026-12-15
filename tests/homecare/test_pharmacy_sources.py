@@ -51,6 +51,19 @@ def test_folded_spellings_share_one_record_and_empty_stays_apart(db):
     assert moved["source_id"] == one["source_id"]
 
 
+def test_candidates_keep_an_existing_merge_target_at_the_end(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    third = _rx(db, patient, actor, "合成病院分院", "", "2026-10-01")["source_id"]
+    target = _rx(db, patient, actor, "合成病院", "", "2026-10-02")["source_id"]
+    first = _rx(db, patient, actor, "法人合成病院", "", "2026-10-03")["source_id"]
+    sources.merge(db, first, target, "表記を確認", expected_version=1, actor=actor)
+    pairs = sources.candidates(db)
+    assert [(pair["from"]["source_id"], pair["into"]["source_id"]) for pair in pairs] == [(third, target)]
+    sources.merge(db, third, target, "表記を確認", expected_version=1, actor=actor)
+    assert sources.candidates(db) == []
+
+
 def test_merges_count_as_one_and_unmerge_restores(db):
     actor = _staff(db)
     patient = _patient(db, actor)
@@ -71,6 +84,8 @@ def test_merges_count_as_one_and_unmerge_restores(db):
     three = _rx(db, patient, actor, "合成医院", "", "2026-11-05")
     with pytest.raises(records.InvalidFields):
         sources.merge(db, three["source_id"], first, "x", expected_version=1, actor=actor)
+    with pytest.raises(records.InvalidFields):
+        sources.merge(db, second, three["source_id"], "x", expected_version=1, actor=actor)
     # merged rows cannot merge again
     current = sources.get(db, first)
     with pytest.raises(ValueError, match="source_merged"):
