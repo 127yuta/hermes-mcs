@@ -59,6 +59,14 @@ async function leaveEditors(root, proceed, {closing = false} = {}) {
   }
 }
 
+// Re-evaluate role-specific actions in place when a different operator is selected. Server checks remain authoritative.
+function restrictToActor(control, allowed) {
+  control.classList.add("actor-restricted");
+  control.refreshActor = () => {control.hidden = !allowed();};
+  control.refreshActor();
+  return control;
+}
+
 // Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
 function guardForm(form, label, onChange = null) {
   const inputs = () => [...form.querySelectorAll("input, select, textarea")];

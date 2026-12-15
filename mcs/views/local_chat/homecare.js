@@ -1931,6 +1931,7 @@ async function initHomecare() {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
         if (hc.mode === "office") showOffice();
+        else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
       if (hc.mode === "office" && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";

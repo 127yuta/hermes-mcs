@@ -394,6 +394,15 @@ def _write_care_plan_revise(db, body, op, ctx):
                                                expected_version=body.get("expected_version"), actor=actor)}
 
 
+def _usage_preview(db, body, op, ctx):
+    """Read the structured dose in a CSRF-protected body, without patient or ledger writes."""
+    for key, limit in (("dose", 60), ("usage", 100)):
+        raw = body.get(key, "")
+        if not isinstance(raw, str) or len(raw) > limit:
+            raise InvalidFields([key])
+    return _read_usage(db, body, ctx)
+
+
 def _write_prescription_create(db, body, op, ctx):
     actor = ctx.actor
     return {"record": prescriptions.create(db, body.get("values"), actor=actor)}
@@ -499,6 +508,7 @@ WRITES = {
     "care-plan.update": homecare_registry.write(_write_care_plan_update),
     "care-plan.confirm": homecare_registry.write(_write_care_plan_confirm),
     "care-plan.revise": homecare_registry.write(_write_care_plan_revise),
+    "usage.preview": homecare_registry.write(_usage_preview, actor="none", transactional=False, idempotent=True),
     "prescription.create": homecare_registry.write(_write_prescription_create),
     "prescription.update": homecare_registry.write(_write_prescription_update),
     "prescription.void": homecare_registry.write(_write_prescription_void),

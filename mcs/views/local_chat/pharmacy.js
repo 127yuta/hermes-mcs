@@ -126,235 +126,30 @@ function visitRecordForm(patientId, record, onSaved, correct = false) {
 }
 
 
-const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "服用開始日", "date"], ["ended_on", "服用終了日", "date"]];
-const RX_LINE_KINDS = {regular: "毎日使う薬", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
-const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
-function rxStructuredRow(line, row) {
-  // What kind of medicine, when and how much: filled from the usage text by the server's rules, fixed by hand.
-  const box = el("div", null, "rx-structured"), kind = el("select");
-  kind.name = "line_kind"; kind.setAttribute("aria-label", "区分");
-  kind.append(el("option", "区分（未設定）", null, {value: ""}));
-  for (const [value, label] of Object.entries(RX_LINE_KINDS)) kind.append(el("option", label, null, {value}));
-  kind.value = line.line_kind || "";
-  const times = el("span", null, "rx-timings");
-  for (const [value, label] of Object.entries(RX_TIMINGS)) {
-    const wrap = el("label", null, "rx-timing"), check = el("input");
-    check.type = "checkbox"; check.name = `timing-${value}`; check.checked = (line.timings || []).includes(value);
-    wrap.append(check, el("span", label)); times.append(wrap);
-  }
-  const number = (name, label, value, step) => {
-    const input = el("input"); input.type = "number"; input.name = name; input.min = name === "per_day" ? 1 : 0;
-    if (step) input.step = step;
-    input.placeholder = label; input.setAttribute("aria-label", label);
-    if (value != null) input.value = value;
-    return input;
-  };
-  const perDay = number("per_day", "1日の回数", line.per_day), quantity = number("daily_quantity", "1日の量", line.daily_quantity, "any");
-  const unit = el("input"); unit.name = "quantity_unit"; unit.placeholder = "単位"; unit.setAttribute("aria-label", "単位"); unit.value = line.quantity_unit || "";
-  const interval = number("interval_days", "間隔（日）", line.interval_days);
-  const read = el("input"); read.type = "hidden"; read.name = "usage_read"; read.value = line.usage_read || "";
-  for (const input of [kind, ...times.querySelectorAll("input"), perDay, quantity, unit, interval])
-    input.addEventListener("input", () => { if ([kind, perDay, quantity, unit, interval].some(node => node.value) || times.querySelector("input:checked")) read.value = "manual"; });
-  box.append(kind, times, perDay, quantity, unit, interval, read);
-  row.append(box);
-  return box;
-}
-async function rxReadUsage(row) {
-  // The server reads the fixed spellings; the screen only shows what came back, and the person saves what they keep.
-  const dose = row.querySelector('[name="dose"]')?.value || "", usageText = row.querySelector('[name="usage"]')?.value || "";
-  if (!dose.trim() && !usageText.trim()) return;
-  const data = await api("hc/pharmacy/usage", {dose, usage: usageText}).catch(() => null);
-  if (!data || !row.isConnected) return;
-  const read = data.read, kind = row.querySelector('[name="line_kind"]'), usageRead = row.querySelector('[name="usage_read"]');
-  let filled = false;
-  if (read.line_kind && kind && !kind.value) { kind.value = read.line_kind; filled = true; }
-  for (const [value] of Object.entries(RX_TIMINGS)) {
-    const check = row.querySelector(`[name="timing-${value}"]`);
-    if (check && !check.checked && read.timings.includes(value)) { check.checked = true; filled = true; }
-  }
-  for (const [name, value] of [["per_day", read.per_day], ["daily_quantity", read.daily_quantity], ["interval_days", read.interval_days]]) {
-    const input = row.querySelector(`[name="${name}"]`);
-    if (input && !input.value && value != null) { input.value = value; filled = true; }
-  }
-  const unit = row.querySelector('[name="quantity_unit"]');
-  if (unit && !unit.value && read.quantity_unit) { unit.value = read.quantity_unit; filled = true; }
-  if (filled && usageRead) usageRead.value = "rule";
-  const note = row.querySelector(".rx-unread");
-  if (note) note.textContent = read.unread.length ? `読めなかった部分: ${read.unread.join("、")}` : "";
-}
-async function rxFillPeriodEnd(row) {
-  // The server counts start + days - 1; the screen only shows what came back as the row's initial value.
-  const started = row.querySelector('[name="started_on"]')?.value || "", days = row.querySelector('[name="days"]')?.value || "";
-  const end = row.querySelector('[name="ended_on"]');
-  if (!end || end.value || !started || !days) return;
-  const kind = row.querySelector('[name="line_kind"]')?.value || "";
-  if (["prn", "topical", "injection"].includes(kind)) return;  // lines outside the counting stay empty
-  const data = await api("hc/pharmacy/period-end", {started_on: started, days}).catch(() => null);
-  if (data?.ended_on && row.isConnected && !end.value) end.value = data.ended_on;
-}
-function rxLineRow(line = {}) {
-  const row = el("div", null, "rx-line"), inputs = el("div", null, "hc-inline"), picked = el("p", null, "hc-note"), choices = el("div", null, "rx-choices");
-  for (const [key, label, type] of RX_LINE) {
-    const input = el("input"); input.name = key; input.placeholder = label; input.setAttribute("aria-label", label); input.type = type || "text"; input.autocomplete = "off";
-    input.value = line[key] ?? ""; if (type === "number") {input.min = "1"; input.max = "365";}
-    // A date field shows no placeholder, so its name stays visible beside it.
-    if (type === "date") {const labelled = el("label", null, "rx-date"); labelled.append(el("span", label), input); inputs.append(labelled);}
-    else inputs.append(input);
-  }
-  const name = inputs.querySelector('[name="drug_name"]');
-  // The master code stays with the line it was chosen for; typing a different name drops it.
-  const pick = item => {
-    row.dataset.code = item.code || ""; row.dataset.system = item.code_system || ""; row.dataset.name = item.name || "";
-    picked.textContent = item.code ? `薬剤マスター: ${item.code}` : "";
-  };
-  pick({code: line.drug_code, code_system: line.code_system, name: line.drug_name});
-  name.addEventListener("input", () => {picked.hidden = row.dataset.name !== name.value.trim();});
-  const search = el("button", "マスターから選ぶ", "text-button"); search.type = "button";
-  search.onclick = async () => {
-    const query = name.value.trim();
-    if (!query) {choices.replaceChildren(el("p", "薬剤名の一部を入力してから選んでください。", "hc-note")); return;}
-    search.disabled = true;
-    try {
-      const data = await api("drugs", {q: query});
-      if (name.value.trim() !== query) return;
-      choices.replaceChildren();
-      for (const item of data.items) {
-        const choice = el("button", [item.name, item.generic_name, item.unit].filter(Boolean).join(" · "), "text-button"); choice.type = "button";
-        choice.onclick = () => {name.value = item.name; pick(item); picked.hidden = false; choices.replaceChildren();};
-        choices.append(choice);
-      }
-      if (!data.items.length) choices.append(el("p", data.status === "active" ? "薬剤マスターに一致する薬剤がありません。" : "薬剤マスターが有効になっていないため選べません。薬剤名だけで登録できます。", "hc-note"));
-    } catch (error) {choices.replaceChildren(el("p", "薬剤マスターを検索できませんでした。", "hc-note"));}
-    finally {search.disabled = false;}
-  };
-  const usageInput = inputs.querySelector('[name="usage"]');
-  if (usageInput) usageInput.addEventListener("blur", () => rxReadUsage(row));
-  for (const name of ["started_on", "days"]) {
-    const input = inputs.querySelector(`[name="${name}"]`);
-    if (input) input.addEventListener("input", () => rxFillPeriodEnd(row));
-  }
-  const unread = el("p", null, "hc-note rx-unread");
-  row.append(unread);
-  rxStructuredRow(line, row);
-  const remove = el("button", "削除", "text-button"); remove.type = "button"; remove.onclick = () => row.remove();
-  inputs.append(search, remove); row.append(inputs, picked, choices);
-  return row;
-}
-function rxLines(form) {
-  return [...form.querySelectorAll(".rx-line")].map(row => {
-    const value = name => row.querySelector(`[name="${name}"]`).value.trim();
-    const line = {drug_name: value("drug_name"), dose: value("dose"), usage: value("usage"), days: value("days") ? Number(value("days")) : null,
-      line_kind: value("line_kind"),
-      timings: [...row.querySelectorAll(".rx-timings input:checked")].map(check => check.name.replace("timing-", "")),
-      per_day: value("per_day") ? Number(value("per_day")) : null,
-      daily_quantity: value("daily_quantity") ? Number(value("daily_quantity")) : null,
-      quantity_unit: value("quantity_unit"), interval_days: value("interval_days") ? Number(value("interval_days")) : null,
-      usage_read: value("usage_read"),
-                  started_on: value("started_on") || null, ended_on: value("ended_on") || null};
-    if (row.dataset.code && row.dataset.name === line.drug_name) {line.code_system = row.dataset.system; line.drug_code = row.dataset.code;}
-    return line;
-  });
-}
-function rxForm(patientId, record, onSaved, copiedFrom = null) {
-  const form = el("form", null, "hc-form"), message = el("p", null, "state-note"), lines = el("div");
-  if (copiedFrom) {
-    const notice = el("p", "処方の内容を写した下書きです。交付日は空いています。保存を押すまで台帳には何も書かれません。", "state-note");
-    form.append(notice);
-  }
-  form.append(prescriptionAllergies(patientId));
-  // Picking a source the office already knows keeps spellings folded; free input still works.
-  const wrap = el("div", null, "hc-field"), picked = el("div", null, "hc-inline");
-  wrap.append(el("span", "過去の処方元から選ぶ", "hc-quiet"), picked); wrap.hidden = true;
-  api("hc/pharmacy/sources", {patient: patientId}).then(data => {
-    if (!form.isConnected) return;
-    const seen = new Set(), ordered = [...(data.patient_items || []), ...(data.items || [])].filter(row => !row.merged_into && !seen.has(row.source_id) && seen.add(row.source_id));
-    for (const source of ordered.slice(0, 12)) {
-      const choice = el("button", [source.name, source.department].filter(Boolean).join(" · "), "text-button"); choice.type = "button";
-      choice.onclick = () => {
-        form.querySelector('[name="institution"]').value = source.name;
-        form.querySelector('[name="department"]').value = source.department || "";
-      };
-      picked.append(choice);
-    }
-    if (picked.childElementCount) wrap.hidden = false;
-  }).catch(() => {});
-  for (const [key, label, type] of [["issued_on", "処方日（必須）", "date"], ["institution", "医療機関"], ["department", "診療科"], ["prescriber", "処方医"], ["note", "メモ", "textarea"]]) {
-    form.append(field([key, label, type], record?.[key], "rx"));
-    if (key === "department") form.append(wrap);
-  }
-  for (const line of record?.lines || [{}]) lines.append(rxLineRow(line));
-  const more = el("button", "薬剤を追加", "text-button"); more.type = "button"; more.onclick = () => lines.append(rxLineRow());
-  const save = el("button", record && !copiedFrom ? "保存" : "登録", "button button-primary");
-  // One dosing start date for the sheet, copied into empty line rows; each line can differ afterwards.
-  const masterWrap = el("div", null, "hc-field"), master = el("input");
-  master.type = "date"; master.setAttribute("aria-label", "服用開始日（まとめて）");
-  masterWrap.append(el("span", "服用開始日（入れると空の行すべてに入り、行ごとに変えられます）", "hc-quiet"), master);
-  master.addEventListener("input", () => {
-    for (const row of lines.querySelectorAll(".rx-line")) {
-      const input = row.querySelector('[name="started_on"]');
-      if (input && !input.value) { input.value = master.value; rxFillPeriodEnd(row); }
-    }
-  });
-  form.append(el("h4", "薬剤"), masterWrap, lines, more, save, message);
-  // The pharmacist confirms the dosing periods; editing dates or days afterwards drops the confirmation.
-  if (record && !copiedFrom) {
-    const state = el("div", null, "hc-inline");
-    const label = el("span", record.period_confirmed_at ? "服用期間は確定済みです" : "服用期間は確定待ちです",
-                     record.period_confirmed_at ? "hc-quiet" : "hc-caution");
-    state.append(label);
-    if (!record.period_confirmed_at && !record.voided_at) {
-      const go = el("button", "服用期間を確定する（薬剤師）", "text-button"); go.type = "button";
-      go.onclick = async () => {
-        go.disabled = true;
-        try {
-          await hcPost("pharmacy/prescription.confirm-periods", {id: record.prescription_id, expected_version: record.version});
-          await onSaved(record);
-        } catch (error) { fail(error); go.disabled = false; }
-      };
-      state.append(go);
-    }
-    form.append(state);
-  }
-  let current = record && !copiedFrom ? record : null;
-  form.onsubmit = async event => {
-    event.preventDefault(); save.disabled = true; message.textContent = "";
-    for (const node of form.querySelectorAll(".invalid")) node.classList.remove("invalid");
-    const values = {issued_on: form.querySelector('[name="issued_on"]').value, institution: form.querySelector('[name="institution"]').value,
-                    department: form.querySelector('[name="department"]').value,
-                    prescriber: form.querySelector('[name="prescriber"]').value, note: form.querySelector('[name="note"]').value, lines: rxLines(form)};
-    let data;
-    try {
-      data = current ? await hcPost("pharmacy/prescription.update", {id: current.prescription_id, values, expected_version: current.version})
-                     : await hcPost("pharmacy/prescription.create", {values: {...values, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom} : {})}});
-    } catch (error) {
-      saveFailed(error, save, message, !current);
-      for (const name of error.fields || []) {
-        const [top, index, key] = name.split(".");
-        const target = top === "lines" && index ? lines.children[Number(index) - 1]?.querySelector(`[name="${key || "drug_name"}"]`) : form.querySelector(`[name="${top}"]`);
-        (target?.closest(".hc-field") || target)?.classList.add("invalid");
-      }
-      return;
-    }
-    current = data.record;
-    await afterSave(save, message, onSaved);
-  };
-  return form;
-}
 function rxTable(lines) {
   // One 服用期間 column holds both dates, so the headings match the cells.
   const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "服用期間", "区分"];
-  const {table, body} = rowTable(labels);
+  const {table, body} = rowTable(labels, {label: "処方薬と服用期間", className: "rx-table"});
   for (const line of lines) {
-    const row = el("tr");
+    const row = el("tr", null, "", {role: "row"});
     // Each cell names its field, which phones show in place of the hidden column headings.
     const period = line.started_on || line.ended_on ? `${line.started_on ? dayLabel(line.started_on) : ""}〜${line.ended_on ? dayLabel(line.ended_on) : ""}` : "";
     const kind = line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
     [line.drug_name, line.dose, line.usage, line.days ? `${line.days}日分` : "", period, kind].forEach((value, index) => {
-      const cell = el("td", value || "—", value ? null : "hc-none"); cell.dataset.label = labels[index]; row.append(cell);
+      const more = [];
+      if (index === 0 && line.drug_code) more.push("コード " + line.drug_code);
+      if (index === 2) {
+        if (line.timings?.length) more.push(Object.keys(RX_TIMINGS).filter(key => line.timings.includes(key)).map(key => RX_TIMINGS[key]).join("・"));
+        if (line.per_day) more.push(`1日${line.per_day}回`);
+        if (line.daily_quantity) more.push(`1日量 ${line.daily_quantity}${line.quantity_unit || ""}`);
+        if (line.interval_days) more.push(`間隔 ${line.interval_days}日`);
+      }
+      const cell = el("td", value || (more.length ? "" : "—"), !value && !more.length ? "hc-none" : "", {role: "cell"});
+      if (more.length) cell.append(el("small", more.join(" ／ ")));
+      cell.dataset.label = labels[index]; row.append(cell);
     });
     body.append(row);
   }
-  table.classList.add("rx-table");
   return table;
 }
 function rxSummary(rx) {
@@ -607,9 +402,9 @@ hc.modules.pharmacy = {
       const data = await api("hc/pharmacy/prescriptions", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
       if (!current()) return;
       if (!data) {box.replaceChildren(el("p", "処方の記録を読み込めませんでした。", "state-note")); return;}
-      const {table, body} = rowTable(["処方日", "医療機関", "処方医", "薬剤"]);
+      const {table, body} = rowTable(["処方日", "医療機関", "処方医", "薬剤"], {label: "処方の履歴", className: "hc-table rx-history"});
       const rxRow = rx => {
-        const cells = [dayLabel(rx.issued_on), rx.institution, rx.prescriber, el("span", rx.lines.map(line => line.drug_name).join("、"), "hc-clip")];
+        const cells = [dayLabel(rx.issued_on), rx.institution, rx.prescriber, el("span", `${rx.lines.length}件　${rx.lines[0]?.drug_name || "薬剤名未取得"}${rx.lines.length > 1 ? " ほか" : ""}`, "rx-primary-name")];
         if (rx.voided_at) {
           cells[0] = `${dayLabel(rx.issued_on)}（取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`;
           return expandRow(cells, () => {

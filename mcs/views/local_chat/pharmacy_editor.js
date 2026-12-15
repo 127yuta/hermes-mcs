@@ -1,0 +1,245 @@
+"use strict";
+// Only a saved prescription can have its dates confirmed. The save and the confirmation have separate reviews.
+const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["institution", "医療機関"], ["department", "診療科"],
+  ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
+function rxPatient(patientId) {
+  const person = ledgerPatients().find(row => row.patient_id === patientId);
+  return person ? patientRef(person) : ["患者", `台帳ID ${patientId}`];
+}
+function rxPatientHeading(patientId) {
+  return el("p", rxPatient(patientId)[1], "rx-person");
+}
+function rxSourceLabel(source) {return [source.name, source.department].filter(Boolean).join(" ・ ");}
+function rxSourcePicker(form, patientId) {
+  const area = el("div", null, "rx-source-picker", {hidden: true});
+  const load = async () => {
+    try {
+      const data = await api("hc/pharmacy/sources", {patient: patientId});
+      if (!form.isConnected) return;
+      const choices = new Map();
+      for (const source of [...(data.patient_items || []), ...(data.items || [])]) {
+        if (!source.merged_into && !choices.has(source.source_id)) choices.set(source.source_id, source);
+      }
+      area.replaceChildren(); area.hidden = !choices.size;
+      if (!choices.size) return;
+      const select = pickList([["", "選択してください"], ...[...choices].map(([id, source]) => [String(id), rxSourceLabel(source)])]);
+      const button = el("button", "処方元を入力", "button", {type: "button", disabled: true});
+      select.onchange = () => {button.disabled = !select.value;};
+      button.onclick = () => {
+        const row = choices.get(Number(select.value));
+        if (!row) return;
+        const institution = rxInput(form, "institution"), department = rxInput(form, "department");
+        institution.value = row.name; department.value = row.department || "";
+        institution.dispatchEvent(new Event("input", {bubbles: true}));
+        department.dispatchEvent(new Event("input", {bubbles: true}));
+        select.value = ""; button.disabled = true; institution.focus();
+      };
+      area.append(reviewField("過去の処方元", select), button);
+    } catch (error) {
+      if (!form.isConnected) return;
+      area.hidden = false;
+      area.replaceChildren(readProblem("過去の処方元を取得できません。医療機関と診療科は直接入力できます。", error, load));
+    }
+  };
+  load();
+  return area;
+}
+function rxLineList(patientId, initial, problems) {
+  const list = el("div", null, "rx-lines"), count = el("h4", "薬剤");
+  const add = el("button", "薬剤を追加", "button", {type: "button"});
+  const master = el("input", null, "", {type: "date", "aria-label": "服用開始日（まとめて）"});
+  const container = el("div", null, "rx-medicines", count,
+    reviewField("共通の服用開始日", master, "開始日が空欄の薬剤に入ります。薬剤ごとに変更できます。"), list, add);
+  // A deletion has no input control left. Track the composition of the list as well as its values.
+  const order = el("input", null, "", {type: "hidden"});
+  container.append(order);
+  let serial = 0;
+  const renumber = () => {
+    const rows = [...list.children];
+    count.textContent = `薬剤（${rows.length} / 30）`;
+    rows.forEach((row, i) => {
+      row.querySelector("legend").textContent = `薬剤 ${i + 1}`;
+      const remove = row.lastElementChild;
+      remove.disabled = rows.length < 2;
+      remove.setAttribute("aria-label", `薬剤 ${i + 1} を削除`);
+    });
+    order.value = rows.map(row => row.dataset.key).join(",");
+    add.disabled = rows.length >= 30;
+  };
+  const remove = async row => {
+    if (list.children.length < 2) return;
+    const name = rxInput(row, "drug_name").value.trim();
+    if (name && !await reviewAction({title: "入力中の薬剤を外しますか？", fields: [rxPatient(patientId),
+      [row.querySelector("legend").textContent, name], ["用量", rxInput(row, "dose").value], ["用法", rxInput(row, "usage").value]],
+      description: "この変更が記録に反映されるのは、処方を保存した後です。", accept: "薬剤を外す"})) return;
+    if (!row.isConnected) return;
+    const focus = row.nextElementSibling;
+    problems.clear(); row.remove(); renumber();
+    order.dispatchEvent(new Event("input", {bubbles: true}));
+    (focus ? rxInput(focus, "drug_name") : add).focus();
+  };
+  const insert = line => {
+    const row = rxLineRow(line, remove);
+    row.dataset.key = String(++serial);
+    list.append(row);
+    return row;
+  };
+  for (const line of initial?.length ? initial : [{}]) insert(line);
+  renumber();
+  const applyStart = row => {
+    const input = rxInput(row, "started_on");
+    if (master.value && !input.value && !input.validity?.badInput) {input.value = master.value; row.refreshPeriod();}
+  };
+  master.addEventListener("input", () => {for (const row of list.children) applyStart(row);});
+  add.onclick = () => {
+    if (add.disabled) return;
+    const row = insert({});
+    applyStart(row); renumber();
+    order.dispatchEvent(new Event("input", {bubbles: true}));
+    rxInput(row, "drug_name").focus();
+  };
+  return container;
+}
+
+function rxProblems(form, serverFields = []) {
+  const rows = form.querySelectorAll(".rx-line"), issues = new Map();
+  const issue = (input, text, prefix = "") => {
+    if (input && !issues.has(input)) issues.set(input, {input, text, prefix});
+  };
+  if (!rxInput(form, "issued_on").value) issue(rxInput(form, "issued_on"), "処方日を入力してください。");
+  rows.forEach((row, i) => {
+    const get = name => rxInput(row, name);
+    const mark = (key, hint) => issue(get(key), hint, `薬剤 ${i + 1}　`);
+    if (!get("drug_name").value.trim()) mark("drug_name", "薬剤名を入力してください。");
+    for (const key of ["started_on", "ended_on"]) {
+      if (get(key).validity?.badInput) mark(key, "日付を最後まで入力してください。");
+    }
+    if (get("days").validity?.valid === false) mark("days", "日数は1〜365の整数で入力してください。");
+    if (get("started_on").value && get("ended_on").value && get("started_on").value > get("ended_on").value) {
+      mark("ended_on", "終了日には開始日以降の日付を入力してください。");
+    }
+    if (get("per_day").validity?.valid === false) mark("per_day", "1日の回数は1〜24の整数で入力してください。");
+    if (get("interval_days").validity?.valid === false) mark("interval_days", "間隔は1〜31の整数で入力してください。");
+    const quantity = get("daily_quantity");
+    if (quantity.validity?.valid === false || (quantity.value && !(Number(quantity.value) > 0))) {
+      mark("daily_quantity", "1日の量は0より大きい数で入力してください。");
+    }
+    if (quantity.value && !get("quantity_unit").value.trim()) mark("quantity_unit", "1日の量の単位を入力してください。");
+  });
+  for (const key of serverFields) {
+    const [top, index, name] = key.split(".");
+    const row = top === "lines" && rows[Number(index) - 1];
+    if (row) issue(rxInput(row, name || "drug_name") || rxInput(row, "drug_name"), "入力を確認してください。", `薬剤 ${index}　`);
+    else if (RX_FORM.some(([key]) => key === top)) issue(rxInput(form, top), "入力を確認してください。");
+  }
+  return [...issues.values()];
+}
+
+function rxProfession() {
+  const staff = hc.staff.find(row => row.staff_id === hc.actor);
+  return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
+}
+function rxConfirmation(patientId, record, onSaved, form) {
+  const area = el("div", null, "rx-period-status");
+  if (record.period_confirmed_at) {
+    area.append(el("p", "服用期間は確定済みです。日数や日付を変えると再度の確定が必要です。", "hc-quiet"));
+    return area;
+  }
+  const missing = record.lines.filter(line => !line.started_on).length;
+  const label = el("p", missing ? `服用期間は未確定です。開始日を入力して保存してください（残り${missing}件）。` :
+    "服用期間は未確定です。薬剤師が保存済みの期間を確認して確定します。", "hc-caution");
+  area.append(label);
+  if (missing) return area;
+  const confirm = el("button", "服用期間を確定する（薬剤師）", "button", {type: "button"});
+  const ready = () => rxProfession() && !hasEditors(form) && form.getAttribute("aria-busy") !== "true";
+  confirm.onclick = async () => {
+    if (!ready()) {label.textContent = "編集中の処方を保存してから、服用期間を確定してください。"; return;}
+    const actor = hc.actor;
+    const accepted = await reviewAction({title: "保存済みの服用期間を確認", fields: [rxPatient(patientId), ["処方日", record.issued_on],
+      ["薬剤", `${record.lines.length}件`]], controls: [rxTable(record.lines)], accept: "服用期間を確定"});
+    if (!accepted || !confirm.isConnected || actor !== hc.actor || !ready()) return;
+    confirm.disabled = true;
+    try {
+      await hcPost("pharmacy/prescription.confirm-periods", {id: record.prescription_id, expected_version: record.version});
+    } catch (error) {
+      label.textContent = error.message;
+      confirm.disabled = ["version_conflict", "outcome_unknown"].includes(error.code);
+      return;
+    }
+    label.textContent = "服用期間を確定しました。";
+    await refreshAfterWrite(onSaved);
+  };
+  area.append(restrictToActor(confirm, rxProfession));
+  return area;
+}
+
+function rxForm(patientId, record, onSaved, copiedFrom = null) {
+  const form = el("form", null, "rx-form", {noValidate: true});
+  const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
+  const header = el("fieldset", null, "rx-main", el("legend", "処方元と処方日"));
+  form.append(rxPatientHeading(patientId), prescriptionAllergies(patientId), problems.summary);
+  if (copiedFrom) form.append(el("p", "処方から作った下書きです。処方日を入力し、服用期間とメモを確認してください。", "state-note"));
+  for (const spec of RX_FORM) {
+    const key = spec[0];
+    header.append(field(spec, record?.[key], "rx"));
+    if (key === "issued_on") header.append(rxSourcePicker(form, patientId));
+  }
+  for (const [name, length] of [["institution", 100], ["department", 60], ["prescriber", 60], ["note", 500]]) {
+    rxInput(header, name).maxLength = length;
+  }
+  rxInput(header, "issued_on").required = true;
+  let current = record && !copiedFrom ? record : null;
+  const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
+  const data = el("div", null, "rx-data", header, rxLineList(patientId, record?.lines, problems));
+  const tools = el("div", null, "rx-save", save, el("span", "次の画面で内容を確認します。", "hc-quiet"));
+  form.append(data, tools, message);
+  if (current) form.append(rxConfirmation(patientId, current, onSaved, form));
+  const reset = guardForm(form, "処方");
+  if (copiedFrom) trackEditor(form, true, "写した処方");
+  const values = () => ({...formValues(form, RX_FORM), lines: rxLines(form)});
+  const lock = busy => {data.inert = busy; form.setAttribute("aria-busy", String(busy)); save.disabled = busy;};
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
+    const actor = hc.actor;
+    problems.clear(); message.textContent = ""; message.dataset.tone = "";
+    lock(true);
+    try {
+      // Committing from a field can trigger its blur read. Review the completed values, never a second live read.
+      const rows = [...form.querySelectorAll(".rx-line")];
+      await Promise.all(rows.map(row => row.settleReads()));
+      if (actor !== hc.actor) {message.textContent = "操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
+      if (problems.show(rxProblems(form)) || !form.isConnected) {lock(false); return;}
+      const input = values(), before = JSON.stringify(input);
+      const details = [rxPatient(patientId), ["処方日", input.issued_on], ["医療機関", input.institution], ["診療科", input.department],
+        ["処方医", input.prescriber], ["メモ", input.note], ["薬剤", `${rows.length}件`]];
+      if (copiedFrom) details.push(["写し元の処方", `処方ID ${copiedFrom}`]);
+      const accepted = await reviewAction({
+        title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details,
+        controls: [rxTable(input.lines)], accept: current ? "変更を保存" : "処方を登録",
+        description: "薬剤名、用量、用法、服用期間を確認してください。",
+      });
+      if (!accepted || !form.isConnected || actor !== hc.actor || before !== JSON.stringify(values())) {
+        lock(false);
+        if (accepted) message.textContent = "入力内容か操作者が変わりました。再度確認してください。";
+        if (form.isConnected) save.focus();
+        return;
+      }
+      const result = current ? await hcPost("pharmacy/prescription.update",
+        {id: current.prescription_id, values: input, expected_version: current.version}) :
+        await hcPost("pharmacy/prescription.create", {values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom} : {})}});
+      current = result.record;
+    } catch (error) {
+      lock(false);
+      saveFailed(error, save, message, !current);
+      problems.show(rxProblems(form, error.fields));
+      return;
+    }
+    reset();
+    form.querySelector(".rx-period-status")?.remove();
+    await afterSave(save, message, () => onSaved(current));
+    lock(false);
+  };
+  return form;
+}

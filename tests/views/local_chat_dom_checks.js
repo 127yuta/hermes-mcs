@@ -2133,12 +2133,72 @@ async function checkBulkLinkConfirmOnce() {
   assert.match(page.message(), /結果を確認できませんでした/);
   sandbox.reviewAction = previous;
 }
+async function checkPrescriptionReads() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxLineRow") !== "function") return;
+  const prior = {api: sandbox.api, csrfPost: sandbox.csrfPost, Event: sandbox.Event};
+  const row = run("rxLineRow")(), input = name => row.querySelector('[name="' + name + '"]');
+  const edit = (name, value) => {input(name).value = value; input(name).listeners.input();};
+  try {
+    sandbox.Event = class {constructor(type) {this.type = type;}};
+    row.dispatchEvent = () => {};
+    input("days").validity = {valid: true};
+    input("started_on").value = "2026-10-10";
+    const pending = [];
+    sandbox.api = (path, values) => {
+      assert.equal(path, "hc/pharmacy/period-end");
+      return new Promise(resolve => pending.push([values.days, resolve]));
+    };
+    edit("days", "2");
+    const first = row.periodRead;
+    edit("days", "20");
+    assert.deepEqual(pending.map(([days]) => days), ["2", "20"]);
+    pending[1][1]({ended_on: "2026-10-29"}); await row.periodRead;
+    pending[0][1]({ended_on: "2026-10-11"}); await first;
+    assert.equal(input("ended_on").value, "2026-10-29");
+    edit("days", "3");
+    assert.equal(input("ended_on").value, "");
+    edit("ended_on", "2026-10-16");
+    pending[2][1]({ended_on: "2026-10-12"}); await row.periodRead;
+    assert.equal(input("ended_on").value, "2026-10-16");
+    const reads = [];
+    sandbox.csrfPost = (path, body) => {
+      assert.equal(path, "api/hc/pharmacy/usage.preview");
+      return new Promise(resolve => reads.push([body.usage, timing => resolve({ok: true,
+        data: {read: {timings: [timing], line_kind: "regular", per_day: 1}}})]));
+    };
+    edit("usage", "朝食後"); input("usage").listeners.blur();
+    const morning = row.usageRead;
+    edit("usage", "昼食後"); input("usage").listeners.blur();
+    reads[1][1]("noon"); await row.usageRead; reads[0][1]("morning"); await morning;
+    assert.ok(input("timing-noon").checked && !input("timing-morning").checked);
+    edit("usage", "夕食後");
+    const done = row.settleReads();
+    edit("per_day", "2");
+    reads[2][1]("evening"); await done;
+    assert.ok(!input("timing-noon").checked && input("timing-evening").checked);
+    assert.equal(input("per_day").value, "2");
+    assert.equal(input("usage_read").value, "manual");
+    assert.deepEqual(reads.map(([text]) => text), ["朝食後", "昼食後", "夕食後"]);
+  } finally {Object.assign(sandbox, prior);}
+}
+
 async function checkHomecareCreateOutcomeUnknown() {
   // A create whose answer is lost may have been stored: saving again could register it twice, so the form waits for a re-read.
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
   const forms = [["patient", () => run('recordForm("patient", PATIENT_FORM, null, () => {})'), () => run('recordForm("patient", PATIENT_FORM, {patient_id: 1, version: 1, name: "合成"}, () => {})')]];
-  if (run("typeof rxForm") === "function") forms.push(["prescription", () => run("rxForm(1, null, () => {})"), () => run('rxForm(1, {prescription_id: 1, version: 1, lines: []}, () => {})')]);
+  const previousReview = sandbox.reviewAction;
+  const prescriptionEditor = existing => {
+    const form = run("rxForm")(1, existing, () => {});
+    form.querySelector('[name="issued_on"]').value = "2026-12-01";
+    form.querySelector('[name="drug_name"]').value = "合成薬剤A";
+    return form;
+  };
+  if (run("typeof rxForm") === "function") forms.push(["prescription", () => prescriptionEditor(null),
+    () => prescriptionEditor({prescription_id: 1, version: 1, lines: []})]);
+  const reviewed = [];
+  sandbox.reviewAction = async options => {reviewed.push(options.title); return true;};
   for (const [kind, create, edit] of forms) {
     for (const [mode, make] of [["create", create], ["update", edit]]) {
       for (const [index, lost] of lostAnswers().entries()) {
@@ -2157,6 +2217,15 @@ async function checkHomecareCreateOutcomeUnknown() {
       assert.match(content(form), /記録が見つかりません/, `${kind} ${mode}`);
       assert.equal(save.disabled, false, `${kind} ${mode}`);
     }
+  }
+  sandbox.reviewAction = previousReview;
+  if (run("typeof rxForm") === "function") {
+    assert.ok(reviewed.includes("処方の登録を確認") && reviewed.includes("処方の変更を確認"));
+    const form = prescriptionEditor(null);
+    form.querySelector('[name="drug_name"]').value = "";
+    form.querySelector('[name="started_on"]').value = "2026-11-03";
+    form.querySelector('[name="ended_on"]').value = "2026-11-01";
+    assert.match(run("rxProblems")(form).map(item => item.text).join(" "), /薬剤名.*終了日/);
   }
 }
 async function checkDirectPatientTargets() {
@@ -3338,7 +3407,7 @@ async function checkRoundFailures() {
 }
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); await checkVisitMove(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
