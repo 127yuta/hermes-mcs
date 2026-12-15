@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 import homecare_api
+import homecare_availability as availability
 import homecare_catalog
 import homecare_facilities
 import homecare_records as records
@@ -199,6 +200,28 @@ def test_a_moved_child_leaves_the_round_and_an_all_cancelled_round_cannot_be_com
     cancelled = _write(db, "round.cancel", {"id": made["round_id"], "expected_version": 2}, actor)["record"]
     assert cancelled["status"] == "cancelled"
     assert db.execute("SELECT status FROM visits WHERE visit_id=?", (other["visit_id"],)).fetchone()[0] == "cancelled"
+
+
+def test_daily_warning_counts_each_active_round_once_even_when_detaching_its_last_member(db):
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    _residents(db, actor, facility, unit, 2)
+    with homecare_store.transaction(db):
+        availability.set_tx(db, actor, {**availability.DEFAULTS, "daily_target": 1},
+                            expected_version=0, actor=actor)
+    made = _round(db, actor, facility, unit, staff_id=actor, start_time="09:00")["record"]
+    first, last = made["visits"]
+
+    def warning_counts(answer):
+        return [w["count"] for w in answer["warnings"] if w["code"] == "over_daily_target"]
+
+    assert warning_counts(_read(db, "visit-move-preview", {"id": first["visit_id"]})) == []
+    for visit, time in ((first, "10:00"), (last, "11:00")):
+        # The first leaves a populated round. The last leaves just two standalone visits.
+        preview = _read(db, "visit-move-preview", {"id": visit["visit_id"], "start_time": time})
+        saved = _write(db, "visit.update", {"id": visit["visit_id"], "values": {"start_time": time},
+                                            "expected_version": visit["version"]}, actor)
+        assert warning_counts(preview) == warning_counts(saved) == [2]
 
 
 def test_a_child_whose_staff_or_time_no_longer_matches_leaves_the_round(db):
