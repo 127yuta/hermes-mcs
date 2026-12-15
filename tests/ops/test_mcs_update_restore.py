@@ -85,14 +85,14 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     state["stages"] = []
     restarts, memberships = [], []
 
-    def restart(cfg, **_):
+    def restart(cfg, **kw):
         # The decision survives popping the entry, and durable bookkeeping
         # must precede a restart that could terminate this caller.
         persisted = updater.journal_store.load_state(updater.STATE_PATH)
         assert persisted["applied"] == []
         assert persisted["executed"]["rollback-id"]["result"] == "rolled_back"
         events.append(("restart", None))
-        restarts.append(True)
+        restarts.append(kw.get("notice_handoff"))
 
     monkeypatch.setattr(updater, "restart_gateway", restart)
     monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
@@ -112,6 +112,8 @@ def test_rollback_keeps_manifest_and_restarts_changed_plugin(
     assert (updater.recover_interrupted() if interrupted
             else updater.rollback("rollback-id")) == 0
     assert updater.journal_store.load_state(updater.STATE_PATH)["applied"] == []
+    # rollback と中断復旧のどちらでも、再起動は run.lock を持つ経路として
+    # handoff 付きで呼ばれなければならない（事前に通知を引き継ぐため）
     assert restarts == [True]
     assert memberships == [desired]
     # the completion notice must be queued before the restart's handoff

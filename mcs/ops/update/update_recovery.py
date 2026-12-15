@@ -236,7 +236,9 @@ def _finish_resumed(state: dict, applying: dict) -> int:
     _report("resumed", "post-merge completed after crash")
     _enqueue_notice(
         "[MCS] 更新の中断を検出し、post-merge を完了しました", notice_code="recovery_completed")
-    restart_services(mcs_util.load_config(), applying.get("plugin_changed"))
+    # recover_interrupted holds run.lock through this call, so the restart
+    # may hand the notice off like apply and rollback do
+    restart_services(mcs_util.load_config(), applying.get("plugin_changed"), notice_handoff=True)
     return 0
 
 

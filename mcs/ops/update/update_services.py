@@ -405,4 +405,4 @@ def _gateway_restart_if_needed(state: dict) -> None:
     applying = state.get("applying") or {}
     applied = (state.get("applied") or [{}])[-1]
     restart_services(mcs_util.load_config(), applying.get("plugin_changed")
-                     or applied.get("plugin_changed"))
+                     or applied.get("plugin_changed"), notice_handoff=True)
