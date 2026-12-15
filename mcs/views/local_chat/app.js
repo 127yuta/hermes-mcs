@@ -536,7 +536,7 @@ function contextState(data) {
   const karte = data.karte_summary;
   const info = karte?.failed_at != null ? "最新の取得に失敗" : karteStates()[karte?.state] || "状態未確認";
   const items = [`連携サマリー　${info}`, data.as_of == null ? "反映時点不明" : `反映 ${postTime(data.as_of)}`];
-  if (data.analysis_incomplete) items.push("解析未完了");
+  if (data.analysis_incomplete) items.push("背景情報の解析未完了");
   return items.join(" · ");
 }
 async function loadPatientContext(project) {

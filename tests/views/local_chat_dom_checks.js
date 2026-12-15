@@ -545,7 +545,7 @@ async function checkDisplayGaps() {
   const long = run("contextPreview")({label: "確認", items: [{subject: "family", text: "長い合成の記録".repeat(8)}]});
   assert.match(content(long), /家族.*記録を開く/);
   assert.doesNotMatch(content(long), /長い合成/, "no partial sentence in a narrow preview");
-  assert.match(run("contextState")({analysis_incomplete: true, karte_summary: {state: "present", failed_at: 100}}), /最新の取得に失敗.*解析未完了/);
+  assert.match(run("contextState")({analysis_incomplete: true, karte_summary: {state: "present", failed_at: 100}}), /最新の取得に失敗.*背景情報の解析未完了/);
 }
 async function checkMcsData() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
