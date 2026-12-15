@@ -458,8 +458,7 @@ def test_finish_backup_validation_publishes_a_real_staged_copy(tmp_path, monkeyp
         monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
         started = time.monotonic()
         monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", started + 540.0)
-        monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 1000.0,
-                            raising=False)
+        monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 1000.0)
         monkeypatch.setattr(local_backup, "daily_homecare_backup", lambda **_: None)
         monkeypatch.setattr(maintenance, "db_maintenance", lambda *a, **k: None)
         monkeypatch.setattr(maintenance, "prune_attachments", lambda *a: 0)
@@ -469,8 +468,7 @@ def test_finish_backup_validation_publishes_a_real_staged_copy(tmp_path, monkeyp
         assert result["backup_staged"] is True
         (staged,) = backups.glob("ledger-*.staged.db.tmp")
 
-        monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
-                            raising=False)
+        monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0)
         monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
         monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
         monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
