@@ -17,7 +17,10 @@ class Element {
   setAttribute(name, value) {this[name] = value;}
   getAttribute(name) {return this[name] ?? null;}
   removeAttribute(name) {delete this[name];}
-  removeEventListener(type, handler) {if (this.listeners?.[type] === handler) delete this.listeners[type];}
+  removeEventListener(type, handler) {
+    const handlers = this.handlers?.[type];
+    if (handlers?.delete(handler) && !handlers.size) delete this.listeners[type];
+  }
   scrollIntoView() {}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
@@ -29,10 +32,21 @@ class Element {
     return copy;
   }
   get options() {return this.children.filter(node => node.tagName === "option");}
-  matches(selector) {return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}
+  matches(selector) {
+    if (selector.includes(", ")) return selector.split(", ").some(part => this.matches(part));
+    return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}
   querySelector(selector) {return this.querySelectorAll(selector)[0] || null;}
   querySelectorAll(selector) {const out = []; const walk = node => {for (const child of node.children) {if (child.matches && child.matches(selector)) out.push(child); walk(child);}}; walk(this); return out;}
-  addEventListener(type, handler) {(this.listeners ||= {})[type] = handler;}
+  addEventListener(type, handler) {
+    // Validation and dirty tracking both listen to the same form events.
+    const handlers = (this.handlers ||= {})[type] ||= new Set();
+    handlers.add(handler);
+    (this.listeners ||= {})[type] = event => {
+      let result;
+      for (const callback of handlers) result = callback.call(this, event);
+      return result;
+    };
+  }
   // patient text reaches the page only as textContent, never parsed as HTML
   set innerHTML(value) {throw new Error("innerHTML is not allowed in the local chat UI");}
 }
@@ -1876,6 +1890,9 @@ async function checkFacilityRounds() {
   unitPick.listeners.change(); await tick();
   assert.match(content(form), /入居者を読み込めませんでした/);
   assert.equal(form.querySelectorAll("button").find(node => node.textContent === "巡回内容を確認").disabled, true);
+  assert.ok(form.dataset.unsaved, "a failed read keeps the round draft guarded");
+  form.isConnected = false;
+  run("editingControls(document.body)"); // Simulate the observer after the test unmounts this form.
   // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
   sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
   const box = run("facilityCard(facility, [])");
@@ -2401,6 +2418,80 @@ async function checkPrescriptionReads() {
   } finally {Object.assign(sandbox, prior);}
 }
 
+async function checkPatientEditComparison() {
+  const run = code => vm.runInContext(code, sandbox);
+  const original = {fetch: sandbox.fetch, api: sandbox.api, reviewAction: sandbox.reviewAction};
+  const before = {...Object.fromEntries(run("PATIENT_FORM").map(([key]) => [key, ""])), name: "合成 患者", patient_id: 1,
+    version: 3, preferred_contact: "patient", phone: "000-001", status: "active", birth_date: null, caution_note: "変更前"};
+  const saved = {...before, version: 4, phone: "000-002", address: "試験町", preferred_contact: "other", contact_phone: "000-005",
+    caution_note: "保存済みの注意事項"};
+  const writes = [], refreshed = [];
+  let read = saved, proceed = false, reviews = 0;
+  try {
+    run('hc.scope = "all"; hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
+    sandbox.fetch = async (url, init) => {
+      assert.equal(url, "api/hc/patient.update");
+      const body = JSON.parse(init.body);
+      writes.push(body);
+      if (body.expected_version !== 4) return reply({error: "version_conflict"}, false, 409);
+      return reply({record: {...saved, ...body.values, version: 5}});
+    };
+    sandbox.api = async (path, params) => {
+      assert.equal(path, "hc/patient"); assert.equal(params.patient, 1);
+      return {patient: read};
+    };
+    sandbox.reviewAction = async options => {
+      ++reviews;
+      assert.match(options.fields[0][1], /台帳ID 1/);
+      const radios = options.controls[0].querySelectorAll("input");
+      assert.equal(radios.length, 4);
+      assert.ok(radios.every(item => item.required && !item.checked));
+      if (!proceed) return null;
+      for (const radio of radios) radio.validity = {valid: false};
+      assert.equal(options.collect(), null);
+      for (const radio of radios) {
+        radio.validity.valid = true;
+        radio.checked = radio.value === (radio.name === "compare-phone" ? "saved" : "draft");
+      }
+      return options.collect();
+    };
+    const form = run("recordForm")("patient", run("PATIENT_FORM"), before, record => refreshed.push(record),
+      {groups: run("PATIENT_GROUPS"), compare: run("compareBasicInfo")});
+    const input = key => form.querySelector(`[name="${key}"]`);
+    const type = (key, value) => {input(key).value = value; form.listeners.input({target: input(key)});};
+    const save = () => form.onsubmit({preventDefault() {}});
+    const compare = () => button(form, "最新の記録と比べる").onclick();
+    type("phone", "000-003"); type("contact_note", "この端末の入力"); type("caution_note", "");
+    await save(); await save();
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].expected_version, 3);
+    for (read of [null, {...saved, patient_id: 2}, {...saved, version: 2}, {...saved, phone: null}]) {
+      await compare();
+      assert.match(content(form), /最新の記録を確認できません/);
+      assert.equal(input("phone").value, "000-003");
+      assert.ok(form.dataset.unsaved);
+    }
+    assert.equal(reviews, 0);
+    read = saved;
+    await compare();
+    assert.equal(reviews, 1); assert.equal(refreshed.length, 0);
+    assert.equal(input("address").value, "");
+    proceed = true;
+    await compare();
+    assert.equal(refreshed[0].version, 4);
+    assert.equal(input("phone").value, "000-002"); assert.equal(input("caution_note").value, "");
+    assert.equal(input("address").value, "試験町"); assert.equal(input("contact_note").value, "この端末の入力");
+    assert.equal(input("contact_phone")["aria-required"], "true");
+    assert.ok(form.dataset.unsaved);
+    assert.equal(writes.length, 1, "review never writes");
+    await save();
+    assert.deepEqual(writes.map(row => [row.id, row.expected_version]), [[1, 3], [1, 4]]);
+    assert.equal(writes[1].values.caution_note, "");
+    assert.equal(refreshed[1].version, 5);
+    assert.ok(!form.dataset.unsaved);
+  } finally {Object.assign(sandbox, original);}
+}
+
 async function checkHomecareCreateOutcomeUnknown() {
   // A create whose answer is lost may have been stored: saving again could register it twice, so the form waits for a re-read.
   const run = code => vm.runInContext(code, sandbox);
@@ -2424,6 +2515,7 @@ async function checkHomecareCreateOutcomeUnknown() {
         {record: {patient_id: 1, [key]: 1, version: 2}, warnings: [null]}];
       if (mode === "update") bad.push({record: {patient_id: 1, [key]: 2, version: 2}}, {record: {patient_id: 1, [key]: 1, version: 1}});
       if (kind === "prescription") bad.push({record: {patient_id: 2, prescription_id: 1, version: 2}});
+      if (kind === "patient") bad.push({record: {patient_id: 1, version: 2, name: "基本情報不足"}});
       for (const [index, lost] of [...lostAnswers(), ...bad.map(data => async () => reply(data))].entries()) {
         const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
         sandbox.fetch = lost;
@@ -3231,6 +3323,9 @@ async function checkRecordProblems() {
     await post(); release(new Error("lost answer")); await sending; await post();
     assert.equal(writes, 2, "busy and unknown registration cannot be resubmitted");
     assert.match(content(form), /二重に登録しない/);
+    assert.ok(form.dataset.unsaved, "the uncertain registration retains its draft");
+    form.isConnected = false;
+    run("editingControls(document.body)");
   } finally {sandbox.fetch = before;}
 }
 
@@ -3882,7 +3977,7 @@ async function checkEnrollmentFromNotification() {
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
