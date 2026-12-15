@@ -1112,7 +1112,7 @@ def _selection_model(settings, selection, max_tokens):
 
 
 def _request_identity(c, body, *, route, project_id, unit_key, message_id, owner,
-                      selection, input_binding):
+                      selection, input_binding, pin=None, scan_snapshot=None):
     # A reservation and a pre-send history check must identify the same input.
     if not isinstance(body, dict):
         raise AnthropicError("contract_error", "model_not_allowed")
@@ -1138,6 +1138,16 @@ def _request_identity(c, body, *, route, project_id, unit_key, message_id, owner
         if not isinstance(input_binding, str) or re.fullmatch(r'[0-9a-f]{64}', input_binding) is None:
             raise AnthropicError('contract_error', 'input_binding_invalid')
         meta['input_binding'] = input_binding
+    if pin is not None:
+        # The scope this reservation is bound under embeds the whole pin. Recording it
+        # keeps the historical contract reproducible after the configuration moves on.
+        meta['pin'] = {name: dict(contract) for name, contract in pin.items()}
+    if scan_snapshot is not None:
+        import patient_context_scan_snapshot
+        try:
+            meta['scan_snapshot'] = patient_context_scan_snapshot.valid_snapshot(scan_snapshot)
+        except ValueError:
+            raise AnthropicError('contract_error', 'scan_snapshot_invalid') from None
     if (route == 'semantic_backlog' and isinstance(owner, dict)
             and owner.get('semantic_target_id') == message_id
             and all(isinstance(owner.get(k), str) and owner[k]

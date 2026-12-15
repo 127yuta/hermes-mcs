@@ -282,6 +282,11 @@ def _work_sources(u):
             ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
         if u.source is None:
             return {"status": "source_changed", "done": 0}
+        # The request and its checkpoint name the hydrated input actually scanned. A
+        # summary proof can become visible between the shallow selection read and this
+        # row's hydrate; signing the shallow row would make the paid request and the
+        # checkpoint of the same prompt disagree.
+        meta["source_sig"] = context_plan.source_signature(u.source)
         u.selected_source = u.source
         u.selected_occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, u.source)
         if due is not None:
