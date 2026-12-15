@@ -53,7 +53,7 @@ def set_tx(db, staff_id, values, *, expected_version, actor):
           {"weekdays": weekdays, "start_time": start, "end_time": end, "daily_target": target})
 
 
-def warnings_for_visit(db, visit):
+def warnings_for_visit(db, visit, *, preview_separate=False):
     """Availability warnings for one planned visit: outside the member's working days or hours, or the day
     already carries more than the member's target. Never refuses a write; unassigned visits have none."""
     staff_id = visit.get("staff_id")
@@ -68,22 +68,16 @@ def warnings_for_visit(db, visit):
     start_time = visit.get("start_time")
     if start_time and (start_time < availability["start_time"] or start_time >= availability["end_time"]):
         out.append({"code": "outside_working_hours", "label": "稼働の時間帯の外です"})
+    # One planned visit outside a round, or one round with at least one planned visit.
+    # A detached visit may have been its last member. Exclude it before counting the
+    # remaining rounds and add it back exactly once at its proposed destination.
     count = db.execute(
-        "SELECT count(*) AS n FROM visits WHERE staff_id=? AND visit_date=? AND status='planned'",
-        (staff_id, visit["visit_date"])).fetchone()["n"]
-    rounds = db.execute(
-        "SELECT count(*) AS n FROM visit_rounds WHERE staff_id=? AND round_date=? AND status='planned'",
-        (staff_id, visit["visit_date"])).fetchone()["n"] if _has_rounds(db) else 0
-    # 施設の訪問は1ユニットを1件と数える（所有者の決定 2026-12-07）
-    if count + rounds > availability["daily_target"]:
-        out.append({"code": "over_daily_target", "label": "1日の目安の件数を超えています", "count": count + rounds,
+        "SELECT COUNT(*) - COUNT(round_id) + COUNT(DISTINCT round_id) AS n FROM visits "
+        "WHERE staff_id=? AND visit_date=? AND status='planned' AND visit_id IS NOT ?",
+        (staff_id, visit["visit_date"], visit["visit_id"] if preview_separate else None)).fetchone()["n"]
+    if preview_separate:
+        count += 1
+    if count > availability["daily_target"]:
+        out.append({"code": "over_daily_target", "label": "1日の目安の件数を超えています", "count": count,
                     "target": availability["daily_target"]})
     return out
-
-
-def _has_rounds(db):
-    try:
-        db.execute("SELECT 1 FROM visit_rounds LIMIT 1")
-        return True
-    except Exception:
-        return False

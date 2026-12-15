@@ -141,12 +141,25 @@ def update(db, keyperson_id, values, *, expected_version, actor):
         return update_tx(db, keyperson_id, values, expected_version=expected_version, actor=actor)
 
 
-def reorder_tx(db, patient_id, keyperson_ids, *, actor):
+def _check_contacts(db, patient_id, active, expected):
+    """Check the displayed order, contact details and preferred contact inside the write transaction."""
+    if expected is None:
+        return
+    row = db.execute("SELECT preferred_contact FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    if expected != {"preferred": row["preferred_contact"],
+                    "order": [[item["keyperson_id"], item["version"]] for item in active]}:
+        raise homecare_store.Conflict("version_conflict")
+
+
+def reorder_tx(db, patient_id, keyperson_ids, *, actor, expected_contacts=None):
     """The checked contact-order rewrite inside a caller's transaction: exactly the active rows in a new order."""
     if not db.in_transaction:
         raise RuntimeError("keyperson write outside transaction")
     records.require_actor(db, actor)
     active = active_ordered(db, patient_id)
+    _check_contacts(db, patient_id, active, expected_contacts)
     # Integers only (True is not 1 here), and exactly this patient's active rows, each once.
     if not isinstance(keyperson_ids, list) or any(type(item) is not int for item in keyperson_ids) \
             or sorted(keyperson_ids) != sorted(row["keyperson_id"] for row in active):
@@ -163,13 +176,13 @@ def reorder_tx(db, patient_id, keyperson_ids, *, actor):
     return after
 
 
-def reorder(db, patient_id, keyperson_ids, *, actor):
+def reorder(db, patient_id, keyperson_ids, *, actor, expected_contacts=None):
     """Set the contact order of a patient's active key persons."""
     with homecare_store.transaction(db):
-        return reorder_tx(db, patient_id, keyperson_ids, actor=actor)
+        return reorder_tx(db, patient_id, keyperson_ids, actor=actor, expected_contacts=expected_contacts)
 
 
-def deactivate_tx(db, keyperson_id, *, expected_version, actor):
+def deactivate_tx(db, keyperson_id, *, expected_version, actor, expected_contacts=None):
     """The checked key-person deactivation inside a caller's transaction; rows are never deleted."""
     if not db.in_transaction:
         raise RuntimeError("keyperson write outside transaction")
@@ -182,6 +195,8 @@ def deactivate_tx(db, keyperson_id, *, expected_version, actor):
     before = dict(before)
     if before["version"] != expected_version:
         raise homecare_store.Conflict("version_conflict")
+    if expected_contacts is not None:
+        _check_contacts(db, before["patient_id"], active_ordered(db, before["patient_id"]), expected_contacts)
     db.execute("UPDATE patient_keypersons SET active=0,version=version+1,updated_at=? WHERE keyperson_id=? AND version=?",
                (time.time(), keyperson_id, expected_version))
     before["roles"] = json.loads(before["roles"] or "[]")
@@ -191,7 +206,8 @@ def deactivate_tx(db, keyperson_id, *, expected_version, actor):
     return after
 
 
-def deactivate(db, keyperson_id, *, expected_version, actor):
+def deactivate(db, keyperson_id, *, expected_version, actor, expected_contacts=None):
     """Remove one key person from use; the row stays in the ledger."""
     with homecare_store.transaction(db):
-        return deactivate_tx(db, keyperson_id, expected_version=expected_version, actor=actor)
+        return deactivate_tx(db, keyperson_id, expected_version=expected_version, actor=actor,
+                             expected_contacts=expected_contacts)

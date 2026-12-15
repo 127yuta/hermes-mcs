@@ -1,6 +1,7 @@
 """Atomic batches of visit writes, their idempotency keys and person-confirmed reversal."""
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 
@@ -13,6 +14,13 @@ CORE_KINDS = {"core.series", "core.facility_visit", "core.absence", "core.propos
 VISIT_FIELDS = ("staff_id", "kind", "visit_date", "start_time", "status", "note")
 
 
+def review_digest(visits, *, scope=None):
+    """Bind a preview to its ordered visit ids and versions, optionally within a versioned record."""
+    pairs = [[visit["visit_id"], visit["version"]] for visit in visits]
+    payload = pairs if scope is None else [scope, pairs]
+    return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+
+
 def batch(db, batch_id):
     row = db.execute("SELECT b.*, s.name AS actor_name FROM visit_batches b JOIN staff s ON s.staff_id=b.actor_staff_id "
                      "WHERE batch_id=?", (batch_id,)).fetchone()
@@ -20,10 +28,23 @@ def batch(db, batch_id):
         raise ValueError("not_found")
     answer = dict(row)
     answer["items"] = [dict(item) for item in db.execute(
-        "SELECT i.*, v.visit_date, v.start_time, v.status, v.version AS current_version, p.name AS patient_name "
+        "SELECT i.*, v.visit_date, v.start_time, v.status, v.kind, v.staff_id, v.version AS current_version, "
+        "r.status AS round_status, p.name AS patient_name "
         "FROM visit_batch_items i JOIN visits v USING(visit_id) JOIN patients p USING(patient_id) "
+        "LEFT JOIN visit_rounds r ON r.round_id=v.round_id "
         "WHERE batch_id=? ORDER BY item_order", (batch_id,))]
     return answer
+
+
+def absence_history(db, patient_id, *, limit=50):
+    """The same recent cancellations per absence as list_batches, in a single read for the register."""
+    return [dict(row) for row in db.execute(
+        "WITH ranked AS (SELECT a.absence_id, b.batch_id,b.status,b.at,b.actor_staff_id,"
+        "row_number() OVER (PARTITION BY a.absence_id ORDER BY b.at DESC,b.batch_id DESC) AS position "
+        "FROM patient_absences a JOIN visit_batches b ON json_extract(b.source_json,'$.absence_id')=a.absence_id "
+        "WHERE a.patient_id=? AND b.kind='core.absence') "
+        "SELECT ranked.*, (SELECT count(*) FROM visit_batch_items i WHERE i.batch_id=ranked.batch_id) AS item_count "
+        "FROM ranked WHERE position<=? ORDER BY absence_id,position", (patient_id, limit))]
 
 
 def list_batches(db, *, visit_id=None, day=None, kind=None, absence_id=None, limit=50):
@@ -132,25 +153,36 @@ def revert_plan(db, batch_id):
     current = batch(db, batch_id)
     rows = []
     for item in current["items"]:
-        row = db.execute("SELECT v.status,v.version,r.status AS round_status FROM visits v "
-                         "LEFT JOIN visit_rounds r USING(round_id) WHERE v.visit_id=?", (item["visit_id"],)).fetchone()
         reason = None
-        if row["version"] != item["after_version"]:
+        if item["current_version"] != item["after_version"]:
             # This also covers an item an earlier partial revert of the same batch already restored.
             reason = "changed_after_batch"
-        elif row["status"] == "done":
+        elif item["status"] == "done":
             reason = "already_done"
-        elif row["round_status"] not in (None, "planned"):
+        elif item["round_status"] not in (None, "planned"):
             reason = "round_not_planned"
         rows.append({**item, "revertible": reason is None, "skip_reason": reason})
-    return {"batch": current, "items": rows}
+    scope = ["revert", batch_id]
+    period = None
+    if current["kind"] == "core.absence":
+        period = db.execute(
+            "SELECT a.absence_id,a.version FROM patient_absences a JOIN visit_batches b "
+            "ON json_extract(b.source_json,'$.absence_id')=a.absence_id WHERE b.batch_id=?", (batch_id,)).fetchone()
+        if period is not None:
+            scope.extend(period)
+    digest = review_digest(({"visit_id": item["visit_id"], "version": item["current_version"]}
+                            for item in rows if item["revertible"]), scope=scope)
+    result = {"batch": current, "items": rows, "digest": digest}
+    if period is not None:
+        result["absence"] = dict(period)
+    return result
 
 
 def _values_before(row):
     return {field: row.get(field) for field in VISIT_FIELDS}
 
 
-def revert(db, registry, batch_id, *, actor):
+def revert(db, registry, batch_id, *, actor, expected_digest=None):
     """Reverse the still-unchanged planned items of one batch in one transaction, as a core.revert batch.
 
     The batch is marked reverted only when nothing was skipped, so a partly reverted batch stays confirmed."""
@@ -162,6 +194,8 @@ def revert(db, registry, batch_id, *, actor):
             raise homecare_store.Conflict("batch_revert_not_allowed")
         if original["status"] != "confirmed":
             raise homecare_store.Conflict("batch_already_reverted")
+        if expected_digest is not None and plan["digest"] != expected_digest:
+            raise homecare_store.Conflict("batch_stale")
         reversible = [item for item in plan["items"] if item["revertible"]]
         skipped = [item for item in plan["items"] if not item["revertible"]]
         if not reversible:

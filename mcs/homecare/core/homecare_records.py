@@ -170,6 +170,17 @@ def require_actor(db, actor, *, admin=False):
         raise ValueError("admin_required")
 
 
+def require_reviewed_staff(db, staff_id, expected_version, *, active=False):
+    """Check the person shown for review inside an authorized writer's transaction."""
+    if not active and expected_version is None:
+        return
+    row = db.execute("SELECT version,active FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
+    if row is None or active and not row["active"]:
+        raise ValueError("not_found")
+    if expected_version is not None and (type(expected_version) is not int or row["version"] != expected_version):
+        raise Conflict("version_conflict")
+
+
 def staff_for_login(db, login):
     """The active staff member a Tailscale login belongs to: ``{"staff_id", "name", "admin"}``, or None."""
     if not isinstance(login, str) or not login.strip():
@@ -233,8 +244,12 @@ def create_tx(db, kind, values, *, actor, registry):
         if keypersons is not None:
             if any(not isinstance(entry, dict) for entry in keypersons):
                 raise InvalidFields(["keypersons"])
-            for entry in keypersons:
-                homecare_keypersons.create_tx(db, created_id, entry, actor=actor)
+            for index, entry in enumerate(keypersons, start=1):
+                try:
+                    homecare_keypersons.create_tx(db, created_id, entry, actor=actor)
+                except InvalidFields as error:
+                    error.batch_index = index
+                    raise
         if row["preferred_contact"] == "keyperson" \
                 and not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, created_id)):
             raise InvalidFields(["preferred_contact"])
@@ -331,11 +346,27 @@ def staff_list(db):
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
 
 
+# A search or a link suggestion accepts either Japanese syllabary. A link still needs a person to confirm.
+_KATAKANA = {code: code + 0x60 for code in range(0x3041, 0x3097)}
+
+
+def patient_name_key(text):
+    folded = search_fold(text)
+    return None if folded is None else folded.translate(_KATAKANA)
+
+
+def matches_patient(row, terms, *, project_id=None):
+    """Match each term against a name, kana or a complete ID exposed by this view."""
+    if not terms:
+        return True
+    key = patient_name_key(row["name"] + " " + (row["kana"] or ""))
+    ids = {str(value) for value in (row["patient_id"], project_id) if value is not None}
+    return all(term in key or term in ids for term in terms)
+
+
 def patient_list(db, *, query=""):
     if not isinstance(query, str) or len(query) > 100:
         raise ValueError("bad_query")
     rows = db.execute("SELECT * FROM patients ORDER BY status='ended', kana, name, patient_id").fetchall()
-    terms = [search_fold(term) for term in query.split()]
-    return [strip_legacy_keyperson(dict(row)) for row in rows
-            if all(term in search_fold(row["name"] + " " + row["kana"]) or term == str(row["patient_id"])
-                   for term in terms)]
+    terms = [patient_name_key(term) for term in query.split()]
+    return [strip_legacy_keyperson(dict(row)) for row in rows if matches_patient(row, terms)]

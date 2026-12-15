@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "iPhoneや別のMacを最初の閲覧端末として登録できます",
+  "summary": "このMacから自分のTailscaleアドレスに接続できない場合も、専用IPの待ち受けと証明書をこのMac内で検証して固定URLと登録コードを発行できます。",
+  "upgrade": "更新後に常駐画面を再起動し、mcs setup remote --url で固定URLを確認してください。",
+  "details": [
+    "このMacでブラウザを開く場合だけ、固定URLへ実際に接続してから登録リンクを発行します。",
+    "接続元と職員の認証、閲覧範囲、読み取り専用の制約は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/ops/local_chat/tailnet_https.py",
+    "mcs/ops/mcs_local_chat.py"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "会議の予定から退院と初回訪問を確認できます",
+  "summary": "台帳で会議の登録・編集と出席職員の指定ができます。退院予定日の反映と初回訪問の追加は別々に確認し、対象の入院記録や同日の訪問が変わっていたら保存を止めます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "日付と時刻の誤りは入力欄で確認できます。初回訪問でも通常の訪問と同じく、職員の空き時間や患者の都合を確認します。",
+    "照会回答書は、表示した会議の版を確認して出力を記録します。作成後に同じ画面で内容を確かめて印刷できます。",
+    "確認画面では、理由の入力中も患者名とIDを見失いにくくしました。閲覧権限、通知、既読の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/meetings.js",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/homecare/core/homecare_meetings.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/views/local_chat/ui_kit.js"
+  ]
+}

@@ -18,7 +18,7 @@ def _mark(kind, count, refs):
             "refs": refs[:MAX_REFS], "ref_count": len(refs)}
 
 
-def board(view, allowed, *, homecare_db=None, now=None):
+def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     """Rows for every patient in scope, seven JST day cells, no post bodies or counts of posts.
 
     ``state`` is ``incomplete`` whenever the patient's fetch is incomplete, so an empty cell can
@@ -67,13 +67,15 @@ def board(view, allowed, *, homecare_db=None, now=None):
         import homecare_links
         links = {}
         for row in homecare_links.current_rows(homecare_db):
+            if patient_ids is not None and row["patient_id"] not in patient_ids:
+                continue
             links.setdefault(row["patient_id"], set()).add(row["project_id"])
         rows = homecare_db.execute(
             """SELECT patient_id,visit_date,visit_id FROM visits
                WHERE visit_date BETWEEN ? AND ? AND status='planned'""", (days[0], days[-1])).fetchall()
-        patient_ids = {patient["project_id"] for patient in patients}
+        project_ids = {patient["project_id"] for patient in patients}
         for row in rows:
-            for project_id in links.get(row["patient_id"], set()) & patient_ids:
+            for project_id in links.get(row["patient_id"], set()) & project_ids:
                 marks.setdefault(project_id, {}).setdefault(row["visit_date"], []).append(
                     _mark("visit", 1, [{"visit_id": row["visit_id"]}]))
         # the next planned visit may lie beyond the seven-day window, so it is read on its own
@@ -81,7 +83,7 @@ def board(view, allowed, *, homecare_db=None, now=None):
         for row in homecare_db.execute(
                 """SELECT patient_id,MIN(visit_date) AS visit_date FROM visits
                    WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (today.isoformat(),)):
-            for project_id in links.get(row["patient_id"], set()) & patient_ids:
+            for project_id in links.get(row["patient_id"], set()) & project_ids:
                 next_visits[project_id] = min(row["visit_date"], next_visits.get(project_id, row["visit_date"]))
     else:
         next_visits = {}
@@ -90,7 +92,7 @@ def board(view, allowed, *, homecare_db=None, now=None):
         parts = []
         counts = open_counts.get(project_id, {})
         for kind, label in (("urgent", "緊急"), ("task", "作業"), ("mention", "宛先確認"),
-                            ("own_unreacted", "返答待ち"), ("rx_period", "処方期限"),
+                            ("own_unreacted", "反応の確認"), ("rx_period", "処方期限"),
                             ("signal", "シグナル"), ("notify_review", "通知確認")):
             count = counts.get(kind, 0)
             if count:

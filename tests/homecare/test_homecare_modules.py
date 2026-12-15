@@ -252,7 +252,8 @@ _PROFESSION = re.compile(r"薬剤師|薬局")
 
 
 def test_core_screen_text_and_names_do_not_name_a_profession():
-    script = (ROOT / "mcs/views/local_chat/homecare.js").read_text(encoding="utf-8")
+    script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
+                     for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     strings = re.findall(r'"((?:[^"\\\n]|\\.)*)"', script)
     assert [text for text in strings if _PROFESSION.search(text)] == []
     api = (ROOT / "mcs/homecare/core/homecare_api.py").read_text(encoding="utf-8")

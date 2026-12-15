@@ -70,7 +70,9 @@ def for_patient(db, patient_id):
 
 def candidates(db):
     """Deterministic merge candidates: folded-equal after stripping corporate words, or one folded name inside the other."""
-    rows = [row for row in for_office(db) if row["merged_into"] is None]
+    records = for_office(db)
+    targets = {row["merged_into"] for row in records if row["merged_into"] is not None}
+    rows = [row for row in records if row["merged_into"] is None]
     pairs = []
     for index, one in enumerate(rows):
         for other in rows[index + 1:]:
@@ -81,7 +83,10 @@ def candidates(db):
             for word in STRIP_WORDS:
                 stripped_a, stripped_b = stripped_a.replace(search_fold(word), ""), stripped_b.replace(search_fold(word), "")
             if a in b or b in a or (stripped_a and stripped_a == stripped_b):
-                pairs.append({"from": one, "into": other})
+                # A source may have many spellings pointing at it, but a spelling only follows one hop.
+                source, target = (other, one) if one["source_id"] in targets else (one, other)
+                if source["source_id"] not in targets:
+                    pairs.append({"from": source, "into": target})
     return pairs
 
 
@@ -107,6 +112,8 @@ def merge_tx(db, from_id, into_id, note, *, expected_version, actor):
         raise ValueError("source_merged")
     if target["merged_into"] is not None:
         raise InvalidFields(["into"])  # no chains: the target must be a surviving record
+    if db.execute("SELECT 1 FROM pharmacy_rx_sources WHERE merged_into=? LIMIT 1", (from_id,)).fetchone():
+        raise InvalidFields(["from"])  # moving a target would also create a second hop
     db.execute("UPDATE pharmacy_rx_sources SET merged_into=?,version=version+1,updated_at=? WHERE source_id=? AND version=?",
                (into_id, time.time(), from_id, expected_version))
     after = get(db, from_id)

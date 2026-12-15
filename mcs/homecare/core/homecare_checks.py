@@ -4,159 +4,151 @@
 2か所に分けない。判定できない予定（時刻の決まっていないもの）は該当なしに入れず、件数を別に出す。
 「このままでよい」は規則と対象の指紋つきで記録し、対象が変われば再び出る。"""
 import datetime
-import hashlib
+from collections import Counter
 import re
 import time
 
 import homecare_availability as availability
+import homecare_check_results
+import homecare_preferences as preferences
 import homecare_records as records
+import homecare_series as series
 import homecare_schedule as schedule
 import homecare_store
 
 _RULE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _TARGET = re.compile(r"[a-z][a-z_-]{0,31}(:[A-Za-z0-9_.-]{1,32}){1,3}")
 _PRINT = re.compile(r"([0-9a-f]{16})?")
-OVERLAP_MINUTES = 60  # 所要時間は #639 が決めるまでの目安: 同じ時間枠は重なりとみなす幅
-
-
-def _minutes(text):
-    hour, minute = text.split(":")
-    return int(hour) * 60 + int(minute)
-
-
-def _fingerprint(rows):
-    parts = []
-    for row in rows:
-        parts.append("|".join(str(row.get(key)) for key in
-                              ("visit_id", "patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "version")))
-    return hashlib.sha256(";;".join(sorted(parts)).encode()).hexdigest()[:16]
+OVERLAP_MINUTES = schedule.DEFAULT_VISIT_MINUTES
 
 
 def _load(db, start, end):
     rows = db.execute(
-        "SELECT * FROM visits WHERE visit_date>=? AND visit_date<=? AND status='planned' ORDER BY visit_date,start_time",
-        (start, end)).fetchall()
+        "SELECT v.visit_id,v.patient_id,v.staff_id,v.kind,v.visit_date,v.start_time,v.status,v.version,v.round_id,"
+        "p.name AS patient_name,s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
+        "LEFT JOIN staff s USING(staff_id) WHERE visit_date>=? AND visit_date<=? AND v.status IN ('planned','done') "
+        "ORDER BY visit_date,start_time,visit_id", (start, end))
     return [dict(row) for row in rows]
 
 
-def _dismissed(db):
-    return {(row["rule"], row["target_key"]): row["fingerprint"]
-            for row in db.execute("SELECT rule,target_key,fingerprint FROM schedule_check_dismissals")}
+def _finding(out, rule, target_key, rows, detail, *, dependencies=None, legacy_key=None):
+    out.append({"rule": rule, "target_key": target_key, "visits": [row["visit_id"] for row in rows],
+                "detail": detail, "dependencies": dependencies, "legacy_key": legacy_key})
 
 
-def _finding(rule, target_key, rows, detail, dismissed, out):
-    fingerprint = _fingerprint(rows)
-    if dismissed.get((rule, target_key)) == fingerprint:
-        return  # 「このままでよい」のあと対象が変わっていない
-    out.append({"rule": rule, "target_key": target_key, "fingerprint": fingerprint,
-                "visits": [row["visit_id"] for row in rows if row.get("visit_id")], "detail": detail})
-
-
-def preferences_warnings(db, visit):
-    import homecare_preferences
-    return homecare_preferences.warnings_for_visit(db, visit)
-
-
-def run(db, registry, start, end):
-    """期間 start〜end（日付の文字列）の予定を規則ごとに確かめる。戻り値は findings・undecidable・未対応の内訳。"""
-    visits = _load(db, start, end)
-    dismissed = _dismissed(db)
-    findings = []
-    undecidable = {"no_start_time": sum(1 for row in visits if not row.get("start_time"))}
-    timed = [row for row in visits if row.get("start_time")]
-
-    # 同じ職員の時間の重なり（施設の訪問は親ユニットと同じ時刻でも別ユニット同士は重なりにしない: series/rounds の子は対象外）
-    by_staff = {}
+def _staff_overlaps(findings, timed):
+    by_day = {}
     for row in timed:
-        if row.get("staff_id") is not None:
-            by_staff.setdefault(row["staff_id"], []).append(row)
-    for staff_id, rows in sorted(by_staff.items()):
-        rows.sort(key=lambda row: (row["visit_date"], _minutes(row["start_time"])))
-        for first, second in zip(rows, rows[1:]):
-            same_day = first["visit_date"] == second["visit_date"]
-            close = same_day and abs(_minutes(first["start_time"]) - _minutes(second["start_time"])) < OVERLAP_MINUTES
-            same_round = first.get("round_id") and first.get("round_id") == second.get("round_id")
-            if close and not same_round:
-                key = f"staff:{staff_id}:{first['visit_date']}"
-                _finding("staff_time_overlap", key, [first, second],
-                         {"staff_id": staff_id, "date": first["visit_date"]}, dismissed, findings)
+        if row["staff_id"] is not None:
+            by_day.setdefault((row["staff_id"], row["visit_date"]), []).append(row)
+    for (staff_id, day), rows in sorted(by_day.items()):
+        # Consecutive appointments less than a slot apart form one conflict. All members
+        # of the same facility round count as one appointment, including in a scoped view.
+        groups = []
+        previous = None
+        for row in rows:
+            start = datetime.time.fromisoformat(row["start_time"])
+            minute = start.hour * 60 + start.minute
+            if previous is None or minute - previous >= OVERLAP_MINUTES:
+                groups.append([])
+            groups[-1].append(row)
+            previous = minute
+        for group in groups:
+            appointments = {("round", row["round_id"]) if row["round_id"] else ("visit", row["visit_id"])
+                            for row in group}
+            if len(appointments) < 2:
+                continue
+            key = f"staff:{staff_id}:{day}"
+            _finding(findings, "staff_time_overlap", f"{key}:{group[0]['visit_id']}", group,
+                     {"staff_id": staff_id, "date": day}, legacy_key=key)
 
-    # 同じ患者の同じ日の2件（種類の組の扱いは決まるまで: 同じ種類だけを重複とする）
+
+def _patient_duplicates(findings, visits):
     by_patient_day = {}
-    for row in timed:
+    for row in visits:
         by_patient_day.setdefault((row["patient_id"], row["visit_date"]), []).append(row)
     for (patient_id, day), rows in sorted(by_patient_day.items()):
-        if len({row["kind"] for row in rows}) < len(rows):
-            dup = [row for row in rows if sum(1 for other in rows if other["kind"] == row["kind"]) > 1]
-            key = f"patient:{patient_id}:{day}"
-            _finding("patient_same_day", key, dup, {"patient_id": patient_id, "date": day}, dismissed, findings)
+        types = Counter(row["kind"] for row in rows)
+        dup = [row for row in rows if types[row["kind"]] > 1]
+        if dup:
+            _finding(findings, "patient_same_day", f"patient:{patient_id}:{day}", dup,
+                     {"patient_id": patient_id, "date": day})
 
-    # 患者の入院・外泊などに当たる予定
-    for row in visits:
-        open_absences = db.execute(
-            "SELECT * FROM patient_absences WHERE patient_id=? AND started_on<=? AND coalesce(ended_on,'9999-12-31')>=?",
-            (row["patient_id"], row["visit_date"], row["visit_date"])).fetchall()
-        if open_absences:
-            key = f"absence:{row['visit_id']}"
-            _finding("during_absence", key, [row],
-                     {"patient_id": row["patient_id"], "date": row["visit_date"],
-                      "kind": open_absences[0]["kind"]}, dismissed, findings)
 
-    # 職員の不在・訪問以外の予定との重なり、稼働外（#441 と同じ読取り）
-    for row in timed:
-        conflicts = schedule.visit_conflicts(db, registry, row["staff_id"], row["visit_date"], row["start_time"]) \
-            if row.get("staff_id") is not None else []
+def _visit_findings(db, registry, row, findings):
+    pid, day, visit_id = row["patient_id"], row["visit_date"], row["visit_id"]
+    absence = db.execute(
+        "SELECT absence_id,kind,version FROM patient_absences WHERE patient_id=? AND started_on<=? "
+        "AND coalesce(ended_on,'9999-12-31')>=?", (pid, day, day)).fetchone()
+    if absence:
+        _finding(findings, "during_absence", f"absence:{visit_id}", [row],
+                 {"patient_id": pid, "date": day, "kind": absence["kind"]}, dependencies=dict(absence))
+
+    if row["staff_id"] is None:
+        _finding(findings, "unassigned", f"unassigned:{visit_id}", [row], {"visit_id": visit_id, "date": day})
+    elif row["start_time"]:
+        conflicts = schedule.visit_conflicts(db, registry, row["staff_id"], day, row["start_time"])
         if conflicts:
-            key = f"event:{row['visit_id']}"
-            _finding("staff_event_overlap", key, [row],
-                     {"visit_id": row["visit_id"], "events": [c["event_id"] for c in conflicts]}, dismissed, findings)
-        for warning in availability.warnings_for_visit(db, row) + preferences_warnings(db, row):
-            key = f"availability:{row['visit_id']}:{warning['code']}"
-            _finding(f"availability_{warning['code']}", key, [row],
-                     {"visit_id": row["visit_id"], **{k: v for k, v in warning.items() if k != "code"}},
-                     dismissed, findings)
+            _finding(findings, "staff_event_overlap", f"event:{visit_id}", [row],
+                     {"visit_id": visit_id, "events": [c["event_id"] for c in conflicts]},
+                     dependencies=[(c["event_id"], c["version"]) for c in conflicts])
+        meetings = schedule.meeting_conflicts(db, row["staff_id"], day, row["start_time"])
+        if meetings:
+            _finding(findings, "staff_meeting_overlap", f"meeting:{visit_id}", [row],
+                     {"visit_id": visit_id, "times": [[m["start_time"], m["end_time"]] for m in meetings]},
+                     dependencies=[(m["meeting_id"], m["version"]) for m in meetings])
 
-    # 担当のいない予定
-    unassigned = [row for row in visits if row.get("staff_id") is None]
-    for row in unassigned:
-        key = f"unassigned:{row['visit_id']}"
-        _finding("unassigned", key, [row], {"visit_id": row["visit_id"], "date": row["visit_date"]},
-                 dismissed, findings)
+    for warning in availability.warnings_for_visit(db, row) + preferences.warnings_for_visit(db, row):
+        code = warning["code"]
+        detail = {"visit_id": visit_id, **{k: v for k, v in warning.items() if k != "code"}}
+        source = preferences.of_patient(db, pid) if "preferred" in code else availability.of_staff(db, row["staff_id"])
+        _finding(findings, f"availability_{code}", f"availability:{visit_id}:{code}", [row], detail,
+                 dependencies=[source["version"], detail.get("count"), detail.get("target")])
 
-    # 活動中なのに期間内に予定がない患者（系列に未生成の回がある患者は出さない）
-    import homecare_series as series
-    horizon = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
-    patients = db.execute("SELECT patient_id FROM patients WHERE status='active'").fetchall()
+
+def _without_plans(db, start, end, visits, findings, patient_ids):
+    # Do not suggest a missing visit if an active series already covers this exact period.
+    horizon = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days
     have_visit = {row["patient_id"] for row in visits}
-    for patient in patients:
-        patient_id = patient["patient_id"]
-        if patient_id in have_visit:
+    for patient in db.execute("SELECT patient_id,name,version FROM patients WHERE status='active' ORDER BY patient_id"):
+        pid = patient["patient_id"]
+        if pid in have_visit or patient_ids is not None and pid not in patient_ids:
             continue
-        pending = False
-        for row in series.of_patient(db, patient_id):
-            if row.get("stopped_at"):
+        for row in series.of_patient(db, pid):
+            if row.get("stopped_at") or row["start_date"] > end or row["end_date"] and row["end_date"] < start:
                 continue
-            for day in series.expand(row["rule"], row["weekday"], row["start_date"],
-                                     row["end_date"] or end, horizon_days=horizon + 62):
-                if start <= day <= end:
-                    pending = True
-                    break
-            if pending:
+            days = series.expand(row["rule"], row["weekday"], row["start_date"],
+                                 min(row["end_date"] or end, end), horizon_days=horizon, today=start)
+            if any(start <= day <= end for day in days):
                 break
-        if not pending:
-            key = f"no-visit:{patient_id}"
-            _finding("no_visits_in_period", key, [{"visit_id": None, "patient_id": patient_id}],
-                     {"patient_id": patient_id}, dismissed, findings)
+        else:
+            _finding(findings, "no_visits_in_period", f"no-visit:{pid}:{start}:{end}", [],
+                     {"patient_id": pid, "patient_name": patient["name"]}, dependencies=[pid, patient["version"]])
 
-    return {"start": start, "end": end, "findings": findings, "undecidable": undecidable,
-            "dismissed_count": len(dismissed)}
+
+def run(db, registry, start, end, *, patient_ids=None):
+    """選択期間の予定と職種別の判定を、同じ表示範囲・確認記録で照合する。"""
+    rows = _load(db, start, end)
+    visits = [row for row in rows if row["status"] == "planned"]
+    findings = []
+    _staff_overlaps(findings, [row for row in visits if row["start_time"]])
+    _patient_duplicates(findings, visits)
+    for row in visits:
+        if patient_ids is None or row["patient_id"] in patient_ids:
+            _visit_findings(db, registry, row, findings)
+    _without_plans(db, start, end, visits, findings, patient_ids)
+    for module in registry.modules:
+        module_checks = getattr(getattr(module, "api", None), "schedule_checks", None)
+        if module_checks is not None:
+            findings.extend(module_checks(db, registry, start, end))
+    return homecare_check_results.report(db, start, end, rows, findings, patient_ids)
 
 
 def _clean_target(rule, target_key, fingerprint=""):
     """A finding's rule, target key and fingerprint as ``run`` (or a module's checks) writes them."""
     bad = [field for field, ok in (("rule", isinstance(rule, str) and _RULE.fullmatch(rule)),
                                    ("target_key", isinstance(target_key, str) and _TARGET.fullmatch(target_key)),
-                                   # module findings carry no fingerprint yet, so an empty one is kept
+                                   # Previous clients could send an empty module fingerprint.
                                    ("fingerprint", isinstance(fingerprint, str) and _PRINT.fullmatch(fingerprint)))
            if not ok]
     if bad:

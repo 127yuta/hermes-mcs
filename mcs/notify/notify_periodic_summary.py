@@ -368,18 +368,42 @@ def _display_who(db, project_id, places, privacy) -> str:
     return who + _homecare_suffix(place, who, privacy)
 
 
-def _brief_reasons(row) -> str:
-    labels = {"late_task": "期限切れタスク", "due_task": "本日期限タスク", "urgent": "緊急",
-              "recent_post": "直近新着", "absence": "予定残存"}
-    parts = []
-    counts = row.get("counts") if isinstance(row.get("counts"), dict) else {}
-    for flag in row.get("flags") or []:
-        label = labels.get(flag)
-        if not label:
+def brief_rows(brief):
+    """Yield the same name-free visit and action rows for chat and the scoped local screen."""
+    categories = {"late": "期限切れタスク", "due": "本日期限タスク", "urgent": "緊急",
+                  "addressed": "自分宛返信記録なし"}
+    projects = {}
+    for key in categories:
+        ids = brief.get(key + "_projects")
+        projects[key] = {pid for pid in ids if type(pid) is int} if isinstance(ids, list) else set()
+
+    def reasons(pid, flags=(), counts=None):
+        labels = []
+        for key, label in categories.items():
+            flag = f"{key}_task" if key in ("late", "due") else key
+            if pid in projects[key] or flag in flags:
+                n = (counts or {}).get(key)
+                labels.append(f"{label} {n}件" if type(n) is int and n > 0 else label)
+        if "recent_post" in flags:
+            labels.append("直近の投稿あり")
+        if "absence" in flags:
+            labels.append("不在の記録あり（訪問予定を確認）")
+        return "・".join(labels) or "要確認"
+
+    visiting = set()
+    visits = brief.get("visits")
+    for row in visits if isinstance(visits, list) else []:
+        if not isinstance(row, dict) or type(row.get("project_id")) is not int:
             continue
-        n = counts.get("late" if flag == "late_task" else "due" if flag == "due_task" else flag)
-        parts.append(label + (str(n) if type(n) is int and n > 0 else ""))
-    return "・".join(parts) or "要確認"
+        pid = row["project_id"]
+        visiting.add(pid)
+        flags = row["flags"] if isinstance(row.get("flags"), list) else []
+        counts = row["counts"] if isinstance(row.get("counts"), dict) else {}
+        yield {"kind": "visit", "project_id": pid, "visit_time": row.get("visit_time"),
+               "flags": flags, "counts": counts, "reason": reasons(pid, flags, counts)}
+    for pid in sorted(set().union(*projects.values()) - visiting):
+        yield {"kind": "action", "project_id": pid, "reason": reasons(pid),
+               **{key: pid in ids for key, ids in projects.items()}}
 
 
 def render_text(db, record, *, subtext: bool = False, places=None, privacy="full") -> str:
@@ -405,25 +429,12 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         second = new_counts if record["total"] else "記録された新しい投稿はありません。"
     lines = [markup.title(f"{title}　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"), second]
     if brief:
-        actioned = {pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
-                    for pid in brief.get(key, [])}
-        visiting = {row["project_id"] for row in brief.get("visits", [])}
-        for row in brief.get("visits", []):
+        for row in brief_rows(brief):
             who = _display_who(db, row["project_id"], places, privacy)
-            lines.append(markup.entry("📅", markup.literal(who), f"{row.get('visit_time') or '時刻未定'}訪問",
-                                      markup.literal(_brief_reasons(row))))
-        for pid in sorted(actioned - visiting):
-            who = _display_who(db, pid, places, privacy)
-            reasons = []
-            if pid in brief.get("late_projects", []):
-                reasons.append("期限切れタスク")
-            if pid in brief.get("due_projects", []):
-                reasons.append("本日期限タスク")
-            if pid in brief.get("urgent_projects", []):
-                reasons.append("緊急")
-            if pid in brief.get("addressed_projects", []):
-                reasons.append("自分宛返信記録なし")
-            lines.append(markup.entry("⚠", markup.literal(who), "要対応", markup.literal("・".join(reasons))))
+            visit = row["kind"] == "visit"
+            when = f"{row.get('visit_time') or '時刻未定'}訪問" if visit else "要対応"
+            lines.append(markup.entry("📅" if visit else "⚠", markup.literal(who), when,
+                                      markup.literal(row["reason"])))
     for key, entries in grouped.items():
         for entry in entries:
             who = _display_who(db, entry["project_id"], places, privacy)

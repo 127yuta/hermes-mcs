@@ -9,6 +9,10 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 
 
+def _rx_source(rx):
+    return {key: rx[key] for key in ("prescription_id", "issued_on", "institution", "department", "version")}
+
+
 def sheet(db, patient_id):
     """The deterministic one-pager before a visit: prescription difference, expected day, carryovers.
 
@@ -20,11 +24,10 @@ def sheet(db, patient_id):
         current, previous = rx_list[0], rx_list[1]
         lines = copying.compare_lines(previous["lines"], current["lines"])
         diff_section = {"items": lines, "state": "ok" if lines else "no_change",
-                        "evidence": [{"prescription_id": current["prescription_id"]},
-                                     {"prescription_id": previous["prescription_id"]}]}
+                        "evidence": [_rx_source(current), _rx_source(previous)]}
     elif len(rx_list) == 1:
         diff_section = {"items": [], "state": "first_only",
-                        "evidence": [{"prescription_id": rx_list[0]["prescription_id"]}]}
+                        "evidence": [_rx_source(rx_list[0])]}
     expected_day = expected.expected_next(db, patient_id)
     carryover = {"items": [], "state": "none", "evidence": []}
     for record in records_reports.of_patient(db, patient_id):
@@ -32,16 +35,19 @@ def sheet(db, patient_id):
             continue
         items = []
         if record["patient_specific"]:
-            items.append({"label": "前回の留意点", "text": record["patient_specific"]})
+            items.append({"label": "前回の留意点", "field": "patient_specific", "text": record["patient_specific"]})
+        if record["points"]:
+            items.append({"label": "今後の留意点", "field": "points", "text": record["points"]})
         if record["leftover"] and not record["leftover_none"]:
             items.append({"label": "前回の残薬", "text": record["leftover"]})
         if record["condition_change"]:
             items.append({"label": "前回の体調の変化", "text": record["condition_change"]})
         carryover = {"items": items, "state": "ok" if items else "empty",
-                     "evidence": [{"record_id": record["record_id"], "visit_id": record["visit_id"]}]}
+                     "evidence": [{key: record[key] for key in
+                                      ("record_id", "visit_id", "visit_date", "start_time", "visit_status", "visit_version", "version")}]}
         break
     return {"patient_id": patient_id,
             "prescription_diff": diff_section,
             "expected_next": expected_day,
             "carryover": carryover,
-            "note": "決まった並べ方の1枚です。推論は使っていません。MCS の変化は訪問前の確認ノートを開いてください"}
+            "note": "訪問の記録は入力した順ではなく、訪問日と時刻の順に確認できます。"}

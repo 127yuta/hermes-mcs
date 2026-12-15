@@ -145,7 +145,7 @@ def _write_lines(db, prescription_id, lines):
                     for position, line in enumerate(lines, 1)])
 
 
-def create_tx(db, values, *, actor):
+def create_tx(db, values, *, actor, expected_source_version=None, expected_patient_version=None):
     """The checked prescription creation inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
@@ -154,10 +154,18 @@ def create_tx(db, values, *, actor):
     require_actor(db, actor)
     copied_from = values.get("copied_from")
     row, lines = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    if expected_patient_version is not None:
+        if type(expected_patient_version) is not int or get(db, "patient", row["patient_id"])["version"] != expected_patient_version:
+            raise Conflict("version_conflict")
+    if copied_from is None and expected_source_version is not None:
+        raise InvalidFields(["copied_from"])
     if copied_from is not None:
         if type(copied_from) is not int:
             raise InvalidFields(["copied_from"])
         origin = prescription(db, copied_from)
+        if expected_source_version is not None and (type(expected_source_version) is not int or
+                                                    origin["version"] != expected_source_version):
+            raise Conflict("version_conflict")
         if origin["patient_id"] != row["patient_id"]:
             # Across patients only a wrong-patient void's re-entry, never a quiet move.
             if origin["voided_at"] is None or origin["void_kind"] != "wrong_patient":
@@ -173,9 +181,10 @@ def create_tx(db, values, *, actor):
     return created
 
 
-def create(db, values, *, actor):
+def create(db, values, *, actor, expected_source_version=None, expected_patient_version=None):
     with transaction(db):
-        return create_tx(db, values, actor=actor)
+        return create_tx(db, values, actor=actor, expected_source_version=expected_source_version,
+                         expected_patient_version=expected_patient_version)
 
 
 def update_tx(db, prescription_id, values, *, expected_version, actor):

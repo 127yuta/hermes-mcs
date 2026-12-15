@@ -1,6 +1,4 @@
 """入院・外泊・短期入所など、訪問を一時的に考え直す期間を患者ごとに記録する。"""
-import hashlib
-import json
 import time
 
 import homecare_records as records
@@ -115,31 +113,29 @@ def end(db, absence_id, ended_on, *, expected_version, actor):
 def _planned(db, row):
     # The first and the last day both belong to the period; an open period takes every later planned visit.
     return db.execute(
-        "SELECT visit_id,version,visit_date FROM visits WHERE patient_id=? AND status='planned' AND visit_date>=? "
+        "SELECT visit_id,version,visit_date,start_time,kind,staff_id FROM visits WHERE patient_id=? AND status='planned' AND visit_date>=? "
         "AND (? IS NULL OR visit_date<=?) ORDER BY visit_date,visit_id",
         (row["patient_id"], row["started_on"], row["ended_on"], row["ended_on"])).fetchall()
 
 
-def _digest(planned):
-    # The previewed visits and their versions: any visit added, cancelled or edited since changes it.
-    pairs = [[visit["visit_id"], visit["version"]] for visit in planned]
-    return hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode()).hexdigest()
+def _cancel_digest(row, planned):
+    return visit_batches.review_digest(planned, scope=["absence", row["absence_id"], row["version"]])
 
 
 def planned_visits(db, absence_id):
-    """What a cancel of one absence would touch now: the number of its planned visits, their first and last day,
-    and the ``digest`` of exactly those visits that the cancel must send back."""
+    """Show every planned visit in the period and bind the preview to the period and visit versions."""
     row = absence(db, absence_id)
     planned = _planned(db, row)
     return {"absence": row, "count": len(planned), "open_ended": row["ended_on"] is None,
             "first_date": planned[0]["visit_date"] if planned else None,
-            "last_date": planned[-1]["visit_date"] if planned else None, "digest": _digest(planned)}
+            "last_date": planned[-1]["visit_date"] if planned else None, "digest": _cancel_digest(row, planned),
+            "visits": [dict(item) for item in planned]}
 
 
 def cancel_visits(db, registry, absence_id, *, expected_digest, actor):
     """Cancel the still-planned visits of one absence that the preview showed, in one transaction and batches of 200.
 
-    ``expected_digest`` is the preview's ``digest``; when the planned visits changed since, nothing is written
+    ``expected_digest`` is the preview's ``digest``; when the period or its planned visits changed, nothing is written
     and ``batch_stale`` asks for a fresh preview."""
     if not isinstance(expected_digest, str) or not expected_digest:
         raise records.InvalidFields(["expected_digest"])
@@ -147,7 +143,7 @@ def cancel_visits(db, registry, absence_id, *, expected_digest, actor):
         records.require_actor(db, actor)
         row = absence(db, absence_id)
         planned = _planned(db, row)
-        if _digest(planned) != expected_digest:
+        if _cancel_digest(row, planned) != expected_digest:
             raise homecare_store.Conflict("batch_stale")
         updated, batch_ids = [], []
         # No request key: each cancel reads the visits planned now, so a repeat finds nothing left to cancel.

@@ -45,6 +45,35 @@ def test_draft_confirm_requires_patient_specific_and_pharmacist(world):
     assert confirmed["status"] == "confirmed"
 
 
+def test_visit_selection_is_unique_and_checks_version_at_each_write(world):
+    db, pharmacist, clerical, pid, visit_id = world
+    visit = homecare_visits.visit(db, visit_id)
+    values = {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の確認"}
+    moved = homecare_visits.update(db, REGISTRY, visit_id, {"start_time": "13:45"},
+                                  expected_version=visit["version"], actor=pharmacist)
+    with pytest.raises(homecare_store.Conflict), homecare_store.transaction(db):
+        records_reports.create_tx(db, values, actor=clerical, expected_visit_version=visit["version"])
+    with homecare_store.transaction(db):
+        rec = records_reports.create_tx(db, values, actor=clerical, expected_visit_version=moved["version"])
+    with pytest.raises(homecare_store.Conflict), homecare_store.transaction(db):
+        records_reports.create_tx(db, values, actor=clerical)
+    with pytest.raises(homecare_store.Conflict), homecare_store.transaction(db):
+        records_reports.update_tx(db, rec["record_id"], values, expected_version=rec["version"],
+                                  expected_visit_version=visit["version"], actor=clerical)
+    with pytest.raises(homecare_store.Conflict), homecare_store.transaction(db):
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=rec["version"],
+                                   expected_visit_version=visit["version"], actor=pharmacist)
+    with homecare_store.transaction(db):
+        saved = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=rec["version"],
+                                           expected_visit_version=moved["version"], actor=pharmacist)
+    with pytest.raises(homecare_store.Conflict), homecare_store.transaction(db):
+        records_reports.correct_tx(db, rec["record_id"], values, expected_version=saved["version"], reason="訂正",
+                                   expected_visit_version=visit["version"], actor=pharmacist)
+    [listed] = records_reports.of_patient(db, pid)
+    assert listed["visit_version"] == moved["version"] and listed["start_time"] == "13:45"
+    assert not records_reports.revisions(db, rec["record_id"])
+
+
 def test_correction_keeps_revision(world):
     db, pharmacist, clerical, pid, visit_id = world
     with homecare_store.transaction(db):

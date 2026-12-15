@@ -44,11 +44,16 @@
   パスワードも入力せずに`manual_required:multi_user_host`で止まる。単一ユーザーのMacで運用する
 - ローカルLLM の推論経路は loopback 固定・proxy 無効
 - クラウド backup は policy で明示した施設所有の S3 互換 endpoint へ、Mac上で暗号化済みの `.mcsb` だけを PUT/HEAD/GET する。平文・患者情報を含む未暗号化メタデータ・復号鍵は送らない。bundleはsymlinkを辿らずregular fileかつpolicy上限以内だけを開き、SigV4、短いtimeout、redirect拒否、proxy非使用で、offsite receipt SHAに束縛し、送信後に size/checksum/Object Lock保持期限と `COMPLIANCE` modeを確認する。`GOVERNANCE` やmode不明は immutable evidence にしない。write-only と read-only の資格情報を分け、`.env`（0600）からだけ読み、ログへ出さない。国内リージョンは policy で明示し、国外リージョンは拒否する（`mcs/ops/backup/cloud_s3.py`）
-- MCS 訪問薬剤管理の常駐モード（`mcs_local_chat.py --tailnet-host <名前>.ts.net --socket <path>`、在宅ケア台帳とアクセスログの置き場所が必須。`mcs setup remote` が設定した Mac だけ常駐サービス `ai.mcs.local-chat` として動く）は所有者だけが使える Unix socket にだけ待ち受け、
+- Tailscale Serveによる転送方式の常駐モード（`mcs_local_chat.py --tailnet-host <名前>.ts.net --socket <path>`、在宅ケア台帳とアクセスログの置き場所が必須。`mcs setup remote` が設定した Mac だけ常駐サービス `ai.mcs.local-chat` として動く）は所有者だけが使える Unix socket にだけ待ち受け、
   `tailscale serve` が tailnet 内の端末へ HTTPS で公開する（Funnel で一般公開しない。TCP の待ち受けと `--port` は使えない）。Tailscale のデーモン（root）からの接続だけを tailnet 経由と認め、
   その要求の `Tailscale-User-Login` が、登録リンク（30分・1回だけ有効）で発行した職員セッションのログインと一致する在籍中の職員にだけ応答する。
   書込みの操作者はこの職員に置き換える。セッションのない端末と未登録のログインには MCS の記録も台帳も返さない（最初の管理者も `mcs setup remote-enroll --first-admin` の登録リンクで登録する）。
   同じ Mac の別プロセスが socket へ直接つないでログイン名を書いても職員として扱わない。`mcs setup remote` は `tailscale` を管理者権限で再実行しない。公開に管理者権限が必要なときは、表示されたコマンドを利用者が実行する
+- 個人用の直接接続（`mcs setup remote --tailnet-https`）は、同じ事業所で本人が所有する端末から公開済みのMCS記録を閲覧し、訪問台帳を編集するための任意の方式。職員セッション、閲覧記録、台帳とコマンドの書込み経路は通常の常駐画面と共通。登録コードによる登録（`api/hc/enroll`）を除き、書込みには、接続ごとの本人アカウントの照合、固定したログインとの一致、職員セッション、Originの一致、CSRFトークンをすべて求める。
+  - 以前の版でこの方式を設定した導入先は、この変更を含む版へ更新して常駐画面が再起動すると、閲覧専用から編集できる画面に変わる。職員がいない台帳に `--me` で登録した本人は最初の管理者で、職員と設定の管理もできるようになる。この方式の設定中は、`--read-only` と、`--tailnet-https` を付けない `--my-devices` を受け付けない。転送方式の `--my-devices` と `--read-only` は閲覧専用のままで、認証とサインアウト以外の書込み、台帳の参照、コマンドへの接続を許可しない。
+  - このMacの端末名、Tailscaleの端末IDと利用者ID、ログイン名をまとめたハッシュを初回に固定する。Tailscale専用アドレスと対応するmacOSのトンネルにだけ8443番で待ち受ける。平文HTTPやLAN向けの待ち受けは設けない。Unix socketは所有者による起動確認だけに使う。
+  - 接続ごとにOSが返す送信元IPとポートで `tailscale whois --json --proto=tcp` を実行し、本人のアカウントと照合する。ほかの端末は現在の端末一覧のIP、端末ID、公開鍵との一致も必須。転送ヘッダー、共有端末、タグ付き端末、不明な接続元を受け入れない。
+  - 同じホスト名のCookieはポートをまたいで送られる。専用の端末名を使い、同居するServe・Funnel設定がある場合は起動しない。TLSのサーバー名、Host、Originを確認する。証明書の取得時は端末名とtailnetのDNS名が公開の証明書台帳に残る。秘密鍵は非公開の一時ファイルを介して読み込み、読み込んだ後にファイルを削除する。
 - Hermes モード（`runtime_mode` 未指定/`hermes`）では、Slack/Discord の対話カード
   addon は Hermes が接続済みの client と interaction だけを使う。Discord SDK は必要な関数内で遅延 import し、独自 Bot・token 取得・
   REST 接続は行わない。`asyncio` の許可は待機・ローカル I/O の thread 移譲・

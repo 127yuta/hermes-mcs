@@ -127,7 +127,21 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
             "input_hash": payload_hash(material), "computed_at": now}
 
 
-def latest(db, close_date=None, *, limit=HISTORY_LIMIT):
+def _history_row(row):
+    item = dict(row)
+    for key, shape in (("counts_json", dict), ("unconfirmed_json", list), ("uncounted_json", list)):
+        if key not in item:
+            continue
+        raw = item.pop(key)
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError, RecursionError):
+            value = None
+        item[key.removesuffix("_json")] = value if isinstance(value, shape) else None
+    return item
+
+
+def latest(db, close_date=None, *, limit=HISTORY_LIMIT, before=None):
     """Latest closing rows, newest version first, at most ``limit``; no post bodies or patient names."""
     if not table_exists(db, "daily_closings"):
         return []
@@ -135,15 +149,31 @@ def latest(db, close_date=None, *, limit=HISTORY_LIMIT):
         rows = db.execute("SELECT * FROM daily_closings ORDER BY close_date DESC,version DESC LIMIT ?",
                           (limit,)).fetchall()
     else:
-        rows = db.execute("SELECT * FROM daily_closings WHERE close_date=? ORDER BY version DESC LIMIT ?",
-                          (close_date, limit)).fetchall()
-    out = []
+        rows = db.execute("SELECT * FROM daily_closings WHERE close_date=? AND (? IS NULL OR version<?) "
+                          "ORDER BY version DESC LIMIT ?", (close_date, before, before, limit)).fetchall()
+    return [_history_row(row) for row in rows]
+
+
+def fortnight(db, through, allowed):
+    """One latest total per calendar day even when a single day has over 100 revisions. No room or post ids."""
+    end = date.fromisoformat(through)
+    start = date.fromordinal(max(1, end.toordinal() - 13)).isoformat()
+    result = {"items": [], "start": start, "end": through, "restricted": allowed is not None}
+    if not table_exists(db, "daily_closings"):
+        return result
+    rows = db.execute("""
+        SELECT close_date,version,at,counts_json,uncounted_json,revisions FROM (
+          SELECT close_date,version,at,counts_json,uncounted_json,
+                 row_number() OVER (PARTITION BY close_date ORDER BY version DESC,closing_id DESC) AS ranked,
+                 count(*) OVER (PARTITION BY close_date) AS revisions
+          FROM daily_closings WHERE close_date>=? AND close_date<=?
+        ) WHERE ranked=1 ORDER BY close_date DESC""", (start, through))
     for row in rows:
-        item = dict(row)
-        for key in ("counts_json", "unconfirmed_json", "uncounted_json"):
-            try:
-                item[key.removesuffix("_json")] = json.loads(item.pop(key))
-            except (TypeError, ValueError, RecursionError):
-                item[key.removesuffix("_json")] = None
-        out.append(item)
-    return out
+        item = _history_row(row)
+        counts = item.get("counts") or {}
+        item["counts"] = {key: n for key in CATEGORIES if type(n := counts.get(key)) is int and n >= 0}
+        uncounted = item.pop("uncounted")
+        item["uncounted_count"] = (sum(1 for pid in uncounted if allowed is None or pid in allowed)
+                                   if uncounted is not None and all(type(pid) is int for pid in uncounted) else None)
+        result["items"].append(item)
+    return result

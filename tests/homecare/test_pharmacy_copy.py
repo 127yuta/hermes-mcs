@@ -4,8 +4,10 @@ import pytest
 import homecare_catalog
 import homecare_records as records
 import homecare_store
+import pharmacy_api
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
+import pharmacy_sources as sources
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -30,6 +32,88 @@ def _rx(db, patient, actor, issued_on="2026-11-20", lines=None, institution="合
     return prescriptions.create(db, {"patient_id": patient, "issued_on": issued_on, "institution": institution,
                                      "lines": lines or [{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "1日3回 朝昼夕食後", "days": 14}]},
                                 actor=actor)
+
+
+def test_copy_review_checks_patient_selected_line_and_comparison_before_recording(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    older = _rx(db, patient, actor, "2026-10-31")
+    rx = _rx(db, patient, actor, lines=[{"drug_name": "合成薬A"}, {"drug_name": "合成薬A", "usage": "夕"}])
+    key = rx["prescription_id"]
+
+    def count():
+        return db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0]
+
+    def review(fmt, position=None):
+        info = pharmacy_api.read(db, "prescription-copy", {"id": str(key), "format": fmt, "position": position})
+        assert "text" not in info and "lines" not in info
+        assert info["version"] == rx["version"] and info["patient"]["patient_id"] == patient
+        return info
+
+    def output(fmt, info, position=None):
+        return pharmacy_api.write(db, "prescription.copy-text", {
+            "id": key, "format": fmt, "position": position, "expected_digest": info["digest"]},
+            actor=actor, registry=REGISTRY)["record"]["text"]
+
+    before = count()
+    single = review("line", "2")
+    with pytest.raises(homecare_store.Conflict):
+        output("line", single, 1)
+    with pytest.raises(homecare_store.Conflict):
+        output("full", single)
+    diff = review("diff")
+    assert diff["previous"]["prescription_id"] == older["prescription_id"]
+    _rx(db, patient, actor, "2026-11-02")
+    with pytest.raises(homecare_store.Conflict):
+        output("diff", diff)
+    assert count() == before
+    assert output("line", single, 2) == "患者名 合成 花子\n合成薬A 夕"
+    records.update(db, "patient", patient, {"name": "合成 変更"}, expected_version=single["patient"]["version"],
+                   actor=actor, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict):
+        output("line", single, 2)
+    fresh = review("line", "2")
+    prescriptions.void(db, key, "duplicate", "", expected_version=rx["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        output("line", fresh, 2)
+    assert count() == before + 1
+    text = output("line", copying.review(db, key, "line", 2), 2)
+    assert text.startswith("患者名 合成 変更\n取消し済み（") and text.endswith("\n合成薬A 夕")
+
+
+def test_draft_rejects_changes_to_reviewed_source_or_recipient(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    target = _patient(db, actor, "合成 花子")
+    rx = _rx(db, patient, actor)
+    original = prescriptions.void(db, rx["prescription_id"], "wrong_patient", "", expected_version=rx["version"], actor=actor)
+    recipient = records.get(db, "patient", target)
+    args = {"values": {"patient_id": target, "issued_on": "2026-11-30", "copied_from": rx["prescription_id"],
+                       "lines": [{"drug_name": "合成薬A"}]},
+            "expected_source_version": original["version"], "expected_patient_version": recipient["version"]}
+    for change in ({"expected_source_version": rx["version"]}, {"expected_patient_version": 0}):
+        with pytest.raises(homecare_store.Conflict):
+            pharmacy_api.write(db, "prescription.create", args | change, actor=actor, registry=REGISTRY)
+    assert not prescriptions.for_patient(db, target)
+    created = pharmacy_api.write(db, "prescription.create", args, actor=actor, registry=REGISTRY)["record"]
+    assert created["patient_id"] == target and created["copied_from"] == rx["prescription_id"]
+
+
+def test_preceding_comparison_follows_one_source_merge_and_checks_a_split(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    prior = _rx(db, patient, actor, "2026-09-15")
+    other = _rx(db, patient, actor, "2026-10-15", institution="合成クリニック")
+    current = _rx(db, patient, actor, "2026-11-15", institution="医療法人合成病院")
+    key = current["prescription_id"]
+    assert copying.review(db, key, "diff")["previous"]["prescription_id"] == other["prescription_id"]
+    merged = sources.merge(db, current["source_id"], prior["source_id"], "表記を確認", expected_version=1, actor=actor)
+    info = copying.review(db, key, "diff")
+    assert info["previous"]["prescription_id"] == prior["prescription_id"]
+    sources.unmerge(db, merged["source_id"], "別の処方元", expected_version=merged["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        copying.copy_text(db, key, "diff", actor=actor, expected_digest=info["digest"])
+    assert copying.review(db, key, "diff")["previous"]["prescription_id"] == other["prescription_id"]
 
 
 def test_the_three_formats_are_fixed_and_repeatable(db):

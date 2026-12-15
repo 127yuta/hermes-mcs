@@ -46,6 +46,8 @@ def test_overdue_planned_visit_is_listed_per_visit(db):
     overdue = [row for row in listed["items"] if row["rule"] == "core.overdue_visit"]
     assert len(overdue) == 1 and overdue[0]["visit_id"] == visit["visit_id"]
     assert overdue[0]["priority"] == "normal" and overdue[0]["due"] == "2020-01-01"
+    assert REGISTRY.visit_kinds["pharmacy.home_visit"] in overdue[0]["detail"]
+    assert "pharmacy.home_visit" not in overdue[0]["detail"]
     # done or cancelled visits no longer count
     visits.update(db, REGISTRY, visit["visit_id"], {"status": "done", "staff_id": actor},
                   expected_version=1, actor=actor)

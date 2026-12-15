@@ -159,13 +159,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         FROM patients p{message_join}{stats_joins}
         WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
-    if allowed is not None:
-        import scope_temp
-        sql += " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
-    register_search_fold(view.db)
-    for term in query.split():
-        sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
-        params.extend((search_fold(term), term))
+    sql += _patient_filter(view.db, scope, query, params)
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
@@ -230,17 +224,25 @@ def _valid_waiting_reply_projects(view, ids, digest, now):
     return valid
 
 
+def _patient_filter(db, scope, query, params):
+    """Apply the same scope and exact folded ID to the list and its waiting counts."""
+    register_search_fold(db)
+    sql = ""
+    if scope is not None:
+        import scope_temp
+        sql = " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(db, scope) + ")"
+    for term in query.split():
+        sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
+        folded = search_fold(term)
+        params.extend((folded, folded))
+    return sql
+
+
 def _waiting_candidate_ids(view, allowed, query):
     """Patient ids the waiting list's scope and search terms keep, without loading their rows."""
     params = []
     sql = "SELECT p.project_id FROM patients p WHERE 1=1"
-    if allowed is not None:
-        import scope_temp
-        sql += " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
-    register_search_fold(view.db)
-    for term in query.split():
-        sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
-        params.extend((search_fold(term), term))
+    sql += _patient_filter(view.db, None if allowed is None else sorted(allowed), query, params)
     return [row[0] for row in view.db.execute(sql, params)]
 
 
@@ -433,6 +435,7 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
             "summary": [{"text": sentence["text"]} for sentence in data.get("summary") or []
                         if isinstance(sentence, dict) and isinstance(sentence.get("text"), str)],
             "as_of": data.get("as_of") if type(data.get("as_of")) in (int, float) else None,
+            "analysis_incomplete": notify_views.analysis_incomplete(data),
             "status": notify_views.context_status_lines(view.db, project, data, now=view.meta["generated_at"]),
             "karte_summary": notify_views.karte_summary_status(view.db, project)}
     if kind not in ("timeline", "search", "thread", "senders", "attachments", "evidence"):
@@ -964,7 +967,9 @@ def source_search(view, allowed, project, query, *, cursor=None):
                 "range_complete": False, "next_cursor": None}
     next_cursor = result["next_cursor"]
     return {"snapshot": view.meta, "state": "searched", "title": result["title"], "head": result["head"],
-            "items": [{key: item[key] for key in ("text", "message_id", "source", "page")}
+            "query_note": result["query_note"],
+            "items": [{key: item[key] for key in ("text", "message_id", "source", "page", "byline",
+                                                 "original_available", "excerpt")}
                       for item in result["items"]],
             # this range's unsearched material by kind, for adding up across 「続きを検索」 ranges
             "skipped": {key: result["skipped"][key] for key in SKIPPED_KEYS},

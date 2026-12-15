@@ -1,4 +1,4 @@
-"""渡す相手ごとの予定表: 患者・家族向けと施設向け（#660）。
+"""渡す相手ごとの予定表: 患者・家族、施設、関係する事業所向け（#660）。
 
 載せる項目は相手ごとの組として固定し、薬の名前・病名・他の事業所の情報は入れない。出したときに
 相手・期間・行の要約（訪問の ID・日・時間帯・取消の別のハッシュ。氏名は入れない）を台帳に残し、
@@ -9,8 +9,11 @@ import time
 
 import homecare_outputs as outputs
 import homecare_records as records
+import homecare_scope
 import homecare_settings
-from homecare_store import transaction
+import homecare_visits as visits
+from homecare_store import Conflict, transaction
+from mcs_util import payload_hash
 
 FIELDS = {
     # 患者・家族向け: 日・時間帯・種類・来る職員（設定）。大きな字の出し方は画面の側。
@@ -54,7 +57,7 @@ def _rows_for_facility(db, registry, facility_id, year_month):
     rows = []
     # 訪問の日にその施設に入居している入居者だけ（#562 の入居の読取り）。他の施設の入居者は載らない。
     for row in db.execute(
-            "SELECT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS resident_name,p.patient_id "
+            "SELECT DISTINCT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS resident_name,p.patient_id "
             "FROM visits v JOIN patients p USING(patient_id) "
             "JOIN patient_residencies r ON r.patient_id=v.patient_id AND r.facility_id=? "
             "AND r.started_on<=v.visit_date AND coalesce(r.ended_on,'9999-12-31')>=v.visit_date "
@@ -80,9 +83,12 @@ def _rows_for_organization(db, registry, organization_id, year_month):
     for row in db.execute(
             "SELECT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS patient_name "
             "FROM visits v JOIN patients p USING(patient_id) "
-            "JOIN patient_organizations l ON l.patient_id=v.patient_id AND l.organization_id=? AND l.ended_on IS NULL "
-            "WHERE v.visit_date>=? AND v.visit_date<=? "
-            "ORDER BY p.name,v.visit_date,v.start_time IS NULL,v.start_time", (organization_id, start, end)):
+            "WHERE v.visit_date>=? AND v.visit_date<=? AND EXISTS ("
+            "SELECT 1 FROM patient_organizations l JOIN organizations o USING(organization_id) "
+            "WHERE l.patient_id=v.patient_id AND l.organization_id=? AND o.active=1 AND l.ended_on IS NULL "
+            "AND l.started_on<=v.visit_date AND l.started_on<=?) "
+            "ORDER BY p.name,v.visit_date,v.start_time IS NULL,v.start_time,v.visit_id",
+            (start, end, organization_id, visits.site_today())):
         rows.append({"visit_id": row["visit_id"], "resident": row["patient_name"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
                      "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
@@ -100,11 +106,53 @@ def rows(db, registry, recipient_type, recipient_id, year_month):
     raise ValueError("bad_request")
 
 
-def issue(db, registry, recipient_type, recipient_id, year_month, *, actor):
-    """Build the rows and record the output with the row summary in one transaction."""
+def recipient(db, recipient_type, recipient_id):
+    """The named counterpart on screen, independent of whether any rows remain this month."""
+    queries = {"patient": "SELECT name,status='active' AS active FROM patients WHERE patient_id=?",
+               "facility": "SELECT name,active FROM facilities WHERE facility_id=?",
+               "organization": "SELECT name,active FROM organizations WHERE organization_id=?"}
+    if recipient_type not in queries:
+        raise ValueError("bad_request")
+    found = db.execute(queries[recipient_type], (recipient_id,)).fetchone()
+    if found is None:
+        raise ValueError("not_found")
+    return dict(found)
+
+
+def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=None, scope="all", actor=None):
+    """Bound the UI confirmation to the exact schedule, recipient and last issue/handover, without saving names."""
+    if scope != "all" and (recipient_type != "patient" or
+                           recipient_id not in homecare_scope.scope_patients(db, scope, actor=actor)):
+        raise Conflict("version_conflict")
+    target = recipient(db, recipient_type, recipient_id)
     built = rows(db, registry, recipient_type, recipient_id, year_month)
+    key = (recipient_type, recipient_id, year_month)
+    issued = db.execute("SELECT output_id,hash,at FROM schedule_output_summaries "
+                        "WHERE recipient_type=? AND recipient_id=? AND month=?", key).fetchone()
+    events = db.execute("SELECT handover_id,method,handed_on,created_at,reverses,hash "
+                        "FROM schedule_handovers WHERE recipient_type=? AND recipient_id=? AND month=? "
+                        "ORDER BY handover_id DESC", key).fetchall()
     digest = _hash(built)
+    reversed_ids = {row["reverses"] for row in events if row["reverses"] is not None}
+    history = [{"id": entry["handover_id"], "method": entry["method"], "date": entry["handed_on"],
+                "at": entry["created_at"], "reversed": entry["handover_id"] in reversed_ids,
+                "same_schedule": entry["hash"] == digest} for entry in events if entry["reverses"] is None]
+    fields = FIELDS[recipient_type]
+    revision = payload_hash([key, scope, target, fields, built, issued["output_id"] if issued else None, history])
+    if expected is not None and revision != expected:
+        raise Conflict("version_conflict")
+    return {"schedule": built, "fields": fields, "recipient": target, "revision": revision,
+            "handovers": history, "issued_at": issued["at"] if issued else None,
+            "issue_changed": bool(issued and issued["hash"] != digest)}
+
+
+def issue(db, registry, recipient_type, recipient_id, year_month, *, actor, expected=None, scope="all"):
+    """Build the rows and record the output with the row summary in one transaction."""
     with transaction(db):
+        checked = preview(db, registry, recipient_type, recipient_id, year_month,
+                          expected=expected, scope=scope, actor=actor)
+        built = checked["schedule"]
+        digest = _hash(built)
         output_id = outputs.record_output(db, actor, f"schedule-{recipient_type}",
                                           {"recipient": recipient_id, "month": year_month}, "print", recipient_type,
                                           len(built))

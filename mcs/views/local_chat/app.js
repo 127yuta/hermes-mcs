@@ -11,15 +11,31 @@ function acquisitionLabel(state) {
   return (typeof hc === "undefined" ? null : hc.vocabulary)?.acquisition_states?.[state] || acquisitionFallback[state] || state;
 }
 const shell = {
-  setMode(mode, view = "") {document.body.dataset.mode = mode; document.body.dataset.view = view;},
-  heading(title, meta = "", chips = [], actions = []) {
+  // Move the same list, search box and view switcher between the directory and the sidebar.
+  placePatients(host = null) {
+    if (!host && !document.body.dataset.directory) return;
+    if (host) document.body.dataset.directory = "true";
+    else delete document.body.dataset.directory;
+    (host || $("sidebar")).append($("patient-browser"));
+  },
+  setMode(mode, view = "") {
+    shell.placePatients();
+    document.body.dataset.mode = mode; document.body.dataset.view = view;
+    $("view-bar").hidden = true;
+    $("view-content").removeAttribute("role");
+    $("view-content").removeAttribute("aria-label");
+  },
+  heading(title, meta = "", chips = [], actions = [], identity = "") {
     $("patient-name").textContent = title; $("patient-meta").textContent = meta;
+    $("patient-id").textContent = identity;
     $("patient-chips").replaceChildren(...chips); $("heading-actions").replaceChildren(...actions);
+    $("page-head").scrollTop = 0; $("page-sub").scrollTop = 0;
   },
   main(...nodes) {
+    shell.placePatients();
     // A screen that takes the main area ends any timeline load still on its way.
     ++state.mainRequest;
-    for (const id of ["older", "timeline", "timeline-status"]) $(id).hidden = true;
+    for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;
     $("panel-view").hidden = false; $("panel-view").replaceChildren(...nodes);
     shell.openList(false);
   },
@@ -30,12 +46,22 @@ const shell = {
     if (open) state.listOpener = document.activeElement;
     document.body.classList.toggle("list-open", open);
     $("patients-toggle").setAttribute("aria-expanded", String(open));
-    $("workspace").inert = open;
+    setModal($("sidebar"), open);
     if (open) $("patient-search").focus();
-    else if ($("sidebar").contains(document.activeElement) || !document.activeElement || document.activeElement === document.body) restoreFocus(state.listOpener, $("patients-toggle"));
+    else if (listSheet?.matches !== false && ($("sidebar").contains(document.activeElement) || !document.activeElement || document.activeElement === document.body)) restoreFocus(state.listOpener, $("patients-toggle"));
   },
 };
-function restoreFocus(opener, fallback) {(opener?.isConnected && !opener.hidden ? opener : fallback)?.focus({preventScroll: true});}
+function restoreFocus(opener, fallback) {
+  const visible = opener?.isConnected && !opener.hidden && (!opener.getClientRects || opener.getClientRects().length);
+  (visible ? opener : fallback)?.focus({preventScroll: true});
+}
+const listSheet = globalThis.matchMedia?.("(max-width: 899px)");
+listSheet?.addEventListener?.("change", () => {
+  if (!listSheet.matches) {
+    if (document.activeElement === $("close-list")) $("patient-search").focus();
+    shell.openList(false);
+  } else if ($("sidebar").contains(document.activeElement)) $("patients-toggle").focus();
+});
 // The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.
 function scroller() {
   const panel = $("timeline-panel"), style = globalThis.getComputedStyle?.(panel);
@@ -52,7 +78,7 @@ async function api(kind, values = {}) {
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。"), {code: data.error});
   if (!data.snapshot) return data;
-  if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error("スナップショットが更新されました。「更新」で読み直してください。");
+  if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
   snapshotNote();
@@ -60,7 +86,7 @@ async function api(kind, values = {}) {
 }
 const errorTexts = {
   cursor_scope_or_generation_changed: "スナップショットが更新されました。「更新」で読み直してください。",
-  bad_search_filter: "検索の条件を読み取れませんでした。語句を変えて検索してください。",
+  bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
   config_unreadable: "設定を読み取れないため表示できません。",
@@ -100,7 +126,12 @@ async function generationProbe() {
 }
 function dirtyInput(input) {
   if (input.type === "checkbox" || input.type === "radio") return input.checked !== input.defaultChecked;
-  if (input.tagName === "select") return [...input.options].some(option => option.selected !== option.defaultSelected);
+  if (input.tagName?.toLowerCase() === "select") {
+    // A single select without a selected attribute initially chooses the first enabled option.
+    const options = [...input.options];
+    const initial = !input.multiple && !options.some(option => option.defaultSelected) && options.find(option => !option.disabled);
+    return options.some(option => option.selected !== (option.defaultSelected || option === initial));
+  }
   return input.value !== input.defaultValue;
 }
 function markSnapshotInput(event) {
@@ -110,49 +141,55 @@ function markSnapshotInput(event) {
 document.addEventListener?.("input", markSnapshotInput, true);
 document.addEventListener?.("change", markSnapshotInput, true);
 function snapshotEditing() {
+  if (document.querySelector?.(".action-review") || (!$("panel-view").hidden && $("panel-view").querySelector(".request-form"))) return true;
   return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
     .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
 }
-async function reloadMcsSnapshotData() {
-  await loadPatients();
-  if (!state.project) return;
-  await Promise.all([loadPatientContext(state.project), loadSideStatus(), loadCounts()]);
-  loadMain();
+// Do not tear down the reader's position, keyboard focus, selection or an open
+// decision. The small generation check can still run without requesting any rows.
+function readingSnapshot() {
+  if (snapshotEditing() || $("detail").classList.contains("open") || document.body.classList.contains("list-open")) return true;
+  if (document.querySelector?.(".round-screen, .context-records[open], .stamp-picker details[open], [data-keep-snapshot]")) return true;
+  if (globalThis.getSelection?.()?.isCollapsed === false) return true;
+  const active = document.activeElement;
+  if (active && active !== $("patient-name") && [$("workspace"), $("sidebar")].some(area => area.contains(active))) return true;
+  const panel = scroller();
+  if (hc.mode !== "patients" || hc.patientView !== "mcs") return panel.scrollTop > 2;
+  if (!state.project || state.query || state.panel || $("message-search").value || $("patients").scrollTop > 2) return true;
+  return panel.scrollHeight - panel.clientHeight - panel.scrollTop > 2;
 }
-async function reloadSnapshotData() {
-  if (typeof hc !== "undefined" && hc.enabled) {
-    if (hc.mode === "today") return showToday();
-    if (hc.mode === "summary" && typeof showSummaries === "function") return showSummaries();
-    if (hc.mode !== "patients" || hc.patientView !== "mcs") return;  // ledger-backed places do not change with the MCS generation
-  }
-  return reloadMcsSnapshotData();
+function pendingSnapshot(latest) {
+  pendingSnapshotGeneration = latest;
+  $("snapshot-update").hidden = !latest;
+  $("refresh-label").hidden = Boolean(latest);
+  $("refresh").title = latest ? "新しい内容があります。更新して読み直す" : "公開済みの内容を読み直す";
+}
+// Use a single generation for the whole screen. Reuse the normal entry point so
+// identity, access checks, and the rows under a heading cannot age independently.
+function usePendingSnapshot() {
+  if (!pendingSnapshotGeneration) return;
+  state.generation = pendingSnapshotGeneration.generation_id;
+  state.snapshotAt = pendingSnapshotGeneration.generated_at;
+  pendingSnapshot(null);
+  snapshotNote();
 }
 async function checkSnapshotGeneration() {
   if (generationCheckBusy || document.hidden || !state.generation) return;
   generationCheckBusy = true;
+  const initial = state.generation, screen = hc.view;
   try {
-    const latest = pendingSnapshotGeneration || await generationProbe();
-    if (!latest || latest.generation_id === state.generation) return;
-    if (snapshotEditing()) {
-      pendingSnapshotGeneration = latest;
-      $("snapshot-update").hidden = false;
-      return;
+    const latest = await generationProbe();
+    if (state.generation !== initial) return;
+    if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
+    pendingSnapshot(latest);
+    if (document.hidden || screen !== hc.view || readingSnapshot()) return;
+    if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
+    else if (hc.mode === "patients" && hc.patientView === "mcs") {
+      await setScreen("patients", {view: "mcs", project: state.project});
     }
-    const previous = state.generation;
-    state.generation = latest.generation_id;
-    try {
-      await reloadSnapshotData();
-      pendingSnapshotGeneration = null;
-      state.snapshotAt = latest.generated_at;
-      $("snapshot-update").hidden = true;
-      snapshotNote();
-    } catch (error) {
-      state.generation = previous;
-      pendingSnapshotGeneration = latest;
-      $("snapshot-update").hidden = false;
-    }
+    // A ledger-backed screen stays put. The next full navigation can take the update.
   } catch {
-    // A probe failure must not replace the open data or create patient reads; the next tick tries again.
+    // A failed probe cannot replace open data. The next tick uses the current ETag.
   } finally {generationCheckBusy = false;}
 }
 const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
@@ -206,7 +243,9 @@ function patientList() {
   let selected = null;
   $("patients").replaceChildren();
   // A remembered patient that is not on the loaded pages still shows, first, so the selection is visible.
-  const open = state.openPatient, rows = open && !state.patientPage.q && !state.patients.some(row => row.project_id === open.project_id) ? [open, ...state.patients] : state.patients;
+  const open = state.openPatient, {q, filter, station} = state.patientPage;
+  const pin = open && state.project === open.project_id && !q && !filter && !station && !state.patients.some(row => row.project_id === state.project);
+  const rows = pin ? [open, ...state.patients] : state.patients;
   for (const patient of rows) {
     const button = el("button", null, "patient" + (patient.project_id === state.project ? " selected" : ""));
     button.setAttribute("aria-current", patient.project_id === state.project ? "page" : "false");
@@ -214,12 +253,17 @@ function patientList() {
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
     const badges = [signalBadge(patient.open_signals), ...replyBadge(patient.replies)].filter(Boolean);
-    label.append(top, el("small", [`ID ${patient.project_id}`, ...placeNames(patient), patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`].filter(Boolean).join(" · ")));
+    label.append(top, el("small", [`MCS ID ${patient.project_id}`, ...placeNames(patient), patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`].filter(Boolean).join(" · ")));
     // The disease and the signal/reply badges share a line, so the name keeps the full width.
     if (patient.disease || badges.length) {const sub = el("span", null, "patient-sub"); sub.append(...badges); if (patient.disease) sub.append(el("small", patient.disease, "patient-disease")); label.append(sub);}
     const count = el("span", patient.message_count, "count"); count.title = `保存済み ${patient.message_count} 件`;
+    count.setAttribute("aria-label", count.title);
     button.append(label, count);
-    button.onclick = () => selectPatient(patient);
+    button.onclick = () => {
+      if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
+      else selectPatient(patient);
+      $("patient-name").focus({preventScroll: true});
+    };
     $("patients").append(button);
     if (patient.project_id === state.project) selected = button;
   }
@@ -242,97 +286,148 @@ function writeHashParams(params) {
   } else if (globalThis.location) globalThis.location.hash = hash;
 }
 function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
-function rememberedId() {const value = hashParams().get("project"); return /^\d+$/.test(value || "") ? Number(value) : null;}
-function mcsScopeParams(values = {}) {
+function rememberedId() {
+  const value = hashParams().get("project"), id = Number(value);
+  return /^\d+$/.test(value || "") && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+function scopeParams(values = {}) {
   if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
     values.scope = hc.scope;
     if (hc.actor != null) values.actor = hc.actor;
   }
   return values;
 }
-async function rememberedPatient() {
-  const id = rememberedId();
-  if (id == null) return null;
-  return state.patients.find(row => row.project_id === id)
-    || (await api("patients", mcsScopeParams({q: String(id)})).catch(() => ({items: []}))).items.find(row => row.project_id === id) || null;
+// A direct link can point beyond a page or a filter. Only an exact match inside the
+// current scope may open it. The lookup never consumes the sidebar's paging cursor.
+async function rememberedPatient(id = rememberedId(), current = () => true) {
+  if (id == null || !scopeAllowsProject(id)) return null;
+  const listed = state.patients.find(row => row.project_id === id);
+  if (listed) return listed;
+  let cursor = null;
+  do {
+    const data = await api("patients", scopeParams({q: String(id), cursor}));
+    if (!current()) return null;
+    const patient = data.items.find(row => row.project_id === id);
+    if (patient) return patient;
+    cursor = data.next_cursor;
+  } while (cursor);
+  return null;
 }
-async function loadPatients(more = false, {deferSelection = false} = {}) {
+function patientUnavailable(title, message, project = null) {
+  shell.heading(title, project == null ? "" : `ID ${project}`);
+  $("panel-view").hidden = true;
+  $("timeline-status").textContent = message;
+  $("timeline-status").hidden = false;
+}
+async function loadPatients(more = false, {project = null, autoSelect = true} = {}) {
   if (!more) {
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
     $("more-patients").hidden = true;
   } else if (!state.patientPage.cursor) return;
+  const nFilters = [state.patientPage.filter, state.patientPage.station, state.patientPage.sort !== "activity"].filter(Boolean).length;
+  $("filter-state").textContent = nFilters ? String(nFilters) : "";
+  $("reset-filters").disabled = !nFilters;
   const request = ++state.patientRequest;
+  const current = () => request === state.patientRequest;
   if (!state.project) loadSideStatus();
-  let data;
+  const params = {...state.patientPage};
+  if (!params.filter) delete params.filter;
+  if (!params.station) delete params.station;
   try {
-    const params = {...state.patientPage};
-    if (!params.filter) delete params.filter;
-    if (!params.station) delete params.station;
-    data = await api("patients", mcsScopeParams(params));
+    const data = await api("patients", scopeParams(params));
+    if (!current()) return;
+    state.patientListError = "";
+    const rows = data.items.filter(row => scopeAllowsProject(row.project_id));
+    state.patients = more ? state.patients.concat(rows) : rows;
+    state.patientPage.cursor = data.next_cursor;
   } catch (error) {
-    if (request !== state.patientRequest) return;
+    if (!current()) return;
     if (more) {fail(error); return;}
     state.patients = [];
     state.patientListError = "患者一覧を取得できませんでした。" + (error.message || "");
-    patientList(); return;
+    // A failed page does not say whether a particular linked record is available.
   }
-  if (request !== state.patientRequest) return;
-  try {
-    state.patientListError = "";
-    const rows = typeof scopeAllowsProject === "function" ? data.items.filter(row => scopeAllowsProject(row.project_id)) : data.items;
-    state.patients = more ? state.patients.concat(rows) : rows;
-    state.patientPage.cursor = data.next_cursor;
-    // A linked navigation draws this page when it selects its patient.
-    if (deferSelection && !state.project) return;
-    patientList();
-    if (!state.project && state.patients.length) {
-      const chosen = await rememberedPatient() || state.patients[0];
-      if (request === state.patientRequest && !state.project) selectPatient(chosen);
+  if (!state.project && !more && project != null) {
+    try {
+      const patient = await rememberedPatient(project, () => current() && !state.project);
+      if (!current() || state.project) return;
+      if (patient) return selectPatient(patient);
+      patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
+    } catch (error) {
+      if (!current() || state.project) return;
+      patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
+      fail(error);
     }
-    if (!state.project && !state.patients.length) {shell.heading("患者タイムライン"); $("timeline-status").textContent = "閲覧範囲に保存済みの患者がいません。";}
-  } catch (error) {if (request === state.patientRequest) fail(error);}
+  } else if (!state.project && !more && autoSelect) {
+    if (state.patients.length) return selectPatient(state.patients[0]);
+    const filtered = params.q || params.filter || params.station;
+    patientUnavailable("患者タイムライン", state.patientListError || (filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。"));
+  }
+  patientList();
 }
+const detailSheet = globalThis.matchMedia?.("(max-width: 1199px)");
+function syncDetail() {
+  const detail = $("detail"), modal = detail.classList.contains("open") && Boolean(detailSheet?.matches);
+  setModal(detail, modal);
+  if (modal && !detail.contains(document.activeElement)) $("close-detail").focus({preventScroll: true});
+}
+detailSheet?.addEventListener?.("change", syncDetail);
 function closeDetail() {
   ++state.detailRequest;
-  // Focus inside the closing detail goes back to whatever opened it.
   const hadFocus = $("detail").contains(document.activeElement);
-  $("detail").classList.remove("open"); $("close-detail").hidden = true; $("detail-content").replaceChildren(el("p", "一覧から項目を選ぶと詳細を確認できます。", "empty"));
+  $("detail").classList.remove("open");
+  syncDetail();
+  $("close-detail").hidden = true;
+  $("detail-replies").hidden = true;
+  $("detail-replies").onclick = null;
+  $("detail-title").textContent = "投稿の詳細";
+  $("detail-position").textContent = "";
+  $("detail-content").replaceChildren();
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
 }
 function openItemPanel(node) {
-  ++state.detailRequest;
-  if (!$("detail").contains(document.activeElement)) state.detailOpener = document.activeElement;
-  $("detail").classList.add("open"); $("close-detail").hidden = false;
+  const detail = $("detail");
+  if (!detail.contains(document.activeElement)) state.detailOpener = document.activeElement;
+  detail.classList.add("open"); $("close-detail").hidden = false;
+  $("detail-replies").hidden = true; $("detail-replies").onclick = null;
   $("detail-content").replaceChildren(node);
+  detail.scrollTop = 0;
+  syncDetail();
   $("close-detail").focus({preventScroll: true});
+  return ++state.detailRequest;
 }
 function selectPatient(patient) {
   shell.openList(false);
-  state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient; state.query = ""; $("message-search").value = ""; $("clear-search").hidden = true;
-  const meta = [`ID ${patient.project_id}`, ...placeNames(patient), patient.disease, `保存済み ${patient.message_count} 件`,
+  $("view-bar").hidden = false;
+  state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
+  clearPostSearch();
+  const meta = [...placeNames(patient), patient.disease, `保存済み ${patient.message_count} 件`,
     patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`, patient.last_complete_fetch != null && `最終取得 ${postTime(patient.last_complete_fetch)}`];
   state.countBox = el("span", null, "count-chips");
   const actions = [];
-  if (typeof hc !== "undefined" && hc.resident && hc.user) {
-    const requestsButton = el("button", "依頼", "chip chip-link");
+  if (opsAvailable()) {
+    const requestsButton = el("button", "依頼一覧", "chip chip-link");
     requestsButton.type = "button";
-    requestsButton.onclick = () => openRequestsPanel(patient.project_id);
+    requestsButton.onclick = () => showView(requestsTab);
     actions.push(requestsButton);
   }
-  shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions);
+  shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, `MCS ID ${patient.project_id}`);
   const hash = hashParams();
   hash.set("project", String(patient.project_id));
   writeHashParams(hash);
   state.panelPage = 0; closeDetail(); patientList(); loadPatientContext(patient.project_id); loadSideStatus(); loadCounts(); loadMain();
   state.onSelect?.(patient.project_id);
 }
+function fetchStateLabel(state) {
+  const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
+  return labels[state] || "取得状況を要確認";
+}
 function fetchChips(patient) {
   // Only an incomplete fetch is called out; a complete fetch with the history end on record shows nothing.
-  const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
   const imports = {capturing: ["初回取込中", "info"], held: ["初回取込 保留", "warn"], unknown: ["初回取込 状態不明", "warn"]};
   const chips = [];
   if (patient.fetch_state !== "complete") {
-    const label = labels[patient.fetch_state] || "取得状況を要確認", reason = patient.fetch_reason_label;
+    const label = fetchStateLabel(patient.fetch_state), reason = patient.fetch_reason_label;
     chips.push(chip(reason && reason !== label ? `${label}（${reason}）` : label, "warn"));
   }
   if (patient.history_floor !== -1) chips.push(chip("履歴全体の取得は未確認", "warn"));
@@ -348,15 +443,24 @@ function externalLink(url, text, cls) {
   return link;
 }
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link"); return link ? [link] : [];};
+// The patient background and counts can arrive after the first timeline. Keep the latest
+// post in view only if the reader is still at the end, never while reading older posts.
+function replacePatientInfo(target, ...nodes) {
+  const panel = scroller();
+  const atEnd = !state.panel && !state.query && $("timeline").lastElementChild &&
+    panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2;
+  target.replaceChildren(...nodes);
+  if (atEnd) panel.scrollTop = panel.scrollHeight;
+}
 async function loadCounts() {
   // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
   const request = ++state.countRequest, project = state.project, box = state.countBox;
   const current = () => request === state.countRequest && project === state.project && box.isConnected;
   try {
     const data = await api("counts", {project});
-    if (current()) box.replaceChildren(...countChips(data));
+    if (current()) replacePatientInfo(box, ...countChips(data));
   } catch {
-    if (current()) box.replaceChildren(countChip(`未解消シグナル ${acquisitionLabel("fetch_failed")}`, "muted", "signals"), countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies"));
+    if (current()) replacePatientInfo(box, countChip(`未解消シグナル ${acquisitionLabel("fetch_failed")}`, "muted", "signals"), countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies"));
   }
 }
 function countChip(text, tone, view) {
@@ -377,10 +481,34 @@ function countChips({open_signals: signals = {}, replies = {}}) {
   const open = replyBreakdown(replies);
   if (replies.state === "observed" && replies.requests != null) reply = countChip(`${followupKindLabel("request")} ${replies.requests}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
   else if (replies.state === "partial" && replies.requests != null) {
-    reply = countChip(`${followupKindLabel("request")} ${replies.requests}以上・${acquisitionLabel("pending")}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
+    const seen = replies.requests ? `${replies.requests}以上・` : "";
+    reply = countChip(`${followupKindLabel("request")} ${seen}${acquisitionLabel("pending")}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
     reply.title = "解析未完了の投稿あり。数は解析済みの範囲です。";
   } else reply = countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies");
   return [signal, reply];
+}
+// An incomplete sentence can conceal the negation or the person it refers to.
+// Keep short entries intact. For longer ones offer the dated record with its source.
+function contextPreview(group) {
+  const item = group.items[0], subject = subjectLabels[item.subject] || "対象未確認";
+  const content = item.text || item.evidence || "";
+  const short = content && Array.from(content).length <= 24 && !content.includes("\n");
+  const text = el("span", `${subject}　${short ? content : "記録を開く"}`, "context-text");
+  if (!short) text.classList.add("context-full");
+  const label = el("span", null, "context-label");
+  label.append(el("b", group.label), el("small", item.posted_at_ts == null ? "日付未取得" : shortDate(item.posted_at_ts), "context-date"));
+  const entry = el("button", null, "context-brief");
+  entry.type = "button";
+  entry.append(label, text);
+  if (item.scope_note) entry.append(el("small", item.scope_note, "context-scope"));
+  return entry;
+}
+function contextState(data) {
+  const karte = data.karte_summary;
+  const info = karte?.failed_at != null ? "最新の取得に失敗" : karteStates()[karte?.state] || "状態未確認";
+  const items = [`連携サマリー　${info}`, data.as_of == null ? "反映時点不明" : `反映 ${postTime(data.as_of)}`];
+  if (data.analysis_incomplete) items.push("解析未完了");
+  return items.join(" · ");
 }
 async function loadPatientContext(project) {
   const request = ++state.contextRequest, panel = $("patient-context");
@@ -389,22 +517,35 @@ async function loadPatientContext(project) {
     const data = await api("context", {project});
     if (request !== state.contextRequest || project !== state.project) return;
     const groups = data.sections.filter(group => group.items.length);
-    panel.replaceChildren(el("h2", "患者コンテキスト"));
     const preview = el("div", null, "context-preview"), details = el("details", null, "context-records"), sections = new Map();
     if (!groups.length) preview.append(el("p", "表示できる患者コンテキストはまだ保存されていません。", "context-empty"));
     for (const group of groups.slice(0, 4)) {
-      // Each item opens the full record below (keyboard and touch, not only the tooltip).
-      const item = group.items[0], entry = el("button", null, "context-brief"), label = el("span", null, "context-label");
-      entry.type = "button";
-      entry.onclick = () => {details.open = true; const target = sections.get(group); target.scrollIntoView({block: "nearest"}); target.focus({preventScroll: true});};
-      const text = `${subjectLabels[item.subject] || "対象未確認"}: ${item.text || item.evidence || ""}`, line = el("span", text, "context-text");
-      line.title = text; label.append(el("b", group.label), el("small", item.posted_at_ts == null ? "日付未取得" : shortDate(item.posted_at_ts), "context-date"));
-      entry.append(label, line);
-      if (item.scope_note) entry.append(el("small", item.scope_note, "context-scope"));
+      const entry = contextPreview(group);
+      entry.onclick = () => openAt(sections.get(group), entry);
       preview.append(entry);
     }
     const total = groups.reduce((count, group) => count + group.items.length, 0);
-    details.append(el("summary", total ? `背景・根拠をすべて表示 · ${total}件` : "連携サマリーと取得状況を表示"));
+    const summary = el("summary", total ? `背景・根拠をすべて表示 · ${total}件` : "連携サマリーと取得状況を表示");
+    details.append(summary);
+    let opener = summary;
+    function openAt(target, button) {
+      details.open = true;
+      opener = button;
+      target.scrollIntoView({block: "start"});
+      target.focus({preventScroll: true});
+    }
+    const collapse = () => {
+      details.open = false;
+      opener.focus({preventScroll: true});
+      opener.scrollIntoView({block: "nearest"});
+    };
+    summary.onclick = () => {opener = summary;};
+    details.onkeydown = event => {
+      if (event.key === "Escape" && !event.isComposing && details.open) {
+        event.preventDefault();
+        collapse();
+      }
+    };
     // The expansion starts with the MCS 連携サマリー, the context summary and how complete the reading is.
     const overview = el("section", null, "context-overview"); overview.tabIndex = -1;
     overview.append(karteCard(data.karte_summary));
@@ -420,14 +561,16 @@ async function loadPatientContext(project) {
       }
       details.append(section);
     }
-    // One line saying how complete the reading is; it opens the overview above for the full text.
-    const line = [data.karte_summary?.line, data.as_of == null ? "反映時点は記録されていません" : null, ...(data.status || [])].filter(Boolean).join(" · ");
-    const completeness = el("button", line, "context-completeness");
-    completeness.type = "button"; completeness.title = line;
-    completeness.onclick = () => {details.open = true; overview.scrollIntoView({block: "nearest"}); overview.focus({preventScroll: true});};
-    panel.append(preview, details, completeness);
+    const close = el("button", "背景を閉じる", "text-button");
+    close.type = "button"; close.onclick = collapse;
+    details.append(close);
+    const completeness = el("button", contextState(data), "context-completeness");
+    completeness.type = "button";
+    completeness.append(el("span", "取得状況を見る", "context-more"));
+    completeness.onclick = () => openAt(overview, completeness);
+    replacePatientInfo(panel, el("h2", "患者コンテキスト"), preview, details, completeness);
   } catch (error) {
-    if (request === state.contextRequest && project === state.project) panel.replaceChildren(el("h2", "患者コンテキスト"), el("p", "背景情報を取得できませんでした。「更新」で読み直してください。", "context-empty"));
+    if (request === state.contextRequest && project === state.project) replacePatientInfo(panel, el("h2", "患者コンテキスト"), readProblem("背景情報を取得できませんでした。", error, () => loadPatientContext(project)));
   }
 }
 const karteStates = () => ({not_fetched: acquisitionLabel("not_fetched"), unknown: "未確認", failed: acquisitionLabel("fetch_failed"), empty: "空（MCS に記載がありません）", present: "あり"});
@@ -447,26 +590,34 @@ function karteCard(karte) {
     : karte.comment || karte.state === "empty" ? "前回取得した内容を表示しています。" : ""), "state-note"));
   return box;
 }
-function post(row, detailed = false) {
+function post(row, detailed = false, room = null) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
-  article.append(el("span", Array.from(name)[0], "avatar"));
+  const avatar = el("span", Array.from(name)[0], "avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  article.append(avatar);
   const content = el("div", null, "post-content"), heading = el("div", null, "post-heading");
   heading.append(el("span", row.sender_self ? `${name}（自分）` : name, "sender"));
   if (row.profession || row.organization) heading.append(el("span", [row.profession, row.organization].filter(Boolean).join(" · "), "post-role"));
   heading.append(el("time", postTime(row.posted_at_ts), "timestamp"));
-  // Urgency stays on the first line of the post; its reasons are in the detail.
-  const marks = [...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency)];
+  const reasons = !detailed && row.urgency?.label ? el("div", null, "urgency-reasons") : null;
+  if (reasons) {reasons.hidden = true; reasons.append(...urgencyDetail(row.urgency));}
+  const marks = [...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency, reasons)];
   if (marks.length) {const box = el("span", null, "post-marks"); box.append(...marks); heading.append(box);}
   const body = postBody(row);
-  content.append(heading, body);
+  content.append(heading);
+  if (reasons) content.append(reasons);
+  content.append(body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
   if (row.summary_lines?.length) content.append(postSummary(row, body, detailed));
   // One footer row: the actions on the post, then its record states as chips (shown in the detail too).
   const footer = el("div", null, "post-footer");
   if (!detailed) {
     const button = el("button", `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`, "reply-link");
-    button.onclick = () => openDetail(row);
+    button.type = "button";
+    button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
+    button.setAttribute("aria-controls", "detail");
+    button.onclick = () => room ? openLinkedMessage(room.project_id, row.message_id) : openDetail(row);
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) footer.append(files);
@@ -484,15 +635,13 @@ function post(row, detailed = false) {
   for (const item of confirmationChips(row)) footer.append(item);
   if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
-  const stampBox = localStampControls(row);
-  if (stampBox) footer.append(stampBox);
-  const requestButton = requestCreateButton(row);
-  if (requestButton) footer.append(requestButton);
   if (!row.body_complete && row.body_state !== "deleted") footer.append(chip("本文は一部未取得です", "warn"));
   if (row.reply_count > row.stored_replies) footer.append(chip("未取得の返信があります", "warn"));
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
+  const stamp = localStampControls(row, room), request = requestCreateButton(row);
+  if (stamp || request) content.append(el("div", null, "post-commands", stamp, request));
   if (detailed && row.stamps) content.append(...stampDetail(row.stamps));
   article.append(content); return article;
 }
@@ -521,12 +670,20 @@ function confirmationChips(row) {
     return chip(`${labels[kind]}: ${confirmationActor(record.actor_ref)}（${postTime(record.at)}）`, kind === "assigned" ? "info" : "muted");
   });
 }
-function urgencyChips(urgency) {
+function urgencyChips(urgency, reasons = null) {
   if (!urgency) return [];
   const chips = [];
   if (urgency.label) {
-    const mark = chip(`${urgency.label}${urgency.qc_note || ""}`, "urgent");
-    mark.title = urgency.reasons?.length ? `根拠: ${urgency.reasons.join(" / ")}` : "根拠は投稿の詳細にあります";
+    const label = `${urgency.label}${urgency.qc_note || ""}`;
+    const mark = reasons ? el("button", `${label}　根拠`, "chip chip-urgent") : chip(label, "urgent");
+    if (reasons) {
+      mark.type = "button";
+      mark.setAttribute("aria-expanded", "false");
+      mark.onclick = () => {
+        reasons.hidden = !reasons.hidden;
+        mark.setAttribute("aria-expanded", String(!reasons.hidden));
+      };
+    }
     chips.push(mark);
   }
   if (urgency.review_label) chips.push(chip(urgency.review_label, "warn"));
@@ -535,7 +692,7 @@ function urgencyChips(urgency) {
 function urgencyDetail(urgency) {
   const lines = [];
   if (urgency.reasons?.length) lines.push(el("p", `緊急度の根拠: ${urgency.reasons.map(reason => `「${reason}」`).join(" ")}`, "post-note"));
-  else if (urgency.level) lines.push(el("p", "緊急度の根拠の記載は記録されていません。", "post-note"));
+  else if (urgency.level || urgency.label) lines.push(el("p", "緊急度の根拠の記載は記録されていません。", "post-note"));
   return lines;
 }
 function lastReplyChip(reply) {
@@ -658,34 +815,67 @@ function physicianChip(viewed, detailed) {
   return chip(`医師 見ました 確認できません${detailed && reason ? `（${reason}）` : ""}`, "muted");
 }
 function chronological(rows) {return rows.slice().sort((a,b) => (a.posted_at_ts ?? -Infinity) - (b.posted_at_ts ?? -Infinity) || a.message_id - b.message_id);}
+function focusTimelinePost(article) {
+  if (!article) return;
+  article.tabIndex = -1;
+  article.focus({preventScroll: true});
+  article.scrollIntoView({block: "nearest"});
+}
 async function loadTimeline(more = false) {
   if (!state.project) return;
-  const request = ++state.mainRequest;
-  $("error").hidden = true; $("older").disabled = true;
-  if (!more) {state.cursor = null; $("timeline").replaceChildren(); $("timeline-status").textContent = "投稿を読込中…"; $("timeline-status").hidden = false; $("older").hidden = true;}
+  const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
+  const tools = $("timeline-tools"), older = $("older");
+  const moveFocus = more && document.activeElement === older;
+  $("error").hidden = true;
+  older.disabled = true;
+  status.hidden = more;
+  status.textContent = more ? "" : "投稿を読込中…";
+  if (!more) {
+    state.cursor = null;
+    timeline.replaceChildren();
+    tools.hidden = true;
+  }
   try {
     const data = await api("timeline", {project: state.project, cursor: more ? state.cursor : null});
     if (request !== state.mainRequest) return;
-    state.cursor = data.next_cursor;
-    const fragment = document.createDocumentFragment(); let lastDay = null;
+    const fragment = document.createDocumentFragment();
+    let lastDay = null, lastAdded;
     for (const row of chronological(data.items)) {
       const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
-      if (day !== lastDay) {fragment.append(el("div", day, "date-divider")); lastDay = day;}
-      fragment.append(post(row));
+      if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
+      lastAdded = post(row);
+      fragment.append(lastAdded);
     }
-    const panel = scroller(), height = panel.scrollHeight;
+    const panel = scroller(), previous = more && timeline.querySelector(".post");
+    const top = previous && previous.getBoundingClientRect?.().top;
+    state.cursor = data.next_cursor;
     if (more) {
-      const first = $("timeline").firstElementChild;
+      const first = timeline.firstElementChild;
       if (first?.className === "date-divider" && first.textContent === lastDay) first.remove();
-      $("timeline").prepend(fragment); panel.scrollTop += panel.scrollHeight - height;
+      timeline.prepend(fragment);
+    } else timeline.replaceChildren(fragment);
+    const empty = !timeline.children.length;
+    status.hidden = !empty;
+    status.textContent = empty ? "保存済みの投稿はありません。" : "";
+    tools.hidden = empty || (!state.cursor && !more && data.items.length < 2);
+    older.hidden = !state.cursor;
+    older.disabled = false;
+    if (!more) panel.scrollTop = panel.scrollHeight;
+    else {
+      if (top != null) panel.scrollTop += previous.getBoundingClientRect().top - top;
+      // Do not steal focus if the reader moved elsewhere during a slow request.
+      if (moveFocus && (document.activeElement === older || document.activeElement === document.body)) {
+        if (lastAdded) focusTimelinePost(lastAdded);
+        else (older.hidden ? $("jump-latest") : older).focus();
+      }
     }
-    else {$("timeline").replaceChildren(fragment); panel.scrollTop = panel.scrollHeight;}
-    $("older").hidden = !state.cursor;
-    const empty = !$("timeline").children.length;
-    $("timeline-status").hidden = !empty;
-    $("timeline-status").textContent = empty ? "保存済みの投稿はありません。" : "";
-  } catch (error) {if (request === state.mainRequest) {fail(error); $("timeline-status").hidden = true;}}
-  finally {if (request === state.mainRequest) $("older").disabled = false;}
+  } catch (error) {
+    if (request !== state.mainRequest) return;
+    status.hidden = false;
+    status.replaceChildren(readProblem(more ? "以前の投稿を取得できませんでした。" : "投稿を取得できませんでした。", error, more ? null : () => loadTimeline()));
+    if (!more) showPanelStart();
+    else if (moveFocus && document.activeElement === document.body) {older.disabled = false; older.focus();}
+  } finally {if (request === state.mainRequest) older.disabled = false;}
 }
 function section(title) {const node = el("section", null, "detail-section"); node.append(el("h3", title)); return node;}
 function contextSection(row) {
@@ -709,73 +899,185 @@ function contextSection(row) {
   if (!row.patient_context?.length) context.append(el("p", "表示できる構造化記録はまだありません。"));
   return context;
 }
-async function openDetail(row) {
-  const request = ++state.detailRequest, project = state.project;
-  const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
-  if (!$("detail").contains(document.activeElement)) state.detailOpener = document.activeElement;
-  $("detail").classList.add("open"); $("close-detail").hidden = false; $("detail-content").replaceChildren(el("p", "詳細を読込中…", "empty"));
-  $("close-detail").focus({preventScroll: true});
-  try {
-    const [source, replies] = await Promise.all([api("evidence", {project, message: root}), api("thread", {project, message: root})]);
+// A request belongs to one open detail. Within it, the attachment selection has its own lifetime.
+function detailTools(row, request, info, selected) {
+  const reply = Boolean(row.parent_id), label = `${reply ? "返信" : "投稿"} ${row.message_id}`;
+  const tools = el("div", null, "message-tools"), actions = el("div", null, "message-actions");
+  const files = el("button", "添付・記録の状態", "text-button"), meds = el("button", reply ? "この返信の薬剤" : "この投稿の薬剤を表示", "text-button");
+  files.type = meds.type = "button";
+  files.setAttribute("aria-label", `添付・記録の状態（${label}）`);
+  files.setAttribute("aria-expanded", "false");
+  files.setAttribute("aria-controls", "message-info");
+  meds.setAttribute("aria-label", `${meds.textContent}（${label}）`);
+  const medsBody = el("div", null, "message-meds");
+  meds.onclick = () => showMeds(medsBody, row.message_id, request);
+  actions.append(files, meds);
+  tools.append(actions, medsBody);
+  files.onclick = () => {
     if (request !== state.detailRequest) return;
-    const original = section("元の投稿"); original.append(post(source.message, true));
-    if (row.parent_id && row.parent_available === false) original.prepend(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
-    const flags = section("記録の状態");
-    if (source.message.flags) flags.append(...flagLines(source.message.flags));
-    else for (const text of source.message.metadata_flags || []) flags.append(el("p", text));
-    const context = contextSection(source.message);
-    const meds = section("薬剤"), medsBody = el("div");
-    // Each post has its own medication view: the original, the selected reply and every listed reply.
-    const medsFor = (messageId, label) => {const button = el("button", label, "text-button"); button.onclick = () => {showMeds(medsBody, messageId, request); medsBody.scrollIntoView({block: "nearest"});}; return button;};
-    meds.append(medsFor(root, row.message_id === root ? "この投稿の薬剤を表示" : "元の投稿の薬剤を表示"));
-    if (row.message_id !== root) meds.append(" ", medsFor(row.message_id, "選択した返信の薬剤を表示"));
-    meds.append(medsBody);
-    const thread = section("返信"), older = el("button", "以前の返信を表示", "load-more"), list = el("div");
-    let cursor = replies.next_cursor;
-    const appendReplies = (data, prepend) => {const fragment = document.createDocumentFragment(); for (const reply of chronological(data.items)) {fragment.append(post(reply, true)); const files = el("button", "添付・記録の状態", "text-button"); files.onclick = () => showMessageInfo(reply, request); fragment.append(files, medsFor(reply.message_id, "この返信の薬剤"));} prepend ? list.prepend(fragment) : list.append(fragment);};
-    appendReplies(replies, false);
-    older.hidden = !cursor;
-    older.onclick = async () => {older.disabled = true; try {const page = await api("thread", {project, message: root, cursor}); if (request !== state.detailRequest) return; appendReplies(page, true); cursor = page.next_cursor; older.hidden = !cursor;} catch(error) {if (request === state.detailRequest) fail(error);} finally {older.disabled = false;}};
-    thread.append(older, list);
-    if (!replies.items.length) thread.append(el("p", "保存済みの返信はありません。"));
-    if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
-    const info = el("div"); info.id = "message-info";
-    $("detail-content").replaceChildren(original, flags, context, meds, thread, info);
-    await showMessageInfo(row, request, row.message_id !== root);
-  } catch (error) {if (request === state.detailRequest) {$("detail-content").replaceChildren(el("p", "詳細を取得できませんでした。", "empty")); fail(error);}}
+    const collapse = info.opener === files && !info.hidden;
+    info.opener?.setAttribute("aria-expanded", "false");
+    info.opener = files;
+    info.hidden = collapse;
+    if (collapse) {info.replaceChildren(); detailPosition(info.initialRow); return;}
+    files.setAttribute("aria-expanded", "true");
+    tools.append(info);
+    return showMessageInfo(row, request);
+  };
+  if (selected) {
+    files.setAttribute("aria-expanded", "true");
+    info.opener = files;
+    tools.append(info);
+  }
+  return tools;
+}
+function detailReply(row, request, info, selected) {
+  const box = el("div", null, "thread-reply");
+  box.append(el("h4", `${selected ? "選択した返信" : "返信"} ${row.message_id}`), post(row, true), detailTools(row, request, info, selected));
+  if (selected) {box.dataset.selected = "true"; box.tabIndex = -1;}
+  return box;
+}
+// The room and the round read the same paged, newest-first thread.
+// A selected reply is shown exactly once even when it lives on an older page.
+function replySection({source, project, current, render, selected = null, selectedId = null, ready = null}) {
+  const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
+  const list = el("div", null, "thread-list");
+  const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
+  if (selected) thread.append(selected);
+  older.type = "button"; older.hidden = true;
+  thread.append(older, feedback, list);
+  if (source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  const readReplies = async (cursor = null) => {
+    if (!current() || older.disabled) return;
+    older.disabled = true;
+    ready?.(false);
+    feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+    try {
+      const page = await api("thread", {project, message: source.message_id, cursor});
+      if (!current()) return;
+      const fragment = document.createDocumentFragment();
+      let first;
+      for (const reply of chronological(page.items)) {
+        if (reply.project_id !== project || reply.parent_id !== source.message_id) throw new Error("item_not_found");
+        if (reply.message_id === selectedId) continue;
+        const entry = render(reply);
+        first ||= entry;
+        fragment.append(entry);
+      }
+      list.prepend(fragment);
+      feedback.replaceChildren();
+      older.hidden = !page.next_cursor;
+      older.onclick = () => readReplies(page.next_cursor);
+      if (!list.children.length && !selected && !page.next_cursor) {
+        feedback.append(el("p", selectedId ? "ほかに保存済みの返信はありません。" : "保存済みの返信はありません。"));
+      }
+      if (cursor && (document.activeElement === document.body || document.activeElement === older)) {
+        const target = first || thread;
+        target.tabIndex = -1;
+        target.focus();
+      }
+      ready?.(true);
+    } catch (error) {
+      if (!current()) return;
+      older.hidden = true;
+      feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+    } finally {older.disabled = false;}
+  };
+  return {thread, readReplies};
+}
+async function openDetail(row, {fromEvidence = false} = {}) {
+  const project = state.project;
+  if (row.project_id != null && row.project_id !== project) return;
+  $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
+  detailPosition(row);
+  const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty"));
+  const current = () => request === state.detailRequest && project === state.project;
+  const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
+  const orphan = row.parent_id && row.parent_available === false;
+  const content = $("detail-content");
+  try {
+    const source = fromEvidence && root === row.message_id ? row : (await api("evidence", {project, message: root})).message;
+    if (!current()) return;
+    const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
+    if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
+    const info = el("div"); info.id = "message-info"; info.initialRow = row;
+    original.append(post(source, true), detailTools(source, request, info, root === row.message_id));
+    const selected = row.message_id !== root ? detailReply(row, request, info, true) : null;
+    const {thread, readReplies} = replySection({source, project, current, selected, selectedId: selected ? row.message_id : null,
+      render: reply => detailReply(reply, request, info, false)});
+    content.replaceChildren(original, thread);
+    const jump = $("detail-replies");
+    jump.hidden = false;
+    jump.onclick = () => {
+      const target = selected || thread;
+      target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "start"});
+    };
+    if (selected) selected.scrollIntoView({block: "nearest"});
+    await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request)]);
+  } catch (error) {
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row)));
+  }
+}
+function detailPosition(row) {
+  const id = state.project && `MCS ID ${state.project}`;
+  const entry = row.parent_id ? `返信 ${row.message_id}` : `投稿 ${row.message_id}`;
+  $("detail-position").textContent = [id, entry].filter(Boolean).join(" · ");
 }
 async function showMessageInfo(row, request, withContext = true) {
-  try {
-    const [data, source] = await Promise.all([
-      api("attachments", {project: state.project, message: row.message_id}),
-      api("evidence", {project: state.project, message: row.message_id})
-    ]);
-    if (request !== state.detailRequest) return;
-    const files = section(`添付 · 投稿 ${row.message_id}`);
-    const appendFiles = items => {for (const file of items) files.append(attachmentEntry(file));};
-    appendFiles(data.items);
-    let cursor = data.next_cursor;
-    const more = el("button", "添付をさらに表示", "text-button"); more.hidden = !cursor;
-    more.onclick = async () => {more.disabled = true; try {const page = await api("attachments", {project: row.project_id, message: row.message_id, cursor}); if (request !== state.detailRequest || !files.isConnected) return; appendFiles(page.items); cursor = page.next_cursor; more.hidden = !cursor;} catch(error) {fail(error);} finally {more.disabled = false;}};
-    files.append(more);
-    if (!data.items.length) files.append(el("p", "保存済みの添付はありません。"));
-    if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
-    if (row.parent_id) {files.append(el("h3", "この返信の状態")); for (const text of row.metadata_flags || []) files.append(el("p", text));}
-    const replyMeds = [];
-    if (row.parent_id) {
-      const meds = section("この返信の薬剤"), body = el("div"), button = el("button", "この返信の薬剤を表示", "text-button");
-      button.onclick = () => showMeds(body, row.message_id, request);
-      meds.append(button, body); replyMeds.push(meds);
+  const info = $("message-info"), project = state.project;
+  if (!info || request !== state.detailRequest || (row.project_id != null && project != null && project !== row.project_id)) return;
+  const token = info.infoToken = (info.infoToken || 0) + 1;
+  const current = () => request === state.detailRequest && project === state.project && token === info.infoToken && !info.hidden;
+  const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
+  detailPosition(row);
+  const files = section(`添付 · ${label}`), flags = section(row.parent_id ? "この返信の状態" : "記録の状態");
+  const list = el("div"), feedback = el("div"), more = el("button", "添付をさらに表示", "text-button");
+  more.type = "button"; more.hidden = true;
+  files.append(list, more, feedback);
+  if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
+  if (row.flags) flags.append(...flagLines(row.flags));
+  else for (const text of row.metadata_flags || []) flags.append(el("p", text));
+  info.replaceChildren(files);
+  if (flags.children.length > 1) info.append(flags);
+  const readFiles = async (cursor = null) => {
+    if (!current()) return;
+    more.disabled = true;
+    feedback.replaceChildren(el("p", "添付を読み込んでいます…", "side-note"));
+    try {
+      const page = await api("attachments", {project, message: row.message_id, cursor});
+      if (!current()) return;
+      for (const file of page.items) list.append(attachmentEntry(file));
+      feedback.replaceChildren();
+      more.hidden = !page.next_cursor;
+      more.onclick = () => readFiles(page.next_cursor);
+      if (!list.children.length && !page.next_cursor) feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+    } catch (error) {
+      if (!current()) return;
+      more.hidden = true;
+      feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
+    } finally {more.disabled = false;}
+  };
+  // The timeline, thread and evidence normally include the same scoped context.
+  const readContext = async () => {
+    if (!withContext) return;
+    if (Array.isArray(row.patient_context)) {info.append(contextSection(row)); return;}
+    const target = el("div"); info.append(target);
+    try {
+      const data = await api("evidence", {project, message: row.message_id});
+      if (current()) target.append(contextSection(data.message));
+    } catch (error) {
+      if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
-    $("message-info").replaceChildren(files, ...replyMeds, ...(withContext ? [contextSection(source.message)] : []));
-  } catch (error) {if (request === state.detailRequest) fail(error);}
+  };
+  await Promise.all([readFiles(), readContext()]);
 }
 const fileStates = () => ({downloaded: "取得済み", pending: acquisitionLabel("not_fetched"), failed: acquisitionLabel("fetch_failed"), pruned: "原本保持期間終了"});
 const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れる文字がありませんでした）", unprocessed: "未作成", failed: "作成に失敗", unsupported: "対応していない形式のため作成していません", unavailable: "原本を取得できていないため作成できません", rejected_by_policy: "表の読み取りが不確かなため除外しました", original_pruned: "原本の保持期間が過ぎたため作成できません"};
 const fileErrors = {download_failed: "ダウンロードに失敗", download_too_large: "サイズの上限を超えています", download_empty: "空のファイルでした", disk_full: "保存領域が不足しています", url_not_allowed: "許可されていない取得先です", deadline_exceeded: "時間内に終わりませんでした", network_error: "通信エラー", http_error: "MCS サーバーのエラー", session_expired: "ログインの期限切れ", no_token: "ログインしていません", forbidden: "閲覧が許可されていません", response_too_large: "応答が大きすぎます", db_write_failed: "保存に失敗", rate_limited: "MCS サーバーから時間をおくよう求められました"};
 // Collector error codes in Japanese; an HTTP status keeps its number, anything else is never shown raw.
 const fileErrorText = code => fileErrors[code] || (/^http_\d{3}$/.test(code) ? `MCS サーバーのエラー（HTTP ${code.slice(5)}）` : "理由を判別できません");
-function fileSize(bytes) {return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;}
 function attachmentEntry(file) {
   // Every recorded attachment fact: file state and reason, size, OCR state, OCR pages and what was found in them.
   const entry = el("details"), ocr = file.ocr || {}, stored = ["downloaded", "pruned"].includes(file.state);

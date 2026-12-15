@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "不在期間と取り消す訪問予定を分けて確認できます",
+  "summary": "入院・外泊・短期入所・休止の期間を登録しただけでは訪問予定は変わりません。取り消しや復元の前に患者、期間、訪問日、時刻、担当を一覧で確かめられます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "最終日を含む期間と、最終日が未定のときに対象となる範囲を表示します。取り消した履歴は不在期間ごとに確認できます。",
+    "確認の後に不在期間や処理対象が変わっていた場合は、一部だけを変更せずに処理を止めます。戻せない予定は日付と理由を示します。",
+    "取り消しの履歴を取得できない場合も、不在期間の記録と再読み込みの操作を表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/absences.js",
+    "mcs/homecare/core/homecare_absences.py",
+    "mcs/homecare/core/homecare_visit_batches.py",
+    "tests/homecare/test_homecare_batches.py"
+  ]
+}

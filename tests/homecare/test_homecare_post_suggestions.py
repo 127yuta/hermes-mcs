@@ -47,6 +47,79 @@ def test_done_candidate_with_evidence(world):
     assert visit["visit_id"]
 
 
+def test_ambiguous_room_never_identifies_a_resident_and_missing_is_counted(world):
+    import homecare_links
+    db, actor, pid = world
+    _visit(db, actor, pid, "2026-01-08")
+    homecare_links.link(db, pid, 201, actor=actor, kind="facility_group")
+    result = post_suggestions.generate(db, REGISTRY, upto_day="2026-01-09",
+                                       room_posts=lambda *a: pytest.fail("shared room was read"), actor=actor)
+    assert result["shared_rooms"] == 1 and result["no_room"] == result["examined"] == result["made"] == 0
+    homecare_links.unlink(db, pid, 201, actor=actor)
+    _link(db, pid, actor)
+    partial = {"state": "partial", "posts": [{"id": 81, "date": "2026-01-08", "text": "薬剤師が実施しました"}]}
+    result = post_suggestions.generate(db, REGISTRY, upto_day="2026-01-09", room_posts=lambda *a: partial, actor=actor)
+    assert result["shared_rooms"] == 0 and result["examined"] == result["missing"] == result["made"] == 1
+
+
+def test_candidates_respect_scope_use_current_patient_and_refuse_a_changed_link(world):
+    import homecare_api
+    import homecare_links
+    db, actor, pid = world
+    visit = _visit(db, actor, pid, "2026-01-08")
+    _link(db, pid, actor)
+    posts = {"state": "ok", "posts": [{"id": 55, "date": "2026-01-08", "text": "薬剤師が実施しました"}]}
+
+    def write(op, **params):
+        return homecare_api.write(db, op, {"actor": actor, **params}, registry=REGISTRY, allowed=None,
+                                  mcs_patients=list, room_posts=lambda *a: posts)
+
+    def read(scope):
+        return homecare_api.read(db, "suggestions", {"actor": actor, "scope": scope}, registry=REGISTRY,
+                                 mcs_patients=list)["items"]
+
+    assert write("visit-suggestions.generate", scope="mine", upto_day="2026-01-09")["overdue"] == 0
+    assert write("visit-suggestions.generate", upto_day="2026-01-09")["made"] == 1
+    assert not read("mine")
+    item, = read("all")
+    assert item["source_current"] and item["patient_name"] == "合成 患者"
+    assert item["visit"]["visit_id"] == visit["visit_id"] and item["visit"]["staff_id"] == actor
+    params = dict(id=item["suggestion_id"], expected_version=item["version"])
+    with pytest.raises(ValueError, match="bad_scope"):
+        write("suggestion.reject", **params, scope="mine", reason="other")
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("suggestion.accept", **params, patient_version=item["patient_version"] + 1)
+    homecare_links.unlink(db, pid, 101, actor=actor)
+    assert not read("all")[0]["source_current"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        write("suggestion.accept", **params)
+    assert visits.visit(db, visit["visit_id"])["status"] == "planned"
+    assert write("suggestion.reject", **params, reason="incorrect")["record"]["status"] == "rejected"
+
+
+def test_pending_cursor_does_not_skip_items_after_deciding_a_row(world):
+    import homecare_api
+    import homecare_suggestions as suggestions
+    db, actor, pid = world
+    with homecare_store.transaction(db):
+        for i in range(101):
+            suggestions.propose_tx(db, "house_call_visit", pid, {"op": "visit.create", "body": {}}, {},
+                                   f"synthetic-{i}", actor=actor)
+
+    def page(**params):
+        return homecare_api.read(db, "suggestions", params, registry=REGISTRY, mcs_patients=list)
+
+    first = page()
+    assert len(first["items"]) == 100
+    last = first["items"][-1]
+    with homecare_store.transaction(db):
+        suggestions.decide_tx(db, last["suggestion_id"], "rejected", expected_version=last["version"],
+                              actor=actor, reason="duplicate")
+    second = page(before=first["next_before"])
+    assert len(second["items"]) == 1 and second["next_before"] is None
+    assert len({item["suggestion_id"] for item in first["items"] + second["items"]}) == 101
+
+
 def test_other_occupation_and_wrong_date_produce_nothing(world):
     db, actor, pid = world
     _visit(db, actor, pid, "2026-01-08")

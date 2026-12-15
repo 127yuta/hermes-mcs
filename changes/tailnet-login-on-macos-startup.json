@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "Macのログイン時に閲覧専用画面を起動できない問題を修正しました",
+  "summary": "ターミナルを開かずに常駐画面を起動しても、Tailscaleのコマンドでアカウントを確認できるようにしました。",
+  "upgrade": "更新後、mcs setup remote --url で接続先を確認してください。まだ公開していない場合は mcs setup remote --my-devices で設定します。",
+  "details": [
+    "アカウントを確認できない場合は、これまでどおり個人用画面を開きません。接続範囲や職員認証の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/setup/remote_access_setup.py"
+  ]
+}

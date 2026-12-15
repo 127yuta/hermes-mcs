@@ -3,6 +3,8 @@ import datetime
 
 import pytest
 
+import homecare_absences
+import homecare_api
 import homecare_catalog
 import homecare_records
 import homecare_series as series
@@ -132,6 +134,53 @@ def test_series_fields_are_checked(db, world, values, fields):
         series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
                                      **_weekly("2026-06-01"), **values}, actor=actor)
     assert error.value.fields == fields
+
+
+def test_review_matches_same_day_absence_exception_and_stop(db, world):
+    actor, pid = world
+    today = datetime.date.fromisoformat(homecare_visits.site_today())
+
+    def day(offset):
+        return (today + datetime.timedelta(days=offset)).isoformat()
+
+    def preview(**fields):
+        return homecare_api.read(db, "series", {"patient": str(pid), **fields}, registry=REGISTRY, mcs_patients=list)
+
+    def dates():
+        return preview(start_date=day(0), weekday=str(today.weekday()), end_date=day(15), rule="weekly")["days"]
+
+    def post(action, **fields):
+        return homecare_api.write(db, "series." + action, {"actor": actor, **fields},
+                                  registry=REGISTRY, allowed=set(), mcs_patients=list)["record"]
+
+    values = {"patient_id": pid, "kind": "pharmacy.home_visit", **_weekly(day(0)), "end_date": day(15)}
+    first = dates()
+    assert [row["date"] for row in first] == [day(0), day(7), day(14)]
+    existing = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "kind": values["kind"], "visit_date": day(0)},
+                                      actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        post("create", values=values, expected_days=first)
+    second = dates()
+    assert second[0]["existing"] == 1
+    homecare_absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": day(7)}, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        post("create", values=values, expected_days=second)
+    assert preview()["items"] == []
+    days = dates()
+    assert [item["absence_kind"] for item in days] == [None, "hospital", "hospital"]
+    made = post("create", values={**values, "exceptions": [day(14)]}, expected_days=days[:2])
+    assert made["created"] == 2
+    key = {"id": made["series_id"]}
+    assert preview(**key, action="generate")["days"] == []
+    stop = preview(**key, action="stop")
+    assert [row["visit_date"] for row in stop["future"]] == [day(0), day(7)]
+    homecare_visits.update(db, REGISTRY, stop["future"][0]["visit_id"], {"start_time": "12:30"}, expected_version=1, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        post("stop", **key, expected_version=stop["version"], expected_digest=stop["digest"])
+    assert preview()["items"][0]["stopped_at"] is None
+    fresh = preview(**key, action="stop")
+    assert post("stop", **key, expected_version=fresh["version"], expected_digest=fresh["digest"])["cancelled"] == 2
+    assert homecare_visits.visit(db, existing["visit_id"])["status"] == "planned"
 
 
 def test_series_writes_need_an_actor_and_existing_references(db, world):

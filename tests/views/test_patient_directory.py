@@ -12,7 +12,7 @@ def test_people_unions_linked_register_and_mcs_rows_once(tmp_path):
     registry = homecare_catalog.registry(["pharmacy"])
     hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
     admin = homecare_records.create(hc, "staff", {"name": "合成 管理者"}, actor=None, registry=registry)
-    linked = homecare_records.create(hc, "patient", {"name": "合成 両方", "phone": "000"}, actor=admin["staff_id"], registry=registry)
+    linked = homecare_records.create(hc, "patient", {"name": "合成 両方", "kana": "ゴウセイ リョウホウ", "phone": "000"}, actor=admin["staff_id"], registry=registry)
     homecare_records.create(hc, "patient", {"name": "合成 台帳のみ", "phone": "000"}, actor=admin["staff_id"], registry=registry)
     try:
         with store.db:
@@ -26,6 +26,14 @@ def test_people_unions_linked_register_and_mcs_rows_once(tmp_path):
         view = mcs_view.View(snap)
         try:
             found = patient_directory.people(view, None, hc)
+            by_name = patient_directory.people(view, None, hc, query="ごうせい ﾘｮｳ １")
+            by_id = patient_directory.people(view, None, hc, query="２")
+            assert [row["patient_id"] for row in by_name["items"]] == [linked["patient_id"]]
+            assert {row["key"] for row in by_id["items"]} == {"hc:2", "mcs:2"}
+            assert len(homecare_records.patient_list(hc, query="ごうせい　ﾘｮｳ")) == 1
+            scoped = patient_directory.people(view, {1}, hc, patient_ids={linked["patient_id"]})
+            assert [row["key"] for row in scoped["items"]] == ["hc:1"]
+            assert patient_directory.people(view, set(), hc, patient_ids=set())["items"] == []
         finally:
             view.close()
     finally:
@@ -53,11 +61,11 @@ def test_people_hides_which_room_a_link_names_when_it_is_outside_the_scope(tmp_p
                                       actor=admin["staff_id"], registry=registry)
     try:
         with store.db:
-            for pid, name in ((1, "合成 範囲内"), (2, "合成 範囲外")):
+            for pid, name in ((1, "合成 範囲内"), (222, "合成 範囲外")):
                 store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(?,?,?)",
                                  (pid, name, "complete"))
         with hc:
-            for patient, pid in ((inside, 1), (outside, 2)):
+            for patient, pid in ((inside, 1), (outside, 222)):
                 hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) "
                            "VALUES(?,?,?,?,?,?)",
                            (patient["patient_id"], pid, "link", "patient_room", admin["staff_id"], 1000.0))
@@ -65,6 +73,9 @@ def test_people_hides_which_room_a_link_names_when_it_is_outside_the_scope(tmp_p
         view = mcs_view.View(snap)
         try:
             found = patient_directory.people(view, {1}, hc)
+            assert patient_directory.people(view, {1}, hc, query="222")["items"] == []
+            assert patient_directory.people(view, None, hc, query="222")["items"][0]["name"] == "合成 範囲外"
+            assert patient_directory.people(view, None, hc, query="22")["items"] == []
         finally:
             view.close()
     finally:

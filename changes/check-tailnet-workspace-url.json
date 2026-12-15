@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "登録リンクを再発行せずに固定URLを確認できます",
+  "summary": "mcs setup remote --url はこのMacのTailscale名、転送先、公開範囲と常駐画面の応答を確認してから固定URLを表示します。自分の端末だけで閲覧するときは --my-devices を選べます。",
+  "upgrade": "閲覧専用を使うときだけ mcs setup remote --my-devices または --read-only を実行してください。",
+  "details": [
+    "他の画面やFunnelが443番ポートを使っている場合、既存の設定を上書きしません。",
+    "個人用は同じTailscaleアカウントに登録を限定し、mcs setup remote-enroll --me でブラウザごとに1回限りのリンクを発行します。",
+    "閲覧専用の設定は再起動しても維持されます。従来の設定での既定動作、患者の取得条件や通知先、職員登録の期限は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/ops/mcs_local_chat.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

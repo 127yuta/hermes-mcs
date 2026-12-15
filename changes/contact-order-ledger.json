@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "連絡順を変える前に、次の1番を確認できます",
+  "summary": "台帳のキーパーソンに電話番号・役割・連絡メモを表示し、並べ替えや登録終了の前に連絡順を確認できるようにしました。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "優先連絡先の設定、電話番号、並び順などが確認後に変わっていれば、保存を止めます。",
+    "キーパーソンが優先連絡先のときは、電話番号を登録した人を1番にする条件を維持します。登録を終了しても記録は残ります。",
+    "表示中の連絡先を更新しても、追加欄に入力した下書きは残ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/homecare/core/homecare_keypersons.py",
+    "mcs/homecare/core/homecare_api.py"
+  ]
+}

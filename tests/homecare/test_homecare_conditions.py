@@ -177,3 +177,58 @@ def test_an_edit_that_sets_ended_on_also_drops_the_primary_mark(db):
                                         expected_version=kept["version"], actor=actor)
     assert ended["ended_on"] == "2026-03-31" and ended["primary_flag"] == 0
     assert conditions.primary(db, patient) is None
+
+
+def test_primary_change_checks_the_current_and_replacement_records(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+
+    def mark(target, before=None):
+        body = {"actor": actor, "patient": patient, "id": target["condition_id"] if target else "",
+                "expected_primary": {"id": before["condition_id"], "version": before["version"]} if before else {},
+                "expected_version": target["version"] if target else None}
+        return homecare_api.write(db, "condition.set-primary", body, registry=REGISTRY,
+                                  mcs_patients=list, allowed=set())["record"]
+
+    first, second = (conditions.create_condition(db, patient, {"name": name, "source": "other"}, actor=actor)
+                     for name in ("合成甲", "合成乙"))
+    primary = mark(first)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        mark(second)
+    changed = conditions.update_condition(db, second["condition_id"], {"name": "合成丙"},
+                                          expected_version=second["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        mark(second, primary)
+    assert conditions.primary(db, patient)["condition_id"] == first["condition_id"]
+    current = mark(changed, primary)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        mark(None, primary)
+    assert mark(None, current) is None
+
+
+def test_registration_and_check_cannot_replace_unseen_allergy_marker(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    checked = {"confirmed_on": "2026-02-14", "note": "合成記録"}
+    revised = {**checked, "note": "合成変更"}
+
+    def post(op, marker, **body):
+        return homecare_api.write(db, "allergy." + op, {"actor": actor, "patient": patient,
+                                  "expected_none": marker, **body}, registry=REGISTRY, mcs_patients=list, allowed=set())
+
+    def create(marker):
+        return post("create", marker, values={"kind": "side_effect", "cause": "合成の原因", "source": "patient_family"})
+
+    post("none", {}, kind="side_effect", **checked)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        post("none", {}, kind="side_effect", **revised)
+    post("none", checked, kind="side_effect", **revised)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        create(checked)
+    fresh = conditions.allergies_for_patient(db, patient)
+    assert not fresh["items"] and fresh["none"]["side_effect"]["note"] == revised["note"]
+    row = create(revised)["record"]
+    with pytest.raises(ValueError, match="allergy_rows_exist"):
+        post("none", revised, kind="side_effect", **checked)
+    post("end", {}, id=row["allergy_id"], expected_version=row["version"])
+    assert conditions.allergies_for_patient(db, patient) == {"items": [], "none": {}}

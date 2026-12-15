@@ -1,5 +1,6 @@
 """Patient-file routes: resident-only upload and serve, CSRF shape, view recording."""
 import io
+import json
 from email.message import Message
 from types import SimpleNamespace
 
@@ -65,6 +66,52 @@ def test_upload_stores_the_file_and_strips_metadata(ledger):
     stored = (homecare_files.root_for(db) / rows[0]["sha256"]).read_bytes()
     assert b"secret comment" not in stored
     db.close()
+
+
+def test_upload_keeps_fields_in_body_and_uses_authenticated_staff(ledger):
+    path, actor, patient = ledger
+    fields = {"patient_id": patient, "kind": "directions", "title": "玄関・入口&出口", "taken_on": "2026-02-18"}
+    wire = json.dumps(fields, ensure_ascii=False).encode() + b"\n" + _jpeg()
+    obj, sent, jsoned, errors = _handler(path, actor, body=wire)
+    local_chat_files.upload(obj, "")
+    assert jsoned[0][0] == 200 and not sent and not errors
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        row, = homecare_files.of_patient(db, patient)
+        assert {key: row[key] for key in fields} == fields and row["added_by"] == actor
+        assert b"secret comment" not in (homecare_files.root_for(db) / row["sha256"]).read_bytes()
+    finally:
+        db.close()
+    for opts, status in (({"user": False}, 403), ({"tailnet": False}, 404), ({"csrf": "wrong"}, 403)):
+        obj, sent, _, _ = _handler(path, actor, body=wire, **opts)
+        local_chat_files.upload(obj, "")
+        assert sent[0][0] == status and obj.rfile.tell() == 0
+
+
+def test_upload_rejects_incomplete_files_and_ambiguous_headers(ledger):
+    path, actor, patient = ledger
+    fields = {"patient_id": patient, "kind": "document", "title": "合成", "taken_on": ""}
+    text = json.dumps(fields).encode()
+    for header in [b"[]", b"\xff", json.dumps({**fields, "actor": actor}).encode(),
+                   text[:-1] + b', "patient_id": 2}', json.dumps({**fields, "patient_id": True}).encode(),
+                   b" " * local_chat_files.MAX_FILE_HEADER + text, b"[" * 1020]:
+        obj, _, jsoned, errors = _handler(path, actor, body=header + b"\n" + _jpeg())
+        local_chat_files.upload(obj, "")
+        assert errors == [(400, "bad_request")] and not jsoned
+    wire = text + b"\n%PDF-test"
+    obj, _, jsoned, errors = _handler(path, actor, body=wire)
+    obj.headers.replace_header("Content-Length", str(len(wire) + 4))
+    local_chat_files.upload(obj, "")
+    assert errors == [(400, "bad_request")] and not jsoned
+    obj, sent, _, _ = _handler(path, actor, body=wire)
+    obj.headers.replace_header("Content-Length", str(len(text) + 2 + local_chat_files.MAX_UPLOAD))
+    local_chat_files.upload(obj, "")
+    assert sent[0][0] == 413
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        assert not homecare_files.of_patient(db, patient)
+    finally:
+        db.close()
 
 
 def test_upload_requires_resident_session_and_csrf(ledger):

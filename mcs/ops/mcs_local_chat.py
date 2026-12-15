@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
-from mcs_config import TAILNET_HOST, remote_access
+from mcs_config import TAILNET_HOST, remote_access, remote_authority
 from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
@@ -44,7 +44,7 @@ import homecare_store
 
 ASSETS = Path(__file__).resolve().parents[1] / "views" / "local_chat"
 MAX_BODY = 64 * 1024
-# Resident mode sits behind `tailscale serve`, which strips any copy a client sends and sets this for tailnet users.
+# Only the root-owned Serve proxy may supply this header. Direct TLS always refuses it.
 IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
 RESIDENT_SOCKET_NAME = "local-chat.sock"
@@ -56,18 +56,17 @@ UNAUTHENTICATED_ROUTES = frozenset({"enroll", "api/hc/enroll", "api/session"})
 # unbounded log would fill the disk that every staff read must append to before it is answered.
 DENIED_RECORD_WINDOW_S = 60
 DENIED_RECORD_KEYS = 256
-ENROLL_SCRIPT = '\nconst q=new URLSearchParams(location.search);if(q.get("t"))document.getElementById("t").value=q.get("t");\ndocument.getElementById("f").onsubmit=async e=>{e.preventDefault();\nconst r=await fetch("api/hc/enroll",{method:"POST",headers:{"Content-Type":"application/json"},\nbody:JSON.stringify({token:document.getElementById("t").value.trim(),name:document.getElementById("n").value.trim()})});\nif(r.ok){location.href="./"}else{const j=await r.json().catch(()=>({}));\ndocument.getElementById("m").textContent="登録できませんでした（"+(j.error||r.status)+"）。トークンの期限・利用回数と、Tailscaleのログイン名を確かめてください。"}};\n'
-ENROLL_CSP_HASH = "sha256-" + base64.b64encode(hashlib.sha256(ENROLL_SCRIPT.encode()).digest()).decode()
-ENROLL_PAGE = ("""<!doctype html><html lang=ja><head><meta charset=utf-8><title>職員の登録 - MCS</title>
-<meta name=viewport content="width=device-width,initial-scale=1"></head>
-<body style="font-family:sans-serif;max-width:34em;margin:3em auto;padding:0 1em">
-<h1>職員の登録</h1>
-<p>管理者が発行した登録用トークンを入力してください。最初の1人は名前も入力します。</p>
-<form id=f><p>トークン: <input id=t size=50 autocomplete=off></p>
-<p>名前（最初の登録だけ）: <input id=n size=30 autocomplete=off></p>
-<p><button>登録する</button></p></form>
-<p id=m></p>
-""" + "<script>" + ENROLL_SCRIPT + "</script>" + """</body></html>""").encode()
+ENROLL_PAGE = (ASSETS / "enroll.html").read_text(encoding="utf-8").encode("utf-8")
+
+
+def _enrollment_hash(tag):
+    """Permit only the exact inline script and style of the pre-login page."""
+    content = ENROLL_PAGE.split(f"<{tag}>".encode(), 1)[1].split(f"</{tag}>".encode(), 1)[0]
+    return " 'sha256-" + base64.b64encode(hashlib.sha256(content).digest()).decode() + "'"
+
+
+ENROLL_SCRIPT_HASH = _enrollment_hash("script")
+ENROLL_STYLE_HASH = _enrollment_hash("style")
 FILES = {"": ("index.html", "text/html; charset=utf-8"),
          "ui_kit.js": ("ui_kit.js", "text/javascript; charset=utf-8"),
          "app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -75,7 +74,37 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
          "ops.js": ("ops.js", "text/javascript; charset=utf-8"),
          "operations.js": ("operations.js", "text/javascript; charset=utf-8"),
          "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
+         "today.js": ("today.js", "text/javascript; charset=utf-8"),
+         "clinical.js": ("clinical.js", "text/javascript; charset=utf-8"),
+         "visit_memos.js": ("visit_memos.js", "text/javascript; charset=utf-8"),
+         "series.js": ("series.js", "text/javascript; charset=utf-8"),
+         "absences.js": ("absences.js", "text/javascript; charset=utf-8"),
+         "coordination.js": ("coordination.js", "text/javascript; charset=utf-8"),
+         "relationships.js": ("relationships.js", "text/javascript; charset=utf-8"),
+         "patient_files.js": ("patient_files.js", "text/javascript; charset=utf-8"),
+         "patient_visits.js": ("patient_visits.js", "text/javascript; charset=utf-8"),
+         "facility_residents.js": ("facility_residents.js", "text/javascript; charset=utf-8"),
+         "facilities.js": ("facilities.js", "text/javascript; charset=utf-8"),
+         "round_planner.js": ("round_planner.js", "text/javascript; charset=utf-8"),
+         "staff.js": ("staff.js", "text/javascript; charset=utf-8"),
+         "urgent.js": ("urgent.js", "text/javascript; charset=utf-8"),
+         "suggestions.js": ("suggestions.js", "text/javascript; charset=utf-8"),
+         "schedule_checks.js": ("schedule_checks.js", "text/javascript; charset=utf-8"),
+         "office_status.js": ("office_status.js", "text/javascript; charset=utf-8"),
+         "monthly_outputs.js": ("monthly_outputs.js", "text/javascript; charset=utf-8"),
+         "recipient_output.js": ("recipient_output.js", "text/javascript; charset=utf-8"),
+         "statistics.js": ("statistics.js", "text/javascript; charset=utf-8"),
+         "meetings.js": ("meetings.js", "text/javascript; charset=utf-8"),
+         "record_forms.js": ("record_forms.js", "text/javascript; charset=utf-8"),
+         "schedule.js": ("schedule.js", "text/javascript; charset=utf-8"),
          "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
+         "pharmacy_lines.js": ("pharmacy_lines.js", "text/javascript; charset=utf-8"),
+         "pharmacy_editor.js": ("pharmacy_editor.js", "text/javascript; charset=utf-8"),
+         "pharmacy_history.js": ("pharmacy_history.js", "text/javascript; charset=utf-8"),
+         "pharmacy_insurance.js": ("pharmacy_insurance.js", "text/javascript; charset=utf-8"),
+         "pharmacy_requirements.js": ("pharmacy_requirements.js", "text/javascript; charset=utf-8"),
+         "pharmacy_previsit.js": ("pharmacy_previsit.js", "text/javascript; charset=utf-8"),
+         "pharmacy_records.js": ("pharmacy_records.js", "text/javascript; charset=utf-8"),
          "pharmacy.js": ("pharmacy.js", "text/javascript; charset=utf-8"),
          "summary.js": ("summary.js", "text/javascript; charset=utf-8"),
          "style.css": ("style.css", "text/css; charset=utf-8"),
@@ -100,6 +129,20 @@ REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
 _NO_BODY = object()
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
+
+
+# The read-only workspace exposes the snapshot, plus the two staff session operations.
+# New features must opt in explicitly. Never infer write permission from a staff role.
+SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "board",
+                                 "sections", "drugs", "generation"}
+
+
+def reader_route(route, *, write):
+    """The resident viewer keeps all ledger, command, file and operator endpoints closed."""
+    if write:
+        return route in {"api/hc/enroll", "api/hc/session.signout"}
+    return route in FILES or route in {"api/session", "enroll"} or (
+        route.startswith("api/") and route[4:] in SNAPSHOT_ROUTES)
 
 
 def resident_socket_path(root):
@@ -139,7 +182,10 @@ def _prepare_unix_socket(path):
     path.unlink()
 
 
-def response(snapshot, allowed, route, query, *, homecare_path=None):
+SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
+
+
+def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
     text = hc.one_param(params, "q", "")
@@ -162,8 +208,11 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
-    if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all"             or item_id is not None and route != "item":
+    if (scope != "all" and route not in SCOPED_VIEWS or actor and scope == "all"
+            or item_id is not None and route != "item"):
         raise ValueError("bad_arguments")
+    if scope != "all" and route in ("board", "people") and patient_ids is None:
+        raise ValueError("bad_scope")
     since = None if since is None else int(since)
     filters = [part for part in filter_value.split(",") if part]
     if item is not None and route != "item":
@@ -214,7 +263,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
             import patient_board
             db = homecare_store.connect_readonly(homecare_path) if homecare_path is not None else None
             try:
-                return patient_board.board(view, allowed, homecare_db=db)
+                return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
             finally:
                 if db is not None:
                     db.close()
@@ -240,7 +289,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
             db = homecare_store.connect_readonly(homecare_path)
             try:
                 import patient_directory
-                return patient_directory.people(view, allowed, db, query=text)
+                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids)
             finally:
                 db.close()
         if route in ("counts", "registered"):
@@ -315,14 +364,29 @@ class DenialRecords:
 
 
 class ChatServer(ThreadingHTTPServer):
-    """Serves one launch: on this computer behind a per-launch capability URL, or resident behind
-    ``tailscale serve`` (``tailnet_host``), where each request is a registered staff member's Tailscale login
-    and every MCS read is first written to the access log under ``access_log_dir`` (the site's data directory)."""
+    """A loopback capability URL or a resident workspace. Both resident transports share staff sessions,
+    access logging and the same read-only route restrictions. A login-restricted (personal) workspace is
+    read-only unless direct TLS verifies every connection's Tailscale account itself."""
+
+    # One page load can open a socket for each stylesheet, script and initial API read
+    # at once. The small default listen backlog can reject part of that burst on macOS.
+    request_queue_size = 32
 
     def __init__(self, snapshot, allowed, port=0, homecare=None, modules=None, route_settings=None,
                  tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None,
-                 command_inbox=None, live_ledger=None):
+                 command_inbox=None, live_ledger=None, read_only=False, viewer_login=None, https_identity=None):
         resident = tailnet_host is not None
+        if read_only and (not resident or any(v is not None for v in
+                                             (route_settings, cmd_int, command_inbox, live_ledger))):
+            raise ValueError("read-only mode needs a resident workspace without write or route settings")
+        if viewer_login is not None and (not (read_only or https_identity) or not viewer_login.strip()):
+            raise ValueError("a restricted login needs a read-only workspace or direct TLS, and a nonempty login")
+        if https_identity is not None and (not viewer_login or not https_identity or port):
+            raise ValueError("direct TLS requires a pinned personal viewer and a fixed port")
+        self.https_identity = https_identity
+        self.https_probe = None
+        self.read_only = read_only
+        self.viewer_login = viewer_login.strip().lower() if viewer_login is not None else None
         if resident and (homecare is None or socket_path is None or not TAILNET_HOST.match(tailnet_host)
                          or access_log_dir is None):
             raise ValueError("resident mode needs a home-care ledger, a private socket, a *.ts.net name and "
@@ -365,6 +429,14 @@ class ChatServer(ThreadingHTTPServer):
             self._socket_identity = (bound.st_dev, bound.st_ino)
             self.server_name, self.server_port = self.tailnet_host, 0
 
+    def finish_request(self, request, client_address):
+        # A private socket in direct mode only verifies the listeners and the certificate. It carries no login.
+        if self.https_identity:
+            if self.https_probe:
+                self.https_probe(request, client_address)
+            return
+        super().finish_request(request, client_address)
+
     def server_close(self):
         super().server_close()
         if self.socket_path is not None and self._socket_identity is not None:
@@ -378,7 +450,7 @@ class ChatServer(ThreadingHTTPServer):
     @property
     def url(self):
         if self.tailnet_host:
-            return f"https://{self.tailnet_host}/"
+            return f"https://{remote_authority(self.tailnet_host, self.https_identity)}/"
         return f"http://127.0.0.1:{self.server_port}/{self.token}/"
 
     def handle_error(self, request, client_address):
@@ -396,9 +468,16 @@ def etag_matches(header, etag):
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
+    verified_login = None
+
+    def __init__(self, request, client_address, server, *, verified_login=None):
+        self.verified_login = verified_login
+        super().__init__(request, client_address, server)
+
     def setup(self):
         self.request.settimeout(10)
-        self.serve_peer = (self.server.tailnet_host is not None and _peer_uid(self.request) == 0)
+        self.serve_peer = (self.server.tailnet_host is not None and not self.server.https_identity
+                           and _peer_uid(self.request) == 0)
         super().setup()
 
     # URLs contain a per-launch capability; never write them or clinical queries to logs.
@@ -416,8 +495,10 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' '" + ENROLL_CSP_HASH + "'; "
-                         "style-src 'self'; connect-src 'self'; img-src 'self'; "
+        scripts = ENROLL_SCRIPT_HASH if data is ENROLL_PAGE else ""
+        styles = ENROLL_STYLE_HASH if data is ENROLL_PAGE else ""
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'" + scripts + "; "
+                         "style-src 'self'" + styles + "; connect-src 'self'; img-src 'self'; "
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
                          + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
@@ -467,18 +548,34 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (access_log.AccessLogError, OSError, ValueError):
             self.server.denials.forget(login, reason)
 
+    def _peer_login(self):
+        if getattr(self.server, "https_identity", None):
+            forbidden = ("tailscale-", "x-forwarded-", "forwarded", "x-real-ip")
+            if not self.verified_login or any(name.lower().replace("_", "-").startswith(forbidden)
+                                              for name in self.headers):
+                return None
+            return self.verified_login
+        logins = self.headers.get_all(IDENTITY) or []
+        if self.serve_peer and len(logins) == 1:
+            return logins[0].strip().lower() or None
+        return None
+
     def _route(self, *, write=False):
         """The route after the capability prefix, or None once a refusal was sent.
 
         Resident mode has no capability: the page is the tailnet name's root, and every request must carry one
         Tailscale login that belongs to active staff (``self.user``), except the very first registration."""
         local, resident = f"127.0.0.1:{self.server.server_port}", self.server.tailnet_host
-        hosts, page_origin = ([resident], "https://" + resident) if resident else ([local], "http://" + local)
+        identity = getattr(self.server, "https_identity", None)
+        authority = remote_authority(resident, identity if self.verified_login else None) if resident else local
+        page_origin = ("https://" if resident else "http://") + authority
         origin = self.headers.get("Origin")
         host = self.headers.get_all("Host") or []
-        if len(host) != 1 or host[0] not in hosts or origin not in (None, page_origin) \
-                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none") \
-                or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+        if (host != [authority] or origin not in (None, page_origin)
+                or len(self.headers.get_all("Origin") or []) > 1
+                or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
+                or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
             self._send(403)
             return None
         if len(self.path) > 8192:
@@ -492,22 +589,30 @@ class ChatHandler(BaseHTTPRequestHandler):
         route = parts.path[len(prefix):]
         self.user, self.login = None, None
         if resident:
-            # The setup probe proves the workspace without clinical data.  Owner-local direct
-            # clients may reach only this proof; tailnet traffic arrives through the root-owned
-            # Tailscale daemon over the private Unix socket, so a direct process cannot assert
-            # a Tailscale login by choosing headers itself.
-            if route == SERVE_PROBE_PATH:
-                self._send(403, UNREGISTERED)
+            # In direct HTTPS mode the private Unix socket can only answer this owner-local probe.
+            if not self.verified_login and (route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/")):
+                # The setup's expectation of this workspace: personal over direct TLS (with writes), personal
+                # through Serve (read-only) or the read-only staff viewer. The writable staff workspace has none.
+                mode = ("personal-https" if identity else "personal" if getattr(self.server, "viewer_login", None)
+                        else "staff" if getattr(self.server, "read_only", False) else None)
+                matches = mode is not None and route == f"{SERVE_PROBE_PATH}/{mode}"
+                self._send(403, UNREGISTERED if route == SERVE_PROBE_PATH or matches else b"")
                 return None
-            if not self.serve_peer:
+            if not self.serve_peer and not self.verified_login:
                 self._send(403)
                 return None
-            logins = self.headers.get_all(IDENTITY) or []
-            if len(logins) != 1 or not logins[0].strip():
+            self.login = self._peer_login()
+            if not self.login:
                 self._denied(None, "header_invalid")
                 self._send(403)
                 return None
-            self.login = logins[0].strip().lower()
+            # Serve also sets identity headers for invited users of shared devices. In personal
+            # mode even an enrollment token and a valid staff session cannot widen this boundary.
+            restricted = getattr(self.server, "viewer_login", None)
+            if restricted is not None and self.login != restricted:
+                self._denied(self.login, "login_not_allowed")
+                self._send(403)
+                return None
             try:
                 self.user = hc.session_user(self.server, hc.session_cookie(self.headers.get("Cookie")), self.login)
             except (OSError, sqlite3.Error, RuntimeError):
@@ -517,7 +622,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             # login by itself — even one belonging to staff — never opens anything.
             if self.user is None and route not in UNAUTHENTICATED_ROUTES:
                 self._denied(self.login, "session_required")
-                self._send(403, UNREGISTERED)
+                # The fixed URL of a viewer or personal workspace carries no code: it opens the code entry.
+                if not write and not route and (getattr(self.server, "read_only", False) or restricted is not None):
+                    self._send(403, ENROLL_PAGE, "text/html; charset=utf-8")
+                else:
+                    self._send(403, UNREGISTERED)
+                return None
+            if getattr(self.server, "read_only", False) and not reader_route(route, write=write):
+                self._send(403)
                 return None
         return route, parts.query
 
@@ -525,9 +637,10 @@ class ChatHandler(BaseHTTPRequestHandler):
         if self.server.tailnet_host and self.user is None:
             # pre-authentication the answer carries neither the CSRF token nor any record
             return {"authenticated": False, "resident": True}
-        return {"csrf": self.server.csrf, "homecare": self.server.homecare is not None,
-                "vocabulary": local_chat_vocabulary.payload(),
-                "stamps": local_chat_stamps.available(self),
+        reader = getattr(self.server, "read_only", False)
+        return {"csrf": self.server.csrf, "homecare": self.server.homecare is not None and not reader,
+                "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
+                "stamps": False if reader else local_chat_stamps.available(self),
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host), "login": self.login,
@@ -595,15 +708,15 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
 
-    def _scoped_allowed(self, route, query, allowed):
-        """The launch scope narrowed to a ledger scope and patient-list assignment filters."""
+    def _read_scope(self, route, query, allowed):
+        """Resolve both room IDs and ledger patients. One shared room can span multiple units."""
         values = parse_qs(query, max_num_fields=10)
         scope = values.get("scope", ["all"])[0]
         filter_values = {part for part in values.get("filter", [""])[0].split(",") if part}
         needs_ledger = scope != "all" or filter_values & {"mine", "unlinked"}
-        if not needs_ledger or route not in ("patients", "followups", "summaries"):
-            return allowed
-        if self.server.homecare is None:
+        if not needs_ledger or route not in SCOPED_VIEWS:
+            return allowed, None
+        if self.server.homecare is None or getattr(self.server, "read_only", False):
             raise ValueError("bad_scope")
         actor_values = values.get("actor", [])
         actor = self.user and self.user.get("staff_id")
@@ -617,7 +730,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 raise ValueError("bad_scope")
         # ``actor`` is meaningless for home/facility/unit scopes. ローカル画面が選択中の
         # 操作者IDを添えても、担当者に関係しない範囲の読み取りを拒否しない。
-        projects = None
+        projects, patients = None, None
         db = homecare_store.connect_readonly(self.server.homecare)
         try:
             if scope != "all":
@@ -628,6 +741,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     db, "scope", params, registry=self.server.homecare_registry,
                     mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
                 projects = set(resolved["projects"])
+                patients = set(resolved["patients"])
             if "mine" in filter_values:
                 if type(actor) is not int:
                     raise ValueError("actor_required")
@@ -645,17 +759,19 @@ class ChatHandler(BaseHTTPRequestHandler):
         finally:
             db.close()
         if projects is None:
-            return allowed
+            return allowed, patients
         if allowed is not None:
             projects &= set(allowed)
-        # Positive ids only: one impossible id keeps the shared SQL scope valid when the ledger scope is empty.
-        return projects or {-1}
+        # None allows all rooms. An empty selection must stay empty: scope_temp accepts
+        # an empty table and rejects non-positive project IDs.
+        return projects, patients
 
     def _mcs(self, route, query):
         try:
-            allowed = self._scoped_allowed(route, query, self.server.allowed)
+            allowed, patients = self._read_scope(route, query, self.server.allowed)
             result = response(self.server.snapshot, allowed, route, query,
-                              homecare_path=self.server.homecare)
+                              homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
+                              patient_ids=patients)
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:
@@ -748,10 +864,18 @@ def resident_argv(cfg, root):
     argv = ["--snapshot", str(Path(root) / "data" / "snapshots" / "ledger-snapshot.db"), "--all-patients",
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
-            "--access-log-dir", str(Path(root) / "data"),
-            "--cmd-int", str(Path(root) / "data" / "cmd_int"),
-            "--command-inbox", str(Path(root) / "data" / "cmd"),
-            "--live-ledger", str(Path(root) / "data" / "ledger.db")]
+            "--access-log-dir", str(Path(root) / "data")]
+    viewer = remote.get("viewer")
+    # Direct TLS checks each connection's account against the pinned owner, so the owner's own devices may
+    # edit; a personal workspace through Serve trusts a forwarded login and stays read-only.
+    if viewer and not (viewer == "personal" and remote.get("https_identity")):
+        argv.append("--read-only")
+    else:
+        argv += ["--cmd-int", str(Path(root) / "data" / "cmd_int"),
+                 "--command-inbox", str(Path(root) / "data" / "cmd"),
+                 "--live-ledger", str(Path(root) / "data" / "ledger.db")]
+    if viewer == "personal":
+        argv.append("--my-devices")
     for module in homecare_catalog.configured(cfg):
         argv += ["--homecare-module", module]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
@@ -771,17 +895,19 @@ def configured_modules():
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    https_identity = None
     if argv == ["--resident"]:
         # The LaunchAgent form: every setting comes from config.json, so the agent's plist stays fixed.
         import mcs_util
         cfg = mcs_util.load_config_checked()
         try:
             argv = resident_argv(cfg or {}, mcs_util.HOME)
+            https_identity = remote_access(cfg).get("https_identity")
         except ValueError as exc:
             if str(exc) == "remote_access_not_configured":
                 sys.exit("remote_access is not configured; run `mcs setup remote` first. No server started.")
             sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
-    parser = argparse.ArgumentParser(description=__doc__ + "現時点では利用を推奨していません。",
+    parser = argparse.ArgumentParser(description=__doc__,
                                      epilog="--resident は `mcs setup remote` に保存した設定で常駐起動します。")
     parser.add_argument("--snapshot", type=Path, required=True,
                         help="Published ledger-snapshot.db only; never the live ledger")
@@ -791,6 +917,11 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=0, help="Loopback port (default: choose an available port)")
     parser.add_argument("--homecare-db", type=Path,
                         help="訪問記録を読み書きする専用の台帳（初回利用時に作成）")
+    parser.add_argument("--read-only", action="store_true",
+                        help="職員の認証とサインアウトだけを許可し、公開済みのMCS情報を閲覧専用で開きます")
+    parser.add_argument("--my-devices", action="store_true",
+                        help="画面をこのMacと同じTailscaleアカウントの端末に限ります。"
+                             "個人用HTTPS（--resident）以外では --read-only が必要です")
     parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
                         help="Occupation module to enable with --homecare-db; repeatable. Overrides "
                              "homecare.modules in config.json (default: that list)")
@@ -814,6 +945,17 @@ def main(argv=None):
                         help="The install's live ledger.db, opened read-only only for command receipt lookup. "
                              "Given explicitly — never guessed from the snapshot location")
     args = parser.parse_args(argv)
+    if args.read_only and (not args.tailnet_host or args.cmd_int or args.command_inbox
+                           or args.live_ledger or args.route_settings):
+        parser.error("--read-only needs --tailnet-host and cannot use command, live ledger or route options")
+    viewer_login = None
+    if args.my_devices:
+        if not args.read_only and not https_identity:
+            parser.error("--my-devices needs --read-only unless the resident workspace uses direct HTTPS")
+        from remote_access_setup import device_login
+        viewer_login = device_login(args.tailnet_host)
+        if viewer_login is None:
+            parser.exit(2, "このMacのTailscaleアカウントを確認できません。画面は起動していません。\n")
     if args.tailnet_host and (not args.homecare_db or args.socket is None
                               or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
         parser.error("--tailnet-host needs --homecare-db, --socket, a *.ts.net name and --access-log-dir")
@@ -845,13 +987,23 @@ def main(argv=None):
                             modules=modules, route_settings=routes,
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
                             socket_path=args.socket, cmd_int=args.cmd_int,
-                            command_inbox=args.command_inbox, live_ledger=args.live_ledger)
+                            command_inbox=args.command_inbox, live_ledger=args.live_ledger,
+                            read_only=args.read_only, viewer_login=viewer_login, https_identity=https_identity)
     except ValueError as exc:
         parser.exit(2, f"Resident socket unavailable ({exc}); no server started.\n")
     except (OSError, sqlite3.Error, RuntimeError):
         parser.exit(2, "Home-care database unavailable; no server started.\n")
     with server:
-        print("MCS 訪問薬剤管理は現時点では利用を推奨していません。", flush=True)
+        if server.https_identity:
+            import tailnet_https
+            from remote_access_setup import tailscale_cli
+            try:
+                tailnet_https.serve(server, tailscale_cli(), ChatHandler)
+            except (OSError, ValueError, RuntimeError):
+                parser.exit(2, "個人用のHTTPS画面を開始できません。Tailscaleの接続と証明書を確認してください。\n")
+            except KeyboardInterrupt:
+                pass
+            return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
             if not snapshot_ready:

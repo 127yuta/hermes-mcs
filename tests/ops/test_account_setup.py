@@ -49,6 +49,15 @@ def test_branch_defaults_to_mcs_only_for_legacy_chat_and_to_staff_for_tailscale(
     assert account_setup.branch({"install_args": ["--with-tailscale"]}, "mcs-only") == "mcs-only"
 
 
+def test_personal_setup_guides_only_the_owners_own_devices(tmp_path):
+    events = []
+    cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": "f" * 64}}
+    result, lines = _run(_args(), cfg, tmp_path, events)
+    assert result == 0 and _actions(events) == ["remote"]
+    assert "--me --open" in "".join(lines) and "--me --qr" in "".join(lines)
+    assert "--staff-id" not in "".join(lines) and "--first-admin" not in "".join(lines)
+
+
 def test_mcs_only_branch_never_creates_local_staff_accounts(tmp_path):
     events = []
     result, lines = _run(_args(), {}, tmp_path, events)

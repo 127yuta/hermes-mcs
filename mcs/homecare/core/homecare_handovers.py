@@ -14,9 +14,6 @@ METHODS = {"hand": "手渡し", "mail": "郵送", "fax": "FAX", "phone": "電話
 
 
 FIELDS = ("recipient_type", "recipient_id", "month", "method", "handed_on", "note")
-_RECIPIENTS = {"patient": "SELECT 1 FROM patients WHERE patient_id=?",
-               "facility": "SELECT 1 FROM facilities WHERE facility_id=?",
-               "organization": "SELECT 1 FROM organizations WHERE organization_id=?"}
 
 
 def _clean(values):
@@ -24,7 +21,7 @@ def _clean(values):
         raise records.InvalidFields(["values"])
     bad = []
     recipient_type = values.get("recipient_type")
-    if recipient_type not in _RECIPIENTS:
+    if recipient_type not in recipient_schedules.FIELDS:
         bad.append("recipient_type")
     recipient_id = values.get("recipient_id")
     if type(recipient_id) is not int:
@@ -61,26 +58,25 @@ def _insert_tx(db, row, digest, *, reverses, actor):
     return {"handover_id": cursor.lastrowid, **row, "hash": digest, "reverses": reverses}
 
 
-def record_tx(db, registry, values, *, actor):
+def record_tx(db, registry, values, *, actor, expected=None, scope="all"):
     """Record one handover of the recipient's schedule as it stands now: the hash is always the server's summary
     of the current rows, never one the client sends."""
     if not db.in_transaction:
         raise RuntimeError("handover write outside transaction")
     records.require_actor(db, actor)
     row = _clean(values)
-    if db.execute(_RECIPIENTS[row["recipient_type"]], (row["recipient_id"],)).fetchone() is None:
-        raise ValueError("not_found")
-    digest = recipient_schedules._hash(
-        recipient_schedules.rows(db, registry, row["recipient_type"], row["recipient_id"], row["month"]))
+    checked = recipient_schedules.preview(db, registry, row["recipient_type"], row["recipient_id"], row["month"],
+                                         expected=expected, scope=scope, actor=actor)
+    digest = recipient_schedules._hash(checked["schedule"])
     return _insert_tx(db, row, digest, reverses=None, actor=actor)
 
 
-def record(db, registry, values, *, actor):
+def record(db, registry, values, *, actor, expected=None, scope="all"):
     with transaction(db):
-        return record_tx(db, registry, values, actor=actor)
+        return record_tx(db, registry, values, actor=actor, expected=expected, scope=scope)
 
 
-def reverse_tx(db, handover_id, *, actor):
+def reverse_tx(db, handover_id, *, actor, registry=None, expected=None, scope="all"):
     """Correct a mistaken record with a reversal row; the original stays. A record is reversed once, and a
     reversal row itself is never reversed."""
     if not db.in_transaction:
@@ -93,14 +89,17 @@ def reverse_tx(db, handover_id, *, actor):
         raise store.Conflict("not_reversible")
     if db.execute("SELECT 1 FROM schedule_handovers WHERE reverses=?", (handover_id,)).fetchone():
         raise store.Conflict("already_reversed")
+    if expected is not None:
+        recipient_schedules.preview(db, registry, row["recipient_type"], row["recipient_id"], row["month"],
+                                    expected=expected, scope=scope, actor=actor)
     reversal = {field: row[field] for field in FIELDS if field != "note"}
     return _insert_tx(db, {**reversal, "note": f"記録 {handover_id} の打ち消し"}, row["hash"],
                       reverses=handover_id, actor=actor)
 
 
-def reverse(db, handover_id, *, actor):
+def reverse(db, handover_id, *, actor, registry=None, expected=None, scope="all"):
     with transaction(db):
-        return reverse_tx(db, handover_id, actor=actor)
+        return reverse_tx(db, handover_id, actor=actor, registry=registry, expected=expected, scope=scope)
 
 
 def _active_handovers(db, month):
@@ -114,7 +113,7 @@ def _active_handovers(db, month):
 def changed_after_handover(db, registry, month):
     """Recipients whose current schedule differs from the version they were last handed.
 
-    The difference's content (day changed / time band changed / cancelled / added) is computed per visit.
+    Compare the saved summary. Only current row and cancellation counts can be reconstructed.
     Ended or hospitalized patients and ended organizations are left out; expired months are not compared."""
     start, end = records.month_bounds(month)
     if end < visits.site_today():
@@ -155,10 +154,7 @@ def changed_after_handover(db, registry, month):
 
 
 def _diff_summary(rows):
-    """What changed since the handed version: added visits, cancelled ones, day/time-band moves.
-
-    The handed version's rows are not stored, so only what is visible now can be told apart:
-    cancelled rows are cancellations, rows created after the handover are additions."""
+    """The original rows were never stored. Return only counts on the current schedule."""
     diffs = {"cancelled": sum(1 for row in rows if row["cancelled"]),
              "count": len(rows)}
     return diffs

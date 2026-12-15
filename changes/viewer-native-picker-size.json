@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "スマートフォンで選択欄や施設の入力欄を押しやすくしました",
+  "summary": "WebKitで職員や表示内容の選択欄が小さくなる問題を直しました。狭い画面では施設の入力欄がボタンに押しつぶされないように折り返します。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "ブラウザ標準の選択操作、キーボードでの操作方法、記録の内容は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/mcs.css",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

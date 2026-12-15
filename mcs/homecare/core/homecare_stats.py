@@ -137,18 +137,14 @@ def _patient_stats(db, today):
 def _record_stats(db, today):
     """記録と文書の進み具合。未確定・未記入は月末の負担の元。"""
     month_start, month_end = _month_bounds(today)
-    done_visits = db.execute(
-        "SELECT visit_id FROM visits WHERE visit_date>=? AND visit_date<=? AND status='done'",
-        (month_start, month_end)).fetchall()
-    done_count = len(done_visits)
-    memo_count = 0
-    if _table_exists(db, "visit_memos") and done_count:
-        marks = ",".join("?" for _ in done_visits)
+    done_count = _scalar(db, "SELECT COUNT(*) FROM visits WHERE visit_date>=? AND visit_date<=? AND status='done'",
+                         (month_start, month_end))
+    out = {"month_done": done_count, "memo_written": None, "memo_missing": None}
+    if _table_exists(db, "visit_memos"):
         memo_count = _scalar(
-            db, f"SELECT COUNT(DISTINCT visit_id) FROM visit_memos WHERE visit_id IN ({marks})",
-            [row["visit_id"] for row in done_visits])
-    out = {"month_done": done_count, "memo_written": memo_count,
-           "memo_missing": done_count - memo_count}
+            db, "SELECT COUNT(DISTINCT v.visit_id) FROM visits v JOIN visit_memos m USING(visit_id) "
+                "WHERE v.status='done' AND v.visit_date>=? AND v.visit_date<=?", (month_start, month_end))
+        out.update(memo_written=memo_count, memo_missing=done_count - memo_count)
     if _table_exists(db, "pharmacy_visit_records"):
         out["rx_records_draft"] = _scalar(
             db, "SELECT COUNT(*) FROM pharmacy_visit_records WHERE status='draft'")

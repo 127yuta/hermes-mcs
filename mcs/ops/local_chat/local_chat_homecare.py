@@ -2,13 +2,17 @@
 import functools
 import json
 import sqlite3
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs
 
 from mcs_view import View
+from access_log import AccessLogError
 import homecare_api
+import homecare_links
 import homecare_outputs
 import homecare_sessions
 import homecare_store
+from homecare_visits import SITE_TIME
 import followup_items
 import local_chat_view
 
@@ -35,83 +39,57 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
-def mcs_activity(snapshot, allowed, project_ids=None):
-    """Metadata-only recent posting activity of the requested in-scope MCS rooms, never post bodies."""
-    view = View(snapshot)
-    try:
-        since = view.meta["generated_at"] - 30 * 86400
-        requested = None if project_ids is None else {project for project in project_ids if type(project) is int}
-        rows = view.db.execute(
-            "SELECT project_id,patient_name,project_type,fetch_state,history_floor FROM patients ORDER BY project_id").fetchall()
-        visible = [dict(row) for row in rows
-                   if (allowed is None or row["project_id"] in allowed)
-                   and (requested is None or row["project_id"] in requested)]
-        projects = {row["project_id"] for row in visible}
-        activity = {row["project_id"]: {**row, "posts": 0, "professions": [], "window_days": 30}
-                    for row in visible}
-        if not projects:
-            return []
-        marks = ",".join("?" for _ in projects)
-        count_params = [since, view.meta["generated_at"], *sorted(projects)]
-        counts = {row["project_id"]: row["posts"] for row in view.db.execute(
-            "SELECT project_id,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
-            "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id",
-            count_params)}
-        professions = {}
-        for row in view.db.execute(
-                "SELECT project_id,profession FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
-                "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id,profession",
-                count_params):
-            if row["project_id"] not in projects:
-                continue
-            profession = " ".join(str(row["profession"] or "").split())
-            if profession:
-                professions.setdefault(row["project_id"], set()).add(profession)
-        for project_id, row in activity.items():
-            row["posts"] = counts.get(project_id, 0)
-            row["professions"] = sorted(professions.get(project_id, ()))
-        return list(activity.values())
-    finally:
-        view.close()
-
-
-
-def room_posts_reader(db, snapshot, allowed):
+def room_posts_reader(db, snapshot, allowed, *, record_access=None):
     """The MCS-side reader for #706: posts of the room a patient is linked to, within a date range.
 
     Read-only over the published snapshot; any failure means 'missing', never a guess.
     """
+    projects, recorded = None, set()
+
     def read_posts(patient_id, since, until):
+        nonlocal projects
+        if projects is None:
+            projects = homecare_links.personal_projects(homecare_links.current_rows(db))
+        project = projects.get(patient_id)
+        if project is None or allowed is not None and project not in allowed:
+            return {"state": "missing", "posts": []}
+        if record_access and project not in recorded:
+            if not record_access(project):
+                raise AccessLogError("access_log_unavailable")
+            recorded.add(project)
         try:
-            row = db.execute(
-                "SELECT project_id FROM patient_mcs_links WHERE patient_id=? ORDER BY link_id DESC LIMIT 1",
-                (patient_id,)).fetchone()
-            link = db.execute(
-                "SELECT action FROM patient_mcs_links WHERE patient_id=? ORDER BY link_id DESC LIMIT 1",
-                (patient_id,)).fetchone()
-            if row is None or link is None or link["action"] != "link":
-                return {"state": "missing", "posts": []}
-            project = row["project_id"]
+            start = datetime.fromisoformat(since).replace(tzinfo=SITE_TIME)
+            end = datetime.fromisoformat(until).replace(tzinfo=SITE_TIME) + timedelta(days=1)
+            local_chat_view.require_project(project, allowed)
             view = View(snapshot)
             try:
+                # Restrict before paging. A busy room can have hundreds of *newer* posts.
+                incomplete = view.db.execute(
+                    "SELECT 1 FROM messages WHERE project_id=? AND parent_id IS NULL AND posted_at_ts IS NULL "
+                    "AND body_state!='deleted' LIMIT 1", (project,)).fetchone() is not None
                 posts, cursor = [], None
                 for _ in range(10):
-                    page = local_chat_view.read(view, allowed, "timeline", project, cursor=cursor)
+                    page = view.read("timeline", project=project, since=int(start.timestamp()),
+                                     until=int(end.timestamp()) - 1, cursor=cursor)
                     for item in page["items"]:
-                        day = (item.get("posted_at") or "")[:10]
-                        if since <= day <= until:
-                            posts.append({"id": item.get("message_id"), "date": day,
-                                          "text": item.get("body_text") or "", "author": item.get("sender_name") or ""})
+                        if item.get("body_state") == "deleted":
+                            continue
+                        if item.get("body_state") != "full" or item.get("body_complete") is False:
+                            incomplete = True
+                            continue
+                        day = datetime.fromtimestamp(item["posted_at_ts"], SITE_TIME).date().isoformat()
+                        posts.append({"id": item["message_id"], "date": day,
+                                      "text": item.get("body_text") or "", "author": item.get("sender_name") or ""})
                     cursor = page.get("next_cursor")
                     if not cursor:
                         break
-                return {"state": "ok", "posts": posts}
+                return {"state": "partial" if cursor or incomplete else "ok", "posts": posts}
             finally:
                 view.close()
-        except Exception:
+        except (OSError, sqlite3.Error, LookupError, ValueError, OverflowError, TypeError):
             return {"state": "missing", "posts": []}
-    return read_posts
 
+    return read_posts
 
 
 def identity_candidates(snapshot):
@@ -209,9 +187,6 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patients":
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
-    if method == "GET" and route == "participation":
-        ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
-        return (None, ids) if ids else None
     if method == "GET" and route in ("patient", "sheet"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
@@ -228,13 +203,13 @@ def mcs_subject(method, route, query, body, result):
         ids = [_homecare_id(project) for project in (result.get("projects") or {})]
         ids = [project for project in ids if project is not None]
         return (None, ids) if ids else None
-    if method == "GET" and route == "pharmacy/cooperation/events/unlinked":
-        ids = list(dict.fromkeys(_ids(result.get("items"))))
-        return (None, ids) if ids else None
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
         return (project, [project]) if project is not None else None
+    if method == "GET" and route == "suggestions":
+        ids = list(dict.fromkeys(_ids([item.get("evidence") for item in result.get("items") or ()])))
+        return (None, ids) if ids else None
     if method == "GET" and route == "link-candidates":
         ids = _ids(result.get("rooms"))
         for row in result.get("patients") or ():
@@ -252,7 +227,22 @@ def mcs_subject(method, route, query, body, result):
     return None
 
 
-def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None):
+_READ_FIELDS = {
+    "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
+    "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
+}
+
+
+def _read_params(route, query):
+    """A scoped preview includes the patient filter and acting staff in addition to the selected record."""
+    fields = _READ_FIELDS.get(route)
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=len(fields) if fields else 5)
+    if fields and not fields.issuperset(params):
+        raise ValueError("bad_arguments")
+    return {key: one_param(params, key) for key in list(params)}
+
+
+def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
@@ -263,23 +253,20 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
     items = functools.partial(followup_item_ids, server.snapshot, server.allowed)
     try:
         if method == "GET":
-            params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
-            params = {key: one_param(params, key) for key in list(params)}
+            params = _read_params(route, query)
             if actor is not None:
                 params["actor"] = str(actor)
             return homecare_api.read(db, route, params, registry=registry,
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
-                                     followup_items=items,
-                                     mcs_activity=lambda project_ids=None: mcs_activity(server.snapshot, server.allowed,
-                                                                                        project_ids))
+                                     followup_items=items)
         resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                   route_settings=server.route_settings, followup_items=items,
                                   actor_context={"staff_id": session_member, "resident": resident,
                                                  "auth_method": "session" if resident else "none"},
-                                  room_posts=room_posts_reader(db, server.snapshot, server.allowed))
+                                  room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
     finally:
         db.close()
 
@@ -373,7 +360,14 @@ def handle(handler, method, route, query=None, body=None):
         # server-side actor context, which a body can never spoof.
         session_member = handler.user["staff_id"] if handler.server.tailnet_host and handler.user else None
         reader = session_member if method == "GET" else None
-        result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member)
+
+        def record_access(project):
+            return _record(handler, "GET", route, (project, [project]), "submit")
+
+        result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
+                        record_access=record_access)
+    except AccessLogError:
+        handler._error(503, "access_log_unavailable")
     except homecare_store.Conflict as exc:
         _failed(handler, method, route, subject, "conflict")
         handler._json(409, homecare_api.error_body(exc))

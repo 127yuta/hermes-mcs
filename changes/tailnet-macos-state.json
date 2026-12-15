@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "macOSで専用IPの待ち受けを正しく確認できるようになりました",
+  "summary": "macOSが取得をサポートしていないソケット設定を参照し、接続準備が整っていても固定URLや端末登録コードを発行できない不具合を修正しました。",
+  "upgrade": "更新後は常駐画面を再起動してください。固定URLと登録済みの職員設定は変わりません。",
+  "details": [
+    "IPv4とIPv6の各接続で、待ち受け状態、アドレス、ポート、Tailscaleの通信経路を確認します。",
+    "アカウント、端末、証明書と職員の照合は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/tailnet_https.py",
+    "tests/ops/test_tailnet_https.py"
+  ]
+}

@@ -21,14 +21,15 @@ REPO = Path(__file__).resolve().parents[2]
 HOST = "mac-mini.example-tailnet.ts.net"
 
 
-def test_remote_help_names_the_workspace_and_its_recommendation(capsys):
+def test_remote_help_names_the_workspace_and_access_boundary(capsys):
     parser = argparse.ArgumentParser()
     remote.add_parser(parser.add_subparsers(), services=None)
     with pytest.raises(SystemExit) as result:
         parser.parse_args(["remote", "--help"])
     assert result.value.code == 0
     help_text = "".join(capsys.readouterr().out.split())
-    assert "MCS訪問薬剤管理" in help_text and "現時点では利用を推奨していません。" in help_text
+    assert "MCS訪問薬剤管理" in help_text and "同じtailnet" in help_text
+    assert "利用を推奨" not in help_text
 
 
 @pytest.mark.parametrize("value, ok", [
@@ -36,6 +37,16 @@ def test_remote_help_names_the_workspace_and_its_recommendation(capsys):
     ({"tailnet_host": HOST}, True),
     ({"tailnet_host": HOST, "port": 8770, "route_settings": "/private/route.json"}, True),
     ({"tailnet_host": "mac-mini.local"}, False),
+    ({"tailnet_host": HOST, "viewer": "personal"}, True),
+    ({"tailnet_host": HOST, "viewer": "staff"}, True),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": "a" * 64}, True),
+    ({"tailnet_host": HOST, "viewer": "staff", "https_identity": "a" * 64}, False),
+    ({"tailnet_host": HOST, "https_identity": "a" * 64}, False),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": "a" * 64, "port": 8443}, False),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": True}, False),
+    ({"tailnet_host": HOST, "viewer": "personal", "https_identity": "short"}, False),
+    ({"tailnet_host": HOST, "viewer": "personal", "route_settings": "/private/route.json"}, False),
+    ({"tailnet_host": HOST, "viewer": True}, False),
     ({"tailnet_host": HOST, "port": 80}, False),
     ({"tailnet_host": HOST, "route_settings": "route.json"}, False),
     ({"tailnet_host": HOST, "funnel": True}, False),
@@ -285,6 +296,15 @@ def test_resident_arguments_come_from_the_saved_settings(tmp_path):
                     "--command-inbox", str(tmp_path / "data/cmd"),
                     "--live-ledger", str(tmp_path / "data/ledger.db"),
                     "--homecare-module", "pharmacy"]  # no homecare.modules setting: pharmacy only, as before
+    for audience in ("personal", "staff"):
+        view = mcs_local_chat.resident_argv({"remote_access": {"tailnet_host": HOST, "viewer": audience}}, tmp_path)
+        assert "--read-only" in view and ("--my-devices" in view) == (audience == "personal")
+        assert not {"--cmd-int", "--command-inbox", "--live-ledger", "--route-settings"}.intersection(view)
+    # Direct HTTPS verifies each connection's account itself: the owner's devices get the writable workspace.
+    direct = mcs_local_chat.resident_argv(
+        {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": "f" * 64}}, tmp_path)
+    assert direct == argv[:-2] + ["--my-devices", "--homecare-module", "pharmacy"]
+    assert "--read-only" not in direct
     routed = mcs_local_chat.resident_argv(
         {"remote_access": {"tailnet_host": HOST, "port": 9000, "route_settings": "/private/route.json"}}, tmp_path)
     assert "--port" not in routed and routed[-2:] == ["--route-settings", "/private/route.json"]
@@ -312,7 +332,10 @@ def tailnet(monkeypatch):
         if argv[:1] == ("status",):
             return SimpleNamespace(returncode=0, stdout=json.dumps(state.status))
         if argv[:2] == ("serve", "status"):
-            return SimpleNamespace(returncode=0, stdout=json.dumps(state.serve_status))
+            status = state.serve_status
+            if not status and state.present:
+                status = {"Web": {HOST + ":443": {"Handlers": {"/": {"Proxy": sorted(state.present)[0]}}}}}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(status))
         rc = state.serve_rc if "serve" in argv else 0
         if rc == 0 and argv[:2] == ("serve", "--bg") and len(argv) >= 3:
             # the real CLI adds or removes the publication it was told about
@@ -330,7 +353,7 @@ def tailnet(monkeypatch):
     state.real_has_publication = remote.has_publication
     monkeypatch.setattr(remote, "has_publication", lambda cli, host, target: target in state.present)
     state.answering = True
-    monkeypatch.setattr(remote, "workspace_answers", lambda socket_path, host: state.answering)
+    monkeypatch.setattr(remote, "workspace_answers", lambda socket_path, host, **options: state.answering)
     monkeypatch.setattr(remote, "POLL_S", 0)
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: state.cfg)
     def apply(changes, *, origin):
@@ -366,6 +389,153 @@ def test_an_existing_exact_publication_is_not_republished(tailnet, monkeypatch):
         "/": {"Proxy": "unix:/private/local-chat.sock"}}}}}
     assert tailnet.run() == 0
     assert not any(call[:2] == ["serve", "--bg"] for call in tailnet.calls)
+
+
+def test_private_https_setup_is_sticky_without_publishing_a_proxy(tailnet, monkeypatch, capsys):
+    import tailnet_client
+    import tailnet_https
+
+    local = tailnet_client.Device(HOST, "staff@example.invalid", 12, "node", ("100.100.1.1",), 8)
+    monkeypatch.setattr(tailnet_client, "device", lambda *a: local)
+    monkeypatch.setattr(tailnet_https, "dedicated", lambda cli: not tailnet.serve_status)
+    monkeypatch.setattr(tailnet_https, "resolved_addresses", lambda device: local.ips if device == local else ())
+    monkeypatch.setattr(tailnet_https, "answers", lambda _: pytest.fail("external enrollment cannot require a self-route"))
+    monkeypatch.setattr(tailnet_client, "peer_login", lambda cli, device, peer: device.login)
+    url = f"https://{HOST}:8443/"
+    tailnet.serve_status = {"AllowFunnel": {HOST + ":8443": True}}
+    assert tailnet.run(tailnet_https=True) == 1 and not tailnet.saved
+    tailnet.serve_status = {}
+    assert tailnet.run(tailnet_https=True) == 0
+    assert url in capsys.readouterr().out
+    assert tailnet.saved[0] == {"remote_access.tailnet_host": HOST, "remote_access.port": None,
+                                "remote_access.viewer": "personal", "remote_access.https_identity": local.identity}
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": local.identity}}
+    assert tailnet.run(url=True) == 0 and capsys.readouterr().out.strip() == url
+    assert len(tailnet.saved) == tailnet.services == 1
+    assert tailnet.run(tailnet_https=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
+    # The direct workspace writes: a read-only request is refused, never saved as a writable one.
+    assert tailnet.run(read_only=True) == 1 and tailnet.run(tailnet_https=True, read_only=True) == 1
+    assert tailnet.run(my_devices=True) == 1    # --my-devices alone promises read-only, which direct cannot keep
+    assert tailnet.run(my_devices=True, tailnet_https=True) == 0 and tailnet.saved[-1] == tailnet.saved[0]
+    del tailnet.saved[-1]
+    assert len(tailnet.saved) == 2 and "--my-devices" in capsys.readouterr().out
+    capsys.readouterr()
+    tailnet.answering = False
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    tailnet.answering = True
+    monkeypatch.setattr(tailnet_client, "peer_login", lambda *args: None)
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    monkeypatch.setattr(tailnet_client, "peer_login", lambda cli, device, peer: device.login)
+    monkeypatch.setattr(tailnet_https, "resolved_addresses", lambda _: ())
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    local = tailnet_client.Device(HOST, "other@example.invalid", 13, "node", ("100.100.1.1",), 8)
+    assert tailnet.run(tailnet_https=True) == 1 and len(tailnet.saved) == 2
+    assert tailnet.run(off=True) == 0
+    assert tailnet.saved[-1] == {f"remote_access.{key}": None for key in tailnet.cfg["remote_access"]}
+    assert not any(call[:1] == ["serve"] for call in tailnet.calls)
+
+
+def test_personal_url_is_stable_and_printing_it_does_not_restart_or_issue_anything(tailnet, capsys):
+    assert tailnet.run(my_devices=True) == 1 and tailnet.saved == []
+    tailnet.status["Self"]["UserID"] = 12
+    tailnet.status["User"] = {"12": {"LoginName": "staff@example.invalid"}}
+    assert tailnet.run(my_devices=True) == 0
+    assert tailnet.saved[-1]["remote_access.viewer"] == "personal"
+    assert "staff@example.invalid" not in capsys.readouterr().out
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal"}}
+    assert tailnet.run(url=True) == 0
+    assert capsys.readouterr().out.strip() == f"https://{HOST}/"
+    assert len(tailnet.saved) == tailnet.services == 1
+    tailnet.answering = False
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    tailnet.answering = True
+    assert tailnet.run(read_only=True) == 0
+    assert tailnet.saved[-1]["remote_access.viewer"] == "personal"
+
+
+@pytest.mark.parametrize("status", [
+    {"AllowFunnel": {HOST + ":443": True}},
+    {"Web": {HOST + ":443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:9999"}}}}},
+    {"Web": {HOST + ":443": {"Handlers": {"/other": {"Text": "another site"}}}}},
+    {"TCP": {"443": {"TCPForward": "127.0.0.1:9090"}}}, {"Web": None}, ["unknown"],
+])
+def test_private_url_never_adopts_another_site_or_a_public_listener(tailnet, status, capsys):
+    tailnet.serve_status = status
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST}}
+    assert tailnet.run(url=True) == 1 and HOST not in capsys.readouterr().out
+    assert tailnet.run() == 1 and tailnet.saved == [] and not tailnet.services
+    assert not any(c[:2] == ["serve", "--bg"] for c in tailnet.calls)
+
+
+def test_new_publication_must_be_visible_in_status_before_success(tailnet, monkeypatch, capsys):
+    monkeypatch.setattr(remote, "_serve", lambda *a, **kw: True)
+    assert tailnet.run() == 1
+    assert f"https://{HOST}/" not in capsys.readouterr().out
+
+
+def test_personal_registration_binds_first_and_next_devices_to_the_local_account(tmp_path):
+    import homecare_catalog
+    import homecare_sessions
+    import homecare_store
+
+    registry = homecare_catalog.registry(["pharmacy"])
+    db = homecare_store.connect(tmp_path / "staff.db", registry.modules)
+    try:
+        token = remote._viewer_enrollment(db, "staff@example.invalid")
+        with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+            homecare_sessions.redeem(db, token, "outsider@example.invalid", registry=registry, name="合成")
+        one, first = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry, name="合成")
+        token = remote._viewer_enrollment(db, "staff@example.invalid")
+        two, second = homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry)
+        assert one != two and first["staff_id"] == second["staff_id"]
+        with pytest.raises(ValueError, match="enrollment_invalid"):
+            homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry)
+        assert homecare_sessions.resolve(db, one, "staff@example.invalid") == first
+        assert homecare_sessions.resolve(db, two, "staff@example.invalid") == second
+        assert homecare_sessions.revoke_session(db, two, staff_id=second["staff_id"])
+        assert homecare_sessions.resolve(db, two, "staff@example.invalid") is None
+        assert homecare_sessions.resolve(db, one, "staff@example.invalid") == first
+        with pytest.raises(ValueError, match="enrollment_login_mismatch"):
+            remote._viewer_enrollment(db, "other@example.invalid")
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("option", ["--qr", "--open"])
+def test_registration_gui_hands_off_the_link_privately(tailnet, tmp_path, monkeypatch, capsys, option):
+    import homecare_catalog
+    import homecare_store
+    import mcs_util
+    import remote_registration as ui
+
+    parser = argparse.ArgumentParser()
+    remote.add_parser(parser.add_subparsers(), services=None)
+    args = parser.parse_args(["remote-enroll", "--me", option])
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(ui, "available", lambda: True)
+    monkeypatch.setattr(remote, "device_login", lambda host: "staff@example.invalid")
+    tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal"}}
+    db_path = homecare_store.default_path(tmp_path)
+    db_path.parent.mkdir(exist_ok=True)
+    db = homecare_store.connect(db_path, homecare_catalog.registry(["pharmacy"]).modules)
+    calls = []
+    monkeypatch.setattr(ui.subprocess, "run", lambda argv, **kw: calls.append((argv, kw)))
+    try:
+        assert remote.enroll_command(args) == 1 and not calls
+        assert not db.execute("SELECT 1 FROM staff_enrollments").fetchone()
+        tailnet.serve_status = {"Web": {HOST + ":443": {"Handlers": {
+            "/": {"Proxy": "unix:/private/local-chat.sock"}}}}}
+        assert remote.enroll_command(args) == 0
+        (argv, kwargs), = calls
+        assert argv[-1] == (ui._QR if option == "--qr" else ui._OPEN)
+        address = kwargs["input"]
+        assert address.startswith(f"https://{HOST}/enroll#t=")
+        assert address not in str(argv)
+        assert kwargs["stdout"] == kwargs["stderr"] == ui.subprocess.DEVNULL
+        assert address.split("#t=")[1] not in capsys.readouterr().out
+        assert db.execute("SELECT count(*) FROM staff_enrollments").fetchone()[0] == 1
+    finally:
+        db.close()
 
 
 def test_setup_stops_before_saving_until_tailscale_is_signed_in(tailnet, capsys):
@@ -413,7 +583,7 @@ def test_setup_rejects_the_removed_tcp_port_option(tailnet, capsys):
 def test_setup_publishes_only_a_socket_this_workspace_answers_on(tailnet, capsys):
     tailnet.answering = False
     assert tailnet.run() == 1 and tailnet.services == 1
-    assert not any(c[:1] == ["serve"] for c in tailnet.calls)
+    assert all(c[:1] != ["serve"] or c == ["serve", "status", "--json"] for c in tailnet.calls)
     out = capsys.readouterr().out
     assert "local-chat.sock で応答していることを確認できなかった" in out and "tailscale serve --bg unix:" not in out
     tailnet.answering = True
@@ -541,19 +711,35 @@ def test_the_probe_asks_this_mac_only_and_treats_no_answer_as_not_the_workspace(
 
 def test_the_workspace_starts_before_the_port_is_published(tailnet, monkeypatch):
     order, run = [], remote._run
-    monkeypatch.setattr(remote, "_run", lambda cli, *argv: order.append(argv[0]) or run(cli, *argv))
+    monkeypatch.setattr(remote, "_run", lambda cli, *argv: order.append(
+        "inspect" if argv[:2] == ("serve", "status") else argv[0]) or run(cli, *argv))
     args = SimpleNamespace(port=None, route_settings=None, off=False)
     assert remote.command(args, services=lambda _args: order.append("services") or 0) == 0
-    assert order == ["status", "services", "serve"]
+    assert order == ["status", "inspect", "services", "inspect", "serve", "inspect"]
     # A workspace that cannot start is never published.
     order.clear()
     assert remote.command(args, services=lambda _args: order.append("services") or 1) == 1
-    assert order == ["status", "services"]
+    assert order == ["status", "inspect", "services"]
 
 
 def test_a_kept_route_file_is_checked_before_the_workspace_restarts(tailnet, tmp_path):
     tailnet.cfg = {"remote_access": {"tailnet_host": HOST, "port": 8770, "route_settings": str(tmp_path / "moved.json")}}
     assert tailnet.run() == 1 and tailnet.saved == [] and tailnet.services == 0
+
+
+def test_sandboxed_app_suggests_opt_in_instead_of_a_privileged_retry(tailnet, monkeypatch, capsys):
+    run = remote._run
+
+    def sandbox(cli, *argv):
+        if argv[:2] == ("serve", "--bg"):
+            return SimpleNamespace(returncode=1, stderr="Unix socket not supported on sandboxed macOS builds")
+        return run(cli, *argv)
+
+    monkeypatch.setattr(remote, "_run", sandbox)
+    assert tailnet.run(my_devices=False) == 1
+    out = capsys.readouterr().out
+    assert "--tailnet-https" in out and "sudo" not in out
+    assert not tailnet.present and "remote_access.https_identity" not in tailnet.saved[0]
 
 
 def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, monkeypatch, capsys):
@@ -565,6 +751,33 @@ def test_a_refused_publication_fails_closed_without_reintroducing_tcp(tailnet, m
     out = capsys.readouterr().out
     assert "sudo /stub/tailscale serve --bg unix:/private/local-chat.sock" in out
     assert "http://127.0.0.1" not in out
+
+
+def test_launch_agent_uses_the_tailscale_cli_even_without_a_shell(monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(remote.shutil, "which", lambda *_: None)
+    monkeypatch.setattr(remote.os, "access", lambda *_: True)
+    for key in ("SHLVL", "TERM", "TERM_PROGRAM", "PS1"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TAILSCALE_BE_CLI", "0")
+    monkeypatch.setenv("UNRELATED_TOKEN", "synthetic")
+    calls = []
+
+    def status(argv, **kwargs):
+        calls.append(argv)
+        env = kwargs["env"]
+        assert env["TAILSCALE_BE_CLI"] == "1" and "UNRELATED_TOKEN" not in env
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        return SimpleNamespace(returncode=0, stdout=json.dumps({
+            "BackendState": "Running", "Self": {"UserID": 1, "DNSName": HOST + "."},
+            "User": {"1": {"LoginName": "Staff@example.invalid"}},
+        }))
+
+    monkeypatch.setattr(subprocess, "run", status)
+    assert remote.device_login(HOST) == "staff@example.invalid"
+    assert calls == [[remote.APP_CLI, "status", "--json", "--peers=false"]]
+    assert remote.os.environ.get("TAILSCALE_BE_CLI") == "0"
 
 
 def test_a_refused_publication_is_never_retried_as_root(monkeypatch):

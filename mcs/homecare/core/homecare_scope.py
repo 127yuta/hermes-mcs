@@ -44,6 +44,11 @@ def scope_patients(db, scope, *, actor=None, today=None):
     return facilities.residents(db, today=today, unit_id=value)
 
 
+def visit_filter(db, scope, *, actor):
+    """The current patient filter for visit counts, output and route planning. None means no filter."""
+    return None if scope == "all" else scope_patients(db, scope, actor=actor)
+
+
 def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
     """Resolve ``scope`` to home-care patients and linked MCS project ids.
 

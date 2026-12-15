@@ -676,6 +676,36 @@ def test_system_status_returns_counts_and_operational_lines_without_patient_name
     assert len(answer["operation"]["lines"]) == len(set(answer["operation"]["lines"]))
 
 
+def test_closing_history_fortnight_keeps_days_after_many_versions_and_scopes_ids(env):
+    db = sqlite3.connect(env.live)
+    db.executemany(
+        "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,"
+        "unconfirmed_json,uncounted_json,at) VALUES(?,?,'homecare:1',?,'hash',?,'[100]',?,?)",
+        [("2028-02-28", 1, "bad", "invalid", "invalid", 1)] +
+        [("2028-02-29", n, f"revision-{n}", json.dumps({"unconfirmed": n, "assigned": -1}),
+          "[1,2]", n) for n in range(1, 104)])
+    db.commit()
+    db.close()
+    env.server.allowed = {2}
+    path = "/api/ops/closing.history?"
+    status, raw = call(env.server, "GET", path + "through=2028-03-02", cookie=env.cookie)
+    data = json.loads(raw)
+    assert status == 200 and data["start"] == "2028-02-18" and data["restricted"] is True
+    first, second = data["items"]
+    assert first == {"close_date": "2028-02-29", "at": 103, "version": 103, "revisions": 103,
+                     "counts": {"unconfirmed": 103}, "uncounted_count": 1}
+    assert second["counts"] == {} and second["uncounted_count"] is None
+    status, raw = call(env.server, "GET", path + "date=2028-02-29&before=103", cookie=env.cookie)
+    page = json.loads(raw)
+    assert status == 200 and page["next_before"] == 3 and len(page["items"]) == 100
+    assert page["items"][0]["unconfirmed"] == [] and page["items"][0]["uncounted"] == [2]
+    status, raw = call(env.server, "GET", path + "date=2028-02-29&before=3", cookie=env.cookie)
+    assert status == 200 and [row["version"] for row in json.loads(raw)["items"]] == [2, 1]
+    for query in ("before=2", "through=2026-02-29", "through=2026-01-01&date=2026-01-01",
+                  "date=2028-02-29&before=0", "date=2028-02-29&before=9223372036854775808"):
+        assert call(env.server, "GET", path + query, cookie=env.cookie)[0] == 400
+
+
 def test_closing_carryover_returns_only_ids_and_scopes(env):
     from datetime import datetime, timedelta
     import closing_view
@@ -829,6 +859,16 @@ def test_system_status_homecare_file_counts(tmp_path, monkeypatch):
     info = local_chat_system._homecare_files(handler)
     assert info["available"] is True and info["orphan_content"] == 1
     assert info["missing_content"] == 0 and info["last_backup"] is None
+    archived = backups / "homecare_files"
+    archived.mkdir(parents=True, exist_ok=True)
+    (archived / "unrelated.files").write_text("")
+    (backups / "homecare-20261102.db").write_bytes(b"copy")
+    (backups / "homecare-20261102.db.files").write_text("")
+    (backups / "homecare-20261103.db").write_bytes(b"copy")
+    (backups / "homecare-20261104.db").symlink_to(backups / "homecare-20261103.db")
+    (backups / "homecare-20261103.db.files").symlink_to(backups / "homecare-20261102.db.files")
+    info = local_chat_system._homecare_files(handler)
+    assert info["days_with_content"] == 1 and info["last_backup"] == "20261103" and info["copy_state"] == "unverified"
 
 
 def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):

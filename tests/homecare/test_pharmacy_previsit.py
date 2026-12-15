@@ -39,6 +39,12 @@ def test_diff_and_expected_and_carryover(world):
     assert any("変更" in item and "合成薬A" in item for item in sheet["prescription_diff"]["items"])
     assert len(sheet["prescription_diff"]["evidence"]) == 2
     assert sheet["expected_next"] is not None
+    import pharmacy_api
+    current = sheet["prescription_diff"]["evidence"][0]
+    params = {"patient": pid, "id": current["prescription_id"]}
+    assert pharmacy_api.read(db, "prescriptions", params)["items"][0]["version"] == current["version"]
+    with pytest.raises(ValueError, match="not_found"):
+        pharmacy_api.read(db, "prescriptions", {**params, "patient": pid + 1})
     # 確定した記録の持ち越し
     visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                          "visit_date": "2026-01-20", "status": "done"}, actor=actor)
@@ -51,6 +57,21 @@ def test_diff_and_expected_and_carryover(world):
     labels = [item["label"] for item in sheet["carryover"]["items"]]
     assert "前回の留意点" in labels and "前回の残薬" in labels
     assert sheet["carryover"]["evidence"]
+
+
+def test_last_visit_uses_day_and_time_even_when_staff_entered_older_records_last(world):
+    import homecare_visits as visits
+    db, actor, pid = world
+    for day, time in [("2026-01-02", "16:00"), ("2026-01-02", "11:30"), ("2026-01-01", "16:00")]:
+        visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                             "visit_date": day, "start_time": time, "status": "done"}, actor=actor)
+        with homecare_store.transaction(db):
+            row = records_reports.create_tx(db, {"patient_id": pid, "visit_id": visit["visit_id"],
+                                                 "patient_specific": f"{day} {time}", "points": "合成の留意点"}, actor=actor)
+            records_reports.confirm_tx(db, REGISTRY, row["record_id"], expected_version=row["version"], actor=actor)
+    carry = previsit.sheet(db, pid)["carryover"]
+    assert carry["evidence"][0]["start_time"] == "16:00"
+    assert [item["text"] for item in carry["items"]] == ["2026-01-02 16:00", "合成の留意点"]
 
 
 def test_empty_states_are_explicit(world):
