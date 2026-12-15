@@ -1,6 +1,10 @@
 # 運用設定の確認と切替
 
-`mcs settings` は、通知先・ローカル常駐画面・OCR・ローカルAIなどの運用設定を1つの入口で確認し、確認済みの変更だけを保存するコマンドです。AIエージェントに操作させる場合も、秘密値そのものではなく設定の意味状態を扱います。
+通知先や常駐画面の設定を確認するには `mcs settings list` を実行します。変更手順も読みたいときは `mcs settings edit` を使います。どちらも現在の設定を表示するだけで、入力や保存は行いません。
+
+- ほかの端末で同じ画面を開く場合は、配信元のMacで `mcs setup remote --url` を実行します。[端末を追加する手順](LOCAL_CHAT.md#同じ職員で端末を追加する)を確認してください。
+- 設定を変更する場合は `mcs settings plan` で変更内容と影響を確認します。人が承認したら `mcs settings apply` で保存します。
+- AIエージェントには、設定したい項目と変更後の動作を伝えてください。認証情報や登録コードは渡さないでください。
 
 ## 現在値と診断
 
@@ -10,22 +14,29 @@ mcs settings list --json
 mcs settings doctor
 ```
 
-`list` は、ローカルAI・Jev・Anthropic/OpenAIの設定を、実際に使われる値と出所の組で表示します。出所は設定に書かれた値なら「設定」、書かれていなければ「既定」、環境変数で決まる値なら「環境変数」です。`list` は設定を書き換えません。
+`list` では、通知、常駐画面、OCR、ローカルAI、Jev、Anthropic、OpenAIの設定を確認できます。AIや朝の配信の設定値には、どこで決まった値かを添えています。「設定」は設定ファイル、「既定」は項目を省略したときの値、「環境変数」は環境変数で決まった値です。
+
+- 通知のプレビューで `initial` を選んでも、本文中の氏名は残ります。`minimal` では患者名と本文を省きます。プレビューの設定はカードの本文には影響しません。
+- 常駐画面では、個人用の閲覧専用、職員用の閲覧専用、職員の権限に応じて編集できる画面のどれを設定したかが分かります。導入時のTailscaleの選択と、現在の接続状態は別々に確認します。
 
 - ローカルAI: 接続先（ホストとポートだけ）・モデル・admission・ディスク残量の下限を表示します。
 - Jev: mode と判定者（`judge`）を表示します。設定に誤りがあれば、その誤りのコードも表示します。施設の確認で外部Jevを止めている場合は、その理由も表示します。キーがなくてもローカル意味解析は off になりません（外部確認は SKIPPED として記録されます）。`judge=local` は `--set 'semantic.judge="local"'` で指定する opt-in です。
 - Anthropic/OpenAI: `cloud_llm` の全項目を表示します。対象患者と除外する患者は、件数か「全患者」だけを表示し、IDは表示しません。そのほか、処理経路・利用先・優先順位・モデル・同時送信数・1日の送信数の上限・日次と月次の費用上限・利用先ごとの費用上限・円換算のレート・利用期限・期間予算・保存済み投稿の各期限も表示します。
-- 朝の配信: 次の朝にまとめ配信と日次サマリーがどの形で送られるかを1行で示し、`daily_digest.compact_with_periodic`・`daily_digest.skip_when_quiet`・`periodic_summary.morning_brief`・`periodic_summary.morning_brief_suppress_digest` の値と出所を表示します。4つとも既定はオンです。`mcs setup check` でも同じ配信形態を1行で示します。
+- 朝の配信は、次の朝にまとめ配信と日次サマリーをどう組み合わせるかを1行で示します。`mcs setup check` でも同じ行を確認できます。重複の整理、配信を省く条件、朝のまとめ配信への同梱、同梱できた日の単独配信の省略は、4つとも既定でオンです。端末では項目名を日本語で表示します。ファイルに出力するときは `daily_digest.compact_with_periodic`、`daily_digest.skip_when_quiet`、`periodic_summary.morning_brief`、`periodic_summary.morning_brief_suppress_digest` と表示します。
 
 Anthropic/OpenAIの「実際の動作」は、送信の判定と同じ関数で決めます。`cloud_llm.mode` に `on` を書いていても、キーがなければ `off` と表示します。送信を止める理由はほかの理由に隠れているものも含めてすべて表示します。表示する理由は、使えるキーがない、施設の確認に利用先が含まれていない（確認が未記録、または記録を読み取れない場合を含む）、日・月の費用上限の解除、`cloud_llm.until` の経過、期間予算の開始前、期間予算の開始から61日の経過、設定の誤り、`mode` に `off` を明示した場合です。止める理由がキーだけのときに限り、キーを使えるようにすると on になることも案内します。設定とは別に、手動の停止（`cloud-llm stop`）などの実行時の停止状態も1行で表示します。`cloud_llm.mode` が設定に書かれていない場合は、`mode` を `plan` / `apply` の `--set` で明示する方法も案内します。
 
-`--json` では、各項目が `{"value": ..., "source": "config" | "default" | "env"}` の形になります。`cloud.decision.mode` は実際の動作、`cloud.decision.stops` は送信を止める理由のコードです。コードは `config_invalid`・`mode_off`・`key:<問題>`（例: `key:env_file_missing`）・`provider_not_approved`・`transfer_review_unreadable`・`cost_limit_required`・`expired`・`not_started`・`window_history_unverified` です。`cloud.config_errors` は設定の誤りの一覧です。Jevが off の理由は `semantic.off_cause`（`invalid`・`explicit`。on のときは `null`）に、設定の誤りは `semantic.config_errors` に入ります。実行時の停止状態は `cloud_runtime.stop` に入ります。`plan` の `current` と `doctor` の `state` も、同じ形で `local_ai`・`semantic`・`cloud` を返します（`cloud_runtime` は `list --json` だけが返します）。朝の配信形態は `morning_delivery`、4つの朝の設定は `daily_digest` と `periodic_summary` の下に入ります。
+`list --json` では、値の出所を示す項目が `{"value": ..., "source": "config" | "default" | "env"}` の形になります。`cloud.decision.mode` は実際の動作、`cloud.decision.stops` は送信を止める理由のコードです。コードは `config_invalid`・`mode_off`・`key:<問題>`（例: `key:env_file_missing`）・`provider_not_approved`・`transfer_review_unreadable`・`cost_limit_required`・`expired`・`not_started`・`window_history_unverified` です。`cloud.config_errors` は設定の誤りの一覧です。Jevが off の理由は `semantic.off_cause`（`invalid`・`explicit`。on のときは `null`）に、設定の誤りは `semantic.config_errors` に入ります。実行時の停止状態は `cloud_runtime.stop` に入ります。`plan` の `current` と `doctor` の `state` も、同じ形で `local_ai`・`semantic`・`cloud` を返します（`cloud_runtime` は `list --json` だけが返します）。朝の配信形態は `morning_delivery`、4つの朝の設定は `daily_digest` と `periodic_summary` の下に入ります。
 
-`list` は秘密値を表示しません。認証情報は登録の有無だけを示します。Slack・Discordは、standalone接続が実際に読み込める認証情報（`data/` の認証情報JSON、なければ `.env` のトークン）があるかを確かめます。LINE WORKSは登録ファイルがあるかを示します。`doctor` は設定JSONの誤り、選択した通知サービスに必要な接続設定、ローカル常駐画面とTailscale導入設定の差分をJSONで示します。
+`list --json` の `credentials_present` には認証情報の有無だけを表示します。SlackとDiscordでは、standalone接続用の認証情報を読み込めるかを調べます。まず `data/` の認証情報JSONを使い、ファイルがなければ `.env` のトークンを確認します。LINE WORKSでは登録ファイルの有無を示します。設定の出力には通知先や接続先が入るため、共有する前に内容を確認してください。
+
+`mcs settings doctor` は設定JSONの誤り、通知サービスの接続設定や認証情報の不足、常駐画面とTailscaleの導入設定の違いなどをJSONで示します。サービスの稼働状態は `mcs doctor` で確認します。
 
 ## 変更前の確認
 
-変更は必ず先に `plan` で確認します。`plan` は設定を変えず、保存予定のキー、通知先変更によるroute_epoch更新、必要なサービス反映、installer側の不足に加え、確認時点の設定を指す `expected_config_hash` をJSONで返します。
+変更前に必ず `plan` を実行してください。この時点では設定を保存しません。出力したJSONの `changes` で保存予定の項目、`effects` で通知先の切り替えやサービスへの影響、`notes` で注意点を確認します。`expected_config_hash` は確認時点の設定を示す64桁の値です。変更内容と一緒に控えてください。
+
+次の例ではSlackの通知先を変え、常駐画面を有効にします。**常駐画面を初めて有効にする場合、この指定では職員の権限に応じて編集できる画面になります。** 閲覧だけを許可する場合は `--local-screen on` を外し、[常駐画面の設定](LOCAL_CHAT.md#スマホから使う常駐モード)で閲覧範囲を指定してください。
 
 ```bash
 mcs settings plan \
@@ -37,7 +48,11 @@ mcs settings plan \
 
 ## 変更の適用
 
-`apply` は人が内容を承認した記録として `--confirm-human` と200字以内の `--reason` を必要とします。`plan` の出力を使う場合は、そこに出た `expected_config_hash` を `--expected-config-hash` へ渡してください。plan確認後に設定が変わっていた場合は保存せず、planの取り直しを案内します。承認理由・変更キー・ローカル画面公開の指定は command receipt に記録されてから設定が保存されます。初回収集前などで ledger をまだ使えない環境では、記録なしの変更を防ぐため `apply` は停止します。通知先が変わると `notify.route_epoch` を自動で増やし、保存後に常駐サービスと接続プロセスへ反映します。ほかの設定保存が進行中の場合はPythonのエラー表示で止めず、同じ `command_id` での再試行を案内します。plan確認後に別の変更が保存されていた場合は、planと新しい `command_id` を取り直すよう案内します。`--actor` は既定 `local-human` で、実際に承認した人・エージェントが分かる名前へ変えられます。
+人が変更を承認したら、`plan` で確認した項目と値を `apply` に指定します。`--confirm-human` を付け、`--reason` に承認理由を200字以内で指定してください。次の例ではチャンネルIDと理由も実際の内容に置き換えます。`--expected-config-hash` には、先ほど控えた値を指定します。確認後に設定が変わっていたら保存せず、`plan` のやり直しを案内します。
+
+承認理由、変更する項目、常駐画面の指定は設定の保存前に台帳に記録します。初回収集前などで台帳が使えない場合は保存できません。記録する実行者は `--actor` で指定します。既定値は `local-human` です。通知先が変わると `notify.route_epoch` を自動で増やします。保存後に常駐サービスと接続プロセスに反映します。
+
+ほかの操作が設定を保存中の場合は、表示された `command_id` で同じ処理を再開します。確認後に別の変更が保存されていた場合は、新しい `plan` と `command_id` を使います。
 
 ```bash
 mcs settings apply \
@@ -45,11 +60,16 @@ mcs settings apply \
   --notify-text slack:C0123456789 \
   --notify-system slack:C0987654321 \
   --local-screen on \
-  --expected-config-hash <planのexpected_config_hash> \
+  --expected-config-hash 'planで控えた64桁の値' \
   --confirm-human --reason "利用者がSlackとローカル画面の併用を承認"
 ```
 
-ローカル常駐画面は通知サービスではないため、Slack・Discord・LINE WORKSのいずれかと併用できます。`--local-screen on` は既存の `mcs setup remote` と同じ公開処理を使い、`--local-screen off` は公開停止を確認してから設定を消します。
+常駐画面はSlack、Discord、LINE WORKSのいずれとも併用できます。`--local-screen on` は `mcs setup remote` と同じ処理を行います。閲覧専用の設定は維持されます。
+
+**`--local-screen off` で常駐画面を停止すると、全端末が固定URLを使えなくなります。** 1台だけで利用を終えるときは、その端末のブラウザで「サインアウト」を押してください。
+
+- Tailscale Serveでは公開停止を確認してから常駐画面の設定を消します。
+- Tailscale専用IPのHTTPSでは先に停止の設定を保存し、続いてサービスに反映します。端末の登録記録は残ります。停止を確認できない場合は、`mcs setup check` で状態を確認してください。
 
 ## 通知接続範囲
 
@@ -71,7 +91,7 @@ Discordは `--discord-channel`・`--discord-guild`・`--discord-users`・`--disc
 よく使う項目は専用オプションで変更できます。
 
 ```bash
-mcs settings apply --preview-privacy initial --confirm-human --reason "画面例の露出を減らす"
+mcs settings apply --preview-privacy initial --confirm-human --reason "通知のプレビューで患者名を短く表示する"
 mcs settings apply --ocr on --ocr-executable /path/to/ocr --confirm-human --reason "OCR利用を承認"
 mcs settings apply --local-llm-url http://127.0.0.1:8080 --local-llm-model qwen --confirm-human --reason "ローカルAI接続先を承認"
 mcs settings apply --semantic-mode shadow --confirm-human --reason "意味解析の比較運用を承認"
@@ -86,7 +106,9 @@ mcs settings plan --morning-brief off           # 朝のまとめ配信に要対
 mcs settings plan --morning-brief-suppress-digest off  # 朝のまとめ配信と日次サマリーを両方送る
 ```
 
-上記以外の設定は `SECTION.KEY=JSON` 形式で変更できます。通知接続範囲のような深い階層は専用オプションを使ってください。現在値と同じ値は変更として扱いません。認証情報らしい名前（token・secret・password・credential・api_key を含む名前）のキーは、値のJSONの中にあっても `plan` の段階で拒否し、値を表示・保存しません。実行方式（`runtime_mode`）の切替も `mcs settings` では扱いません。
+そのほかの設定は `--set KEY=JSON` で指定します。指定できるのは `SECTION.KEY` までです。通知先の接続範囲のように階層が深い設定には専用オプションを使ってください。`--set` で現在と同じ値を指定しても変更にはなりません。
+
+値をJSONとして読み取れないときは、何個目の `--set` を直すかが表示されます。文字列は二重引用符で囲み、引数全体を単一引用符で囲んでください。認証情報に当たる名前（`token`、`secret`、`password`、`credential`、`api_key` を含む名前）のキーは、値のJSONの中にあっても `plan` と `apply` で拒否します。値は表示も保存もしません。実行方式（`runtime_mode`）の切り替えも `mcs settings` では扱いません。
 `--set KEY=null` は、その項目を設定から削除します。値として `null` を保存するわけではありません。
 
 ```bash
@@ -97,7 +119,7 @@ mcs settings plan --set periodic_summary.first_window_h=3 --set periodic_summary
 
 ## installerが担当するもの
 
-Tailscale・Yomitoku・llama-server・Hermes pluginの導入自体はinstallerが担当します。`mcs settings doctor` は不足を表示しますが、ソフト導入や削除は自動で行いません。
+Tailscale、Yomitoku、llama-server、Hermes pluginの導入はインストーラーが行います。`mcs settings doctor` は導入時に選んだ項目と現在の設定を照合します。自動でソフトを追加したり削除したりすることはありません。
 
 - Tailscaleを今後も導入対象にする: `./install.sh --with-tailscale`
 - Tailscale導入の引継ぎをやめる: `./install.sh --without-tailscale`

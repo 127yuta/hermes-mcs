@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "常駐画面の利用範囲と設定変更の影響を保存前に確認できるようにする",
+  "summary": "mcs settings list で常駐画面の閲覧・編集範囲と接続方法を表示します。mcs settings plan で画面の有効化を確認すると、同時に指定した変更も含めて利用範囲を示します。全端末に影響する停止と、固定URLの確認だけを行う手順も区別します。",
+  "upgrade": "追加の設定は不要です。設定を変えるときは mcs settings plan で変更内容と影響を確認してください。",
+  "details": [
+    "mcs settings edit は現在値と手順だけを表示します。設定の診断と稼働状態の確認、変更案と承認後の保存を分け、ヘルプを用途別に整理しました。",
+    "通知のプレビューで残る情報と朝の配信項目を初期設定と同じ言葉で説明します。端末上では日本語で折り返し、出力をファイルに保存するときは朝の設定名を維持します。",
+    "--set の値がJSONとして読めないときは入力値をエラーに載せず、何個目の引数を直すかを案内します。JSONの出力形式、設定値と既定値、通知の動作、常駐画面の権限、人の承認条件は変更しません。"
+  ],
+  "refs": [
+    "mcs/ops/commands/cli_args.py",
+    "mcs/ops/settings_cli.py",
+    "mcs/ops/setup/setup_wizard.py",
+    "tests/ops/test_settings_cli.py",
+    "docs/guides/SETTINGS.md"
+  ]
+}
