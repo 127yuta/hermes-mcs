@@ -347,7 +347,9 @@ def _read_history_visit(db, params, ctx):
 
 
 def _read_history_patient(db, params, ctx):
-    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0))
+    through = _id(params.get("through")) if "through" in params else None
+    return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0),
+                                       through=through)
 
 
 def _read_history_day(db, params, ctx):

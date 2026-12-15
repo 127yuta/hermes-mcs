@@ -2894,7 +2894,14 @@ async function checkModulePatientTab() {
   const actions = document.getElementById("heading-actions");
   assert.ok(actions && content(actions).includes("職種の記録"), "an enabled module can add a patient tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
-  run('delete hc.modules.synthetic; hc.meta.modules = []; state.project = null');
+  const mode = run("hc.mode");
+  run('hc.mode = "modulex"');
+  await run("showHcPatient(1)"); await settle();
+  assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
+  assert.equal(actions.querySelector(".tab").textContent, "職種の記録");
+  sandbox.hcModeForTest = mode;
+  run('hc.mode = hcModeForTest; delete hc.modules.synthetic; hc.meta.modules = []; state.project = null');
+  delete sandbox.hcModeForTest;
 }
 
 async function checkFacilityKindForm() {

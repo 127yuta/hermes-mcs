@@ -315,7 +315,10 @@ async function rememberedPatient(id = rememberedId(), current = () => true) {
   return null;
 }
 function patientUnavailable(title, message, project = null) {
+  ++state.mainRequest; ++state.contextRequest;
   shell.heading(title, project == null ? "" : `ID ${project}`);
+  $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
+  $("timeline").replaceChildren(); $("panel-view").replaceChildren();
   $("panel-view").hidden = true;
   $("timeline-status").textContent = message;
   $("timeline-status").hidden = false;

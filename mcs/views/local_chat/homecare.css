@@ -629,6 +629,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-adder > .text-button { margin-top: 6px; }
 .hc-adder { margin-bottom: 12px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .hc-more .load-more { margin: 10px 0 0; }
+.visit-change { border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.visit-change > summary { cursor: pointer; padding: 10px 0; }
+.visit-change > summary span { display: block; margin-top: 2px; padding-inline-start: 1.2em; }
+.visit-change[open] > summary { color: var(--accent-ink); }
+.visit-change > .kv { margin-bottom: 14px; }
+.visit-change dd { font-variant-numeric: tabular-nums; }
 .contact-entry, .clinical-entry, .allergy-group { display: grid; gap: 10px; min-width: 0; padding-block: 14px; border-top: 1px solid var(--line); }
 .contact-entry:first-child, .clinical-entry:first-child, .allergy-group:first-child { padding-top: 0; border: 0; }
 .contact-entry:last-child, .clinical-entry:last-child, .allergy-group:last-child { padding-bottom: 0; }
@@ -742,6 +748,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .visit-records .memo-key > * { white-space: nowrap; }
 @media (max-width: 359px) {
   #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: 4px; min-width: 44px; }
+}
+@media (max-width: 459px) {
+  #heading-actions:has(.tab:nth-child(5)) { flex: 1 0 100%; }
+  #heading-actions .tabs:has(.tab:nth-child(5)) { width: 100%; }
+  #heading-actions .tabs:has(.tab:nth-child(5)) .tab {
+    flex: 1 1 0; min-width: 44px; padding: 5px 2px; white-space: normal; text-wrap: balance; line-height: 1.4;
+  }
 }
 .visit-history-filter, .visit-history-date { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .visit-history-filter .button { min-height: 44px; }

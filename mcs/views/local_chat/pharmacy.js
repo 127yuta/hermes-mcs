@@ -13,15 +13,29 @@ Object.assign(HC_ERRORS, {
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
-hcScreens.register("pharmacy.episode", {
-  label: "訪問記録", order: 45, nav: true, available: () => hc.enabled,
+function pharmacyFollowup(patientId, current, changed) {
+  const readRecords = () => api("hc/pharmacy/visit-records", {patient_id: patientId});
+  const reports = pharmacyReports(patientId, current, readRecords);
+  const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
+    changed?.();
+    reports.refresh();
+  });
+  return [visitRecords, reports.node];
+}
+const EPISODE_TAB = {
+  key: "pharmacy.episode", label: "訪問記録",
+  render: (patientId, current) => el("div", null, "cards hc-episode", pharmacyFollowup(patientId, current)),
+};
+hcScreens.register(EPISODE_TAB.key, {
+  label: EPISODE_TAB.label, order: 45, nav: true, available: () => hc.enabled,
   listKind: "hc", usesPatientSheet: true,
   show(options) {
+    if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者の指定を読み取れません。一覧から選び直してください。");
     const patientId = options.patient ?? options.id ?? hc.patient;
-    if (patientId != null) return showHcPatient(patientId, "sheet");
+    if (patientId != null) return showHcPatient(patientId);
     shell.heading("訪問記録", "患者を選んでください");
     const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
-    const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open);
+    const hint = el("div", null, "hc-start"); hint.append(el("p", "患者を選ぶと、訪問の記録と医師・ケアマネジャーへの報告を開けます。", "hc-quiet"), open);
     hcMain(hint);
   }
 });
@@ -54,6 +68,7 @@ function pharmacyPart(title, current, read, render) {
 }
 
 hc.modules.pharmacy = {
+  get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
@@ -61,14 +76,9 @@ hc.modules.pharmacy = {
     const prescriptions = rxHistory(patientId, current, previsit.refresh);
     const requirements = pharmacyRequirements(patientId, current);
     const coverage = coveragePeriods(patientId, current, requirements.refresh);
-    const readRecords = () => api("hc/pharmacy/visit-records", {patient_id: patientId});
-    const reports = pharmacyReports(patientId, current, readRecords);
-    const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
-      previsit.refresh();
-      reports.refresh();
-    });
+    const notes = pharmacyFollowup(patientId, current, previsit.refresh);
     const carePlans = pharmacyPlans(patientId, current);
-    return [previsit.node, prescriptions, coverage, requirements.node, visitRecords, reports.node, carePlans];
+    return [previsit.node, prescriptions, coverage, requirements.node, ...notes, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {

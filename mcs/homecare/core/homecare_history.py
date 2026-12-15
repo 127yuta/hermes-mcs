@@ -33,13 +33,16 @@ def _row(entry):
             continue
         label = FIELD_LABELS.get(key, key)  # 知らない列は落とさず列名のまま
         if key == "note":
-            fields.append({"field": label, "changed": True})
+            if before is not None or after.get("note"):
+                fields.append({"field": label, "changed": True})
         else:
             fields.append({"field": label, "before": None if before is None else before.get(key),
                            "after": None if after is None else after.get(key)})
     return {"at": entry["at"], "kind": entry["kind"], "kind_label": KIND_LABELS.get(entry["kind"], entry["kind"]),
             "actor": entry["actor_name"] if entry["actor_name"] else SYSTEM_ACTOR_LABEL,
-            "entity_id": entry["entity_id"], "fields": fields}
+            "entity_id": entry["entity_id"], "fields": fields,
+            "version": (after or {}).get("version"), "visit_date": (after or {}).get("visit_date"),
+            "start_time": (after or {}).get("start_time")}
 
 
 def _entries(db, where, params, *, limit=50, offset=0):
@@ -50,20 +53,21 @@ def _entries(db, where, params, *, limit=50, offset=0):
     return {"items": page, "more": len(rows) > limit, "offset": offset + limit}
 
 
-def _attach_batches(db, result, visit_ids):
+def _attach_batches(db, result, visit_ids, *, match_version=False):
     """Batch kind labels onto the visits written by a batch, so the history can move across the batch (#693 design 6)."""
     if not visit_ids:
         return result
     marks = ",".join("?" * len(visit_ids))
     rows = db.execute(
-        f"SELECT i.visit_id, i.batch_id, b.kind FROM visit_batch_items i JOIN visit_batches b USING(batch_id) "
+        f"SELECT i.visit_id,i.batch_id,i.after_version,b.kind FROM visit_batch_items i JOIN visit_batches b USING(batch_id) "
         f"WHERE i.visit_id IN ({marks})", tuple(visit_ids)).fetchall()
     by_visit = {}
     for row in rows:
-        by_visit.setdefault(row["visit_id"], []).append(
+        key = (row["visit_id"], row["after_version"] if match_version else None)
+        by_visit.setdefault(key, []).append(
             {"batch_id": row["batch_id"], "kind": row["kind"], "kind_label": BATCH_KIND_LABELS.get(row["kind"], row["kind"])})
     for item in result["items"]:
-        batches = by_visit.get(item["entity_id"])
+        batches = by_visit.get((item["entity_id"], item["version"] if match_version else None))
         if batches:
             item["batches"] = batches
     return result
@@ -75,14 +79,18 @@ def of_visit(db, visit_id, *, limit=50, offset=0):
     return _attach_batches(db, result, [visit_id])
 
 
-def of_patient(db, patient_id, *, limit=50, offset=0):
-    """A patient's visit changes: ids come from visits first (never a search inside the audit JSON)."""
-    ids = [row[0] for row in db.execute("SELECT visit_id FROM visits WHERE patient_id=?", (patient_id,))]
-    if not ids:
+def of_patient(db, patient_id, *, limit=50, offset=0, through=None):
+    """Page through this patient's append-only changes, excluding writes after the first page."""
+    scope = ("kind IN ('visit.create','visit.update') AND entity_id IN "
+             "(SELECT visit_id FROM visits WHERE patient_id=?)")
+    if through is None:
+        through = db.execute(f"SELECT MAX(event_id) FROM audit_events WHERE {scope}", (patient_id,)).fetchone()[0]
+    if through is None:
         return {"items": [], "more": False, "offset": 0}
-    marks = ",".join("?" * len(ids))
-    return _entries(db, f"a.kind IN ('visit.create','visit.update') AND a.entity_id IN ({marks})", tuple(ids),
-                    limit=limit, offset=offset)
+    result = _entries(db, f"{scope} AND a.event_id<=?", (patient_id, through), limit=limit, offset=offset)
+    result["through"] = through
+    visit_ids = {item["entity_id"] for item in result["items"]}
+    return _attach_batches(db, result, visit_ids, match_version=True)
 
 
 def of_day(db, day, *, limit=50, offset=0):
