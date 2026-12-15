@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "患者シートで訪問メモを最後まで読み、関係機関や処方歴を直接開けます",
+  "summary": "訪問メモの末尾が3行目で切れる問題を直しました。訪問ごとの担当と事業所の担当を区別し、連絡先と訪問の次に最近の処方を表示します。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "基本情報・担当職員・関係機関・処方歴を選ぶと、台帳の該当欄に移ります。入力中の内容を破棄する前には確認します。",
+    "従来どおり取消しを除く直近3件が対象です。そのうち最新の処方日と同じ日の明細をすべて開き、それ以前の明細は日付を選んで開けます。処方がない場合は保険の登録状況と分けて示します。",
+    "閲覧権限、登録と確認の条件、通知、既読の扱いは変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/patient_files.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

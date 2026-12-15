@@ -6,6 +6,7 @@ from pathlib import Path
 
 import mcs_account
 from mcs_config import remote_access
+from mcs_util import positive
 
 
 def local_staff_path(cfg: dict) -> bool:
@@ -25,29 +26,31 @@ def stamp_actor_guidance(cfg: dict) -> str | None:
     cfg = cfg if isinstance(cfg, dict) else {}
     if cfg.get("metadata_shadow") is True and cfg.get("metadata_actors") is True:
         return None
-    return ("スタンプを押した人の氏名・所属・職種は無期限保持されます。利用する場合だけ "
-            "`mcs setup init --set metadata_shadow=true --set metadata_actors=true` で明示的に有効化してください。")
+    return ("有効にすると、スタンプを押した人の氏名・所属・職種を無期限保持します。\n"
+            "  利用する場合だけ次のコマンドを実行してください。\n"
+            "  mcs setup init --set metadata_shadow=true --set metadata_actors=true")
 
 
-def flow_lines(mode: str) -> list[str]:
-    if mode == "local-staff":
-        return ["MCSアカウント（薬局共有）を専用Chromeで束縛する",
-                "管理者アカウントを最初の職員として登録リンクで登録する",
-                "管理者が薬局スタッフを登録し、スタッフごとにログイン用リンクを発行する"]
-    return ["MCSアカウント（薬局共有）を専用Chromeで束縛する",
-            "Slack・Discord・LINE WORKSだけの構成では管理者・スタッフのローカルアカウントは作らない"]
+def flow_lines(mode: str, viewer=None) -> list[str]:
+    steps = ["専用Chromeで薬局共有のMCSアカウントを確認する"]
+    if mode == "mcs-only":
+        steps.append("通知だけを使うため、画面用の職員登録は省略する")
+    elif viewer == "personal":
+        steps.extend(["このMacと同じTailscaleアカウントで固定URLを開く",
+                      "端末やブラウザごとに同じ職員として登録する（閲覧専用）"])
+    elif viewer == "staff":
+        steps.extend(["職員用の固定URLを確認する（閲覧専用）",
+                      "本人のTailscaleアカウントに対応する登録リンクを発行する"])
+    else:
+        steps.extend(["固定URLを確認し、職員がいなければ最初の管理者を登録する",
+                      "管理者が職員を登録し、職員ごとに登録リンクを発行する"])
+    return steps
 
 
 def overview(cfg: dict, mode: str | None = None) -> list[str]:
-    """The account path this configuration takes, as printed after init and by `mcs setup accounts`."""
-    lines = ["\nアカウント初期設定の分岐:"]
-    selected = mode or branch(cfg or {})
-    steps = flow_lines(selected)
-    remote = remote_access(cfg) or {}
-    if selected == "local-staff" and remote.get("viewer") == "personal":
-        steps = [steps[0], "このMacのTailscaleアカウントで固定URLを確認する",
-                 "自分のブラウザごとに職員として登録し、" + ("閲覧と訪問台帳の編集に使う" if remote.get("https_identity")
-                                                       else "閲覧専用で開く")]
+    """The account path printed after init and by `mcs setup accounts`."""
+    lines = ["\nアカウントの設定手順"]
+    steps = flow_lines(mode or branch(cfg or {}), (remote_access(cfg) or {}).get("viewer"))
     lines += [f"  {index}. {line}" for index, line in enumerate(steps, 1)]
     guidance = stamp_actor_guidance(cfg)
     if guidance is not None:
@@ -77,6 +80,49 @@ def _confirm(ask, prompt: str, default: bool = True) -> bool:
     return answer in ("y", "yes", "1", "はい")
 
 
+def staff_number(raw: str) -> int:
+    """Parse a staff row id for both the prompt and the command line."""
+    value = int(raw) if raw.isdecimal() else None
+    if not positive(value):
+        raise ValueError("staff_id")
+    return value
+
+
+def _check_workspace(cfg, remote, ask, out):
+    configured = remote_access(cfg) is not None
+    if configured:
+        out("設定済みの固定URLと画面の応答を確認します。設定は変わりません。")
+        prompt = "mcs setup remote --url で確認しますか？"
+    else:
+        out("固定URLは未設定です。新しく設定すると、このMacに設定を保存し、")
+        out("職員が台帳を編集できる常駐画面をTailscale内で起動します。")
+        out("自分の端末で閲覧だけする場合は、ここで終了してください。")
+        out("  個人用の接続方法を確認   mcs setup remote --help")
+        prompt = "mcs setup remote で職員用の画面を設定しますか？"
+    if not _confirm(ask, prompt, default=configured):
+        out("登録リンクは発行していません。再開は mcs setup accounts --local-staff です。")
+        if configured:
+            out("固定URLだけを確認するには mcs setup remote --url を使います。")
+        return 1
+    status = remote(url=configured)
+    if status:
+        out("接続を確認できなかったため、登録リンクは発行していません。")
+        out("mcs setup check で状態を確認し、接続を復旧してからやり直してください。")
+    return status
+
+
+def personal_devices(out):
+    """Explain how to register additional browsers, without issuing credentials."""
+    out("個人用の閲覧画面です。ほかの職員の登録リンクは発行しません。")
+    out("このMacと同じTailscaleアカウントの端末で、同じ職員が閲覧できます。")
+    out("1台目の登録後に、このMacで端末・ブラウザごとに登録コードを発行します。")
+    out("  iPhone      mcs setup remote-enroll --me --qr")
+    out("  別のMac     mcs setup remote-enroll --me")
+    out("  このMac     mcs setup remote-enroll --me --open")
+    out("このMacから自分自身に接続できない場合は、別の端末で開いてください。")
+    out("登録コードは30分以内に1回だけ使えます。ほかの人に渡さないでください。")
+
+
 def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print) -> int:
     """Run the guided account setup. Side effects stay in the injected existing commands."""
     import homecare_store
@@ -84,51 +130,45 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
     mode = branch(cfg or {}, getattr(args, "account_mode", None))
     for line in overview(cfg, mode):
         out(line)
-    result = 0
+    staff_id = getattr(args, "staff_id", None)
+    if staff_id is not None and (mode != "local-staff" or (remote_access(cfg) or {}).get("viewer") == "personal"):
+        out("この構成では職員IDを指定して登録リンクを発行できません。")
+        out("職員IDの指定を外し、画面の案内に従ってください。")
+        return 1
     mcs_result = 0
     if not getattr(args, "skip_mcs", False):
         if mcs_account.account_user_id(cfg or {}) is not None:
-            out("MCSアカウントは設定済みです。必要な場合は mcs setup browser でログイン中アカウントを再確認できます。")
+            out("MCSアカウントは設定済みです。ログインの再確認には mcs setup browser を使います。")
         elif _confirm(ask, "続けて専用Chromeを開き、薬局共有のMCSアカウントでログインしますか？"):
             mcs_result = browser()
             if mcs_result:
-                out("MCSアカウントの確認が完了していません。後で `mcs setup accounts` を再実行できます。")
+                out("MCSのログインを確認できません。後で mcs setup accounts を実行してください。")
                 return mcs_result
             reload_cfg = getattr(args, "reload_config", None)
             if reload_cfg is not None:
                 cfg = reload_cfg()
             if mcs_account.account_user_id(cfg or {}) is None:
-                out("専用Chromeのログインは確認できましたが、薬局共有のMCSアカウントは登録されていません。"
-                    "ログイン中アカウントを確認して `mcs setup browser` をやり直してください。")
+                out("Chromeにログインしましたが、薬局共有のMCSアカウントが登録されていません。")
+                out("アカウントを確かめ、mcs setup browser をやり直してください。")
                 mcs_result = 1
         else:
             out("MCSアカウントは未確認です。後で `mcs setup browser` を実行してください。")
             mcs_result = 1
     if mode == "mcs-only":
-        out("この構成のアカウント初期設定はMCSアカウントだけです。管理者・スタッフアカウントの登録は省略します。")
+        out("MCSの確認で終了します。管理者・スタッフアカウントの登録は省略します。")
         return mcs_result
 
-    current = cfg or {}
-    out("職員が開けることを確認するため、常駐画面の公開と応答を先に確認します。")
-    if not _confirm(ask, "続けて `mcs setup remote` で公開を確認しますか？"):
-        out("後で `mcs setup remote` を実行し、正常に公開できてから `mcs setup accounts --local-staff` を再実行してください。")
-        return 1
-    result = remote()
+    result = _check_workspace(cfg, remote, ask, out)
     if result:
-        out("常駐画面の公開設定が完了していません。常駐画面の状態を `mcs setup check` で確認し、`mcs setup accounts --local-staff` を再実行してください。")
-        return result or mcs_result
+        return result
     reload_cfg = getattr(args, "reload_config", None)
-    current = reload_cfg() if reload_cfg is not None else current
-    if remote_access(current) is None:
-        out("公開設定を確認できませんでした。`mcs setup remote` の結果を確認してください。")
+    current = remote_access(reload_cfg() if reload_cfg is not None else cfg)
+    if current is None:
+        out("固定URLの設定が見つかりません。mcs setup check で確認してください。")
         return 1
-
-    if remote_access(current).get("viewer") == "personal":
-        out(("個人用の画面です（閲覧と訪問台帳の編集ができます）。" if remote_access(current).get("https_identity")
-             else "個人用の閲覧画面です。") + "ほかの職員の登録リンクは発行しません。")
-        out("このMacで登録するには mcs setup remote-enroll --me --open を実行してください。")
-        out("自分のiPhoneを追加するには mcs setup remote-enroll --me --qr を使います。")
-        return mcs_result
+    if current.get("viewer") == "personal":
+        personal_devices(out)
+        return 1 if staff_id is not None else mcs_result
 
     ledger = homecare_store.default_path(home)
     try:
@@ -137,31 +177,47 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
         out("職員台帳を読み取れませんでした。`mcs setup check` で確認してください。")
         return 1
     if count is None:
-        out("職員台帳はまだありません。常駐画面の設定後に `mcs setup accounts --local-staff` を再実行してください。")
+        out("職員台帳が見つかりません。常駐画面の設定後に次を実行してください。")
+        out("  mcs setup accounts --local-staff")
         return 1
     if count == 0:
-        out("管理者アカウントは未登録です。最初に使う端末で開く登録リンクを発行します。")
+        if staff_id is not None:
+            out("職員が未登録のため、指定した職員のリンクは発行できません。")
+            out("最初の管理者を登録するには、職員IDの指定を外してやり直してください。")
+            return 1
+        out("職員が未登録です。最初にこの画面を使う管理者を登録します。")
         if _confirm(ask, "最初の管理者の登録リンクを発行しますか？"):
             result = enroll(first_admin=True, staff_id=None)
             if result == 0:
-                out("表示されたURLを最初の管理者の端末で開き、名前を登録してください。"
-                    "登録後、管理者がスタッフを画面へ登録します。")
+                out("最初の管理者が自分の端末で登録リンクを開き、氏名を登録します。")
+                if current.get("viewer") != "staff":
+                    out("その後、管理者が「職員」でほかの職員を登録します。")
             return result or mcs_result
         out("管理者の登録を後回しにしました。")
         return 1
 
-    out(f"職員は{count}人登録されています。スタッフの追加は管理者画面で行います。")
-    staff_id = getattr(args, "staff_id", None)
+    out(f"職員は{count}人登録されています。")
+    if current.get("viewer") == "staff":
+        out("閲覧専用です。職員の追加や変更は、台帳を編集できる管理者に依頼してください。")
+    else:
+        out("管理者は「職員」で職員とTailscaleログイン名を登録できます。")
     if staff_id is None:
         try:
-            raw = ask("ログインリンクを発行する職員ID（空欄=発行しない）: ").strip()
+            raw = ask("登録リンクを発行する職員ID（空欄で終了）: ").strip()
         except (EOFError, KeyboardInterrupt):
             raw = ""
-        staff_id = int(raw) if raw.isdecimal() else None
+        if raw:
+            try:
+                staff_id = staff_number(raw)
+            except ValueError:
+                out("登録リンクは発行していません。職員IDの数字を確認してください。")
+                return 1
     if staff_id is not None:
         result = enroll(first_admin=False, staff_id=staff_id)
         if result == 0:
             out("表示されたURLを対象スタッフの端末で開いてください。30分以内・1回だけ使えます。")
         return result or mcs_result
-    out("スタッフのリンクは、職員がTailscaleログイン名を登録した後に `mcs setup remote-enroll --staff-id <職員ID>` で発行できます。")
-    return result or mcs_result
+    out("リンクは発行していません。登録済みの職員が端末を追加するときは、")
+    out("次の <職員ID> を本人のIDに置き換え、端末ごとに発行してください。")
+    out("  mcs setup remote-enroll --staff-id <職員ID>")
+    return mcs_result

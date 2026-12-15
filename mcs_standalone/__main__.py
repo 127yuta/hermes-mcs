@@ -7,7 +7,6 @@ else unknown (never retried automatically).
 """
 from __future__ import annotations
 
-import argparse
 import asyncio
 import getpass
 import json
@@ -24,12 +23,13 @@ if __package__ in (None, ""):
     __package__ = "mcs_standalone"
 
 import mcs_standalone  # noqa: E402,F401  (path bootstrap)
+from cli_args import JapaneseArgumentParser  # noqa: E402
 
 
 def _root_options(default):
     """--root の定義の正本。main の各サブコマンドと、Q取得前の先読みが共有する。"""
-    parent = argparse.ArgumentParser(add_help=False)
-    parent.add_argument("--root", default=default, help="設定とdataの保存先（既定: ~/.mcs）")
+    parent = JapaneseArgumentParser(prog="python -m mcs_standalone", add_help=False)
+    parent.add_argument("--root", default=default, help="設定とデータの保存先（通常は ~/.mcs）")
     return parent
 
 
@@ -380,19 +380,25 @@ def main(argv=None) -> int:
     # SDK debug logs can carry request bodies; keep them at warnings.
     for name in ("discord", "slack_sdk", "slack_bolt", "aiohttp"):
         logging.getLogger(name).setLevel(logging.WARNING)
-    parser = argparse.ArgumentParser(description="Hermes なしで Slack / Discord と接続する MCS ランタイム")
-    subs = parser.add_subparsers(dest="command", required=True)
-    for name in ("run", "send", "check", "init", "status", "service", "credential-status"):
-        descriptions = {"run": "MCSの常駐処理を開始します", "send": "指定先へ通知を送ります",
-                        "check": "必要な設定を確認します", "init": "通知先の認証情報を設定します",
-                        "status": "機械処理用のJSONで稼働状態を表示します",
-                        "service": "常駐サービスの設定内容を表示します",
-                        "credential-status": "認証情報の保留状態を読み取ります"}
-        sub = subs.add_parser(name, help=descriptions[name], description=descriptions[name],
-                              parents=[_root_options(HOME)])
+    parser = JapaneseArgumentParser(
+        prog="python -m mcs_standalone",
+        description="MCS単独でSlack・Discordを使うためのコマンドです。\n"
+                    "最初は check で設定を、運用中は status で稼働状況を確認できます。")
+    subs = parser.add_subparsers(dest="command", required=True, metavar="操作名")
+    descriptions = {
+        "check": "設定と接続に必要なソフトを確認します",
+        "status": "稼働状態をJSONで表示します",
+        "credential-status": "認証情報の変更が保留中か確認します",
+        "init": "指定した通知先の認証情報を設定します",
+        "service": "常駐サービスの設定内容を表示します",
+        "run": "MCSの常駐処理を開始します",
+        "send": "標準入力のJSONを、設定済みの通知先へ実際に送信します",
+    }
+    for name, explanation in descriptions.items():
+        sub = subs.add_parser(name, help=explanation, description=explanation, parents=[_root_options(HOME)])
         if name == "send":
-            sub.add_argument("--to", required=True)
-            sub.add_argument("--quiet", action="store_true")
+            sub.add_argument("--to", required=True, help="登録済みの slack:チャンネルID または discord:チャンネルID")
+            sub.add_argument("--quiet", action="store_true", help="呼び出し元との互換用。送信結果は終了コードで返します")
         if name == "init":
             sub.add_argument("--transport", choices=("slack", "discord"), required=True, help="認証情報を登録する通知先")
             sub.add_argument("--yes", action="store_true", help="質問しません。認証情報が未登録なら停止します")

@@ -13,7 +13,6 @@
     "mcs/ops/mcs_cli.py",
     "mcs/ops/mcs_setup.py",
     "mcs/ops/sdc/sdc_cli.py",
-    "scripts/mcs",
-    "install.sh"
+    "scripts/mcs"
   ]
 }

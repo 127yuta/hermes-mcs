@@ -74,6 +74,7 @@ hc.modules.pharmacy = {
   patient(patientId, current) {
     const previsit = previsitReview(patientId, current);
     const prescriptions = rxHistory(patientId, current, previsit.refresh);
+    prescriptions.dataset.registerSection = "prescriptions";
     const requirements = pharmacyRequirements(patientId, current);
     const coverage = coveragePeriods(patientId, current, requirements.refresh);
     const notes = pharmacyFollowup(patientId, current, previsit.refresh);
@@ -81,7 +82,7 @@ hc.modules.pharmacy = {
     return [previsit.node, prescriptions, coverage, requirements.node, ...notes, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
-  sheet(part) {
+  sheet(part, go) {
     const kindNames = {medical: "医療保険", care: "介護保険"};
     const nodes = [];
     if ("coverage" in part) {
@@ -90,7 +91,13 @@ hc.modules.pharmacy = {
       nodes.push(el("p", coverage ? `保険: ${kindNames[coverage.kind] || coverage.kind}${level}` : "保険: 未登録", "hc-quiet"));
       if (part.count_exception) nodes.push(el("p", "回数の例外: あり", "hc-caution"));
     }
-    nodes.push(...part.prescriptions.map(rxSummary));
-    return card(part.label, nodes.length ? nodes : [el("p", "処方の記録はまだありません。", "hc-quiet")]);
+    if (part.prescriptions.length) {
+      const latest = part.prescriptions[0].issued_on;
+      nodes.push(el("p", "取消しを除き、処方日の新しい順に3件まで表示します。", "hc-quiet"));
+      for (const rx of part.prescriptions) nodes.push(rxSheetEntry(rx, rx.issued_on === latest));
+    } else {
+      nodes.push(el("p", "取消しを除く処方の登録はありません。", "hc-quiet"));
+    }
+    return card(part.label, nodes, {wide: true, actions: [go("prescriptions", "台帳で処方歴を開く")]});
   },
 };

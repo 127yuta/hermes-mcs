@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local snapshot queries and explicit human-approved inbox commands (JSON CLI)."""
+"""保存済みの記録を読み、結果をJSONで返します。変更の申請には人の承認が必要です。"""
 import base64
 import json
 import math

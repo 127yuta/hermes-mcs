@@ -269,6 +269,7 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
             # Arriving early means waiting for the booked window, so the shown time is when the visit can start.
             stops.append({"visit_id": first["visit_id"], "visit_ids": [row["visit_id"] for row in item["rows"]],
                           "round_id": first.get("round_id"), "patient_name": name, "visits": len(item["rows"]),
+                          "patient_id": None if item["round"] is not None else first["patient_id"],
                           "start_time": item["start_time"], "arrival": _clock(start),
                           "travel_seconds": step.get("duration")})
         routed = {visit for stop in stops for visit in stop["visit_ids"]}

@@ -50,6 +50,37 @@ def test_boolean_question_labels_keep_current_or_recommended_value(
     assert label in prompts[0]
 
 
+def test_enter_keeps_registration_without_echoing_login_or_terminal_controls(monkeypatch):
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "")
+    for key, kind, value in [("mcs_login_id", "req", "dummy-login"),
+                             ("notify_bot_profile", "opt", "profile\n\x1b[31m\u202etest")]:
+        assert setup_wizard.ask(key, kind, None, "設定", value, present=True) == value
+        assert "Enter で保持" in prompts[-1]
+        assert value not in prompts[-1]
+    assert "登録済み（非表示）" in prompts[0]
+    assert "\x1b" not in prompts[1] and "\u202e" not in prompts[1]
+
+
+def test_terminal_wraps_the_question_and_retains_the_answer_contract(monkeypatch):
+    import io
+    import sys
+    import unicodedata
+    terminal = io.StringIO()
+    monkeypatch.setattr(terminal, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdout", terminal)
+    monkeypatch.setenv("COLUMNS", "54")
+    prompts = []
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "2")
+    assert setup_wizard.ask("notify.preview_privacy", "choice:full,initial,minimal",
+                            "full", "通知プレビュー", None) == "initial"
+    screen = terminal.getvalue() + prompts[0]
+    assert "本文中の氏名は伏せません" in "".join(screen.split())
+    assert "設定項目: notify.preview_privacy" in screen
+    for line in screen.splitlines():
+        assert sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in line) <= 54
+
+
 def test_unused_connectors_have_no_empty_steps(monkeypatch, capsys):
     cfg = {"mcs_login_id": "synthetic", "notify_target": "local"}
     seen = set()

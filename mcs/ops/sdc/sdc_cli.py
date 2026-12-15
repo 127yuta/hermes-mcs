@@ -24,7 +24,7 @@ import mcs_util
 import service_contract
 import service_launchd
 import service_management
-from cli_args import JapaneseArgumentParser
+from cli_args import JapaneseArgumentParser, terminal_text, terminal_value
 from safe_io import atomic_write
 
 REPO = Path(__file__).resolve().parents[3]
@@ -115,14 +115,34 @@ def _install_enrollment_job(store, connector):
     service(True, store.root, expected_owner=intent['owner'])
 
 
+def show_monitor_scope() -> None:
+    """Describe the existing heartbeat contract before the operator consents."""
+    print(terminal_text(
+        '  定期報告で中央へ送る項目\n'
+        '    ・MCSの導入版と実行中の版、Python・macOS・接続プログラムの版\n'
+        '    ・実行方法、MCSの稼働状態、時計のずれの確認結果\n'
+        '    ・確認時刻、報告の識別子と連番、報告形式のバージョン\n'
+        '    ・履歴から外れた状態変化の記録数（累計）\n'
+        '  患者情報・投稿本文・患者件数は送りません。遠隔操作の許可も含みません。'))
+
+
+def _show_enrollment(identity, *, retry=False):
+    """Only display the five comparison fields. Never print a registration response."""
+    show_monitor_scope()
+    print('保存済み同意: 登録内容を確認してください。' if retry else '管理画面と次の5項目を照合してください。')
+    for field, label in (('tenant_name', '所属'), ('environment', '環境'), ('alias', '別名'),
+                         ('data_scope', '送信範囲'), ('fingerprint', 'fingerprint')):
+        print(f'  {label}: {terminal_value(identity[field])}')
+
+
 def _retry_enrollment_install(store, connector):
     receipt, intent = _validated_install_intent(store, connector)
     with _sdc_owner_lock():
         if intent['owner'] != _owner_snapshot():
             raise config_edit.ConfigConflict('SDC_OWNER_CHANGED')
-    identity = receipt['identity']
-    print('保存済み同意: 所属: {tenant_name} / 環境: {environment} / 別名: {alias}\n送信範囲: {data_scope}\nfingerprint: {fingerprint}'.format(**identity))
-    if input('本体設定への保存が未完了です。同じ内容で専用ジョブの設定保存を再試行しますか？ 1: 再試行 / 2: 中止 [2]: ').strip() != '1':
+    _show_enrollment(receipt['identity'], retry=True)
+    print(terminal_text('本体設定への保存が未完了です。同じ内容で専用ジョブの設定保存を再試行しますか？'))
+    if input('1: 再試行 / 2: 中止 [2]: ').strip() != '1':
         return False
     _install_enrollment_job(store, connector)
     return True
@@ -549,6 +569,10 @@ def _connection(store, args):
         held = (operation is not None and operation['phase'] != 'complete'
                 or current.get('enrollment_hold') and current.get('state') not in ('suspended', 'revoked'))
         if reenroll or not (current.get('device_id') or held):
+            print(terminal_text(
+                '登録コードを入力すると、登録手続きのため中央へコード、申請ID、端末の認証鍵、'
+                '接続プログラムの版を送ります。顧客登録では鍵の保管方式も送ります。\n'
+                '続いて管理画面と登録内容を照合します。照合前に定期報告は始まりません。'))
             token = getpass.getpass('登録コード（表示されません）: ')
     with store.lock():
         if args.customer:
@@ -605,10 +629,12 @@ def _connection(store, args):
             service(True, store.root)
             print('登録済みです。状態監視だけが有効です。')
             return 0
-        print('所属: {tenant_name} / 環境: {environment} / 別名: {alias}\n送信範囲: {data_scope}\nfingerprint: {fingerprint}'.format(**status))
+        _show_enrollment(status)
         if status['state'] not in ('admin_approved', 'active'):
             if type(status.get('pending_expires_at')) is int:
-                if input('この表示内容と状態監視だけの送信に同意し、管理者の承認後に自動接続しますか？ 1: 同意 / 2: 中止 [2]: ').strip() == '1':
+                print(terminal_text('表示内容が一致し、状態監視だけの送信に同意しますか？'
+                                    '\n同意すると、管理者の承認後に自動で接続します。'))
+                if input('1: 同意 / 2: 中止 [2]: ').strip() == '1':
                     _save_enrollment_consent(store, connector, status)
                     _install_enrollment_job(store, connector)
                     print('同意を保存しました。管理者の承認を5分周期で確認します。承認前は監視情報を送りません。')
@@ -616,7 +642,8 @@ def _connection(store, args):
             command = 'mcs connect --customer' if store.customer else 'mcs connect'
             print('中央の登録期限を確認できないため自動接続は未設定です。管理画面で同じ表示を確認して承認し、その後 ' + command + ' を同じ私有領域の指定で再実行してください。')
             return 0
-        if input('双方の表示が一致し、状態監視への送信に同意しますか？ 1: 同意 / 2: 中止 [2]: ').strip() != '1':
+        print(terminal_text('双方の表示が一致し、状態監視への送信に同意しますか？'))
+        if input('1: 同意 / 2: 中止 [2]: ').strip() != '1':
             print('登録を完了していません。')
             return 0
         automatic = _save_enrollment_consent(store, connector, status)

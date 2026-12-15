@@ -403,6 +403,7 @@ def test_a_round_of_41_residents_is_one_stop_under_the_cap(db, tmp_path, monkeyp
     _round(db, actor, facility, unit, staff_id=actor)
     result, services = _plan(db, tmp_path, actor, {"合成市9-9": [[139.79, 35.69]]})
     assert len(result["stops"]) == 1 and result["stops"][0]["visits"] == 41
+    assert result["stops"][0]["patient_id"] is None
     homes = [_patient(db, actor, f"合成 自宅{n}", address=f"合成町{n}") for n in range(40)]
     for patient in homes:
         _write(db, "visit.create", {"values": {"patient_id": patient, "kind": KIND, "visit_date": DAY}}, actor)

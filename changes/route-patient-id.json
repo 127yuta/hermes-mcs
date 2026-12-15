@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "個別の訪問ルートで台帳IDを確認でき、拡大しても番号と時刻を読み取れるようにする",
+  "summary": "訪問ルートでは個別の訪問の氏名に台帳IDを添え、施設の巡回には施設名を表示します。同じ氏名の別の患者が画面の出力対象に含まれるときは、印刷・CSVに台帳IDが入らないことをお知らせします。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "文字を拡大してもルートの番号と時刻は途中で折り返さず、幅が足りなければ訪問先を下に表示します。巡回で除外された人やほかの訪問がある人の案内にも台帳IDを添えます。",
+    "台帳IDはこのMacでルートの結果に付けます。地図サービスを使うには引き続き設定と送信操作が必要です。外部へ送る項目、印刷とCSVの列、出力の記録、取得範囲と操作権限は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_route.py",
+    "mcs/views/local_chat/schedule.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/homecare/test_homecare.py",
+    "tests/homecare/test_homecare_rounds.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

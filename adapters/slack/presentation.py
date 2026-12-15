@@ -188,11 +188,17 @@ def _post_buttons(parts) -> dict:
     """container index -> Block Kit button for runner-minted per-post
     actions (parts["slack"]["post_actions"], validated by spec)."""
     own = parts.get("slack") or {}
+    if not own.get("post_actions"):
+        return {}
+    posts = (i for i, block in enumerate(parts["containers"])
+             if block["type"] == "text" and block.get("rule"))
+    positions = {at: n for n, at in enumerate(posts, 1)}
     return {a["at"]: {"type": "button",
+                      "accessibility_label": f"薬剤。このカードの{positions[a['at']]}件目の投稿。自分だけに表示",
                       "text": {"type": "plain_text", "text": a["button"]["label"]},
                       "action_id": "mcs:a:" + a["button"]["token"],
                       "value": a["button"]["token"]}
-            for a in own.get("post_actions") or []}
+            for a in own["post_actions"]}
 
 def summary_blocks(text: str) -> list:
     """One まとめ配信 message as Block Kit: the title as a header, the counts and the posts as the

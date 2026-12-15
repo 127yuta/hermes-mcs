@@ -1,5 +1,6 @@
 """Synthetic-only patient chat scope, snapshot, cursor and HTTP privacy contracts."""
 from email.message import Message
+import gzip
 import hashlib
 from io import BytesIO
 import json
@@ -601,6 +602,38 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
                  "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "homecare.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy.js", "summary.js")
+
+
+def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
+    assets = chat.local_chat_assets
+    html, mime, headers = assets.content("", True, [])
+    assert html.count(b"<script ") == html.count(b"<link ") == 1
+    assert b'<script src="workspace.js" defer></script>' in html
+    assert b'<link rel="stylesheet" href="workspace.css">' in html
+    assert mime.startswith("text/html") and ("Vary", "Accept-Encoding") in headers
+    js, mime, _ = assets.content("workspace.js", True, [])
+    assert mime.startswith("text/javascript")
+    assert js == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in _SCRIPT_ORDER)
+    css, mime, _ = assets.content("workspace.css", True, [])
+    assert mime.startswith("text/css")
+    assert css == b"\n".join((chat.ASSETS / name).read_bytes() for name in ("style.css", "mcs.css", "homecare.css"))
+    assert assets.content("", False, ["gzip"])[0] == (chat.ASSETS / "index.html").read_bytes()
+    assert assets.content("app.js", True, ["gzip"])[0] == (chat.ASSETS / "app.js").read_bytes()
+
+
+@pytest.mark.parametrize("route", ["", "workspace.js", "workspace.css"])
+def test_resident_compression_is_confined_to_static_files_and_preserves_bytes(route):
+    content = chat.local_chat_assets.content
+    identity, mime, headers = content(route, True, [])
+    for encodings in (["identity"], ["br, gzip;q=0"], ["x-gzip"], [""]):
+        assert content(route, True, encodings) == (identity, mime, headers)
+    for encodings in (["gzip, deflate, br"], ["br", "GZip"]):
+        compressed, kind, extra = content(route, True, encodings)
+        assert gzip.decompress(compressed) == identity and kind == mime
+        assert ("Content-Encoding", "gzip") in extra and ("Vary", "Accept-Encoding") in extra
+    for path in ("../config.json", "enroll.html", "api/session", "api/patients"):
+        with pytest.raises(KeyError):
+            content(path, True, ["gzip"])
 
 
 def test_page_loads_scripts_in_dependency_order():

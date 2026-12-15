@@ -67,17 +67,32 @@ class _Help(argparse.HelpFormatter):
         return "\n".join(lines)
 
 
-def _display(output):
+def terminal_value(value) -> str:
+    """Keep a stored or remote value on one line, making invisible controls explicit."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]",
+                  lambda m: f"\\u{ord(m[0]):04x}", str(value))
+
+
+def terminal_text(text: str) -> str:
+    """Fold interactive guidance without adding wraps to redirected output or command examples."""
+    return _fold_lines(text) if sys.stdout.isatty() else text
+
+
+def _fold_lines(output):
     # argparse still measures the usage synopsis and option labels itself.
     width = _columns()
     out = []
-    for line in output.replace("usage: ", "使い方: ", 1).split("\n"):
+    for line in output.split("\n"):
         if _cells(line) <= width:
             out.append(line)
             continue
         indent = " " * min(4, len(line) - len(line.lstrip()))
         out.extend(indent + part for part in _wrap(line.lstrip(), width - len(indent)))
     return "\n".join(out)
+
+
+def _display(output):
+    return _fold_lines(output.replace("usage: ", "使い方: ", 1))
 
 
 class JapaneseArgumentParser(argparse.ArgumentParser):

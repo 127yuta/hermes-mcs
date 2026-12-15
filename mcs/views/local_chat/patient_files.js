@@ -118,7 +118,8 @@ function filesCard(patient, rows, rules, current) {
     note.replaceChildren(...(count ? [el("span", count, "file-count")] : []), el("span", canOpen ? "ファイルを開くと閲覧記録が残ります。" :
       "ファイルを開いたり登録したりするには、職員認証付きの常駐画面が必要です。"));
     if (!known) body.replaceChildren(readProblem("写真・書類の一覧を読み込めませんでした。", null, reload));
-    else body.replaceChildren(items.length ? el("ul", null, "", items.map(item)) : el("p", "登録はありません。", "empty"));
+    else if (items.length) body.replaceChildren(el("ul", null, "", items.map(item)));
+    else body.replaceChildren(...(count ? [] : [el("p", "登録はありません。", "hc-quiet")]));
   }
   draw(rows);
   return card("写真・書類", [note, ...(add ? [add.area] : []), body], {wide: true, actions: add ? [add.button] : []});

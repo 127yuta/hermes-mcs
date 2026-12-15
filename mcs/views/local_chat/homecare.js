@@ -149,7 +149,11 @@ function withPhone(text, phone) {
   node.append(el("span", text), phone ? telLink(phone) : el("span", "電話未登録", "hc-quiet"));
   return node;
 }
-function patientRef(patient) {return ["患者", `${patient.name}（台帳ID ${patient.patient_id}）`];}
+function ledgerIdentity(name, id) {
+  const label = name || "氏名未取得";
+  return id == null ? label : `${label}（台帳ID ${id}）`;
+}
+function patientRef(patient) {return ["患者", ledgerIdentity(patient.name, patient.patient_id)];}
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
 
 async function refreshAfterWrite(reload, saved = true) {
@@ -533,8 +537,8 @@ function openNewHcPatient() {
 function defaultPatientTab() {
   return modulePatientTabs().find(([key]) => key === hc.mode)?.[0] || "sheet";
 }
-function showHcPatient(patientId, tab = defaultPatientTab()) {
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab));
+function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section));
   const current = hcScreen();
   if (patientId == null || patientId !== hc.patient) hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
@@ -552,7 +556,7 @@ function showHcPatient(patientId, tab = defaultPatientTab()) {
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
   const name = ledgerPatients().find(row => row.patient_id === patientId)?.name || "患者";
   shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
-  return drawPatient(patientId, tab, current).catch(() => {
+  return drawPatient(patientId, tab, current, section).catch(() => {
     if (!current()) return;
     shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
     hcMain(el("p", tab === "sheet" ? "患者シートを読み込めませんでした。「更新」で読み直してください。" : "患者の情報を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
@@ -607,7 +611,7 @@ async function timelineTabView(link, current) {
   return box;
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
-async function drawPatient(patientId, tab, current) {
+async function drawPatient(patientId, tab, current, section = "") {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
   if (!current()) return;
   const projectId = data.mcs?.project_id ?? null;
@@ -618,7 +622,9 @@ async function drawPatient(patientId, tab, current) {
        : tab === "sheet" ? sheetView(data, current)
        : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
-  if (current()) hcMain(content);
+  if (!current()) return;
+  hcMain(content);
+  if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
 function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
@@ -825,7 +831,7 @@ function visitItem(visit, big = false) {
   head.append(el("span", big ? longDay(visit.visit_date) : dayLabel(visit.visit_date), "sheet-visit-date"));
   if (visit.start_time) head.append(el("span", visit.start_time, "sheet-visit-time"));
   head.append(visitChip(visit));
-  item.append(head, el("p", [kindLabel(visit.kind), visit.staff_name || "職員未定"].join(" · "), "hc-quiet"));
+  item.append(head, el("p", [kindLabel(visit.kind), visit.staff_name ? `訪問担当 ${visit.staff_name}` : "訪問担当 未定"].join(" · "), "hc-quiet"));
   if (visit.note) item.append(el("p", visit.note, "hc-note"));
   return item;
 }
@@ -903,19 +909,33 @@ function sheetView(data, current) {
     if (allergyLines) lines.push(allergyLines);
     grid.append(card("アレルギー・主な病名", lines, {wide: true, tone: "warn"}));
   }
+  const overview = el("div", null, "sheet-overview");
+  const go = (section, label) => el("button", label, "text-button",
+    {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
-  grid.append(card("連絡と訪問先", [contact.some(([, value]) => value) ? kv(contact) : el("p", "連絡先・訪問先は台帳に登録されていません。", "hc-quiet")]));
+  overview.append(card("連絡と訪問先", [
+    contact.some(([, value]) => value) ? kv(contact) : el("p", "連絡先・訪問先は台帳に登録されていません。", "hc-quiet"),
+  ], {actions: [go("basic", "基本情報を開く")]}));
   const visits = [el("h4", "次の予定")];
   data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
   if (!data.next_visits.length) visits.push(el("p", "登録されている予定はありません。", "hc-quiet"));
   visits.push(el("h4", "最近の実施"));
   for (const visit of data.recent_visits) visits.push(visitItem(visit));
   if (!data.recent_visits.length) visits.push(el("p", "実施の記録はまだありません。", "hc-quiet"));
-  grid.append(card("訪問", visits));
-  grid.append(card("ケアチーム", [data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)])) : el("p", "担当者はまだ登録されていません。", "hc-quiet")]));
-  grid.append(filesCard(data.patient, data.files, data.file_rules, current));
-  grid.append(historyCard(data.patient.patient_id, current));
-  for (const [name, part] of Object.entries(data.modules)) if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part));
+  overview.append(card("訪問", visits));
+  const assigned = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
+    : el("p", "事業所の担当は未登録です。訪問担当は訪問ごとに表示します。", "hc-quiet");
+  overview.append(card("担当と連携", [
+    el("div", null, "sheet-people",
+      el("div", null, "", el("h4", "この事業所のケアチーム"), assigned, go("team", "担当職員を確認")),
+      el("div", null, "", el("h4", "主治医・訪問看護・ケアマネなど"), go("organizations", "関係機関を開く"))),
+  ]));
+  grid.append(overview);
+  for (const [name, part] of Object.entries(data.modules)) {
+    if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part, go));
+  }
+  grid.append(filesCard(patient, data.files, data.file_rules, current));
+  grid.append(historyCard(patient.patient_id, current));
   grid.append(mcsCard(data.mcs, current));
   return grid;
 }
@@ -951,6 +971,29 @@ async function sheetBrief(box, link, current) {
 
 // ---------- 台帳を編集 ----------
 // Keep every section mounted. Moving through the index must not discard a draft or request new data.
+function focusRegisterSection(section) {
+  const target = section?.querySelector("h3");
+  if (!target) return;
+  target.tabIndex = -1;
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: "start"});
+  // Sections above this one finish reading independently. Keep the chosen
+  // heading in view only until the reader interacts or leaves the register.
+  if (!globalThis.ResizeObserver) return;
+  const register = target.closest(".hc-register");
+  if (!register) return;
+  const top = target.getBoundingClientRect().top;
+  const changes = new AbortController();
+  const stop = () => {observer.disconnect(); changes.abort();};
+  const observer = new ResizeObserver(() => {
+    if (!target.isConnected || document.activeElement !== target) return stop();
+    if (Math.abs(target.getBoundingClientRect().top - top) > 1) target.scrollIntoView({block: "start"});
+  });
+  const options = {signal: changes.signal, capture: true, passive: true};
+  for (const event of ["pointerdown", "touchstart", "wheel", "keydown"]) document.addEventListener(event, stop, options);
+  target.addEventListener("blur", stop, options);
+  observer.observe(register);
+}
 function registerIndex(groups) {
   const page = el("div", null, "hc-register");
   const menu = el("details", null, "ledger-index");
@@ -958,11 +1001,6 @@ function registerIndex(groups) {
   const toggle = el("summary", null, "", icon("list"), el("span", "台帳の目次"));
   menu.append(toggle, rows); page.append(menu);
   let size = 0;
-  const jump = target => {
-    target.tabIndex = -1;
-    target.focus({preventScroll: true});
-    target.scrollIntoView({block: "start"});
-  };
   const returnToIndex = () => {
     menu.open = true;
     toggle.focus({preventScroll: true});
@@ -984,7 +1022,7 @@ function registerIndex(groups) {
       const button = el("button", label, "ledger-link", {type: "button"});
       button.onclick = () => {
         menu.open = false;
-        jump(section.querySelector("h3"));
+        focusRegisterSection(section);
       };
       links.append(button);
       const back = el("button", null, "ledger-back text-button", {type: "button", "aria-label": `${label}から目次に戻る`},
@@ -1031,6 +1069,9 @@ function registerView(patientId, data, current) {
     .map(module => [module.label, hc.modules[module.name].patient(patientId, current)]);
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
+  basic.dataset.registerSection = "basic";
+  team.dataset.registerSection = "team";
+  organizations.dataset.registerSection = "organizations";
   return registerIndex([
     ["本人・連携", [basic, keypersonBody, team, organizations, link]],
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
@@ -1933,17 +1974,49 @@ async function showLinkedPharmacyPatient(projectId) {
     }
   } catch (error) {if (request === hc.linkRequest) fail(error);}
 }
+let sessionChannel = null, closingSession = false;
+function closeResidentScreen(signedOut = false) {
+  if (!hc.resident || closingSession) return;
+  closingSession = true;
+  // Even with an unsaved editor, a revoked screen must not stay visible behind
+  // a leave-page prompt or be printable while the registration page loads.
+  document.documentElement.hidden = true;
+  document.title = "職員認証 | Hermes MCS";
+  window.removeEventListener("beforeunload", guardPageLeave);
+  if (signedOut) sessionChannel?.postMessage("signout");
+  location.replace(signedOut ? "./enroll#signed-out" : "./enroll#expired");
+}
+async function checkResidentSession() {
+  if (!hc.resident || !hc.user || closingSession) return;
+  try {
+    const current = await api("session");
+    if (current.authenticated === false || current.user && current.user.staff_id !== hc.user.staff_id)
+      closeResidentScreen();
+  } catch { /* A connection failure cannot establish that a session ended. */ }
+}
+function watchResidentSession() {
+  // A message from another tab is only a hint. Verify the cookie with the server.
+  if (globalThis.BroadcastChannel) {
+    try {
+      sessionChannel = new BroadcastChannel("mcs-resident");
+      sessionChannel.onmessage = checkResidentSession;
+    } catch { /* The regular server check also works without cross-tab messaging. */ }
+  }
+  window.addEventListener("pageshow", event => {if (event.persisted) checkResidentSession();});
+}
 async function signOut(event) {
   const button = event.currentTarget || event.target;
   if (button.disabled || !hc.user) return;
   const proceed = await reviewAction({title: "このブラウザからサインアウトしますか",
     fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
-    description: "ほかの端末では引き続き使えます。このブラウザで再び開くには、新しい登録コードが必要です。", accept: "サインアウト"});
+    description: (hasEditors(document.body) ? "保存していない入力は失われます。" : "") +
+      "このブラウザのほかのタブもサインアウトします。ほかの端末では引き続き使えます。再登録には新しいコードが必要です。",
+    accept: "サインアウト"});
   if (!proceed || button.disabled) return;
   button.disabled = true;
   try {
     await hcPost("session.signout", {}, {quiet: true});
-    location.replace("./");
+    closeResidentScreen(true);
   } catch {
     button.disabled = false;
     fail(new Error("サインアウトの完了を確認できませんでした。画面を更新し、職員名が表示されていればもう一度サインアウトしてください。"));
@@ -1954,13 +2027,16 @@ async function initHomecare() {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
+    if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}
+    if (hc.resident && hc.user) watchResidentSession();
     hc.readOnly = session.read_only === true;
-    const account = $("viewer-session");
-    account.hidden = !(hc.readOnly && hc.user);
-    if (!account.hidden) {
+    const tools = $("viewer-tools");
+    tools.hidden = !(hc.readOnly && hc.resident && hc.user);
+    if (!tools.hidden) {
       hc.actor = hc.user.staff_id;
-      account.replaceChildren(icon("user"), el("span", hc.user.name), el("b", "サインアウト"));
-      account.onclick = signOut;
+      $("viewer-name").replaceChildren(icon("user"), el("span", hc.user.name));
+      $("viewer-session").onclick = signOut;
+      $("viewer-devices").onclick = () => showDeviceGuide(hc.user, {personal: session.personal_viewer === true});
     }
     $("read-only").hidden = Boolean(opsAvailable());
     $("local-badge").hidden = Boolean(hc.resident);

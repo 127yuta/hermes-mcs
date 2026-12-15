@@ -39,7 +39,7 @@ function viewTabs() {
   picker.replaceChildren(...sections.map(([key, name]) => new Option(name, key)));
   picker.value = current;
   picker.onchange = () => showView(picker.value);
-  $("view-tabs").replaceChildren(strip);
+  $("view-tabs").replaceChildren(strip, shiftTabs(strip, -1), shiftTabs(strip, 1));
   // The row scrolls sideways; a vertical wheel scrolls it too, and fades mark the sides with hidden tabs.
   strip.onscroll = tabFades;
   strip.onwheel = event => {
@@ -54,6 +54,24 @@ function viewTabs() {
   if (hadFocus) selected?.focus({preventScroll: true});
 }
 const tabFadeWidth = 40;
+function shiftTabs(strip, direction) {
+  const back = direction < 0;
+  const button = el("button", null, back ? "tab-shift tab-back" : "tab-shift tab-forward", icon("chevron"));
+  button.type = "button";
+  button.setAttribute("aria-label", back ? "左に隠れたタブを表示" : "右に隠れたタブを表示");
+  button.onclick = () => {
+    const edge = strip.scrollWidth - strip.clientWidth;
+    const step = Math.max(tabFadeWidth, strip.clientWidth - 2 * tabFadeWidth);
+    strip.scrollLeft = Math.min(edge, Math.max(0, strip.scrollLeft + direction * step));
+    // At the end this button disappears. Keep keyboard focus on a visible tab,
+    // leaving the patient and the current panel unchanged until activation.
+    if (document.activeElement === button && (back ? strip.scrollLeft < 2 : edge - strip.scrollLeft < 2)) {
+      (back ? strip.firstElementChild : strip.lastElementChild)?.focus({preventScroll: true});
+    }
+    tabFades();
+  };
+  return button;
+}
 function revealTab(strip, tab) {
   const start = tab.offsetLeft - tabFadeWidth, end = tab.offsetLeft + tab.offsetWidth + tabFadeWidth - strip.clientWidth;
   if (strip.scrollLeft > start) strip.scrollLeft = Math.max(0, start);
@@ -71,7 +89,7 @@ if (globalThis.ResizeObserver) new ResizeObserver(tabFades).observe($("view-tabs
 function showPanelStart() {
   const panel = $("timeline-panel"), scroll = scroller();
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
-  scroll.scrollTop += panel.getBoundingClientRect().top - $("page-head").getBoundingClientRect().height;
+  scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
 function loadMain() {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.

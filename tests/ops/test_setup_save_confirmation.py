@@ -25,6 +25,9 @@ def test_save_requires_explicit_consent(monkeypatch, capsys, answer, expected):
     for value in ("slack:C12345678", "slack:C87654321", "cards", "C11111111", "serving-profile", "Jev", "101",
                   "Keychain", ".env", "患者名", "投稿本文", "添付", "既読", "スタンプ", "空欄"):
         assert value in output
+    sections = ["1. 実行方法と通知先", "2. 機能ごとの設定", "3. このMacでの処理と外部送信", "4. MCSへの操作"]
+    assert [output.index(title) for title in sections] == sorted(output.index(title) for title in sections)
+    assert "通知プレビュー: 患者名・発信者名を表示" in output
     assert "synthetic-secret-must-not-print" not in output
     assert "一覧の患者名: 表示しない" in output
     assert cfg == before
@@ -293,6 +296,18 @@ def test_public_drug_lookup_names_only_the_gateway_that_exists(monkeypatch, caps
     assert "TinyFish" in output and "Exa" not in output
 
 
+def test_save_explains_initial_previews_and_missing_key_separately(monkeypatch, capsys):
+    import external_transfer
+    monkeypatch.setattr(external_transfer, "status", lambda: {"state": "not_required", "auto_enable": True})
+    cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack", "preview_privacy": "initial"},
+           "cloud_llm": {"mode": "on", "provider": "openai", "project_ids": [1]}}
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    assert not setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={})
+    output = capsys.readouterr().out
+    assert "本文中の氏名は伏せません" in output and "カードの本文は変わりません" in output
+    assert "外部AI追加処理: on / 選択したサービスのキーを確認できないため、現在は外部へ送りません" in output
+
+
 def test_open_backlog_window_is_named_instead_of_saying_no_post_is_sent(monkeypatch, capsys):
     block = {"mode": "on", "project_ids": [1], "provider": "anthropic",
              "reextract_backlog_until": "2999-01-01T00:00:00+09:00", "semantic_backlog_until": None,
@@ -303,6 +318,7 @@ def test_open_backlog_window_is_named_instead_of_saying_no_post_is_sent(monkeypa
     setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
     output = capsys.readouterr().out
     assert "保存済み投稿の再抽出 2999-01-01T00:00:00+09:00 まで" in output
+    assert "API別上限: anthropic 1日 15 USD・1か月 150 USD" in output
     assert "意味解析の滞留分" not in output and "個別の投稿・添付OCR・意味解析の新規送信は行いません" not in output
 
 

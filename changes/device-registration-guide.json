@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "ログイン後の画面で端末の追加手順を確認し、固定URLだけをコピーできるようにする",
+  "summary": "閲覧専用の画面では、上部の「端末を追加」で登録方法と職員IDを確認できます。iPhoneや別のMacで同じ職員としてログインする手順を案内します。固定URLをコピーしても、閲覧中の患者や投稿の情報、登録コードは含みません。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "個人用の画面には配信元のMacで使うコマンドを、職員ごとに登録する画面には管理者への依頼方法を表示します。固定URLのコピーができない場合は、画面に表示したURLを選んでコピーできます。",
+    "台帳を編集できる常駐画面では、管理者が「事業所」の「職員」から対象の職員を開き、「端末」でその職員のIDに合う手順を確認できます。資格の情報がない場合は「資格未登録」と表示します。",
+    "案内を開くだけでは登録やサインアウトは行いません。接続範囲、職員認証、権限、登録コードの発行方法と有効期間は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/local_chat/staff.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/style.css",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/homecare/test_homecare.py",
+    "tests/views/test_local_chat_ops.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

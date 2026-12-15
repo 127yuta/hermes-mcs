@@ -13,6 +13,19 @@ from adapters.sdc.storage import Store
 CONFIG = {'origin': 'https://ingest.invalid', 'audience': 'synthetic', 'environment': 'synthetic'}
 
 
+def test_comparison_explains_scope_and_never_dumps_the_response(capsys):
+    identity = {'tenant_name': 'test-org', 'environment': 'synthetic', 'alias': 'demo\u202etext',
+                'data_scope': 'version-process-status-only', 'fingerprint': 'demo-fingerprint',
+                'extra_field': 'not-for-display'}
+    sdc_cli._show_enrollment(identity)
+    display = capsys.readouterr().out
+    assert 'not-for-display' not in display
+    assert '履歴から外れた状態変化の記録数（累計）' in display
+    assert '破棄した状態報告' not in display
+    assert '\u202e' not in display and r'demo\u202etext' in display
+    assert display.index('時計のずれ') < display.index('所属: test-org') < display.index('fingerprint: demo-fingerprint')
+
+
 def test_missing_trusted_endpoint_does_not_prompt_write_or_connect(tmp_path, monkeypatch, capsys):
     root = tmp_path / 'missing'
     cfg = {'sdc': {'state_root': str(root)}, 'saved_core': 'synthetic'}
@@ -35,7 +48,11 @@ def test_optional_entry_is_separate_from_actual_enrollment_consent(tmp_path, mon
     setup_wizard.offer_sdc_enrollment({'sdc': {'state_root': str(root)}})
     assert calls == ([['connect', '--state-root', str(root), *flags]] if flags is not None else [])
     # A customer menu choice is never turned into the credential-change confirmation.
-    assert_customer_guidance(capsys.readouterr().out, root, shown=answer == '1')
+    out = capsys.readouterr().out
+    for item in ('実行方法', '時計のずれの確認結果', '報告の識別子と連番', '報告形式のバージョン',
+                 '履歴から外れた状態変化の記録数（累計）', '患者件数は送りません'):
+        assert out.index(item) < out.index('自社検証として登録')
+    assert_customer_guidance(out, root, shown=answer == '1')
     with Store(root) as store:
         assert store.read('enrollment-consent.json', {}) == {}
         assert store.customer is False

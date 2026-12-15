@@ -209,15 +209,28 @@ function rxDraftFrom(rx, reload) {
   return box;
 }
 
+function rxHeadline(rx, reason) {
+  const state = rx.voided_at ? `取消し済み（${reason}）` : rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち";
+  const from = [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ") || "処方元は未登録";
+  return el("summary", null, "rx-headline",
+    el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on)), el("span", `処方ID ${rx.prescription_id}`, "hc-quiet")),
+    el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at ? "hc-caution" : "hc-quiet"));
+}
+function rxReadView(rx) {
+  const view = el("div", null, "rx-read", rxTable(rx.lines));
+  if (rx.note) view.append(el("p", rx.note, "hc-note"));
+  return view;
+}
+function rxSheetEntry(rx, expanded) {
+  const entry = el("details", null, "rx-record", rxHeadline(rx), rxReadView(rx));
+  entry.open = expanded;
+  return entry;
+}
 function rxEntry(rx, reload) {
   const item = el("details", null, "rx-record");
   const actor = hc.staff.find(person => person.staff_id === rx.voided_by);
   const reason = RX_VOID_KINDS[rx.void_kind] || rx.void_kind;
-  const state = rx.voided_at ? `取消し済み（${reason}）` : rx.period_confirmed_at ? "服用期間 確定済み" : "服用期間 確定待ち";
-  const from = [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" ・ ") || "処方元は未登録";
-  const headline = el("summary", null, "rx-headline",
-    el("span", null, "rx-main-date", el("b", dayLabel(rx.issued_on)), el("span", `処方ID ${rx.prescription_id}`, "hc-quiet")),
-    el("span", from, "rx-origin"), el("span", `薬剤 ${rx.lines.length}件`), el("span", state, rx.voided_at ? "hc-caution" : "hc-quiet"));
+  const headline = rxHeadline(rx, reason);
   const content = el("div", null, "rx-content");
   item.append(headline, content);
   item.ontoggle = () => {
@@ -227,8 +240,7 @@ function rxEntry(rx, reload) {
       `取消し済み（${reason}）`, rx.void_note, actor ? `取消しを記録した職員　${staffRef(actor)[1]}` : ""
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const panels = new Map([["read", ["内容", () => {
-      const view = el("div", null, "rx-read", rxTable(rx.lines));
-      if (rx.note) view.append(el("p", rx.note, "hc-note"));
+      const view = rxReadView(rx);
       if (!rx.voided_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view));
       return view;
     }]]]);

@@ -72,7 +72,7 @@ async function api(kind, values = {}) {
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await fetch(workspaceRequest(`api/${kind}?${params}`), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer"});}
+  try {reply = await workspaceFetch(`api/${kind}?${params}`);}
   catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
@@ -117,7 +117,7 @@ async function generationProbe() {
   const headers = {};
   if (state.generation) headers["If-None-Match"] = `"${state.generation}"`;
   let reply;
-  try {reply = await fetch(workspaceRequest("api/generation"), {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", headers});}
+  try {reply = await workspaceFetch("api/generation", {headers});}
   catch {throw new Error("generation_unavailable");}
   if (reply.status === 304) return null;
   const data = await reply.json().catch(() => null);
@@ -174,10 +174,12 @@ function usePendingSnapshot() {
   snapshotNote();
 }
 async function checkSnapshotGeneration() {
-  if (generationCheckBusy || document.hidden || !state.generation) return;
+  if (generationCheckBusy || document.hidden || (!state.generation && !hc.resident)) return;
   generationCheckBusy = true;
   const initial = state.generation, screen = hc.view;
   try {
+    // A staff member can be working only in the ledger, with no snapshot open yet.
+    if (!initial) {await checkResidentSession(); return;}
     const latest = await generationProbe();
     if (state.generation !== initial) return;
     if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
@@ -197,6 +199,10 @@ globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
 const patientTitle = patient => patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
+function patientIdentity(project, patient = state.openPatient) {
+  const name = patient?.project_id === project ? (patient.heading || patient.patient_name) : "";
+  return [name, `MCS ID ${project}`].filter(Boolean).join("　");
+}
 // Facility and group names, unless the heading already carries them.
 const placeNames = patient => [patient.station_name, patient.group_name].filter(name => name && !patientTitle(patient).includes(name));
 function signalBadge(signals) {
@@ -447,14 +453,43 @@ function externalLink(url, text, cls) {
   return link;
 }
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link"); return link ? [link] : [];};
-// The patient background and counts can arrive after the first timeline. Keep the latest
-// post in view only if the reader is still at the end, never while reading older posts.
-function replacePatientInfo(target, ...nodes) {
+// On a short screen the page scrolls under the patient heading. In a tall
+// window the timeline has its own scroll area below the patient background.
+function patientHeadingHeight() {
+  const bar = $("view-bar");
+  return $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+}
+function postStart(panel, article) {
+  if (!article?.getBoundingClientRect) return null;
+  const edge = panel === $("timeline-panel") ? panel.getBoundingClientRect().top : patientHeadingHeight();
+  return article.getBoundingClientRect().top - edge;
+}
+function showLatestPost() {
   const panel = scroller();
-  const atEnd = !state.panel && !state.query && $("timeline").lastElementChild &&
-    panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2;
-  target.replaceChildren(...nodes);
-  if (atEnd) panel.scrollTop = panel.scrollHeight;
+  panel.scrollTop = panel.scrollHeight;
+  // Leave the snapshot warning after the post, but never land partway through
+  // a long post to fit the warning. The sender and date must be readable first.
+  const start = postStart(panel, $("timeline").lastElementChild);
+  if (start != null && start < 0) panel.scrollTop += start;
+}
+// The counts and background can arrive independently. Preserve the reader's
+// position even when the page and the timeline exchange scrolling duties.
+function keepReadingPosition(change) {
+  const timeline = $("timeline");
+  const last = !state.panel && !state.query && !timeline.hidden && timeline.lastElementChild;
+  if (!last?.getBoundingClientRect) return change();
+  const panel = scroller(), start = postStart(panel, last);
+  const latest = Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
+  const reading = postStart(panel, timeline) <= 0;
+  change();
+  if (latest) showLatestPost();
+  else if (reading) {
+    const next = scroller();
+    next.scrollTop += postStart(next, last) - start;
+  }
+}
+function replacePatientInfo(target, ...nodes) {
+  keepReadingPosition(() => target.replaceChildren(...nodes));
 }
 async function loadCounts() {
   // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
@@ -511,12 +546,12 @@ function contextState(data) {
   const karte = data.karte_summary;
   const info = karte?.failed_at != null ? "最新の取得に失敗" : karteStates()[karte?.state] || "状態未確認";
   const items = [`連携サマリー　${info}`, data.as_of == null ? "反映時点不明" : `反映 ${postTime(data.as_of)}`];
-  if (data.analysis_incomplete) items.push("解析未完了");
+  if (data.analysis_incomplete) items.push("背景情報の解析未完了");
   return items.join(" · ");
 }
 async function loadPatientContext(project) {
   const request = ++state.contextRequest, panel = $("patient-context");
-  panel.replaceChildren(el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
+  replacePatientInfo(panel, el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
   try {
     const data = await api("context", {project});
     if (request !== state.contextRequest || project !== state.project) return;
@@ -541,7 +576,7 @@ async function loadPatientContext(project) {
     const collapse = () => {
       details.open = false;
       opener.focus({preventScroll: true});
-      opener.scrollIntoView({block: "nearest"});
+      opener.scrollIntoView({block: "start"});
     };
     summary.onclick = () => {opener = summary;};
     details.onkeydown = event => {
@@ -840,7 +875,8 @@ function focusTimelinePost(article) {
   if (!article) return;
   article.tabIndex = -1;
   article.focus({preventScroll: true});
-  article.scrollIntoView({block: "nearest"});
+  if (article === $("timeline").lastElementChild) showLatestPost();
+  else article.scrollIntoView({block: "nearest"});
 }
 async function loadTimeline(more = false) {
   if (!state.project) return;
@@ -881,7 +917,7 @@ async function loadTimeline(more = false) {
     tools.hidden = empty || (!state.cursor && !more && data.items.length < 2);
     older.hidden = !state.cursor;
     older.disabled = false;
-    if (!more) panel.scrollTop = panel.scrollHeight;
+    if (!more) showLatestPost();
     else {
       if (top != null) panel.scrollTop += previous.getBoundingClientRect().top - top;
       // Do not steal focus if the reader moved elsewhere during a slow request.

@@ -83,7 +83,11 @@
         <label class="hc-actor"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span class="sr-only">操作者</span><select id="hc-actor"></select></label>
       </div>
       <span id="local-badge" class="local-badge" hidden>ローカル</span>
-      <button id="viewer-session" type="button" hidden>サインアウト</button>
+      <div id="viewer-tools" hidden>
+        <span id="viewer-name"></span>
+        <button id="viewer-devices" type="button" aria-haspopup="dialog">端末を追加</button>
+        <button id="viewer-session" type="button" aria-describedby="viewer-name" aria-haspopup="dialog">サインアウト</button>
+      </div>
     </div>
     <div id="hc-scope-bar" class="hc-scope-bar" hidden>
       <label class="hc-scope">
@@ -127,7 +131,7 @@
   </aside>
   <div id="workspace" class="workspace">
     <header id="page-head" class="page-head">
-      <button id="patients-toggle" class="patients-toggle button" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg>患者</button>
+      <button id="patients-toggle" class="patients-toggle button" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>患者</span></button>
       <div class="page-title">
         <h1 id="patient-name" tabindex="-1">MCS 訪問薬剤管理</h1>
         <span id="patient-id" class="patient-id"></span>
@@ -147,7 +151,7 @@
       <div id="view-tabs" class="view-tabs"></div>
       <label class="view-picker"><span class="sr-only">すべての表示から選ぶ</span><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span class="picker-caption" aria-hidden="true">すべて</span><select id="all-views" aria-label="すべての表示から選ぶ"></select></label>
       <button id="show-context" class="text-button" type="button" aria-controls="patient-context">背景</button>
-      <button id="toggle-search" class="text-button" type="button" aria-expanded="false" aria-controls="message-form"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>検索</button>
+      <button id="toggle-search" class="text-button" type="button" aria-expanded="false" aria-controls="message-form"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span></button>
       <form id="message-form" role="search" aria-label="選んだ患者の投稿を検索">
         <label class="sr-only" for="message-search">この患者の本文・添付の文字・投稿者名を検索</label>
         <input id="message-search" type="search" placeholder="投稿を検索" title="本文・添付の文字・投稿者名で検索" maxlength="500" autocomplete="off">

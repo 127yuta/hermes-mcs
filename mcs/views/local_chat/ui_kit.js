@@ -80,6 +80,25 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
   if (max) input.max = max;
   return {input, node: reviewField(`${label}（必須）`, input)};
 }
+// Reserve two touch targets and their gap for the form. On short screens let
+// the title scroll off first, keeping the patient in view whenever it fits.
+function fitReview(details, header, content) {
+  const subject = header.querySelector(".review-subject");
+  const fit = () => {
+    const space = details.clientHeight - 96;
+    const keep = header.offsetHeight <= space ? header.offsetHeight
+      : subject && subject.offsetHeight <= space ? subject.offsetHeight : 0;
+    header.style.top = `${keep - header.offsetHeight}px`;
+    details.style.scrollPaddingBlockStart = `${keep + 4}px`;
+    details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
+    if (content.contains(document.activeElement))
+      document.activeElement.scrollIntoView({block: "nearest", inline: "nearest"});
+  };
+  const observer = new ResizeObserver(fit);
+  for (const node of [details, header, content]) observer.observe(node);
+  fit();
+  return observer;
+}
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
 function reviewAction({title, fields, description = "", accept, reason = null, controls = [], collect = null}) {
@@ -98,35 +117,36 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
     dialog.setAttribute("aria-describedby", identity.id);
     fields = fields.slice(medicalId ? 2 : 1);
   }
-  const details = el("div", null, "review-details");
-  if (fields.length) details.append(kv(fields));
-  if (description) details.append(el("p", description));
-  details.append(...controls);
+  const details = el("div", null, "review-details", {role: "region", "aria-label": "確認内容"}, header);
+  const evidence = el("div", null, "review-content");
+  details.append(evidence);
+  if (fields.length) evidence.append(kv(fields));
+  if (description) evidence.append(el("p", description));
+  evidence.append(...controls);
   // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
   details.addEventListener("focusin", event => {
     const target = event.target;
     if (target === details || details.scrollHeight <= details.clientHeight) return;
     target.scrollIntoView({block: "nearest", inline: "nearest"});
   });
-  form.append(header, details);
+  form.append(details);
   const input = reason && el("textarea");
   if (input) {
     input.required = true; input.rows = 3; input.maxLength = reason.limit;
     input.value = reason.value || "";
     input.autocomplete = "off";
     input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "理由を入力してください。");
-    details.append(reviewField(reason.label, input));
+    evidence.append(reviewField(reason.label, input));
   }
   cancel.type = "button"; send.type = "submit";
   cancel.onclick = () => dialog.close();
-  heading.tabIndex = -1;
-  heading.autofocus = true;
+  details.tabIndex = -1;
+  details.autofocus = true;
   form.append(el("div", null, "review-actions", cancel, send));
   dialog.append(form);
   document.body.append(dialog);
   return new Promise(resolve => {
     let choice = null;
-    dialog.onclose = () => {dialog.remove(); resolve(choice);};
     dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
     form.onsubmit = event => {
       event.preventDefault();
@@ -136,11 +156,8 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
       dialog.close();
     };
     dialog.showModal();
-    if (details.scrollHeight > details.clientHeight) {
-      details.tabIndex = 0;
-      details.setAttribute("role", "region");
-      details.setAttribute("aria-label", "確認内容");
-    }
+    const observer = fitReview(details, header, evidence);
+    dialog.onclose = () => {observer.disconnect(); dialog.remove(); resolve(choice);};
   });
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
@@ -328,11 +345,21 @@ function restorePrintAddress() {
   printReturn = null;
 }
 
+// Only this explicit response means that a previously open screen must close.
+// A refusal for one record or action must not discard the reader's other work.
+async function workspaceFetch(route, options = {}) {
+  const reply = await fetch(workspaceRequest(route), {
+    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", ...options
+  });
+  if (reply.status === 403 && reply.headers?.get?.("X-MCS-Session") === "required") closeResidentScreen();
+  return reply;
+}
+
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.
 async function csrfPostRaw(route, body, csrf, {binary = false} = {}) {
   let reply;
   try {
-    reply = await fetch(workspaceRequest(route), {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", redirect: "error",
+    reply = await workspaceFetch(route, {method: "POST", redirect: "error",
       headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf},
       body: binary ? body : JSON.stringify(body)});
   } catch {

@@ -383,7 +383,7 @@ function roundProgress(items, queue) {
       return;
     }
     const {item, action, commandId} = last;
-    const target = el("span", `${recordedLabels[action]} · ${item.patient_name || "患者名未取得"}（${item.project_id}）#${item.message_id}`);
+    const target = el("span", `${recordedLabels[action]} · ${patientIdentity(item.project_id, item)} · 投稿 #${item.message_id}`);
     target.id = "round-undo-target";
     undo.setAttribute("aria-describedby", target.id);
     undo.onclick = () => frame.guard(async () => {
@@ -408,7 +408,7 @@ async function showRoundScreen(items, labels, actionLabels) {
   stepScreen("巡回", queue.length, async (index, frame) => {
     if (!queue.length) {progress.controls(frame); return;}
     const item = queue[index];
-    frame.body.append(el("h2", `${item.patient_name || `患者ID ${item.project_id}`} — ${labels[item.kind] || item.kind}`));
+    frame.body.append(el("h2", `${patientIdentity(item.project_id, item)} — ${labels[item.kind] || item.kind}`));
     frame.body.append(el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
     const evidence = el("div", null, "round-evidence");
     evidence.append(el("p", "投稿を読込中…", "empty"));
@@ -511,7 +511,7 @@ function noticeReview(row, patient, undo) {
 }
 
 function noticeRow(card, row, undo) {
-  const patient = row.patient || row.patient_name || `患者ID ${row.patient_id}`;
+  const patient = ledgerIdentity(row.patient || row.patient_name, row.patient_id);
   const line = el("li", null, "notice-row");
   const head = el("button", patient, "text-button notice-patient");
   head.type = "button";
@@ -651,7 +651,7 @@ async function showToday({focusRound = false} = {}) {
       card.append(el("h4", `前の締めで未確認の投稿 ${items.length}件`));
       const list = el("div", null, "card-actions");
       for (const item of items) {
-        const open = el("button", `投稿 #${item.message_id}`, "button");
+        const open = el("button", `MCS ID ${item.project_id}　投稿 #${item.message_id}`, "button");
         open.type = "button";
         open.onclick = () => openLinkedMessage(item.project_id, item.message_id);
         list.append(open);
@@ -740,7 +740,7 @@ async function showToday({focusRound = false} = {}) {
       }
       const title = workItemLine({
         kindLabel: labels[item.kind] || item.kind,
-        patient: `${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`,
+        patient: `${patientIdentity(item.project_id, item)}${item.is_archived ? "（アーカイブ済み）" : ""}`,
         place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
         reason: item.reason,
         age_s: item.age_s,
@@ -843,7 +843,7 @@ async function showToday({focusRound = false} = {}) {
     uncounted.append(el("h3", `流入を数えられていない患者 ${rows.length}人`));
     for (const row of rows) {
       const card = el("article", null, "card");
-      const title = el("button", row.patient_name || `患者ID ${row.project_id}`, "text-button");
+      const title = el("button", patientIdentity(row.project_id, row), "text-button");
       title.onclick = () => openLinkedPatient(row.project_id);
       const chips = el("div", null, "chips");
       chips.append(...fetchChips(row));

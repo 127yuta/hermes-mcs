@@ -705,7 +705,7 @@ def enroll_session(server, login="nurse@example.invalid", name="合成 薬剤師
 
 
 def resident_request(server, method, path, body=None, login="nurse@example.invalid", headers=None, serve_peer=True,
-                     cookie=None):
+                     cookie=None, response_headers=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
     obj.server, obj.path, obj.headers, obj.serve_peer = server, path, Message(), serve_peer
     data = b"" if body is None else json.dumps(body).encode()
@@ -724,6 +724,8 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
     obj.send_header = lambda *a: None
     obj.end_headers = lambda: None
     obj.do_POST() if method == "POST" else obj.do_GET()
+    if response_headers is not None and results and len(results[0]) >= 4:
+        response_headers.update(results[0][3])
     if results and len(results[0]) == 1:
         return results[0][0], obj.wfile.getvalue()
     return results[0][0], (results[0][1:] or (b"",))[0]
@@ -774,13 +776,20 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     assert resident_request(server, "GET", "/api/session", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/enroll", login="other@example.invalid")[0] == 403
     assert resident_request(server, "GET", "/api/patients")[0] == 403
-    assert resident_request(server, "GET", "/app.js")[0] == 403
+    for asset in ("/app.js", "/workspace.js", "/workspace.css"):
+        assert resident_request(server, "GET", asset)[0] == 403
     cookie, _staff = enroll_session(server)
-    assert resident_request(server, "GET", "/", cookie=cookie)[0] == 200
+    status, page = resident_request(server, "GET", "/", cookie=cookie)
+    assert status == 200
+    for asset in ("workspace.js", "workspace.css"):
+        assert asset.encode() in page
+        assert resident_request(server, "GET", "/" + asset, cookie=cookie)[0] == 200
+        assert resident_request(server, "GET", "/" + asset, login="other@example.invalid", cookie=cookie)[0] == 403
     assert resident_request(server, "GET", "/", login="other@example.invalid", cookie=cookie)[0] == 403
     status, data = resident_request(server, "GET", "/api/session", cookie=cookie)
     session = json.loads(data)
     assert status == 200 and session["resident"] is True and session["read_only"] is True
+    assert session["personal_viewer"] is True
     assert session["homecare"] is False and session["stamps"] is False and session["routes"] is False
     for endpoint in ["hc/file", "hc/staff", "hc/patients", "ops/system.status", "ops/receipt", "requests", "people"]:
         assert resident_request(server, "GET", "/api/" + endpoint, cookie=cookie)[0] == 403
@@ -791,6 +800,24 @@ def test_private_viewer_requires_both_identities_and_denies_every_record_write(s
     assert resident_request(server, "GET", "/", cookie=cookie)[0] == 403
 
 
+def test_resident_browser_can_reenroll_and_only_session_loss_signals_a_screen_lock(server):
+    server.tailnet_host = TAILNET
+    browser = [("Host", TAILNET), ("Accept", "text/html,application/xhtml+xml")]
+    assert resident_request(server, "GET", "/", headers=browser) == (403, chat.ENROLL_PAGE)
+    assert resident_request(server, "GET", "/", headers=browser, login=None) == (403, b"")
+    assert resident_request(server, "GET", "/", headers=browser, serve_peer=False) == (403, b"")
+    assert resident_request(server, "GET", "/") == (403, chat.UNREGISTERED)
+    for method, path in (("GET", "/api/generation"), ("GET", "/api/patients"), ("POST", "/api/hc/patient.update")):
+        headers = {}
+        assert resident_request(server, method, path, cookie="expired", response_headers=headers) == (403, chat.UNREGISTERED)
+        assert headers["X-MCS-Session"] == "required"
+    cookie, _ = enroll_session(server)
+    headers = {}
+    assert resident_request(server, "POST", "/api/hc/patient.update", {}, headers=[("Host", TAILNET)],
+                            cookie=cookie, response_headers=headers)[0] == 403
+    assert "X-MCS-Session" not in headers
+
+
 def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     server.tailnet_host = TAILNET
     assert resident_request(server, "GET", "/", login=None)[0] == 403  # no login: serve did not identify anyone
@@ -798,7 +825,8 @@ def test_resident_mode_knows_each_request_by_its_tailscale_login(server):
     # A Tailscale login alone — even a staff member's — never opens anything without a session cookie.
     assert resident_request(server, "GET", "/")[1] == chat.UNREGISTERED
     assert resident_request(server, "GET", "/api/patients")[1] == chat.UNREGISTERED
-    for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js"):
+    for path in ("/api/hc/staff", "/api/hc/patients", "/api/hc/days?from=2026-11-24", "/app.js",
+                 "/workspace.js", "/workspace.css"):
         assert resident_request(server, "GET", path)[0] == 403
     # Pre-authentication the session answer carries neither CSRF nor any record.
     status, data = resident_request(server, "GET", "/api/session")
@@ -1472,10 +1500,12 @@ def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(
     assert [tuple(row) for row in asked] == [
         (me["staff_id"], me["staff_id"], None, json.dumps({"date": "2026-11-24", "visits": 5}, sort_keys=True))]
     assert [stop["visit_id"] for stop in result["stops"]] == [ids[1], ids[0]]
+    assert [stop["patient_id"] for stop in result["stops"]] == [two["patient_id"], one["patient_id"]]
     assert [stop["arrival"] for stop in result["stops"]] == ["09:10", "09:45"]  # waits for the 10:00 window
     # No address, or an address matching places far apart, is never guessed; an 08:00 booking cannot be met.
     assert result["unlocated"] == [ids[2], ids[4]] and result["unscheduled"] == [ids[3]]
     optimised = json.loads([r for r in fake.sent if r.full_url == route.OPTIMIZE_URL][0].data)
+    assert all(set(job) <= {"id", "location", "service", "time_windows"} for job in optimised["jobs"])
     assert [job["id"] for job in optimised["jobs"]] == [1, 2, 3]  # positions, not ledger visit IDs
     assert [job.get("time_windows") for job in optimised["jobs"]] == [  # the day's order: 08:00, 10:00, untimed
         [[7 * 3600 + 45 * 60, 8 * 3600 + 15 * 60]], [[9 * 3600 + 45 * 60, 10 * 3600 + 15 * 60]], None]

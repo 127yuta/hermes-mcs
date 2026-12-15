@@ -12,6 +12,19 @@ from ledger import Ledger, publish_snapshot
 from mcs_contract import Message
 from patient_context import extract_context
 from inference_version import CURRENT_VERSION, VERSION_KEY
+from semantic_projection import PROJECTION_VERSION
+
+# These handwritten projections exercise the same summary renderer as a saved
+# post. Leave one reply and both other patients unsummarized to show the fallback.
+_SUMMARY = {
+    1: {"summary": "朝食は全量摂取。水分摂取の状況を引き続き確認", "vitals": {"bt": 36.5}},
+    2: {"summary": "服薬カレンダーを確認。次回の訪問で残薬を確認予定"},
+    4: {"summary": "ご家族は金曜日の午後の訪問を希望",
+        "requests": [{"action": "訪問日時の調整", "evidence": "金曜日の午後を希望されています。"}]},
+    5: {"summary": "金曜日14時で調整中。確定後に共有予定"},
+    6: {"summary": "同日の訪問で調整可能"},
+    7: {"summary": "食欲に変化なし。室内歩行あり", "vitals": {"bt": 36.6}},
+}
 
 
 def create(output):
@@ -51,6 +64,11 @@ def create(output):
                     {"patient_context": extract_context(row[0])}, ensure_ascii=False),
                     project_id=message.project_id, message_id=message.message_id,
                     meta={"hash": row[1], VERSION_KEY: CURRENT_VERSION})
+                if summary := _SUMMARY.get(message.message_id):
+                    store.artifact_add_tx("canonical_projection", json.dumps(summary, ensure_ascii=False),
+                                          project_id=message.project_id, message_id=message.message_id,
+                                          meta={"hash": row[1], VERSION_KEY: CURRENT_VERSION,
+                                                "projection_version": PROJECTION_VERSION})
         return publish_snapshot(str(path), str(output / "snapshots"))
     finally:
         store.close()
