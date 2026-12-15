@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _mcs_path  # noqa: E402,F401
 import drug_map  # noqa: E402
+from cli_args import JapaneseArgumentParser  # noqa: E402
 from mcs_util import HOME, canonical, load_config, loads_dict, valid_uuid  # noqa: E402
 from safe_io import fsync_dir  # noqa: E402  # noqa: E402
 from safe_io import publish_new_bytes  # noqa: E402
@@ -427,18 +428,25 @@ def _drug_info(args) -> int:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("lookup", "search", "related"):
-        command = sub.add_parser(name)
-        command.add_argument("name")
+    parser = JapaneseArgumentParser(
+        prog="mcs drug", usage="mcs drug 操作 [オプション]",
+        description="医薬品の辞書、薬剤に関する記録、公開情報を調べます。\n"
+                    "辞書の状態は mcs drug status で確認できます。\n"
+                    "公開情報の検索に、氏名や投稿本文などの患者情報を入力しないでください。")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="操作")
+    for name, label in (("lookup", "薬名や別名と一致する候補を調べる"),
+                        ("search", "薬名から辞書を検索する"),
+                        ("related", "関連する薬名を調べる")):
+        command = sub.add_parser(name, help=label, description=label)
+        command.add_argument("name", help="照会する薬名")
         command.add_argument("--dictionary", help="私有辞書の絶対パス（省略時は既存設定）")
         command.add_argument("--sha256", help="照合する辞書のSHA256")
         command.add_argument("--limit", type=_listing_limit if name == "related" else _limit,
                              default=20)
         command.add_argument("--json", action="store_true")
-    for name in ("compare", "impact"):
-        command = sub.add_parser(name)
+    for name, label in (("compare", "2つの辞書の違いを調べる"),
+                        ("impact", "辞書の変更で記録の照合結果がどう変わるか調べる")):
+        command = sub.add_parser(name, help=label, description=label)
         for side in ("before", "after"):
             command.add_argument("--" + side, required=True)
             command.add_argument("--" + side + "-sha256", required=True)
@@ -474,9 +482,10 @@ def main(argv=None) -> int:
     command.add_argument("--json", action="store_true")
     command = sub.add_parser("status", help="同梱版と設定中の辞書の対応を確認する")
     command.add_argument("--json", action="store_true")
-    for name in ("timeline", "reconcile"):
-        command = sub.add_parser(name, help="薬剤の変更経緯・構造化薬歴との照合候補")
-        command.add_argument("--project", type=int, required=True)
+    for name, label in (("timeline", "薬剤の変更経緯を表示する"),
+                        ("reconcile", "構造化した薬歴との照合候補を表示する")):
+        command = sub.add_parser(name, help=label, description=label)
+        command.add_argument("--project", type=int, required=True, help="対象のMCSプロジェクトID")
         if name == "timeline":
             command.add_argument("--name")
         command.add_argument("--since", type=int)
@@ -502,8 +511,9 @@ def main(argv=None) -> int:
     command.add_argument("--snapshot", type=Path, default=SNAPSHOT)
     command.add_argument("--out", type=Path, required=True, help="新規の私有提案JSON（既存は上書きしない）")
     command.add_argument("--json", action="store_true")
-    for name in ("alias-apply", "alias-rollback"):
-        command = sub.add_parser(name, help="管理者による辞書切替/復旧を人承認付きでenqueue")
+    for name, label in (("alias-apply", "管理者の承認を記録し、辞書の切り替えを予約する"),
+                        ("alias-rollback", "管理者の承認を記録し、切り替えた辞書の復元を予約する")):
+        command = sub.add_parser(name, help=label, description=label)
         if name == "alias-apply":
             command.add_argument("--proposal", type=Path, required=True)
         else:
@@ -516,7 +526,7 @@ def main(argv=None) -> int:
         command.add_argument("--snapshot", type=Path, default=SNAPSHOT)
         command.add_argument("--cmd-dir", type=Path, default=Path(HOME) / "data/cmd")
         command.add_argument("--json", action="store_true")
-    command = sub.add_parser("alias-receipt", help="辞書操作の保存済みreceiptをsnapshotから確認")
+    command = sub.add_parser("alias-receipt", help="保存済みの辞書操作の結果を確認する")
     command.add_argument("command_id")
     command.add_argument("--snapshot", type=Path, default=SNAPSHOT)
     command.add_argument("--json", action="store_true")
@@ -528,9 +538,11 @@ def main(argv=None) -> int:
     sub.add_parser("info-master", help="公式医薬品マスターの公開一覧と同梱版を比べる")
     command = sub.add_parser("formulary-add", help="採用薬の添付文書を改訂監視へ登録する")
     command.add_argument("--list", type=Path, required=True, help="1行1品名のテキスト（マスターの名前）")
-    command.add_argument("--limit", type=int, default=10, choices=range(1, 31))
+    command.add_argument("--limit", type=int, default=10, choices=range(1, 31),
+                         metavar="件数", help="1〜30件（既定10件）")
     command = sub.add_parser("formulary-check", help="登録した添付文書の改訂を確認する")
-    command.add_argument("--limit", type=int, default=3, choices=range(1, 11))
+    command.add_argument("--limit", type=int, default=3, choices=range(1, 11),
+                         metavar="件数", help="1〜10件（既定3件）")
     command = sub.add_parser("formulary-ack", help="読み直した添付文書の新しい本文を受け入れる")
     command.add_argument("name")
     command.add_argument("--sha256", required=True)

@@ -1,6 +1,7 @@
 """MCSの導入・更新・初期設定・診断・医薬品マスター確認・状態監視・公開構成・遠隔支援同意の接続を行います。"""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -18,10 +19,52 @@ from update_policy import release_tag  # noqa: E402
 from mcs_util import HOME, load_config  # noqa: E402
 
 
+# Keep the first page short enough to scan by purpose. The same data supplies
+# the accepted names, so a forwarded command can't disappear from the guide.
+_COMMANDS = {
+    "日常の確認と設定": {
+        "doctor": "稼働状況を診断する。処理の進み具合は mcs doctor pipelines",
+        "settings": "運用設定を表示・確認・変更する",
+        "jobs": "失敗した処理を調べ、再試行を予約する",
+        "cloud-llm": "外部AIの利用量や予算、未精算の処理を確認する",
+        "drug": "医薬品マスターや薬剤の記録を調べる",
+    },
+    "導入と更新": {
+        "install": "このMacに導入する",
+        "setup": "初期設定、ログイン、通知先、職員や端末の登録",
+        "update": "更新の確認・適用・復帰。計画だけなら mcs update plan",
+        "recover": "中断した更新の復旧。状態の確認は mcs recover --status",
+    },
+    "CSDCへの接続": {
+        "connection": "現在の接続状態を確認する",
+        "connect": "状態監視を登録する",
+        "disconnect": "送信を停止する",
+        "rotate-key": "接続の鍵を交換する",
+    },
+    "CSDCで項目ごとに許可・停止する": {
+        "inventory": "公開する構成情報",
+        "diagnostics": "診断コードの送信",
+        "telemetry": "稼働状況を示す項目の送信",
+        "support": "遠隔支援への同意と停止",
+    },
+}
+
+
+def _parser():
+    guide = "\n\n".join(title + "\n" + "\n".join(f"  {name:14} {label}" for name, label in group.items())
+                          for title, group in _COMMANDS.items())
+    parser = _JapaneseParser(
+        prog="mcs", usage="mcs 操作 [オプション]",
+        description="操作ごとの説明は mcs 操作 --help で確認できます。\n"
+                    "たとえば mcs setup --help で設定項目の一覧を表示します。\n\n" + guide)
+    parser.add_argument("command", choices=tuple(name for group in _COMMANDS.values() for name in group),
+                        metavar="操作", help=argparse.SUPPRESS)
+    return parser
+
+
 def main(argv: list[str] | None = None) -> int:
     """Route arguments without shells, retaining downstream contracts."""
-    ap = _JapaneseParser(description=__doc__)
-    ap.add_argument("command", choices=("install", "update", "setup", "settings", "doctor", "drug", "recover", "connect", "connection", "disconnect", "rotate-key", "inventory", "support", "diagnostics", "telemetry", "jobs", "cloud-llm"), help="install: 導入 / update: 更新 / setup: 初期設定 / settings: 運用設定の表示と変更 / doctor: 診断（doctor pipelines: 4つの処理の進み具合） / drug: 医薬品マスター確認 / recover: 中断した更新の復旧 / connect: 状態監視登録 / connection: 接続状態 / disconnect: 送信停止 / rotate-key: 鍵交換 / inventory: 公開構成の許可と停止 / support: 遠隔支援の同意と停止 / diagnostics: 固定診断コードの送信許可と停止 / telemetry: 固定テレメトリ項目の許可と停止 / jobs: 失敗ジョブの調査と再試行 / cloud-llm: 外部AIの予算と未精算の確認")
+    ap = _parser()
     forwarded = list(sys.argv[1:] if argv is None else argv)
     args = ap.parse_args(forwarded[:1])
     rest = forwarded[1:]
@@ -111,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
             return mcs_drug.main(rest)
         case "setup":
             import mcs_setup
+            if rest in (["-h"], ["--help"]):
+                return mcs_setup.main(rest)
             # A named setup subcommand runs as given; anything else is init's options.
             # Installed updaters (scripts/mcs_upgrade.py) find api-keys and
             # slack-channels by reading this literal tuple; keep it.
@@ -126,8 +171,14 @@ def main(argv: list[str] | None = None) -> int:
             import mcs_setup
             return mcs_setup.main(["doctor", *rest])
         case "update":
-            update = _JapaneseParser(prog="mcs update", description="更新内容の確認・更新の実行・元の版への復帰を行います。")
-            update.add_argument("phase", nargs="?", default="guide", choices=("guide", "plan", "apply", "rollback"), help="guide: 対話形式の更新案内 / plan: 変更せず更新内容を確認（JSON出力） / apply: 更新を実行 / rollback: 元の版に戻す")
+            update = _JapaneseParser(
+                prog="mcs update", description="更新する前に mcs update plan で変更内容を確認できます。")
+            update.add_argument("phase", nargs="?", default="guide",
+                                choices=("guide", "plan", "apply", "rollback"), metavar="操作",
+                                help="guide    対話形式の更新案内（既定）\n"
+                                     "plan     変更せず更新内容を確認（JSON出力）\n"
+                                     "apply    更新を実行\n"
+                                     "rollback 元の版に戻す")
             update.add_argument("--to", help="更新する版（例: v1.0.23。省略時: 最新の正式版）")
             update.add_argument("--no-fetch", action="store_true", help="版情報の事前取得を省く（Hermesではplan/guide/applyの版照合に通信。単独実行は導入済みupdaterに従う）")
             update.add_argument("--reinstall", action="store_true", help="更新時に必要なソフトと設定も再導入する")
@@ -136,12 +187,12 @@ def main(argv: list[str] | None = None) -> int:
                                          "--no-recovery"))
             opts = update.parse_args(rest)
             if opts.to and not release_tag(opts.to):
-                update.error("--to には公開版を指定してください（例: --to v1.0.23）")
+                update.guidance_error("--to には公開版を指定してください（例: --to v1.0.23）")
             if opts.phase != "apply" and (opts.reinstall or opts.install_arg):
-                update.error("--reinstall と --install-arg は更新の実行（apply）でのみ使えます")
+                update.guidance_error("--reinstall と --install-arg は更新の実行（apply）でのみ使えます")
             if opts.phase == "rollback":
                 if opts.to or opts.no_fetch:
-                    update.error("元の版に戻す操作（rollback）では --to と --no-fetch は指定できません")
+                    update.guidance_error("元の版に戻す操作（rollback）では --to と --no-fetch は指定できません")
                 os.execv(sys.executable, [sys.executable,
                          str(REPO / "mcs/ops/mcs_update.py"), "rollback"])
             cmd = [sys.executable, str(REPO / "scripts/mcs_upgrade.py"),
@@ -179,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1 if report.get("route") == "blocked" or report.get("blockers") else 0
             os.execv(sys.executable, cmd)
         case _:
-            ap.error("この操作には対応していません。--help で操作名を確認してください")
+            ap.guidance_error("この操作には対応していません。--help で操作名を確認してください")
     return 1
 
 
