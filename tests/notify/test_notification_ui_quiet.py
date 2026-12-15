@@ -113,6 +113,10 @@ def test_lineworks_validator_accepts_only_the_drawn_emphasis():
     band = {"type": "box", "layout": "vertical", "backgroundColor": lineworks_cards.URGENT_BAND,
             "contents": [lineworks_cards._text_node("🚨 合成 花子", lineworks_cards.BAND_STYLE)]}
     lineworks_client._validate_content(_flex(styled[1:], header=band))
+    assert styled[1] == {"type": "text", "text": "10-01 09:40 合成 職員", "wrap": True, "size": "sm"}
+    assert band["backgroundColor"] == "#A32D29" and band["contents"][0]["color"] == "#FFFFFF"
+    old_sender = {**styled[1], "size": "xs", "color": "#888888"}
+    lineworks_client._validate_content(_flex([old_sender], header={**band, "backgroundColor": "#ED4245"}))
     for bad in ({**styled[0], "color": "#123456"}, {**styled[0], "size": "xxl"},
                 {"type": "separator", "margin": "lg"}):
         with pytest.raises(lineworks_client.ClientError):
