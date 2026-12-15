@@ -4,123 +4,232 @@
 const recordedLabels = {confirmed: "確認済み", assigned: "担当あり", deferred: "まとめへ移動済み", external_done: "MCSの外で対応済み"};
 const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "deferred_to_summary", external_done: "external_done"};
 
-const RECEIPT_WAITING = "送信待ちです。まだ確認済みではありません。記録を確認しています。";
-const receiptRejected = result => `拒否されました（${result.error || "理由不明"}）。操作は記録されていません。`;
-const SEND_FAILED_UNKNOWN = "通信結果が不明です。記録されたか確認してください。";
+const recordError = code => requestErrors[code] || "対象と最新の記録を確認してください。";
 
-async function submitRoundAction(item, action, button, status) {
+// A missing response may follow a successful write. Offer receipt reads, never a second confirm.
+function checkTodayReceipt(run, status, leave) {
+  const info = el("span", "記録の結果を確認できません。再送せずに処理結果を確認してください。");
+  const check = el("button", "処理結果を確認", "button");
+  status.replaceChildren(info, check);
+  return new Promise(resolve => {
+    if (leave) {
+      const exit = el("button", "一覧に戻って確認", "text-button");
+      exit.onclick = () => {leave(); resolve(null);};
+      status.append(exit);
+    }
+    check.onclick = async () => {
+      if (check.disabled || !status.isConnected) return;
+      check.disabled = true;
+      info.textContent = "記録を照会しています…";
+      const result = await run.read();
+      if (!status.isConnected) {resolve(null); return;}
+      if (result.outcome === "applied" || result.outcome === "rejected") {
+        if (result.outcome === "applied") navBadgesStale();
+        resolve(result);
+        return;
+      }
+      info.textContent = `${requestOutcomes[result.outcome] || requestOutcomes.unknown}。時間をおいてもう一度確認してください。`;
+      check.disabled = false;
+    };
+    check.focus();
+  });
+}
+
+async function recordToday({kind, body, button, status, approve, applied, failure, leave, lookup}) {
+  const label = button.textContent;
   button.disabled = true;
-  status.textContent = "";
+  status.textContent = "対象を確認しています…";
+  let done = false;
   try {
-    const run = await runOpsCommand("round", {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]});
-    button.textContent = `${button.textContent} — 送信待ち`;
-    status.textContent = RECEIPT_WAITING;
-    const result = await run.receipt;
-    if (result.outcome === "applied") {
-      button.textContent = recordedLabels[action];
-      status.textContent = "記録されました。";
-      return {applied: true, commandId: run.answer.receipt.command_id};
+    const run = await runOpsCommand(kind, body, async preview => {
+      if (!button.isConnected || !status.isConnected) return false;
+      const ok = !approve || await approve(preview);
+      return ok && button.isConnected && status.isConnected;
+    }, lookup);
+    if (!run) {status.textContent = ""; return false;}
+    status.textContent = run.uncertain ? "通信が途切れたため記録を照会しています…" : "受理されました。記録の反映を確認しています…";
+    let result = await run.receipt;
+    if (!status.isConnected) return false;
+    if (result.outcome !== "applied" && result.outcome !== "rejected") {
+      result = await checkTodayReceipt(run, status, leave);
     }
-    button.disabled = false;
-    status.textContent = result.outcome === "rejected" ? receiptRejected(result) : "結果不明です。操作が記録されたか確認してから再度実行してください。";
-    return false;
+    if (!result) return false;
+    if (result.outcome === "rejected") {
+      status.textContent = `${failure}。${recordError(result.error)}`;
+      return false;
+    }
+    done = true;
+    button.textContent = applied;
+    if (document.activeElement === document.body || status.contains(document.activeElement)) {
+      status.tabIndex = -1;
+      status.focus();
+    }
+    status.textContent = `${applied}。記録に反映されました。`;
+    return {applied: true, commandId: run.answer.receipt.command_id, entries: run.preview.payload.entries};
   } catch (error) {
-    button.disabled = false;
-    status.textContent = error.unknown ? SEND_FAILED_UNKNOWN : `送信できませんでした（${error.message}）。`;
+    status.textContent = `${failure}。${recordError(error.message)}`;
     return false;
+  } finally {
+    if (!done) {
+      button.textContent = label;
+      button.disabled = false;
+      if (button.isConnected && document.activeElement === document.body) button.focus();
+    }
   }
 }
 
-async function submitExternalDoneAction(item, button, status) {
-  const channelNames = {"電話": "phone", "FAX": "fax", "対面": "in_person", "その他": "other"};
-  const channelInput = globalThis.prompt("MCSの外での対応手段を入力してください（電話・FAX・対面・その他）");
-  if (channelInput === null) return false;
-  const channel = channelNames[channelInput.trim()];
-  if (!channel) {globalThis.alert("手段は 電話・FAX・対面・その他 から選んでください。"); return false;}
-  const reason = globalThis.prompt("対応内容と理由（必須・記録に残ります）");
-  if (reason === null) return false;
-  if (!reason.trim()) {globalThis.alert("理由は必須です。"); return false;}
-  button.disabled = true;
-  if (status) status.textContent = "";
-  const approve = preview => {
-    const target = {signal: "シグナル", task: "期限のある作業", loop: "Loop候補", message: "投稿"}[preview.payload.target_kind] || "対象";
-    return globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`);
-  };
-  try {
-    const run = await runOpsCommand("external", {item: item.item_id, channel, reason: reason.trim(), ...item.external_target}, approve);
-    if (!run) {button.disabled = false; return false;}
-    button.textContent = `${button.textContent} — 送信待ち`;
-    if (status) status.textContent = RECEIPT_WAITING;
-    const result = await run.receipt;
-    if (result.outcome === "applied") {
-      button.textContent = recordedLabels.external_done;
-      if (status) status.textContent = "記録されました。";
-      return {applied: true, commandId: run.answer.receipt.command_id};
-    }
-    button.disabled = false;
-    if (status) status.textContent = result.outcome === "rejected" ? receiptRejected(result) : "結果不明です。操作が記録されたか確認してから再度実行してください。";
-    return false;
-  } catch (error) {
-    button.disabled = false;
-    const message = error.unknown ? SEND_FAILED_UNKNOWN : `送信できませんでした（${error.message}）。`;
-    if (status) status.textContent = message;
-    else fail(error);
-    return false;
-  }
+function itemFields(item) {
+  return [["患者", item.patient_name], ["MCS ID", item.project_id], ["投稿", item.message_id ? `#${item.message_id}` : ""],
+    ["検出理由", item.reason]];
 }
 
-async function submitRoundBatch(projectId, batchItems, status) {
-  status.textContent = "";
-  try {
-    const run = await runOpsCommand("round", {project_id: projectId, item_ids: batchItems.map(item => item.item_id)});
-    status.textContent = "まとめて確認は送信待ちです。まだ確認済みではありません。記録を確認しています。";
-    const result = await run.receipt;
-    if (result.outcome === "applied") {
-      status.textContent = `${batchItems.length}件をまとめて確認しました。`;
-      return {applied: true, entries: run.preview.payload.entries};
-    }
-    status.textContent = result.outcome === "rejected" ? receiptRejected(result) : "結果不明です。記録を確認してください。";
-    return false;
-  } catch (error) {
-    status.textContent = error.unknown ? SEND_FAILED_UNKNOWN : `まとめて確認できませんでした（${error.message}）。`;
-    return false;
+function roundMessage(item, source) {
+  const row = source.message;
+  if (!row || row.message_id !== item.message_id || row.project_id !== item.project_id) {
+    throw new Error("item_not_found");
   }
+  return row;
 }
 
-// Throws when the withdrawal could not be sent; otherwise resolves to whether the server applied it.
-async function withdrawRoundAction(item, commandId, status) {
-  const run = await runOpsCommand("round", {project_id: item.project_id, message_id: item.message_id, confirmation_command_id: commandId});
-  status.textContent = "やり直しを受理しました。記録を確認しています。";
-  const result = await run.receipt;
-  if (result.outcome === "applied") {status.textContent = "やり直しました。"; return true;}
-  status.textContent = result.outcome === "rejected" ? `やり直せませんでした（${result.error || "理由不明"}）。` : "結果不明です。記録を確認してください。";
+async function readablePost(item) {
+  const row = roundMessage(item, await api("evidence", {project: item.project_id, message: item.message_id}));
+  if (row.body_state !== "full" || row.body_complete === false) throw new Error("message_not_found");
+  return el("article", null, "review-post",
+    el("h3", `投稿 #${row.message_id}　${postTime(row.posted_at_ts)}`),
+    el("p", row.sender_name || "投稿者未取得"), postBody(row));
+}
+
+async function submitRoundAction(item, action, button, status, frame = null) {
+  const body = {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]};
+  const approve = !frame && action === "confirmed" ? async () => {
+    const record = await readablePost(item);
+    if (!button.isConnected) return false;
+    return reviewAction({title: "投稿の確認を記録", fields: itemFields(item), controls: [record], accept: "確認した"});
+  } : null;
+  return recordToday({kind: "round", body, button, status, approve, applied: recordedLabels[action],
+    failure: "記録できませんでした", leave: frame?.close});
+}
+
+const outsideChannels = {phone: "電話", fax: "FAX", in_person: "対面", other: "その他"};
+const outsideKinds = {message: "投稿", signal: "シグナル", task: "期限のある作業", loop: "Loop候補"};
+
+async function submitExternalDoneAction(item, button, status, frame = null) {
+  const channel = el("select", null, "", {required: true});
+  channel.append(new Option("手段を選んでください", ""));
+  for (const [key, label] of Object.entries(outsideChannels)) channel.append(new Option(label, key));
+  const fields = [...itemFields(item), ["対象", outsideKinds[item.external_target.target_kind]]];
+  let draft = "";
+  while (button.isConnected) {
+    const reason = await reviewAction({title: "MCSの外での対応を記録", fields, controls: [reviewField("対応手段（必須）", channel)],
+      reason: {label: "対応内容と理由（必須・記録に残ります）", limit: 2000, value: draft}, accept: "記録内容を確認"});
+    if (!reason || !button.isConnected) return false;
+    const body = {item: item.item_id, channel: channel.value, reason, ...item.external_target};
+    let revise = false;
+    const approve = async ({payload}) => {
+      if (payload.project_id !== item.project_id || payload.channel !== body.channel || payload.reason !== body.reason
+          || Object.entries(item.external_target).some(([key, value]) => payload[key] !== value)) throw new Error("request_changed");
+      const ok = await reviewAction({title: "対応済みとして記録しますか", fields: [...fields,
+        ["対応手段", outsideChannels[payload.channel]], ["対応内容と理由", payload.reason]],
+        description: "記録はこの画面から取り消せません。MCSのチャットには送信しません。", accept: "対応済みと記録"});
+      revise = !ok;
+      return ok;
+    };
+    const result = await recordToday({kind: "external", body, button, status, approve, applied: recordedLabels.external_done,
+      failure: "外部対応を記録できませんでした", leave: frame?.close});
+    if (!revise) return result;
+    draft = reason;
+  }
   return false;
 }
 
-async function submitClosing(button, status) {
-  button.disabled = true;
-  status.textContent = "";
-  const approve = preview => {
-    const counts = preview.closing.counts || {};
-    const lines = [`確認済み ${counts.confirmed || 0}件`, `担当あり ${counts.assigned || 0}件`,
-      `まとめ済み ${counts.deferred || 0}件`, `MCSの外で対応済み ${counts.external_done || 0}件`,
-      `未確認 ${counts.unconfirmed || 0}件`];
-    if (preview.closing.uncounted_count) lines.push(`数えられなかった部屋 ${preview.closing.uncounted_count}件`);
-    lines.push("締めの記録は、臨床的な対応が完了したことを意味しません。");
-    return globalThis.confirm(`今日を締めますか？\n${lines.join("\n")}`);
+async function submitRoundBatch(batchItems, button, frame) {
+  const first = batchItems[0], count = batchItems.length;
+  const body = {project_id: first.project_id, item_ids: batchItems.map(item => item.item_id)};
+  const approve = async ({payload}) => {
+    if (payload.project_id !== first.project_id || payload.entries?.length !== count
+        || payload.entries.some((entry, i) => entry.message_id !== batchItems[i].message_id)) throw new Error("item_not_found");
+    const posts = [];
+    for (let at = 0; at < count; at += 4) {
+      if (!frame.current()) return false;
+      frame.status.textContent = `投稿を確認しています（${at}/${count}件）`;
+      posts.push(...await Promise.all(batchItems.slice(at, at + 4).map(readablePost)));
+    }
+    if (!frame.current()) return false;
+    const box = el("input", null, "", {type: "checkbox", required: true});
+    const checked = el("label", null, "review-batch-check", box, el("span", `${count}件すべての本文を確認しました`));
+    return reviewAction({title: "新着をまとめて確認", fields: [["患者", first.patient_name], ["MCS ID", first.project_id],
+      ["記録対象", `宛先の確認 ${count}件`]], description: "投稿をすべて読み、最後の確認欄にチェックを入れてください。",
+      controls: [...posts, checked], accept: `${count}件の確認を記録`});
   };
+  return recordToday({kind: "round", body, button, status: frame.status, approve, applied: `${count}件を確認済み`,
+    failure: "まとめて確認できませんでした", leave: frame.close});
+}
+
+async function withdrawRoundAction(item, commandId, button, frame) {
+  return recordToday({kind: "round", button, status: frame.status, leave: frame.close, applied: "やり直しました",
+    failure: "やり直せませんでした", body: {project_id: item.project_id, message_id: item.message_id, confirmation_command_id: commandId}});
+}
+
+// A daily close has no single project. Never query the patient-only receipt endpoint for it.
+async function closingReceipt({command_id}, {payload}) {
   try {
-    const run = await runOpsCommand("closing", {}, approve);
-    if (!run) {button.disabled = false; return;}
-    status.textContent = "締めを受理しました。記録を確認しています。";
-    const result = await run.receipt;
-    if (result.outcome === "applied") {status.textContent = "今日を締めました。"; return;}
-    button.disabled = false;
-    status.textContent = result.outcome === "rejected" ? `締められませんでした（${result.error || "理由不明"}）。` : "結果不明です。締めの履歴で確認してください。";
-  } catch (error) {
-    button.disabled = false;
-    status.textContent = error.unknown ? "通信結果が不明です。締めの履歴で確認してください。" : `締められませんでした（${error.message}）。`;
+    if (!command_id || !payload.close_date || !payload.input_hash) return {outcome: "unknown"};
+    const history = await api("ops/closing.history", {date: payload.close_date});
+    const applied = history.items.some(row => row.command_id === command_id && row.close_date === payload.close_date
+      && row.input_hash === payload.input_hash && row.version > 0);
+    return {outcome: applied ? "applied" : "unknown"};
+  } catch {return {outcome: "result_unavailable"};}
+}
+
+function closingFields(counts = {}) {
+  return [["確認済み", counts.confirmed], ["担当あり", counts.assigned], ["まとめ済み", counts.deferred],
+    ["外部対応済み", counts.external_done], ["未確認", counts.unconfirmed]]
+    .map(([name, value]) => [name, Number.isInteger(value) ? `${value}件` : "未取得"]);
+}
+
+async function submitClosing(button, status) {
+  const approve = ({payload, closing}) => {
+    if (!payload.close_date || !payload.input_hash || closing?.input_hash !== payload.input_hash
+        || !Number.isInteger(closing.uncounted_count)) throw new Error("bad_preview");
+    const scope = Array.isArray(payload.project_ids) ? `閲覧を許可された${payload.project_ids.length}室` : "閲覧を許可された全ルーム";
+    return reviewAction({title: "今日を締めますか", fields: [["対象日", payload.close_date], ["対象範囲", scope],
+      ...closingFields(closing.counts), ["未集計", `${closing.uncounted_count}室`]],
+      description: "表示範囲の絞り込みは適用されません。処理時点の確認状況を記録します。未確認の投稿は翌日に引き継ぎます。対応の完了を示すものではありません。",
+      accept: "今日の締めを記録"});
+  };
+  return recordToday({kind: "closing", lookup: closingReceipt, body: {}, button, status, approve, applied: "今日を締めました", failure: "締められませんでした"});
+}
+
+function closingHistory() {
+  const panel = el("details", null, "today-history"), summary = el("summary", "締めの履歴");
+  const rows = el("div", null, "closing-records");
+  let turn = 0;
+  async function read() {
+    const current = ++turn;
+    rows.replaceChildren(el("p", "履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const {items} = await api("ops/closing.history");
+      if (turn !== current || !panel.isConnected || !panel.open) return;
+      const refresh = el("button", "履歴を更新", "text-button", {onclick: read});
+      rows.replaceChildren(refresh);
+      if (!items.length) rows.append(el("p", "締めの記録はありません。", "hc-quiet"));
+      else rows.append(el("p", "各回の締めで集計した範囲の件数です。画面の絞り込みは反映されません。", "hc-quiet"));
+      for (const row of items) {
+        const label = `${row.close_date}　第${row.version}版`;
+        const record = el("details", null, "closing-entry", el("summary", label));
+        record.append(kv([["記録日時", postTime(row.at)], ...closingFields(row.counts || {})]));
+        rows.append(record);
+      }
+    } catch (error) {
+      if (current === turn) rows.replaceChildren(readProblem("締めの履歴を読み込めませんでした。", error, read));
+    }
   }
+  panel.ontoggle = () => {
+    if (panel.open) read();
+    else {turn++; rows.replaceChildren();}
+  };
+  panel.append(summary, rows);
+  return {panel, read};
 }
 
 // Generic full-screen one-at-a-time stepper: it owns progress, keyboard/back/close and the
@@ -230,7 +339,7 @@ async function showRoundScreen(items, labels, actionLabels) {
       batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
       waitForEvidence(batch);
       batch.onclick = () => frame.guard(async () => {
-        const result = await submitRoundBatch(item.project_id, batchItems, frame.status);
+        const result = await submitRoundBatch(batchItems, batch, frame);
         if (result?.applied) {
           const position = queue.indexOf(item);
           const removedBefore = batchItems.filter(candidate => queue.indexOf(candidate) < position).length;
@@ -252,8 +361,8 @@ async function showRoundScreen(items, labels, actionLabels) {
       if (action === "confirmed") {button.classList.add("button-primary"); waitForEvidence(button);}
       button.onclick = () => frame.guard(async () => {
         const result = action === "external_done"
-          ? await submitExternalDoneAction(item, button, frame.status)
-          : await submitRoundAction(item, action, button, frame.status);
+          ? await submitExternalDoneAction(item, button, frame)
+          : await submitRoundAction(item, action, button, frame.status, frame);
         if (result?.applied) {
           const position = queue.indexOf(item);
           // 外部対応の記録（handled_outside）には取消しの経路がないので、やり直しの積み残しは巡回確認だけ
@@ -273,13 +382,8 @@ async function showRoundScreen(items, labels, actionLabels) {
       // The entry leaves the stack only once the withdrawal is applied, so a failure can be tried again.
       const last = undoStack.at(-1);
       if (!last) return;
-      let withdrawn;
-      try {withdrawn = await withdrawRoundAction(last.item, last.commandId, frame.status);}
-      catch (error) {
-        frame.status.textContent = error.unknown ? "通信結果が不明です。やり直せたか記録を確認してください。" : `やり直せませんでした（${error.message}）。`;
-        return;
-      }
-      if (!withdrawn) return;
+      const withdrawn = await withdrawRoundAction(last.item, last.commandId, undo, frame);
+      if (!withdrawn?.applied) return;
       undoStack.pop();
       if (!queue.includes(last.item)) queue.splice(Math.min(last.position ?? queue.length, queue.length), 0, last.item);
       frame.syncCount(queue.length);
@@ -292,17 +396,14 @@ async function showRoundScreen(items, labels, actionLabels) {
         api("thread", {project: item.project_id, message: item.message_id})
       ]);
       if (!frame.current() || queue[index] !== item) return;
-      const message = source.message;
-      if (!message || message.message_id !== item.message_id || (message.project_id && message.project_id !== item.project_id)) {
-        throw new Error("対象の投稿を確認できません。");
-      }
+      const message = roundMessage(item, source);
       evidence.replaceChildren(el("h3", "本文と根拠"), post(message, true, item));
       const thread = section("前後の投稿・返信");
       if (replies.items?.length) for (const reply of chronological(replies.items).slice(-5)) thread.append(post(reply, true, item));
       else thread.append(el("p", "保存済みの返信はありません。"));
       if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
       evidence.append(thread);
-      if (message.body_state !== "full") {
+      if (message.body_state !== "full" || message.body_complete === false) {
         evidence.prepend(el("p", "本文をすべて取得できていないため、確認は記録できません。", "state-note"));
         return;
       }
@@ -314,7 +415,8 @@ async function showRoundScreen(items, labels, actionLabels) {
       }
     } catch (error) {
       if (!frame.current() || queue[index] !== item) return;
-      evidence.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => frame.render()));
+      const reason = error.message === "item_not_found" ? new Error("対象の投稿を確認できません。") : error;
+      evidence.replaceChildren(readProblem("投稿を読み込めませんでした。", reason, () => frame.render()));
     }
   }, () => showToday({focusRound: true}));
 }
@@ -528,9 +630,17 @@ async function showToday({focusRound = false} = {}) {
   const closeButton = el("button", "今日を締める", "button");
   closeButton.hidden = !opsAvailable();
   const closeStatus = el("span", null, "hc-quiet", {role: "status"});
-  closeButton.onclick = () => submitClosing(closeButton, closeStatus);
+  const history = closingHistory();
+  closeButton.onclick = async () => {
+    if (closeButton.disabled) return;
+    const result = await submitClosing(closeButton, closeStatus);
+    if (result?.applied && history.panel.isConnected && history.panel.open) history.read();
+  };
   const remaining = el("span", null, "today-count hc-quiet");
-  if (opsAvailable()) controls.append(roundStart, remaining, closeButton, closeStatus);
+  if (opsAvailable()) {
+    controls.append(roundStart, remaining, closeButton, closeStatus);
+    queue.append(history.panel);
+  }
   if (hc.enabled) {
     const notices = noticesCard();
     const jump = el("button", "お知らせへ", "text-button today-jump");
@@ -598,34 +708,39 @@ async function showToday({focusRound = false} = {}) {
         age_s: item.age_s,
       }, incomplete ? "一部の記録を取得できません" : workItemState(mergedMarks), () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);});
       card.append(title);
-      if (opsAvailable() && item.item_id && item.message_id) {
+      if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
         const actions = el("div", null, "card-actions");
+        const status = el("div", null, "hc-quiet today-result", {role: "status"});
         for (const [action, label] of Object.entries(actionLabels)) {
+          if (!item.message_id && action !== "external_done") continue;
           if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;
           const mark = mergedMarks[action];
           if (mark && action === "confirmed") confirmedItems.add(item);
           const button = el("button", mark ? recordedLabels[action] : label, "button");
           button.disabled = Boolean(mark);
           button.dataset.followupAction = `${item.item_id}:${action}`;
-          const status = el("span", null, "hc-quiet", {role: "status"});
           button.onclick = async event => {
             event.stopPropagation();
-            if (action === "external_done") {
-              const nodes = document.querySelectorAll(`[data-followup-action="${button.dataset.followupAction}"]`);
-              for (const node of nodes) node.disabled = true;
-              const result = await submitExternalDoneAction(item, button, status);
-              if (!result?.applied) for (const node of nodes) node.disabled = false;
-              return;
+            if (button.disabled || actions.inert) return;
+            const controls = [...actions.querySelectorAll("button")].filter(control => !control.disabled);
+            for (const control of controls) control.disabled = true;
+            let result;
+            try {
+              result = action === "external_done" ? await submitExternalDoneAction(item, button, status)
+                : await submitRoundAction(item, action, button, status);
+            } finally {
+              for (const control of controls) control.disabled = control === button && Boolean(result?.applied);
             }
-            const result = await submitRoundAction(item, action, button, status);
+            if (!card.isConnected) return;
             if (result?.applied) {
               title.lastElementChild.textContent = `状態: ${recordedLabels[action]}`;
               if (action === "confirmed") {confirmedItems.add(item); updateRound();}
-            }
+              if (document.activeElement === document.body) {status.tabIndex = -1; status.focus();}
+            } else if (document.activeElement === document.body) button.focus();
           };
-          actions.append(button, status);
+          actions.append(button);
         }
-        card.append(actions);
+        card.append(actions, status);
       }
       list.append(card);
     }

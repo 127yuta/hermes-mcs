@@ -2175,7 +2175,7 @@ async function checkTodayScreen() {
     if (kind === "ops/closing.carryover") return {count: 0, items: []};
     if (kind === "ops/closing.history") return {items: []};
     if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
-    if (kind === "evidence") return {message: {message_id: params.message, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", stamps: [], metadata_flags: []}};
+    if (kind === "evidence") return {message: {message_id: params.message, project_id: params.project, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", stamps: [], metadata_flags: []}};
     if (kind === "thread") return {items: []};
     return {items: []};
   };
@@ -2642,6 +2642,80 @@ async function checkPeriodReport() {
   assert.match(content(panel), /366日以内の期間を指定してください/);
   delete sandbox.window; delete sandbox.Blob; delete sandbox.URL;
 }
+async function checkTodayApprovalAndReceipt() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {api: sandbox.api, opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
+  const payload = {command_id: "synthetic", project_id: 4, message_id: 9, state: "confirmed"};
+  const digest = "b".repeat(64);
+  let finish, applies = 0, status = "unknown", reads = 0;
+  sandbox.opsPost = async (route, body) => {
+    if (route.endsWith(".preview")) return {payload, payload_hash: digest};
+    applies++;
+    assert.equal(body.payload, payload);
+    assert.equal(body.payload_hash, digest);
+    throw Object.assign(new Error("response lost"), {unknown: true});
+  };
+  sandbox.api = async (name, params) => {
+    assert.equal(name, "ops/receipt");
+    assert.equal(params.command_id, payload.command_id);
+    assert.equal(params.payload_hash, digest);
+    reads++;
+    return {receipt: {outcome: status}};
+  };
+  const submit = run('el("button", "確認した")'), output = run('el("div")');
+  sandbox.testAction = {kind: "round", body: {project_id: 4, message_id: 9, state: "confirmed"},
+    button: submit, status: output, applied: "確認済み", failure: "失敗",
+    approve: () => new Promise(resolve => {finish = resolve;})};
+  try {
+    const aborted = run("recordToday(testAction)");
+    await tick();
+    assert.equal(submit.disabled, true);
+    assert.equal(applies, 0, "a pending review does not approve anything");
+    finish(null);
+    assert.equal(await aborted, false);
+    assert.equal(applies, 0);
+    assert.equal(submit.disabled, false);
+    const detached = run("recordToday(testAction)");
+    await tick(); submit.isConnected = false; finish(true);
+    assert.equal(await detached, false, "leaving the screen dismisses its pending review");
+    assert.equal(applies, 0);
+    submit.isConnected = true;
+    const confirmed = run("recordToday(testAction)");
+    await tick(); finish(true); await tick();
+    assert.equal(submit.disabled, true, "an unknown result keeps the original action locked");
+    assert.equal(applies, 1); assert.equal(reads, 1);
+    const check = button(output, "処理結果を確認");
+    await check.onclick();
+    assert.equal(submit.disabled, true); assert.equal(reads, 2);
+    status = "applied";
+    await check.onclick();
+    assert.equal((await confirmed).commandId, payload.command_id);
+    assert.equal(submit.textContent, "確認済み"); assert.equal(reads, 3);
+    assert.equal(applies, 1, "receipt reads never enqueue a second command");
+    await assert.rejects(run('runOpsCommand("round", {project_id: 5})'), /snapshot_changed/);
+    assert.equal(applies, 1);
+    // A closing has no patient room. Match its durable, same-day row, including the exact input.
+    const saved = {command_id: "close", close_date: "2026-11-21", input_hash: "input", version: 1};
+    let items = [];
+    sandbox.api = async (route, query) => {
+      assert.equal(route, "ops/closing.history"); assert.equal(query.date, saved.close_date);
+      return {items};
+    };
+    const read = () => run('closingReceipt({command_id: "close"}, {payload: {close_date: "2026-11-21", input_hash: "input"}})');
+    assert.equal((await read()).outcome, "unknown");
+    items = [{...saved, command_id: "other"}, {...saved, input_hash: "different"}, {...saved, version: 0},
+      {...saved, close_date: "2026-11-20"}];
+    assert.equal((await read()).outcome, "unknown");
+    items.push(saved);
+    assert.equal((await read()).outcome, "applied");
+    sandbox.api = async () => {throw new Error("cannot read");};
+    assert.equal((await read()).outcome, "result_unavailable");
+  } finally {
+    delete sandbox.testAction;
+    Object.assign(sandbox, previous);
+  }
+}
+
 async function checkRoundFailures() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
@@ -2652,9 +2726,9 @@ async function checkRoundFailures() {
     if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
     throw new Error("no evidence");
   };
-  sandbox.fetch = async route => {
+  sandbox.fetch = async (route, options) => {
     if (refuse) return reply({error: "stale"}, false, 409);
-    return reply(route.endsWith(".preview") ? {payload: {entries: []}, payload_hash: "h"} : {receipt: {command_id: "c", payload_hash: "h"}});
+    return reply(route.endsWith(".preview") ? {payload: {...JSON.parse(options.body), command_id: "c"}, payload_hash: "h"} : {receipt: {command_id: "c", payload_hash: "h"}});
   };
   sandbox.opsPost = realOpsPost;
   const before = document.body.children.length;
@@ -2693,7 +2767,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
-  await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures();
+  await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

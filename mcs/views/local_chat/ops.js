@@ -160,6 +160,16 @@ const requestErrors = {
   source_incomplete: "起点の投稿の本文がそろっていないため作成できません。",
   loop_candidate_stale: "確認した候補が変わっています。やり直してください。",
   access_log_unavailable: "操作を記録できないため送信できません。",
+  batch_forbidden_kind: "個別に確認が必要な投稿が含まれています。1件ずつ投稿を開いてください。",
+  item_not_batchable: "一括で確認できない項目があります。今日の一覧を更新してください。",
+  item_not_found: "対象の項目が変わった可能性があります。今日の一覧を更新してください。",
+  message_not_found: "対象の投稿を読み取れません。投稿を開き直してください。",
+  signal_changed: "対象のシグナルが更新されました。内容を確認し直してください。",
+  loop_not_current: "候補が変わりました。一覧を更新してください。",
+  bad_channel: "対応手段を選んでください。",
+  bad_preview: "確認内容を取得できませんでした。画面を更新してやり直してください。",
+  closing_unavailable: "締めの記録を取得できません。時間をおいて履歴を確認してください。",
+  closing_input_changed: "対象の記録が更新されました。もう一度集計内容を確認してください。",
   enqueue_failed: "コマンドを登録できませんでした。",
   bad_request: "入力を確かめてください。",
   command_id_conflict: "同じ操作番号が別の内容で使われています。",
@@ -489,9 +499,9 @@ function showRequestReceipt(request, receipt, result, accepted) {
 
 // Waits for an accepted command's receipt, for five minutes (processing can take that long; see changes/v133-local-request-ops.json).
 // Resolves to {outcome: "applied" | "rejected" | "unknown", error, last}: `last` is the newest outcome the server reported.
-function awaitOpsReceipt(receipt) {
+function awaitOpsReceipt(receipt, read = readOpsReceipt) {
   return new Promise(resolve => pollUntil(async attempt => {
-    const found = await readOpsReceipt(receipt);
+    const found = await read(receipt);
     if (found.outcome === "applied" || found.outcome === "rejected") {resolve({outcome: found.outcome, error: found.error, last: found.outcome}); return true;}
     if (attempt < 75) return false;
     resolve({outcome: "unknown", last: found.outcome});
@@ -499,14 +509,26 @@ function awaitOpsReceipt(receipt) {
   }));
 }
 
-// The one preview -> confirm -> receipt path of every previewed write. `approve(preview)` may ask the person first; a "no" resolves
-// to null and nothing is sent. Otherwise resolves once the confirm is accepted, with the preview, the answer and `receipt`, a promise
-// of awaitOpsReceipt's result. A failed preview or confirm throws (`unknown` set when the confirm may have been stored).
-async function runOpsCommand(kind, body, approve = null) {
+// A preview is safe to abandon. Once confirm starts, only the receipt can settle an ambiguous response.
+async function runOpsCommand(kind, body, approve = null, lookup = readOpsReceipt) {
   const preview = await opsPost(`api/ops/${kind}.preview`, body);
-  if (approve && !approve(preview)) return null;
-  const answer = await opsPost(`api/ops/${kind}.confirm`, {payload: preview.payload, payload_hash: preview.payload_hash});
-  const receipt = awaitOpsReceipt(answer.receipt);
+  const {payload, payload_hash} = preview;
+  if (!payload?.command_id || !payload_hash) throw new Error("bad_preview");
+  if (kind === "round" && Object.keys(body).some(key => key !== "item_ids" && body[key] !== payload[key])) {
+    throw new Error("snapshot_changed");
+  }
+  if (approve && !(await approve(preview))) return null;
+  let answer;
+  try {
+    answer = await opsPost(`api/ops/${kind}.confirm`, {payload, payload_hash});
+  } catch (error) {
+    if (!error.unknown) throw error;
+  }
+  const uncertain = !answer?.receipt?.command_id || answer.receipt.payload_hash !== payload_hash
+    || answer.receipt.command_id !== payload.command_id;
+  if (uncertain) answer = {receipt: {command_id: payload.command_id, payload_hash}};
+  const read = () => lookup(answer.receipt, preview);
+  const receipt = uncertain ? read() : awaitOpsReceipt(answer.receipt, read);
   receipt.then(result => {if (result.outcome === "applied") navBadgesStale();});
-  return {preview, answer, receipt};
+  return {preview, answer, receipt, uncertain, read};
 }

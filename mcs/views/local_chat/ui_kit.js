@@ -87,6 +87,7 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
   const input = reason && el("textarea");
   if (input) {
     input.required = true; input.rows = 3; input.maxLength = reason.limit;
+    input.value = reason.value || "";
     input.autocomplete = "off";
     input.oninput = () => input.setCustomValidity(input.value.trim() ? "" : "理由を入力してください。");
     details.append(reviewField(reason.label, input));
