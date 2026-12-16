@@ -3,9 +3,11 @@ gets its own finite budget once, the larger history scan gets its own finite bud
 its limit, and the approval re-proves everything in its own transaction (fully synthetic)."""
 import argparse
 import json
+import shutil
 import sqlite3
 import time
 import uuid
+from contextlib import closing
 
 import pytest
 
@@ -22,7 +24,7 @@ MONTH_END_PAIRS = 15                # ~84k rows: the month-end estimate (~80k, A
 MONTH_END_META = 925                # chars: ~3.7KB observed per row (strings x4), production density
 
 
-def _clone(legacy, tmp_path, monkeypatch, pairs, pad=0):
+def _clone(legacy, tmp_path, pairs, pad=0):
     """The legacy unit's real reservation/result pair cloned to 2800 messages x ``pairs``, each meta
     padded with a synthetic filler to ``pad`` chars, then published as the CLI's ledger
     (data/ledger.db under a synthetic HOME)."""
@@ -68,15 +70,33 @@ def _clone(legacy, tmp_path, monkeypatch, pairs, pad=0):
     root = tmp_path / 'synthetic-root'
     (root / 'data').mkdir(parents=True)
     path = root / 'data' / 'ledger.db'
-    with sqlite3.connect(str(path)) as target:
+    with closing(sqlite3.connect(str(path))) as target:
         db.backup(target)
-    monkeypatch.setattr(mcs_util, 'HOME', str(root))
     return path
 
 
+@pytest.fixture(scope='module')
+def scaled_snapshot(tmp_path_factory):
+    source = tmp_path_factory.mktemp('scaled-ledger')
+    snapshot = None
+
+    def prepare(legacy):
+        nonlocal snapshot
+        if snapshot is None:
+            snapshot = _clone(legacy, source, PAIRS)
+        return snapshot
+
+    return prepare
+
+
 @pytest.fixture
-def scaled(legacy, tmp_path, monkeypatch):
-    return _clone(legacy, tmp_path, monkeypatch, PAIRS)
+def scaled(legacy, tmp_path, monkeypatch, scaled_snapshot):
+    root = tmp_path / 'synthetic-root'
+    path = root / 'data' / 'ledger.db'
+    path.parent.mkdir(parents=True)
+    shutil.copyfile(scaled_snapshot(legacy), path)
+    monkeypatch.setattr(mcs_util, 'HOME', str(root))
+    return path
 
 
 def _plan(capsys, tmp_path, *extra):
@@ -111,7 +131,6 @@ def test_production_scale_builds_a_full_bundle_and_the_approval_re_proves_it(sca
     assert report['candidates'] == MESSAGES + 2 and report['excluded']['unverified'] == 0
     assert local_rebuild.valid_plan(plan) and len(plan['units']) == 20
     from ledger import Ledger
-    from contextlib import closing
     with closing(Ledger(str(scaled))) as ledger:
         receipt = _approve(ledger, plan)
     assert receipt['outcome'] == 'applied' and receipt['approved'] == 20
@@ -121,7 +140,8 @@ def test_the_month_end_tally_at_production_density_fits_its_own_budget(legacy, t
     """~84k accounting rows at ~3.7KB observed per row (fully synthetic filler, no real meta): the
     tally passes once inside its own budget and the dry run stops at a full bundle; the measured
     use is past the former 256 MiB, which the month end would have exceeded."""
-    _clone(legacy, tmp_path, monkeypatch, MONTH_END_PAIRS, pad=MONTH_END_META)
+    path = _clone(legacy, tmp_path, MONTH_END_PAIRS, pad=MONTH_END_META)
+    monkeypatch.setattr(mcs_util, 'HOME', str(path.parent.parent))
     rc, report, plan = _plan(capsys, tmp_path)
     assert rc == 0 and report['state'] == 'bundle_full' and report['stop_reason'] is None
     assert report['eligible'] == 20 and report['excluded']['unverified'] == 0
@@ -134,7 +154,6 @@ def test_the_month_end_tally_at_production_density_fits_its_own_budget(legacy, t
 def test_a_history_changed_between_plan_and_approval_rejects_the_whole_bundle(scaled, tmp_path, capsys):
     _rc, _report, plan = _plan(capsys, tmp_path)
     from ledger import Ledger
-    from contextlib import closing
     with closing(Ledger(str(scaled))) as ledger:
         with ledger.db:
             ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.synthetic_note','x') WHERE "
