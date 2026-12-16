@@ -18,7 +18,7 @@ _SCRIPTS = (
     "statistics.js", "meetings.js", "schedule.js", "homecare.js", "operations.js", "pharmacy_lines.js",
     "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
     "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
-    "pharmacy_reports.js", "pharmacy.js", "summary.js",
+    "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js",
 )
 _STYLES = ("style.css", "mcs.css", "homecare.css")
 FILES = {"": ("index.html", _HTML),
