@@ -542,8 +542,8 @@ def _show_report(report, cfg, *, home, probes, config_ok):
         warning = account_setup.setup_warning(cfg, home)
         _tell("ケアボード: " + (warning or "管理者は登録済みです。固定URLの接続確認は mcs setup remote --url"))
     _tell("\n通知と収集")
-    if config_ok and setup_wizard.workspace_only(cfg):
-        _tell("  外部チャットへの通知はオフです。ケアボードで新着を確認してください。")
+    if config_ok:
+        setup_wizard.show_notification_scope(cfg)
     _show_delivery(report["card_worker"], cfg if config_ok else None)
     for line in status_lines(report["operations"]):
         _tell(line)

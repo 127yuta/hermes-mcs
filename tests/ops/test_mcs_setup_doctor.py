@@ -100,6 +100,19 @@ def test_default_doctor_checks_no_services_secrets_or_network(local_config, monk
     assert "synthetic-private-id" not in out
 
 
+def test_doctor_discloses_private_previsit_with_regular_notifications_off(local_config, monkeypatch, capsys):
+    cfg = {**mcs_setup._diagnostic_config(), "notify_target": "off",
+           "private_previsit": {"enabled": True, "owner_gate_approved": True}}
+    monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: cfg)
+    monkeypatch.setattr(lifecycle_io, "run_bounded", git_reads_or(lambda *a, **k: pytest.fail("service probe")))
+    assert mcs_setup.main(["doctor"]) == 0
+    text = capsys.readouterr().out
+    assert "通常の患者通知と運用通知はオフ" in text
+    assert "訪問前の個別通知は有効" in text
+    assert "承認済みの担当職員にLINE WORKSで患者情報" in text
+    assert "外部チャットへの通知はオフ" not in text
+
+
 @pytest.mark.parametrize("held, label", [(None, "状態を確認できません"), (False, "なし"),
                                           (True, "収集のみ継続し、配送は保留しています")])
 def test_delivery_hold_does_not_confuse_unchecked_with_released(held, label, capsys):

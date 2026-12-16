@@ -325,13 +325,15 @@ def _print_list(cfg, as_json):
         return
     import notify_sender
     from notify_preview import preview_privacy
-    from setup_wizard import FEATURES, choice_label
+    from setup_wizard import FEATURES, choice_label, private_previsit_notice
     ntf = current["notification"]
     system_target = notify_sender.target(cfg, "run_failed")
     _tell("通知")
     _tell(f"  カード通知: {terminal_value(ntf['card'])}")
     _tell(f"  患者通知の送信先: {terminal_value(notify_sender.target(cfg, 'new_messages') or 'なし')}")
     _tell(f"  運用通知の送信先: {terminal_value(system_target or 'なし')}")
+    if notice := private_previsit_notice(cfg):
+        _tell(f"  {notice}")
     if ntf["card"] != "off":
         _tell("  通知プレビュー: " + choice_label("notify.preview_privacy", preview_privacy(cfg)))
         _tell("  カードの本文は変わりません。")

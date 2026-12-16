@@ -71,8 +71,26 @@ def workspace_default(cfg):
 
 
 def workspace_only(cfg):
-    """An explicit patient opt-out with no other chat destination."""
+    """No regular, system or summary destination. Private previsit delivery is independent."""
     return cfg.get("notify_target") == "off" and workspace_default(cfg)
+
+
+def private_previsit_notice(cfg):
+    """Describe the existing approval without assuming a visit or recipient is eligible."""
+    if "private_previsit" in cfg:
+        from private_previsit import rollout_enabled
+        if rollout_enabled(cfg):
+            return ("訪問前の個別通知は有効です。訪問予定などの条件がそろうと、"
+                    "承認済みの担当職員にLINE WORKSで患者情報を送ります。")
+    return ""
+
+
+def show_notification_scope(cfg):
+    """Use the same delivery explanation before saving and in local diagnostics."""
+    if workspace_only(cfg):
+        _tell("  新着はケアボードで確認します。通常の患者通知と運用通知はオフです。")
+    if notice := private_previsit_notice(cfg):
+        _tell(f"  {notice}")
 
 
 def _ask_destination(cfg):
@@ -678,7 +696,7 @@ OPTIONAL_FEATURES = {
 }
 
 
-def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_back=False):
+def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_back=False, choice_labels=None):
     """One wizard item. Returns the value to store, or UNSET.
     `present`: the key exists in cfg (so cur=None is an explicit null)."""
     eff = cur if cur is not None else default
@@ -710,7 +728,7 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     elif kind.startswith("choice:"):
         _tell(f"\n  {desc}")
         for number, option in enumerate(kind.split(":", 1)[1].split(","), 1):
-            label = choice_label(key, option)
+            label = (choice_labels or {}).get(option) or choice_label(key, option)
             suffix = "（現在の設定・Enter で保持）" if option == cur else (
                 f"（{default_label}・Enter で選択）" if cur is None and option == default
                 else f"（{default_label}）" if option == default else "")
@@ -858,8 +876,13 @@ def wizard(cfg: dict):
                     default = channel
         if key in FEATURES:
             _tell(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
+        ask_options = {"allow_back": True}
+        if key == "notify.interactive" and (notice := private_previsit_notice(cfg)):
+            _tell(f"  {notice}")
+            desc = "通常の通知方法を選んでください。訪問前の個別通知の設定は変わりません。"
+            ask_options["choice_labels"] = {"local": "ケアボードで確認する（訪問前の個別通知は継続）"}
         while True:
-            answer = ask(stored, kind, default, desc, current, present, allow_back=True)
+            answer = ask(stored, kind, default, desc, current, present, **ask_options)
             if answer is BACK:
                 if not history:
                     _tell("    これ以上前の項目はありません。")
@@ -1095,9 +1118,9 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         else:
             _tell("  保存後に、専用ChromeでのMCSログインと管理者の職員登録に進みます。"
                   "\n  Tailscale内の固定URLは、公開の証明書台帳に載る名前と権限を確認し、同意した場合に有効にします。")
+    show_notification_scope(cfg)
     if local_only:
-        _tell("  ケアボードで確認します。患者情報や動作状況を外部チャットへ通知しません。"
-              "\n  Slack・Discord・LINE WORKSは後から mcs setup で追加できます。")
+        _tell("  通常の通知先は後から mcs setup で追加できます。")
     else:
         _tell("  患者ごとの通知はオフです。" if patient_off else f"  通常通知先: {shown(cfg.get('notify_target'))}")
         _tell(f"  動作状況・エラー通知先: {shown(system_target) if system_target else 'なし'}")

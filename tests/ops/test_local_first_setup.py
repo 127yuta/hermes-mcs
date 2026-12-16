@@ -64,6 +64,23 @@ class WorkspaceWizardTests(unittest.TestCase):
             self.assertNotIn("notify_system_target", cfg)
             self.assertFalse(mcs_setup.validate_config(cfg)[0])
 
+    def test_local_choice_preserves_private_previsit_and_respects_both_approval_flags(self):
+        for enabled, approved, active in ((True, True, True), (False, True, False),
+                                          (True, False, False), (True, 1, False)):
+            with self.subTest(enabled=enabled, approved=approved):
+                existing = {"enabled": enabled, "owner_gate_approved": approved}
+                cfg = {**deepcopy(FRESH), "mcs_login_id": "synthetic", "notify_target": "off",
+                       "notify": {"interactive": "off"}, "private_previsit": deepcopy(existing)}
+                prompts, text = self.wizard(cfg)
+                self.assertEqual("訪問前の個別通知は継続" in text, active)
+                self.assertEqual("承認済みの担当職員にLINE WORKSで患者情報" in text, active)
+                self.assertEqual("ケアボードだけで使う" in text, not active)
+                self.assertEqual("外部チャットへの通知なし" in text, not active)
+                self.assertNotIn("notify_target", prompts)
+                self.assertNotIn("notify_system_target", prompts)
+                self.assertEqual(cfg["notify_target"], "off")
+                self.assertEqual(cfg["private_previsit"], existing)
+
     def test_back_then_optional_slack_never_treats_off_as_a_channel(self):
         cfg = {**deepcopy(FRESH), "mcs_login_id": "synthetic-login", "notify_target": "off",
                "notify": {"interactive": "off"}}
@@ -286,6 +303,23 @@ class LocalSetupCommandTests(unittest.TestCase):
                 with patch.object(mcs_setup, "cmd_accounts", return_value=0) as accounts:
                     self.assertEqual(mcs_setup.main(commands[0].split()[2:]), 0)
                 self.assertEqual(account_setup.branch(cfg, accounts.call_args.args[0].account_mode), "local-staff")
+
+    def test_previsit_disclosure_is_independent_of_regular_destinations(self):
+        self.stack.enter_context(patch.object(settings_cli, "_credential_state", return_value={}))
+        for target in ("off", "discord:1234567890"):
+            with self.subTest(target=target):
+                cfg = {**deepcopy(FRESH), "notify_target": "off", "notify_system_target": target,
+                       "private_previsit": {"enabled": True, "owner_gate_approved": True}}
+                before = deepcopy(cfg)
+                with redirect_stdout(io.StringIO()) as preview, patch("builtins.input", return_value=""):
+                    self.assertFalse(setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={}))
+                with redirect_stdout(io.StringIO()) as listing:
+                    settings_cli._print_list(cfg, as_json=False)
+                for screen in (preview.getvalue(), listing.getvalue()):
+                    self.assertIn("訪問前の個別通知は有効", screen)
+                    self.assertIn("承認済みの担当職員にLINE WORKSで患者情報", screen)
+                    self.assertNotIn("外部チャットへ通知しません", screen)
+                self.assertEqual(cfg, before)
 
     def test_save_distinguishes_system_alerts_from_an_independent_summary(self):
         cfg = {**deepcopy(FRESH), "notify_target": "off", "notify_system_target": "discord:1234567890",
