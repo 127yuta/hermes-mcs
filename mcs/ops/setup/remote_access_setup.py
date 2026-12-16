@@ -543,7 +543,7 @@ def command(args, *, services) -> int:
     if viewer == "personal":
         if direct:
             print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧と訪問台帳の編集を行えます。")
-        account_setup.personal_devices(print)
+        account_setup.personal_devices(print, editable=bool(direct))
         return 0
     if viewer:
         print("職員認証後も閲覧専用です。")

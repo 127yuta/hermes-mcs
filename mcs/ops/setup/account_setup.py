@@ -31,13 +31,14 @@ def stamp_actor_guidance(cfg: dict) -> str | None:
             "  mcs setup init --set metadata_shadow=true --set metadata_actors=true")
 
 
-def flow_lines(mode: str, viewer=None) -> list[str]:
+def flow_lines(mode: str, viewer=None, *, editable=False) -> list[str]:
     steps = ["専用Chromeで薬局共有のMCSアカウントを確認する"]
     if mode == "mcs-only":
         steps.append("通知だけを使うため、画面用の職員登録は省略する")
     elif viewer == "personal":
         steps.extend(["このMacと同じTailscaleアカウントで固定URLを開く",
-                      "端末やブラウザごとに同じ職員として登録する（閲覧専用）"])
+                      "端末やブラウザごとに同じ職員として登録する"
+                      + ("（閲覧と訪問台帳の編集に使う）" if editable else "（閲覧専用）")])
     elif viewer == "staff":
         steps.extend(["職員用の固定URLを確認する（閲覧専用）",
                       "本人のTailscaleアカウントに対応する登録リンクを発行する"])
@@ -50,7 +51,9 @@ def flow_lines(mode: str, viewer=None) -> list[str]:
 def overview(cfg: dict, mode: str | None = None) -> list[str]:
     """The account path printed after init and by `mcs setup accounts`."""
     lines = ["\nアカウントの設定手順"]
-    steps = flow_lines(mode or branch(cfg or {}), (remote_access(cfg) or {}).get("viewer"))
+    remote = remote_access(cfg) or {}
+    # Only the direct personal HTTPS workspace starts with write access (mcs_local_chat.resident_argv).
+    steps = flow_lines(mode or branch(cfg or {}), remote.get("viewer"), editable=bool(remote.get("https_identity")))
     lines += [f"  {index}. {line}" for index, line in enumerate(steps, 1)]
     guidance = stamp_actor_guidance(cfg)
     if guidance is not None:
@@ -111,10 +114,11 @@ def _check_workspace(cfg, remote, ask, out):
     return status
 
 
-def personal_devices(out):
+def personal_devices(out, *, editable=False):
     """Explain how to register additional browsers, without issuing credentials."""
-    out("個人用の閲覧画面です。ほかの職員の登録リンクは発行しません。")
-    out("このMacと同じTailscaleアカウントの端末で、同じ職員が閲覧できます。")
+    out(("個人用の画面です（閲覧と訪問台帳の編集ができます）。" if editable else "個人用の閲覧画面です。")
+        + "ほかの職員の登録リンクは発行しません。")
+    out("このMacと同じTailscaleアカウントの端末で、同じ職員が" + ("使えます。" if editable else "閲覧できます。"))
     out("1台目の登録後に、このMacで端末・ブラウザごとに登録コードを発行します。")
     out("  iPhone      mcs setup remote-enroll --me --qr")
     out("  別のMac     mcs setup remote-enroll --me")
@@ -167,7 +171,7 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
         out("固定URLの設定が見つかりません。mcs setup check で確認してください。")
         return 1
     if current.get("viewer") == "personal":
-        personal_devices(out)
+        personal_devices(out, editable=bool(current.get("https_identity")))
         return 1 if staff_id is not None else mcs_result
 
     ledger = homecare_store.default_path(home)
