@@ -568,8 +568,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   cursor: pointer; display: grid; align-items: center; gap: 6px 12px; min-height: 48px;
   padding: 11px 6px; color: var(--ink); overflow-wrap: anywhere; list-style: none;
 }
-.rx-headline { grid-template-columns: minmax(9.5em, 1fr) minmax(7em, 2fr) auto minmax(8em, 1fr) 16px; }
-.rx-main-date { display: grid; align-content: center; gap: 2px; }
+.rx-headline { grid-template-columns: minmax(9.5em, 1fr) minmax(7em, 2fr) auto minmax(8em, 1fr) 16px; padding-block: 6px; }
+.rx-headline .hc-quiet { margin: 0; }
+.rx-main-date { display: grid; align-content: center; }
 .rx-origin, .rx-content { min-width: 0; }
 .rx-headline::-webkit-details-marker, .rx-source-tasks > summary::-webkit-details-marker { display: none; }
 .rx-headline::after, .rx-source-tasks > summary::after {
@@ -593,12 +594,19 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .rx-source-tasks .record-actions span { overflow-wrap: anywhere; }
 .rx-source-tasks .record-operations + .record-operations { border-top: 1px solid var(--line); }
 @container prescription (max-width: 38em) {
-  .rx-headline { grid-template-columns: minmax(0, 1fr) auto 14px; gap: 4px 8px; }
+  .rx-headline { grid-template-columns: minmax(0, 1fr) auto 14px; gap: 1px 8px; }
   .rx-headline::after { grid-column: 3; grid-row: 1; }
   .rx-headline > .rx-main-date { grid-column: 1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
   .rx-headline > .rx-origin { grid-row: 2; grid-column: 1 / -1; }
   .rx-headline > :nth-child(3) { grid-row: 1; grid-column: 2; }
   .rx-headline > :nth-child(4) { grid-row: 3; grid-column: 1 / -1; }
+}
+/* Leave room for the date and prescription ID when text is enlarged. */
+@container prescription (max-width: 14em) {
+  .rx-headline { grid-template-columns: minmax(0, 1fr) 14px; }
+  .rx-headline::after { grid-column: 2; align-self: start; margin-top: .6em; }
+  .rx-headline > :nth-child(3) { grid-row: 3; grid-column: 1 / -1; }
+  .rx-headline > :nth-child(4) { grid-row: 4; }
 }
 .rx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 4px; }
 .rx-table { font-size: var(--fs-sm); }
