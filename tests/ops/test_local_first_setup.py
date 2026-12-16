@@ -22,6 +22,7 @@ import mcs_util
 import notify_sender
 import remote_access_setup as remote
 import remote_registration
+import settings_cli
 import setup_wizard
 import slack_channel_setup
 
@@ -239,6 +240,32 @@ class LocalSetupCommandTests(unittest.TestCase):
                 self.assertEqual(account_setup.branch(cfg), "mcs-only")
                 self.assertEqual(account_setup.branch(cfg, "local-staff"), "local-staff")
                 self.assertEqual(mcs_setup.main(["check", "--offline", "--require-accounts"]), 0)
+
+    def test_settings_list_guides_first_install_and_restart_to_staff_setup(self):
+        path = Path(mcs_setup.CONF_PATH)
+        self.stack.enter_context(patch.object(mcs_util, "CONF_PATH", str(path)))
+        self.stack.enter_context(patch.object(settings_cli, "_credential_state", return_value={
+            "slack": False, "discord": False, "lineworks": False}))
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                cfg = {**deepcopy(FRESH), "mcs_login_id": "synthetic", "notify_target": "off"}
+                if stopped:
+                    cfg["remote_access"] = {}
+                path.write_text(json.dumps(cfg))
+                path.chmod(0o600)
+                before = path.read_bytes()
+                with redirect_stdout(io.StringIO()) as out, patch("cli_args._columns", return_value=40):
+                    out.isatty = lambda: True
+                    self.assertEqual(settings_cli.main(["list"]), 0)
+                self.assertEqual(path.read_bytes(), before)
+                screen = out.getvalue()
+                self.assertEqual("固定URLとテナント管理者の初回設定" in screen, not stopped)
+                self.assertEqual("固定URLの再開" in screen, stopped)
+                commands = [line.strip() for line in screen.splitlines() if line.strip().startswith("mcs setup accounts")]
+                self.assertEqual(commands, ["mcs setup accounts --local-staff" if stopped else "mcs setup accounts"])
+                with patch.object(mcs_setup, "cmd_accounts", return_value=0) as accounts:
+                    self.assertEqual(mcs_setup.main(commands[0].split()[2:]), 0)
+                self.assertEqual(account_setup.branch(cfg, accounts.call_args.args[0].account_mode), "local-staff")
 
     def test_save_distinguishes_system_alerts_from_an_independent_summary(self):
         cfg = {**deepcopy(FRESH), "notify_target": "off", "notify_system_target": "discord:1234567890",

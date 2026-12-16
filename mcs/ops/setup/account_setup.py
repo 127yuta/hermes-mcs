@@ -6,15 +6,13 @@ from contextlib import closing
 from pathlib import Path
 
 import mcs_account
-from mcs_config import remote_access
+from mcs_config import remote_access, remote_access_stopped
 from mcs_util import positive
 
 
 def local_staff_path(cfg: dict) -> bool:
     """Whether this installation chose the resident staff workspace path."""
-    # Removing the last remote setting leaves an explicit empty block. The
-    # installer flag records software availability, not a request to restart.
-    if not isinstance(cfg, dict) or cfg.get("remote_access") == {}:
+    if not isinstance(cfg, dict) or remote_access_stopped(cfg):
         return False
     args = cfg.get("install_args")
     return remote_access(cfg) is not None or isinstance(args, list) and "--with-tailscale" in args
@@ -272,7 +270,7 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, owner=None, ask=input
         return mcs_result
 
     previous = remote_access(cfg)
-    if not previous and cfg.get("remote_access") != {} and "remote_access" in cfg:
+    if not previous and "remote_access" in cfg and not remote_access_stopped(cfg):
         out("保存済みの固定URL設定を確認できません。mcs setup check で設定を確認してください。")
         return 1
     if mcs_result and (not previous or previous.get("https_identity")):

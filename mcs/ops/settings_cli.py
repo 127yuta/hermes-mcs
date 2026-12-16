@@ -10,7 +10,7 @@ import config_edit
 import install_options_contract
 import mcs_util
 from cli_args import JapaneseArgumentParser, print_guidance as _tell, terminal_value
-from mcs_config import remote_access, validate_config
+from mcs_config import remote_access, remote_access_stopped, validate_config
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
 _MORNING_OPTIONS = {
@@ -301,15 +301,18 @@ def _print_screen(cfg, local):
         method = "Tailscale専用IPのHTTPS" if remote.get("https_identity") else "Tailscale Serve"
         _tell(f"  利用設定: {_screen_mode(remote)}")
         _tell(f"  接続方法: {method}")
-        _tell("  固定URLの確認: mcs setup remote --url")
-    elif cfg.get("remote_access"):
+        _tell("  固定URLの確認\n    mcs setup remote --url")
+    elif remote_access_stopped(cfg):
+        _tell("  利用設定: 停止済み")
+        _tell("  固定URLの再開（Tailscale専用HTTPS）\n    mcs setup accounts --local-staff")
+    elif "remote_access" in cfg:
         _tell("  設定を読み取れません。mcs settings doctor で内容を確認してください。")
     else:
         _tell("  利用設定: なし")
     selected = local["tailscale_capability"] == "selected"
     _tell(f"  導入時のTailscaleの選択: {'あり' if selected else 'なし'}")
-    if selected and not cfg.get("remote_access"):
-        _tell("  固定URLとテナント管理者の初回設定: mcs setup accounts")
+    if selected and "remote_access" not in cfg:
+        _tell("  固定URLとテナント管理者の初回設定\n    mcs setup accounts")
 
 
 def _print_list(cfg, as_json):

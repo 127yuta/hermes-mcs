@@ -17,7 +17,7 @@ mcs settings doctor
 `list` では、通知、ケアボード、OCR、ローカルAI、Jev、Anthropic、OpenAIの設定を確認できます。AIや朝の配信の設定値には、どこで決まった値かを添えています。「設定」は設定ファイル、「既定」は項目を省略したときの値、「環境変数」は環境変数で決まった値です。
 
 - 通知のプレビューで `initial` を選んでも、本文中の氏名は残ります。`minimal` では患者名と本文を省きます。プレビューの設定はカードの本文には影響しません。
-- ケアボードでは、個人用の閲覧専用、職員用の閲覧専用、職員の権限に応じて編集できる画面のどれを設定したかが分かります。導入時のTailscaleの選択と、現在の接続状態は別々に確認します。
+- ケアボードでは、固定URLの設定と導入時のTailscaleの選択を確認できます。固定URLを設定済みの場合は、個人用の閲覧専用、職員用の閲覧専用、職員の権限に応じて編集できる画面のどれを使うかが分かります。実際に接続できるかは `mcs setup remote --url` で確認します。
 
 - ローカルAI: 接続先（ホストとポートだけ）・モデル・admission・ディスク残量の下限を表示します。
 - Jev: mode と判定者（`judge`）を表示します。設定に誤りがあれば、その誤りのコードも表示します。施設の確認で外部Jevを止めている場合は、その理由も表示します。キーがなくてもローカル意味解析は off になりません（外部確認は SKIPPED として記録されます）。`judge=local` は `--set 'semantic.judge="local"'` で指定する opt-in です。
@@ -120,6 +120,8 @@ mcs settings plan --set periodic_summary.first_window_h=3 --set periodic_summary
 ## installerが担当するもの
 
 新規のMacにMCS単独で導入すると、インストーラーがTailscaleも準備します。固定URLの有効化と管理者の本人確認は、[初期設定](EASY_SETUP.md#アカウント初期設定の分岐)で行います。中断した場合は `mcs setup accounts` で続けます。
+
+`mcs settings list` で「停止済み」と表示された固定URLをTailscale専用HTTPSで再開するには、配信元のMacで `mcs setup accounts --local-staff` を実行します。接続範囲を確認し、同意すると固定URLが有効になります。
 
 Tailscale、Yomitoku、llama-server、Hermes pluginの導入はインストーラーが行います。`mcs settings doctor` は導入時に選んだ項目と現在の設定を照合します。自動でソフトを追加したり削除したりすることはありません。
 
