@@ -206,13 +206,13 @@ async function checkPatientContext() {
   assert.match(content(document.getElementById("patient-context")), /まだ保存されていません/);
 }
 async function checkPanel() {
-  const view = {title:"合成 — 訪問前の確認ノート", head:["見出し"], items:[{group:"新しい報告", quotes:["<b>合成の引用</b>"], source:"11/16 看護師 #1", message_id:5}], notes:["履歴の取得は未完了"], page:0, pages:2};
+  const view = {title:"合成 — 訪問前の確認ノート", head:["見出し"], items:[{group:"新しい報告", quotes:["<b>合成の引用</b>"], source:"11/16 看護師 #1", message_id:5}], notes:["返信を含む全履歴の取得完了は未確認"], page:0, pages:2};
   const pages = [];
   const node = vm.runInContext("renderPanel", sandbox)(view, page => pages.push(page));
   const text = content(node);
   assert.match(text, /新しい報告[\s\S]*<b>合成の引用<\/b>[\s\S]*11\/16 看護師 #1/);
   assert.match(text, /投稿を開く/);
-  assert.match(text, /履歴の取得は未完了/);
+  assert.match(text, /返信を含む全履歴の取得完了は未確認/);
   const pager = node.children.find(child => child.className === "panel-pager");
   pager.children.find(child => child.textContent === "次のページ").onclick();
   assert.deepEqual(pages, [1]);
@@ -310,7 +310,7 @@ async function checkSideStatus() {
   assert.doesNotMatch(content(rail), /古い患者|取得できませんでした/);
   const fresh = vm.runInContext("loadSideStatus()", sandbox);
   const items = Array.from({length: 7}, (_, index) => ({text: `合成シグナル${index + 1}`, source: "11/16 看護師 #1"}));
-  answers["102:signals"].resolve({panel: {items, notes: ["判定済み分のみ表示。"]}});
+  answers["102:signals"].resolve({panel: {items, notes: ["判定完了は未確認です。判定済みの分を表示しています。"]}});
   answers["102:replies"].reject(new Error("合成の失敗"));
   await fresh;
   const text = content(rail);
@@ -318,7 +318,7 @@ async function checkSideStatus() {
   assert.match(text, /合成シグナル5/);
   assert.doesNotMatch(text, /合成シグナル6/);
   assert.match(text, /続きは「すべて見る」/);
-  assert.match(text, /判定済み分のみ表示。/);
+  assert.match(text, /判定完了は未確認です。判定済みの分を表示しています。/);
   assert.match(text, /連絡・返答の確認[\s\S]*取得できませんでした/);
   sandbox.api = () => new Promise(() => {});
   button(rail, "すべて見る").onclick();

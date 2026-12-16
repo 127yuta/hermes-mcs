@@ -61,7 +61,7 @@ def test_all_sections_reachable_and_actor_bound(led):
 
 @pytest.mark.parametrize("state,expected", [
     ("unacquired", "原文の取得完了を未確認"),
-    ("acquisition_incomplete", "履歴の取得は未完了"),
+    ("acquisition_incomplete", "返信を含む全履歴の取得完了は未確認"),
     ("dependency_gap", "変更前の根拠が不足しています"),
     ("summary_pending", "患者コンテキストの更新待ち"),
     ("audit_pending", "原文の根拠照合待ち"),
@@ -81,7 +81,8 @@ def test_context_waiting_reason_survives_each_transport_without_pending_messages
                                                       "sources": {}}}})
     view = notify_views.patient_context_list(led.db, 1, "background", cfg=ENABLED, since=0, now=NOW)
     assert expected in view["notes"]
-    assert "解析未完了（患者の背景情報）　未解析 0件 / 保留 0件 / 解析失敗 0件 / 本文不完全 0件" in "\n".join(view["notes"])
+    assert "解析未完了（背景情報）　件数未確認" in view["notes"]
+    assert not any("未解析 0件" in note for note in view["notes"])
     result = {"outcome": "applied", "action": "list", "projects": [1], "list": view}
     def allowed(pid):
         return pid == 1
@@ -96,6 +97,20 @@ def _inference_notes(led, monkeypatch, inference):
         "project_id": 1, "items": [], "summary": [], "context_facts": [], "as_of": None,
         "coverage": {"context": None, "inference": {"complete": False, "sources": {}, **inference}}})
     return notify_views.patient_context_list(led.db, 1, "background", cfg=ENABLED, since=0, now=NOW)["notes"]
+
+
+@pytest.mark.parametrize("sources,display", [
+    ({"pending": 0, "held": 0, "failed": 0, "incomplete": 0}, ""),
+    ({"pending": 7, "held": 0, "failed": 2, "incomplete": 0}, "　未解析 7件 / 解析失敗 2件"),
+    ({"pending": 0, "held": 1, "incomplete": 3}, "　保留 1件 / 本文不完全 3件 / 解析失敗の件数は未確認"),
+    ({"pending": True, "held": -1, "failed": None, "incomplete": "1"}, "　件数未確認"),
+])
+def test_incomplete_analysis_omits_only_observed_zero_counts(led, monkeypatch, sources, display):
+    _delivered_card(led)
+    notes = _inference_notes(led, monkeypatch, {"status": "acquisition_incomplete", "sources": sources})
+    assert "解析未完了（背景情報）" + display in notes
+    assert "返信を含む全履歴の取得完了は未確認" in notes
+    assert any(note.startswith("履歴取得: ") for note in notes)
 
 
 @pytest.mark.parametrize("state", patient_context_status.COVERAGE_STATES)

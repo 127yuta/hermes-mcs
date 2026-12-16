@@ -41,7 +41,7 @@ STATUS_JA = {
     "quality_held": "要約の照合を保留しています",
     "unacquired": "原文の取得完了を未確認",
     "incomplete": "本文が未取得・不完全な投稿があります",
-    "acquisition_incomplete": "履歴の取得は未完了",
+    "acquisition_incomplete": "返信を含む全履歴の取得完了は未確認",
     "scan_pending": "原文の解析待ち",
     "audit_pending": "原文の根拠照合待ち",
     "summary_pending": "患者コンテキストの更新待ち",
