@@ -2766,10 +2766,31 @@ async function checkRequestListFollowsPatient() {
   const more = button(view, "さらに表示");
   assert.ok(more, "a list with more pages offers the rest");
   const loading = more.onclick();
-  answers.shift()(reply({items: [{request_id: 3, title: "合成依頼B", status: "open", revision: 1, updated_at: 1793491200}], next_cursor: null}));
+  assert.equal(document.activeElement, more);
+  assert.equal(more.getAttribute("aria-busy"), "true");
+  await more.onclick();
+  assert.equal(answers.length, 1, "ignore repeated activation while this page is in flight");
+  const firstEdit = button(view, "編集");
+  firstEdit.focus();
+  answers.shift()(reply({items: [{request_id: 3, title: "合成依頼B", status: "open", revision: 1, updated_at: 1793491200}], next_cursor: "page3"}));
   await loading;
   assert.match(content(view), /合成依頼A[\s\S]*合成依頼B/);
+  assert.equal(document.activeElement, firstEdit, "a late result must not steal focus from an earlier request");
+  assert.equal(more.getAttribute("aria-disabled"), null);
+  const last = more.onclick();
+  answers.shift()(reply({items: [{request_id: 4, title: "合成依頼C", status: "open", revision: 1, updated_at: 1793491200}], next_cursor: null}));
+  await last;
   assert.equal(button(view, "さらに表示"), null);
+  assert.equal(document.activeElement.tagName, "article");
+  assert.match(content(document.activeElement), /合成依頼C/);
+  const another = run("openRequestsPanel")(101);
+  answers.shift()(reply({items: [{request_id: 5, title: "合成依頼D", status: "open", revision: 1, updated_at: 1793491200}], next_cursor: "page2"}));
+  await another;
+  const end = button(view, "さらに表示").onclick();
+  answers.shift()(reply({items: [], next_cursor: null}));
+  await end;
+  assert.equal(button(view, "さらに表示"), null);
+  assert.match(content(document.activeElement), /表示できる依頼はここまで/);
 }
 async function checkBulkLinkConfirmOnce() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");

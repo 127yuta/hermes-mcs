@@ -239,7 +239,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   const loading = el("p", "依頼を読み込んでいます…", "context-empty");
   loading.setAttribute("role", "status");
   shell.main(loading);
-  let turn = state.mainRequest;
+  const turn = state.mainRequest;
   const current = () => turn === state.mainRequest && state.project === project;
   const page = cursor => api("requests", {project, status, cursor});
   let data;
@@ -255,28 +255,23 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   if (!items.length) list.append(el("p", "この状態の依頼はありません。", "context-empty"));
   list.append(...items.map(item => requestRow(project, item)));
   const more = el("button", "さらに表示", "load-more");
-  more.type = "button";
+  more.setAttribute("aria-label", "依頼をさらに表示");
   let cursor = data.next_cursor;
-  more.onclick = async () => {
-    more.disabled = true; feedback.replaceChildren();
-    let next;
-    try {next = await page(cursor);} catch (error) {
-      if (current()) {
-        feedback.append(readProblem("続きの依頼を読み込めませんでした。", error));
-        more.disabled = false; more.focus();
-      }
-      return;
-    }
-    if (!current()) return;
-    const added = (next.items || []).map(item => requestRow(project, item));
-    list.append(...added);
-    added[0]?.querySelector("button")?.focus();
-    cursor = next.next_cursor;
-    if (cursor) more.disabled = false; else more.remove();
-  };
   requestPage("依頼一覧", strip, list, feedback, ...(cursor ? [more] : []));
   if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
-  turn = state.mainRequest;
+  if (!cursor) return;
+  listContinuation({more, feedback}, () => page(cursor), next => {
+    const added = (next.items || []).map(item => requestRow(project, item));
+    list.append(...added);
+    cursor = next.next_cursor;
+    if (!cursor) more.remove();
+    if (added.length) return added[0];
+    if (cursor) return more;
+    const end = el("p", "表示できる依頼はここまでです。", "panel-head");
+    end.setAttribute("role", "status");
+    feedback.append(end);
+    return end;
+  }, "続きの依頼を読み込めませんでした。");
 }
 
 function requestFormPanel({mode, project, sourceMessageId = null, item = null}) {

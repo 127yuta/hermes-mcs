@@ -251,13 +251,14 @@ function searchResults(query, data, senders) {
   $("panel-view").replaceChildren(box);
   return {list, empty, notes, scope, scopeLabel, total, feedback, more: next, ranges: [], senders};
 }
-// Keep the cursors independent. Requesting sender matches must not cancel a
-// pending page of source results for the same search (or vice versa).
-function searchContinuation({more, feedback, senders}, read, append, failure) {
-  const request = state.mainRequest;
+// Additional pages in the same view have independent cursors. Follow the
+// newly appended rows only while the reader is still waiting at this button.
+function listContinuation({more, feedback}, read, append, failure, following = null) {
+  const request = state.mainRequest, project = state.project;
+  const current = () => request === state.mainRequest && project === state.project;
   more.type = "button";
   more.onclick = async () => {
-    if (request !== state.mainRequest || more.hidden || more.getAttribute("aria-disabled") === "true") return;
+    if (!current() || more.hidden || more.getAttribute("aria-disabled") === "true") return;
     more.setAttribute("aria-disabled", "true");
     more.setAttribute("aria-busy", "true");
     feedback.replaceChildren();
@@ -268,14 +269,14 @@ function searchContinuation({more, feedback, senders}, read, append, failure) {
     const area = scroller(), position = () => more.getBoundingClientRect?.().top ?? area.scrollTop;
     const start = position();
     const update = render => {
-      if (request !== state.mainRequest) return;
+      if (!current()) return;
       const waiting = area === scroller() && Math.abs(position() - start) < 2 && !readerMoved(more);
       // WebKit may leave a visible sender post below the viewport when a
       // slower source page inserts rows above it. Measure any remaining shift.
-      const top = !waiting ? senders?.getBoundingClientRect?.().top : null;
-      const hold = top != null && (senders.contains(document.activeElement) || top <= readingEdge(area));
+      const top = !waiting ? following?.getBoundingClientRect?.().top : null;
+      const hold = top != null && (following.contains(document.activeElement) || top <= readingEdge(area));
       const target = render();
-      if (hold) area.scrollTop += senders.getBoundingClientRect().top - top;
+      if (hold) area.scrollTop += following.getBoundingClientRect().top - top;
       if (!waiting) return;
       if (target !== more) target.tabIndex = -1;
       target.focus({preventScroll: true});
@@ -333,7 +334,7 @@ async function loadSearch() {
     if (request !== state.mainRequest) return;
     const search = searchResults(query, data, senders);
     addSourceResults(search, data);
-    searchContinuation(search, () => sources(search.cursor), page => addSourceResults(search, page), "続きを検索できませんでした。");
+    listContinuation(search, () => sources(search.cursor), page => addSourceResults(search, page), "続きを検索できませんでした。", senders);
     state.search = search;
     showPanelStart();
   } catch (error) {
@@ -389,7 +390,7 @@ async function senderMatches(project, query) {
     append(await read());
     if (!list.children.length) return null;
   } catch (error) {return error.code === "bad_request" ? null : el("p", "投稿者名での検索はできませんでした。", "state-note");}
-  searchContinuation({more, feedback}, read, append, "投稿者名の一致を追加で読み込めませんでした。");
+  listContinuation({more, feedback}, read, append, "投稿者名の一致を追加で読み込めませんでした。");
   box.append(el("h3", "投稿者名が一致する投稿"), list, feedback, more);
   return box;
 }
