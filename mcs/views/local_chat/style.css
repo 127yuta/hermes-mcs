@@ -604,6 +604,12 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .page-head :is(#refresh, .patients-toggle) { min-width: 44px; min-height: 44px; }
   #refresh .icon { display: block; }
 }
+@container patient-bar (max-width: 21rem) {
+  .page-head .hc-scope > span:first-child {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .page-head .scope-choice { flex: 1; min-width: 5rem; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
 }

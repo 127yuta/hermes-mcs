@@ -5575,6 +5575,45 @@ async function checkTenantCollabAndNotifications() {
     assert.match(patchedCard.querySelector(".collab-reply-textarea").value, /^> 合成花子:/);
     assert.equal(collabState_draftBody(run), "書きかけの下書き");
 
+    // The index and detail operate on the same record even with matching patient names.
+    // A stale notification must never select another patient's first visible record.
+    const {api: messageAPI} = sandbox;
+    const previews = [
+      {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31},
+      {...baseMsg, message_id: 511, title: "合成の連絡2", patient_name: "同名", patient_id: 32},
+    ];
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/messages") return {items: previews, active_staff_count: 2};
+      if (kind === "hc/message" && params.id === 599) throw new Error("not_found");
+      return messageAPI(kind, params);
+    };
+    await run('setScreen("collab", {section: "messages", id: 599})');
+    await new Promise(r => setImmediate(r));
+    assert.match(content(panelView), /指定のメッセージを開けません/);
+    assert.equal(panelView.querySelector(".collab-msg-card"), null);
+    const indexRows = panelView.querySelectorAll(".feed-row");
+    assert.equal(indexRows.length, 2);
+    assert.match(content(indexRows[1]), /台帳ID 32/);
+    indexRows[0].onclick();
+    assert.equal(panelView.querySelectorAll(".collab-msg-card").length, 1);
+    assert.match(content(panelView.querySelector(".feed-context")), /台帳ID 31/);
+    const draftText = panelView.querySelector(".collab-reply-textarea");
+    draftText.value = "台帳31だけの返信下書き";
+    draftText.listeners.input({});
+    indexRows[0].onkeydown({key: "ArrowDown", preventDefault() {}});
+    assert.equal(document.activeElement, indexRows[1]);
+    indexRows[1].onclick();
+    assert.equal(panelView.querySelector(".collab-msg-card").dataset.messageId, "511");
+    assert.match(content(panelView.querySelector(".feed-context")), /台帳ID 32/);
+    assert.equal(panelView.querySelector(".collab-reply-textarea").value, "");
+    panelView.querySelector(".feed-prev").onclick();
+    assert.equal(panelView.querySelector(".collab-reply-textarea").value, "台帳31だけの返信下書き");
+    panelView.querySelector(".feed-back").onclick();
+    assert.equal(document.activeElement, indexRows[0]);
+    assert.equal(run("collabState.focusId"), null);
+    assert.equal(singleCalls, 1, "selecting and navigating visible rows needs no extra GET");
+    sandbox.api = messageAPI;
+
     // 4. Navigating to a targeted task excluded from active/mine filter still fetches and renders it via hc/task,
     //    and adding a comment (which returns a comment record, not a task) re-fetches hc/task instead of dropping the card.
     let targetedTaskFetched = false;

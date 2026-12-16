@@ -1924,11 +1924,11 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 }
 
 /* Collaboration screen */
-.collab-body { display: grid; gap: 12px; align-content: start; max-width: 68rem; }
+.collab-body { display: grid; gap: 8px; align-content: start; min-width: 0; }
 .collab-prefs-slot:empty { display: none; }
 .collab-toolbar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
-  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-soft);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  padding: 6px 8px; border-block: 1px solid var(--line); background: var(--bg-soft);
 }
 .collab-active-filters {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -1937,17 +1937,149 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 }
 .collab-summary-strip { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .collab-inline-select select { min-height: 36px; font-size: var(--fs-sm); }
-.collab-search-form { display: flex; gap: 6px; margin-left: auto; flex: 1 1 14rem; max-width: 24rem; }
-.collab-search-form input { flex: 1 1 auto; }
-.collab-list { display: grid; gap: 10px; }
+
+/* 共通の一覧。広い画面では左を見比べながら右の1件を操作する。 */
+.collab-body:has(> .collab-list) { container: feed / inline-size; grid-template-columns: minmax(0, 1fr); }
+.feed-controls {
+  display: grid; grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "create search" "filters filters"; align-items: center; gap: 6px;
+}
+.feed-controls:has(.collab-composer[open]) { grid-template-areas: "create create" "filters search"; grid-template-columns: 1fr minmax(12rem, 21rem); }
+.collab-composer { grid-area: create; min-width: 0; }
+.collab-composer:not([open]) { border: 0; padding: 0; }
+.collab-composer > .collab-composer-summary {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 36px; gap: 5px;
+  font-size: var(--fs-sm); font-weight: 650; list-style: none; color: var(--accent-ink);
+}
+.collab-composer:not([open]) > summary {
+  background: var(--accent); border-radius: var(--radius-sm); padding: 3px 10px; color: #fff;
+}
+.collab-composer:not([open]) > summary:hover { background: var(--accent-ink); }
+.collab-composer[open] > summary .icon { transform: rotate(45deg); }
+.collab-composer summary::-webkit-details-marker { display: none; }
+.collab-search-form { grid-area: search; display: flex; min-width: 0; gap: 4px; }
+.collab-search-form input { flex: 1 1 auto; width: 0; min-width: 0; font-size: var(--fs-sm); }
+.collab-search-form :is(input, button), .feed-status { min-height: 36px; }
+.collab-search-form button { padding: 4px 8px; }
+.feed-groups, .feed-filters, .feed-options {
+  min-width: 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+}
+.feed-groups { grid-area: filters; column-gap: 8px; }
+.feed-groups .chip[aria-pressed=false] { border-color: transparent; }
+.feed-groups .chip[aria-pressed=true] { border-color: currentColor; font-weight: 700; color: var(--accent-ink); background: var(--accent-soft); }
+.feed-count { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; font-weight: 700; }
+.feed-count.is-late { color: var(--warn-ink); }
+.feed-status, .feed-reset.text-button { width: auto; font-size: var(--fs-xs); }
+.feed-reset.text-button { padding-inline: 4px; }
+.feed-notice { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--fs-sm); color: var(--warn-ink); }
+.feed-notice:empty, .collab-list:empty { display: none; }
+.collab-list {
+  display: grid; gap: 10px; align-items: start; min-width: 0;
+  grid-template-columns: clamp(20rem, 34%, 32rem) minmax(0, 1fr);
+}
+.collab-list > :is(.empty, .skel-wrap), .collab-list:has(.feed-detail[hidden]) .feed-index { grid-column: 1 / -1; }
+.feed-index {
+  display: grid; align-content: start; grid-template-columns: minmax(0, 1fr); min-width: 0;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg);
+}
+.feed-row {
+  border: 0; border-radius: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
+  background: transparent; text-align: left; color: var(--ink); gap: 2px; line-height: 1.42; padding: 6px 10px;
+}
+.feed-row + .feed-row { border-top: 1px solid var(--line); }
+.feed-row:hover { background: var(--bg-hover); }
+.feed-row:focus-visible { outline-offset: -3px; }
+.feed-row[aria-current] { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.feed-row-meta, .feed-row-info {
+  display: flex; gap: 5px; min-width: 0; align-items: center; white-space: nowrap;
+  color: var(--muted); font-size: var(--fs-xs); font-weight: 500;
+}
+.feed-symbol { display: inline-flex; color: var(--accent-ink); }
+.feed-symbol .icon { width: 14px; height: 14px; }
+.feed-row-meta .chip { padding: 0 4px; }
+.feed-author, .feed-subject, .feed-patient, .feed-snippet { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.feed-heading { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.feed-snippet { flex: 1 1000 auto; color: var(--muted); font-size: var(--fs-sm); }
+.feed-heading .feed-subject { max-width: 100%; }
+.feed-time, .feed-replies { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
+.feed-subject { font-size: var(--fs); font-weight: 620; }
+.feed-row-info:empty { display: none; }
+.feed-patient { color: var(--ink-2); }
+.feed-alert { color: var(--warn-ink); font-weight: 700; }
+.feed-pending { color: var(--accent-ink); font-weight: 700; }
+.feed-detail { min-width: 0; scroll-padding-top: 3rem; }
+.feed-detail:focus-visible { outline-offset: -2px; }
+.feed-paging {
+  display: flex; align-items: center; gap: 3px; position: sticky; top: 0; z-index: 2;
+  background: var(--bg-soft); padding-block: 1px 4px; min-width: 0;
+}
+.feed-context { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.feed-context .chip { overflow-wrap: anywhere; }
+.feed-context .icon:not(.help-trigger .icon) { width: 15px; height: 15px; flex-shrink: 0; }
+.collab-stamps { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.feed-paging .text-button { flex: none; padding: 4px 7px; min-height: 32px; font-size: var(--fs-sm); }
+.feed-back.text-button { display: none; }
+.feed-position { flex: none; margin-left: auto; color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.feed-prev .icon { transform: rotate(180deg); }
+.feed-card > .card { padding: 10px 12px; }
+.feed-card .card-actions { gap: 4px; }
+.feed-card .card-actions :is(button, select), .feed-card .collab-reply-form button { min-height: 34px; font-size: var(--fs-sm); }
+.feed-card .card-actions :is(button, select) { padding: 4px 8px; }
+.feed-card :is(.hc-quiet, .state-note):empty { display: none; }
+.feed-card .card :is(.hc-quiet, .card-actions):not(:empty) { margin-block: 4px; }
+.feed-card .collab-thread { padding-top: 4px; margin-top: 6px; }
+.feed-card .collab-thread[open] > summary { font-weight: 700; }
+.feed-card .collab-reply-list:empty { display: none; }
+.feed-card > .card.is-focused { outline: none; }
+@media (min-width: 960px) and (min-height: 601px) {
+  main:has(.collab-list) { padding-bottom: 10px; }
+  main:has(.collab-list) :is(#view-content, #panel-view, .hc-page, .collab-body) {
+    display: flex; flex-direction: column; flex: 1; min-height: 0;
+  }
+  main:has(.collab-list) #view-content { height: 100%; }
+  .collab-list { flex: 1 0 18rem; min-height: 18rem; grid-template-rows: minmax(0, 1fr); }
+  .feed-index, .feed-detail { max-height: 100%; overflow-y: auto; }
+}
+@media (max-width: 699px), (max-height: 600px) {
+  .feed-paging { top: var(--patient-heading); }
+}
+@container feed (min-width: 76rem) {
+  .feed-controls:not(:has(details[open])) {
+    grid-template-areas: "create filters search"; grid-template-columns: auto minmax(0, 1fr) clamp(15rem, 20%, 24rem);
+    gap: 10px;
+  }
+}
+@container feed (max-width: 54rem) {
+  .feed-controls:has(.collab-composer[open]) { grid-template-areas: "create" "search" "filters"; grid-template-columns: minmax(0, 1fr); }
+  .feed-controls:has(~ .feed-reading):not(:has(details[open])) { display: none; }
+  .collab-list { grid-template-columns: minmax(0, 1fr); }
+  .collab-list.feed-reading .feed-index, .collab-list:not(.feed-reading) .feed-detail { display: none; }
+  .feed-back.text-button { display: inline-flex; }
+  .feed-row[aria-current]:not(:focus) { background: var(--bg); box-shadow: none; }
+  .feed-card > .card { padding: 8px; }
+  .feed-paging { flex-wrap: wrap; }
+  .feed-context { order: 1; flex-basis: 100%; }
+  .feed-context:not(.has-links) { display: none; }
+  .feed-paging .text-button { min-height: 40px; }
+  .feed-card .card-actions :is(button, select) { min-height: 38px; }
+}
+@container feed (max-width: 37rem) {
+  .feed-groups { column-gap: 4px; }
+  .feed-groups button.chip { padding: 2px 6px; min-height: 34px; }
+  .feed-groups .feed-filters { width: 100%; }
+  .collab-composer:not([open]) > summary { min-height: 40px; padding-inline: 7px; }
+  .collab-search-form :is(input, button) { min-height: 40px; }
+  .collab-search-form input { font-size: 1rem; }
+  .feed-card .collab-author-meta { flex-shrink: 1; min-width: 0; }
+  .feed-card .collab-author-lines { grid-auto-flow: column; align-items: center; gap: 6px; }
+}
+@media (forced-colors: active) {
+  .feed-row[aria-current] { border-inline-start: 4px solid Highlight; }
+  .feed-groups .chip[aria-pressed=true] { border: 2px solid Highlight; }
+}
 .collab-msg-card, .collab-task-card {
   transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-.collab-composer summary.collab-composer-summary {
-  display: flex; align-items: center; gap: 8px; min-height: 44px;
-  font-weight: 650; color: var(--accent-ink); list-style: none;
-}
-.collab-composer summary::-webkit-details-marker { display: none; }
 .collab-form { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .collab-form-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
 .collab-due-row { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
