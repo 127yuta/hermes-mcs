@@ -661,7 +661,7 @@ async function checkDisplayGaps() {
   // F3: browser errors are worded for the reader.
   sandbox.api = realApi;
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
-  await assert.rejects(run("api")("timeline"), /ローカルのサーバーに接続できませんでした/);
+  await assert.rejects(run("api")("timeline"), /ケアボードに接続できませんでした/);
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
   // F3: snapshot age and warnings.
@@ -4320,7 +4320,7 @@ function checkPatientFiles() {
   try {
     Object.assign(site, {enabled: true, resident: false, user: null});
     let sheet = draw();
-    assert.match(content(sheet), /職員認証付きの常駐画面/);
+    assert.match(content(sheet), /職員認証付きのケアボード/);
     assert.equal(button(sheet, "写真・書類を登録"), null);
     assert.equal(button(sheet, "写真を見る"), null);
     assert.equal(sheet.querySelector("a"), null);

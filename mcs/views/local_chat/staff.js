@@ -70,7 +70,7 @@ function staffForm(person, refresh, first = false) {
     login.readOnly = Boolean(person.tailscale_login);
   }
   if (fixed.tailscale_login) {login.value = fixed.tailscale_login; login.readOnly = true;}
-  if (!login.readOnly) login.closest(".hc-field").append(el("small", "常駐画面で職員を識別するログイン名です。後から登録できます。"));
+  if (!login.readOnly) login.closest(".hc-field").append(el("small", "ケアボードで職員を識別するログイン名です。後から登録できます。"));
   box.append(form);
   return box;
 }

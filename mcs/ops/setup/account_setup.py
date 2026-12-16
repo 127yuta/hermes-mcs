@@ -74,7 +74,7 @@ def flow_lines(mode: str, viewer=None, *, editable=False) -> list[str]:
     if mode == "mcs-only":
         steps.append("固定URLを使わないため、画面用の職員登録は省略する")
     elif editable:
-        steps.extend(["Tailscale内の固定URLを設定・確認する",
+        steps.extend(["ケアボードの固定URLをTailscale内で設定・確認する",
                       "テナント管理者本人の端末で氏名とパスキーを登録する（閲覧と訪問台帳の編集に使う）"])
     elif viewer == "personal":
         steps.extend(["このMacと同じTailscaleアカウントで固定URLを開く",
@@ -139,7 +139,7 @@ def _check_workspace(cfg, remote, ask, out):
         prompt = "mcs setup remote --url で確認しますか？"
     else:
         out("このMacのTailscaleアプリを開き、テナント管理者本人のアカウントで接続してください。")
-        out("このMacのTailscale専用IPでHTTPS（8443番）を起動し、固定URLを設定します。")
+        out("このMacのTailscale専用IPでHTTPS（8443番）を起動し、ケアボードの固定URLを設定します。")
         out("認証済みの職員は権限に応じて全患者の記録を閲覧し、台帳を編集できます。")
         out("証明書の発行時に、このMacの端末名とtailnetのDNS名が公開の証明書台帳に記録されます。")
         out("閲覧専用で使う場合はここで終了し、mcs setup remote --help を確認してください。")
@@ -165,7 +165,7 @@ def _setup_administrator(home, current, *, owner, reload_cfg, enroll, ask, out):
         return 1
     state = _administrator_state(home, host, login=login)
     if state == "unreadable":
-        out("職員台帳を読み取れません。mcs setup check で常駐画面を確認してください。")
+        out("職員台帳を読み取れません。mcs setup check でケアボードを確認してください。")
         return 1
     if state == "unavailable":
         out("このMacのTailscaleアカウントに一致する有効な管理者を確認できません。")
@@ -298,7 +298,7 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, owner=None, ask=input
         out("職員台帳を読み取れませんでした。`mcs setup check` で確認してください。")
         return 1
     if count is None:
-        out("職員台帳が見つかりません。常駐画面の設定後に次を実行してください。")
+        out("職員台帳が見つかりません。ケアボードの設定後に次を実行してください。")
         out("  mcs setup accounts --local-staff")
         return 1
     if count == 0:

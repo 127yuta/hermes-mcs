@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "meaning_contract": "unchanged",
+  "title": "患者の記録や訪問予定を確認する画面の名前が「ケアボード」になります",
+  "summary": "初期設定、職員認証、患者の画面、操作ガイドで「ケアボード」と表示します。外部通知で該当の投稿へ移動するリンクは「ケアボードで開く」に変わります。MCSの投稿へ移動する「MCSで開く」は従来どおりです。",
+  "upgrade": "更新後にケアボードを再読み込みしてください。固定URL、既存の登録リンクの有効期限、職員の権限、パスキーは変わりません。保存済みのブックマークやパスキーには以前の名前が残ることがあります。",
+  "details": [
+    "これまでに受け取った通知のリンクも引き続き使えます。通知にリンクを付ける条件と、通知先や既読にする条件は変わりません。",
+    "コマンド、設定のキー、保存済みのデータの形式は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/enroll.html",
+    "mcs/ops/local_chat/local_chat_passkeys.py",
+    "adapters/slack/presentation.py"
+  ]
+}

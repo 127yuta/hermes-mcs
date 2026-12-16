@@ -134,7 +134,7 @@ WIZARD = [
     ]),
     ("外部チャットへの通知（任意）", [
         ("notify.interactive", "choice:off,slack,discord,lineworks", "off",
-         "ローカル画面に加えて、外部チャットにも通知しますか？", None),
+         "ケアボードに加えて、外部チャットにも通知しますか？", None),
     ]),
     ("通知の送り先", [
         ("notify_target", "opt", None,
@@ -635,7 +635,7 @@ _CHOICE_LABELS = {
     "notify.preview_privacy=initial": "患者名の各部分の先頭だけを残し、発信者名を省略（initial）。"
                                       "所属・要約や原文の一部は表示。本文中の氏名は伏せません",
     "notify.preview_privacy=minimal": "患者名と本文を省略。緊急度・依頼の有無・確認候補の件数などは表示（minimal）",
-    "notify.interactive=local": "ローカル画面だけで使う（外部チャットへの通知なし）",
+    "notify.interactive=local": "ケアボードだけで使う（外部チャットへの通知なし）",
     "notify.interactive=off": "カードを使わない（文字だけの通知）",
     "update.mode=off": "新しい版を確認しない",
     "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
@@ -1073,7 +1073,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
             _tell("  保存後に、専用ChromeでのMCSログインと管理者の職員登録に進みます。"
                   "\n  Tailscale内の固定URLは、公開の証明書台帳に載る名前と権限を確認し、同意した場合に有効にします。")
     if local_only:
-        _tell("  ローカル画面で確認します。患者情報や動作状況を外部チャットへ通知しません。"
+        _tell("  ケアボードで確認します。患者情報や動作状況を外部チャットへ通知しません。"
               "\n  Slack・Discord・LINE WORKSは後から mcs setup で追加できます。")
     else:
         _tell(f"  通常通知先: {shown(cfg.get('notify_target'))}"

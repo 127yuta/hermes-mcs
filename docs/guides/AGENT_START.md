@@ -9,7 +9,7 @@
 | 既存環境の更新・復旧 | [UPGRADE_AGENT.md](UPGRADE_AGENT.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/UPGRADE_AGENT.md)）。checkout は `repo_path` の場所（`--no-recovery` で導入して無い場合は [§1](UPGRADE_AGENT.md#1-対象と-python-の特定) の手順で特定）を使い、新しく clone しない |
 | 更新が途中で止まった・`mcs/ops/mcs_update.py status` の `applying` が `null` でない | [UPGRADE_AGENT.md §7 失敗時・巻戻し](UPGRADE_AGENT.md#7-失敗時巻戻し) |
 
-新規のMacでは `--mode standalone` を標準とし、Tailscale内のローカル画面と、テナント管理者のパスキーを準備します。外部チャットの通知とHermes連携は、利用者が選んだ場合だけ設定します。既存環境では現在の方式と設定を保持し、新しくcloneせず、同じcheckoutで更新や初期設定を続けます。方式を切り替える場合は、先に影響と残る確認事項を説明します。
+新規のMacでは `--mode standalone` を標準とし、Tailscale内のケアボードと、テナント管理者のパスキーを準備します。外部チャットの通知とHermes連携は、利用者が選んだ場合だけ設定します。既存環境では現在の方式と設定を保持し、新しくcloneせず、同じcheckoutで更新や初期設定を続けます。方式を切り替える場合は、先に影響と残る確認事項を説明します。
 
 秘密値はチャットに書かせず、本人の端末で入力してもらいます。投稿の収集・通知・既読化・サービス起動は依頼された範囲でだけ行います。ソフトの準備、設定の保存、MCSログイン、固定URLへの接続、職員認証、初回収集を分けて報告してください。初期設定を保存済みなら `mcs setup accounts` で再開できます。通知を選んだ場合は受信も確認します。新規導入では、`mcs setup postinstall` で正常動作を確認するまで同じセッションを維持してください。
 
@@ -21,7 +21,7 @@ AIに導入を任せる場合は、リポジトリを開いたエージェント
 https://github.com/yusuketakuma/hermes-mcs を読んで、このMacへスタンドアローンで導入してください。
 SETUP_AGENT.mdに従い、必要な依存ソフトから初期設定まで、1段階ずつ結果と次の操作を案内してください。
 既存環境があれば新しくcloneせず、既存checkoutから更新または設定の再開として進めてください。
-ローカル画面を標準とし、Tailscaleの固定URLと管理者の職員認証まで設定してください。外部チャットは希望した場合だけ追加してください。
+ケアボードを標準とし、Tailscaleの固定URLと管理者の職員認証まで設定してください。外部チャットは希望した場合だけ追加してください。
 認証情報は私が端末へ直接入力します。収集・通知・既読化・サービス起動は依頼した範囲で行ってください。
 固定URLや職員登録が途中なら、未完了の項目と再開コマンドを知らせてください。
 初期設定後は mcs setup postinstall で正常動作を確認するまでセッションを維持してください。

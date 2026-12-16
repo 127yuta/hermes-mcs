@@ -1,4 +1,4 @@
-"""ローカルチャットの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
+"""ケアボードの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
 import functools
 import hashlib
 import hmac

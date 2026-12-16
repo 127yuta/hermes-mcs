@@ -53,7 +53,7 @@ class WorkspaceWizardTests(unittest.TestCase):
             self.assertNotIn("notify_target", prompts)
             self.assertNotIn("notify_system_target", prompts)
             self.assertFalse(any(p.startswith(("notify.slack.", "notify.discord.", "notify.lineworks.")) for p in prompts))
-            self.assertIn("ローカル画面だけで使う", text)
+            self.assertIn("ケアボードだけで使う", text)
             self.assertEqual(cfg["notify_target"], "off")
             self.assertEqual(cfg["notify"], {"interactive": "off"})
             self.assertNotIn("notify_system_target", cfg)

@@ -417,7 +417,7 @@ def cmd_init(args) -> int:
         import account_setup
         print("設定を保存し、動作条件を確認しました。")
         if setup_wizard.workspace_only(cfg):
-            print("新着はローカル画面で確認します。外部通知の追加は mcs setup、任意のAPIキーは mcs setup api-keys です。")
+            print("新着はケアボードで確認します。外部通知の追加は mcs setup、任意のAPIキーは mcs setup api-keys です。")
         if account_setup.direct_setup(cfg) and not account_setup.setup_warning(cfg, HOME):
             print("テナント管理者は登録済みです。固定URLの確認は mcs setup remote --url です。")
         elif account_setup.direct_setup(cfg):

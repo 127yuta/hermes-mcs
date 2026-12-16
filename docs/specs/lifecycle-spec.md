@@ -51,7 +51,7 @@ mcs_setup.py check → 検証ゲート
                                      │
 ~/.mcs/data/                         [runtime・gitignore]
   ledger.db            収集した投稿と通知状態を保存するSQLite原本
-  homecare.db          MCS 訪問薬剤管理の専用DB（作成済みの場合）
+  homecare.db          ケアボードの専用DB（作成済みの場合）
   backups/             ledger-YYYYMMDD.db・homecare-YYYYMMDD.db（各3世代）と更新前コピー
   snapshots/           読取専用 snapshot（plugin が読む）
   run.lock / update.lock           flock 排他

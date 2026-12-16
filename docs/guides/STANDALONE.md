@@ -6,7 +6,7 @@
 
 ## 初めて導入する場合
 
-新規のMacでは、MCS単独でローカル画面を使う構成が標準です。Apple siliconを推奨します。事業所のTailscale内で固定URLを開き、職員がパスキーでログインします。既存のHermes設定は維持します。
+新規のMacでは、MCS単独でケアボードを使う構成が標準です。Apple siliconを推奨します。事業所のTailscale内で固定URLを開き、職員がパスキーでログインします。既存のHermes設定は維持します。
 [能力・有効条件と受入の状況](INSTALLATION.md#capabilities-acceptance)は導入ガイドの単一表を参照してください。
 
 [はじめての導入ガイド](EASY_SETUP.md)でMacの準備とリポジトリの取得を済ませ、

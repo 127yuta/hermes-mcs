@@ -9,7 +9,7 @@
 #   通常のユーザーで実行します。sudo は使いません。
 #
 # 接続方法を選ぶ
-#   --mode standalone   ローカル画面を使う（新規導入の標準）。
+#   --mode standalone   ケアボードを使う（新規導入の標準）。
 #                       専用の Python 環境を用意。外部チャットへの通知は任意です。
 #   --mode hermes       Hermes を通じて接続します。
 #   省略時は既存の設定を優先します。HERMES_HOME は Hermes の保存先です。
@@ -781,7 +781,7 @@ fi
 if [ "$MODE" = install ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
         && { [ "$_choose_runtime" -eq 1 ] || { [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$_bootstrap_runtime_token" ]; }; }; then
     printf '%s\n' "MCS の導入を始めます。番号を入力して Enter キーで進みます。" \
-        "患者の記録はローカル画面で確認できます。使う実行環境を選んでください。" \
+        "患者の記録はケアボードで確認できます。使う実行環境を選んでください。" \
         "  1) MCS 単独で使う（推奨。Hermes Agent の導入は不要です）" \
         "  2) Hermes Agent と連携する" \
         "Slack・Discord・LINE WORKSへの通知は、必要な場合だけ初期設定で追加できます。"
@@ -1656,7 +1656,7 @@ dry_run_plan() {
         plan_line "追加OCR" "$MCS_ROOT/ocr-venv に Python 3.13・Yomitoku ${_yomitoku_ver:-未検出}・CPUモデルを導入（非商用向け、利用開始は別途設定）"
     fi
     if [ "$WITH_TAILSCALE" -eq 1 ]; then
-        plan_line "ローカル画面" "Tailscaleを準備。初期設定で同意した後に、組織のTailscale内だけの固定URLとテナント管理者の職員認証を設定します"
+        plan_line "ケアボード" "Tailscaleを準備。初期設定で同意した後に、組織のTailscale内だけの固定URLとテナント管理者の職員認証を設定します"
         plan_line "" "新規の専用HTTPSでは証明書台帳に端末名とtailnetのDNS名が公開されます。Tailscaleの導入を省く場合は --without-tailscale"
     fi
     plan_line "省略項目の保存" "$MCS_ROOT/config.json （更新計画の install_args に表示。旧記録は保持）"

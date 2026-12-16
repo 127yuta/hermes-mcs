@@ -7,7 +7,7 @@ function closeResidentScreen(reason = "expired") {
   // Even with an unsaved editor, a revoked screen must not stay visible behind
   // a leave-page prompt or be printable while the registration page loads.
   document.documentElement.hidden = true;
-  document.title = "職員認証 | Hermes MCS";
+  document.title = "職員認証 | ケアボード";
   window.removeEventListener("beforeunload", guardPageLeave);
   if (isSharedPC()) {
     stopSharedClock();

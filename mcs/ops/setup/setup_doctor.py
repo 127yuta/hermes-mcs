@@ -540,10 +540,10 @@ def _show_report(report, cfg, *, home, probes, config_ok):
     _show_priorities(report["checks"], report["card_worker"], probes=probes, config_ok=config_ok)
     if config_ok and account_setup.direct_setup(cfg):
         warning = account_setup.setup_warning(cfg, home)
-        _tell("ローカル画面: " + (warning or "管理者は登録済みです。固定URLの接続確認は mcs setup remote --url"))
+        _tell("ケアボード: " + (warning or "管理者は登録済みです。固定URLの接続確認は mcs setup remote --url"))
     _tell("\n通知と収集")
     if config_ok and setup_wizard.workspace_only(cfg):
-        _tell("  外部チャットへの通知はオフです。ローカル画面で新着を確認してください。")
+        _tell("  外部チャットへの通知はオフです。ケアボードで新着を確認してください。")
     _show_delivery(report["card_worker"], cfg if config_ok else None)
     for line in status_lines(report["operations"]):
         _tell(line)

@@ -219,7 +219,6 @@ button.chip:hover { filter: brightness(.96); }
 #site-header { grid-column: 1 / -1; min-width: 0; }
 .app-bar { --focus: #f9d776; display: flex; align-items: center; gap: clamp(12px, 2vw, 32px); min-height: 52px; padding: 4px var(--gutter); color: white; background: var(--nav); }
 .brand { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; color: white; font-size: var(--fs-lg); font-weight: 700; text-decoration: none; letter-spacing: -.025em; white-space: nowrap; }
-.brand b { color: var(--nav-light); font-weight: 550; }
 .brand-mark { width: 30px; height: 30px; flex: none; }
 .local-badge { display: inline-flex; align-items: center; gap: 7px; font-size: var(--fs-xs); color: #d4e8e7; white-space: nowrap; }
 .local-badge::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #65e3be; }
@@ -393,7 +392,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 @media (max-width: 1349px) {
   .hc-modes > button, .nav-other > summary { gap: 5px; padding: 5px 9px; }
   .app-bar { gap: 16px; }
-  .hc-tools:not([hidden]):has(.hc-actor:not([hidden])) + .local-badge { display: none; }
+  .hc-tools:not([hidden]):has(.hc-actor:not([hidden])) ~ .local-badge { display: none; }
 }
 @media (max-width: 1199px) {
   .hc-modes > .nav-extra { display: none; }
@@ -408,7 +407,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .app-bar { gap: 10px; }
   .hc-modes > button, .nav-other > summary { padding: 7px 8px; }
   .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
-  .hc-tools[hidden] + .local-badge { display: inline-flex; }
+  .hc-tools[hidden] ~ .local-badge { display: inline-flex; }
 }
 @media (max-width: 899px) {
   :root { --control: 44px; }
