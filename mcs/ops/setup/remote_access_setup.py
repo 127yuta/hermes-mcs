@@ -413,7 +413,7 @@ def _publish(cli, host, target, legacy):
     if published is None:
         print("このMacのTailscaleアプリはUnix socketへの転送に対応していません。")
         print("職員で共有する場合は、転送に対応するTailscaleが必要です。")
-        print("自分の端末で閲覧する場合は、個人用のHTTPSを使えます。")
+        print("自分の端末だけで使う場合は、個人用のHTTPSを使えます。")
         print("証明書の発行時に、端末名とtailnetのDNS名が公開されます。")
         print("  mcs setup remote --tailnet-https")
         return 1
@@ -479,11 +479,18 @@ def command(args, *, services) -> int:
     elif read_only and not viewer:
         viewer = "staff"
     direct = request_https or bool(current.get("https_identity"))
+    my_devices_only = getattr(args, "my_devices", False) and not request_https
+    if direct and (read_only or my_devices_only):
+        # The direct personal workspace always writes; a read-only request (--read-only, or --my-devices
+        # without --tailnet-https) must not be dropped silently.
+        print("個人用のHTTPS画面は閲覧専用にできません。閲覧専用で使う場合は mcs setup remote --off で止めてから、"
+              "mcs setup remote --my-devices で設定し直してください。現在の設定は変更していません。")
+        return 1
     if viewer == "personal" and not direct and device_login(host) is None:
         print("このMacのTailscaleアカウントを確認できません。個人用の設定は変更していません。")
         return 1
     if viewer and (args.route_settings or current.get("route_settings")):
-        print("閲覧専用の画面では訪問ルートを使えません。現在の設定は変更していません。")
+        print("閲覧専用の画面と個人用の画面では訪問ルートを使えません。現在の設定は変更していません。")
         return 1
     local = None
     if direct:
@@ -534,7 +541,9 @@ def command(args, *, services) -> int:
     print(f"固定URL　{_bookmark(host, local.identity if direct else None)}")
     print("URLの再表示は mcs setup remote --url で行えます。")
     if viewer == "personal":
-        account_setup.personal_devices(print)
+        if direct:
+            print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧と訪問台帳の編集を行えます。")
+        account_setup.personal_devices(print, editable=bool(direct))
         return 0
     if viewer:
         print("職員認証後も閲覧専用です。")
@@ -584,7 +593,7 @@ def enroll_command(args) -> int:
     host = remote.get("tailnet_host")
     personal = remote.get("viewer") == "personal"
     if getattr(args, "me", False) and not personal:
-        print("個人用の閲覧画面が未設定です。接続方法を確認してください。")
+        print("個人用の画面が未設定です。接続方法を確認してください。")
         print("  mcs setup remote --help  （--tailnet-https または --my-devices）")
         return 1
     qr = getattr(args, "qr", False)
@@ -670,9 +679,9 @@ def add_parser(sub, services) -> None:
     p.add_argument("--route-settings", help="訪問ルートの設定ファイル（所有者だけが読めるJSON）")
     p.add_argument("--read-only", action="store_true", help="職員認証でMCSの保存済み情報だけを閲覧できます")
     p.add_argument("--my-devices", action="store_true",
-                   help="このMacと同じTailscaleアカウントの端末に絞り、閲覧専用にします")
+                   help="このMacと同じTailscaleアカウントの端末に絞ります。--tailnet-https を使わない場合は閲覧専用です")
     p.add_argument("--tailnet-https", action="store_true",
-                   help=f"このMacのTailscale専用IPでHTTPS（{TAILNET_HTTPS_PORT}番）を有効にします。自分の端末での閲覧専用です。"
+                   help=f"このMacのTailscale専用IPでHTTPS（{TAILNET_HTTPS_PORT}番）を有効にします。自分の端末から閲覧と訪問台帳の編集ができます。"
                         "証明書の発行時に端末名とtailnetのDNS名が公開されます")
     action = p.add_mutually_exclusive_group()
     action.add_argument("--url", action="store_true", help="公開範囲と常駐画面を確認し、固定URLを表示します")
@@ -682,7 +691,7 @@ def add_parser(sub, services) -> None:
         "remote-enroll", help="職員の初回登録や端末の追加に使うリンクを発行します",
         description="同じ職員で複数の端末を使うときは、端末のブラウザごとに発行します。\n"
                     "登録リンクは30分以内に1回だけ使えます。リンクやコードの共有は避けてください。\n\n"
-                    "個人用の閲覧画面に端末を追加する例\n"
+                    "個人用の画面に端末を追加する例\n"
                     "  mcs setup remote-enroll --me --qr\n"
                     "    iPhoneでQRコードを読み取ります。\n"
                     "  mcs setup remote-enroll --me\n"

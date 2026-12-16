@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "保存結果が不明なときの二重登録を防止",
+  "summary": "患者の情報や処方を保存したとき、返ってきた記録の番号と版を確かめます。結果が不明でも入力内容を残し、編集の続きが新規登録に変わるのを防ぎます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "登録を受け付けたか確認できない場合は、同じ画面からもう一度登録できないようにしました。登録先で記録の有無を確認してください。",
+    "編集では元の記録の番号と版を保持します。最新の記録と版が違う場合、サーバーが上書きを拒否する条件は変わりません。",
+    "在宅協力薬局の5種類のフォーム（参加・患者情報・代行案件・直接連絡・事故等）でも、保存結果をそれぞれの記録ID（enrollment_id・profile_id・case_id・contact_id・incident_id）で照合する。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/views/local_chat/coordination.js",
+    "mcs/views/local_chat/organizations.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

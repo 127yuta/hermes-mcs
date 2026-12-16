@@ -1125,7 +1125,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert '"application/octet-stream" : "application/json", "X-MCS-CSRF": csrf' in kit
     assert 'referrerPolicy: "no-referrer"' in kit and 'redirect: "error"' in kit
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
-    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy.js")
+    pharmacy_scripts = ("pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js")
     for name in pharmacy_scripts:
         assert chat.FILES[name][0] == name and name in (chat.ASSETS / "index.html").read_text()
         module_js = (chat.ASSETS / name).read_text()
@@ -1851,6 +1851,7 @@ def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeyp
             self.tailnet_host = kwargs.get("tailnet_host")
             self.url = "https://example.invalid/"
             self.socket_path = kwargs.get("socket_path")
+            self.https_identity = kwargs.get("https_identity")
 
         def __enter__(self):
             return self

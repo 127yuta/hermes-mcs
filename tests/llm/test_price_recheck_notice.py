@@ -22,7 +22,8 @@ def _at(year, month, day):
 def test_dated_rechecks_keep_each_models_original_billing_rules(model, prefix, october_date):
     middle = prefix + "-2026-11-15"
     previous = prefix + "-2026-11-24"
-    current = prefix + "-2026-12-05"
+    december = prefix + "-2026-12-05"
+    current = prefix + "-2026-12-16"
     if october_date is None:
         assert not accounting.pricing_valid(_at(2026, 11, 14), model=model)
     else:
@@ -34,23 +35,25 @@ def test_dated_rechecks_keep_each_models_original_billing_rules(model, prefix, o
     for day, version in ((15, middle), (23, middle), (24, previous), (26, previous)):
         assert accounting.current_price_version(model, _at(2026, 11, day)) == version
         assert accounting.pricing_valid(_at(2026, 11, day), model=model)
-    for day, version in ((4, previous), (5, current), (6, current)):
+    for day, version in ((4, previous), (5, december), (6, december), (15, december), (16, current), (17, current)):
         assert accounting.current_price_version(model, _at(2026, 12, day)) == version
         assert accounting.pricing_valid(_at(2026, 12, day), model=model)
     before = accounting._price_definition(model, middle)
     previous_definition = accounting._price_definition(model, previous)
+    december_definition = accounting._price_definition(model, december)
     after = accounting._price_definition(model, current)
     assert (before["price_checked_on"], before["price_valid_until"]) == ("2026-11-15", "2026-12-15")
     assert (previous_definition["price_checked_on"], previous_definition["price_valid_until"]) == ("2026-11-24", "2026-12-24")
-    assert (after["price_checked_on"], after["price_valid_until"]) == ("2026-12-05", "2027-01-04")
+    assert (december_definition["price_checked_on"], december_definition["price_valid_until"]) == ("2026-12-05", "2027-01-04")
+    assert (after["price_checked_on"], after["price_valid_until"]) == ("2026-12-16", "2027-01-15")
     for field in ("prices", "long_input_threshold", "max_tokens", "legacy_reservation"):
-        assert before[field] == previous_definition[field] == after[field]
+        assert before[field] == previous_definition[field] == december_definition[field] == after[field]
 
 
 def test_haiku_stored_usage_keeps_its_cost_across_rechecks():
     model = anthropic_client.MODEL
     usage = {"input_tokens": 1000, "output_tokens": 100}
-    for day in ("2026-10-26", "2026-11-15", "2026-11-24", "2026-12-05"):
+    for day in ("2026-10-26", "2026-11-15", "2026-11-24", "2026-12-05", "2026-12-16"):
         assert accounting.usage_cost(usage, model=model, price_version="anthropic-haiku-5-5-" + day) == Decimal("0.00015")
     assert not accounting.pricing_valid(_at(2026, 10, 1), model=model)
 
@@ -90,6 +93,7 @@ def test_notice_follows_the_configured_model_whose_table_runs_out_first():
     assert not cloud_policy.blocking_errors(errors)
     models = cloud_profile_contract.configured_models(cfg, settings)
     assert models == sorted({openai_client.SOL_MODEL, openai_client.MODEL}), "the backlog profile uses Luna"
-    for year, month, day, expires in ((2026, 12, 4, "2026-12-24"), (2026, 12, 5, "2027-01-04")):
+    for year, month, day, expires in ((2026, 12, 4, "2026-12-24"), (2026, 12, 5, "2027-01-04"),
+                                      (2026, 12, 15, "2027-01-04"), (2026, 12, 16, "2027-01-15")):
         info = cloud_profile_contract.earliest_price_info(cfg, settings, now=_at(year, month, day))
         assert (info["price_model"], info["price_valid_until"]) == (openai_client.MODEL, expires)

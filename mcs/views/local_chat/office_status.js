@@ -1,7 +1,7 @@
 "use strict";
 // Actual daily snapshots are immutable. Unknown totals and incomplete room counts are distinct from zero.
 function observedCount(value, unit = "件") {
-  return Number.isSafeInteger(value) && value >= 0 ? `${value}${unit}` : "未取得";
+  return Number.isSafeInteger(value) && value >= 0 ? `${value}${unit}` : acquisitionLabel("not_fetched");
 }
 function uncountedRooms(row) {
   return observedCount(row.uncounted_count ?? (Array.isArray(row.uncounted) ? row.uncounted.length : null), "室");
@@ -132,7 +132,7 @@ function fileRows(info) {
 function systemDetails(data) {
   const operation = data.operation || {}, patients = data.patients || {}, files = data.homecare_files;
   const notes = [];
-  const snapshot = Number.isFinite(data.snapshot?.generated_at) ? postTime(data.snapshot.generated_at) : "未取得";
+  const snapshot = Number.isFinite(data.snapshot?.generated_at) ? postTime(data.snapshot.generated_at) : acquisitionLabel("not_fetched");
   const incomplete = Number.isInteger(patients.not_complete) && Number.isInteger(patients.total) ?
     `${observedCount(patients.not_complete)}（対象${observedCount(patients.total)}）` : "未確認";
   const recorded = Number.isFinite(operation.recorded_at);

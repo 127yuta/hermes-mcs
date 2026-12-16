@@ -381,6 +381,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .patient-go { display: none; }
 body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .directory { container: patient-directory / inline-size; }
+.hc-page > .card + .directory { margin-top: 16px; }
 .directory-filter select, .directory-actions .short-action { display: none; }
 .directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(13rem, 1fr) auto; align-items: center; gap: 14px 20px; }
 .directory .hc-patient-view button { min-height: 38px; }
@@ -646,6 +647,24 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   .ledger-back .icon { width: 16px; height: 16px; }
   .ledger-link { min-height: 44px; }
 }
+.tabbed-panels { display: grid; gap: 12px; }
+.tabbed-panels > .tabs { padding: 0 4px; border-bottom: 1px solid var(--line); }
+.tabbed-panel { display: grid; gap: 12px; }
+.tabbed-panel[hidden] { display: none; }
+.hc-details { padding: 8px 0; border-top: 1px solid var(--line); }
+.hc-details > summary { display: flex; align-items: baseline; gap: 8px; min-height: 32px; cursor: pointer; font-weight: 650; list-style: none; }
+.hc-details > summary::before { content: "▸"; width: 12px; color: var(--muted); font-size: var(--fs-xs); }
+.hc-details[open] > summary::before { content: "▾"; }
+.hc-details > summary .hc-quiet { font-weight: 400; }
+.hc-details > *:not(summary) { margin-top: 8px; }
+.hc-details .hc-form { margin-top: 10px; }
+.hc-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.hc-metric { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+.hc-metric b { display: block; font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
+.hc-metric span { font-size: var(--fs-xs); color: var(--muted); }
+.hc-metric.warn b { color: var(--warn-ink); }
+.coop-copy { display: contents; }
+.coop-copy-output:not(:empty) { flex-basis: 100%; width: 100%; }
 .hc-adder > .text-button { margin-top: 6px; }
 .hc-adder { margin-bottom: 12px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .hc-more .load-more { margin: 10px 0 0; }
@@ -853,6 +872,17 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-form > .button { justify-self: start; grid-column: 1 / -1; padding: 7px 22px; }
 .hc-form > .state-note { grid-column: 1 / -1; margin: 0; color: var(--danger); }
 .hc-form > .state-note:empty { display: none; }
+.patient-differences { display: grid; gap: 14px; min-width: 0; }
+.patient-difference { min-inline-size: 0; margin: 0; padding: 7px 0 0; border: 0; overflow-wrap: anywhere; }
+.patient-difference + .patient-difference { border-top: 1px solid var(--line); }
+.patient-difference legend { max-width: 100%; padding: 0 10px 0 0; font-weight: 700; }
+.patient-difference strong { display: block; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 600; }
+.patient-difference span { display: block; min-width: 0; white-space: pre-wrap; }
+.difference-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: 8px; }
+.difference-choices label { display: flex; align-items: start; gap: 9px; min-height: 44px; padding: 10px; cursor: pointer; border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.difference-choices input { margin: 0; }
+.difference-choices label:has(:checked) { background: var(--accent-soft); border-color: var(--accent); }
+.difference-choices label:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: -3px; }
 .hc-form > .state-note[data-tone="done"] { color: var(--done-ink); }
 .hc-form > .state-note[data-tone="draft"], .hc-form > .state-note[data-tone="warn"] { color: var(--warn-ink); }
 .form-problems {
@@ -891,6 +921,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 /* Inline forms (care team, MCS link, route) */
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .hc-card-list { display: grid; gap: 8px; margin-top: 12px; }
+.hc-participation-section + .hc-participation-section { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.hc-participation-section h3 { margin: 0 0 4px; font-size: var(--fs); }
 /* Facilities. Keep the list short, with the selected task next to its residents. */
 .facility-directory { max-width: 1080px; margin-inline: auto; overflow-wrap: anywhere; }
 .facility-directory .hc-card-list { grid-template-columns: minmax(0, 1fr); }

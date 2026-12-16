@@ -229,12 +229,12 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
         if (form.isConnected) save.focus();
         return;
       }
-      const result = current ? await hcPost("pharmacy/prescription.update",
-        {id: current.prescription_id, values: input, expected_version: current.version}) :
-        await hcPost("pharmacy/prescription.create", {
-          values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
-          ...(copiedFrom ? {expected_source_version: copiedFrom.version, expected_patient_version: copiedFrom.patient.version} : {}),
-        });
+      const op = current ? "pharmacy/prescription.update" : "pharmacy/prescription.create";
+      const body = current ? {id: current.prescription_id, values: input, expected_version: current.version} : {
+        values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
+        ...(copiedFrom ? {expected_source_version: copiedFrom.version, expected_patient_version: copiedFrom.patient.version} : {}),
+      };
+      const result = await saveRecord(op, body, "prescription_id", current, patientId);
       current = result.record;
     } catch (error) {
       lock(false);

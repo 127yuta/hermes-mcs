@@ -1,15 +1,15 @@
 {
   "01-overview": {
-    "svg": "7310261c7847dd88fb4ff8fdc3ac0ad66bddac8ade471ddd59ff18d41d974dba",
-    "png": "ce0b1e1f2cc670c9dc36a308aabc13e6a33357a4087cdd6d0bf9d11a6992f079"
+    "svg": "13ceba65fe7dc6a21dfd3783d329e1c25affe6fd72fc21027c62a57264eb5357",
+    "png": "bf8f2850271172b76a1748c9d1a5426999f45d75144f55dbed3f6bd9980db6fa"
   },
   "02-notification": {
-    "svg": "77b2ec57daaf53ebe00d5fb0ab69c4f57f535738021b16cefe275f17a94fb0d3",
-    "png": "4eb99407de45a5b5620a33f0f1b9a6b88b140234fd848e195d07acf50b4f9c5a"
+    "svg": "abd6ef27a3a7bac6203cd196998eca0e2fac9464274f347e0d2005fb8f3e04ea",
+    "png": "0f2fc0862c9159ece286a47f6c4f12cf922c823dd0b85fcfd068d6b5015ec5bf"
   },
   "03-actions": {
-    "svg": "32471ed1b3fd7f424544a2c1697e2f8c110a469a06c5bde8116ae4a647ee90f8",
-    "png": "4edd72a38d46c1f5958746c0bfcb339aea70d647212e903e6ef336fdf00bda8b"
+    "svg": "b3fc46ce335aa855f9b851caae9952d53c03659b221424f2c1491414c90088f6",
+    "png": "a56c8c54a6e1fdf0fe932cb706d4d9ef7d454748525177c32dcffcd4e866d068"
   },
   "04-task-form": {
     "svg": "778031d9ae29552d7318cd97beeeebf4ff7ecbce1d3530b1acb956a0c6bf60bb",
@@ -29,7 +29,7 @@
   },
   "08-urgent-notice": {
     "svg": "4da943d154c3a31f5ea9f991890b8a52d1e4e6e29409261ae73d15451468b524",
-    "png": "6eb45fbb59ad0ce36f1a9452fa35c28afada8fc4ee687e565a9892a0d6447399"
+    "png": "bec0b6476b1bfb6206df06504448c05e4a6f121a9cc7a88d056ed10d74e509c1"
   },
   "09-initial-history": {
     "svg": "9020549dc70eb325e101462d33649ecfafe9ff080e64a416db714176c1e2f215",

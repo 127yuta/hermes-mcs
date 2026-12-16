@@ -6,7 +6,7 @@ cmd/cmd_int取込、抽出worker3本と接続を所有する。Hermes cronや個
 導入・切替は[独立モードの手順](../../docs/guides/STANDALONE.md)を参照。
 以下のHermes cron構成と配置先は`runtime_mode=hermes`（未指定の既存設定）のもの。
 
-収集ジョブは **hermes cron（標準スケジューラ）8件 + launchd 7件**（`sdc.enabled=false` なら6件）の
+収集・常駐構成は **hermes cron（標準スケジューラ）8件 + services 所有の launchd 7件**（`sdc.enabled=false` なら6件。ほかに `install.sh` 所有の `org.mcs.recovery` と `mcs setup remote` 実行時の `ai.mcs.local-chat`）の
 ハイブリッド。別途、LLM サーバ常駐用の `ai.mcs.llamaserver.plist`
 （KeepAlive サーバであってジョブではない。install.sh 所有・stage 4 で
 配置）が同ディレクトリにある。
@@ -31,6 +31,8 @@ services所有のlaunchdは `mcs/ops/services/service_contract.py` の `AGENT_LA
 | ヘルス監視の予備 `health_watch.py` | 300秒間隔（hermes cron が詰まっても警報する。flock・重複抑止は cron 側と共有） | launchd `local.mcs-health` |
 | 抽出・semantic/QC 常駐drainer（レーン2） | KeepAlive・24時間・待機5〜30秒（次回実行時刻も考慮） | launchd `ai.mcs.extract-drainer` |
 | 抽出・semantic/QC 常駐drainer（レーン3） | KeepAlive・24時間・待機5〜30秒（次回実行時刻も考慮） | launchd `ai.mcs.extract-drainer-2` |
+| 抽出・semantic/QC 夜間drainer（レーン1） | KeepAlive（昼間はローカルLLMを使う新しい処理を始めない） | launchd `ai.mcs.extract-drainer-night` |
+| CSDC 自己監視 `sdc_tick.py`（`sdc.enabled=false` で停止） | 300秒間隔 | launchd `local.mcs-sdc` |
 | MCS 訪問薬剤管理の常駐（`mcs setup remote` を実行した Mac だけ・両方の接続方法） `mcs_local_chat.py --resident` | KeepAlive（設定は config.json の `remote_access`） | launchd `ai.mcs.local-chat` |
 
 MCSの未読収集は10分間隔。

@@ -620,6 +620,29 @@ function noticesCard() {
   return card;
 }
 
+// A current Loop candidate becomes a request only through the room's request form, after a person confirms the match.
+async function adoptLoopCandidate(item, button, status) {
+  button.disabled = true;
+  status.textContent = "";
+  try {
+    const data = await api("item", {id: item.item_id});
+    const detail = data.item || {}, candidate = detail.loop_candidate;
+    if (!candidate?.adoption_eligible) throw new Error("採用できる現行のLoop候補は見つかっていません。");
+    const project = detail.project_id || item.project_id;
+    // The request form belongs to the patient's room: open it first, as opening a linked post does.
+    const opening = openLinkedPatient(project), request = state.patientRequest;
+    await opening;
+    if (request !== state.patientRequest) return;
+    if (state.project !== project) throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
+    requestFormPanel({mode: "create", project, sourceMessageId: detail.message_id || item.message_id, loop: candidate,
+                      evidence: detail.evidence});
+  } catch (error) {
+    button.disabled = false;
+    if (button.isConnected) status.textContent = error.message || "Loop候補を読み込めませんでした。";
+    else fail(error);
+  }
+}
+
 async function showToday({focusRound = false} = {}) {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page hc-today");
@@ -749,6 +772,14 @@ async function showToday({focusRound = false} = {}) {
       if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
         const actions = el("div", null, "card-actions");
         const status = el("div", null, "hc-quiet today-result", {role: "status"});
+        if (item.kind === "loop" && item.message_id) {
+          const adopt = el("button", "Loop候補を依頼に採用", "text-button", {type: "button"});
+          adopt.onclick = event => {
+            event.stopPropagation();
+            if (!adopt.disabled && !actions.inert) adoptLoopCandidate(item, adopt, status);
+          };
+          actions.append(adopt);
+        }
         for (const [action, label] of Object.entries(actionLabels)) {
           if (!item.message_id && action !== "external_done") continue;
           if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;

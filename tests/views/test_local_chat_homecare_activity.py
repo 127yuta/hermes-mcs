@@ -12,13 +12,17 @@ def test_mcs_activity_counts_recent_professions_inside_the_launch_scope(tmp_path
     try:
         with store.db:
             store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,history_floor) "
-                             "VALUES(1,'合成 花子','complete',-1),(2,'合成 太郎','incomplete',NULL)")
+                             "VALUES(1,'合成 花子','complete',-1),(2,'合成 太郎','incomplete',NULL),"
+                             "(3,'合成 次郎','complete',-1),(4,'合成 三郎','complete',-1)")
             rows = [
                 (1, 1, "医師", now - 3600, "SECRET-ONE"),
                 (2, 1, "医師", now - 3500, "SECRET-TWO"),
                 (3, 1, "薬剤師", now - 3400, "SECRET-THREE"),
                 (4, 1, "看護師", now - 31 * 86400, "SECRET-OLD"),
                 (5, 2, "医師", now - 3600, "SECRET-OUTSIDE"),
+                (6, 3, "薬剤師, ケアマネジャー", now - 3600, "SECRET-JOINT"),
+                (7, 4, "医師", now - 3600, "SECRET-KNOWN"),
+                (8, 4, "", now - 3500, "SECRET-UNKNOWN"),
             ]
             store.db.executemany(
                 "INSERT INTO messages(message_id,project_id,sender_name,profession,posted_at_ts,body_text,body_state) "
@@ -33,6 +37,7 @@ def test_mcs_activity_counts_recent_professions_inside_the_launch_scope(tmp_path
     assert set(activity) == {1}
     assert activity[1]["posts"] == 3
     assert activity[1]["professions"] == ["医師", "薬剤師"]
+    assert activity[1]["profession_unknown_posts"] is False
     assert activity[1]["fetch_state"] == "complete" and activity[1]["history_floor"] == -1
     assert "body_text" not in activity[1] and "SECRET" not in str(activity)
 
@@ -40,6 +45,12 @@ def test_mcs_activity_counts_recent_professions_inside_the_launch_scope(tmp_path
     assert set(requested) == {2}
     assert requested[2]["posts"] == 1 and requested[2]["professions"] == ["医師"]
     assert "SECRET" not in str(requested)
+
+    # A post naming two professions counts both; a post without one leaves the mix unknown.
+    split = {row["project_id"]: row for row in hc.mcs_activity(snapshot, {3, 4})}
+    assert split[3]["professions"] == ["ケアマネジャー", "薬剤師"] and split[3]["profession_unknown_posts"] is False
+    assert split[4]["professions"] == ["医師"] and split[4]["profession_unknown_posts"] is True
+    assert split[4]["posts"] == 2 and "SECRET" not in str(split)
 
     from types import SimpleNamespace
     import homecare_catalog

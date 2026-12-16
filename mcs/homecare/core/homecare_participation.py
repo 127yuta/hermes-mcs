@@ -58,9 +58,12 @@ def participation(db, mcs_rows, *, today):
                              if isinstance(profession, str) and profession)
         if posts == 0:
             unmeasured["no_posts"] += 1
-        elif not professions:
+        elif len(professions) > 1:
+            continue
+        elif not professions or activity.get("profession_unknown_posts"):
+            # A single known profession beside posts of unknown profession is not one-sided.
             unmeasured["profession_unknown"] += 1
-        elif len(professions) == 1:
+        else:
             narrow.append({**patient, "project_id": project_id, "profession": professions[0],
                            "posts": posts, "window_days": activity.get("window_days")})
     return {"unlinked": unlinked, "narrow": narrow, "unmeasured": unmeasured,

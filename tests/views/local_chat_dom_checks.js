@@ -17,8 +17,12 @@ class Element {
   setAttribute(name, value) {this[name] = value;}
   getAttribute(name) {return this[name] ?? null;}
   removeAttribute(name) {delete this[name];}
-  removeEventListener(type, handler) {if (this.listeners?.[type] === handler) delete this.listeners[type];}
+  removeEventListener(type, handler) {
+    const handlers = this.handlers?.[type];
+    if (handlers?.delete(handler) && !handlers.size) delete this.listeners[type];
+  }
   scrollIntoView() {}
+  select() {}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
   click() {this.onclick?.({preventDefault() {}});}
@@ -29,10 +33,21 @@ class Element {
     return copy;
   }
   get options() {return this.children.filter(node => node.tagName === "option");}
-  matches(selector) {return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}
+  matches(selector) {
+    if (selector.includes(", ")) return selector.split(", ").some(part => this.matches(part));
+    return selector === this.tagName || (selector.startsWith(".") && this.className.split(" ").includes(selector.slice(1))) || (selector.startsWith('[name="') && this.name === selector.slice(7, -2));}
   querySelector(selector) {return this.querySelectorAll(selector)[0] || null;}
   querySelectorAll(selector) {const out = []; const walk = node => {for (const child of node.children) {if (child.matches && child.matches(selector)) out.push(child); walk(child);}}; walk(this); return out;}
-  addEventListener(type, handler) {(this.listeners ||= {})[type] = handler;}
+  addEventListener(type, handler) {
+    // Validation and dirty tracking both listen to the same form events.
+    const handlers = (this.handlers ||= {})[type] ||= new Set();
+    handlers.add(handler);
+    (this.listeners ||= {})[type] = event => {
+      let result;
+      for (const callback of handlers) result = callback.call(this, event);
+      return result;
+    };
+  }
   // patient text reaches the page only as textContent, never parsed as HTML
   set innerHTML(value) {throw new Error("innerHTML is not allowed in the local chat UI");}
 }
@@ -1378,6 +1393,52 @@ async function checkAbsenceCancelAndUndo() {
   assert.ok(button(body, "訂正"), "failed history does not hide the period");
   sandbox.reviewAction = priorReview;
 }
+async function checkParticipationCard() {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; hc.patientView = "register"; hc.patient = null');
+  const prior = sandbox.api;
+  sandbox.api = async kind => {
+    if (kind === "hc/participation") return {
+      window_days: 30,
+      unlinked: [{patient_id: 7, name: "合成 未参加", kana: "ゴウセイ ミサンカ", next_visit: {visit_date: "2026-12-11", start_time: "09:00"}}],
+      narrow: [{patient_id: 8, name: "合成 偏り", kana: "ゴウセイ カタヨリ", project_id: 11, profession: "医師", posts: 4},
+               ...Array.from({length: 11}, (_, i) => ({patient_id: 20 + i, name: `合成 偏り${i + 2}`, kana: "", project_id: 20 + i, profession: "薬剤師", posts: 2}))],
+      unmeasured: {out_of_scope: 0, incomplete: 1, no_posts: 0, profession_unknown: 0, shared_room: 0},
+      projects: [11]};
+    return {items: [], next_cursor: null};
+  };
+  try {
+    await run("showPatientsScreen({})");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(panel.querySelector(".directory"), "the patient directory still renders with the card");
+    assert.match(content(panel), /MCSへの参加を確かめる患者/);
+    assert.match(content(panel), /MCS 未参加/);
+    assert.match(content(panel), /MCS のグループとの紐づけがありません/);
+    assert.match(content(panel), /直近30日の投稿の記録は医師のみです/);
+    assert.match(content(panel), /取得未完了1件/);
+    // Past the first ten, the rest of the one-sided rooms stay reachable inside the card.
+    assert.match(content(panel), /ほか 2 件を表示/);
+    assert.match(content(panel), /合成 偏り12/);
+    assert.doesNotMatch(content(panel), /未対応|見ていない/);
+  } finally {sandbox.api = prior;}
+}
+function checkSelectEnterKeepsForm() {
+  const prior = sandbox.HTMLSelectElement;
+  class Select extends Element {}
+  sandbox.HTMLSelectElement = Select;
+  try {
+    const press = target => {
+      let blocked = false;
+      listeners.keydown.forEach(handler => handler({key: "Enter", target, preventDefault() {blocked = true;}}));
+      return blocked;
+    };
+    const form = new Element("form"), select = new Select("select"), input = new Element("input");
+    form.append(select, input); select.form = input.form = form;
+    assert.equal(press(select), true, "Enter in a select inside a form does not submit it");
+    assert.equal(press(input), false, "Enter in a text field keeps its usual submit");
+    assert.equal(press(new Select("select")), false, "a select outside a form is left alone");
+  } finally {if (prior === undefined) delete sandbox.HTMLSelectElement; else sandbox.HTMLSelectElement = prior;}
+}
 async function checkFacilityCandidateCard() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
@@ -1876,6 +1937,9 @@ async function checkFacilityRounds() {
   unitPick.listeners.change(); await tick();
   assert.match(content(form), /入居者を読み込めませんでした/);
   assert.equal(form.querySelectorAll("button").find(node => node.textContent === "巡回内容を確認").disabled, true);
+  assert.ok(form.dataset.unsaved, "a failed read keeps the round draft guarded");
+  form.isConnected = false;
+  run("editingControls(document.body)"); // Simulate the observer after the test unmounts this form.
   // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
   sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
   const box = run("facilityCard(facility, [])");
@@ -2401,6 +2465,80 @@ async function checkPrescriptionReads() {
   } finally {Object.assign(sandbox, prior);}
 }
 
+async function checkPatientEditComparison() {
+  const run = code => vm.runInContext(code, sandbox);
+  const original = {fetch: sandbox.fetch, api: sandbox.api, reviewAction: sandbox.reviewAction};
+  const before = {...Object.fromEntries(run("PATIENT_FORM").map(([key]) => [key, ""])), name: "合成 患者", patient_id: 1,
+    version: 3, preferred_contact: "patient", phone: "000-001", status: "active", birth_date: null, caution_note: "変更前"};
+  const saved = {...before, version: 4, phone: "000-002", address: "試験町", preferred_contact: "other", contact_phone: "000-005",
+    caution_note: "保存済みの注意事項"};
+  const writes = [], refreshed = [];
+  let read = saved, proceed = false, reviews = 0;
+  try {
+    run('hc.scope = "all"; hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
+    sandbox.fetch = async (url, init) => {
+      assert.equal(url, "api/hc/patient.update");
+      const body = JSON.parse(init.body);
+      writes.push(body);
+      if (body.expected_version !== 4) return reply({error: "version_conflict"}, false, 409);
+      return reply({record: {...saved, ...body.values, version: 5}});
+    };
+    sandbox.api = async (path, params) => {
+      assert.equal(path, "hc/patient"); assert.equal(params.patient, 1);
+      return {patient: read};
+    };
+    sandbox.reviewAction = async options => {
+      ++reviews;
+      assert.match(options.fields[0][1], /台帳ID 1/);
+      const radios = options.controls[0].querySelectorAll("input");
+      assert.equal(radios.length, 4);
+      assert.ok(radios.every(item => item.required && !item.checked));
+      if (!proceed) return null;
+      for (const radio of radios) radio.validity = {valid: false};
+      assert.equal(options.collect(), null);
+      for (const radio of radios) {
+        radio.validity.valid = true;
+        radio.checked = radio.value === (radio.name === "compare-phone" ? "saved" : "draft");
+      }
+      return options.collect();
+    };
+    const form = run("recordForm")("patient", run("PATIENT_FORM"), before, record => refreshed.push(record),
+      {groups: run("PATIENT_GROUPS"), compare: run("compareBasicInfo")});
+    const input = key => form.querySelector(`[name="${key}"]`);
+    const type = (key, value) => {input(key).value = value; form.listeners.input({target: input(key)});};
+    const save = () => form.onsubmit({preventDefault() {}});
+    const compare = () => button(form, "最新の記録と比べる").onclick();
+    type("phone", "000-003"); type("contact_note", "この端末の入力"); type("caution_note", "");
+    await save(); await save();
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].expected_version, 3);
+    for (read of [null, {...saved, patient_id: 2}, {...saved, version: 2}, {...saved, phone: null}]) {
+      await compare();
+      assert.match(content(form), /最新の記録を確認できません/);
+      assert.equal(input("phone").value, "000-003");
+      assert.ok(form.dataset.unsaved);
+    }
+    assert.equal(reviews, 0);
+    read = saved;
+    await compare();
+    assert.equal(reviews, 1); assert.equal(refreshed.length, 0);
+    assert.equal(input("address").value, "");
+    proceed = true;
+    await compare();
+    assert.equal(refreshed[0].version, 4);
+    assert.equal(input("phone").value, "000-002"); assert.equal(input("caution_note").value, "");
+    assert.equal(input("address").value, "試験町"); assert.equal(input("contact_note").value, "この端末の入力");
+    assert.equal(input("contact_phone")["aria-required"], "true");
+    assert.ok(form.dataset.unsaved);
+    assert.equal(writes.length, 1, "review never writes");
+    await save();
+    assert.deepEqual(writes.map(row => [row.id, row.expected_version]), [[1, 3], [1, 4]]);
+    assert.equal(writes[1].values.caution_note, "");
+    assert.equal(refreshed[1].version, 5);
+    assert.ok(!form.dataset.unsaved);
+  } finally {Object.assign(sandbox, original);}
+}
+
 async function checkHomecareCreateOutcomeUnknown() {
   // A create whose answer is lost may have been stored: saving again could register it twice, so the form waits for a re-read.
   const run = code => vm.runInContext(code, sandbox);
@@ -2419,7 +2557,13 @@ async function checkHomecareCreateOutcomeUnknown() {
   sandbox.reviewAction = async options => {reviewed.push(options.title); return true;};
   for (const [kind, create, edit] of forms) {
     for (const [mode, make] of [["create", create], ["update", edit]]) {
-      for (const [index, lost] of lostAnswers().entries()) {
+      const key = kind === "patient" ? "patient_id" : "prescription_id";
+      const bad = [false, [], {}, {ok: false}, {record: {}}, {record: {[key]: 1}}, {record: {[key]: 0, version: 2}},
+        {record: {patient_id: 1, [key]: 1, version: 2}, warnings: [null]}];
+      if (mode === "update") bad.push({record: {patient_id: 1, [key]: 2, version: 2}}, {record: {patient_id: 1, [key]: 1, version: 1}});
+      if (kind === "prescription") bad.push({record: {patient_id: 2, prescription_id: 1, version: 2}});
+      if (kind === "patient") bad.push({record: {patient_id: 1, version: 2, name: "基本情報不足"}});
+      for (const [index, lost] of [...lostAnswers(), ...bad.map(data => async () => reply(data))].entries()) {
         const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
         sandbox.fetch = lost;
         await form.onsubmit({preventDefault() {}});
@@ -2427,6 +2571,16 @@ async function checkHomecareCreateOutcomeUnknown() {
         assert.match(message, /確認できませんでした/, label);
         assert.doesNotMatch(message, /Failed to fetch/, label);
         assert.equal(save.disabled, mode === "create", `${label}: only an update is safe to send again`);
+        // A malformed update must keep the original ID and version. A second submit can never be a create.
+        const requests = [];
+        sandbox.fetch = async (url, init) => {requests.push([url, JSON.parse(init.body)]); return reply({error: "version_conflict"}, false, 409);};
+        await form.onsubmit({preventDefault() {}});
+        assert.equal(requests.length, mode === "create" ? 0 : 1, label);
+        if (requests.length) {
+          const [[url, body]] = requests;
+          assert.ok(url.endsWith(`${kind}.update`), label);
+          assert.deepEqual([body.id, body.expected_version], [1, 1], label);
+        }
       }
       // A 5xx the server answered with a code is definite: nothing was stored, so 登録 comes back.
       const form = make(), save = form.querySelectorAll("button").find(node => node.textContent === (mode === "create" ? "登録" : "保存"));
@@ -2832,6 +2986,149 @@ async function checkTodayScreen() {
   assert.equal(document.body.querySelector(".round-screen"), null);
   run('hc.resident = false; hc.user = null; hc.enabled = false');
 }
+async function checkLoopAdoptionCard() {
+  const run = code => vm.runInContext(code, sandbox);
+  residentSession();
+  run('hc.enabled = true; hc.todayKind = ""; state.project = null');
+  const loop = {item_id: "c".repeat(32), kind: "loop", project_id: 1, message_id: 100,
+                patient_name: "合成 花子", reason: "合成の依頼候補があります", first_seen_at: 1793491200,
+                last_seen_at: 1793491200, opened_at: 1793491200};
+  sandbox.api = async (kind, params) => {
+    if (kind === "followups") return {items: [loop], next_cursor: null, not_counted: [], snapshot: {generated_at: 0}};
+    if (kind === "item") {
+      assert.equal(params.id, loop.item_id);
+      return {item: {project_id: 1, message_id: 100,
+        loop_candidate: {artifact_id: 9, description: "合成の訪問確認", adoption_eligible: true},
+        evidence: [{kind: "loop_evidence", source: "Loop候補の引用", text: "木曜の訪問日を確認してください"}]}};
+    }
+    if (kind === "patients") return {items: [{project_id: 1, heading: "合成 花子", message_count: 1}], next_cursor: null};
+    if (kind === "evidence") {
+      assert.equal(params.project, 1); assert.equal(params.message, 100);
+      return {message: {message_id: 100, sender_name: "合成 看護師", posted_at_ts: 1793491200,
+        body_text: "木曜の訪問日を確認してください", body_state: "full", body_complete: true}};
+    }
+    if (kind === "ops/closing.carryover") return {count: 0, items: []};
+    return {items: [], next_cursor: null};
+  };
+  await run("showToday()");
+  const adopt = button(document.getElementById("panel-view"), "Loop候補を依頼に採用");
+  assert.ok(adopt, "loop cards expose the local adoption action");
+  adopt.onclick({stopPropagation() {}});
+  await settle();
+  // The request form belongs to the patient's room, so adopting opens that room first.
+  assert.equal(run("state.project"), 1);
+  const form = requestForm();
+  assert.equal(form.title.value, "合成の訪問確認");
+  assert.match(content(form.form), /Loop候補の根拠/);
+  assert.match(content(form.form), /木曜の訪問日を確認してください/);
+  assert.match(content(form.form), /候補と元の投稿が同じ依頼であることを確認しました/);
+  const source = find(form.form, child => child.className === "request-source");
+  assert.ok(source, "the adoption form can open the source post without leaving the form");
+  source.open = true;
+  await source.listeners.toggle();
+  await settle();
+  assert.match(content(source), /合成 看護師/);
+  assert.match(content(source), /木曜の訪問日を確認してください/);
+  // Sending without the match confirmation is refused before any preview.
+  const body = vm.runInContext("requestBody", sandbox);
+  const request = {mode: "create", project: 1, sourceMessageId: 100, loop: {artifact_id: 9},
+    loopConfirmed: {checked: false}, title: {value: "合成の訪問確認"}, assignee: {value: ""}, due: {value: ""}, reason: {value: "合成の理由"}};
+  assert.throws(() => body(request), /loop_match_required/);
+  request.loopConfirmed.checked = true;
+  const sent = body(request);
+  assert.equal(sent.loop_artifact_id, 9);
+  assert.equal(sent.loop_match_confirmed, true);
+  run('hc.resident = false; hc.user = null; hc.enabled = false; state.project = null');
+}
+async function checkCooperationScreens() {
+  const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
+  if (!run("Boolean(hc.modules.pharmacy)")) return;
+  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]');
+  assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
+  const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
+  sandbox.api = async (kind, params) => {
+    if (kind === "hc/pharmacy/cooperation/enrollments") return {items: [{patient_id: 1, patient_name: "合成 花子", status: "preparing", management_no: "", profile_missing: ["管理番号"]}]};
+    if (kind === "hc/pharmacy/cooperation/cases") return params.status === "requested" ? {items: [requested], more: false} : {items: [], more: false};
+    if (kind === "hc/pharmacy/cooperation/events/unlinked") return {items: [], more: false};
+    if (kind === "hc/pharmacy/cooperation/settlement") {
+      assert.equal(params.month, "2026-11");
+      return {items: [{case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "reported", management_no: "K-1", base_amount: 5000,
+        transport_amount: 300, settlement_amount: 7800, settlement_status: "unconfirmed", version: 1}],
+        case_count: 1, settlement_total: 7800, transport_total: 300, unconfirmed: 1};
+    }
+    if (kind === "hc/pharmacy/cooperation/performance") {
+      assert.deepEqual([params.month, params.months], ["2026-11", 3]);
+      return {record: {active_patients: 1, medical_patients: 1, care_patients: 0, unknown_insurance_patients: 0, request_count: 1, accepted_count: 0,
+        declined_count: 0, direct_contact_count: 0, nonbillable_count: 0, same_day_report_rate: null, incident_counts: {accident: 0}}, text: "合成の実績報告"};
+    }
+    throw new Error(`unexpected ${kind}`);
+  };
+  await run('showCooperationScreen({month: "2026-11"})'); await settle();
+  const screen = content(main);
+  assert.match(screen, /滞留の案件[\s\S]*患者未確定の投稿[\s\S]*制度利用の患者[\s\S]*手続き不足/);
+  assert.match(screen, /合成の代行依頼/);
+  assert.match(screen, /契約・患者説明・職種説明・初回文書・管理番号/);
+  assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
+  assert.match(screen, /登録患者 1人（医療1・介護0・不明0）[\s\S]*合成の実績報告/);
+  assert.deepEqual(main.querySelectorAll(".tab").map(node => node.textContent), ["対応", "利用患者", "精算・報告"]);
+  // A patient name opens the register through the same screen change as other patient links.
+  const savedSetScreen = sandbox.setScreen, moves = [];
+  sandbox.setScreen = (key, options) => {moves.push([key, options]);};
+  button(main, "合成 花子").onclick();
+  assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {view: "register", patient: 1, tab: "edit", section: "cooperation"}]]));
+  // A row outside the chosen patient range says so instead of offering a link that cannot open.
+  run('hc.scope = "mine"; hc.scopeResolved = {patients: [], projects: []}');
+  await run('showCooperationScreen({month: "2026-11"})'); await settle();
+  assert.match(content(main), /合成 花子[\s\S]*（選んだ範囲の外）/);
+  assert.ok(button(main, "全体に切り替えて開く"));
+  assert.equal(button(main, "合成 花子"), null);
+  run('hc.scope = "all"; hc.scopeResolved = null');
+  sandbox.setScreen = savedSetScreen;
+  // A refused clipboard write leaves the fetched text selectable by hand.
+  const savedNavigator = sandbox.navigator, savedApi = sandbox.api;
+  sandbox.navigator = {clipboard: {async writeText() {throw new Error("NotAllowedError");}}};
+  sandbox.api = async (kind, params) => {
+    assert.equal(kind, "hc/pharmacy/cooperation/template");
+    assert.equal(JSON.stringify(params), JSON.stringify({kind: "settlement", month: "2026-11"}));
+    return {text: "合成の照合文"};
+  };
+  const copyBox = run('coopTemplateButton("確認文を写す", {kind: "settlement", month: "2026-11"})');
+  await button(copyBox, "確認文を写す").onclick(); await settle();
+  const manual = copyBox.querySelector("textarea");
+  assert.ok(manual, "a refused copy shows the text to copy by hand");
+  assert.equal(manual.value, "合成の照合文");
+  assert.match(content(copyBox), /クリップボードに入れられませんでした/);
+  sandbox.navigator = {clipboard: {async writeText() {}}};
+  await button(copyBox, "確認文を写す").onclick(); await settle();
+  assert.equal(copyBox.querySelector("textarea"), null);
+  assert.equal(button(copyBox, "写しました")?.textContent, "写しました");
+  if (savedNavigator) sandbox.navigator = savedNavigator; else delete sandbox.navigator;
+  sandbox.api = savedApi;
+  // The patient register section: no enrollment yet offers the registration form; every list says when it is empty.
+  sandbox.api = async (kind, params) => {
+    assert.equal(params.patient, 1);
+    if (kind === "hc/pharmacy/cooperation/enrollment") return {record: null};
+    if (kind === "hc/pharmacy/cooperation/profile") return {record: null, missing: ["管理番号"], patient_proposals: [], patient_version: 1};
+    if (kind === "hc/pharmacy/cooperation/cases" || kind === "hc/pharmacy/cooperation/events" ||
+        kind === "hc/pharmacy/cooperation/contacts" || kind === "hc/pharmacy/cooperation/incidents") return {items: [], more: false};
+    throw new Error(`unexpected ${kind}`);
+  };
+  const section = run("coopPatientSection(1, () => true)"); await settle();
+  assert.equal(section.dataset.registerSection, "cooperation");
+  const register = content(section);
+  assert.match(register, /在宅協力薬局[\s\S]*制度利用はまだ登録されていません/);
+  assert.match(register, /管理番号 未登録[\s\S]*不足: 管理番号/);
+  assert.match(register, /直接連絡の記録はまだありません。[\s\S]*事故・ヒヤリハット・苦情の記録はまだありません。[\s\S]*代行案件はまだありません。/);
+  assert.ok(section.querySelector('[name="backup_pharmacy_name"]'), "the enrollment form is offered before any enrollment");
+  // The visit sheet carries the enrollment state and the shared cautions.
+  const go = (key, label) => run("el")("button", label, key);
+  const sheet = run("hc.modules.pharmacy.sheet")({label: "最近の処方", coverage: null, prescriptions: [],
+    cooperation_enrollment: {status: "active", contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 1},
+    cooperation_profile: {medical_narcotics: 1, narcotics_note: "合成の注意"}, cooperation_cases: [{status: "accepted", reason: "合成の代行"}],
+    cooperation_events: []}, go);
+  assert.match(content(sheet), /在宅協力薬局: 利用中（開始手続き済）[\s\S]*医療用麻薬あり（合成の注意）[\s\S]*代行案件: 引受け・合成の代行/);
+  run("hc.meta.modules = []; hc.enabled = false");
+}
 function checkResidencyDisplay() {
   const run = code => vm.runInContext(code, sandbox);
   const rows = run(`contactPairs({postal_code:"1234567",address:"合成市1-2-3",residence:"旧入力 101",current_residency:{label:"合成施設 / 北棟 / 101"}}).slice(0,2).map(row => row[0] + "=" + row[1]).join("|")`);
@@ -3216,6 +3513,9 @@ async function checkRecordProblems() {
     await post(); release(new Error("lost answer")); await sending; await post();
     assert.equal(writes, 2, "busy and unknown registration cannot be resubmitted");
     assert.match(content(form), /二重に登録しない/);
+    assert.ok(form.dataset.unsaved, "the uncertain registration retains its draft");
+    form.isConnected = false;
+    run("editingControls(document.body)");
   } finally {sandbox.fetch = before;}
 }
 
@@ -3865,12 +4165,39 @@ async function checkEnrollmentFromNotification() {
   }
 }
 
+function checkNotificationOperationsScreen() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.resident = true; hc.user = {staff_id: 3}');
+  const definition = run('hcScreens.definition("operations")');
+  assert.equal(definition.label, "運用");
+  assert.equal(definition.listKind, "none");
+  assert.equal(Boolean(run('hcScreens.items.operations.available()')), true);
+  run('hc.user = null');
+  assert.equal(Boolean(run('hcScreens.items.operations.available()')), false);
+  assert.equal(run('hcScreens.definition("operations")'), null);
+  const row = run(`operationHoldRow({event_id: 12, kind: "run_failed", created_at: 1793491200,
+    updated_at: 1793491260, attempts: 2, retirable: true}, () => {})`);
+  const text = content(row);
+  assert.match(text, /収集処理の失敗/);
+  assert.match(text, /送信結果不明/);
+  assert.match(text, /通知 12/);
+  assert.match(text, /試行 2回/);
+  assert.match(text, /実際に届いたかどうかは断定せず/);
+  assert.doesNotMatch(text, /synthetic_crash/);
+  assert.ok(button(row, "確認して取り下げる"));
+  const unavailable = run(`operationHoldRow({event_id: 13, kind: "run_failed", created_at: 1793491200,
+    updated_at: 1793491260, attempts: 1, retirable: false}, () => {})`);
+  assert.equal(button(unavailable, "確認して取り下げる"), null);
+  assert.match(content(unavailable), /取り下げ不可/);
+}
+
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
+  checkNotificationOperationsScreen();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

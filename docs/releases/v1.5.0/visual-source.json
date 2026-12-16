@@ -1,23 +1,23 @@
 {
   "artifacts": [
     {
-      "path": "docs/releases/v1.5.0/morning-brief-v150.svg",
-      "sha256": "6f12f4727d4993b6bd36c448d81ecd617ff3d94f467d9d3305fa764f924243e4"
+      "path": "docs/releases/v1.5.0/homecare-cooperation-v150.svg",
+      "sha256": "1cc1581ced2486075a0ac6b9ddfaaf69fb741f345aee964b8c91445b5b74b44a"
     },
     {
-      "path": "docs/releases/v1.5.0/morning-brief-v150.png",
-      "sha256": "69034cf743af3d850987fa67fbbf84849be1e3c8fe8211e8a86b7a5ca36566b3"
+      "path": "docs/releases/v1.5.0/homecare-cooperation-v150.png",
+      "sha256": "6feea1c30b3e920a0c51a0b86b56ff96d49136070fba29c0de0e93cb4c15f826"
     }
   ],
   "kind": "synthetic explanatory diagram",
-  "source": "docs/releases/v1.5.0/morning-brief-v150.svg",
+  "source": "docs/releases/v1.5.0/homecare-cooperation-v150.svg",
   "code": [
-    "mcs/notify/notify_morning_brief.py",
-    "mcs/notify/notify_digest.py",
-    "mcs/notify/notify_periodic_summary.py",
-    "mcs/notify/notify_flush.py"
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation_import.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation_templates.py",
+    "changes/archive/1.5.0/v150-homecare-cooperation-pharmacy.json"
   ],
-  "renderer": "macOS sips, 800x430",
-  "visual_check": "Generated at 800x430; the full-size PNG was inspected for missing or overlapping labels. Small-width rendering was not separately inspected in this worktree.",
+  "renderer": "macOS sips, 760x780 (arrowheads drawn as polygons)",
+  "visual_check": "Generated at 760x780; the full-size PNG and a 390px-wide copy were inspected for missing or overlapping labels and visible arrowheads.",
   "publication": "tag公開前のため releases/download/v1.5.0/ への到達・表示は未確認。公開後に確認する"
 }

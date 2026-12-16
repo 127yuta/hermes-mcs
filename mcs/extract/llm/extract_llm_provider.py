@@ -448,11 +448,21 @@ def _llm_call(prompt: str, deadline: float | None = None,
     whose call then returns None/_DEFERRED without a note is uncounted
     (the row re-runs)."""
     if provider is not None:
+        _CALL_NOTES.last_answered_reservation = None
         if deadline is not None and deadline - time.monotonic() < (need_s or 0):
             _CALL_NOTES.defer_reason = "deadline"
             return _DEFERRED
+        before_answered = len(getattr(provider, "answered_reservations", ()))
         response = provider(prompt, deadline=deadline, max_tokens=max_tokens,
                             need_s=need_s, kind=kind)
+        answered_now = getattr(provider, "answered_reservations", ())
+        last_answered = (dict(answered_now[-1])
+                         if (len(answered_now) > before_answered or (
+                             answered_now and isinstance(response, dict)
+                             and response.get("reused_response") is True))
+                         and isinstance(answered_now[-1], dict)
+                         else None)
+        _CALL_NOTES.last_answered_reservation = last_answered
         _integrity_note(response, kind)
         if isinstance(provider, cloud_inference.CloudInferenceUnit) and isinstance(response, dict) and isinstance(response.get("text"), str):
             _CALL_NOTES.cloud_response = (provider, prompt, response["text"], response.get("finish_reason"))
@@ -460,10 +470,14 @@ def _llm_call(prompt: str, deadline: float | None = None,
         if acceptance == "length_stop":
             return None
         if acceptance is not None:
-            raise cloud_inference.CloudFallback("cloud_incomplete_response")
+            err = cloud_inference.CloudFallback("cloud_incomplete_response")
+            err.failed_reservations = [last_answered] if isinstance(last_answered, dict) else []
+            raise err
         answer = json_object(response.get("text"))
         if answer is None:
-            raise cloud_inference.CloudFallback("cloud_invalid_response")
+            err = cloud_inference.CloudFallback("cloud_invalid_response")
+            err.failed_reservations = [last_answered] if isinstance(last_answered, dict) else []
+            raise err
         if isinstance(provider, cloud_inference.CloudInferenceUnit):
             selection = getattr(provider, "selection", None)
             _CALL_NOTES.provider_response = (selection.get("provider") if selection is not None

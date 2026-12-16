@@ -166,9 +166,8 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   const foot = el("details", null, "check-help", el("summary", "判定の範囲と目安"),
     el("p", `訪問の重なりは1件${data.overlap_minutes}分で見ます。同じ巡回の訪問はまとめて1件と数えます。時刻未定の予定は、担当や曜日の確認にも表示されることがあります。`),
     el("p", "「期間内に訪問予定なし」は、利用中で予定状態の訪問も、期間に重なる繰り返し予定もない患者です。実施と中止だけの患者も含みます。"));
-  if (hc.meta.modules?.some(module => module.name === "pharmacy")) {
-    foot.append(el("p", "薬局の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。週は月曜日から数えます。"));
-  }
+  const pharmacy = hc.meta.modules?.find(module => module.name === "pharmacy");
+  if (pharmacy) foot.append(el("p", `${pharmacy.label}の回数と間隔は、期間内の予定・実施と期間初日の登録内容に基づく目安です。週は月曜日から数えます。`));
   target.replaceChildren(nav, toolbar, count, message, list, more, foot);
   paint();
   if (receipt) {

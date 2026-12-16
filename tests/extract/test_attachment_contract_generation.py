@@ -103,7 +103,7 @@ REVIEWED = {
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     'extract_evidence_checks': 'be01bb9ca3054380fa511c23e9e883bfc8adda7d9720a675afb17b49f1afa6e3',
     'extract_field_validator': '9bab54c69bd6edfbc469b7ee0f12b77afbc8d9b98fba38effd058778c96c7d0b',
-    'extract_llm_engine': '8cc8b9348daba2c505df43bb4f851a7947bca4b13051adeacf6ef213c66608df',
+    'extract_llm_engine': '1f0e0927ac549fe8b6571a55f0efb70e05b102d5bdd3cf90f0e4d02af8244bb6',
     'extract_llm_prompts': '3c0b8aadf85c962e5b3250aa1d39fe9ba4992b632a76da5d37eabe31aee4dae1',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': '0c9495f6d18352af596fad6125690dccf48b3faa1af1e03ca6e9885feeeee6c9',
@@ -132,7 +132,7 @@ PINNED = {
     # Reject malformed wire responses before extraction. Valid requests and stored outputs are unchanged.
     ('local_llm', 'chat'): '1ecbd3d884f48436ae9e7812701c279875857ad94d1cc2839a9481063695db35',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
-    ('extract_llm_provider', '_llm_call'): '4a8c6bfea0487a80811108dd4b68450060cc337efdcc26684bda9f177117d5bb',
+    ('extract_llm_provider', '_llm_call'): '1231cd7d809cf8d8e947acd01e3340785929f3ef5f338abe5b0f275fd12172fa',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
     ('mcs_util', 'json_object'): '4adb5c167830fc880e6258eee24718160cfad87c9f9177148ac3765a15700a0e',
     ('mcs_util', '_model_object'): 'ee49abb5ac0f9c3ed58bbbee3e068b503c3a77b93861744a8bf35c2dd2719c81',

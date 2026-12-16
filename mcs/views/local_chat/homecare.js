@@ -5,6 +5,10 @@ const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: 
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
+// Enter in a select chooses from that control; it must not accidentally submit the long form around it.
+document.addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target instanceof HTMLSelectElement && event.target.form) event.preventDefault();
+});
 const CONTACTS = {patient: "本人", keyperson: "キーパーソン", facility: "施設", other: "その他"};
 const KEYPERSON_ROLES = {urgent: "急ぎの連絡先", medication: "薬の受け取り・管理", payment: "支払い", cohabiting: "同居", contract: "契約や同意の相手"};
 const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], ["phone", "電話", "tel"],
@@ -19,7 +23,7 @@ const PATIENT_GROUPS = [
     ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]],
   ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
-const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
+const HC_ERRORS = {version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
@@ -59,10 +63,13 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
-async function hcPost(op, body, {quiet = false} = {}) {
+async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   const upload = op === "file.upload";
   const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, {binary: upload});
-  if (unknown || (upload && ok && (!data.ok || !data.record?.file_id))) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
+  if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
+    throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
+      {code: "outcome_unknown", fields: []});
+  }
   if (!ok) {
     if (upload && status === 413) data.error = "file_too_large";
     const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");
@@ -1036,6 +1043,70 @@ function registerIndex(groups) {
   toggle.append(el("span", `${size}項目`, "ledger-size"), icon("chevron"));
   return page;
 }
+// Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
+function patientFields(row) {
+  if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
+  const values = {};
+  for (const [key, , type, options] of PATIENT_FORM) {
+    const value = row[key] === null && key === "birth_date" ? "" : row[key];
+    if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
+    values[key] = value.replace(/\r\n?/g, "\n");
+  }
+  return values;
+}
+
+function patientDifferences(before, saved, draft) {
+  const node = el("div", null, "patient-differences"), values = {...saved}, choices = [];
+  for (const [key, label, type, options] of PATIENT_FORM) {
+    if (draft[key] === saved[key]) continue;
+    const show = value => !value ? "（空欄）" : type === "select" ? options[value] : value;
+    const local = draft[key] !== before[key], remote = saved[key] !== before[key];
+    const item = el("fieldset", null, "patient-difference", el("legend", label.replace(/（必須）$/, "")));
+    if (local && remote) {
+      item.firstChild.textContent += "（選択必須）";
+      // A change on both devices has no default. Selecting a label chooses the whole value, including a deletion.
+      const group = el("div", null, "difference-choices");
+      for (const [source, title, value] of [["saved", "保存済み", saved[key]], ["draft", "この画面の入力", draft[key]]]) {
+        const radio = el("input", null, "", {type: "radio", name: `compare-${key}`, value: source, required: true});
+        choices.push({key, radio, value});
+        group.append(el("label", null, "", radio, el("span", null, "", el("strong", title), el("span", show(value)))));
+      }
+      item.append(group);
+    } else {
+      if (local) values[key] = draft[key];
+      item.append(el("strong", local ? "入力を残す" : "保存済みの内容に更新"), el("span", show(values[key])));
+    }
+    node.append(item);
+  }
+  return {node, values, choices};
+}
+
+async function compareBasicInfo(record, draft, active) {
+  const id = record.patient_id, before = patientFields(record);
+  if (!active() || !scopeAllowsPatient(id)) return null;
+  const {patient} = await api("hc/patient", {patient: id});
+  if (!active() || !scopeAllowsPatient(id)) return null;
+  const saved = patient && patientFields(patient);
+  if (!before || !saved || patient.patient_id !== id || !Number.isSafeInteger(patient.version)
+      || patient.version < record.version || (patient.version === record.version && JSON.stringify(before) !== JSON.stringify(saved))) {
+    throw new Error("invalid patient version");
+  }
+  const {node, values, choices} = patientDifferences(before, saved, draft);
+  const changed = node.children.length > 0;
+  const description = changed ? (choices.length ? `両方で変更した${choices.length / 2}項目は、使う内容を選んでください。` : "") +
+    "入力欄に反映したあと、「保存」を押すまで記録は変わりません。" :
+    "基本情報は最新の記録と同じです。もう一度保存する必要はありません。";
+  const accepted = await reviewAction({title: changed ? "基本情報の違いを確認" : "保存済みの内容と一致しました",
+    fields: [patientRef(record)], description, controls: changed ? [node] : [], accept: changed ? "入力欄に反映" : "確認しました",
+    collect: () => {
+      if (choices.some(({radio}) => !radio.validity.valid)) return null;
+      for (const {key, radio, value} of choices) if (radio.checked) values[key] = value;
+      return true;
+    }});
+  if (!accepted || !active() || !scopeAllowsPatient(id)) return null;
+  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
+}
+
 function registerView(patientId, data, current) {
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
@@ -1047,7 +1118,8 @@ function registerView(patientId, data, current) {
       if (first) requiredField(first, saved.preferred_contact === "keyperson");
       patientHeading(saved, "edit", data.mcs.project_id);
     }
-  }, {groups: PATIENT_GROUPS})], {wide: true});
+  }, {groups: PATIENT_GROUPS, compare: (record, draft, active) =>
+    compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
   const organizations = organizationSection(data.patient, current);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
@@ -1687,12 +1759,62 @@ async function showLinkReview() {
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
+function unlinkedPatientsCard() {
+  const body = el("div");
+  const box = card("MCSへの参加を確かめる患者", [body]);
+  body.append(el("p", "読込中…", "empty"));
+  const addRows = (rows, sectionTitle, emptyText, rowFor) => {
+    const section = el("section", null, "hc-participation-section");
+    section.append(el("h3", sectionTitle));
+    if (!rows.length) {
+      section.append(el("p", emptyText, "empty"));
+      return section;
+    }
+    const list = el("div", null, "hc-card-list");
+    for (const patient of rows.slice(0, 10)) list.append(rowFor(patient));
+    section.append(list);
+    if (rows.length > 10) {
+      // The patient list does not show this judgement, so the rest stay reachable here.
+      const more = el("details", null, "hc-details");
+      more.append(el("summary", `ほか ${rows.length - 10} 件を表示`));
+      const rest = el("div", null, "hc-card-list");
+      for (const patient of rows.slice(10)) rest.append(rowFor(patient));
+      more.append(rest);
+      section.append(more);
+    }
+    return section;
+  };
+  // The card is secondary: a failed read stays inside it and never blocks the patient list below.
+  Promise.resolve().then(() => api("hc/participation", {})).then(data => {
+    body.replaceChildren();
+    body.append(addRows(scopedRows(data.unlinked || [], "patient"), "MCS 未参加", "MCS と対応付いていない患者はいません。", patient => {
+      const visit = patient.next_visit;
+      return itemRow({...patient, patient_name: patient.name}, {
+        badges: [chip("MCS なし", "warn")],
+        reason: "MCS のグループとの紐づけがありません",
+        meta: [patient.kana || "", visit ? `次の訪問 ${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}` : ""].filter(Boolean).join(" · "),
+        onOpen: () => openPatient(patient.patient_id)
+      });
+    }));
+    body.append(addRows(scopedRows(data.narrow || [], "patient"), "投稿が偏っている", "投稿が1職種だけの患者はいません。", patient => itemRow({...patient, patient_name: patient.name}, {
+      badges: [chip("要確認", "warn")],
+      reason: `直近${data.window_days || 30}日の投稿の記録は${patient.profession}のみです`,
+      meta: `${patient.kana || ""}${patient.kana ? " · " : ""}${patient.posts}件`,
+      onOpen: () => openPatient(patient.patient_id)
+    })));
+    const counts = data.unmeasured || {};
+    const parts = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"], [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
+      .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
+    if (parts.length) body.append(el("p", `判定できない患者: ${parts.join("・")}。投稿が偏っているとは表示しません。`, "hc-quiet"));
+  }).catch(() => body.replaceChildren(el("p", "MCSへの参加状況を読み込めませんでした。", "state-note")));
+  return box;
+}
 function showDirectory() {
   const host = el("section", null, "directory");
   host.setAttribute("aria-label", "患者一覧");
   $("directory-actions").replaceChildren(...directoryActions());
   shell.heading(hc.patientView === "unified" ? "患者" : "患者台帳", "氏名とIDを確かめて選択してください");
-  hcMain(host);
+  hcMain(unlinkedPatientsCard(), host);
   shell.placePatients(host);
 }
 // Only the mark the reader selected may open a post. Some marks represent a
@@ -1854,7 +1976,7 @@ async function showPatientsScreen(options = {}) {
   if (options.newPatient) return showHcPatient(null);
   if (options.section === "links") return showLinkReview();
   const wanted = options.patient ?? hc.patient;
-  if (wanted != null) return showHcPatient(wanted);
+  if (wanted != null) return showHcPatient(wanted, options.tab, options.section);
   showDirectory();
 }
 function setScreen(key, options = {}) {
