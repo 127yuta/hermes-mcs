@@ -52,7 +52,9 @@
   --radius-sm: 7px;
   --side-w: min(31vw, clamp(17rem, 22vw, 21rem));
   --head-h: 50px;
-  --patient-heading: var(--head-h);
+  --name-height: var(--head-h);
+  --patient-tabs-prefix: 0px;
+  --patient-heading: var(--name-height);
   --aside-w: min(30vw, clamp(19rem, 25vw, 25rem));
   --bar-h: max(58px, calc(20px + 2.25rem));
   --mobile-nav-height: calc(var(--bar-h) + env(safe-area-inset-bottom));
@@ -161,7 +163,12 @@ button.chip:hover { filter: brightness(.96); }
 .kv > div { display: contents; }
 .kv dt { font-size: var(--fs-xs); color: var(--muted); padding-top: 2px; }
 .kv dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.action-review { --review-space: calc(100dvh - 32px); width: min(35rem, calc(100% - 24px)); max-height: var(--review-space); max-width: none; overflow: auto; overscroll-behavior: contain; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--bg); }
+.action-review {
+  --review-space: calc(100dvh - 32px);
+  width: min(35rem, calc(100% - 24px)); max-width: none; max-height: var(--review-space);
+  overflow: auto; overscroll-behavior: contain; padding: 0;
+  border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--bg);
+}
 .action-review::backdrop { background: rgb(8 34 47 / 56%); }
 /* Leave space for a field and its focus ring. On very short screens the actions scroll with the dialog. */
 .action-review form { display: grid; grid-template-rows: minmax(max(58px, 2rem + 12px), 1fr) auto; gap: 14px; max-height: calc(var(--review-space) - 2px); padding: clamp(16px, 4vw, 24px); overflow-wrap: anywhere; }
