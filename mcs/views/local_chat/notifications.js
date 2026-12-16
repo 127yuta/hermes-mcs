@@ -611,11 +611,15 @@ function bindActivityWatchers() {
   });
 }
 
-function applyPollSummary(actor, data) {
+function applyPollSummary(actor, data, {preserveDeliveryCursor = false} = {}) {
   notifState.actor = actor;
   notifState.initialized = true;
-  notifState.latestId = Number(data.latest_id || 0);
-  notifState.listLatestId = Math.max(notifState.listLatestId, notifState.latestId);
+  const reportedLatest = Number(data.latest_id || 0);
+  if (!preserveDeliveryCursor) {
+    notifState.latestId = reportedLatest;
+    notifState.lastSyncedAt = Date.now();
+  }
+  notifState.listLatestId = Math.max(notifState.listLatestId, reportedLatest);
   notifState.unreadTotal = Number(data.unread_total || 0);
   notifState.unreadUrgent = Number(data.unread_urgent || 0);
   notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -624,7 +628,6 @@ function applyPollSummary(actor, data) {
   notifState.onDuty = Boolean(data.on_duty);
   notifState.quietActive = Boolean(data.quiet_active);
   notifState.browserNotify = Boolean(data.browser_notify);
-  notifState.lastSyncedAt = Date.now();
   updateBellBadge();
 }
 
@@ -682,6 +685,7 @@ async function pollNotifications({force = false} = {}) {
         kind: "poll-sync",
         actor,
         ts: notifState.lastSyncedAt,
+        isInitial: !wasInit,
         hasNewAlerts: alertItems.length > 0,
         summary: {
           latest_id: notifState.latestId,
@@ -794,6 +798,16 @@ function startNotificationCenter() {
           const prevLatest = notifState.latestId;
           const wasInitialized = notifState.initialized;
           const nextLatest = Number(data.summary.latest_id || 0);
+          if (Boolean(data.isInitial) && wasInitialized) {
+            // Another newly opened tab performed an initial baseline poll without delivering backlog alerts;
+            // keep this tab's delivery cursor intact and immediately deliver any unseen items past prevLatest.
+            applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
+            if (nextLatest > prevLatest) {
+              notifState.pollEtag = "";
+              pollNotifications({force: true});
+            }
+            return;
+          }
           applyPollSummary(hc.actor, data.summary);
           if (Boolean(data.hasNewAlerts) || (wasInitialized && nextLatest > prevLatest)) {
             if (!document.hidden) {

@@ -5657,6 +5657,41 @@ async function checkTenantCollabAndNotifications() {
     assert.match(content(pWidget), /この患者に紐づく未完了のタスクやテナント内連絡はありません/);
     run("hc.actor = 1");
 
+    // An initial-load poll-sync from a newly opened sibling tab (`isInitial: true`) must NOT advance
+    // an already-initialized tab's delivery cursor, and instead triggers delivery from the existing cursor.
+    const prevBC2 = sandbox.BroadcastChannel;
+    let forcedAfterId = null;
+    try {
+      sandbox.BroadcastChannel = class {
+        constructor(name) { this.name = name; this.onmessage = null; }
+        postMessage() {}
+      };
+      sandbox.api = async (kind, params) => {
+        if (kind === "hc/notifications.poll") {
+          forcedAfterId = Number(params.after_id);
+          return {
+            latest_id: 75, unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+            new_items: forcedAfterId === 70
+              ? [{notification_id: 75, category: "mention", severity: "urgent", title: "新タブ起動中に届いた緊急通知"}]
+              : [],
+          };
+        }
+        return {items: []};
+      };
+      run("notifState.channel = null; notifState.initialized = true; notifState.actor = 1; notifState.latestId = 70; startNotificationCenter();");
+      await new Promise(r => setImmediate(r));
+      // Reset cursor back to 70 after startNotificationCenter's own initial force-poll, then simulate sibling's initial broadcast
+      run("notifState.latestId = 70;");
+      forcedAfterId = null;
+      run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, isInitial: true, hasNewAlerts: false, summary: {latest_id: 75, unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0}}})');
+      await new Promise(r => setImmediate(r));
+      assert.equal(forcedAfterId, 70, "initialized tab keeps cursor 70 and delivers unseen notification 75");
+      assert.equal(run("notifState.latestId"), 75);
+    } finally {
+      sandbox.BroadcastChannel = prevBC2;
+      run("notifState.channel = null;");
+    }
+
     // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
     await run('setScreen("collab", {section: "messages"})');
     await new Promise(r => setImmediate(r));
