@@ -29,6 +29,7 @@ import access_log
 import local_chat_homecare as hc
 import local_chat_assets
 from local_chat_assets import ASSETS, FILES
+import local_chat_notifications
 import local_chat_files
 import local_chat_requests
 import local_chat_closing
@@ -80,7 +81,9 @@ REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/closing.preview": local_chat_closing.preview,
                "api/ops/closing.confirm": local_chat_closing.confirm,
                "api/ops/external.preview": local_chat_requests.external_preview,
-               "api/ops/external.confirm": local_chat_requests.confirm}
+               "api/ops/external.confirm": local_chat_requests.confirm,
+               "api/ops/notification-retire.preview": local_chat_notifications.preview,
+               "api/ops/notification-retire.confirm": local_chat_notifications.confirm}
 _NO_BODY = object()
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
@@ -320,7 +323,8 @@ class DenialRecords:
 
 class ChatServer(ThreadingHTTPServer):
     """A loopback capability URL or a resident workspace. Both resident transports share staff sessions,
-    access logging and the same read-only route restrictions."""
+    access logging and the same read-only route restrictions. A login-restricted (personal) workspace is
+    read-only unless direct TLS verifies every connection's Tailscale account itself."""
 
     # One page load can open a socket for each stylesheet, script and initial API read
     # at once. The small default listen backlog can reject part of that burst on macOS.
@@ -333,8 +337,8 @@ class ChatServer(ThreadingHTTPServer):
         if read_only and (not resident or any(v is not None for v in
                                              (route_settings, cmd_int, command_inbox, live_ledger))):
             raise ValueError("read-only mode needs a resident workspace without write or route settings")
-        if viewer_login is not None and (not read_only or not viewer_login.strip()):
-            raise ValueError("a restricted login needs a read-only workspace and a nonempty login")
+        if viewer_login is not None and (not (read_only or https_identity) or not viewer_login.strip()):
+            raise ValueError("a restricted login needs a read-only workspace or direct TLS, and a nonempty login")
         if https_identity is not None and (not viewer_login or not https_identity or port):
             raise ValueError("direct TLS requires a pinned personal viewer and a fixed port")
         self.https_identity = https_identity
@@ -547,10 +551,11 @@ class ChatHandler(BaseHTTPRequestHandler):
         if resident:
             # In direct HTTPS mode the private Unix socket can only answer this owner-local probe.
             if not self.verified_login and (route == SERVE_PROBE_PATH or route.startswith(SERVE_PROBE_PATH + "/")):
-                mode = "personal" if getattr(self.server, "viewer_login", None) else "staff"
-                if identity:
-                    mode = "personal-https"
-                matches = getattr(self.server, "read_only", False) and route == f"{SERVE_PROBE_PATH}/{mode}"
+                # The setup's expectation of this workspace: personal over direct TLS (with writes), personal
+                # through Serve (read-only) or the read-only staff viewer. The writable staff workspace has none.
+                mode = ("personal-https" if identity else "personal" if getattr(self.server, "viewer_login", None)
+                        else "staff" if getattr(self.server, "read_only", False) else None)
+                matches = mode is not None and route == f"{SERVE_PROBE_PATH}/{mode}"
                 self._send(403, UNREGISTERED if route == SERVE_PROBE_PATH or matches else b"")
                 return None
             if not self.serve_peer and not self.verified_login:
@@ -577,10 +582,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             # login by itself — even one belonging to staff — never opens anything.
             if self.user is None and route not in UNAUTHENTICATED_ROUTES:
                 self._denied(self.login, "session_required")
-                # A browser opening the bookmark can enroll even after its cookie expired.
-                # Keep the non-HTML response and the owner-local readiness probe compatible.
+                # The fixed URL of a viewer or personal workspace carries no code, and a browser opening the
+                # bookmark can enroll even after its cookie expired: both open the code entry. Keep the
+                # non-HTML response and the owner-local readiness probe compatible.
                 wants_html = "text/html" in self.headers.get("Accept", "").lower()
-                if not write and not route and (getattr(self.server, "read_only", False) or wants_html):
+                if not write and not route and (getattr(self.server, "read_only", False)
+                                                or restricted is not None or wants_html):
                     self._send(403, ENROLL_PAGE, "text/html; charset=utf-8")
                 else:
                     self._send(403, UNREGISTERED, "text/plain; charset=utf-8", (("X-MCS-Session", "required"),))
@@ -624,6 +631,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":
             local_chat_requests.receipt(self, query)
+        elif route == "api/ops/notification-holds":
+            local_chat_notifications.holds(self, query)
         elif route == "api/ops/round.marks":
             local_chat_rounds.marks(self, query)
         elif route == "api/ops/closing.history":
@@ -821,14 +830,17 @@ def resident_argv(cfg, root):
             "--homecare-db", str(homecare_store.default_path(root)),
             "--socket", str(resident_socket_path(root)), "--tailnet-host", remote["tailnet_host"],
             "--access-log-dir", str(Path(root) / "data")]
-    if remote.get("viewer"):
+    viewer = remote.get("viewer")
+    # Direct TLS checks each connection's account against the pinned owner, so the owner's own devices may
+    # edit; a personal workspace through Serve trusts a forwarded login and stays read-only.
+    if viewer and not (viewer == "personal" and remote.get("https_identity")):
         argv.append("--read-only")
-        if remote["viewer"] == "personal":
-            argv.append("--my-devices")
     else:
         argv += ["--cmd-int", str(Path(root) / "data" / "cmd_int"),
                  "--command-inbox", str(Path(root) / "data" / "cmd"),
                  "--live-ledger", str(Path(root) / "data" / "ledger.db")]
+    if viewer == "personal":
+        argv.append("--my-devices")
     for module in homecare_catalog.configured(cfg):
         argv += ["--homecare-module", module]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
@@ -873,7 +885,8 @@ def main(argv=None):
     parser.add_argument("--read-only", action="store_true",
                         help="職員の認証とサインアウトだけを許可し、公開済みのMCS情報を閲覧専用で開きます")
     parser.add_argument("--my-devices", action="store_true",
-                        help="閲覧専用の画面を、このMacと同じTailscaleアカウントの端末に限ります")
+                        help="画面をこのMacと同じTailscaleアカウントの端末に限ります。"
+                             "個人用HTTPS（--resident）以外では --read-only が必要です")
     parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
                         help="Occupation module to enable with --homecare-db; repeatable. Overrides "
                              "homecare.modules in config.json (default: that list)")
@@ -902,12 +915,12 @@ def main(argv=None):
         parser.error("--read-only needs --tailnet-host and cannot use command, live ledger or route options")
     viewer_login = None
     if args.my_devices:
-        if not args.read_only:
-            parser.error("--my-devices needs --read-only")
+        if not args.read_only and not https_identity:
+            parser.error("--my-devices needs --read-only unless the resident workspace uses direct HTTPS")
         from remote_access_setup import device_login
         viewer_login = device_login(args.tailnet_host)
         if viewer_login is None:
-            parser.exit(2, "このMacのTailscaleアカウントを確認できません。閲覧画面は起動していません。\n")
+            parser.exit(2, "このMacのTailscaleアカウントを確認できません。画面は起動していません。\n")
     if args.tailnet_host and (not args.homecare_db or args.socket is None
                               or not TAILNET_HOST.match(args.tailnet_host) or not args.access_log_dir):
         parser.error("--tailnet-host needs --homecare-db, --socket, a *.ts.net name and --access-log-dir")

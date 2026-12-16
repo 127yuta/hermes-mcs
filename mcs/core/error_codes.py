@@ -171,6 +171,9 @@ KNOWN_ERROR_CODES = frozenset({
     "witness_missing", "witness_reason", "witness_started_unknown", "witness_version", "retirable_bounds_invalid",
     "local_llm_format_unprobed", "ops_aggregation_transaction_active", "patient_context_chunk_proof_invalid", "local_judge_model_invalid", "local_judge_attempts_invalid",
     "item_not_found", "unsupported_target", "bad_gate_order",
+    "prompt_examples_split", "prompt_example_ids", "invalid_address", "not_tailnet",
+    "certificate_unavailable", "unavailable_personal_https", "invalid_tunnel", "tunnel_unavailable",
+    "staff_id", "worker_start_unverified",
 })
 
 

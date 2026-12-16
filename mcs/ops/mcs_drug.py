@@ -33,14 +33,28 @@ STATUS_LABELS = {"resolved": "単一候補", "ambiguous": "複数候補", "gener
                  "unresolved": "候補なし"}
 
 
+def _limit_message(floor: int) -> str:
+    return f"limit は{floor}〜200の整数です"
+
+
 def _limit(value: str, floor: int = 0) -> int:
     try:
         number = int(value)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"limit は{floor}〜200の整数です") from None
+        raise argparse.ArgumentTypeError(_limit_message(floor)) from None
     if not floor <= number <= 200:
-        raise argparse.ArgumentTypeError(f"limit は{floor}〜200の整数です")
+        raise argparse.ArgumentTypeError(_limit_message(floor))
     return number
+
+
+class _DrugArgumentParser(JapaneseArgumentParser):
+    """Name the --limit range: the message is fixed text, never the value the user typed."""
+
+    def error(self, message):
+        for floor in (0, 1):
+            if message == "argument --limit: " + _limit_message(floor):
+                self.guidance_error(f"--limit の値を確認してください。\n{_limit_message(floor)}。")
+        super().error(message)
 
 
 def _listing_limit(value: str) -> int:
@@ -428,7 +442,7 @@ def _drug_info(args) -> int:
 
 
 def main(argv=None) -> int:
-    parser = JapaneseArgumentParser(
+    parser = _DrugArgumentParser(
         prog="mcs drug", usage="mcs drug 操作 [オプション]",
         description="医薬品の辞書、薬剤に関する記録、公開情報を調べます。\n"
                     "辞書の状態は mcs drug status で確認できます。\n"

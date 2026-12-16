@@ -15,7 +15,7 @@ function visitsOverview(visits) {
     [hc.meta?.visit_kinds?.[kind] || "訪問の種類を確認できません", observedCount(n)]);
   const sample = Number.isInteger(month.done) && Number.isInteger(month.cancelled) ? month.done + month.cancelled : null;
   const rate = sample === 0 ? "対象なし" : sample > 0 && Number.isFinite(month.cancel_share)
-    ? Math.round(month.cancel_share * 1000) / 10 + "%" : "未取得";
+    ? Math.round(month.cancel_share * 1000) / 10 + "%" : acquisitionLabel("not_fetched");
   const overview = el("details", null, "stats-extra", el("summary", "今月の実施と中止の内訳"),
     kv([...kinds, ["実施のうち緊急", observedCount(month.emergency_done)], ["中止の割合", rate]]),
     el("p", "中止の割合は、実施と中止を合わせた件数をもとに計算します。", "hc-quiet"));
@@ -269,7 +269,7 @@ function periodReport(current) {
       if (!rows.length) output.append(el("p", "選択できる項目がありません。対象を変更してください。", "hc-quiet"));
     } catch (error) {
       if (current() && token === options) {
-        value.replaceChildren(el("option", "未取得", "", {value: ""}));
+        value.replaceChildren(el("option", acquisitionLabel("not_fetched"), "", {value: ""}));
         output.replaceChildren(readProblem("集計対象を取得できませんでした。", error, changeFilter));
       }
     }
