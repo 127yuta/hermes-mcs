@@ -14,6 +14,7 @@ import cloud_inference
 import cloud_policy as policy
 import cloud_usage_record
 import external_transfer
+from llm_retry import CLOUD_MAX_ATTEMPTS
 from semantic_cloud_testkit import cloud as cloud, rows
 
 
@@ -62,6 +63,14 @@ def priced(cloud, monkeypatch):
 
     monkeypatch.setattr(anthropic_client.AnthropicClient, "request", request)
     return cloud
+
+
+@pytest.fixture
+def retry_waits(monkeypatch):
+    waits = []
+    monkeypatch.setattr(cloud_client, "time",
+                        SimpleNamespace(monotonic=time.monotonic, sleep=waits.append))
+    return waits
 
 
 def test_a_new_unit_has_no_refusal(priced):
@@ -113,12 +122,13 @@ def test_checkpoint_refusal_is_a_pre_send_refusal(priced):
 
 @pytest.mark.parametrize("status,code", [(503, "http_5xx"), (500, "http_5xx"), (529, "http_529"),
                                          (401, "http_4xx"), (402, "http_4xx"), (404, "http_4xx")])
-def test_an_http_failure_after_sending_is_an_after_send_refusal(priced, monkeypatch, status, code):
+def test_an_http_failure_after_sending_is_an_after_send_refusal(priced, monkeypatch, retry_waits, status, code):
     ledger, cfg, _, _ = priced
     monkeypatch.setattr(anthropic_client.AnthropicClient, "request", _reply(status))
     unit = _unit(ledger, cfg)
     _refused(unit, cloud_inference.CloudFallback, "cloud_unit_failed")
     assert unit.refusal == ("after_send", code)
+    assert len(retry_waits) == (CLOUD_MAX_ATTEMPTS - 1 if status >= 500 else 0)
 
 
 def test_a_rate_limit_after_its_attempts_is_an_after_send_refusal(priced, monkeypatch):
@@ -131,7 +141,7 @@ def test_a_rate_limit_after_its_attempts_is_an_after_send_refusal(priced, monkey
 
 @pytest.mark.parametrize("error,code", [(OSError("synthetic"), "transport"),
                                         (TimeoutError("synthetic"), "timeout")])
-def test_an_unknown_transport_outcome_is_an_after_send_refusal(priced, monkeypatch, error, code):
+def test_an_unknown_transport_outcome_is_an_after_send_refusal(priced, monkeypatch, retry_waits, error, code):
     ledger, cfg, _, _ = priced
 
     def request(self, method, body, timeout, **kwargs):
@@ -141,6 +151,7 @@ def test_an_unknown_transport_outcome_is_an_after_send_refusal(priced, monkeypat
     unit = _unit(ledger, cfg)
     _refused(unit, cloud_inference.CloudFallback, "cloud_unit_failed")
     assert unit.refusal == ("after_send", code)
+    assert len(retry_waits) == CLOUD_MAX_ATTEMPTS - 1
 
 
 def test_a_raw_response_past_its_bound_is_an_after_send_refusal(priced, monkeypatch):

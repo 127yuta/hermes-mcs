@@ -25,9 +25,9 @@ CREDIT_400 = (400, {}, json.dumps({'type': 'error', 'error': {
     'message': anthropic_errors.CREDIT_BALANCE_400_PREFIX + ' (synthetic).'}}).encode())
 
 
-def _chat(led, cfg, job, local_fallback):
+def _chat(led, cfg, job, local_fallback, *, dispatch=direct):
     with transport.inference_targets('synthetic-gen'):
-        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, dispatch,
                                          local_fallback=local_fallback) as chat:
             transport.set_inference_target(2)
             return chat(PROMPT)
@@ -120,7 +120,7 @@ SERVER_500 = (500, {}, json.dumps({'type': 'error', 'error': {'type': 'api_error
 
 
 def _stopped_after(led, cfg, job, monkeypatch, response):
-    """The member's one cloud send got ``response``; the provider's payment stop latched afterwards."""
+    """The member's cloud sends got ``response``; the provider's payment stop latched afterwards."""
     _member_targets(led, job)
     calls = []
 
@@ -128,10 +128,14 @@ def _stopped_after(led, cfg, job, monkeypatch, response):
         calls.append(body)
         return response
 
+    def dispatch(call, *args, **kwargs):
+        if call is not time.sleep:
+            return direct(call, *args, **kwargs)
+
     monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', request)
     try:
         with legacy_cloud_routes():
-            _chat(led, cfg, job, None)
+            _chat(led, cfg, job, None, dispatch=dispatch)
     except Exception:   # the outcome is reported by the rows below
         pass
     assert calls and rows(led, 'cloud_usage_result')

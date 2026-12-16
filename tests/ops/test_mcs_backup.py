@@ -35,6 +35,19 @@ KEY = bytes(range(32))
 
 
 @pytest.fixture
+def production_kdf():
+    """Pin the real suite's work factor for end-to-end interoperability."""
+    assert backup.ITERATIONS == 600_000
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_kdf(request, monkeypatch):
+    """Keep real OpenSSL and MACs, but use a low work factor for non-format tests."""
+    if "production_kdf" not in request.fixturenames:
+        monkeypatch.setattr(backup, "ITERATIONS", 1_000)
+
+
+@pytest.fixture
 def world(tmp_path, monkeypatch):
     monkeypatch.setattr(backup.time, "time", lambda: NOW)
     source_dir = tmp_path / "source"
@@ -223,6 +236,7 @@ def test_cloud_periodic_drill_receipt_decrypts_and_places_members(world, tmp_pat
         server.server_close()
 
 
+@pytest.mark.usefixtures("production_kdf")
 def test_round_trip_drill_preserves_db_and_holds_delivery(world):
     snapshot, source, attachment, policy = world
     source_hash = backup.file_sha256(source)
@@ -324,6 +338,7 @@ def test_tampering_is_rejected_before_decryption(world, monkeypatch, change):
     assert list(Path(world[3].scratch_dir).iterdir()) == []
 
 
+@pytest.mark.usefixtures("production_kdf")
 def test_wrong_key_fails_real_authentication_before_decryption(world, monkeypatch):
     receipt = _create(world)
 
@@ -1025,7 +1040,7 @@ def _re_mac_bundle(path: Path, manifest: dict, ciphertext: bytes) -> None:
     payload = backup.MAGIC + len(header).to_bytes(4, "big") + header + ciphertext
     mac_key = hashlib.pbkdf2_hmac(
         "sha256", KEY, b"MCS backup MAC v1\0" + bytes.fromhex(manifest["mac_salt"]),
-        600000, dklen=32)
+        backup.ITERATIONS, dklen=32)
     path.write_bytes(payload + hmac.digest(mac_key, payload, "sha256"))
 
 
@@ -1134,6 +1149,7 @@ def test_invalid_static_source_fails_before_encryption(world, invalid):
     path for path in ("/usr/bin/openssl", "/opt/homebrew/bin/openssl")
     if Path(path).exists()
 ])
+@pytest.mark.usefixtures("production_kdf")
 def test_standard_openssl_interoperability(world, tmp_path, monkeypatch, executable):
     receipt = _create(world)
     manifest, encrypted = _parts(receipt["bundle"])
@@ -1176,6 +1192,7 @@ def test_standard_openssl_interoperability(world, tmp_path, monkeypatch, executa
 
 
 @pytest.mark.parametrize("independent", [False, True])
+@pytest.mark.usefixtures("production_kdf")
 def test_cli_explicit_policy_fd_receipt_and_drill(world, tmp_path, independent):
     snapshot, _, _, policy = world
     # Subprocess uses the real clock; make fixture freshness relative to it.

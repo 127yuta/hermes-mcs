@@ -23,6 +23,11 @@ ENV = {key: value for key, value in os.environ.items()
        if key not in ("MCS_CI_SKIP_PERF", "MCS_CI_TEST_SCOPE", "MCS_TEST_SHARDS")}
 
 
+@pytest.fixture(autouse=True)
+def _isolate_docs_scope(monkeypatch):
+    monkeypatch.delenv("MCS_CI_TEST_SCOPE", raising=False)
+
+
 def _load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
