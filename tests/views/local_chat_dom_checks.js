@@ -1986,6 +1986,37 @@ async function checkDayScheduleAndOutput() {
     if (kind === "hc/rounds") throw new Error("rounds unavailable");
     return {days: Array.from({length: 7}, (_, i) => ({date: `2026-06-${16 + i}`, planned: 2, done: 0, cancelled: i === 3 ? 1 : 0}))};
   };
+  // A disabled retry loses focus in browsers. Keep the day open, ignore a
+  // second activation and restore the selected day only if the user waited.
+  const scheduleApi = sandbox.api;
+  for (const move of ["stay", "focus", "scroll"]) {
+    let attempts = 0, finish;
+    sandbox.api = async kind => {
+      if (kind !== "hc/days") return scheduleApi(kind);
+      if (!attempts++) throw new Error("合成の取得失敗");
+      await new Promise(done => {finish = done;});
+      return scheduleApi(kind);
+    };
+    await run('showDay("2026-06-16")');
+    const button = page().querySelector(".day-week-content").querySelector("button");
+    const previous = page().querySelector(".day-prev"), card = page().querySelector(".visit-card");
+    const pending = button.onclick();
+    assert.equal(document.activeElement, button);
+    assert.ok(!button.disabled);
+    assert.equal(button.getAttribute("aria-busy"), "true");
+    assert.equal(button.getAttribute("aria-disabled"), "true");
+    await button.onclick();
+    assert.equal(attempts, 2);
+    if (move === "focus") previous.focus();
+    if (move === "scroll") run("scroller()").scrollTop += 300;
+    finish(); await pending;
+    if (move === "scroll") assert.notEqual(document.activeElement, page().querySelector(".week-selected"));
+    else assert.equal(document.activeElement, move === "focus" ? previous : page().querySelector(".week-selected"));
+    assert.equal(page().querySelector(".visit-card"), card);
+    assert.equal(button.getAttribute("aria-busy"), null);
+    assert.equal(button.getAttribute("aria-disabled"), null);
+  }
+  sandbox.api = scheduleApi;
   await run('showDay("2026-06-16")');
   const text = content(page());
   // Rounds that could not be read are said so, and their visits stay listed one by one.

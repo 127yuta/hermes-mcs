@@ -30,13 +30,18 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   if (target && !target.disabled) target.focus();
   if (focus === "week-day" || (target && target.disabled)) {loading.tabIndex = -1; loading.focus();}
   const readWeek = async () => {
+    // On a retry, the visits below the seven-day strip are already readable.
+    const retry = week.querySelector("button");
+    const reader = retry && trackEarlierPage(scroller(), retry, body);
     const result = await api("hc/days", scopeParams({from})).catch(() => null);
     if (!current()) return;
-    const restore = document.activeElement === loading || week.contains?.(document.activeElement);
+    const reading = reader?.();
+    const restore = !reading && (document.activeElement === loading || week.contains?.(document.activeElement));
     if (!result?.days?.length || restore) toggle.setAttribute("aria-expanded", "true");
     week.replaceChildren(result?.days?.length ? weekStrip(date, result.days, navigate) :
       readProblem("7日分の件数を読み込めませんでした。", null, readWeek));
-    if (restore) (week.querySelector(".week-selected") || week.querySelector("button"))?.focus();
+    if (reading) reading();
+    else if (restore) (week.querySelector(".week-selected") || week.querySelector("button"))?.focus();
   };
   const [schedule, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null),
     api("hc/rounds", {date}).catch(() => null), readWeek()]);

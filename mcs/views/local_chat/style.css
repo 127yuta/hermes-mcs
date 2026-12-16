@@ -124,6 +124,7 @@ select:where(:not([size], [multiple])) { height: max(var(--control), 2.625em); }
 .read-problem p { margin: 2px 0; }
 .read-problem p:first-child { font-weight: 600; }
 .read-problem button { margin-top: 6px; }
+.read-problem button[aria-busy="true"] { cursor: progress; }
 .error { padding: 10px var(--gutter); background: var(--danger-soft); border-left: 4px solid var(--danger); color: var(--danger); font-size: var(--fs-sm); }
 
 /* ---------- Chips ---------- */

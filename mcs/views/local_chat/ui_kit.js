@@ -327,6 +327,24 @@ function itemDetail(item, {title = "詳細", rows = [], evidence = [], actions =
   if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); box.append(tools);}
   return box;
 }
+// A native disabled button loses keyboard focus while the read is in flight.
+// Keep it focusable and reject a second activation until the request finishes.
+function bindReadButton(button, read, current = null) {
+  button.type = "button";
+  button.onclick = async () => {
+    if (button.hidden || button.getAttribute("aria-disabled") === "true" || (current && !current())) return;
+    const label = button.textContent;
+    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("aria-busy", "true");
+    button.textContent = "読み込み中…";
+    button.focus({preventScroll: true});
+    try {await read(label);} finally {
+      if (button.textContent !== label) button.textContent = label;
+      button.removeAttribute("aria-disabled");
+      button.removeAttribute("aria-busy");
+    }
+  };
+}
 // A failed read can be repeated in place. Writes have their own result / unknown-state handling.
 function readProblem(label, error, retry) {
   const notice = el("div", null, "read-problem"), message = el("div");
@@ -336,11 +354,7 @@ function readProblem(label, error, retry) {
   notice.append(message);
   if (retry) {
     const button = el("button", "もう一度読み込む", "text-button");
-    button.type = "button";
-    button.onclick = async () => {
-      button.disabled = true;
-      try {await retry();} finally {button.disabled = false;}
-    };
+    bindReadButton(button, () => retry());
     notice.append(button);
   }
   return notice;

@@ -1038,15 +1038,8 @@ function readerMoved(button) {
 function listContinuation({more, feedback, valid}, read, append, failure, following = null) {
   const request = state.mainRequest, project = state.project;
   const current = () => more.isConnected && (valid ? valid() : request === state.mainRequest && project === state.project);
-  more.type = "button";
-  more.onclick = async () => {
-    if (!current() || more.hidden || more.getAttribute("aria-disabled") === "true") return;
-    const label = more.textContent;
-    more.setAttribute("aria-disabled", "true");
-    more.setAttribute("aria-busy", "true");
-    more.textContent = "読み込み中…";
+  bindReadButton(more, async label => {
     feedback.replaceChildren();
-    more.focus({preventScroll: true});
     more.scrollIntoView({block: "nearest", inline: "nearest"});
     // A result above the sender list can move the scrollbar even when the
     // button hasn't moved on screen. Follow the button only while it stays put.
@@ -1054,7 +1047,7 @@ function listContinuation({more, feedback, valid}, read, append, failure, follow
     const area = scroller(), position = () => more.getBoundingClientRect?.() ?? {top: area.scrollTop, left: 0};
     const start = position();
     const update = render => {
-      if (!current()) {more.textContent = label; return;}
+      if (!current()) return;
       const now = position(), shift = Math.hypot(now.top - start.top, (now.left ?? 0) - (start.left ?? 0));
       const waiting = area === scroller() && shift < 2 && !readerMoved(more);
       // WebKit may leave a visible sender post below the viewport when a
@@ -1079,11 +1072,8 @@ function listContinuation({more, feedback, valid}, read, append, failure, follow
         feedback.replaceChildren(readProblem(failure, error));
         return more;
       });
-    } finally {
-      more.removeAttribute("aria-disabled");
-      more.removeAttribute("aria-busy");
     }
-  };
+  }, current);
 }
 function listEnd(feedback, message) {
   const end = el("p", message, "panel-head");
@@ -1259,8 +1249,9 @@ function replySection({source, project, current, render, selected = null, select
     if (!current() || older.disabled) return;
     older.disabled = true;
     ready?.(false);
+    const trigger = feedback.querySelector("button") || older;
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
-    const reader = cursor ? trackEarlierPage(scrollPanel(), older, list.firstElementChild) : null;
+    const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
       const page = await api("thread", {project, message: source.message_id, cursor});
       if (!current()) return;
