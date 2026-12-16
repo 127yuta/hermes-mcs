@@ -26,6 +26,7 @@ import sqlite3
 import time
 
 import mcs_util
+import chat_destination
 import notify_sender
 import notify_ops_aggregation
 import signal_notices
@@ -67,6 +68,18 @@ def _drop_turned_off_notice(ledger, ev, cfg, res) -> bool:
             return False
         import notify_spool
         disabled = notify_spool.restore_pending(notify_spool.data_root(ledger)) is None
+    elif (ev["kind"] in ("new_messages", "attachment_followup", "semantic_notice", "task_reminder",
+                         "daily_digest", "urgent_notice", "signal")
+          and chat_destination.patient_delivery_off(cfg) and _send_never_began(ev)):
+        # Only untouched, unsealed patient notices can be retired. A card batch owns its delivery
+        # evidence, and a restore or a later writer can still change a previously due row.
+        import notify_spool
+        if notify_spool.restore_pending(notify_spool.data_root(ledger)) is not None:
+            return False
+        if ledger.outbox_suppress_unsealed(ev):
+            res["suppressed"] += 1
+            return True
+        return False
     else:
         disabled = False
     if not disabled:

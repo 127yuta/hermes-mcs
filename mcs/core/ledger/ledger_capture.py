@@ -99,6 +99,9 @@ def message_write_failure_diagnostic(value):
 class LedgerCaptureMixin:
     """Store original capture data while Ledger owns connection and intake transaction lifetime."""
 
+    # Capture freezes the operator's choice before a later setup can enable a chat destination.
+    suppress_arrival_notifications = False
+
     def _save_attachments(self, m, now: float):
         import attachment_ocr
         deleted = m.body_state == "deleted"
@@ -332,6 +335,8 @@ class LedgerCaptureMixin:
         origin = {"source": "history_import"}
         if notify:
             origin = {"source": notify.get("source")}
+            if self.suppress_arrival_notifications:
+                origin["notification_free"] = True
             # Recent arrivals also notify when the server already marks
             # them read. A bounded age and known timestamp keep historical
             # imports from announcing old or undated read context.
@@ -357,9 +362,11 @@ class LedgerCaptureMixin:
                 list(dict.fromkeys(notify_ids + reply_ids)), now, notify_max_age_s)
             if notify_ids:
                 payload = dict(notify, message_ids=notify_ids)
-                origin["event_id"] = self._outbox_insert_once(
+                event_id = self._outbox_insert_once(
                     "new_messages", project_id, payload,
-                    new_messages_key(project_id, notify_ids))
+                    new_messages_key(project_id, notify_ids), suppressed=self.suppress_arrival_notifications)
+                if not self.suppress_arrival_notifications:
+                    origin["event_id"] = event_id
                 self._mark_notified(notify_ids, now)
         if semantic:
             # Every new/changed post is evaluation input, including
@@ -375,7 +382,7 @@ class LedgerCaptureMixin:
             if live_seed:
                 self.semantic_seed_tx(project_id, live_seed, origin,
                                       invalidated_roots=invalidated_roots,
-                                      _eligible_ids=set(notify_ids))
+                                      _eligible_ids=set() if self.suppress_arrival_notifications else set(notify_ids))
 
     def _filter_notify_age(self, ids: list, now: float,
                            max_age_s: float | None) -> list:

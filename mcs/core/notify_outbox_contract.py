@@ -79,7 +79,7 @@ def backfill_intent_keys_tx(db):
 
 
 def insert_intent_once_tx(db, kind, project_id, payload, dedupe_key,
-                          next_try=None, route=None):
+                          next_try=None, route=None, *, suppressed=False):
     """Insert an intent unless its durable identity already exists.
 
     Returns the new or original event id. A different logical intent must use
@@ -95,6 +95,9 @@ def insert_intent_once_tx(db, kind, project_id, payload, dedupe_key,
     if row is not None:
         return row[0]
     event_id = insert_intent_tx(db, kind, project_id, payload, next_try, route)
+    if suppressed:
+        # Only this new, uncommitted intent can be silenced. A replay keeps the original receipt.
+        db.execute("UPDATE notify_outbox SET state='suppressed',next_try=NULL WHERE event_id=?", (event_id,))
     db.execute(
         "INSERT INTO notification_outbox_idempotency(dedupe_key,event_id) VALUES(?,?)",
         (dedupe_key, event_id))
