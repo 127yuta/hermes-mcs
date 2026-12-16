@@ -5646,6 +5646,27 @@ async function checkTenantCollabAndNotifications() {
       "replacing a task card preserves unsent progress comment draft",
     );
 
+    // Typing a second task comment draft while the first comment POST is still in-flight preserves the newer draft
+    let resolveCommentPost = null;
+    sandbox.hcPost = (op) => {
+      if (op === "task.comment") {
+        return new Promise(resolve => { resolveCommentPost = () => resolve({record: {comment_id: 91}}); });
+      }
+      return Promise.resolve({ok: true});
+    };
+    const pendingCommentForm = tCardAfter.querySelector(".collab-reply-form");
+    const pendingCommentTa = pendingCommentForm.querySelector("textarea");
+    pendingCommentTa.value = "送信する1件目のメモ";
+    const submitPromise = pendingCommentForm.onsubmit({preventDefault() {}});
+    pendingCommentTa.value = "送信待ち中に書き始めた2件目のメモ";
+    resolveCommentPost();
+    await submitPromise;
+    assert.equal(
+      panelView.querySelector(".collab-task-card").querySelector(".collab-reply-form").querySelector("textarea").value,
+      "送信待ち中に書き始めた2件目のメモ",
+      "newer draft typed while task.comment POST was pending is preserved",
+    );
+
     const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, null, () => true)');
     await new Promise(r => setImmediate(r));
     assert.ok(pWidget.classList.contains("actor-restricted"));
@@ -5687,6 +5708,37 @@ async function checkTenantCollabAndNotifications() {
       await new Promise(r => setImmediate(r));
       assert.equal(forcedAfterId, 70, "initialized tab keeps cursor 70 and delivers unseen notification 75");
       assert.equal(run("notifState.latestId"), 75);
+
+      // Same-ID initial sync that released a due snooze (`hasNewAlerts: true`, `latest_id === 75`) while this tab is hidden
+      // marks `pendingViewRefresh` so returning to this tab refreshes the open collaboration list.
+      let snoozeRefreshLoads = 0;
+      const prevHidden3 = document.hidden;
+      try {
+        sandbox.api = async (kind) => {
+          if (kind === "hc/notifications") {
+            snoozeRefreshLoads += 1;
+            return {items: [], next_before: null, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 75};
+          }
+          if (kind === "hc/notifications.poll") {
+            return {latest_id: 75, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+          }
+          return {items: []};
+        };
+        await run('setScreen("collab", {section: "notifications"})');
+        await new Promise(r => setImmediate(r));
+        await new Promise(r => setImmediate(r));
+        const beforeSnoozeSync = snoozeRefreshLoads;
+        document.hidden = true;
+        run("notifState.pendingViewRefresh = false; notifState.latestId = 75;");
+        run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, isInitial: true, hasNewAlerts: true, summary: {latest_id: 75, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
+        assert.equal(run("notifState.pendingViewRefresh"), true);
+        document.hidden = false;
+        listeners.visibilitychange.forEach(fn => fn());
+        await new Promise(r => setImmediate(r));
+        assert.equal(snoozeRefreshLoads, beforeSnoozeSync + 1, "returning to tab refreshes open list after sibling initial snooze release");
+      } finally {
+        document.hidden = prevHidden3;
+      }
     } finally {
       sandbox.BroadcastChannel = prevBC2;
       run("notifState.channel = null;");

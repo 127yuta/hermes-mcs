@@ -864,6 +864,17 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
         m["message_id"] for m in homecare_messages.listing(db, actor=s2)["items"]
     ]
 
+    # Handover summary counts reflect all matching messages beyond the 30-row display limit
+    batch_msgs = [
+        homecare_messages.create(db, {"channel": "general", "body": f"申し送りテスト {idx}"}, actor=s1)
+        for idx in range(32)
+    ]
+    for m_ack in batch_msgs[-30:]:
+        homecare_messages.ack(db, m_ack["message_id"], actor=s2)
+    ho = homecare_notifications.handover_summary(db, actor=s2)
+    assert len(ho["messages"]) == 30
+    assert ho["counts"]["unacked_messages"] >= 2
+
     # 3. Multi-page local_chat_homecare.sync_notifications does not stall on historical posts in an untracked room
     ledger_path = tmp_path / "mcs_sync_ledger.db"
     store = ledger.Ledger(str(ledger_path))

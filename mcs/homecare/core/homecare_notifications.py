@@ -1311,6 +1311,25 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
     since = now - max(1, min(int(hours or 24), 168)) * 3600
 
     m_scope_sql, m_scope_args = project_scope_sql("m.project_id", allowed_projects)
+    msg_where = (
+        f"m.archived_at IS NULL AND m.parent_id IS NULL AND {m_scope_sql} "
+        f"AND (m.pinned=1 OR (m.needs_resolution=1 AND m.resolved_at IS NULL) "
+        f"     OR m.priority IN ('important', 'urgent') OR m.created_at>=?) "
+        f"AND (m.channel != 'direct' OR m.author_staff_id=? "
+        f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?))"
+    )
+    msg_agg = db.execute(
+        f"SELECT "
+        f"COALESCE(SUM(CASE WHEN m.author_staff_id != ? "
+        f"  AND NOT EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) "
+        f"  THEN 1 ELSE 0 END), 0) AS unacked_n, "
+        f"COALESCE(SUM(CASE WHEN m.needs_resolution=1 AND m.resolved_at IS NULL THEN 1 ELSE 0 END), 0) AS unres_n "
+        f"FROM tenant_messages m WHERE {msg_where}",
+        (actor, actor, *m_scope_args, since, actor, actor),
+    ).fetchone()
+    unacked_messages_total = int(msg_agg["unacked_n"] or 0)
+    unresolved_messages_total = int(msg_agg["unres_n"] or 0)
+
     msg_rows = db.execute(
         f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
         f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
@@ -1320,11 +1339,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
         f"FROM tenant_messages m "
         f"JOIN staff s ON s.staff_id=m.author_staff_id "
         f"LEFT JOIN patients p ON p.patient_id=m.patient_id "
-        f"WHERE m.archived_at IS NULL AND m.parent_id IS NULL AND {m_scope_sql} "
-        f"AND (m.pinned=1 OR (m.needs_resolution=1 AND m.resolved_at IS NULL) "
-        f"     OR m.priority IN ('important', 'urgent') OR m.created_at>=?) "
-        f"AND (m.channel != 'direct' OR m.author_staff_id=? "
-        f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?)) "
+        f"WHERE {msg_where} "
         f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
         f"CASE m.priority WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, "
         f"m.created_at DESC LIMIT 30",
@@ -1372,6 +1387,17 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
         tasks.append(item)
 
     n_scope_sql, n_scope_args = project_scope_sql("project_id", allowed_projects)
+    mcs_agg = db.execute(
+        f"SELECT COUNT(*) AS recent_n, "
+        f"COALESCE(SUM(CASE WHEN read_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=?) THEN 1 ELSE 0 END), 0) AS unread_n "
+        f"FROM staff_notifications "
+        f"WHERE recipient_staff_id=? AND dismissed_at IS NULL "
+        f"AND category IN ('mcs_post', 'mcs_urgent') AND created_at>=? AND {n_scope_sql}",
+        (now, actor, since, *n_scope_args),
+    ).fetchone()
+    mcs_recent_total = int(mcs_agg["recent_n"] or 0)
+    mcs_unread_total = int(mcs_agg["unread_n"] or 0)
+
     mcs_rows = db.execute(
         f"SELECT * FROM staff_notifications "
         f"WHERE recipient_staff_id=? AND dismissed_at IS NULL "
@@ -1393,13 +1419,13 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
         "hours": max(1, min(int(hours or 24), 168)),
         "duty_staff": duty_staff,
         "counts": {
-            "unacked_messages": sum(1 for m in messages if not m["acked_by_me"] and m["author_staff_id"] != actor),
-            "unresolved_messages": sum(1 for m in messages if m["needs_resolution"] and not m["resolved_at"]),
+            "unacked_messages": unacked_messages_total,
+            "unresolved_messages": unresolved_messages_total,
             "overdue_tasks": overdue_count,
             "due_today_tasks": due_today_count,
             "open_tasks": open_tasks_total,
-            "mcs_recent": len(mcs_recent),
-            "mcs_unread": sum(1 for n in mcs_recent if not n["read"]),
+            "mcs_recent": mcs_recent_total,
+            "mcs_unread": mcs_unread_total,
         },
         "messages": messages,
         "tasks": tasks,

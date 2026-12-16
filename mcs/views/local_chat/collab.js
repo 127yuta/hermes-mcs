@@ -1743,15 +1743,16 @@ function buildTaskCard(task, handlers = {}) {
   commentForm.onsubmit = async event => {
     event.preventDefault();
     if (commentBtn.disabled) return;
-    if (!commentInput.value.trim()) return;
+    const sentComment = commentInput.value.trim();
+    if (!sentComment) return;
     setButtonBusy(commentBtn, true, "追加中…");
     try {
-      await hcPost("task.comment", {task_id: task.task_id, body: commentInput.value.trim()}, {quiet: true});
-      commentInput.value = "";
+      await hcPost("task.comment", {task_id: task.task_id, body: sentComment}, {quiet: true});
+      if (commentInput.value.trim() === sentComment) commentInput.value = "";
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
-      await patchCard(null, {forceCommentsOpen: true, clearCommentDraft: true});
+      await patchCard(null, {forceCommentsOpen: true, sentCommentText: sentComment});
     } catch (err) {
       statusLine.textContent = err.message || "追記できませんでした";
       setButtonBusy(commentBtn, false);
@@ -1857,7 +1858,7 @@ function mountTasksTab(container) {
     onRecordPatched: async (
       taskId,
       directRecord = null,
-      {forceCommentsOpen = false, clearCommentDraft = false, refreshCounts = false} = {},
+      {forceCommentsOpen = false, clearCommentDraft = false, sentCommentText = "", refreshCounts = false} = {},
     ) => {
       const existing = findTaskNode(taskId);
       if (!existing) {
@@ -1871,7 +1872,7 @@ function mountTasksTab(container) {
         if (!fresh || !liveNode?.parentNode) return;
         const prevThread = liveNode.querySelector(".collab-thread");
         const curDraft = prevThread?.querySelector(".collab-reply-form")?.querySelector("textarea")?.value || "";
-        const keepDraft = clearCommentDraft ? "" : curDraft;
+        const keepDraft = (clearCommentDraft || (sentCommentText && curDraft.trim() === sentCommentText)) ? "" : curDraft;
         const keepOpen = forceCommentsOpen ? true : (Boolean(prevThread?.open) || Boolean(keepDraft));
         if (refreshCounts) {
           api("hc/tasks", {actor: hc.actor, view: "mine", status: "active", limit: 1})

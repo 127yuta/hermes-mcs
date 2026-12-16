@@ -800,8 +800,19 @@ function startNotificationCenter() {
           const nextLatest = Number(data.summary.latest_id || 0);
           if (Boolean(data.isInitial) && wasInitialized) {
             // Another newly opened tab performed an initial baseline poll without delivering backlog alerts;
-            // keep this tab's delivery cursor intact and immediately deliver any unseen items past prevLatest.
+            // keep this tab's delivery cursor intact, refresh views if a due snooze fired, and poll unseen IDs.
             applyPollSummary(hc.actor, data.summary, {preserveDeliveryCursor: true});
+            if (Boolean(data.hasNewAlerts)) {
+              if (!document.hidden) {
+                notifState.pendingViewRefresh = false;
+                if (notifState.open) loadNotifDrawer();
+                if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
+                  refreshActiveCollabTab({background: true});
+                }
+              } else {
+                notifState.pendingViewRefresh = true;
+              }
+            }
             if (nextLatest > prevLatest) {
               notifState.pollEtag = "";
               pollNotifications({force: true});
