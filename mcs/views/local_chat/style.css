@@ -317,6 +317,12 @@ body:not([data-list-kind="mcs"]) .patient-filters { display: none; }
 .page-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-height: var(--head-h); padding: 10px var(--gutter); background: var(--bg); }
 .page-title { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 3px 12px; }
 .page-title h1 { font-size: var(--fs-xl); letter-spacing: .01em; }
+.short-heading { position: relative; display: block; min-width: 0; min-height: 44px; }
+.short-heading :is(h1, h2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; padding-right: 24px; }
+.short-heading .patient-id { display: block; line-height: 1.25; }
+.short-heading:has(.heading-reveal:hover) { background: var(--accent-soft); }
+.heading-reveal { position: absolute; inset: 0; width: 100%; display: flex; align-items: start; justify-content: end; padding: .18rem 0 0; border: 0; background: none; color: var(--accent-ink); }
+.heading-reveal:focus-visible { outline-offset: 1px; }
 .patient-id { color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 650; }
 .page-meta { min-width: 0; font-size: var(--fs-sm); color: var(--muted); }
 :is(.page-meta, .patient-id, .heading-actions):empty { display: none; }
@@ -495,7 +501,17 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
   .hc-modes > button .nav-badge { position: static; }
 }
-@container patient-bar (max-width: 16rem) {
+/* Give short screens a row back when the labels fit. Counts can wrap separately. */
+@media (max-width: 699px) and (max-height: 480px) {
+  @container app-bar (min-width: 13.75rem) {
+    .hc-modes:has(> :nth-child(4)) { display: flex; gap: 0; }
+    .hc-modes > button, .nav-other { flex: 1 1 auto; min-width: min-content; }
+    .hc-modes > button, .nav-other > summary { flex-flow: row wrap; white-space: nowrap; }
+    .hc-modes > button .icon, .nav-other > summary .icon { display: none; }
+    .hc-modes > button .nav-badge { position: static; }
+  }
+}
+@container patient-bar (max-width: 18rem) {
   .patients-toggle > span, #refresh-label {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }

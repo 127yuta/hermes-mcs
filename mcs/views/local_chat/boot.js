@@ -57,11 +57,53 @@ function placeRecordTools() {
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
+function showHeading(title, identity, display) {
+  const dialog = el("dialog", null, "action-review", {"aria-labelledby": "full-heading", "aria-describedby": "full-identity"});
+  const name = el("h2", title.textContent, null, {id: "full-heading"});
+  const position = el("p", identity.textContent, null, {id: "full-identity"});
+  const details = el("div", null, "review-details", name, position, {tabIndex: 0});
+  const close = el("button", "閉じる", "button", {type: "button"});
+  close.onclick = () => dialog.close();
+  dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+  dialog.onclose = () => {
+    dialog.remove();
+    if (display.hidden && title.getClientRects().length) title.focus({preventScroll: true});
+    else if (display.getClientRects().length) display.focus({preventScroll: true});
+  };
+  dialog.append(el("form", null, null, details, el("div", null, "review-actions", close)));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+// Keep short names as plain text. Unfold before measuring so a rotation can
+// restore the complete heading without changing the selected patient.
+function recordHeading(title, identity) {
+  const group = title.parentElement, frame = group.parentElement;
+  const display = el("button", null, "heading-reveal", icon("chevron"), {
+    type: "button", hidden: true, "aria-label": "見出しをすべて表示", "aria-haspopup": "dialog",
+    "aria-describedby": `${title.id} ${identity.id}`,
+  });
+  group.append(display);
+  display.onclick = () => showHeading(title, identity, display);
+  return () => {
+    if (!frame.offsetWidth) return;
+    group.classList.remove("short-heading");
+    const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
+    const wrapped = node => node.getBoundingClientRect().height > parseFloat(getComputedStyle(node).lineHeight) + 1;
+    const short = Boolean(tall && (wrapped(title) || wrapped(identity)));
+    group.classList.toggle("short-heading", short);
+    if (!short && document.activeElement === display) title.focus({preventScroll: true});
+    display.hidden = !short;
+  };
+}
 // Keep the patient name visible. If enlarged labels or several notices leave
 // too little space for a post, let the background move with the page, too.
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
+  const fitPage = recordHeading($("patient-name"), $("patient-id"));
+  const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   function fitReadingArea() {
+    fitPage();
+    fitDetail();
     const body = document.body, bar = $("view-bar"), navHeight = $("hc-modes").offsetHeight;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const heading = $("page-head").offsetHeight, font = parseFloat(getComputedStyle(document.documentElement).fontSize);
@@ -101,7 +143,11 @@ if (globalThis.ResizeObserver) {
     pendingFit = setTimeout(() => {pendingFit = null; fitReadingArea();}, 0);
   };
   const readingArea = new ResizeObserver(scheduleFit);
-  for (const block of [...blocks, $("hc-modes")]) readingArea.observe(block);
+  for (const block of [...blocks, $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
+  const headingText = new MutationObserver(scheduleFit);
+  for (const id of ["patient-name", "patient-id", "detail-title", "detail-position"]) {
+    headingText.observe($(id), {childList: true});
+  }
   window.addEventListener("resize", scheduleFit);
 }
 function clearSearchError() {

@@ -135,7 +135,7 @@ async function checkReplyDetailSelection() {
   assert.ok(replies[1].contains(info));
   assert.match(content(info), /添付 · 返信 42[\s\S]*合成の状態42[\s\S]*合成の背景42/);
   assert.doesNotMatch(content(info), /返信 41|表示しない合成添付/);
-  assert.match(byId("detail-position").textContent, /返信 42/);
+  assert.match(content(byId("detail-position")), /返信 42/);
   const abandoned = files(0).onclick();
   run("closeDetail()");
   pending.get(41).reject(new Error("合成の遅延エラー"));

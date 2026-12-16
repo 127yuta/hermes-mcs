@@ -1116,7 +1116,10 @@ async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
 function detailPosition(row, source = "") {
   const id = state.project && `MCS ID ${state.project}`;
   const entry = row.parent_id ? `返信 ${row.message_id}` : `投稿 ${row.message_id}`;
-  $("detail-position").textContent = [id, entry, source].filter(Boolean).join(" · ");
+  // Keep the patient identifier whole even if the post reference has to shorten.
+  const reference = el("span", (id ? " · " : "") + [entry, source].filter(Boolean).join(" · "), "post-reference");
+  $("detail-position").replaceChildren(reference);
+  if (id) $("detail-position").prepend(el("span", id, "record-number"));
 }
 function attachmentSearchMark(entry, file, messageId, hit) {
   if (!hit || file.message_id !== messageId || !Number.isSafeInteger(hit.artifact_id) ||

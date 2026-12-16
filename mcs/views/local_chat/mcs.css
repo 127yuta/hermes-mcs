@@ -249,6 +249,9 @@ button.chip-urgent:hover { background: #82241d; }
 .detail-heading > div { flex: 1; min-width: 0; }
 .detail-heading h2 { font-size: var(--fs); }
 #detail-position { font-size: var(--fs-xs); margin: 1px 0 0; color: var(--muted); }
+.short-heading #detail-position { display: flex; line-height: 1.25; }
+.short-heading .record-number { flex: none; max-width: 100%; }
+.short-heading .post-reference { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 #close-detail, #detail-replies { flex-shrink: 0; }
 .detail-section { margin: 14px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .detail-section h3 { margin: 0 0 8px; font-size: var(--fs-xs); color: var(--muted); letter-spacing: .3px; }
