@@ -62,8 +62,15 @@ const collabState = {
   handoverHours: 24,
   patientsCache: null,
   request: 0,
+  listAbort: null,
   reloadList: null,
 };
+
+function beginCollabListFetch() {
+  try {collabState.listAbort?.abort();} catch {}
+  collabState.listAbort = globalThis.AbortController ? new AbortController() : null;
+  return {req: ++collabState.request, signal: collabState.listAbort?.signal || null};
+}
 
 function updateCollabNavBadge() {
   for (const btn of ($("hc-modes")?.querySelectorAll("button") || [])) {
@@ -396,7 +403,7 @@ function mountNotificationsTab(container) {
 
   async function loadList({append = false} = {}) {
     if (!listBox.isConnected) return;
-    const req = ++collabState.request;
+    const {req, signal} = beginCollabListFetch();
     let progressBar = null;
     if (!append) {
       if (listBox.querySelectorAll(".notif-item").length > 0) {
@@ -413,7 +420,7 @@ function mountNotificationsTab(container) {
       else if (collabState.notifFilter === "bookmarked") params.bookmarked = "1";
       if (collabState.notifCategory) params.category = collabState.notifCategory;
       if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
-      const data = await api("hc/notifications", params);
+      const data = await api("hc/notifications", params, {signal});
       if (req !== collabState.request || !listBox.isConnected) return;
       progressBar?.remove();
 
@@ -493,8 +500,9 @@ function mountNotificationsTab(container) {
         nodes.push(moreBtn);
       }
       listBox.replaceChildren(...nodes);
-    } catch {
+    } catch (err) {
       progressBar?.remove();
+      if (err?.name === "AbortError") return;
       if (req !== collabState.request || !listBox.isConnected) return;
       if (!append) listBox.replaceChildren(el("div", null, "read-problem", el("p", "通知を読み込めませんでした。")));
     }
@@ -923,8 +931,9 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
       projectId: msg.project_id,
       mcsMessageId: msg.mcs_message_id,
       sourceMessageId: msg.message_id,
-      defaultTitle: msg.title || msg.body.slice(0, 50),
-      defaultDetail: msg.body.slice(0, 400),
+      // Never pre-fill private direct-message content into a workspace-visible task form.
+      defaultTitle: msg.channel === "direct" ? "" : (msg.title || msg.body.slice(0, 50)),
+      defaultDetail: msg.channel === "direct" ? "" : msg.body.slice(0, 400),
       onCreated: () => reloadCard(),
     }),
   });
@@ -1198,7 +1207,7 @@ function mountMessagesTab(container) {
 
   async function loadList({append = false, highlightFirst = false} = {}) {
     if (!listBox.isConnected) return;
-    const req = ++collabState.request;
+    const {req, signal} = beginCollabListFetch();
     let progressBar = null;
     if (!append) {
       if (listBox.querySelectorAll(".collab-msg-card").length > 0) {
@@ -1217,7 +1226,7 @@ function mountMessagesTab(container) {
       if (collabState.msgBookmarkedOnly) params.bookmarked = "1";
       if (collabState.msgQuery) params.q = collabState.msgQuery;
       if (append && collabState.msgNextBefore) params.before = collabState.msgNextBefore;
-      const data = await api("hc/messages", params);
+      const data = await api("hc/messages", params, {signal});
       if (req !== collabState.request || !listBox.isConnected) return;
       progressBar?.remove();
 
@@ -1230,6 +1239,23 @@ function mountMessagesTab(container) {
         collabState.msgItems = fetched;
       }
       collabState.msgNextBefore = data.next_before || null;
+
+      // When navigated with a target ID, fetch it directly if excluded by active filters or pagination.
+      let missingFocusNotice = null;
+      if (!append && collabState.focusId && !collabState.msgItems.some(m => m.message_id === collabState.focusId)) {
+        try {
+          const targeted = await api("hc/message", {actor: hc.actor, id: collabState.focusId}, {signal});
+          if (req !== collabState.request || !listBox.isConnected) return;
+          if (targeted?.record) {
+            collabState.msgItems = [targeted.record, ...collabState.msgItems];
+          } else {
+            missingFocusNotice = el("p", "指定された院内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
+          }
+        } catch (focusErr) {
+          if (focusErr?.name === "AbortError") return;
+          missingFocusNotice = el("p", "指定された院内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
+        }
+      }
 
       const hasActiveFilter = Boolean(
         collabState.msgChannel || collabState.msgMentionsOnly || collabState.msgUnackedOnly
@@ -1261,7 +1287,7 @@ function mountMessagesTab(container) {
       }
 
       if (!collabState.msgItems.length) {
-        listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+        listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
         return;
       }
       const cards = collabState.msgItems.map((msg, i) => {
@@ -1269,6 +1295,7 @@ function mountMessagesTab(container) {
         if (highlightFirst && i === 0) c.classList.add("is-entering");
         return c;
       });
+      if (missingFocusNotice) cards.unshift(missingFocusNotice);
       if (collabState.msgNextBefore) {
         const moreBtn = el("button", null, "load-more", el("span", "過去の連絡をさらに表示"), {
           type: "button",
@@ -1281,8 +1308,9 @@ function mountMessagesTab(container) {
       }
       listBox.replaceChildren(...cards);
       if (!append) listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
-    } catch {
+    } catch (err) {
       progressBar?.remove();
+      if (err?.name === "AbortError") return;
       if (req !== collabState.request || !listBox.isConnected) return;
       if (!append) listBox.replaceChildren(el("div", null, "read-problem", el("p", "院内連絡を読み込めませんでした。")));
     }
@@ -1751,7 +1779,7 @@ function mountTasksTab(container) {
 
   async function loadList({highlightFirst = false} = {}) {
     if (!listBox.isConnected) return;
-    const req = ++collabState.request;
+    const {req, signal} = beginCollabListFetch();
     let progressBar = null;
     if (listBox.querySelectorAll(".collab-task-card").length > 0) {
       progressBar = buildRevalidateBar("タスク一覧を更新しています…");
@@ -1763,11 +1791,29 @@ function mountTasksTab(container) {
       const params = {actor: hc.actor, view: collabState.taskView, status: collabState.taskStatus};
       if (collabState.taskBookmarkedOnly) params.bookmarked = "1";
       if (collabState.taskQuery) params.q = collabState.taskQuery;
-      const data = await api("hc/tasks", params);
+      const data = await api("hc/tasks", params, {signal});
       if (req !== collabState.request || !listBox.isConnected) return;
       progressBar?.remove();
       renderCounts(data.counts || {});
-      const items = data.items || [];
+      let items = data.items || [];
+
+      // When navigated with a target task ID (e.g. from a completion notification), fetch it directly
+      // so it always appears even if excluded by active/mine/search filters.
+      let missingFocusNotice = null;
+      if (collabState.focusId && !items.some(t => t.task_id === collabState.focusId)) {
+        try {
+          const targeted = await api("hc/task", {actor: hc.actor, id: collabState.focusId}, {signal});
+          if (req !== collabState.request || !listBox.isConnected) return;
+          if (targeted?.record) {
+            items = [targeted.record, ...items];
+          } else {
+            missingFocusNotice = el("p", "指定されたタスクを表示できませんでした（現在の閲覧範囲外、または見つかりません）。", "state-note", {role: "status"});
+          }
+        } catch (focusErr) {
+          if (focusErr?.name === "AbortError") return;
+          missingFocusNotice = el("p", "指定されたタスクを表示できませんでした（現在の閲覧範囲外、または見つかりません）。", "state-note", {role: "status"});
+        }
+      }
 
       const hasCustomFilter = Boolean(
         collabState.taskView !== "mine" || collabState.taskStatus !== "active"
@@ -1797,17 +1843,20 @@ function mountTasksTab(container) {
       }
 
       if (!items.length) {
-        listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+        listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
         return;
       }
-      listBox.replaceChildren(...items.map((task, idx) => {
+      const cards = items.map((task, idx) => {
         const c = buildTaskCard(task, taskHandlers);
         if (highlightFirst && idx === 0) c.classList.add("is-entering");
         return c;
-      }));
+      });
+      if (missingFocusNotice) cards.unshift(missingFocusNotice);
+      listBox.replaceChildren(...cards);
       listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
-    } catch {
+    } catch (err) {
       progressBar?.remove();
+      if (err?.name === "AbortError") return;
       if (req !== collabState.request || !listBox.isConnected) return;
       listBox.replaceChildren(el("div", null, "read-problem", el("p", "タスクを読み込めませんでした。")));
     }
@@ -1851,7 +1900,7 @@ function mountHandoverTab(container) {
 
   async function loadHandover() {
     if (!content.isConnected) return;
-    const req = ++collabState.request;
+    const {req, signal} = beginCollabListFetch();
     let progressBar = null;
     if (content.querySelectorAll(".card").length > 0) {
       progressBar = buildRevalidateBar("引き継ぎサマリーを更新しています…");
@@ -1860,7 +1909,7 @@ function mountHandoverTab(container) {
       content.replaceChildren(buildLoadingSkeleton(3, {label: "引き継ぎ情報をまとめています…"}));
     }
     try {
-      const data = await api("hc/handover", {actor: hc.actor, hours: collabState.handoverHours});
+      const data = await api("hc/handover", {actor: hc.actor, hours: collabState.handoverHours}, {signal});
       if (req !== collabState.request || !content.isConnected) return;
       progressBar?.remove();
       const c = data.counts || {};
@@ -1981,8 +2030,9 @@ function mountHandoverTab(container) {
       }
 
       content.replaceChildren(statsStrip, msgSec, taskSec, mcsSec);
-    } catch {
+    } catch (err) {
       progressBar?.remove();
+      if (err?.name === "AbortError") return;
       if (req !== collabState.request || !content.isConnected) return;
       content.replaceChildren(el("div", null, "read-problem", el("p", "引き継ぎ情報を読み込めませんでした。")));
     }

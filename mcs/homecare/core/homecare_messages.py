@@ -67,6 +67,12 @@ def _can_see_message(db, row, actor, allowed_projects=None):
     if row["author_staff_id"] == actor:
         return True
     target_id = row["parent_id"] or row["message_id"]
+    if row["parent_id"] is not None:
+        parent_row = db.execute(
+            "SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (row["parent_id"],),
+        ).fetchone()
+        if parent_row is not None and parent_row["author_staff_id"] == actor:
+            return True
     return db.execute(
         "SELECT 1 FROM tenant_message_mentions WHERE message_id IN (?, ?) AND staff_id=?",
         (row["message_id"], target_id, actor),
@@ -258,6 +264,13 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     now = time.time()
     parsed_mentions = notifications.resolve_text_mentions(db, body, now=now) if body else []
     mentions = list(dict.fromkeys([*explicit_mentions, *parsed_mentions]))
+    if parent is not None and channel == "direct":
+        # Direct replies cannot silently pull non-participants (e.g. a newly rotated @当番) into a private thread.
+        allowed_participants = {parent["author_staff_id"]} | {
+            r["staff_id"] for r in db.execute(
+                "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (parent_id,))
+        }
+        mentions = [sid for sid in mentions if sid in allowed_participants]
 
     if parent is None and channel == "direct":
         other_mentions = [sid for sid in mentions if sid != actor]
@@ -456,8 +469,35 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
 
     existing_mentions = {r["staff_id"] for r in db.execute(
         "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (message_id,))}
-    newly_parsed = [sid for sid in notifications.resolve_text_mentions(db, body, now=now)
-                    if sid not in existing_mentions]
+    old_parsed = set(notifications.resolve_text_mentions(db, before["body"], now=before["updated_at"] or before["created_at"]))
+    new_parsed_list = notifications.resolve_text_mentions(db, body, now=now)
+    new_parsed = set(new_parsed_list)
+    if before["parent_id"] is not None and before["channel"] == "direct":
+        parent_row = db.execute("SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (before["parent_id"],)).fetchone()
+        allowed_participants = ({parent_row["author_staff_id"]} if parent_row else set()) | {
+            r["staff_id"] for r in db.execute(
+                "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (before["parent_id"],))
+        }
+        new_parsed_list = [sid for sid in new_parsed_list if sid in allowed_participants]
+        new_parsed = set(new_parsed_list)
+
+    removed_mentions = (old_parsed - new_parsed) & existing_mentions if before["channel"] == "direct" else set()
+    if removed_mentions and before["parent_id"] is None:
+        remaining = (existing_mentions - removed_mentions) | new_parsed
+        if not [sid for sid in remaining if sid != actor]:
+            raise records.InvalidFields(["mentions"])
+        for sid in removed_mentions:
+            db.execute(
+                "DELETE FROM tenant_message_mentions WHERE message_id=? AND staff_id=?",
+                (message_id, sid),
+            )
+            db.execute(
+                "UPDATE staff_notifications SET dismissed_at=COALESCE(dismissed_at, ?) "
+                "WHERE recipient_staff_id=? AND entity_type='tenant_message' AND entity_id=?",
+                (now, sid, message_id),
+            )
+
+    newly_parsed = [sid for sid in new_parsed_list if sid not in (existing_mentions - removed_mentions)]
     for sid in newly_parsed:
         db.execute("INSERT OR IGNORE INTO tenant_message_mentions(message_id, staff_id) VALUES(?,?)",
                    (message_id, sid))

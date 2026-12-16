@@ -28,6 +28,11 @@ const TASK_TEMPLATES = [
 ];
 
 const NOTIF_POLL_MS = 15000;
+const NOTIF_IDLE_2M_MS = 30000;
+const NOTIF_IDLE_5M_MS = 60000;
+const NOTIF_BG_OS_MS = 60000;
+const NOTIF_MAX_BACKOFF_MS = 180000;
+const NOTIF_TAB_DEDUP_MS = 12000;
 let baseDocTitle = "";
 
 const notifState = {
@@ -49,6 +54,10 @@ const notifState = {
   showSettings: false,
   busy: false,
   queuedForce: false,
+  consecutiveErrors: 0,
+  lastActivityAt: Date.now(),
+  lastSyncedAt: 0,
+  activityBound: false,
   drawerRequest: 0,
   nextBefore: null,
   timer: null,
@@ -483,56 +492,176 @@ function showNotifToast(item) {
   startTimer();
 }
 
+function isDataSaverActive() {
+  const conn = globalThis.navigator?.connection;
+  return Boolean(conn?.saveData || conn?.effectiveType === "2g" || conn?.effectiveType === "slow-2g");
+}
+
+function clearNotifPollTimer() {
+  if (notifState.timer != null && globalThis.clearTimeout) {
+    clearTimeout(notifState.timer);
+  }
+  notifState.timer = null;
+}
+
+function computeNotifPollDelayMs() {
+  if (notifState.consecutiveErrors > 0) {
+    return Math.min(NOTIF_MAX_BACKOFF_MS, NOTIF_POLL_MS * (2 ** Math.min(notifState.consecutiveErrors, 4)));
+  }
+  const saveData = isDataSaverActive();
+  if (document.hidden) {
+    // Pause completely when hidden and OS notifications are off; poll gently when OS alerts are enabled.
+    if (!notifState.browserNotify) return null;
+    return saveData ? Math.round(NOTIF_BG_OS_MS * 1.5) : NOTIF_BG_OS_MS;
+  }
+  const idleMs = Math.max(0, Date.now() - notifState.lastActivityAt);
+  let base = NOTIF_POLL_MS;
+  if (idleMs >= 300000) base = NOTIF_IDLE_5M_MS;
+  else if (idleMs >= 120000) base = NOTIF_IDLE_2M_MS;
+  return saveData ? Math.max(30000, Math.round(base * 1.5)) : base;
+}
+
+function scheduleNextNotifPoll() {
+  clearNotifPollTimer();
+  if (!notifEnabled() || !globalThis.setTimeout) return;
+  if (globalThis.navigator?.onLine === false) return;
+  const delay = computeNotifPollDelayMs();
+  if (delay == null) return;
+  notifState.timer = setTimeout(() => {
+    notifState.timer = null;
+    pollNotifications();
+  }, delay);
+}
+
+function recordUserActivity() {
+  const now = Date.now();
+  if (now - notifState.lastActivityAt < 10000) return;
+  const wasDeepIdle = now - notifState.lastActivityAt >= 120000;
+  notifState.lastActivityAt = now;
+  if (wasDeepIdle && !document.hidden && notifEnabled()) {
+    scheduleNextNotifPoll();
+  }
+}
+
+function bindActivityWatchers() {
+  if (notifState.activityBound) return;
+  notifState.activityBound = true;
+  for (const ev of ["pointerdown", "keydown", "scroll"]) {
+    document.addEventListener?.(ev, recordUserActivity, {passive: true, capture: true});
+  }
+  globalThis.addEventListener?.("online", () => {
+    if (!notifEnabled()) return;
+    notifState.consecutiveErrors = 0;
+    if (!document.hidden || notifState.browserNotify) pollNotifications({force: true});
+  });
+  globalThis.addEventListener?.("offline", () => {
+    clearNotifPollTimer();
+  });
+}
+
+function applyPollSummary(actor, data) {
+  notifState.actor = actor;
+  notifState.initialized = true;
+  notifState.latestId = Number(data.latest_id || 0);
+  notifState.unreadTotal = Number(data.unread_total || 0);
+  notifState.unreadUrgent = Number(data.unread_urgent || 0);
+  notifState.snoozedTotal = Number(data.snoozed_total || 0);
+  notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
+  notifState.byCategory = data.unread_by_category || {};
+  notifState.onDuty = Boolean(data.on_duty);
+  notifState.quietActive = Boolean(data.quiet_active);
+  notifState.browserNotify = Boolean(data.browser_notify);
+  notifState.lastSyncedAt = Date.now();
+  updateBellBadge();
+}
+
 async function pollNotifications({force = false} = {}) {
   if (!notifEnabled()) return;
+  if (globalThis.navigator?.onLine === false) {
+    clearNotifPollTimer();
+    return;
+  }
   if (notifState.busy) {
     if (force) notifState.queuedForce = true;
     return;
   }
-  if (!force && document.hidden) return;
+  if (!force && document.hidden && !notifState.browserNotify) {
+    clearNotifPollTimer();
+    return;
+  }
+  // Skip redundant radio wake-up when a sibling tab synced the same actor just seconds ago.
+  if (!force && notifState.initialized && notifState.actor === hc.actor && Date.now() - notifState.lastSyncedAt < NOTIF_TAB_DEDUP_MS) {
+    scheduleNextNotifPoll();
+    return;
+  }
   const actor = hc.actor;
+  const wasInit = notifState.initialized && notifState.actor === actor;
   const prevAfterId = notifState.latestId;
   notifState.busy = true;
   try {
+    const query = {actor, after_id: prevAfterId};
+    if (!wasInit) query.initial = "1";
     const data = await api(
       "hc/notifications.poll",
-      {actor, after_id: prevAfterId},
+      query,
       {
-        ifNoneMatch: notifState.initialized && notifState.actor === actor ? notifState.pollEtag : "",
+        ifNoneMatch: wasInit ? notifState.pollEtag : "",
         onEtag: tag => {notifState.pollEtag = tag || "";},
       },
     );
-    if (actor !== hc.actor || data === null) return; // 304 Not Modified: zero JSON or DOM churn
-    const wasInit = notifState.initialized && notifState.actor === actor;
+    if (actor !== hc.actor) return;
+    notifState.consecutiveErrors = 0;
+    if (data === null) {
+      // 304 Not Modified: zero JSON or DOM churn; share freshness timestamp with sibling tabs.
+      notifState.lastSyncedAt = Date.now();
+      try {notifState.channel?.postMessage({kind: "poll-fresh", actor, ts: notifState.lastSyncedAt});} catch {}
+      return;
+    }
     const nextLatest = Number(data.latest_id || 0);
     if (nextLatest !== prevAfterId) notifState.pollEtag = "";
-    notifState.actor = actor;
-    notifState.initialized = true;
-    notifState.latestId = nextLatest;
-    notifState.unreadTotal = Number(data.unread_total || 0);
-    notifState.unreadUrgent = Number(data.unread_urgent || 0);
-    notifState.snoozedTotal = Number(data.snoozed_total || 0);
-    notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-    notifState.byCategory = data.unread_by_category || {};
-    notifState.onDuty = Boolean(data.on_duty);
-    notifState.quietActive = Boolean(data.quiet_active);
-    notifState.browserNotify = Boolean(data.browser_notify);
-    updateBellBadge();
-    if (wasInit && Array.isArray(data.new_items) && data.new_items.length) {
-      for (const item of data.new_items.slice(0, 3)) {
-        showNotifToast(item);
+    applyPollSummary(actor, data);
+    try {
+      notifState.channel?.postMessage({
+        kind: "poll-sync",
+        actor,
+        ts: notifState.lastSyncedAt,
+        summary: {
+          latest_id: notifState.latestId,
+          unread_total: notifState.unreadTotal,
+          unread_urgent: notifState.unreadUrgent,
+          snoozed_total: notifState.snoozedTotal,
+          bookmarked_total: notifState.bookmarkedTotal,
+          unread_by_category: notifState.byCategory,
+          on_duty: notifState.onDuty,
+          quiet_active: notifState.quietActive,
+          browser_notify: notifState.browserNotify,
+        },
+      });
+    } catch {}
+
+    const incoming = Array.isArray(data.new_items) ? data.new_items : [];
+    // Always surface due snooze reminders even on initial load; suppress only historical non-snooze backlog.
+    const alertItems = wasInit ? incoming : incoming.filter(item => item.snoozed_due);
+    if (alertItems.length) {
+      for (const item of alertItems.slice(0, 3)) {
+        if (!document.hidden) showNotifToast(item);
         showBrowserNotification(item);
       }
-      if (notifState.open) loadNotifDrawer();
-      if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
+      if (!document.hidden) {
+        if (notifState.open) loadNotifDrawer();
+        if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
+      }
     }
   } catch {
-    // Keep last known badge on temporary read errors without disrupting the workspace.
+    // Exponential backoff prevents battery drain and retry storms while keeping last known badge.
+    notifState.consecutiveErrors = Math.min(notifState.consecutiveErrors + 1, 6);
   } finally {
     notifState.busy = false;
     if (notifState.queuedForce) {
       notifState.queuedForce = false;
       pollNotifications({force: true});
+    } else {
+      scheduleNextNotifPoll();
     }
   }
 }
@@ -546,11 +675,14 @@ function startNotificationCenter() {
       else openNotifDrawer(bell);
     };
   }
+  bindActivityWatchers();
   if (!notifEnabled()) {
+    clearNotifPollTimer();
     notifState.actor = null;
     notifState.initialized = false;
     notifState.latestId = 0;
     notifState.pollEtag = "";
+    notifState.consecutiveErrors = 0;
     notifState.unreadTotal = 0;
     notifState.unreadUrgent = 0;
     notifState.snoozedTotal = 0;
@@ -565,6 +697,8 @@ function startNotificationCenter() {
     notifState.initialized = false;
     notifState.latestId = 0;
     notifState.pollEtag = "";
+    notifState.consecutiveErrors = 0;
+    notifState.lastSyncedAt = 0;
     notifState.unreadTotal = 0;
     notifState.unreadUrgent = 0;
     notifState.snoozedTotal = 0;
@@ -573,24 +707,36 @@ function startNotificationCenter() {
   }
   updateBellBadge();
   pollNotifications({force: true});
-  if (!notifState.timer && globalThis.setInterval) {
-    notifState.timer = globalThis.setInterval(() => pollNotifications(), NOTIF_POLL_MS);
-  }
   if (!notifState.channel && globalThis.BroadcastChannel) {
     try {
       notifState.channel = new BroadcastChannel("mcs-notifications");
       notifState.channel.onmessage = ({data}) => {
-        if (data?.actor === hc.actor) {
-          notifState.pollEtag = "";
-          pollNotifications({force: true});
+        if (data?.actor !== hc.actor) return;
+        if (data.kind === "poll-fresh") {
+          notifState.lastSyncedAt = Number(data.ts || Date.now());
+          return;
         }
+        if (data.kind === "poll-sync" && data.summary) {
+          applyPollSummary(hc.actor, data.summary);
+          scheduleNextNotifPoll();
+          return;
+        }
+        notifState.pollEtag = "";
+        pollNotifications({force: true});
       };
     } catch {}
   }
 }
 
 document.addEventListener?.("visibilitychange", () => {
-  if (!document.hidden && notifEnabled()) pollNotifications({force: true});
+  if (!notifEnabled()) return;
+  if (document.hidden) {
+    scheduleNextNotifPoll();
+  } else {
+    notifState.lastActivityAt = Date.now();
+    notifState.consecutiveErrors = 0;
+    pollNotifications({force: true});
+  }
 });
 
 async function markNotificationRead(notificationId) {
@@ -620,26 +766,23 @@ async function toggleItemBookmark(itemType, itemId) {
 
 async function openNotificationTarget(item) {
   closeNotifDrawer();
-  if (!item.read) {
-    markNotificationRead(item.notification_id).catch(() => {});
-  }
+  let opened = true;
   if (item.entity_type === "mcs_message" && item.project_id) {
     await setScreen("patients", {view: "mcs", project: item.project_id});
     if (item.mcs_message_id && typeof openLinkedMessage === "function") {
       openLinkedMessage(item.project_id, item.mcs_message_id);
     }
-    return;
-  }
-  if (item.entity_type === "tenant_message") {
+  } else if (item.entity_type === "tenant_message") {
     await setScreen("collab", {section: "messages", id: item.entity_id});
-    return;
-  }
-  if (item.entity_type === "tenant_task") {
+  } else if (item.entity_type === "tenant_task") {
     await setScreen("collab", {section: "tasks", id: item.entity_id});
-    return;
-  }
-  if (item.patient_id) {
+  } else if (item.patient_id) {
     await openPatient(item.patient_id);
+  } else {
+    opened = false;
+  }
+  if (opened && !item.read) {
+    markNotificationRead(item.notification_id).catch(() => {});
   }
 }
 

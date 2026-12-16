@@ -607,7 +607,7 @@ def _read_notifications_poll(db, params, ctx):
     if not (isinstance(raw_after, str) and raw_after.isascii() and raw_after.isdigit()):
         raise ValueError("bad_request")
     return homecare_notifications.poll(
-        db, actor=actor, after_id=int(raw_after),
+        db, actor=actor, after_id=int(raw_after), initial=params.get("initial") == "1",
         allowed_projects=ctx.allowed, due_snoozes=ctx.due_snoozes)
 
 
@@ -1516,7 +1516,7 @@ def _write_notification_read_all(db, body, op, ctx):
     with transaction(db):
         return homecare_notifications.mark_all_read_tx(
             db, actor=body.get("actor"), category=body.get("category") or None,
-            up_to_id=body.get("up_to_id"))
+            up_to_id=body.get("up_to_id"), allowed_projects=ctx.allowed)
 
 
 def _write_notification_dismiss(db, body, op, ctx):

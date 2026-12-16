@@ -37,12 +37,35 @@ def one_param(params, name, default=None):
     return values[0]
 
 
+_PATIENTS_CACHE_LOCK = threading.Lock()
+_PATIENTS_CACHE: dict[tuple, list[dict]] = {}
+
+
 def mcs_patients(snapshot, allowed):
+    sig = None
+    try:
+        resolved = Path(snapshot).resolve()
+        st = resolved.stat()
+        scope_key = None if allowed is None else tuple(sorted(allowed))
+        sig = (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, scope_key)
+    except OSError:
+        sig = None
+    if sig is not None:
+        with _PATIENTS_CACHE_LOCK:
+            cached = _PATIENTS_CACHE.get(sig)
+            if cached is not None:
+                return [dict(row) for row in cached]
     view = View(snapshot)
     try:
-        return local_chat_view.patient_names(view, allowed)
+        rows = local_chat_view.patient_names(view, allowed)
     finally:
         view.close()
+    if sig is not None:
+        with _PATIENTS_CACHE_LOCK:
+            if len(_PATIENTS_CACHE) >= 32:
+                _PATIENTS_CACHE.clear()
+            _PATIENTS_CACHE[sig] = [dict(row) for row in rows]
+    return rows
 
 
 def mcs_activity(snapshot, allowed, project_ids=None):
@@ -228,18 +251,35 @@ def _ids(rows):
     return projects
 
 
-def _open_urgent_followups(view, allowed):
-    """Currently open urgent follow-up rows inside ``allowed`` for late-urgent notification promotion."""
+def _scope_tag(allowed):
+    if allowed is None:
+        return "all"
+    ids = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
+    raw = ",".join(str(pid) for pid in ids).encode()
+    return "s_" + hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _open_urgent_followups(view, allowed, *, after_cursor=None, batch_limit=100):
+    """Page currently open urgent follow-up rows inside ``allowed`` past ``after_cursor`` (ts, item_id)."""
     if allowed is not None and not allowed:
-        return []
-    scope_clause = ""
-    scope_args = ()
+        return [], False, after_cursor
+    clauses = [
+        "f.kind='urgent'",
+        "f.closed_at IS NULL",
+        "f.message_id IS NOT NULL",
+        "COALESCE(m.body_state, '') != 'deleted'",
+    ]
+    args = []
     if allowed is not None:
         allowed_sorted = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
         if not allowed_sorted:
-            return []
-        scope_clause = f"AND f.project_id IN ({','.join('?' for _ in allowed_sorted)}) "
-        scope_args = tuple(allowed_sorted)
+            return [], False, after_cursor
+        clauses.append(f"f.project_id IN ({','.join('?' for _ in allowed_sorted)})")
+        args.extend(allowed_sorted)
+    if after_cursor is not None:
+        cur_ts, cur_item = float(after_cursor[0]), str(after_cursor[1] or "")
+        clauses.append("(f.first_seen_at > ? OR (f.first_seen_at = ? AND f.item_id > ?))")
+        args.extend([cur_ts, cur_ts, cur_item])
     try:
         rows = view.db.execute(
             "SELECT f.item_id, f.project_id, f.message_id, f.first_seen_at, "
@@ -247,15 +287,18 @@ def _open_urgent_followups(view, allowed):
             "FROM followup_items f "
             "LEFT JOIN messages m ON m.message_id=f.message_id "
             "LEFT JOIN patients p ON p.project_id=f.project_id "
-            "WHERE f.kind='urgent' AND f.closed_at IS NULL AND f.message_id IS NOT NULL "
-            "AND COALESCE(m.body_state, '') != 'deleted' "
-            + scope_clause
-            + "ORDER BY f.first_seen_at ASC LIMIT 100",
-            scope_args,
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY f.first_seen_at ASC, f.item_id ASC LIMIT ?",
+            (*args, batch_limit + 1),
         ).fetchall()
     except sqlite3.Error:
-        return []
-    return [
+        return [], False, after_cursor
+    more_urgent = len(rows) > batch_limit
+    page = rows[:batch_limit]
+    last_cursor = (
+        (float(page[-1]["first_seen_at"]), str(page[-1]["item_id"])) if page else after_cursor
+    )
+    items = [
         {
             "item_id": r["item_id"],
             "project_id": r["project_id"],
@@ -266,23 +309,62 @@ def _open_urgent_followups(view, allowed):
             "patient_name": r["patient_name"],
             "body_preview": "" if r["body_state"] != "full" else (r["body_text"] or "")[:240],
         }
-        for r in rows
+        for r in page
     ]
+    return items, more_urgent, last_cursor
+
+
+def _snapshot_has_first_seen(view):
+    try:
+        cols = {row[1] for row in view.db.execute("PRAGMA table_info(messages)")}
+        return "first_seen" in cols
+    except sqlite3.Error:
+        return False
+
+
+def _project_max_cursors(view, allowed, *, has_first_seen):
+    """Per-project maximum ``(first_seen, message_id)`` across visible rooms in ``view``."""
+    scope_clause = ""
+    scope_args = ()
+    if allowed is not None:
+        allowed_sorted = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
+        if not allowed_sorted:
+            return {}
+        scope_clause = f"WHERE project_id IN ({','.join('?' for _ in allowed_sorted)})"
+        scope_args = tuple(allowed_sorted)
+    fs_expr = "COALESCE(first_seen, 0.0)" if has_first_seen else "0.0"
+    baselines = {}
+    for row in view.db.execute(
+        f"SELECT project_id, {fs_expr} AS fs, message_id FROM messages {scope_clause}",
+        scope_args,
+    ):
+        pid = int(row["project_id"])
+        cand = (float(row["fs"] or 0.0), int(row["message_id"] or 0))
+        prev = baselines.get(pid)
+        if prev is None or cand > prev:
+            baselines[pid] = cand
+    # Ensure projects present in patients table with zero messages still get (0.0, 0) baseline
+    for row in view.db.execute(f"SELECT project_id FROM patients {scope_clause}", scope_args):
+        baselines.setdefault(int(row["project_id"]), (0.0, 0))
+    return baselines
 
 
 _SYNC_LOCK = threading.Lock()
-_SYNC_MEMO: dict[str, dict] = {}
+_SYNC_MEMO: dict[tuple[str, str], dict] = {}
 
 
 def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
     """Synchronize overdue task alerts, newly arrived MCS posts, and late urgent promotions idempotently.
 
-    Non-blocking across concurrent poll threads and short-circuits snapshot opens when the file stat is unchanged.
+    Non-blocking across concurrent poll threads, scoped per allowed project set, and uses per-project
+    ``(first_seen, message_id)`` plus urgent follow-up cursors so catch-up posts, scope widening, and
+    >100 open urgent follow-ups never drop alerts.
     """
     if not _SYNC_LOCK.acquire(blocking=False):
         return
     try:
-        memo_key = str(Path(homecare_path).resolve()) if homecare_path is not None else ""
+        scope_tag = _scope_tag(allowed)
+        memo_key = (str(Path(homecare_path).resolve()), scope_tag) if homecare_path is not None else None
         memo = _SYNC_MEMO.get(memo_key) if memo_key else None
         now_mono = time.monotonic()
         if memo is None or now_mono - memo.get("overdue_at", 0.0) >= 20.0:
@@ -290,7 +372,7 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                 homecare_notifications.sync_overdue_tasks(db)
             except (OSError, sqlite3.Error, ValueError):
                 pass
-            if memo_key:
+            if memo_key is not None:
                 if len(_SYNC_MEMO) >= 32 and memo is None:
                     _SYNC_MEMO.clear()
                 memo = _SYNC_MEMO.setdefault(memo_key, {})
@@ -298,7 +380,6 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
 
         if snapshot is None:
             return
-        snap_sig = None
         try:
             st = Path(snapshot).stat()
             snap_sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
@@ -312,34 +393,44 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
             return
         try:
             generation_id = view.meta.get("generation_id") or ""
-            last_gen = db.execute(
-                "SELECT value FROM notification_sync_state WHERE key='mcs_last_generation'").fetchone()
+            gen_key = "mcs_last_generation" if scope_tag == "all" else f"mcs_last_generation:{scope_tag}"
+            last_gen = db.execute("SELECT value FROM notification_sync_state WHERE key=?", (gen_key,)).fetchone()
             last_id_row = db.execute(
                 "SELECT value FROM notification_sync_state WHERE key='mcs_last_message_id'").fetchone()
-            open_urgents = _open_urgent_followups(view, allowed)
-            if last_id_row is None:
+            existing_proj_cursors = homecare_notifications.project_sync_cursors(db)
+            has_first_seen = _snapshot_has_first_seen(view)
+
+            # First-ever initialization for this homecare DB: record per-project baselines without historical flood.
+            if last_id_row is None and not existing_proj_cursors:
                 max_id = view.db.execute("SELECT COALESCE(MAX(message_id), 0) FROM messages").fetchone()[0]
+                baselines = _project_max_cursors(view, allowed, has_first_seen=has_first_seen)
+                # Advance urgent baseline to latest currently open urgent follow-up without emitting historical alerts.
+                init_urgents, _, _ = _open_urgent_followups(view, allowed, after_cursor=None, batch_limit=1000)
                 homecare_notifications.sync_mcs_posts(
                     db, [], generation_id=generation_id, max_message_id=int(max_id or 0),
-                    urgent_followups=open_urgents)
-                if memo is not None:
-                    memo["snap_sig"] = snap_sig
-                    memo["more_pending"] = False
-                return
-            if generation_id and last_gen is not None and last_gen["value"] == generation_id:
-                if memo is not None:
-                    memo["snap_sig"] = snap_sig
-                    memo["more_pending"] = False
-                return
-            if allowed is not None and not allowed:
-                homecare_notifications.sync_mcs_posts(
-                    db, [], generation_id=generation_id, max_message_id=int(last_id_row["value"]))
+                    urgent_followups=init_urgents, project_baselines=baselines, scope_tag=scope_tag)
                 if memo is not None:
                     memo["snap_sig"] = snap_sig
                     memo["more_pending"] = False
                 return
 
-            last_id = int(last_id_row["value"])
+            if generation_id and last_gen is not None and last_gen["value"] == generation_id:
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+
+            if allowed is not None and not allowed:
+                homecare_notifications.sync_mcs_posts(
+                    db, [], generation_id=generation_id,
+                    max_message_id=int(last_id_row["value"]) if last_id_row else 0,
+                    scope_tag=scope_tag)
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+
+            # Collect candidate projects in scope
             scope_clause = ""
             scope_args = ()
             if allowed is not None:
@@ -347,18 +438,72 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                 scope_clause = f"AND m.project_id IN ({','.join('?' for _ in allowed_sorted)}) "
                 scope_args = tuple(allowed_sorted)
 
+            global_last_id = int(last_id_row["value"]) if last_id_row else 0
+            # Build per-project cursor predicate so each room advances independently by (first_seen, message_id)
+            fs_col = "COALESCE(m.first_seen, 0.0)" if has_first_seen else "0.0"
+            in_scope_projects = {
+                int(r[0]) for r in view.db.execute(
+                    "SELECT project_id FROM patients"
+                    + (f" WHERE project_id IN ({','.join('?' for _ in scope_args)})" if scope_args else ""),
+                    scope_args,
+                )
+            } | {
+                int(r[0]) for r in view.db.execute(
+                    "SELECT DISTINCT m.project_id FROM messages m WHERE 1=1 " + scope_clause,
+                    scope_args,
+                )
+            }
+
             batch_limit = 100
-            rows = view.db.execute(
-                "SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                "m.body_text, m.body_state, p.patient_name "
-                "FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                "WHERE m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
-                + scope_clause
-                + "ORDER BY m.message_id ASC LIMIT ?",
-                (last_id, *scope_args, batch_limit + 1),
-            ).fetchall()
-            more_pending = len(rows) > batch_limit
-            visible = rows[:batch_limit]
+            pending_rows = []
+            new_project_baselines = {}
+            for pid in sorted(in_scope_projects):
+                cur = existing_proj_cursors.get(pid)
+                if cur is None:
+                    # Room not yet tracked per-project: catch messages past legacy global cursor without flooding older history,
+                    # and initialize its baseline to current max if no messages exceed global_last_id.
+                    rows = view.db.execute(
+                        f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                        f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                        f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                        f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+                        f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                        (pid, global_last_id, batch_limit + 1),
+                    ).fetchall()
+                    if not rows:
+                        # Record baseline so future catch-up posts in this room use per-project (first_seen, message_id)
+                        b_row = view.db.execute(
+                            f"SELECT {fs_col} AS fs, m.message_id FROM messages m WHERE m.project_id=? "
+                            f"ORDER BY {fs_col} DESC, m.message_id DESC LIMIT 1",
+                            (pid,),
+                        ).fetchone()
+                        new_project_baselines[pid] = (
+                            (float(b_row["fs"] or 0.0), int(b_row["message_id"] or 0)) if b_row else (0.0, 0)
+                        )
+                    else:
+                        pending_rows.extend(rows)
+                else:
+                    cur_fs, cur_mid = cur
+                    rows = view.db.execute(
+                        f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                        f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                        f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                        f"WHERE m.project_id=? AND COALESCE(m.body_state, '') != 'deleted' "
+                        f"AND ({fs_col} > ? OR ({fs_col} = ? AND m.message_id > ?)) "
+                        f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                        (pid, cur_fs, cur_fs, cur_mid, batch_limit + 1),
+                    ).fetchall()
+                    pending_rows.extend(rows)
+
+            pending_rows.sort(key=lambda r: (float(r["first_seen"] or 0.0), int(r["message_id"])))
+            more_msgs = len(pending_rows) > batch_limit
+            visible = pending_rows[:batch_limit]
+
+            cur_urgent = homecare_notifications.urgent_sync_cursor(db, scope_tag)
+            open_urgents, more_urgents, urgent_last_cursor = _open_urgent_followups(
+                view, allowed, after_cursor=cur_urgent, batch_limit=100)
+            more_pending = more_msgs or more_urgents
+
             urgent_ids = {u["message_id"] for u in open_urgents}
             if visible:
                 msg_ids = [row["message_id"] for row in visible]
@@ -381,14 +526,17 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                     "sender_name": row["sender_name"],
                     "patient_name": row["patient_name"],
                     "posted_at_ts": row["posted_at_ts"],
+                    "first_seen": float(row["first_seen"] or 0.0),
                     "body_preview": "" if body_missing else (row["body_text"] or "")[:240],
                     "body_missing": body_missing,
                     "urgent": row["message_id"] in urgent_ids,
                 })
-            max_seen = max([last_id, *(row["message_id"] for row in visible)]) if visible else last_id
+            max_seen = max([global_last_id, *(row["message_id"] for row in visible)]) if visible else global_last_id
             homecare_notifications.sync_mcs_posts(
                 db, events, generation_id=generation_id, max_message_id=max_seen,
-                urgent_followups=open_urgents, more_pending=more_pending)
+                urgent_followups=open_urgents, more_pending=more_pending,
+                project_baselines=new_project_baselines or None,
+                scope_tag=scope_tag, urgent_cursor_advance=urgent_last_cursor)
             if memo is not None:
                 memo["snap_sig"] = snap_sig
                 memo["more_pending"] = more_pending
@@ -480,7 +628,7 @@ _READ_FIELDS = {
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
     "notifications": frozenset({"actor", "unread", "snoozed", "bookmarked", "category", "limit", "before"}),
-    "notifications.poll": frozenset({"actor", "after_id"}),
+    "notifications.poll": frozenset({"actor", "after_id", "initial"}),
     "notification-prefs": frozenset({"actor"}),
     "handover": frozenset({"actor", "hours"}),
     "patient-collab": frozenset({"actor", "patient"}),

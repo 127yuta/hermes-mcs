@@ -65,14 +65,22 @@ function scroller(panel = $("timeline-panel"), page = document.scrollingElement 
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
-async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null} = {}) {
+async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null} = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  const fetchOpts = ifNoneMatch ? {headers: {"If-None-Match": ifNoneMatch}} : undefined;
+  let fetchOpts;
+  if (ifNoneMatch || signal) {
+    fetchOpts = {};
+    if (ifNoneMatch) fetchOpts.headers = {"If-None-Match": ifNoneMatch};
+    if (signal) fetchOpts.signal = signal;
+  }
   try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
-  catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
+  catch (err) {
+    if (err?.name === "AbortError") throw err;
+    throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");
+  }
   if (reply.status === 304) return null;
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
@@ -178,7 +186,7 @@ function usePendingSnapshot() {
   snapshotNote();
 }
 async function checkSnapshotGeneration() {
-  if (generationCheckBusy || document.hidden || (!state.generation && !hc.resident)) return;
+  if (generationCheckBusy || document.hidden || globalThis.navigator?.onLine === false || (!state.generation && !hc.resident)) return;
   generationCheckBusy = true;
   const initial = state.generation, screen = hc.view;
   try {
@@ -202,6 +210,7 @@ async function checkSnapshotGeneration() {
 const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
+globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
 const patientTitle = patient => patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
 function patientIdentity(project, patient = state.openPatient) {

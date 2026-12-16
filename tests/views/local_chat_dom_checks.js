@@ -5338,6 +5338,52 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(patchedCard.querySelector(".collab-thread").open, true);
     assert.match(patchedCard.querySelector(".collab-reply-textarea").value, /^> 合成花子:/);
     assert.equal(collabState_draftBody(run), "書きかけの下書き");
+
+    // 4. Navigating to a targeted task excluded from active/mine filter still fetches and renders it via hc/task
+    let targetedTaskFetched = false;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks") return {items: [], counts: {mine_open: 0, unassigned_open: 0, overdue: 0, due_today: 0}};
+      if (kind === "hc/task") {
+        targetedTaskFetched = true;
+        assert.equal(params.id, 999);
+        return {
+          record: {
+            task_id: 999, title: "他職員が完了した合成タスク", status: "done", priority: "normal",
+            assignee_staff_id: 2, assignee_name: "合成花子", created_by: 1, creator_name: "合成太郎",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: [], version: 2,
+          },
+        };
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks", id: 999})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(targetedTaskFetched, true);
+    assert.match(content(panelView), /他職員が完了した合成タスク/);
+
+    // 5. Background polling respects browserNotify (active for OS alerts, paused when off to save mobile battery)
+    let bgPolls = 0;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/notifications.poll") {
+        bgPolls += 1;
+        return {latest_id: 1, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0,
+          browser_notify: true, new_items: []};
+      }
+      return {items: []};
+    };
+    const prevHidden = document.hidden;
+    try {
+      document.hidden = true;
+      run("notifState.initialized = true; notifState.actor = 1; notifState.lastSyncedAt = 0; notifState.browserNotify = false;");
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 0, "hidden tab without OS notifications skips polling to save battery");
+      run("notifState.browserNotify = true; notifState.lastSyncedAt = 0;");
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 1, "hidden tab with OS notifications enabled keeps polling");
+    } finally {
+      document.hidden = prevHidden;
+    }
   } finally {
     sandbox.api = prevApi;
     sandbox.hcPost = prevHcPost;

@@ -80,7 +80,7 @@ def connect(path, modules) -> sqlite3.Connection:
         _migrate(db, modules)
         # Only once the file has proved itself a home-care database by migrating cleanly.
         db.execute("PRAGMA journal_mode=WAL")
-        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA synchronous=FULL")
     except BaseException:
         db.close()
         raise

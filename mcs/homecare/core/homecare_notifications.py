@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
+import re
 import time
 
 import homecare_duties
@@ -111,32 +113,85 @@ def current_duty_staff_ids(db, now=None):
     return homecare_duties.duty_staff_ids(db, dt.hour * 60 + dt.minute)
 
 
+_MENTION_BOUNDARY = re.compile(r"^(?:$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]|(?:さん|様|先生|氏|君)(?=$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]))")
+
+
 def resolve_text_mentions(db, text, *, now=None):
-    """Extract staff IDs mentioned in ``text`` via @氏名, @全員/@all, or @当番/@onduty."""
-    body = str(text or "")
-    if "@" not in body and "＠" not in body:
+    """Extract staff IDs mentioned in non-quoted lines of ``text`` via @氏名, @全員/@all, or @当番/@onduty.
+
+    Uses longest-match positional scanning with token boundary checks so a shorter staff name never
+    matches as a prefix of a longer staff name, and quoted lines (starting with ``>`` / ``＞``) never
+    re-trigger mentions (such as a rotated ``@当番``).
+    """
+    raw = str(text or "")
+    if "@" not in raw and "＠" not in raw:
         return []
-    normalized = body.replace("＠", "@")
+    # Strip quoted lines so quote-replies never re-mention previously quoted tokens.
+    active_lines = [
+        line for line in raw.splitlines()
+        if not line.lstrip().startswith((">", "＞"))
+    ]
+    if not active_lines:
+        return []
+    normalized = "\n".join(active_lines).replace("＠", "@")
+    if "@" not in normalized:
+        return []
+
     staff_rows = db.execute(
         "SELECT staff_id, name FROM staff WHERE active=1 ORDER BY length(name) DESC, staff_id ASC"
     ).fetchall()
-    found = []
-    lower = normalized.lower()
-    if "@全員" in normalized or "@all" in lower:
-        for r in staff_rows:
-            if r["staff_id"] not in found:
-                found.append(r["staff_id"])
-    if "@当番" in normalized or "@onduty" in lower:
-        for sid in current_duty_staff_ids(db, now=now):
-            if sid not in found:
-                found.append(sid)
+    # Build longest-first token table: (match_str, case_insensitive, target_kind, value)
+    candidates = [
+        ("全員", False, "all", None),
+        ("all", True, "all", None),
+        ("当番", False, "duty", None),
+        ("onduty", True, "duty", None),
+    ]
     for r in staff_rows:
         raw_name = r["name"].strip()
         compact_name = "".join(raw_name.split())
-        candidates = [c for c in (raw_name, compact_name) if c]
-        if any(f"@{cand}" in normalized for cand in candidates):
-            if r["staff_id"] not in found:
-                found.append(r["staff_id"])
+        if raw_name:
+            candidates.append((raw_name, False, "staff", r["staff_id"]))
+        if compact_name and compact_name != raw_name:
+            candidates.append((compact_name, False, "staff", r["staff_id"]))
+    candidates.sort(key=lambda item: len(item[0]), reverse=True)
+
+    found = []
+    duty_cache = None
+    pos = 0
+    length = len(normalized)
+    while pos < length:
+        at_idx = normalized.find("@", pos)
+        if at_idx < 0:
+            break
+        # Require start-of-string or whitespace/punctuation before '@' (avoid emails like a@b)
+        if at_idx > 0 and not re.match(r"[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>]", normalized[at_idx - 1]):
+            pos = at_idx + 1
+            continue
+        rest = normalized[at_idx + 1:]
+        matched_len = 0
+        for token, ci, kind, val in candidates:
+            tlen = len(token)
+            if len(rest) < tlen:
+                continue
+            head = rest[:tlen]
+            if (head.lower() == token if ci else head == token):
+                if _MENTION_BOUNDARY.match(rest[tlen:]):
+                    matched_len = tlen
+                    if kind == "all":
+                        for r in staff_rows:
+                            if r["staff_id"] not in found:
+                                found.append(r["staff_id"])
+                    elif kind == "duty":
+                        if duty_cache is None:
+                            duty_cache = current_duty_staff_ids(db, now=now)
+                        for sid in duty_cache:
+                            if sid not in found:
+                                found.append(sid)
+                    elif val not in found:
+                        found.append(val)
+                    break
+        pos = at_idx + 1 + matched_len
     return found
 
 
@@ -581,7 +636,7 @@ def release_due_snoozes(db, *, actor, allowed_projects=None, now=None):
     return _hydrate_notifications(db, rows, actor=actor, now=now)
 
 
-def poll(db, *, actor, after_id=0, allowed_projects=None, due_snoozes=None, now=None):
+def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_snoozes=None, now=None):
     """Lightweight poll payload: counts, new notifications, due snoozed reminders, on-duty and quiet flags."""
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
@@ -590,7 +645,7 @@ def poll(db, *, actor, after_id=0, allowed_projects=None, due_snoozes=None, now=
     counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     new_rows = []
-    if after > 0 and counts["latest_id"] > after:
+    if not initial and counts["latest_id"] > after:
         rows = db.execute(
             f"SELECT * FROM staff_notifications "
             f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND read_at IS NULL "
@@ -646,19 +701,21 @@ def mark_read(db, notification_ids, *, actor):
         return mark_read_tx(db, notification_ids, actor=actor)
 
 
-def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, now=None):
-    """Mark all currently active unread notifications (preserving future snoozes) for ``actor`` as read."""
+def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, allowed_projects=None, now=None):
+    """Mark all currently active unread notifications inside ``allowed_projects`` (preserving future snoozes) as read."""
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
+    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     clauses = [
         "recipient_staff_id=?",
         "read_at IS NULL",
         "dismissed_at IS NULL",
         "(snoozed_until IS NULL OR snoozed_until<=?)",
+        scope_sql,
     ]
-    args = [actor, now]
+    args = [actor, now, *scope_args]
     if category:
         if category not in CATEGORIES:
             raise ValueError("bad_request")
@@ -676,10 +733,11 @@ def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, now=None):
     return {"updated": cursor.rowcount, "read_at": now}
 
 
-def mark_all_read(db, *, actor, category=None, up_to_id=None):
-    """Mark all unread notifications for ``actor`` as read."""
+def mark_all_read(db, *, actor, category=None, up_to_id=None, allowed_projects=None):
+    """Mark all unread notifications inside ``allowed_projects`` for ``actor`` as read."""
     with transaction(db):
-        return mark_all_read_tx(db, actor=actor, category=category, up_to_id=up_to_id)
+        return mark_all_read_tx(
+            db, actor=actor, category=category, up_to_id=up_to_id, allowed_projects=allowed_projects)
 
 
 def dismiss_tx(db, notification_id, *, actor):
@@ -758,6 +816,39 @@ def _set_sync_state_tx(db, key, value, now):
     )
 
 
+def project_sync_cursors(db):
+    """Saved per-project ``(first_seen, message_id)`` cursors in ``notification_sync_state``."""
+    out = {}
+    for row in db.execute("SELECT key, value FROM notification_sync_state WHERE key LIKE 'mcs_proj_cursor:%'"):
+        raw_pid = row["key"].split(":", 1)[1]
+        if not raw_pid.isdigit():
+            continue
+        try:
+            data = json.loads(row["value"])
+            out[int(raw_pid)] = (float(data.get("first_seen") or 0.0), int(data.get("message_id") or 0))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def urgent_sync_cursor(db, scope_tag="all"):
+    """Saved ``(first_seen_at, item_id)`` cursor for late-urgent follow-up paging within ``scope_tag``."""
+    raw = _sync_state(db, f"mcs_urgent_cursor:{scope_tag}")
+    if not raw:
+        baseline = _sync_state(db, "mcs_urgent_baseline_ts")
+        if baseline is None:
+            return None
+        try:
+            return (float(baseline), "")
+        except ValueError:
+            return None
+    try:
+        data = json.loads(raw)
+        return (float(data.get("ts") or 0.0), str(data.get("item_id") or ""))
+    except (TypeError, ValueError):
+        return None
+
+
 def _staff_mcs_sender_map(db):
     """Map external mcs_sender IDs to staff_id so staff aren't notified of their own MCS posts."""
     rows = db.execute(
@@ -785,42 +876,105 @@ def sync_mcs_posts(
     max_message_id,
     urgent_followups=(),
     more_pending=False,
+    project_baselines=None,
+    scope_tag="all",
+    urgent_cursor_advance=None,
     now=None,
 ):
     """Ingest newly observed MCS posts and late-promoted urgent follow-ups idempotently.
 
-    - First run sets baselines (``mcs_last_message_id`` and ``mcs_urgent_baseline_ts``) without historical flood.
-    - When ``more_pending`` is True, ``mcs_last_generation`` is withheld so the next poll finishes remaining pages.
-    - Honors per-staff ``mcs_mine_only``, the office-default unassigned patient rule, and ``duty_override`` for on-duty staff.
-    - Late urgent follow-ups (posts initially seen as stub/normal and later promoted to urgent) emit ``mcs_urgent``.
+    - Tracks per-project ``(first_seen, message_id)`` cursors when ``project_baselines`` / ``first_seen``
+      are supplied, so catch-up posts with older external IDs and scope-widening restarts never miss alerts.
+    - Uses ``homecare_links.personal_projects`` (``kind='patient_room'``) to attach individual ``patient_id``;
+      facility group rooms never attribute posts to one resident even when only one resident is linked.
+    - Advances per-scope urgent follow-up paging cursors so >100 older open urgent items never block new promotions.
     """
     now = time.time() if now is None else float(now)
-    last_gen = _sync_state(db, "mcs_last_generation")
+    gen_key = "mcs_last_generation" if scope_tag == "all" else f"mcs_last_generation:{scope_tag}"
+    last_gen = _sync_state(db, gen_key)
     last_id_raw = _sync_state(db, "mcs_last_message_id")
-    if last_id_raw is None:
+    existing_proj_cursors = project_sync_cursors(db)
+
+    # First-ever initialization (or initializing brand-new projects without flooding historical posts)
+    if last_id_raw is None and not existing_proj_cursors:
         max_urgent_ts = max([now, *(float(u.get("first_seen_at") or 0) for u in (urgent_followups or ()))])
+        max_urgent_item = ""
+        if urgent_followups:
+            best = max(urgent_followups, key=lambda u: (float(u.get("first_seen_at") or 0.0), str(u.get("item_id") or "")))
+            if float(best.get("first_seen_at") or 0.0) >= max_urgent_ts:
+                max_urgent_item = str(best.get("item_id") or "")
         with transaction(db):
             _set_sync_state_tx(db, "mcs_last_message_id", int(max_message_id or 0), now)
             _set_sync_state_tx(db, "mcs_urgent_baseline_ts", max_urgent_ts, now)
+            _set_sync_state_tx(
+                db, f"mcs_urgent_cursor:{scope_tag}",
+                json.dumps({"ts": max_urgent_ts, "item_id": max_urgent_item}), now,
+            )
+            if project_baselines:
+                for pid, (fs, mid) in project_baselines.items():
+                    _set_sync_state_tx(
+                        db, f"mcs_proj_cursor:{int(pid)}",
+                        json.dumps({"first_seen": float(fs or 0.0), "message_id": int(mid or 0)}), now,
+                    )
             if generation_id and not more_pending:
-                _set_sync_state_tx(db, "mcs_last_generation", generation_id, now)
+                _set_sync_state_tx(db, gen_key, generation_id, now)
         return 0
 
-    if generation_id and last_gen == generation_id and not mcs_events and not urgent_followups:
+    if generation_id and last_gen == generation_id and not mcs_events and not urgent_followups and not project_baselines:
         return 0
 
-    last_id = int(last_id_raw)
-    urgent_baseline = float(_sync_state(db, "mcs_urgent_baseline_ts") or 0)
-    fresh = [ev for ev in (mcs_events or ()) if int(ev.get("message_id") or 0) > last_id]
-    late_urgents = [
-        u for u in (urgent_followups or ())
-        if float(u.get("first_seen_at") or 0) > urgent_baseline
-        and int(u.get("message_id") or 0) <= last_id
-    ]
+    last_id = int(last_id_raw or 0)
+    urgent_baseline = float(_sync_state(db, "mcs_urgent_baseline_ts") or 0.0)
+    cur_urgent = urgent_sync_cursor(db, scope_tag) or (urgent_baseline, "")
+
+    fresh = []
+    for ev in (mcs_events or ()):
+        pid = int(ev.get("project_id") or 0)
+        mid = int(ev.get("message_id") or 0)
+        if mid <= 0:
+            continue
+        if "first_seen" in ev and ev["first_seen"] is not None:
+            fs = float(ev["first_seen"])
+            cur = existing_proj_cursors.get(pid)
+            if cur is None:
+                # Project had no prior cursor yet; treat as new relative to global legacy baseline only if >0
+                if (fs, mid) > (0.0, 0):
+                    fresh.append(ev)
+            elif (fs, mid) > cur:
+                fresh.append(ev)
+        elif mid > last_id:
+            fresh.append(ev)
+
+    fresh_ids = {int(ev["message_id"]) for ev in fresh}
+    late_urgents = []
+    for u in (urgent_followups or ()):
+        u_mid = int(u.get("message_id") or 0)
+        u_ts = float(u.get("first_seen_at") or 0.0)
+        u_item = str(u.get("item_id") or "")
+        if u_mid <= 0 or u_mid in fresh_ids:
+            continue
+        if (u_ts, u_item) > cur_urgent and u_ts > urgent_baseline:
+            late_urgents.append(u)
+
     if not fresh and not late_urgents:
-        if generation_id and not more_pending and last_gen != generation_id:
+        if (generation_id and not more_pending and last_gen != generation_id) or urgent_cursor_advance or project_baselines:
             with transaction(db):
-                _set_sync_state_tx(db, "mcs_last_generation", generation_id, now)
+                if project_baselines:
+                    for pid, (fs, mid) in project_baselines.items():
+                        if int(pid) not in existing_proj_cursors:
+                            _set_sync_state_tx(
+                                db, f"mcs_proj_cursor:{int(pid)}",
+                                json.dumps({"first_seen": float(fs or 0.0), "message_id": int(mid or 0)}), now,
+                            )
+                if urgent_cursor_advance is not None:
+                    adv_ts, adv_item = urgent_cursor_advance
+                    if (float(adv_ts), str(adv_item)) > cur_urgent:
+                        _set_sync_state_tx(
+                            db, f"mcs_urgent_cursor:{scope_tag}",
+                            json.dumps({"ts": float(adv_ts), "item_id": str(adv_item)}), now,
+                        )
+                if generation_id and not more_pending:
+                    _set_sync_state_tx(db, gen_key, generation_id, now)
         return 0
 
     staff_ids = active_staff_ids(db)
@@ -828,9 +982,14 @@ def sync_mcs_posts(
     sender_to_staff = _staff_mcs_sender_map(db)
     duty_staff = set(current_duty_staff_ids(db, now=now))
     care_patients, ever_assigned = _care_team_state(db)
+    link_rows = homecare_links.current_rows(db)
     project_patients = {}
-    for row in homecare_links.current_rows(db):
+    for row in link_rows:
         project_patients.setdefault(row["project_id"], set()).add(row["patient_id"])
+    # Only 1:1 personal patient_room links may stamp patient_id on an MCS notification.
+    personal_patient_by_project = {
+        proj_id: pat_id for pat_id, proj_id in homecare_links.personal_projects(link_rows).items()
+    }
 
     def select_recipients(linked_pids, self_staff, urgent):
         # Office default (#546): a linked patient with zero care_team history belongs to everyone.
@@ -850,7 +1009,18 @@ def sync_mcs_posts(
 
     emitted = 0
     new_max = max([last_id, *(int(ev["message_id"]) for ev in fresh)]) if fresh else last_id
+    updated_proj_cursors = dict(existing_proj_cursors)
+    max_urgent_seen = cur_urgent
     with transaction(db):
+        if project_baselines:
+            for pid, (fs, mid) in project_baselines.items():
+                if int(pid) not in updated_proj_cursors:
+                    updated_proj_cursors[int(pid)] = (float(fs or 0.0), int(mid or 0))
+                    _set_sync_state_tx(
+                        db, f"mcs_proj_cursor:{int(pid)}",
+                        json.dumps({"first_seen": float(fs or 0.0), "message_id": int(mid or 0)}), now,
+                    )
+
         for ev in fresh:
             msg_id = int(ev["message_id"])
             project_id = int(ev["project_id"])
@@ -860,7 +1030,7 @@ def sync_mcs_posts(
             sender_id = str(ev.get("sender_id") or "").strip()
             self_staff = sender_to_staff.get(sender_id)
             linked_pids = project_patients.get(project_id, set())
-            single_pid = next(iter(linked_pids)) if len(linked_pids) == 1 else None
+            single_pid = personal_patient_by_project.get(project_id)
             recipients = select_recipients(linked_pids, self_staff, urgent)
 
             patient_label = _clip(ev.get("patient_name") or f"MCS ID {project_id}", 60)
@@ -888,22 +1058,29 @@ def sync_mcs_posts(
             )
             emitted += len(created)
             if urgent:
-                # Prevent duplicate late-urgent followup if already delivered as urgent on arrival
                 for sid in recipients:
                     db.execute(
                         "INSERT OR IGNORE INTO notification_sync_state(key, value, updated_at) VALUES(?,?,?)",
                         (f"mcs_urgent_sent:{project_id}:{msg_id}:{sid}", "1", now),
                     )
+            if "first_seen" in ev and ev["first_seen"] is not None:
+                cand = (float(ev["first_seen"]), msg_id)
+                prev = updated_proj_cursors.get(project_id)
+                if prev is None or cand > prev:
+                    updated_proj_cursors[project_id] = cand
 
         for u in late_urgents:
             msg_id = int(u.get("message_id") or 0)
             project_id = int(u["project_id"])
+            u_key = (float(u.get("first_seen_at") or 0.0), str(u.get("item_id") or ""))
+            if u_key > max_urgent_seen:
+                max_urgent_seen = u_key
             if msg_id <= 0:
                 continue
             sender_id = str(u.get("sender_id") or "").strip()
             self_staff = sender_to_staff.get(sender_id)
             linked_pids = project_patients.get(project_id, set())
-            single_pid = next(iter(linked_pids)) if len(linked_pids) == 1 else None
+            single_pid = personal_patient_by_project.get(project_id)
             candidates = select_recipients(linked_pids, self_staff, True)
             recipients = [
                 sid for sid in candidates
@@ -931,9 +1108,25 @@ def sync_mcs_posts(
             )
             emitted += len(created)
 
-        _set_sync_state_tx(db, "mcs_last_message_id", new_max, now)
+        for pid, (fs, mid) in updated_proj_cursors.items():
+            if existing_proj_cursors.get(pid) != (fs, mid):
+                _set_sync_state_tx(
+                    db, f"mcs_proj_cursor:{pid}",
+                    json.dumps({"first_seen": fs, "message_id": mid}), now,
+                )
+        if urgent_cursor_advance is not None:
+            adv = (float(urgent_cursor_advance[0]), str(urgent_cursor_advance[1]))
+            if adv > max_urgent_seen:
+                max_urgent_seen = adv
+        if max_urgent_seen > cur_urgent:
+            _set_sync_state_tx(
+                db, f"mcs_urgent_cursor:{scope_tag}",
+                json.dumps({"ts": max_urgent_seen[0], "item_id": max_urgent_seen[1]}), now,
+            )
+        if scope_tag == "all" and new_max > last_id:
+            _set_sync_state_tx(db, "mcs_last_message_id", new_max, now)
         if generation_id and not more_pending:
-            _set_sync_state_tx(db, "mcs_last_generation", generation_id, now)
+            _set_sync_state_tx(db, gen_key, generation_id, now)
     return emitted
 
 

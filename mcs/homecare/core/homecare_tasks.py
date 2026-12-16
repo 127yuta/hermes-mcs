@@ -139,12 +139,21 @@ def _hydrate(db, rows, *, actor, today, include_comments=False):
 
     source_msg_ids = {r["source_message_id"] for r in rows if r["source_message_id"] is not None}
     source_titles = {}
+    visible_source_ids = set()
     if source_msg_ids:
         smarks = ",".join("?" for _ in source_msg_ids)
         for row in db.execute(
-            f"SELECT message_id, title, body FROM tenant_messages WHERE message_id IN ({smarks})",
-            tuple(source_msg_ids),
+            f"SELECT m.message_id, m.channel, m.author_staff_id, m.parent_id, m.title, m.body "
+            f"FROM tenant_messages m WHERE m.message_id IN ({smarks}) AND m.archived_at IS NULL "
+            f"AND (m.channel != 'direct' OR m.author_staff_id=? "
+            f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
+            f"               WHERE mm.message_id IN (m.message_id, COALESCE(m.parent_id, m.message_id)) "
+            f"               AND mm.staff_id=?) "
+            f"     OR (m.parent_id IS NOT NULL AND EXISTS("
+            f"         SELECT 1 FROM tenant_messages pm WHERE pm.message_id=m.parent_id AND pm.author_staff_id=?)))",
+            (*source_msg_ids, actor, actor, actor),
         ):
+            visible_source_ids.add(row["message_id"])
             label = (row["title"] or row["body"] or "").strip()
             source_titles[row["message_id"]] = label[:50] + ("…" if len(label) > 50 else "")
 
@@ -156,15 +165,17 @@ def _hydrate(db, rows, *, actor, today, include_comments=False):
         due_today = bool(active and r["due_date"] and r["due_date"] == today)
         checklist = _parse_checklist(r["checklist_json"])
         done_checks = sum(1 for item in checklist if item.get("done"))
+        src_mid = r["source_message_id"] if r["source_message_id"] in visible_source_ids else None
         item = {
             **dict(r),
+            "source_message_id": src_mid,
             "overdue": overdue,
             "due_today": due_today,
             "bookmarked": tid in saved,
             "checklist": checklist,
             "checklist_done": done_checks,
             "checklist_total": len(checklist),
-            "source_message_label": source_titles.get(r["source_message_id"]) if r["source_message_id"] else None,
+            "source_message_label": source_titles.get(src_mid) if src_mid else None,
             "comment_count": int(comment_counts.get(tid, 0)),
         }
         item.pop("checklist_json", None)
