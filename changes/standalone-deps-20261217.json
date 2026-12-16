@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "独立接続の依存 idna を 3.22 へ更新",
+  "summary": "独立接続で使う依存部品 idna を 3.21 から 3.22 へ更新します。上流の変更は国際化ドメイン名の仕様準拠の修正で、接続先の API ホスト名には影響しません。通知・収集の動作は変わりません。",
+  "upgrade": "独立接続の既存環境では、通常の更新メニュー（`mcs update`）で計画に表示される再導入を確認してから実行してください。再導入までは旧版が使われます。",
+  "details": [
+    "上流の修正は右から左へ書く文字を含むドメイン名への Bidi 規則の適用と、不正な入力へのエラー処理の強化です。",
+    "あわせて CI で使う uv を 0.13.13 から 0.13.14 へ更新しました。こちらは開発用の部品で、製品の動作には関係しません。"
+  ],
+  "refs": [
+    "deployment/requirements-standalone.txt",
+    "deployment/requirements-standalone.lock",
+    ".github/workflows/ci.yml"
+  ]
+}
