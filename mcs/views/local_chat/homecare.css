@@ -642,12 +642,15 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .ledger-link { min-width: 0; min-height: var(--control); text-align: left; padding: 6px 8px; font-size: var(--fs-sm); color: var(--accent-ink); border-radius: 6px; }
 .ledger-link:hover, .ledger-index > summary:hover { background: var(--bg-hover); }
 .ledger-section { position: relative; min-width: 0; }
-.ledger-section :is(h3, button, summary, input, select, textarea, a, [tabindex]) { scroll-margin-block-start: 86px; }
+@media (min-width: 700px) and (min-height: 601px) {
+  main:has(.ledger-index:not([open])) { scroll-padding-block-start: max(54px, 3.5rem); }
+  .ledger-section :is(h3, button, summary, input, select, textarea, a, [tabindex]) { scroll-margin-block-start: 24px; }
+}
 .ledger-section h3:focus { outline-offset: 4px; }
 .ledger-back { display: none; }
 @media (max-width: 699px), (max-height: 600px) {
   .ledger-index { position: static; max-height: none; overflow: visible; }
-  .ledger-index, .ledger-section :is(h3, button, summary, input, select, textarea, a, [tabindex]) { scroll-margin-block-start: calc(var(--patient-heading) + 6px); }
+  .ledger-index, .ledger-section h3 { scroll-margin-block-start: 6px; }
   .ledger-links { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 6px 8px 12px; }
   .ledger-section:has(> .ledger-back) > .card > .card-head, .ledger-section > div > .card > .card-head { padding-right: 68px; min-height: 44px; }
   .ledger-back { position: absolute; right: 8px; top: 12px; display: inline-flex; min-height: 44px; font-size: var(--fs-sm); }

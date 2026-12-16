@@ -76,7 +76,7 @@ body[data-view="mcs"] main { background: var(--bg); }
 
 .read-page .context-records[open] > summary { position: static; }
 .read-page #patient-context :is(button, summary, section[tabindex]), .read-page #patient-context {
-  scroll-margin-block-start: calc(var(--patient-heading) + 8px);
+  scroll-margin-block-start: 8px;
 }
 /* ---------- Timeline ---------- */
 #timeline, #timeline-tools { max-width: 920px; }

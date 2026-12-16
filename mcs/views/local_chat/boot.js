@@ -17,6 +17,10 @@ document.addEventListener("keydown", event => {
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
 });
+// WebKit can reveal just the caret, leaving the rest of a multiline field behind a fixed bar.
+$("timeline-panel").addEventListener("focusin", ({target}) => {
+  if (target.matches("textarea")) target.scrollIntoView({block: "nearest", inline: "nearest"});
+});
 $("skip-main").onclick = () => $("timeline-panel").focus();
 $("show-context").onclick = () => {
   const context = $("patient-context");
@@ -111,8 +115,9 @@ if (globalThis.ResizeObserver) {
     // would leave only a few lines between the heading and bottom navigation.
     const pinned = Boolean(reading && compact && bar.offsetHeight &&
       innerHeight - navHeight - heading - bar.offsetHeight >= Math.max(144, 6 * font));
+    const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
-      if (body.style.getPropertyValue(name) !== value + "px") body.style.setProperty(name, value + "px");
+      if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
     };
     setHeight("--mobile-nav-height", navHeight);
     setHeight("--name-height", heading);

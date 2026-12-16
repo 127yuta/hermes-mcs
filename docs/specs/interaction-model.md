@@ -86,6 +86,8 @@
 |---|---|---|
 | 患者を選んで投稿を読む | MCSと台帳の両方で、要約の項目を選ぶと原文が開いた。検索に一致した原文と要約のない投稿も、その場で読めた | 取得済み、本文未取得、一部未取得、要約の処理待ちを混ぜ、原文を閉じても取得状況が残ることを確認 |
 | 患者シートから台帳を直す | 基本情報、担当職員、関係機関、処方歴を直接開けた。画面幅が狭くても次の訪問の注意事項と記録の末尾を読めた | 幅320pxの縦画面、横向き、長い記録、別の患者への移動、未保存の入力を含めて確認 |
+| 台帳や訪問予定で入力欄を移る | 「生年月日」と「表示する日」で年・月・日の各欄が見えた。「訪問先へのアクセス」欄に移っても文字が隠れなかった | 幅390px、667px、1280pxのChromeで、TabとShift＋Tabの両方を使い、見出し・台帳の目次・下部メニューとの重なりを確認 |
+| 関係機関を登録する | 応答が届かないときも入力を残して登録済みの機関や担当者と比べられた。同名の機関をIDで見分け、患者への紐付けを別に確認できた | 保存直後の通信切断、再読込の失敗、同名の機関、別の機関の担当者、2つのブラウザでの登録期間の重複を合成データで再現 |
 | 計画書を印刷する | 選択した患者と計画番号、改訂内容が印刷対象と一致した。確認後に内容が変わると発行を止めた | 複数の計画と下書きがある台帳を使い、印刷を中止した場合の発行記録、ブラウザの余白に出るURLも確認 |
 | 通知を初めて開く | 登録後に通知の元の投稿を開けた。別の閲覧範囲にある投稿は開けなかった | 端末ごとにブラウザの保存領域を分け、同じ職員の別の端末で閲覧を継続できることを確認 |
 | 同時に画面を開く | 改修前は画面に必要なファイルが一部届かず、操作できなかった。改修後は6条件、延べ30画面ですべて読み込めた | 1台のMacで接続元の照会を模擬。1回の応答に45ミリ秒または150ミリ秒の遅れを入れ、4、5、6個のブラウザ環境から同時に接続。実際のTailscale回線の測定ではない |
@@ -101,7 +103,7 @@
 - [臨床情報の表示に関するレビュー](https://pmc.ncbi.nlm.nih.gov/articles/PMC6696941/)と[アラートに関する研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC6938713/)を参考に、要点、時系列、詳細を分ける。表示順の工夫を理由に通知の判定や配信先は変えない。
 - [WCAG 2.2](https://www.w3.org/TR/WCAG22/)のリフロー、コントラスト、操作対象、フォーカス、状態通知を評価の目安にした。[デジタル庁のボタン](https://design.digital.go.jp/dads/components/button/accessibility/)と[文字組み](https://design.digital.go.jp/dads/foundations/typography/)を日本語画面の寸法の参考にした。44pxは主要操作の設計目標であり、あらゆる操作に一律に適用される適合要件ではない。
 - 行の高さは[デジタル庁のタイポグラフィ](https://design.digital.go.jp/dads/foundations/typography/)を参考にした。本文を15px相当とするのは、複数の投稿や予定を見渡しやすくするための、この画面の設計である。利用者が[行間や字間を広げたとき](https://www.w3.org/WAI/WCAG22/Understanding/text-spacing.html)の折り返しも確かめる。
-- 幅を狭めたときは[リフロー](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html)、文字を200%にしたときは[文字サイズの変更](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html)を基に、読み進められるかを確かめる。見出しや操作欄を固定した場合、[フォーカスした要素が隠れないか](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html)を確認する。項目への移動には[スクロールの位置指定](https://developer.mozilla.org/en-US/docs/Web/API/Element/scrollIntoView)と、表示後の見出しの高さを使う。
+- 幅を狭めたときは[リフロー](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html)、文字を200%にしたときは[文字サイズの変更](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html)を基に、読み進められるかを確かめる。見出しや操作欄を固定した場合、[フォーカスした要素が隠れないか](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html)を確認する。固定部分の高さを[スクロール領域の余白](https://www.w3.org/WAI/WCAG22/Techniques/css/C43)に反映する。項目への移動には[スクロールの位置指定](https://developer.mozilla.org/en-US/docs/Web/API/Element/scrollIntoView)と、表示後の見出しの高さを使う。
 - W3Cの[タブ](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)、[開閉式ナビゲーション](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/)、[モーダルダイアログ](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)を参考に、各部品のキー操作とフォーカスの戻し先を決めた。
 - [入力欄の説明](https://design.digital.go.jp/dads/components/input-text/accessibility/)、[入力結果の通知](https://www.w3.org/WAI/tutorials/forms/notifications/)、[NHSのエラー要約](https://service-manual.nhs.uk/design-system/components/error-summary)、[GOV.UKのエラー一覧](https://design-system.service.gov.uk/components/error-summary/)と[入力確認](https://design-system.service.gov.uk/patterns/check-answers/)を修正・確定の導線に、[表の指針](https://design.digital.go.jp/dads/components/table/accessibility/)と[文書のアクセシビリティ](https://www.gov.uk/guidance/publishing-accessible-documents)を集計と帳票に用いた。
 - 訪問予定は、[デジタル庁の日付選択の指針](https://design.digital.go.jp/dads/components/date-picker/usage/)を参考に、近い日は曜日を見ながら選び、離れた日は日付で指定できるようにした。[W3Cの入力ミス防止の解説](https://www.w3.org/WAI/WCAG22/Understanding/error-prevention-legal-financial-data.html)に沿い、確定前に対象と変更前後の値を並べ、戻って修正できるようにする。

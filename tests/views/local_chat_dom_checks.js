@@ -353,6 +353,14 @@ async function checkReviewFixes() {
   assert.equal(page.scrollTop, 460);
   // A separate switcher is sticky only when the visible reading area is tall enough.
   const controls = byId("view-bar"), panel = byId("timeline-panel");
+  // Keep the whole multiline field visible when the browser only scrolls to its caret.
+  const reveals = [];
+  for (const tag of ["textarea", "button", "input"]) {
+    const field = new Element(tag);
+    field.scrollIntoView = opts => reveals.push([tag, opts.block, opts.inline]);
+    panel.listeners.focusin({target: field});
+  }
+  assert.deepEqual(reveals, [["textarea", "nearest", "nearest"]]);
   controls.offsetHeight = 56;
   run("keepReadingPosition")(() => controls.classList.add("pinned"));
   assert.equal(page.scrollTop, 404);
