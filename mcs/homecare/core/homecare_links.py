@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import time
 
-from homecare_records import get, patient_name_key, require_actor
+from homecare_records import get, require_actor
+from patient_name_search import patient_name_key
 from homecare_store import Conflict, audit, transaction
 
 

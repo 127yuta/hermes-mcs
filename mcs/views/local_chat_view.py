@@ -10,11 +10,11 @@ import time
 
 from mcs_contract import project_url
 from mcs_queries import UNKNOWN_TIME, register_search_fold
-from mcs_util import patient_name_key
 from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
                            project_identity, summary_empty_state)
 from notify_render_ocr import original_post_text
+from patient_name_search import patient_name_key
 from self_identity import is_self_message
 from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI

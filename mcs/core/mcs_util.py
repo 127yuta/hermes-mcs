@@ -668,15 +668,6 @@ def search_fold(text):
     return "".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-_KATAKANA = {code: code + 0x60 for code in range(0x3041, 0x3097)}
-
-
-def patient_name_key(text):
-    """Match kana in patient names across directories without folding kana in posts."""
-    folded = search_fold(text)
-    return None if folded is None else folded.translate(_KATAKANA)
-
-
 def text_chunks(text: str, size: int = 3000) -> list:
     """Split into <=size chunks at line/sentence boundaries, hard-
     splitting only as a last resort. The concatenation of all chunks is

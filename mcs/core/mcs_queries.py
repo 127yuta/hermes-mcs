@@ -20,7 +20,8 @@ from contextvars import ContextVar
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from mcs_util import loads_dict, patient_name_key, payload_hash, search_fold, strict_json, valid_hash
+from mcs_util import loads_dict, payload_hash, search_fold, strict_json, valid_hash
+from patient_name_search import patient_name_key
 import fetch_job_kinds
 from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, read_version,  # noqa: F401 - extraction_audit
                                valid_meta_pred)

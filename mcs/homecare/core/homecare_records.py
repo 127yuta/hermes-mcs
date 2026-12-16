@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import re
 import time
 
-from mcs_util import patient_name_key
+from patient_name_search import matches_patient, patient_name_key
 from homecare_store import Conflict, audit, transaction
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -344,15 +344,6 @@ def _unique_login(db, row, record_id):
 def staff_list(db):
     return [{**dict(row), "qualifications": qualifications(db, row["staff_id"])}
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
-
-
-def matches_patient(row, terms, *, project_id=None):
-    """Match each term against a name, kana or a complete ID exposed by this view."""
-    if not terms:
-        return True
-    key = patient_name_key(row["name"] + " " + (row["kana"] or ""))
-    ids = {str(value) for value in (row["patient_id"], project_id) if value is not None}
-    return all(term in key or term in ids for term in terms)
 
 
 def patient_list(db, *, query=""):
