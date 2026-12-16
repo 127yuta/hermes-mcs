@@ -84,9 +84,9 @@ def _historical(root: Path, origin: Origin, *, runtime_sql: str = "") -> Path:
     ddl = (FIXTURES / origin["fixture"]).read_bytes()
     assert hashlib.sha256(ddl).hexdigest() == origin["fixture_sha256"]
     with closing(sqlite3.connect(path)) as db:
-        db.executescript(ddl.decode() + "\n" + runtime_sql)
+        db.executescript("BEGIN;\n" + ddl.decode() + "\n" + runtime_sql + "\nCOMMIT;")
         db.execute("PRAGMA foreign_keys=ON")
-        db.executescript((FIXTURES / "core-seed.sql").read_text())
+        db.executescript("BEGIN;\n" + (FIXTURES / "core-seed.sql").read_text() + "\nCOMMIT;")
         if origin["schema_version"] >= 7:
             db.execute("UPDATE patients SET is_archived=1 WHERE project_id=102")
             db.execute("UPDATE messages SET notified_at=111 WHERE message_id=201")
