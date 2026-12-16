@@ -114,7 +114,7 @@ jobs:
   pytest-linux:
     # tests/ and integration/ as slices x shards. The partition is fixed here
     # (never sized by a runner's CPUs) so every slice computes the same plan:
-    # full runs 7 slices x 2 shards = 14 shards (2 vCPU private runners), docs
+    # full runs 9 slices x 2 shards = 18 shards (2 vCPU private runners), docs
     # mode 1 slice x 2 shards over the document-related tests only. The
     # lint-test gate checks the union of the slices' shard reports.
     needs: scope
@@ -126,10 +126,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slice: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[1, 2, 3, 4, 5, 6, 7]' || '[1]') }}
+        slice: ${{ fromJSON(needs.scope.outputs.mode == 'full' && '[1, 2, 3, 4, 5, 6, 7, 8, 9]' || '[1]') }}
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
-      MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '7' || '1' }}
+      MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '9' || '1' }}
       MCS_CI_PER_SLICE: "2"
       MCS_CI_TEST_SCOPE: ${{ needs.scope.outputs.mode }}
       # wall-time budgets are meaningless next to competing test processes:
@@ -225,7 +225,7 @@ jobs:
         if: steps.gate.outputs.tests == 'ran'
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
-          MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '7' || '1' }}
+          MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '9' || '1' }}
           MCS_CI_PER_SLICE: "2"
         run: python3 ci/run_pytest_groups.py linux --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       # one artifact per lane for the release acceptance: verdict + verified reports
@@ -349,8 +349,8 @@ jobs:
     # script(1) and /usr/bin/perl timeouts are only exercised here (their
     # tests skip on Linux). meta/ and ops/ hold the installer, updater,
     # setup and service tests; -r fEs lists every skip so a macOS-only test
-    # that silently skipped is visible in the log. 2 slices x 3 shards = 6
-    # (hosted macOS runners have 3 vCPU), full mode only.
+    # that silently skipped is visible in the log. 2 slices x 4 shards = 8
+    # (subprocesses share a runner within each slice), full mode only.
     needs: scope
     if: needs.scope.outputs.mode == 'full'
     runs-on: macos-latest
@@ -362,7 +362,7 @@ jobs:
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
       MCS_CI_SLICES: "2"
-      MCS_CI_PER_SLICE: "3"
+      MCS_CI_PER_SLICE: "4"
       MCS_CI_SKIP_PERF: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -431,7 +431,7 @@ jobs:
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
           MCS_CI_SLICES: "2"
-          MCS_CI_PER_SLICE: "3"
+          MCS_CI_PER_SLICE: "4"
         run: python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       - name: gate evidence
         if: ${{ !cancelled() }}

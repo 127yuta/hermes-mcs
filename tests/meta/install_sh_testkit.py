@@ -2,9 +2,12 @@
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -523,6 +526,28 @@ def _run(env, hermes_home, *flags, script=INSTALL, cwd=None, pass_fds=()):
     return subprocess.run(
         ["sh", str(script), *args], cwd=cwd,
         env=env, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
+
+
+@pytest.fixture(scope="module")
+def _installed_world_snapshot(tmp_path_factory):
+    base = tmp_path_factory.mktemp("installed-world")
+    active = base / "active"
+    home, hermes_home, stub, env = _world(active)
+    result = _run(env, hermes_home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    snapshot = active.rename(base / "snapshot")
+    return active, snapshot, (home, hermes_home, stub, env)
+
+
+@pytest.fixture
+def installed_world(_installed_world_snapshot):
+    """Restore the prepared install at the absolute paths recorded by install.sh."""
+    active, snapshot, (home, hermes_home, stub, env) = _installed_world_snapshot
+    shutil.copytree(snapshot, active, symlinks=True)
+    try:
+        yield home, hermes_home, stub, env.copy()
+    finally:
+        shutil.rmtree(active)
 
 
 def _run_reinstall(env, hermes_home, *flags):

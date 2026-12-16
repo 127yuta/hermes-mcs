@@ -2,12 +2,12 @@
 import pytest
 
 from test_install_sh import ROOT, STOPPED, _bootstraps, _run, _world
+from install_sh_testkit import _installed_world_snapshot as _installed_world_snapshot, installed_world as installed_world
 
 
 @pytest.mark.parametrize("target", ["llama", "llama_cleanup", "repo", "watchdog"])
-def test_failed_atomic_publish_stops_and_rerun_converges(tmp_path, target):
-    home, hermes_home, stub_root, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+def test_failed_atomic_publish_stops_and_rerun_converges(installed_world, target):
+    home, hermes_home, stub_root, env = installed_world
     agents = home / "Library" / "LaunchAgents"
     paths = {"llama": agents / "ai.mcs.llamaserver.plist",
              "llama_cleanup": agents / "ai.mcs.llamaserver.plist",
