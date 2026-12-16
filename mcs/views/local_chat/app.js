@@ -302,8 +302,10 @@ function patientList(added = null, follow = false) {
   }
   $("patient-count").textContent = state.patientListError ? "" : `${state.patients.length}${state.patientPage.cursor ? "+" : ""}`;
   $("more-patients").hidden = !state.patientPage.cursor;
-  if (!added) selected?.scrollIntoView({block: "nearest"});
-  else if (follow) {
+  if (!added) {
+    if (selected) selected.scrollIntoView({block: "nearest"});
+    else list.scrollTop = 0;
+  } else if (follow) {
     const target = first || (state.patientPage.cursor ? $("more-patients") : list.lastElementChild);
     target?.focus({preventScroll: true});
     target?.scrollIntoView({block: "start", inline: "nearest"});
@@ -357,7 +359,8 @@ function patientUnavailable(title, message, project = null) {
   $("timeline-status").textContent = message;
   $("timeline-status").hidden = false;
 }
-async function loadPatients(more = false, {project = null, autoSelect = true} = {}) {
+async function loadPatients(more = false, {project = null, selection = "single"} = {}) {
+  const fromSheet = document.body.classList.contains("list-open");
   const list = $("patients"), next = $("more-patients"), notice = $("directory-count");
   if (!more) {
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
@@ -406,7 +409,7 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
     state.patients = [];
     state.patientListError = {error, retry: () => {
       $("patient-search").focus();
-      return loadPatients(false, {project, autoSelect});
+      return loadPatients(false, {project, selection});
     }};
   } finally {
     if (current()) {
@@ -430,11 +433,20 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
       patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
       fail(error);
     }
-  } else if (!state.project && autoSelect) {
-    if (state.patients.length) return selectPatient(state.patients[0]);
+  } else if (!state.project && selection !== "none") {
+    // Only the unfiltered, standalone reader starts on the first patient.
+    // A page containing one result may still have more matches.
     const filtered = params.q || params.filter || params.station;
-    const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
-    patientUnavailable("患者タイムライン", issue || (filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。"));
+    const single = params.q && rows?.length === 1 && !state.patientPage.cursor;
+    const first = selection === "first" && !filtered && rows?.length;
+    const stillSearching = params.q === $("patient-search").value.trim() &&
+      (!fromSheet || document.body.classList.contains("list-open"));
+    if (stillSearching && (single || first)) return selectPatient(rows[0]);
+    if (!$("panel-view").querySelector(".board-panel")) {
+      const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
+      const empty = filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。";
+      patientUnavailable("患者タイムライン", issue || (rows?.length ? "一覧で氏名とMCS IDを確認し、患者を選んでください。" : empty));
+    }
   }
   patientList();
 }

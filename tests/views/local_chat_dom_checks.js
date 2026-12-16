@@ -1046,6 +1046,42 @@ async function checkOpenMcsPatientSelection() {
   await run("loadPatients()");
   assert.equal(byId("patient-count").textContent, "0");
   assert.match(content(byId("patients")), /該当する患者はいません/);
+
+  // A search can identify a single patient, but page size, sort order and
+  // clearing the field must never decide between several matches.
+  run("state.project = null; state.openPatient = null");
+  const input = byId("patient-search");
+  input.value = "合成";
+  sandbox.api = async () => ({items: [p11, p22], next_cursor: null});
+  await run("loadPatients()");
+  assert.equal(run("state.project"), null);
+  assert.match(content(byId("patients")), /合成 十一[\s\S]*合成 二十二/);
+  assert.match(content(byId("timeline-status")), /MCS ID/);
+  sandbox.api = async () => ({items: [p11], next_cursor: "more"});
+  await run("loadPatients()");
+  assert.equal(run("state.project"), null);
+  assert.equal(byId("more-patients").hidden, false);
+  input.value = "";
+  sandbox.api = async () => ({items: [p11], next_cursor: null});
+  await run("loadPatients()");
+  assert.equal(run("state.project"), null, "clearing a search only restores the list");
+
+  let finish;
+  sandbox.api = async () => new Promise(resolve => {finish = () => resolve({items: [p11], next_cursor: null});});
+  input.value = "十一";
+  const changing = run("loadPatients()");
+  input.value = "二十二";
+  finish(); await changing;
+  assert.equal(run("state.project"), null, "do not open a result for a field that has since changed");
+  document.body.classList.add("list-open");
+  const closed = run("loadPatients()");
+  document.body.classList.remove("list-open");
+  finish(); await closed;
+  assert.equal(run("state.project"), null, "dismissing a search cancels implicit selection");
+  input.value = "十一";
+  sandbox.api = async () => ({items: [p11], next_cursor: null});
+  await run("loadPatients()");
+  assert.equal(run("state.project"), 11);
 }
 
 async function checkPatientSearchSelection() {

@@ -1981,7 +1981,7 @@ function setScreen(key, options = {}) {
   else if (!options.invalidTarget) writeScreenHash({project});
   let listed = Promise.resolve();
   if (kind === "mcs" && options.item) listed = loadNotification(options.item);
-  else if (kind === "mcs") listed = loadPatients(false, {project, autoSelect: !hc.enabled && !options.invalidTarget});
+  else if (kind === "mcs") listed = loadPatients(false, {project, selection: hc.enabled || options.invalidTarget ? "none" : "first"});
   else if (kind === "hc" || kind === "unified") listed = loadHcPatients().catch(fail);
   const shown = definition.show({...options, project});
   return Promise.all([listed, shown]);
@@ -2007,7 +2007,7 @@ async function loadNotification(item) {
     message = "現在の表示範囲にはありません。範囲を確かめてから、元の通知を開き直してください。";
   }
   patientUnavailable("通知の投稿を開けませんでした", message);
-  return loadPatients(false, {autoSelect: false});
+  return loadPatients(false, {selection: "none"});
 }
 // A notification opened in the current tab, or Back to its previous screen, only
 // changes the fragment. Our own replaceState calls never emit hashchange.
