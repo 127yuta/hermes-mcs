@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import homecare_registry
+import homecare_records
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id
 from homecare_store import Conflict, transaction
 import pharmacy_prescriptions as prescriptions
@@ -10,6 +11,8 @@ import pharmacy_usage as usage_rules
 import pharmacy_copy as copying
 import pharmacy_counting as counting
 import pharmacy_coverages as coverages
+import pharmacy_intake_fields
+import pharmacy_intakes as intakes
 import pharmacy_count_exceptions as count_exceptions
 import pharmacy_cooperation as cooperation
 import pharmacy_cooperation_templates as templates
@@ -362,7 +365,17 @@ def _read_cooperation_template(db, params, ctx):
                                      months=_months(params.get("months")))}
 
 
+def _read_intake_fields(db, params, ctx):
+    return {"pages": pharmacy_intake_fields.PAGES}
+
+
+def _read_phone_intakes(db, params, ctx):
+    return intakes.history(db, _id(params.get("patient")), params)
+
+
 READS = {
+    "phone-intake-fields": homecare_registry.read(_read_intake_fields),
+    "phone-intakes": homecare_registry.read(_read_phone_intakes),
     "requirements": homecare_registry.read(_read_requirements),
     "building-candidates": homecare_registry.read(_read_building_candidates),
     "filing": homecare_registry.read(_read_filing),
@@ -691,7 +704,29 @@ def _write_cooperation_incident_update(db, body, op, ctx):
                                                 incident_id=_id(body.get("id")))}
 
 
+def _write_patient_with_intake(db, body, op, ctx):
+    with transaction(db):
+        patient = homecare_records.create_tx(db, "patient", body.get("values"), actor=ctx.actor, registry=ctx.registry)
+        intake = intakes.create_tx(db, patient["patient_id"], body.get("intake"), actor=ctx.actor)
+        receipt = {key: intake[key] for key in ("intake_id", "patient_id", "version")}
+        return {"record": patient, "intake": receipt}
+
+
+def _write_phone_intake(db, body, op, ctx):
+    patient_id = _id(body.get("patient"))
+    with transaction(db):
+        if op == "phone-intake.create":
+            record = intakes.create_tx(db, patient_id, body.get("values"), actor=ctx.actor)
+        else:
+            record = intakes.update_tx(db, patient_id, _id(body.get("id")), body.get("values"),
+                                       actor=ctx.actor, expected_version=body.get("expected_version"))
+        return {"record": record}
+
+
 WRITES = {
+    "patient-with-intake.create": homecare_registry.write(_write_patient_with_intake),
+    "phone-intake.create": homecare_registry.write(_write_phone_intake),
+    "phone-intake.update": homecare_registry.write(_write_phone_intake),
     "external-visit.accompany": homecare_registry.write(_write_external_visit_accompany),
     "building.confirm": homecare_registry.write(_write_building_confirm),
     "visit-record.create": homecare_registry.write(_write_visit_record_create),
@@ -742,7 +777,9 @@ def sheet(db, patient_id):
     cases = []
     for status in cooperation.OPEN_CASE_STATUSES:
         cases.extend(cooperation.list_cases(db, patient_id=patient_id, status=status, limit=5))
+    intake = intakes.latest(db, patient_id)
     return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3),
+            **({"phone_intake": intake} if intake else {}),
             "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today,
             "count_exception": patient_id in count_exceptions.on_day_of(db, [patient_id], today),
             "cooperation_enrollment": enrollment,

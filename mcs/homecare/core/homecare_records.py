@@ -55,6 +55,11 @@ def clock_time(value):
     return isinstance(value, str) and bool(_CLOCK.fullmatch(value))
 
 
+def reachable_phone(value):
+    """A contact number in the register's format, with at least one digit."""
+    return isinstance(value, str) and bool(_PHONE.fullmatch(value)) and any(c.isdigit() for c in value)
+
+
 def weekday_list(value):
     """True for comma-separated weekday numbers ``0`` (Monday) to ``6``, such as ``"0,2,4"``."""
     return isinstance(value, str) and bool(_WEEKDAYS.fullmatch(value))
@@ -129,8 +134,7 @@ def _clean_patient(values):
         # The preferred contact must be reachable by phone. For keyperson this means the first active row of
         # patient_keypersons, which a pure field cleaning cannot see; create_tx/update_tx check it on the ledger.
         required = {"patient": ("phone",), "facility": ("contact_phone",), "other": ("contact_phone",)}
-        bad.extend(field for field in required.get(row["preferred_contact"], ())
-                   if not row[field] or field.endswith("phone") and not any(c.isdigit() for c in row[field]))
+        bad.extend(field for field in required.get(row["preferred_contact"], ()) if not reachable_phone(row[field]))
     row["status"] = values.get("status", "active")
     if row["status"] not in STATUSES:
         bad.append("status")
