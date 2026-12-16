@@ -4,6 +4,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_status_consumers_fetch_creator_and_all_pages_at_each_head():
+    for name, count in (("agent-control", 1), ("agent-review", 2), ("issue-status", 1)):
+        workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
+        reads = [line for line in workflow.splitlines() if "gh api" in line and '/status.json"' in line]
+        assert len(reads) == count, name
+        for line in reads:
+            assert "/commits/" in line and "/statuses?per_page=100" in line
+            assert "--paginate" in line and "--slurp" in line
+
+
 def test_controller_events_are_trusted_serialized_and_non_targeted():
     control = (ROOT / ".github/workflows/agent-control.yml").read_text()
     assert 'workflows: [ci, "PR review signal"]' in control

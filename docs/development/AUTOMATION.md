@@ -119,7 +119,7 @@ API の失敗や欠けた値で判断できないときも外します。残し�
 
 ### Dots の専用ログインができるまでのつなぎ
 
-`DOTS_ACTOR` が未設定か空の間だけ、所有者のアカウントが PR に書いたコメントのうち、1行目が次の形と完全に一致するものを Dots の判定として数えます。
+`DOTS_ACTOR` が未設定か空の間だけ、所有者のアカウントが PR の会話欄に書いたコメントのうち、1行目が次の形と完全に一致するものを Dots の判定として数えます。
 
 ```text
 <!-- dots-review verdict=approved head=<40桁の head SHA> -->
@@ -128,7 +128,7 @@ API の失敗や欠けた値で判断できないときも外します。残し�
 
 - 条件を満たすマーカーのうち作成時刻が最も新しい1件を先に選び、その `head` が現在の head と一致するときだけ数えます。Claude のレビューより優先します。
 - 投稿後に編集されたコメント（`updated_at` が `created_at` と違うもの）は数えません。訂正は新しいコメントで書きます。
-- レビュー本文・PR 本文・ほかの人やボットのコメントに書かれたマーカーは数えません。
+- 差分への行コメント・レビュー本文・PR 本文・ほかの人やボットのコメントに書かれたマーカーは数えません。
 - 所有者のアカウントが作った PR にも数えます。つなぎの間は、所有者のアカウントで作った PR に同じアカウントでマーカーを書くと、自分の変更を自分で承認したことになります。
 - このマーカーを書くのは Dots だけです。席は書きません。
 - `DOTS_ACTOR` を設定するとマーカーは数えなくなり、そのログインの正式レビューだけが Dots の判定になります。
@@ -146,11 +146,12 @@ API の失敗や欠けた値で判断できないときも外します。残し�
 CI（`ci`）と `PR review signal` の完了（`workflow_run`）、および手動実行では、その head の PR だけを判定します。15分おきの定期実行では開いた PR をすべて調べます。
 状態か説明が変わったときだけ書きます。
 
-- API の呼出しは、1回の実行で「PR の一覧（100件ごとに1回。head を指定したときは1回）＋PR ごとに status 1回」です。`merge-gate` が `success` の PR だけ、さらに5回（とページ送り）を使います。
-  PR が30件あり `merge-gate` が `success` のものが5件なら、定期実行1回でおよそ56回です。
+- PR の一覧は100件ごとに1回、head を指定したときは1回の API 呼び出しで取得します。各 PR の head について、投稿者を含む status の履歴を100件ずつ取得します。
+  `merge-gate` が `success` の PR だけ、さらに5回 API を呼び出します。PR が30件でそのうち5件が合格なら、定期実行1回でおよそ56回です。結果が複数ページにわたる場合は、追加のページごとに呼び出しが1回増えます。
 - `merge-gate` が `success` でない head に古い `success` が残っていれば、`pending` にして取り下げます。
 - 1件の PR で失敗しても、ほかの PR の判定は続けます。判定できなかった head には `pending` を書きます。PR の一覧を取れないときはジョブが失敗します。
-- `merge-gate` と `merge-ready` は、`github-actions[bot]` が書いたものだけを読みます。同じ名前の status は write 権限があれば誰でも書けるためです。
+- `merge-gate` と `merge-ready` はそれぞれ最新の1件を選び、投稿者が `github-actions[bot]` のときだけ採用します。同じ名前の status は write 権限があれば誰でも書けるためです。
+  投稿者が違う場合や確認できない場合は、過去の成功を使いません。
 - 停止スイッチが切れている間は、AI ブランチの PR は `merge-gate` が不合格なので `merge-ready` も `success` になりません。人のブランチの PR はそのまま判定します。
 PR 側のイベント（`pull_request`・`pull_request_review`・`pull_request_target`）では動かさず、PR のコードは checkout も実行もしません。
 `merge-ready` はマージしません。マージするのは、Dots・所有者の操作と、`AUTO_MERGE_ENABLED` が `true` のときのコントローラーの直接マージ（下記「自動マージ」）です。
@@ -162,7 +163,7 @@ PR 側のイベント（`pull_request`・`pull_request_review`・`pull_request_t
 
 - 対象外: Claude が作った PR、fork の PR、停止スイッチが切れているとき
 - 自動の起動は、`Agent control` の実行の名前にある head の PR だけを調べます。開いた PR をすべて調べるのは、その定期実行の完了後だけです。
-  API の呼出しは、PR の一覧（または1回）＋PR ごとに status 1回で、`merge-gate` が `success` の PR だけさらに2回です。
+  PR の一覧と status の履歴は `merge-ready` と同じ方法で取得します。`merge-gate` が `success` の PR だけ、レビューと会話欄のコメントの取得にさらに2回、追加のページごとに1回 API を呼び出します。
 - 上流の実行の起動者が、所有者・`DOTS_ACTOR`・`github-actions[bot]`・`dependabot[bot]`・`claude[bot]` のどれかのときだけ動きます。
   action が受け付けない起動者で始めると、レビューを付けられないまま、その head の1回を使ってしまうためです。
 - Claude の修正依頼で `merge-ready` は `failure` になりますが、`agent-review-fix.yml` はこれを自動修正に回しません（回すのは所有者の Request changes と CodeRabbit・Devin の指摘だけです）。

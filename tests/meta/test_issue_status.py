@@ -152,13 +152,20 @@ def test_ci_stages_follow_the_latest_run_on_the_current_head():
 
 def test_merge_gate_then_review_wait_after_green_ci():
     status = {"statuses": [{"context": "merge-gate", "state": "success", "description": "必須ジョブ実行済み・成功・要人間承認",
-                            "updated_at": "2026-11-17T01:30:00Z"}]}
+                            "creator": {"login": st.BOT}, "updated_at": "2026-11-17T01:30:00Z"}]}
     row, rows, _ = _current(_bundle(pr=_pr(), ci_runs=[_ci()], status=status))
     assert row[1] == "レビュー待ち"
     gate = rows[_names(rows).index("マージ判定")]
     assert gate[0] == "done" and "要人間承認" in gate[3]
-    pending = {"statuses": [{"context": "merge-gate", "state": "failure", "description": "x"}]}
+    pending = {"statuses": [{"context": "merge-gate", "state": "failure", "description": "x", "creator": {"login": st.BOT}}]}
     assert _current(_bundle(pr=_pr(), ci_runs=[_ci()], status=pending))[0][1] == "マージ判定"
+
+
+def test_issue_does_not_display_an_unverified_gate_or_fall_back_to_old_success():
+    old = {"context": "merge-gate", "state": "success", "creator": {"login": st.BOT}}
+    history = [{**old, "creator": {"login": "someone"}}, old]
+    _, rows, _ = _current(_bundle(pr=_pr(), ci_runs=[_ci()], status=history))
+    assert rows[_names(rows).index("マージ判定")] == ("todo", "マージ判定", None, "")
 
 
 def _mark(verdict, head=HEAD, user=OWNER, at="2026-11-17T02:30:00Z"):
@@ -212,7 +219,7 @@ def test_stale_changes_request_waits_for_rereview_and_a_running_fix_is_current()
 
 def test_merge_ready_is_its_own_stage():
     def status(state):
-        return {"statuses": [{"context": "merge-gate", "state": "success", "description": "ok"},
+        return {"statuses": [{"context": "merge-gate", "state": "success", "description": "ok", "creator": {"login": st.BOT}},
                              {"context": "merge-ready", "state": state, "description": f"{state} reason",
                               "creator": {"login": "github-actions[bot]"},
                               "updated_at": "2026-11-17T02:40:00Z"}]}
@@ -285,7 +292,8 @@ def test_unchanged_body_is_not_written_and_only_our_comment_is_edited():
 
 
 def test_rendered_cells_never_mention_or_break_the_table():
-    status = {"statuses": [{"context": "merge-gate", "state": "failure", "description": "@claude a|b\nc"}]}
+    status = {"statuses": [{"context": "merge-gate", "state": "failure", "description": "@claude a|b\nc",
+                            "creator": {"login": st.BOT}}]}
     body = st.render_body(*st.decide(_bundle(pr=_pr(), ci_runs=[_ci()], status=status), OWNER))
     assert "@claude" not in body and "a\\|b c" in body
     merged = _pr(state="closed", base="group/a|b", merged_at="2026-11-17T02:30:00Z")
@@ -308,9 +316,12 @@ def test_cli_renders_from_a_work_directory(tmp_path, capsys):
     assert plan["write"] is True and plan["comment_id"] is None and "CI 失敗" in plan["body"]
     (d / "ci_runs.json").write_text(json.dumps([_ci()]))
     (d / "pr_comments.json").write_text(json.dumps([[_mark("approved")]]))
+    gate = {"context": "merge-gate", "state": "success", "creator": {"login": st.BOT}, "description": "gate-ok"}
+    (d / "status.json").write_text(json.dumps([[gate], [{**gate, "context": "merge-ready", "description": "ready-ok"}]]))
     assert st.main(["render", "--work", str(tmp_path), "--issue", "5", "--owner", OWNER,
                     "--actors", f"{DOTS}, claude[bot]"]) == 0
-    assert "承認（dots・つなぎ）" in json.loads(capsys.readouterr().out)["body"]
+    body = json.loads(capsys.readouterr().out)["body"]
+    assert "承認（dots・つなぎ）" in body and "gate-ok" in body and "ready-ok" in body
 
 
 def _top_level(text, key):

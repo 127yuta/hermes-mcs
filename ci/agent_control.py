@@ -449,12 +449,16 @@ def merge_ready(pr, gate, behind_by, verdict):
 
 
 def posted_status(status, context):
-    """The latest status of `context` the workflows posted on a head (combined status API), or None.
+    """Trust the current result only when GitHub Actions posted it.
 
-    Anyone with write access can post a status of any name: only github-actions[bot]'s counts.
+    /statuses includes creator and returns newest first. Match the context before
+    checking the author so an unknown writer cannot expose an older green status.
     """
-    return next((s for s in (status or {}).get("statuses", [])
-                 if s.get("context") == context and (s.get("creator") or {}).get("login") == GATE_AUTHOR), None)
+    rows = status.get("statuses", []) if isinstance(status, dict) else _flatten(status or [])
+    latest = next((s for s in rows if (s.get("context") or "").lower() == context.lower()), None)
+    if latest is None or (latest.get("creator") or {}).get("login") != GATE_AUTHOR:
+        return None
+    return latest
 
 
 def gate_state(status):
@@ -463,7 +467,7 @@ def gate_state(status):
 
 
 def ready_precheck(status):
-    """What the merge-ready sweep does for a head from its status alone (one API call).
+    """What the merge-ready sweep does for a head from its commit statuses alone.
 
     evaluate: merge-gate is success, so fetch the rest and judge. withdraw: merge-gate is
     not success but an old merge-ready success stands, so write pending without fetching.
@@ -634,11 +638,10 @@ def main(argv=None):
         p.add_argument("--actors", default="", help="vars.REVIEW_ACTORS")
         p.add_argument("--dots-actor", default="", help="vars.DOTS_ACTOR")
         p.add_argument("--owner", required=True)
-    ready.add_argument("--status", required=True, help="the head's combined status")
     precheck = sub.add_parser("ready-precheck")
-    precheck.add_argument("--status", required=True, help="the head's combined status")
+    for p in (ready, precheck, request):
+        p.add_argument("--status", required=True, help="the head's commit statuses (gh --paginate --slurp)")
     request.add_argument("--pr", required=True)
-    request.add_argument("--status", required=True, help="the head's combined status")
     request.add_argument("--automation", default="")
     request.add_argument("--owner-request", action="store_true", help="the owner asked on the PR")
     labeler = sub.add_parser("labeler")

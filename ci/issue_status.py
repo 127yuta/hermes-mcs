@@ -203,7 +203,7 @@ def decide(bundle, owner, default_branch="main", actors=(), dots_actor=""):
             rows.append(("active", "自動修正中", repair.get("created_at"),
                          _link(f"run {repair['id']}", repair.get("html_url"))))
 
-    gate = next((s for s in (bundle.get("status") or {}).get("statuses", []) if s.get("context") == "merge-gate"), None)
+    gate = posted_status(bundle.get("status"), "merge-gate")
     if gate is None:
         rows.append(("todo", "マージ判定", None, ""))
     else:

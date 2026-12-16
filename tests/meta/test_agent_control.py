@@ -637,11 +637,13 @@ def test_cli_publishes_merge_ready_only_when_it_changes(tmp_path, capsys):
     plan = json.loads(capsys.readouterr().out)
     assert plan == {"sha": HEAD, "state": "success", "description": "承認（dots）", "write": True}
     posted = {"context": "merge-ready", "state": "success", "description": "承認（dots）"}
-    (tmp_path / "st.json").write_text(json.dumps({"statuses": [{**posted, "creator": {"login": "github-actions[bot]"}}]}))
-    ac.main(args)
-    assert json.loads(capsys.readouterr().out)["write"] is False
+    current = {**posted, "creator": {"login": BOT}}
+    for status in ({"statuses": [current]}, [[current, {**current, "state": "pending"}]]):
+        (tmp_path / "st.json").write_text(json.dumps(status))
+        ac.main(args)
+        assert json.loads(capsys.readouterr().out)["write"] is False
     # someone else's status of the same name is not ours: write again
-    (tmp_path / "st.json").write_text(json.dumps({"statuses": [{**posted, "creator": {"login": "someone"}}]}))
+    (tmp_path / "st.json").write_text(json.dumps([[{**posted, "creator": {"login": "someone"}}], [current]]))
     ac.main(args)
     assert json.loads(capsys.readouterr().out)["write"] is True
     # a protected path stays the owner's merge; a review of an older head is stale
@@ -659,6 +661,32 @@ def _st(*items):
 
 
 BOT = "github-actions[bot]"
+
+
+def test_status_history_starts_evaluation_but_still_requires_a_current_review(tmp_path, capsys):
+    gate = {"context": "merge-gate", "state": "success", "creator": {"login": BOT}}
+    pages = [[{"context": "other", "state": "pending"}] * 100, [gate, {**gate, "state": "failure"}]]
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps(pages))
+    ac.main(["ready-precheck", "--status", str(path)])
+    assert json.loads(capsys.readouterr().out) == {"action": "evaluate", "gate": "success"}
+    verdict = ac.review_verdict(_pr(), [], [], ACTORS, DOTS, OWNER)
+    assert ac.merge_ready(_pr(), {"state": "success", "human_reasons": []}, 0, verdict)[0] == "pending"
+
+
+@pytest.mark.parametrize("newest", [
+    {"state": "failure", "creator": {"login": BOT}},
+    {"state": "pending", "creator": {"login": BOT}},
+    {"state": "success", "creator": {"login": "someone"}},
+    {"state": "success", "creator": None},
+    {"state": "success"},
+])
+def test_newer_status_shadows_old_success_before_checking_author(newest):
+    old = {"context": "merge-gate", "state": "success", "creator": {"login": BOT}}
+    ready = {**old, "context": "merge-ready"}
+    history = [[{"context": "Merge-Gate", **newest}], [ready, old]]
+    plan = ac.ready_precheck(history)
+    assert plan["action"] == "withdraw" and plan["state"] == "pending"
 
 
 @pytest.mark.parametrize("status, action", [
@@ -781,6 +809,8 @@ def test_merge_ready_runs_only_on_default_branch_events_and_dots_may_assign():
     # a ci run or dispatch judges only its head; the schedule sweeps, and the gate is read before anything else
     assert 'gh api "repos/$GH_REPO/commits/$RUN_SHA/pulls"' in ready and '"$EVENT" == "schedule"' in ready
     assert ready.index("ready-precheck") < ready.index("check-runs") < ready.index("agent_control.py ready --pr")
+    # Review markers belong in the PR conversation, never in an inline diff comment.
+    assert "/issues/$1/comments?per_page=100" in ready and "/pulls/$1/comments" not in ready
     # one PR's error is isolated and leaves pending, never an older success; listing errors are not caught
     assert "bash -euo pipefail -c 'ready_pr" in ready and 'state=pending' in ready.split("not judged after an error")[1]
     assert '--paginate --slurp | jq' in ready and "pulls?state=open&per_page=100\" --paginate --slurp ||" not in ready
