@@ -809,6 +809,18 @@ def _record_history_errors(monkeypatch):
         return original(phase, error, **kwargs)
 
     monkeypatch.setattr(cloud_inference, "_history_read_error", record)
+    # Name where each cloud error of the pass was raised: the frames inside mcs/ only.
+    import traceback
+    import cloud_client
+    init = cloud_client.CloudError.__init__
+
+    def traced(self, kind, detail="", *args, **kwargs):
+        frames = [f"{frame.filename.rsplit('/', 1)[-1]}:{frame.lineno}:{frame.name}"
+                  for frame in traceback.extract_stack()[:-1] if "/mcs/" in frame.filename][-4:]
+        seen.append(f"CloudError({kind!r}, {detail!r}) at {' < '.join(reversed(frames))}")
+        init(self, kind, detail, *args, **kwargs)
+
+    monkeypatch.setattr(cloud_client.CloudError, "__init__", traced)
     return seen
 
 
