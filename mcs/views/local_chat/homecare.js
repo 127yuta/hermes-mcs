@@ -442,10 +442,10 @@ function patientChoice(person, unified) {
 function directoryActions(compact = false) {
   const add = el("button", "＋ 患者を登録", compact ? "sidebar-more" : "button button-primary");
   const bulk = el("button", compact ? "MCS との対応付けをまとめて確認" : "MCSの対応付け", compact ? "sidebar-more" : "button");
-  if (!compact) for (const [button, short] of [[add, "登録"], [bulk, "対応付け"]]) {
-    const label = button.textContent;
+  if (!compact) for (const [button, symbol, short] of [[add, "plus", "登録"], [bulk, "link", "対応付け"]]) {
+    const label = button === add ? "患者を登録" : button.textContent;
     button.setAttribute("aria-label", label);
-    button.replaceChildren(el("span", label), el("span", short, "short-action"));
+    button.replaceChildren(icon(symbol), el("span", label, "long-action"), el("span", short, "short-action"));
   }
   add.type = bulk.type = "button";
   add.onclick = () => openNewHcPatient();
@@ -457,6 +457,21 @@ function renderHcPatients(rows, unified, query) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const buttons = rows.map(row => patientChoice(row, unified));
+  // Only the combined directory supplies an in-scope room. Keep the shortcut separate from the sheet button.
+  const entries = buttons.map((button, i) => {
+    const person = rows[i];
+    if (!unified || button.dataset.link !== "both" || !scopeAllowsProject(person.project_id)) return button;
+    const room = person.link_kind === "facility_group" ? "MCS施設グループ" : "MCS";
+    const open = el("button", null, "patient-room text-button", {
+      type: "button", "aria-label": `${person.name}（台帳ID ${person.patient_id}）の${room}を開く　MCS ID ${person.project_id}`,
+      onclick: () => {
+        const opening = openLinkedPatient(person.project_id);
+        $("patient-name").focus({preventScroll: true});
+        return opening;
+      },
+    }, icon("chat"), el("span", "MCS"));
+    return el("div", null, "linked-patient", button, open);
+  });
   const empty = el("div", null, "empty");
   const reset = clearPatientSearch(loadHcPatients);
   const show = which => {
@@ -488,7 +503,7 @@ function renderHcPatients(rows, unified, query) {
   }
   if (filters.children.length < 2) filters.replaceChildren();
   else {pick.onchange = () => show(pick.value); filters.append(pick);}
-  $("patients").replaceChildren(...buttons, empty, ...directoryActions(true));
+  $("patients").replaceChildren(...entries, empty, ...directoryActions(true));
   show("all");
   $("patients").scrollTop = 0;
 }
@@ -1822,61 +1837,76 @@ async function showLinkReview() {
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
+function participationList(rows, title, describe) {
+  const section = el("section", null, "hc-participation-section", el("h3", `${title} ${rows.length}人`));
+  const list = el("div", null, "hc-card-list"), more = el("button", null, "text-button", {type: "button"});
+  let offset = 0;
+  function appendPage() {
+    const start = offset;
+    for (const row of rows.slice(start, start + 10)) {
+      const name = `${row.name}（台帳ID ${row.patient_id}）`;
+      list.append(itemRow({...row, patient_name: name}, {
+        meta: [row.kana, describe(row)].filter(Boolean).join(" · "),
+        onOpen: () => openPatient(row.patient_id),
+      }));
+      ++offset;
+    }
+    more.hidden = offset >= rows.length;
+    more.textContent = `さらに表示（残り${rows.length - offset}人）`;
+    if (start) list.children[start].focus();
+  }
+  more.onclick = appendPage;
+  section.append(list, more);
+  appendPage();
+  return section;
+}
 function unlinkedPatientsCard() {
-  const body = el("div");
-  const box = card("MCSへの参加を確かめる患者", [body]);
-  body.append(el("p", "読込中…", "empty"));
-  const addRows = (rows, sectionTitle, emptyText, rowFor) => {
-    const section = el("section", null, "hc-participation-section");
-    section.append(el("h3", sectionTitle));
-    if (!rows.length) {
-      section.append(el("p", emptyText, "empty"));
-      return section;
+  const host = el("div", null, "hc-participation");
+  const load = async () => {
+    host.replaceChildren(el("span", "MCSの連携状況を確認中…", "hc-quiet"));
+    try {
+      const data = await api("hc/participation");
+      if (!host.isConnected) return;
+      const unlinked = scopedRows(data.unlinked, "patient"), narrow = scopedRows(data.narrow, "patient");
+      const counts = data.unmeasured;
+      const missing = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"],
+        [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
+        .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
+      const expandable = unlinked.length || narrow.length;
+      const summary = el(expandable ? "summary" : "div", null, "participation-summary",
+        chip(`MCS未連携 ${unlinked.length}人`, unlinked.length ? "warn" : "muted"),
+        chip(`投稿が1職種 ${narrow.length}人`, narrow.length ? "warn" : "muted"));
+      // The API reports exclusions for the entire directory, without identifiers to re-filter by unit.
+      if (missing.length) summary.append(el("span", `${hc.scope === "all" ? "" : "全体の"}集計外　${missing.join("・")}`));
+      const help = actionHelp("MCSの連携状況",
+        `MCS未連携は、台帳とMCSの対応付けがない患者です。投稿の職種は直近${data.window_days || 30}日間の記録で集計します。`);
+      if (!expandable) {host.replaceChildren(summary, help); return;}
+      summary.append(el("span", "対象者", "participation-label", icon("chevron")));
+      const details = el("details", null, "", summary);
+      details.ontoggle = () => {
+        if (!details.open || details.children.length > 1) return;
+        const groups = el("div", null, "participation-groups");
+        if (unlinked.length) groups.append(participationList(unlinked, "MCS未連携", patient => {
+          const visit = patient.next_visit;
+          return visit ? `次の訪問 ${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}` : "";
+        }));
+        if (narrow.length) groups.append(participationList(narrow, "投稿が1職種", patient =>
+          `直近${data.window_days || 30}日　${patient.profession}のみ ${patient.posts}件`));
+        details.append(groups);
+      };
+      host.replaceChildren(details, help);
+    } catch (error) {
+      host.replaceChildren(readProblem("MCSの連携状況を取得できませんでした。", error, load));
     }
-    const list = el("div", null, "hc-card-list");
-    for (const patient of rows.slice(0, 10)) list.append(rowFor(patient));
-    section.append(list);
-    if (rows.length > 10) {
-      // The patient list does not show this judgement, so the rest stay reachable here.
-      const more = el("details", null, "hc-details");
-      more.append(el("summary", `ほか ${rows.length - 10} 件を表示`));
-      const rest = el("div", null, "hc-card-list");
-      for (const patient of rows.slice(10)) rest.append(rowFor(patient));
-      more.append(rest);
-      section.append(more);
-    }
-    return section;
   };
-  // The card is secondary: a failed read stays inside it and never blocks the patient list below.
-  Promise.resolve().then(() => api("hc/participation", {})).then(data => {
-    body.replaceChildren();
-    body.append(addRows(scopedRows(data.unlinked || [], "patient"), "MCS 未参加", "MCS と対応付いていない患者はいません。", patient => {
-      const visit = patient.next_visit;
-      return itemRow({...patient, patient_name: patient.name}, {
-        badges: [chip("MCS なし", "warn")],
-        reason: "MCS のグループとの紐づけがありません",
-        meta: [patient.kana || "", visit ? `次の訪問 ${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}` : ""].filter(Boolean).join(" · "),
-        onOpen: () => openPatient(patient.patient_id)
-      });
-    }));
-    body.append(addRows(scopedRows(data.narrow || [], "patient"), "投稿が偏っている", "投稿が1職種だけの患者はいません。", patient => itemRow({...patient, patient_name: patient.name}, {
-      badges: [chip("要確認", "warn")],
-      reason: `直近${data.window_days || 30}日の投稿の記録は${patient.profession}のみです`,
-      meta: `${patient.kana || ""}${patient.kana ? " · " : ""}${patient.posts}件`,
-      onOpen: () => openPatient(patient.patient_id)
-    })));
-    const counts = data.unmeasured || {};
-    const parts = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"], [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
-      .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
-    if (parts.length) body.append(el("p", `判定できない患者: ${parts.join("・")}。投稿が偏っているとは表示しません。`, "hc-quiet"));
-  }).catch(() => body.replaceChildren(el("p", "MCSへの参加状況を読み込めませんでした。", "state-note")));
-  return box;
+  load();
+  return host;
 }
 function showDirectory() {
   const host = el("section", null, "directory");
   host.setAttribute("aria-label", "患者一覧");
   $("directory-actions").replaceChildren(...directoryActions());
-  shell.heading(hc.patientView === "unified" ? "患者" : "患者台帳", "氏名とIDを確かめて選択してください");
+  shell.heading(hc.patientView === "unified" ? "患者" : "患者台帳");
   hcMain(unlinkedPatientsCard(), host);
   shell.placePatients(host);
 }

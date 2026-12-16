@@ -542,6 +542,10 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   body[data-view="mcs"] .page-sub { max-height: none; }
   .page-title { gap: 0 8px; }
   .page-head .page-title { flex: 1 1 0; }
+  .page-head:has(.hc-scope-bar:not([hidden])) .page-title { flex: 0 0 auto; max-width: 100%; }
+  .page-head .hc-scope-bar { flex: 0 1 auto; min-width: 0; }
+  .page-head .hc-scope { gap: 6px; }
+  .page-head .scope-choice { min-width: 5.25rem; max-width: 100%; flex-basis: auto; gap: 4px; padding-inline: 8px; }
   .page-title h1 { font-size: var(--fs-lg); }
   .patient-id, .page-meta { font-size: var(--fs-xs); }
   .page-sub { gap: 4px 6px; padding-block: 4px; }

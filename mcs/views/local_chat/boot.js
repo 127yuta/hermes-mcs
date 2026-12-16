@@ -65,14 +65,17 @@ compactHeader?.addEventListener?.("change", placeRecordTools);
 // Keep a single scope picker and tab strip across changes of screen and width.
 const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
 function placeBoardControls() {
+  if (!wideBoard) return;
   const mode = document.body.dataset.mode;
   const head = $("page-head"), scope = $("hc-scope-bar"), actions = $("heading-actions");
-  const dock = wideBoard?.matches && ["today", "collab"].includes(mode);
+  const directory = document.body.dataset.directory;
+  const ledger = mode === "patients" && document.body.dataset.view !== "mcs";
+  const dock = mode === "today" || mode === "collab" || directory || (wideBoard.matches && ledger);
   const active = document.activeElement;
   if (dock) {
     if (scope.parentNode !== head) $("refresh").before(scope);
   } else if (scope.parentNode === head) $("site-header").append(scope);
-  if (dock && mode === "collab") {
+  if (wideBoard.matches && mode === "collab") {
     if (actions.parentNode !== head) scope.before(actions);
   } else if (actions.parentNode === head) $("read-only").before(actions);
   if (document.activeElement !== active && (scope.contains(active) || actions.contains(active))) {

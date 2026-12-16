@@ -17,6 +17,7 @@ const shell = {
     if (host) document.body.dataset.directory = "true";
     else delete document.body.dataset.directory;
     (host || $("sidebar")).append($("patient-browser"));
+    shell.placeBoardControls?.();
   },
   setMode(mode, view = "") {
     shell.placePatients();

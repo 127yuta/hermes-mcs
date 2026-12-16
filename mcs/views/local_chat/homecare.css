@@ -387,11 +387,10 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .hc-side-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .hc-side-chips .chip { line-height: 1.55; }
 .patient-go { display: none; }
-body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
+body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory { container: patient-directory / inline-size; }
-.hc-page > .card + .directory { margin-top: 16px; }
 .directory-filter select, .directory-actions .short-action { display: none; }
-.directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(13rem, 1fr) auto; align-items: center; gap: 14px 20px; }
+.directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(13rem, 1fr) auto; align-items: center; gap: 8px 14px; }
 .directory .hc-patient-view button { min-height: 38px; }
 .directory .directory-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .directory-actions .button { min-height: 44px; min-width: 44px; }
@@ -407,10 +406,17 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .directory-count { margin: 0; grid-column: 3; text-align: end; color: var(--ink-2); font-size: var(--fs-sm); }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }
-.directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 4px 14px; margin: 0; padding: 9px 16px; border: none; border-radius: 0; border-bottom: 1px solid var(--line); }
-.directory .hc-patient:first-child { border-radius: var(--radius) var(--radius) 0 0; }
-.directory .hc-patient:nth-last-child(1 of .hc-patient:not([hidden])) { border-bottom: none; border-radius: 0 0 var(--radius) var(--radius); }
-.directory .hc-patient:focus-visible { outline-offset: -3px; }
+.directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 4px 14px; margin: 0; min-width: 0; padding: 7px 14px; border: none; border-radius: 0; }
+.directory #patients > :is(.hc-patient, .linked-patient) { border-bottom: 1px solid var(--line); }
+.directory #patients > :is(.hc-patient, .linked-patient):nth-last-child(1 of .hc-patient, .linked-patient) { border-bottom: none; }
+.directory :is(.hc-patient, .patient-room):focus-visible { outline-offset: -3px; }
+.sidebar .linked-patient { display: contents; }
+.linked-patient:has(> .patient[hidden]), .sidebar .patient-room { display: none; }
+.directory .linked-patient { display: flex; align-items: stretch; }
+.directory .patient-room {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 6px;
+  min-width: 5rem; padding: 0 12px; border-left: 1px solid var(--line); border-radius: 0;
+}
 .directory .hc-patient .patient-numbers { display: grid; font-size: var(--fs-sm); }
 .directory .hc-patient .hc-side-chips { margin: 0; }
 .directory .patient-go { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-size: var(--fs-sm); font-weight: 600; }
@@ -422,7 +428,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   .directory .patient-browser { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; }
   .directory-filter { grid-column: 2; justify-content: end; }
   .directory-filter select { display: block; min-width: 0; width: min(100%, 14rem); font-size: 1rem; }
-  .directory-filter .directory-choice, .directory-actions .button > span:first-child { display: none; }
+  .directory-filter .directory-choice, .directory-actions .long-action { display: none; }
   .directory-actions .short-action { display: inline; }
   .directory-count { grid-column: 2; }
   .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 9px 12px; }
@@ -436,17 +442,18 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   .directory-actions .button { padding-inline: 10px; }
   .directory .hc-patient-view button { min-height: 44px; }
   .directory-count { font-size: var(--fs-xs); }
-  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 10px; gap: 4px 8px; }
+  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 7px 9px; gap: 2px 6px; }
   .directory .hc-patient .patient-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
   .directory .hc-patient .patient-numbers { display: flex; grid-column: 1 / -1; font-size: var(--fs-xs); }
   .directory .hc-patient .hc-side-chips { grid-column: 1 / -1; }
   .directory .patient-go { grid-column: 2; grid-row: 1; justify-self: end; gap: 2px; font-size: var(--fs-xs); }
+  .directory .patient-room { flex-direction: column; min-width: 3.5rem; max-width: 4.25rem; padding: 4px; gap: 1px; font-size: var(--fs-xs); }
 }
 @container patient-directory (max-width: 22.5rem) {
   .directory-actions .button { padding-inline: 7px; }
   .directory-filter select { padding-inline: 4px; }
 }
-@container patient-directory (min-width: 20rem) and (max-width: 42rem) {
+@container patient-directory (min-width: 18.5rem) and (max-width: 42rem) {
   .directory .hc-patient:has(.hc-side-chips > :only-child) .patient-numbers { grid-column: 1; }
   .directory .hc-patient .hc-side-chips:has(> :only-child) { grid-column: 2; justify-self: end; }
 }
@@ -959,7 +966,25 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 /* Inline forms (care team, MCS link, route) */
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .hc-card-list { display: grid; gap: 6px; margin-top: 8px; }
-.hc-participation-section + .hc-participation-section { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.hc-participation {
+  display: grid; grid-template-columns: minmax(0, auto) auto; justify-content: start; align-items: start; gap: 4px;
+  margin-bottom: 6px; font-size: var(--fs-sm); color: var(--ink-2);
+}
+.hc-participation .read-problem { grid-column: 1 / -1; }
+.participation-summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; min-height: var(--control);
+  padding: 4px 0; list-style: none;
+}
+.participation-summary::-webkit-details-marker { display: none; }
+.participation-label { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-ink); font-weight: 600; }
+summary:hover .participation-label { text-decoration: underline; }
+details[open] > .participation-summary .icon { transform: rotate(180deg); }
+.participation-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 12px; margin-block: 4px 10px; }
+.hc-participation-section { min-width: 0; }
+.hc-participation-section .hc-card-list { gap: 0; }
+.hc-participation-section .item-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 6px 10px; min-height: 44px; border-radius: 0; }
+.hc-participation-section .item-row + .item-row { border-top: 0; }
+.hc-participation-section .item-meta { margin: 0; }
 .hc-participation-section h3 { margin: 0 0 4px; font-size: var(--fs); }
 /* Facilities. Keep the list short, with the selected task next to its residents. */
 .facility-directory { max-width: 1080px; margin-inline: auto; overflow-wrap: anywhere; }

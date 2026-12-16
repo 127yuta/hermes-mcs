@@ -1763,14 +1763,23 @@ async function checkParticipationCard() {
     await run("showPatientsScreen({})");
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.ok(panel.querySelector(".directory"), "the patient directory still renders with the card");
-    assert.match(content(panel), /MCSへの参加を確かめる患者/);
-    assert.match(content(panel), /MCS 未参加/);
-    assert.match(content(panel), /MCS のグループとの紐づけがありません/);
-    assert.match(content(panel), /直近30日の投稿の記録は医師のみです/);
+    const participation = panel.querySelector(".hc-participation");
+    const details = participation.querySelector("details");
+    assert.match(content(details), /MCS未連携 1人[\s\S]*投稿が1職種 12人/);
+    assert.equal(details.querySelectorAll(".item-row").length, 0);
     assert.match(content(panel), /取得未完了1件/);
-    // Past the first ten, the rest of the one-sided rooms stay reachable inside the card.
-    assert.match(content(panel), /ほか 2 件を表示/);
+    details.open = true;
+    details.ontoggle();
+    assert.match(content(details), /合成 未参加（台帳ID 7）/);
+    assert.match(content(details), /直近30日　医師のみ 4件/);
+    assert.equal(details.querySelectorAll(".item-row").length, 11);
+    const next = details.querySelectorAll("button").find(b => b.textContent === "さらに表示（残り2人）");
+    next.onclick();
+    assert.equal(next.hidden, true);
+    assert.match(content(document.activeElement), /合成 偏り11/);
     assert.match(content(panel), /合成 偏り12/);
+    details.ontoggle();
+    assert.equal(details.querySelectorAll(".item-row").length, 13, "reopening the summary keeps a single list");
     assert.doesNotMatch(content(panel), /未対応|見ていない/);
   } finally {sandbox.api = prior;}
 }
@@ -4076,6 +4085,9 @@ async function checkPatientDirectory() {
   assert.match(content(visible()[2]), /MCS閲覧範囲外/);
   assert.doesNotMatch(content(list), /999/);
   assert.match(content(visible()[3]), /MCS ID 104[\s\S]*MCSを開く/);
+  const shortcuts = list.querySelectorAll(".patient-room");
+  assert.equal(shortcuts.length, 1, "only an in-scope linked room has a second destination");
+  assert.match(shortcuts[0].getAttribute("aria-label"), /合成 同名（台帳ID 1）.*MCS ID 101/);
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
   tabs.find(b => b.dataset.link === "ledger").onclick();
   assert.equal(select.value, "ledger");
