@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, day: null, mode: "patients", patientView: "unified", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
+const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null, day: null, mode: "patients", patientView: "unified", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -342,7 +342,11 @@ function historyPages(list, first, render, fetchPage, label, current) {
 // ---------- Screens ----------
 // Each screen takes a turn when it starts; a screen whose answer comes back after another one started draws nothing,
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
-function hcScreen() {const turn = ++hc.view; return () => turn === hc.view;}
+function hcScreen() {
+  const turn = ++hc.view;
+  hc.patientIdentity = null;
+  return () => turn === hc.view;
+}
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
 function markPatient(patientId) {
   for (const button of $("patients").querySelectorAll(".patient")) {
@@ -495,6 +499,15 @@ function renderHcPatients(rows, unified, query) {
   show("all");
   $("patients").scrollTop = 0;
 }
+// Each caller chooses its own search terms. A form on an open patient
+// must never inherit a filter entered in the sidebar.
+async function readPatientRows({unified = false, q = ""} = {}) {
+  const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
+  if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
+  if (!unified) return scopedRows(data.items, "patient");
+  // A shared MCS room may include patients outside the selected unit.
+  return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
+}
 async function loadHcPatients() {
   const request = ++hc.request, unified = hc.mode === "patients" && hc.patientView === "unified";
   const search = $("patient-search"), q = search.value.trim();
@@ -518,10 +531,8 @@ async function loadHcPatients() {
       $("patients").replaceChildren(el("div", null, "empty", hint, clearPatientSearch(loadHcPatients)), ...directoryActions(true));
       return false;
     }
-    const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
+    const rows = await readPatientRows({unified, q});
     if (request !== hc.request) return;
-    // A shared MCS room may include patients outside the selected unit.
-    const rows = data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
     if (unified) hc.people = rows;
     else hc.patients = rows;
     renderHcPatients(rows, unified, q);
@@ -540,6 +551,12 @@ async function loadHcPatients() {
 // The ledger patients the sidebar has listed: the register list, or the unified list's ledger-backed rows.
 const ledgerPatients = () => hc.mode === "patients" && hc.patientView === "unified"
   ? hc.people.filter(person => person.patient_id != null) : hc.patients;
+// The open chart and the latest sidebar search can name different people.
+function ledgerPatient(id) {
+  if (!scopeAllowsPatient(id)) return null;
+  if (hc.patient === id && hc.patientIdentity?.patient_id === id) return hc.patientIdentity;
+  return ledgerPatients().find(row => row.patient_id === id);
+}
 // Screens whose patient is a ledger patient: the register and unified views, and the patient-bound module screens.
 const ledgerPatientScreen = () => hc.mode.includes(".") || (hc.mode === "patients" && hc.patientView !== "mcs");
 function openNewHcPatient() {
@@ -598,6 +615,7 @@ function patientTabs(patientId, tab, projectId = null) {
   }, {label: "患者情報の切り替え"});
 }
 function patientHeading(patient, tab, projectId = null) {
+  hc.patientIdentity = {patient_id: patient.patient_id, name: patient.name};
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
@@ -627,6 +645,7 @@ async function timelineTabView(link, current) {
 async function drawPatient(patientId, tab, current, section = "") {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
   if (!current()) return;
+  if (data.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
   const projectId = data.mcs?.project_id ?? null;
   if (tab === "timeline" && !projectId) return drawPatient(patientId, "sheet", current);
   patientHeading(data.patient, tab, projectId);

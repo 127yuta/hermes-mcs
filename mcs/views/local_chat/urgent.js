@@ -122,10 +122,9 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     busy = true;
     loading.textContent = "台帳から患者を読み込んでいます…";
     try {
-      const data = await api("hc/patients", scopeParams());
+      const rows = await readPatientRows();
       if (!current()) return;
-      if (!Array.isArray(data.items)) throw new Error();
-      patients = scopedRows(data.items, "patient");
+      patients = rows;
       loading.textContent = patients.length ? "" : "選択した範囲に患者がいません。";
       filter();
     } catch (error) {

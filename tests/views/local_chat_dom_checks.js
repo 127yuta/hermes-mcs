@@ -3947,6 +3947,53 @@ function checkReviewViewport() {
   }
 }
 
+async function checkPrescriptionRecipient() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxDraftFrom") !== "function") return;
+  const model = run("hc"), previous = {...model}, api = sandbox.api;
+  const source = {patient_id: 1, name: "合成 元"};
+  const rows = [source, {patient_id: 2, name: "合成 同名", kana: "ゴウセイ"},
+    {patient_id: 12, name: "合成 同名", kana: "ゴウセイ"}, {patient_id: 3, name: "合成 範囲外"}];
+  const requests = [];
+  try {
+    Object.assign(model, {enabled: true, mode: "patients", patientView: "register", patient: 1, actor: 4,
+      patientIdentity: source, patients: [], scope: "mine", scopeResolved: {patients: [1, 2, 12], projects: []}});
+    assert.match(run("rxPatient(1)[1]"), /合成 元.*台帳ID 1/);
+    sandbox.api = async (kind, args) => {
+      requests.push([kind, args.q, args.scope, args.actor]);
+      if (requests.length === 1) throw new Error("合成の取得失敗");
+      if (kind === "hc/patients") return {items: rows};
+      if (kind === "hc/patient") return {patient: {...rows[1], name: "合成 変更後"}};
+      throw new Error(kind);
+    };
+    const box = run("rxDraftFrom")({patient_id: 1, void_kind: "wrong_patient"}, () => {});
+    const pick = box.querySelector("select"), search = box.querySelector("input"), go = button(box, "写す先を確認");
+    await new Promise(setImmediate);
+    assert.ok(go.disabled && pick.disabled);
+    assert.match(content(box), /写す先の患者を読み込めません/);
+    await button(box, "もう一度読み込む").onclick();
+    assert.deepEqual(requests, Array(2).fill(["hc/patients", "", "mine", 4]));
+    assert.deepEqual(pick.options.map(option => option.value), ["", "2", "12"]);
+    assert.deepEqual(pick.options.slice(1).map(option => option.textContent), ["合成 同名（台帳ID 2）", "合成 同名（台帳ID 12）"]);
+    assert.ok(go.disabled, "a patient must be deliberately selected");
+    pick.value = "12"; pick.onchange();
+    assert.equal(go.disabled, false);
+    search.value = "ごうせい ２"; search.oninput();
+    assert.deepEqual(pick.options.map(option => option.value), ["", "2"]);
+    assert.ok(go.disabled && !pick.value, "editing the search clears the previous selection");
+    pick.value = "2"; pick.onchange();
+    await go.onclick();
+    assert.match(content(box), /患者の情報が変わりました/);
+    assert.equal(box.querySelector("form"), null);
+    assert.equal(model.patients.length, 0, "recipient lookup does not change the sidebar");
+    run("hcScreen()");
+    assert.equal(run("rxPatient(1)[1]"), "台帳ID 1", "leaving the chart drops its identity");
+  } finally {
+    Object.assign(model, previous);
+    sandbox.api = api;
+  }
+}
+
 // el(tag, text, cls, attrs) sets the properties the forms are read from: a select posts the option's value, not its label.
 async function checkElementAttributes() {
   const run = code => vm.runInContext(code, sandbox);
@@ -4583,7 +4630,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
-  checkReviewKeyboard(); checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
+  checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
