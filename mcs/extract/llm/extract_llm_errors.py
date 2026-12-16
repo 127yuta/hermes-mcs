@@ -331,8 +331,8 @@ def _record_validation_failures_tx(ledger, r):
                     repair_issues=observation.get("repair_issues"))
 
 
-def _record_cloud_validation_failures(ledger, r, *, lease=None):
-    """Record validation-failed paid answers when a current local artifact suppresses ``_fail``."""
+def _record_cloud_validation_failures(ledger, r, *, lease=None, before_tx=None):
+    """Record validation-failed paid answers (and any paired attempt close) in one transaction."""
     if ledger.db.in_transaction:
         return
     with ledger.db:
@@ -341,6 +341,8 @@ def _record_cloud_validation_failures(ledger, r, *, lease=None):
             return
         if lease is not None and not _owns_current_source(ledger, r, lease):
             return
+        if before_tx is not None:
+            before_tx()
         _record_validation_failures_tx(ledger, r)
 
 

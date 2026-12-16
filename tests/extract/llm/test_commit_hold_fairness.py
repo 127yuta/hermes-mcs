@@ -896,8 +896,11 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
         routed, monkeypatch):
     """When a non-cloud_only pass hits a cloud validation failure and falls back to
     reset_local() to adopt a local extraction, the rejected paid cloud answer must
-    still receive its cloud_usage_validation_failure receipt."""
+    receive its cloud_usage_validation_failure receipt and close the body's cloud
+    attempt in the same transaction so a later cloud pass never resends it."""
+    from contextlib import nullcontext
     from anthropic_client import AnthropicClient
+    import cloud_policy
     import cloud_usage_record
     import extract_llm_provider
     from anthropic_runtime_testkit import _use_real_cloud_accounting
@@ -908,7 +911,14 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
     _use_real_cloud_accounting(monkeypatch)
     _local_backend(monkeypatch)
     monkeypatch.setattr(extract_llm_provider, "_probe_format", worker._probe_format)
+    monkeypatch.setattr(worker.cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
+    monkeypatch.setattr(worker.cloud_backlog, "owner_alive", lambda: True)
     old(ledger, mid=1, pid=1)
+    now = worker.time.time()
+    with ledger.db:
+        ledger.db.execute("UPDATE messages SET first_seen=?", (now - 601,))
+        ledger.db.execute("UPDATE message_revisions SET observed_at=?", (now - 601,))
+        cloud_policy.capture_history_tx(ledger.db, "synthetic-fallback-ack", now)
 
     def wire(self, method, request, timeout, **kwargs):
         return 200, {}, json.dumps({
@@ -921,8 +931,11 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
     monkeypatch.setattr(AnthropicClient, "request", wire)
     with legacy_cloud_routes():
         report = worker.run_pending(ledger, limit=1, budget_s=180)
+        cloud_after = worker.run_pending(
+            ledger, limit=1, budget_s=180, cloud_only=True, background=True)
 
     assert report["done"] == 1 and report["failed"] == 0
+    assert cloud_after["selected"] == 0 and cloud_after["done"] == 0 and cloud_after["deferred"] == 0
     reserves = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_reserve")]
     assert len(reserves) == 1
     failures = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_validation_failure")]

@@ -97,6 +97,7 @@ from extract_llm_provider import (
 )
 from extract_llm_qc import (
     _current,
+    _open_attempt_contracts,
     _prior_extract,
     _prior_identity,
     _prior_matches,
@@ -1072,29 +1073,49 @@ class _ExtractPass:
             at = r.get("_transport_at")
 
             def record_cloud_failures():
-                if r.get("_cloud_failure_reservations"):
+                ending_backlog = (
+                    bool(r.get("_cloud_failed"))
+                    and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
+                    and not r.get("qc_cloud")
+                )
+                if r.get("_cloud_failure_reservations") or ending_backlog:
+                    def close_backlog_tx():
+                        if not cloud_backlog_attempt_closed_for_row(self.ledger.db, r):
+                            _close_cloud_attempt_tx(self.ledger.db, r)
+
                     with self._settle_lock() as held:
                         if held:
-                            _record_cloud_validation_failures(self.ledger, r, lease=lease)
+                            _record_cloud_validation_failures(
+                                self.ledger, r, lease=lease,
+                                before_tx=close_backlog_tx if ending_backlog else None)
 
             def cloud_retry():
                 ending = (r.get("_defer_reason") == "cloud_fallback"
                           and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING)
-                if ending:
-                    # The body's one cloud attempt is over. Nothing is
-                    # re-stored, so the current audit keeps pointing at the
-                    # extraction; an unfinished attempt resumes instead.
-                    with self._settle_lock() as held:
-                        if held:
-                            _close_cloud_attempt(self.ledger, r)
+                ending_backlog = (
+                    bool(r.get("_cloud_failed"))
+                    and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
+                    and not r.get("qc_cloud")
+                )
                 # the paid cloud attempt failed and local produced nothing: the
                 # retry backoff keeps the next pass from re-sending the same body
                 with self._settle_lock() as held:
                     if held:
                         if not _current(self.ledger, r["message_id"], r["content_hash"]):
+                            if ending:
+                                _close_cloud_attempt(self.ledger, r)
                             _fail(self.ledger, r, r["attempts"], lease=lease)
-                        elif ending or r.get("_cloud_failure_reservations"):
-                            _record_cloud_validation_failures(self.ledger, r, lease=lease)
+                        elif ending or ending_backlog or r.get("_cloud_failure_reservations"):
+                            def close_tx():
+                                if ending and r.get("qc_cloud"):
+                                    if _open_attempt_contracts(self.ledger.db, r):
+                                        _close_cloud_attempt_tx(self.ledger.db, r)
+                                elif (ending or ending_backlog) and not r.get("qc_cloud"):
+                                    if not cloud_backlog_attempt_closed_for_row(self.ledger.db, r):
+                                        _close_cloud_attempt_tx(self.ledger.db, r)
+
+                            _record_cloud_validation_failures(
+                                self.ledger, r, lease=lease, before_tx=close_tx)
             if d is _DEFERRED:
                 # A refused local switch defers for its recorded local refusal;
                 # the cloud reason and code stay on the row for the attempt close.
@@ -1276,6 +1297,11 @@ class _ExtractPass:
                     if held:
                         if not _current(self.ledger, r["message_id"],
                                         r["content_hash"]):
+                            if (r.get("_cloud_failed")
+                                    and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
+                                    and not r.get("qc_cloud")
+                                    and not cloud_backlog_attempt_closed_for_row(self.ledger.db, r)):
+                                _close_cloud_attempt(self.ledger, r)
                             # _fail carries auto_retry so a revived refail
                             # keeps the REVIVE_PER_INPUT cap. A timeout with
                             # /slots-observed contention retries free of the
@@ -1283,8 +1309,7 @@ class _ExtractPass:
                             _fail(self.ledger, r, r["attempts"], lease=lease,
                                   congestion_exempt=bool(r.get("_congested"))
                                   and transport == "transport")
-                        elif r.get("_cloud_failure_reservations"):
-                            _record_cloud_validation_failures(self.ledger, r, lease=lease)
+                record_cloud_failures()
                 return
             record_cloud_failures()
             # a usable result whose last call (an optional repair) failed
