@@ -125,7 +125,7 @@ function allergyEntry(patient, row, reload) {
     op: "allergy.end", body: {id: row.allergy_id, expected_version: row.version},
     review: {title: `${label}の登録を終了しますか`, fields: [patientRef(patient),
       ["原因", row.cause], ["症状", row.symptom], ["情報源", CONDITION_SOURCES[row.source]]],
-      description: "この記録は訪問や処方の画面から外れます。履歴は残り、「確認してなし」にはなりません。", accept: "登録を終了"},
+      description: "この記録は訪問や記録の画面から外れます。履歴は残り、「確認してなし」にはなりません。", accept: "登録を終了"},
     saved: `${label}の登録を終了しました。`,
   });
   actions.controls.append(edit.button, end);
@@ -176,7 +176,7 @@ function newAllergy(patient, currentMarkers, saved, refresh) {
       if (marker && !await reviewAction({title: `${ALLERGY_KINDS[values.kind]}を登録しますか`,
         fields: [patientRef(patient), ["現在の記録", `確認してなし（${longDay(marker.confirmed_on)}）`],
           ["前回のメモ", marker.note], ["登録する原因", values.cause], ["情報源", CONDITION_SOURCES[values.source]]],
-        description: "「確認してなし」の表示が外れ、登録する内容が訪問や処方の画面に表示されます。", accept: "登録する"})) return null;
+        description: "「確認してなし」の表示が外れ、登録する内容が訪問や記録の画面に表示されます。", accept: "登録する"})) return null;
       return {expected_none: reviewedMarker(marker)};
     },
     onConflict: refresh,
