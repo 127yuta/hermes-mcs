@@ -170,27 +170,41 @@ function coopIncidentForm(patientId, record, onSaved) {
     {fixed: {patient_id: patientId}, createLabel: "記録する", request: coopWrite("incident", "incident_id")});
 }
 
-async function copyCoopTemplate(button, params) {
+// The text is read first, so a browser may refuse the clipboard write as no longer tied to the click (Safari).
+// Then the fetched text is shown read-only to select by hand, as the prescription copy does.
+async function copyCoopTemplate(button, area, params) {
   button.disabled = true;
   const old = button.textContent;
+  area.replaceChildren();
+  let text;
   try {
-    const data = await api("hc/pharmacy/cooperation/template", params);
-    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(data.text);
-    else {
-      const area = el("textarea"); area.value = data.text; area.style.position = "fixed"; area.style.opacity = "0";
-      document.body.append(area); area.select(); document.execCommand("copy"); area.remove();
-    }
+    text = (await api("hc/pharmacy/cooperation/template", params)).text;
+  } catch (error) {
+    button.disabled = false;
+    fail(error);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
     button.textContent = "写しました";
     setTimeout(() => {button.textContent = old;}, 1600);
-  } catch (error) {
-    button.textContent = old;
-    fail(error);
+  } catch {
+    if (area.isConnected) {
+      const field = el("textarea", null, "rx-selectable", {readOnly: true, rows: 6, value: text});
+      const close = el("button", "写す文面を閉じる", "text-button", {type: "button"});
+      close.onclick = () => {area.replaceChildren(); button.focus();};
+      area.append(el("p", "クリップボードに入れられませんでした。枠の文字を選択してコピーしてください。", "state-note", {role: "status"}),
+        reviewField("写す文面", field), close);
+      field.focus(); field.select();
+    }
   } finally {button.disabled = false;}
 }
 function coopTemplateButton(label, params) {
-  const button = el("button", label, "text-button"); button.type = "button";
-  button.onclick = () => copyCoopTemplate(button, params);
-  return button;
+  const box = el("span", null, "coop-copy"), button = el("button", label, "text-button"), area = el("div", null, "rx-output coop-copy-output");
+  button.type = "button";
+  button.onclick = () => copyCoopTemplate(button, area, params);
+  box.append(button, area);
+  return box;
 }
 function coopChecklist(record) {
   const missing = [];
@@ -322,7 +336,8 @@ function coopPatientSection(patientId, current) {
           // the versions this screen already showed — no second read that could differ from what was confirmed
           await hcPost("pharmacy/cooperation/profile.apply-patient", {patient: patientId,
             expected_version: profileAnswer.patient_version, expected_profile_version: profile.version});
-          await reload();
+          // The basic-information form holds the patient's earlier values and version: re-read the whole register.
+          if (current()) await showHcPatient(patientId, "edit", "cooperation");
         } catch (error) {apply.disabled = false; fail(error);}
       };
       profileNodes.push(el("p", "共有情報で埋められる患者登録の空欄:", "hc-note"),
@@ -414,11 +429,26 @@ function settlementActions(row, reload) {
 function monthValue(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
 }
-// A patient name in the cross-patient tables opens that patient's register at the cooperation section.
+// A patient name in the cross-patient tables opens that patient's register at the cooperation section, through the
+// same screen change as other patient links so the address and 更新 keep the register.
+function openCoopPatient(patientId) {
+  return setScreen("patients", {view: "register", patient: patientId, tab: "edit", section: "cooperation"});
+}
+// The lists cover the whole office (settlement totals must stay whole). A row outside the chosen patient range says so
+// and offers switching the range to 全体 before opening; access checks are unchanged.
+function coopScopedOpen(label, allowed, open) {
+  if (allowed) {
+    const button = el("button", label, "hc-toggle", {type: "button"});
+    button.onclick = open;
+    return [button];
+  }
+  const all = el("button", "全体に切り替えて開く", "text-button", {type: "button"});
+  all.onclick = async () => {if (await applyScope("all")) await open();};
+  return [el("span", label), el("span", "（選んだ範囲の外）", "hc-quiet"), " ", all];
+}
 function coopPatientButton(row) {
-  const open = el("button", row.patient_name || `患者${row.patient_id}`, "hc-toggle"); open.type = "button";
-  open.onclick = () => {hc.patientView = "register"; showHcPatient(row.patient_id, "edit", "cooperation");};
-  const cell = el("td"); cell.append(open);
+  const cell = el("td");
+  cell.append(...coopScopedOpen(row.patient_name || `患者${row.patient_id}`, scopeAllowsPatient(row.patient_id), () => openCoopPatient(row.patient_id)));
   return cell;
 }
 async function showCooperationScreen(options = {}) {
@@ -436,6 +466,7 @@ async function showCooperationScreen(options = {}) {
     return;
   }
   const page = el("div");
+  if (hc.scope !== "all") page.append(el("p", "この画面は事業所全体の記録です。選んだ患者の範囲の外の行は「全体に切り替えて開く」から開けます。", "hc-note"));
   const preparing = enrollments.items.filter(row => coopChecklist(row).length && row.status !== "ended");
   const enrollmentRows = rowTable(["患者", "管理番号", "状態", "未完了"], {label: "制度利用の患者"});
   for (const row of enrollments.items) {
@@ -468,8 +499,8 @@ async function showCooperationScreen(options = {}) {
   const unlinkedRows = rowTable(["種類", "日時", "投稿元", "内容"], {label: "患者未確定のMCS投稿"});
   const unlinkedRow = event => {
     const line = el("tr");
-    const first = el("td"), open = el("button", `テンプレート${event.template_no}`, "hc-toggle"); open.type = "button";
-    open.onclick = () => openMcs(event.project_id).catch(fail); first.append(open);
+    const first = el("td");
+    first.append(...coopScopedOpen(`テンプレート${event.template_no}`, scopeAllowsProject(event.project_id), () => openMcs(event.project_id).catch(fail)));
     const excerpt = el("td"); excerpt.append(clipped((event.body_excerpt || "").replace(/\n/g, " ")));
     line.append(first, el("td", event.posted_at ? coopTime(event.posted_at) : "—"),
                 el("td", event.organization || event.sender_name || "—"), excerpt);

@@ -662,6 +662,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-metric b { display: block; font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
 .hc-metric span { font-size: var(--fs-xs); color: var(--muted); }
 .hc-metric.warn b { color: var(--warn-ink); }
+.coop-copy { display: contents; }
+.coop-copy-output:not(:empty) { flex-basis: 100%; width: 100%; }
 .hc-adder > .text-button { margin-top: 6px; }
 .hc-adder { margin-bottom: 12px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .hc-more .load-more { margin: 10px 0 0; }

@@ -19,6 +19,7 @@ class Element {
   removeAttribute(name) {delete this[name];}
   removeEventListener(type, handler) {if (this.listeners?.[type] === handler) delete this.listeners[type];}
   scrollIntoView() {}
+  select() {}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
   click() {this.onclick?.({preventDefault() {}});}
@@ -2917,6 +2918,39 @@ async function checkCooperationScreens() {
   assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
   assert.match(screen, /登録患者 1人（医療1・介護0・不明0）[\s\S]*合成の実績報告/);
   assert.deepEqual(main.querySelectorAll(".tab").map(node => node.textContent), ["対応", "利用患者", "精算・報告"]);
+  // A patient name opens the register through the same screen change as other patient links.
+  const savedSetScreen = sandbox.setScreen, moves = [];
+  sandbox.setScreen = (key, options) => {moves.push([key, options]);};
+  button(main, "合成 花子").onclick();
+  assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {view: "register", patient: 1, tab: "edit", section: "cooperation"}]]));
+  // A row outside the chosen patient range says so instead of offering a link that cannot open.
+  run('hc.scope = "mine"; hc.scopeResolved = {patients: [], projects: []}');
+  await run('showCooperationScreen({month: "2026-11"})'); await settle();
+  assert.match(content(main), /合成 花子[\s\S]*（選んだ範囲の外）/);
+  assert.ok(button(main, "全体に切り替えて開く"));
+  assert.equal(button(main, "合成 花子"), null);
+  run('hc.scope = "all"; hc.scopeResolved = null');
+  sandbox.setScreen = savedSetScreen;
+  // A refused clipboard write leaves the fetched text selectable by hand.
+  const savedNavigator = sandbox.navigator, savedApi = sandbox.api;
+  sandbox.navigator = {clipboard: {async writeText() {throw new Error("NotAllowedError");}}};
+  sandbox.api = async (kind, params) => {
+    assert.equal(kind, "hc/pharmacy/cooperation/template");
+    assert.equal(JSON.stringify(params), JSON.stringify({kind: "settlement", month: "2026-11"}));
+    return {text: "合成の照合文"};
+  };
+  const copyBox = run('coopTemplateButton("確認文を写す", {kind: "settlement", month: "2026-11"})');
+  await button(copyBox, "確認文を写す").onclick(); await settle();
+  const manual = copyBox.querySelector("textarea");
+  assert.ok(manual, "a refused copy shows the text to copy by hand");
+  assert.equal(manual.value, "合成の照合文");
+  assert.match(content(copyBox), /クリップボードに入れられませんでした/);
+  sandbox.navigator = {clipboard: {async writeText() {}}};
+  await button(copyBox, "確認文を写す").onclick(); await settle();
+  assert.equal(copyBox.querySelector("textarea"), null);
+  assert.equal(button(copyBox, "写しました")?.textContent, "写しました");
+  if (savedNavigator) sandbox.navigator = savedNavigator; else delete sandbox.navigator;
+  sandbox.api = savedApi;
   // The patient register section: no enrollment yet offers the registration form; every list says when it is empty.
   sandbox.api = async (kind, params) => {
     assert.equal(params.patient, 1);

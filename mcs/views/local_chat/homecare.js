@@ -1854,7 +1854,7 @@ async function showPatientsScreen(options = {}) {
   if (options.newPatient) return showHcPatient(null);
   if (options.section === "links") return showLinkReview();
   const wanted = options.patient ?? hc.patient;
-  if (wanted != null) return showHcPatient(wanted);
+  if (wanted != null) return showHcPatient(wanted, options.tab, options.section);
   showDirectory();
 }
 function setScreen(key, options = {}) {
