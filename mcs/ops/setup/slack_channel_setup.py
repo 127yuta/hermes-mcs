@@ -690,9 +690,11 @@ def report_problem(error):
     if code == 'slack_setup_scope_required':
         print('Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。')
     elif code in ('slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict'):
-        print('作成の結果が確認できない準備記録が残っている場合は、Slackで同名のチャンネルを確認したうえで、'
-              'mcs setup slack-channels --discard-hold --request-id <記録のrequest_id> --confirm-human --reason <理由> '
-              'で記録を退避できます（記録は削除しません）。')
+        print('作成結果を確認できないときは、作成を繰り返さず、まずSlackで同名のチャンネルがあるか確認してください。')
+        print('保留中の準備記録を退避する場合だけ、次の手順を使います。記録は削除しません。')
+        print('REQUEST_ID を data/slack-channel-setup.json の request_id に置き換えてください。')
+        print("末尾の '' の間に、秘密や個人情報を含まない退避理由を入れます。")
+        print("  mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human --reason ''")
     elif code == 'slack_setup_binding_mismatch':
         print('指定したHermesの設定名が、Slackの接続に使う設定名（notify.slack.profile）と一致しません。'
               '同じ設定名を指定して再実行してください。')

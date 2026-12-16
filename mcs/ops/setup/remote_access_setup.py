@@ -542,9 +542,7 @@ def command(args, *, services) -> int:
     print("同じtailnetで、登録済みの職員だけが使えます。")
     print("台帳に職員がいない場合、最初の管理者が使う登録リンクを発行します。")
     print("  mcs setup remote-enroll --first-admin")
-    print("職員が登録済みなら、管理者が本人のTailscaleログイン名を確認し、")
-    print("次の <職員ID> を本人のIDに置き換えて、ブラウザごとに発行します。")
-    print("  mcs setup remote-enroll --staff-id <職員ID>")
+    account_setup.staff_devices(print)
     return 0
 
 

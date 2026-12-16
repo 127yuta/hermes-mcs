@@ -932,7 +932,13 @@ Slackカードを使う導入・更新（`notify.interactive=slack`）では、�
 まとめ配信（`periodic_summary.enabled=true`）の送り先を`periodic_summary.target=slack:new`にすると、患者情報用・運用情報用の準備のあとに非公開チャンネル`mcs-matome`を作り、操作を許可したユーザーを招待して、確定したIDを`periodic_summary.target`に保存します。Slack の API ではチャンネル名に英小文字・数字・`-`・`_`しか使えないため、表示名を「MCSまとめ配信」にしたいときは作成後に Slack で名前を変えてください（IDは変わらないので送り先はそのままです）。この準備の記録は`data/slack-summary-channel.json`に別に残り、止まっても患者情報用・運用情報用の通知には影響しません。同名のチャンネルがすでにあって止まったときは、そのチャンネルのIDを`periodic_summary.target`に指定してください。作成や招待の結果が分からずに止まったときは、作り直しません。Slack でチャンネルと招待を確かめてから、そのIDを`periodic_summary.target`に指定してください。チャンネルを作成できたあと、チャンネルやメンバーの確認の読み取りだけが失敗して止まったときは、`periodic_summary.target=slack:new`のまま setup をやり直すと、同じチャンネルを作り直さずに確認し直します（接続と操作を許可したユーザーが作成時と同じ場合だけ）。作成の応答が届いてIDが記録済み（`data/slack-summary-channel.json`の`record.id`）なら、作成したBotから送ります。作成の応答が届かずIDが記録されていないときは、通常の送信用プロファイル（`notify_bot_profile`、未設定ならHermesの既定）のBotで送るので、そのBotが非公開チャンネルに参加していることも確かめてください。運用情報の送り先が Slack 以外でも、Slack の接続（`notify.slack`）があれば作成できます。カード操作を許可するユーザーの一覧は変えません。
 権限不足・名前の競合・作成結果の不明などで止まった場合は、案内された条件を確認してから
 `mcs setup slack-channels`で準備を再開してください。結果が不明な作成・招待は自動で繰り返しません。
-担当者がSlackで同名のチャンネルの有無を確かめた後は、`mcs setup slack-channels --discard-hold --request-id <記録のrequest_id> --confirm-human --reason <理由>`で記録を退避できます。記録は`data/slack-channel-setup.discarded-<request_id>.json`として残り、承認記録も作られます。作られていたチャンネルを使う場合は、そのIDを通知先に設定してから準備を再開してください。
+担当者がSlackで同名のチャンネルの有無を確認し、保留中の準備記録を退避すると決めた場合だけ、次のコマンドを使います。`REQUEST_ID` は `data/slack-channel-setup.json` の `request_id` に置き換え、末尾の `''` の間に秘密や個人情報を含まない退避理由を入れてください。
+
+```sh
+mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human --reason ''
+```
+
+退避した記録は `data/slack-channel-setup.discarded-<request_id>.json` に残り、承認記録も作られます。すでに作成されたチャンネルを使う場合は、そのIDを通知先に設定してから準備を再開してください。
 
 Slack公式仕様: [チャンネル作成](https://docs.slack.dev/reference/methods/conversations.create/)・[非公開チャンネルの管理権限](https://docs.slack.dev/reference/scopes/groups.write/)・[操作者の招待](https://docs.slack.dev/reference/methods/conversations.invite/)。
 

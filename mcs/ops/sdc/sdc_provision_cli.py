@@ -19,7 +19,7 @@ _EXPECTED = (
     ('installation', '対象のinstallation ID'),
     ('environment', '対象のenvironment'),
     ('enrollment_id', '対象のenrollment ID'),
-    ('profile_id', '対象のprofile ID（monitor / support / restart）'),
+    ('profile_id', '用途（profile ID は ' + ' / '.join(provision.PROFILES) + '）'),
     ('origin', '対象profileのorigin（https://から、末尾/なし）'),
     ('audience', '対象profileのaudience'),
 )
@@ -38,7 +38,7 @@ def add_arguments(parser, *, operation=None):
                        help="新しい保存先を準備し、管理画面で使う領域IDを保存する" if setup else argparse.SUPPRESS)
     group.add_argument("--import-provision", type=Path, metavar="FILE",
                        help="管理画面から受け取った公開設定ファイルを取り込む" if setup else argparse.SUPPRESS)
-    profiles = ("monitor", "support", "restart", "auto")
+    profiles = provision.PROFILES
     group.add_argument("--provision-ack", choices=profiles, metavar="PROFILE",
                        help="監視登録後に配布の受領を中央へ送信する" if inquiry else argparse.SUPPRESS)
     group.add_argument("--provision-status", choices=profiles, metavar="PROFILE",
@@ -157,6 +157,36 @@ def _check_existing_profile(store, profile):
     client.status(store, now_ms=now_ms)
 
 
+def _status_hint(profile):
+    return ("STATE_ROOT を配布の取り込み時と同じ保存先の絶対パスに置き換えてください。引用符は残します。\n"
+            f"  mcs connection --state-root 'STATE_ROOT' --provision-status {profile}")
+
+
+def receipt_steps(profile):
+    """Explain the optional receipt only after the registration or profile is ready."""
+    print("まず中央の配布状態を確認します。")
+    print(_status_hint(profile))
+    print("対象が一致し、本人が受領を確認した場合だけ、受領を中央へ送ります。")
+    print("同じ保存先を指定し、末尾の '' の間に理由を入れてください。秘密や個人情報を含まない半角英数字・記号で1〜128文字です。")
+    print(f"  mcs connection --state-root 'STATE_ROOT' --provision-ack {profile} --confirm-human --reason ''")
+    if profile in ('support', 'restart'):
+        action = 'connect' if profile == 'support' else 'plan-restart'
+        print("受領を確認したら、CASE_ID を管理画面で本人が照合した案件のUUIDに置き換え、同じ保存先を指定します。")
+        print(f"  mcs support {action} CASE_ID --state-root 'STATE_ROOT'")
+
+
+def _pending_receipt(profile, result):
+    if result.get('state') == 'denied':
+        print('照合で拒否または不一致が記録され、受領を確認できません。再送せず、管理画面で対象と期限を確認してください。')
+        return
+    if result.get('ack_attempts') == 0:
+        print('受領は未確認です。この保存先に受領の送信を試みた記録はありません。'
+              '初回の送信前に、管理画面で対象と配布状態を照合してください。')
+        return
+    print('受領をまだ確認できません。再送やIDの作り直しはせず、同じ対象の状態を照会してください。')
+    print(_status_hint(profile))
+
+
 def run(args, *, connect):
     """Execute one explicit operation; registration and service activation stay separate."""
     try:
@@ -186,21 +216,16 @@ def run(args, *, connect):
                     if previous['local_receipt_id'] is None:
                         _initialize_profile(store, profile)
                         if profile == 'auto':
-                            print('対象profileの配布を有効化しました。自動更新はstanding consentとpin配置が揃うまで開始しません。')
+                            print('自動更新用の配布設定を有効にしました。自動更新には別途、継続的な同意と照合用の公開鍵（pin）の配置が必要です。')
                         else:
                             print('対象profileの空の支援記録を準備しました。診断への同意やサービス操作はまだ開始しません。')
                     else:
                         _check_existing_profile(store, profile)
                         print('保存済みのprofile' + ('' if profile == 'auto' else 'と支援記録') + 'を確認しました。停止状態や同意は作り直しません。')
-                    print('配布の状態: mcs connection --state-root <同じ私有領域> --provision-status ' + profile)
-                    print('配布の受領: mcs connection --state-root <同じ私有領域> --provision-ack ' + profile
-                          + ' --confirm-human --reason <秘密を含まない半角の理由>')
-                    if profile != 'auto':
-                        print('次の操作: ' + ('mcs support connect（本人確認済みcase UUID）' if profile == 'support'
-                                              else 'mcs support plan-restart（本人確認済みcase UUID）'))
+                    receipt_steps(profile)
                     return 0
-                print('配布を保存しました。Consoleの対象と登録コードを確認してから、既存のR1登録へ進めます。'
-                      'R1登録後には connection --provision-status monitor / --provision-ack monitor で配布との一致を確認します。')
+                print('配布を保存しました。管理画面で対象と登録コードを確認してから、状態監視の登録に進んでください。')
+                print('状態監視の登録が完了した後に、配布の状態を照会し、本人確認のうえで受領を送ります。')
                 print('次の登録用途: ' + ('顧客（Keychain保存）' if args.customer else '自社検証。顧客として登録する場合は保留し、--customer を追加して同じ取り込みを再実行してください。'))
                 if input('このまま同じ領域で状態監視の登録へ進みますか？ 1: 進む / 2: 保留 [2]: ').strip() == '1':
                     print('接続を完了すると、既存の監視ジョブがある場合はこの領域へ切り替わります。'
@@ -219,8 +244,7 @@ def run(args, *, connect):
                                             confirm_human=args.confirm_human, reason=args.reason)
                 _show(result)
                 if not result.get('acknowledged'):
-                    print('配布の受領はまだ確認できていません。結果不明を未送信とは扱いません。'
-                          '同じ領域とprofileの --provision-status で確認し、対象やIDを作り直さないでください。')
+                    _pending_receipt(args.provision_ack or args.provision_status, result)
                     return 1
         return 0
     except (_Cancelled, EOFError, KeyboardInterrupt):
@@ -228,10 +252,10 @@ def run(args, *, connect):
         return 1
     except TimeoutError:
         profile = args.provision_ack or args.provision_status
-        if profile in ('monitor', 'support', 'restart'):
-            print('配布の受領・状態照会が時間内に完了せず、結果は確定していません。'
-                  '保存済み記録を保持し、同じ私有領域とprofileで照合してください。対象やIDを作り直さないでください。\n'
-                  '照合: mcs connection --state-root <同じ私有領域> --provision-status ' + profile, file=sys.stderr)
+        if profile in provision.PROFILES:
+            print('配布操作が時間内に完了せず、結果は確定していません。'
+                  '再送やIDの作り直しはせず、同じ対象の状態を照会してください。', file=sys.stderr)
+            print(_status_hint(profile), file=sys.stderr)
         else:
             print('配布操作が時間内に完了しませんでした。保存済み記録を保持し、'
                   'Consoleの対象・期限・私有領域を確認してください。秘密値を共有しないでください。', file=sys.stderr)

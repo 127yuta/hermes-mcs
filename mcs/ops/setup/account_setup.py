@@ -123,6 +123,14 @@ def personal_devices(out):
     out("登録コードは30分以内に1回だけ使えます。ほかの人に渡さないでください。")
 
 
+def staff_devices(out):
+    """Give administrators the same browser enrollment steps in both setup flows."""
+    out("管理者は、登録済みの職員の氏名・職員ID・Tailscaleログイン名を確認してください。")
+    out("STAFF_ID を本人の職員ID（数字）に置き換え、端末・ブラウザごとに発行します。")
+    out("  mcs setup remote-enroll --staff-id STAFF_ID")
+    out("リンクは本人だけに渡してください。発行から30分以内に1回だけ使えます。")
+
+
 def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print) -> int:
     """Run the guided account setup. Side effects stay in the injected existing commands."""
     import homecare_store
@@ -217,7 +225,6 @@ def run(args, *, cfg: dict, home, browser, remote, enroll, ask=input, out=print)
         if result == 0:
             out("表示されたURLを対象スタッフの端末で開いてください。30分以内・1回だけ使えます。")
         return result or mcs_result
-    out("リンクは発行していません。登録済みの職員が端末を追加するときは、")
-    out("次の <職員ID> を本人のIDに置き換え、端末ごとに発行してください。")
-    out("  mcs setup remote-enroll --staff-id <職員ID>")
+    out("リンクは発行していません。")
+    staff_devices(out)
     return mcs_result

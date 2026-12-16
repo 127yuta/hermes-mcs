@@ -25,7 +25,8 @@ EXPECTED = {
 CONFIRM = ['--confirm-human', '--reason', 'synthetic-initial-provision']
 PROFILE_TARGETS = {'monitor': ('https://ingest.invalid', 'sdc:synthetic'),
                    'support': ('https://support.invalid', 'support:synthetic'),
-                   'restart': ('https://restart.invalid', 'restart:synthetic')}
+                   'restart': ('https://restart.invalid', 'restart:synthetic'),
+                   'auto': ('https://auto.invalid', 'auto:synthetic')}
 
 
 def answers(monkeypatch, values):
@@ -122,7 +123,7 @@ def test_invalid_local_reason_is_rejected_before_store(boundary, reason):
     assert boundary == []
 
 
-@pytest.mark.parametrize('profile', ['monitor', 'support', 'restart'])
+@pytest.mark.parametrize('profile', ['monitor', 'support', 'restart', 'auto'])
 def test_import_passes_exact_bytes_and_independent_console_expected(boundary, monkeypatch, tmp_path, capsys, profile):
     file = tmp_path / 'public.json'
     exact = b'{"synthetic":"file-is-not-the-independent-expected"}'
@@ -165,11 +166,20 @@ def test_import_passes_exact_bytes_and_independent_console_expected(boundary, mo
                         *([('profile-fresh', profile)] if profile != 'monitor' else []), ('durable',),
                         *([('initialize', profile)] if profile != 'monitor' else []), ('close',)]
     out = capsys.readouterr().out
-    if profile != 'monitor':
-        assert ('mcs support connect' if profile == 'support' else 'mcs support plan-restart') in out
+    if profile == 'monitor':
+        assert '--provision-ack' not in out, "no receipt command while registration is on hold"
+    else:
+        if profile == 'auto':
+            assert 'mcs support' not in out
+            assert '継続的な同意' in out and 'pin' in out
+        else:
+            action = 'connect' if profile == 'support' else 'plan-restart'
+            assert f"mcs support {action} CASE_ID --state-root 'STATE_ROOT'" in out
         assert 'このまま同じ領域で状態監視の登録' not in out
-        assert '--state-root <同じ私有領域> --provision-status ' + profile in out
-        assert '--provision-ack ' + profile + ' --confirm-human --reason ' in out
+        status = f"mcs connection --state-root 'STATE_ROOT' --provision-status {profile}"
+        ack = f"mcs connection --state-root 'STATE_ROOT' --provision-ack {profile} --confirm-human --reason ''"
+        assert out.index(status) < out.index(ack)
+        assert str(root) not in out and '<同じ私有領域>' not in out
 
 
 @pytest.mark.parametrize('error, message', [
@@ -279,7 +289,7 @@ def test_core_failure_is_redacted_and_never_enables_monitoring(boundary, monkeyp
 
 
 @pytest.mark.parametrize('action', ['ack', 'status'])
-@pytest.mark.parametrize('profile', ['monitor', 'support', 'restart'])
+@pytest.mark.parametrize('profile', ['monitor', 'support', 'restart', 'auto'])
 def test_one_device_provision_action_with_fixed_transport_and_local_consent(boundary, monkeypatch, tmp_path, action, profile):
     def send(store, **kwargs):
         assert kwargs == {'profile': profile, 'transport_factory': cli.ProvisionTransport,
@@ -296,7 +306,7 @@ def test_one_device_provision_action_with_fixed_transport_and_local_consent(boun
 
 
 @pytest.mark.parametrize('action', ['ack', 'status'])
-@pytest.mark.parametrize('profile', ['monitor', 'support', 'restart'])
+@pytest.mark.parametrize('profile', ['monitor', 'support', 'restart', 'auto'])
 def test_provision_timeout_guides_same_profile_status_once_without_retry_or_secret(boundary, monkeypatch, tmp_path, capsys, action, profile):
     def timed_out(store, **kwargs):
         assert store.root == root and kwargs == {
@@ -311,10 +321,25 @@ def test_provision_timeout_guides_same_profile_status_once_without_retry_or_secr
     assert sdc_cli.main(['connection', '--state-root', str(root), '--provision-' + action, profile, *flags]) == 1
     assert boundary == [('open', root, {}), ('one-timeout', action, profile), ('close',)]
     output = capsys.readouterr()
-    hint = 'mcs connection --state-root <同じ私有領域> --provision-status ' + profile
+    hint = f"mcs connection --state-root 'STATE_ROOT' --provision-status {profile}"
     assert output.err.count(hint) == 1 and '結果は確定していません' in output.err
     assert '--provision-ack' not in output.err and str(root) not in output.err
     assert 'PRIVATE_TIMEOUT_CANARY' not in output.out + output.err
+
+
+@pytest.mark.parametrize('result, message, show_status', [
+    ({'state': 'denied', 'ack_attempts': 1}, '拒否または不一致', False),
+    ({'state': 'unknown', 'ack_attempts': 0}, '試みた記録はありません', False),
+    ({'state': 'unknown', 'ack_attempts': 1}, '同じ対象の状態を照会', True),
+])
+def test_receipt_guidance_does_not_suggest_sending_again(boundary, monkeypatch, tmp_path, capsys, result, message, show_status):
+    monkeypatch.setattr(provision, 'ack_once', lambda *_, **__: result)
+    root = tmp_path / 'private'
+    assert sdc_cli.main(['connection', '--state-root', str(root), '--provision-status', 'monitor']) == 1
+    assert boundary == [('open', root, {}), ('close',)]
+    out = capsys.readouterr().out
+    assert message in out and '--provision-ack' not in out and str(root) not in out
+    assert ('--provision-status monitor' in out) == show_status
 
 
 @pytest.mark.parametrize('stage', ['root', 'import-prepare', 'import-commit'])
@@ -468,7 +493,17 @@ def actual_world(tmp_path, monkeypatch):
                            cfg=cfg, native=native, network=network, jobs=jobs)
 
 
-def test_actual_cli_import_same_store_r1_then_device_ack_and_status(actual_world, monkeypatch):
+def test_declined_monitor_registration_does_not_offer_a_receipt(actual_world, monkeypatch, capsys):
+    world = actual_world
+    answers(monkeypatch, ['1', *world.expected.values(), '1', '1', '2'])
+    assert sdc_cli.main(['connect', '--state-root', str(world.root), '--import-provision', str(world.file), '--customer', *CONFIRM]) == 0
+    assert not world.jobs and not any(path.endswith('/confirm') for path, *_ in world.network)
+    out = capsys.readouterr().out
+    assert '登録を完了していません' in out
+    assert '--provision-ack' not in out and '--provision-status' not in out
+
+
+def test_actual_cli_import_same_store_r1_then_device_ack_and_status(actual_world, monkeypatch, capsys):
     from adapters.sdc.protocol import strict_json
 
     world = actual_world
@@ -476,6 +511,8 @@ def test_actual_cli_import_same_store_r1_then_device_ack_and_status(actual_world
     assert sdc_cli.main(['connect', '--state-root', str(world.root), '--import-provision', str(world.file), '--customer', *CONFIRM]) == 0
     assert [item[0] for item in world.network] == ['/v2/enrollments/claim', '/v2/enrollments/status', '/v2/enrollments/confirm']
     assert world.jobs == [(True, world.root)] and world.native.items
+    out = capsys.readouterr().out
+    assert out.index('接続しました') < out.index('--provision-status monitor') < out.index('--provision-ack monitor')
     with Store(world.root) as store:
         local = provision.status(store, now_ms=NOW)
         assert local['registration_started'] is True and local['acknowledged'] is False
