@@ -99,7 +99,6 @@ function loadMain() {
   $("panel-view").hidden = timeline;
   if (timeline) loadTimeline();
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
-  else if (state.panel === "registered") loadRegistered();
   else if (state.panel) loadPanel();
   else loadSearch();
 }
@@ -206,23 +205,49 @@ function sideCard(key, title, request, project) {
   return [card(title, [body], {actions: [all]}), loaded];
 }
 wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.project && state.sideProject !== state.project) loadSideStatus();});
-async function loadPanel(focusHeading = false) {
+// A page change replaces its own button. Follow the loading indicator to the
+// next heading (or retry button) only if the reader has stayed with it.
+function startRecordPage(target, label, follow) {
+  const main = target === $("panel-view"), scroll = main ? scroller() : $("detail");
+  const loading = el("p", label, "empty");
+  loading.setAttribute("role", "status");
+  target.replaceChildren(loading);
+  if (main) showPanelStart();
+  if (follow) {
+    loading.tabIndex = -1;
+    loading.focus({preventScroll: true});
+    if (!main) loading.scrollIntoView({block: "nearest"});
+  }
+  const start = scroll.scrollTop;
+  return view => {
+    const waiting = follow && document.activeElement === loading && Math.abs(scroll.scrollTop - start) < 2;
+    target.replaceChildren(view);
+    if (!waiting) return;
+    const heading = view.querySelector("h2"), entry = heading || view.querySelector("button");
+    if (heading) heading.tabIndex = -1;
+    entry.focus({preventScroll: true});
+    entry.scrollIntoView({block: heading ? "start" : "nearest", inline: "nearest"});
+  };
+}
+async function loadPanel(follow = false) {
   if (!state.project) return;
   const request = ++state.mainRequest, project = state.project, section = state.panel;
+  const registered = section === "registered";
+  const current = () => request === state.mainRequest && project === state.project;
   $("error").hidden = true;
-  $("panel-view").replaceChildren(el("p", "読込中…", "empty"));
+  const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
-    const data = await api("panel", {project, section, page: state.panelPage || null});
-    if (request !== state.mainRequest) return;
-    const view = renderPanel(data.panel, page => {state.panelPage = page; return loadPanel(true);});
-    $("panel-view").replaceChildren(view);
-    showPanelStart();
-    if (focusHeading && document.activeElement === document.body) {
-      const heading = view.querySelector("h2");
-      heading.tabIndex = -1;
-      heading.focus({preventScroll: true});
-    }
-  } catch (error) {if (request === state.mainRequest) {$("panel-view").replaceChildren(readProblem("記録を表示できませんでした。", error, loadPanel)); showPanelStart();}}
+    const data = registered ? await api("registered", {project})
+      : await api("panel", {project, section, page: state.panelPage || null});
+    if (!current()) return;
+    show(registered ? renderRegistered(data) : renderPanel(data.panel, page => {
+      state.panelPage = page;
+      return loadPanel(true);
+    }));
+  } catch (error) {
+    const label = registered ? "MCS登録データを取得できませんでした。" : "記録を表示できませんでした。";
+    if (current()) show(readProblem(label, error, () => loadPanel(true)));
+  }
 }
 function searchResults(query, data, senders) {
   const box = el("section", null, "panel search-results"), title = el("h2", `「${query}」の検索結果`);
@@ -413,18 +438,6 @@ function searchItem(item) {
   row.append(meta);
   return row;
 }
-async function loadRegistered() {
-  if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project;
-  $("error").hidden = true;
-  $("panel-view").replaceChildren(el("p", "読込中…", "empty"));
-  try {
-    const data = await api("registered", {project});
-    if (request !== state.mainRequest) return;
-    $("panel-view").replaceChildren(renderRegistered(data));
-    showPanelStart();
-  } catch (error) {if (request === state.mainRequest) {$("panel-view").replaceChildren(readProblem("MCS登録データを取得できませんでした。", error, loadRegistered)); showPanelStart();}}
-}
 const registeredTones = {complete: "muted", empty: "muted", unknown: "warn", failed: "warn", stale: "warn"};
 function renderRegistered(data) {
   // MCS registered data is its own record, apart from chat: every dataset says whether it was obtained.
@@ -603,11 +616,11 @@ async function showMeds(target, message, request, page = 0) {
   // Only the latest press for this panel may draw, whichever response arrives last.
   const token = target.medsToken = (target.medsToken || 0) + 1;
   const current = () => request === state.detailRequest && token === target.medsToken;
-  target.replaceChildren(el("p", "薬剤を読込中…", "empty"));
+  const show = startRecordPage(target, "薬剤を読込中…", true);
   try {
     const data = await api("panel", {project: state.project, section: "meds", message, page});
-    if (current()) target.replaceChildren(renderPanel(data.panel, next => showMeds(target, message, request, next)));
-  } catch (error) {if (current()) target.replaceChildren(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page)));}
+    if (current()) show(renderPanel(data.panel, next => showMeds(target, message, request, next)));
+  } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page)));}
 }
 $("patient-form").onsubmit = event => {event.preventDefault(); (state.onSearch || loadPatients)();};
 $("more-patients").onclick = () => loadPatients(true);

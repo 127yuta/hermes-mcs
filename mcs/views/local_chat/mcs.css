@@ -172,7 +172,6 @@ button.chip-urgent:hover { background: #82241d; }
 .search-item .panel-item-meta { margin-top: 6px; }
 .search-item .panel-item-meta .text-button { margin-left: auto; min-height: var(--control); }
 .search-item:focus { outline-offset: -2px; }
-.search-results .sender-matches { scroll-margin-block: 11rem 6rem; }
 .search-results .load-more { margin: 10px 0; }
 .search-results .empty { padding: 8px 0; text-align: left; }
 .sender-matches { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }

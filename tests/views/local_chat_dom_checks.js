@@ -261,6 +261,37 @@ async function checkPanel() {
   assert.deepEqual(summary.children.slice(1).map(child => child.className), ["panel-group-head", "panel-line"]);
   assert.equal(summary.children[1].tagName, "h3");
   assert.equal(summary.children[1].textContent, "未完了タスク: なし");
+  await checkPanelRetry();
+}
+async function checkPanelRetry() {
+  const run = code => vm.runInContext(code, sandbox);
+  const view = document.getElementById("panel-view"), active = document.activeElement;
+  const calls = [];
+  const oldApi = sandbox.api;
+  sandbox.api = async (kind, params) => {
+    calls.push([kind, params.section, params.page]);
+    if (calls.length === 1 || calls.length === 3) throw new Error("合成のエラー");
+    return kind === "registered" ? {collection_enabled: true, datasets: []} : {panel: {title: "合成の続き", items: []}};
+  };
+  run("state.project = 101; state.panel = 'summary'; state.panelPage = 2");
+  await run("loadPanel(true)");
+  const retry = button(view, "もう一度読み込む");
+  assert.equal(document.activeElement, retry);
+  await retry.onclick();
+  assert.equal(document.activeElement, view.querySelector("h2"));
+  assert.equal(document.activeElement.textContent, "合成の続き");
+  assert.deepEqual(calls.slice(0, 2), [["panel", "summary", 2], ["panel", "summary", 2]]);
+  run("state.panel = 'registered'; state.panelPage = 0");
+  const elsewhere = new Element("button");
+  elsewhere.focus();
+  await run("loadPanel()");
+  assert.equal(document.activeElement, elsewhere, "an initial failure keeps the selected tab in control");
+  await button(view, "もう一度読み込む").onclick();
+  assert.equal(document.activeElement.textContent, "MCS登録データ");
+  assert.deepEqual(calls.slice(2), [["registered", undefined, undefined], ["registered", undefined, undefined]]);
+  run("state.panel = ''");
+  document.activeElement = active;
+  sandbox.api = oldApi;
 }
 async function checkMedsOutOfOrder() {
   // Two presses on one panel: the first answer arriving last must not replace the second.
@@ -274,6 +305,12 @@ async function checkMedsOutOfOrder() {
   answers[1]({panel: {title: "元の投稿の薬剤", items: []}}); await first;
   assert.match(content(target), /返信の薬剤/);
   assert.doesNotMatch(content(target), /元の投稿の薬剤/);
+  assert.equal(document.activeElement, target.querySelector("h2"));
+  const third = showMeds(target, 3, request);
+  const other = document.getElementById("close-detail");
+  other.focus();
+  answers[3]({panel: {title: "合成の追加", items: []}}); await third;
+  assert.equal(document.activeElement, other, "keep focus when the reader moves elsewhere during loading");
 }
 function find(node, test) {if (test(node)) return node; for (const child of node.children || []) {const hit = find(child, test); if (hit) return hit;} return null;}
 const button = (node, text) => find(node, child => child.tagName === "button" && child.textContent === text);
