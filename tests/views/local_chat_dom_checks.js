@@ -1251,7 +1251,7 @@ async function checkPatientOrganizations() {
   assert.equal(display.querySelector(".tel").href, "tel:00000000000");
   assert.match(content(display), /窓口.*平日/);
   assert.equal(button(display, "終了日を記録"), null);
-  const priorReview = sandbox.reviewAction, priorFetch = sandbox.fetch;
+  const priorReview = sandbox.reviewAction, priorFetch = sandbox.fetch, priorApi = sandbox.api;
   const posted = [];
   let question, accept = false, reads = 0;
   try {
@@ -1278,8 +1278,52 @@ async function checkPatientOrganizations() {
     accept = true; end.click(); await tick();
     assert.deepEqual(posted, [["api/hc/patient-organization.end", {id: 14, expected_version: 4, ended_on: today, actor: 1}]]);
     assert.equal(reads, 1);
+
+    // A mismatching success response must not select a different directory entry.
+    const choices = [], requests = [];
+    const fixture = {name: "合成 事業所", facility_id: null, kind: "other", kana: "", phone: "000", fax: "", address: ""};
+    const found = {...fixture, organization_id: 6, version: 1};
+    let items = [{...found, phone: "111"}], pick = "";
+    sandbox.fetch = async url => {requests.push(url); return reply({record: items[0]});};
+    sandbox.api = async (kind, params) => {requests.push([kind, params.picker]); return {items};};
+    sandbox.reviewAction = async review => {
+      if (!review.collect) return true;
+      const select = review.controls[0].querySelector("select");
+      assert.equal(select.required, true);
+      assert.equal(select.options[0].value, "");
+      select.value = pick;
+      return review.collect();
+    };
+    const form = run("directoryForm")({items: [], facilities: [], kinds: {other: "その他"}}, null,
+      (item, context) => choices.push([item.organization_id, context.existing]));
+    const input = key => form.querySelector(`[name="${key}"]`);
+    input("name").value = " 合成 事業所 ";
+    input("phone").value = "000";
+    input("kind").value = "other";
+    const save = () => form.onsubmit({preventDefault() {}});
+    await save();
+    assert.equal(input("name").readOnly, true);
+    assert.equal(input("kind").disabled, true);
+    const compare = button(form, "最新の記録と比べる");
+    await save(); await compare.onclick();
+    assert.match(content(form), /同じ内容の機関は確認できません/);
+    assert.equal(input("name").value, " 合成 事業所 ");
+    items = [found, {...found, organization_id: 8}];
+    await compare.onclick();
+    assert.deepEqual(choices, [], "an identical name and phone cannot silently decide an ID");
+    pick = "8"; await compare.onclick();
+    assert.deepEqual(choices, [[8, true]]);
+    assert.deepEqual(requests, ["api/hc/organization.create", ...Array(3).fill(["hc/organizations", 1])]);
+    sandbox.api = async (kind, params) => {
+      assert.deepEqual([kind, params.id, params.contacts_only], ["hc/organization", 8, 1]);
+      return {contacts: [{organization_id: 6, contact_id: 21, role: "窓口"}]};
+    };
+    const check = run("chooseSharedEntry");
+    const other = await check(items[1], {role: "窓口"}, [], () => true);
+    assert.match(other.notice, /同じ内容の担当者は確認できません/);
+    assert.equal(await check(items[1], {role: "窓口"}, [], () => false), null);
   } finally {
-    sandbox.reviewAction = priorReview; sandbox.fetch = priorFetch;
+    sandbox.reviewAction = priorReview; sandbox.fetch = priorFetch; sandbox.api = priorApi;
   }
 }
 

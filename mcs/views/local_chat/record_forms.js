@@ -380,11 +380,16 @@ function saveRecord(op, body, key, current, patientId = null) {
     if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
     const id = record?.[key];
     if (!Number.isSafeInteger(id) || id < 1 || (current && current[key] !== id)) return false;
+    if (["organization.create", "organization-contact.create"].includes(op) && !sameDirectoryValues(record, body.values)) return false;
     if (op === "series.create") return Number.isSafeInteger(record.created) && record.created >= 0;
     if ((op === "patient.create" || op === "patient.update") && !patientFields(record)) return false;
     if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
     return patientId == null || record.patient_id === patientId;
   }});
+}
+// Directory text is trimmed on the server. IDs and nullable fields must agree exactly.
+function sameDirectoryValues(row, values) {
+  return Object.entries(values).every(([key, value]) => row[key] === (typeof value === "string" ? value.trim() : value));
 }
 function recordWrite(kind, record, values, extra = {}, idField = null) {
   if (!record) return {op: `${kind}.create`, body: {values, ...extra}};
@@ -454,7 +459,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     } catch (error) {
       lock(false); save.textContent = creating ? createLabel : "保存";
       saveFailed(error, save, message, creating);
-      if (compare && !creating && ["version_conflict", "outcome_unknown"].includes(error.code)) {
+      if (compare && (error.code === "outcome_unknown" || !creating && error.code === "version_conflict")) {
         compareBeforeSaving({form, spec, record: current, save, message, compare, lock, resetDraft, onSaved,
           uncertain: error.code === "outcome_unknown", apply: saved => {current = saved; syncRequirements?.();}});
       } else if (onConflict && error.code === "version_conflict") {
@@ -476,12 +481,17 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   };
   return form;
 }
-// Offer a read-only comparison after a failed optimistic update. A comparison never submits
-// the draft. Only an explicit save after review can write against the newly read version.
+// Comparing never submits a draft. A lost create can reuse a confirmed directory entry,
+// while editing a newer version still requires an explicit save.
 function compareBeforeSaving({form, spec, record, save, message, compare, lock, resetDraft, apply, onSaved, uncertain}) {
   const check = el("button", "最新の記録と比べる", "button button-primary", {type: "button"});
   const notice = uncertain ? "保存できたか確認できませんでした。" : "この記録はすでに更新されています。";
-  message.textContent = notice + "入力した内容は残しています。";
+  message.textContent = notice + (record ? "入力した内容は残しています。" : "再登録せずに、入力と同じ内容があるか確認できます。");
+  if (!record) {
+    // Preserve the submitted values for comparison and allow the text to be copied.
+    for (const input of form.querySelectorAll("input, textarea")) input.readOnly = true;
+    for (const select of form.querySelectorAll("select")) select.disabled = true;
+  }
   message.dataset.tone = "warn";
   save.disabled = true; save.hidden = true;
   form.append(check);
@@ -495,6 +505,12 @@ function compareBeforeSaving({form, spec, record, save, message, compare, lock, 
       const result = await compare(record, draft, active);
       if (!result || !active()) {
         message.textContent = "比較を中止しました。入力内容は変わっていません。";
+        return;
+      }
+      if (result.notice) {message.textContent = result.notice; return;}
+      if (!record) {
+        await onSaved(result.record, {existing: true});
+        resetDraft();
         return;
       }
       const fill = values => {

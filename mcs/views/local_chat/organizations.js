@@ -10,6 +10,9 @@ function overlappingRelation(links, row) {
   return links.find(link => link.relation === row.relation && (!row.ended_on || link.started_on <= row.ended_on)
     && (!link.ended_on || link.ended_on >= row.started_on));
 }
+function relationConflict(row) {
+  return `${row.organization_name}（事業所ID ${row.organization_id}、${relationPeriod(row)}）と期間が重なります。`;
+}
 function orgContactName(contact) {
   return [contact.name, contact.role].filter(Boolean).join(" ・ ") || "連絡窓口";
 }
@@ -31,7 +34,7 @@ function relatedOrganization(patient, row, today, reload) {
   end.onclick = () => {
     const date = reviewDate("終了日", row.started_on > siteToday() ? "" : siteToday(), {min: row.started_on});
     submit({op: "patient-organization.end",
-      body: ended_on => ({id: row.link_id, expected_version: row.version, ended_on}),
+      body: ended_on => ({id: row.link_id, expected_version: row.version, ended_on}), verify: data => data.done === true,
       review: {title: "紐付けの終了日を確認", fields: [patientRef(patient), [row.relation_label, identity],
         ["担当者", contact ? orgContactChoice(contact) : "指定なし"], ["開始日", longDay(row.started_on)]],
         controls: [date.node], collect: () => date.input.value || null, accept: "終了日を保存",
@@ -78,6 +81,31 @@ function organizationSection(patient, current) {
   return card("関係機関", [add.area, body], {wide: true, actions: [add.button]});
 }
 
+// A directory entry may have been stored even if its response never reached this browser.
+// A match is a choice, not proof of which user's request created the entry.
+async function chooseSharedEntry(org, values, fields, active) {
+  const contact = Boolean(org), label = contact ? "担当者" : "機関";
+  const key = contact ? "contact_id" : "organization_id", id = contact ? "担当者ID" : "事業所ID";
+  const items = contact ? (await api("hc/organization", {id: org.organization_id, contacts_only: 1})).contacts :
+    (await api("hc/organizations", {picker: 1})).items;
+  if (!active()) return null;
+  const same = items.filter(row => Number.isSafeInteger(row[key]) && row[key] > 0 &&
+    (!contact || row.organization_id === org.organization_id) &&
+    sameDirectoryValues(row, values));
+  if (!same.length) return {notice: `同じ内容の${label}は確認できませんでした。入力は残っています。時間をおいてもう一度比べてください。`};
+  const controls = [], select = el("select");
+  if (same.length === 1) fields.unshift([id, String(same[0][key])]);
+  else {
+    select.required = true;
+    select.append(new Option("選んでください", ""), ...same.map(row => new Option(`${id} ${row[key]}`, String(row[key]))));
+    controls.push(reviewField(`使う${label}（必須）`, select, `同じ内容が${same.length}件あります。番号を確認して選んでください。`));
+  }
+  const record = await reviewAction({title: `登録済みの${label}を確認`, fields, controls,
+    description: "入力と同じ内容です。選ぶと紐付けの入力欄に戻ります。患者への紐付けは次に確認します。",
+    accept: `この${label}を選ぶ`, collect: () => same.length === 1 ? same[0] : same.find(row => row[key] === Number(select.value)) ?? null});
+  return record ? {record} : null;
+}
+
 // Register shared directory entries separately. Never create an organization as a side effect of linking a patient.
 function directoryForm(directory, org, saved) {
   const contact = Boolean(org);
@@ -87,12 +115,15 @@ function directoryForm(directory, org, saved) {
     [["facility_id", "施設台帳の参照先", "organization", facilityOptions], ["name", "機関名（必須）"], ["kana", "ふりがな"],
       ["kind", "種類（必須）", "select", {"": "選択してください", ...directory.kinds}], ["phone", "代表電話", "tel"],
       ["fax", "FAX", "tel"], ["address", "所在地"]];
-  const review = values => {
+  const details = values => {
     const facility = values.facility_id && facilityOptions[values.facility_id];
-    const fields = contact ? [["機関", organizationLabel(org, directory.items)], ["担当者", values.name], ["職種・窓口", values.role],
+    return contact ? [["機関", `${org.name}（事業所ID ${org.organization_id}）`], ["担当者", values.name], ["職種・窓口", values.role],
       ["電話", values.phone], ["連絡できる時間帯", values.hours]] :
       [["機関名", values.name], ["ふりがな", values.kana], ["種類", directory.kinds[values.kind]], ["施設", facility],
         ["代表電話", values.phone], ["FAX", values.fax], ["所在地", values.address]];
+  };
+  const review = values => {
+    const fields = details(values);
     const duplicate = !contact && directory.items.some(item => directoryKey(item.name) === directoryKey(values.name));
     return reviewAction({title: contact ? "担当者の登録内容を確認" : "機関の登録内容を確認", fields,
       description: (duplicate ? "同名の機関があります。別の機関か確認してください。" : "") +
@@ -100,7 +131,8 @@ function directoryForm(directory, org, saved) {
   };
   const form = recordForm(contact ? "organization-contact" : "organization", spec, null, saved,
     {fixed: contact ? {organization_id: org.organization_id} : {}, idField: contact ? "contact_id" : "organization_id",
-      defaults: {facility_id: ""}, review, createLabel: "登録内容を確認"});
+      defaults: {facility_id: ""}, review, createLabel: "登録内容を確認",
+      compare: (_, draft, active) => chooseSharedEntry(org, draft, details(draft), active)});
   const input = key => form.querySelector(`[name="${key}"]`);
   const name = input("name");
   name.maxLength = contact ? 60 : 100;
@@ -185,7 +217,7 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     end.min = start.value;
     const existing = links()?.filter(link => link.relation === relation.value) || [];
     const conflict = start.value && overlappingRelation(existing, {relation: relation.value, started_on: start.value, ended_on: end.value});
-    const notice = conflict ? `${conflict.organization_name}（${relationPeriod(conflict)}）と期間が重なります。` : "";
+    const notice = conflict ? relationConflict(conflict) : "";
     period.classList.toggle("conflict", Boolean(conflict));
     period.textContent = notice + "同じ関係は終了日の翌日から登録できます。";
     start.setAttribute("aria-invalid", String(Boolean(conflict)));
@@ -243,16 +275,18 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
       (target ? contact.disabled ? addContact : contact : org).focus();
     };
     back.onclick = () => leaveEditors(panel, close, {closing: true});
-    const createForm = directoryForm(directory, target, item => {
+    const createForm = directoryForm(directory, target, (item, {existing = false} = {}) => {
       if (!current() || !createForm.isConnected) return;
-      if (target) renderContacts([...contacts, item], item.contact_id);
+      if (target) renderContacts([...contacts.filter(c => c.contact_id !== item.contact_id), item], item.contact_id);
       else {
-        orgs.push(item);
+        const known = orgs.find(o => o.organization_id === item.organization_id);
+        if (known) Object.assign(known, item);
+        else orgs.push(item);
         if (item.facility_id) directory.facilities = directory.facilities.filter(f => f.facility_id !== item.facility_id);
         search.value = ""; filter(String(item.organization_id)); choose();
       }
       form.dispatchEvent(new Event("change")); close();
-      showNotice("連絡先を登録しました。続けて患者への紐付けを確認してください。", "done");
+      showNotice((existing ? "登録済みの連絡先を選びました。" : "連絡先を登録しました。") + "続けて患者への紐付けを確認してください。", "done");
     });
     const heading = el("h4", target ? `${identity(target)}に担当者を登録` : "機関を登録", "", {tabIndex: -1});
     const help = target ? "氏名が不明な場合は職種や窓口などを入力できます。" :
@@ -271,17 +305,20 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     const values = {patient_id: patient.patient_id, relation: relation.value, organization_id: target.organization_id,
       contact_id: person?.contact_id || null, started_on: start.value, ended_on: end.value || null, note: note.value.trim()};
     submit(async () => {
-      const latest = await api("hc/patient-organizations", {patient: patient.patient_id});
-      const overlap = overlappingRelation(latest.items, values);
-      if (overlap) return {notice: `${overlap.organization_name}（${relationPeriod(overlap)}）と期間が重なります。開始日か終了日を変更してください。`};
+      const latest = await reload();
+      if (!latest) return {notice: "登録済みの期間を確認できませんでした。入力は残っています。もう一度お試しください。"};
+      const overlap = overlappingRelation(latest, values);
+      if (overlap) return {notice: relationConflict(overlap) + "開始日か終了日を変更してください。"};
       pending = values;
       return {op: "patient-organization.link", body: {values}, clearDraft: () => {reset(); complete();},
+        verify: ({record}) => Number.isSafeInteger(record?.link_id) && record.link_id > 0 && record.version === 1 &&
+          ["patient_id", "organization_id", "relation", "started_on", "ended_on"].every(key => record[key] === values[key]),
         review: {title: "紐付けの内容を確認", fields: [patientRef(patient), ["患者との関係", directory.relations[values.relation]],
           ["機関", identity(target)], ["代表電話", target.phone], ["所在地", target.address],
           ["担当者", person ? orgContactChoice(person) : "指定なし"], ["期間", relationPeriod(values)], ["メモ", values.note]],
           description: values.ended_on ? "終了日当日までの紐付けを登録します。保存後は終了日を変更できません。" : "",
           accept: "この患者に紐付ける"},
-        failure: error => error.code === "overlapping_period" ? "同じ関係で期間が重なりました。登録済みの期間を確認してください。" : error.message,
+        staleNotice: "確認中に登録内容が変わりました。入力を残して、最新の機関と期間を確認できます。",
         saved: `${target.name}を${directory.relations[values.relation]}として紐付けました。`};
     });
   };
