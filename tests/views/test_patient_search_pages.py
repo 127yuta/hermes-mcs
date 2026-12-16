@@ -95,6 +95,20 @@ def test_original_is_rechecked_for_edit_delete_and_scope_revocation(led):
         patient_search.read_source(led.db, 1, ref)
 
 
+def test_local_search_excerpt_hit_is_the_body_match_not_the_snippet_decoration(led):
+    """A long post truncates to a snippet headed by a decorative …; the excerpt hit must be the
+    actual body match so opening the post can re-locate it, never the decoration itself."""
+    import patient_search
+    _patient(led)
+    body = "あ" * 100 + ".次" + "い" * 100
+    _msg(led, 101, body=body)
+    result = notify_task_views.patient_search_view(led.db, 1, ".", keep_message_id=True)
+    hit = result["items"][0]
+    assert hit["excerpt"][0] or hit["excerpt"][2]   # the hit sits inside the window, not at its edge
+    start, end = hit["source_span"]
+    assert hit["excerpt"][1] == body[start:end] == "."
+
+
 def test_local_search_identifies_the_displayed_ocr_page_without_forwarding_private_references(tmp_path):
     import local_chat_view
     import original_source_keys

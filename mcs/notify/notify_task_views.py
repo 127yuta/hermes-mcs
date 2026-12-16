@@ -226,27 +226,32 @@ def _match_span(text, term):
     return starts[hit], ends[hit + len(needle) - 1]
 
 
+def _snippet_parts(text, term, width=40, *, original_span=None):
+    """The snippet window plus its split at the true body hit: ``(snippet, [pre, hit, post])``.
+
+    The hit is the match the window itself is built around, so re-searching the displayed
+    string cannot mistake the decorative … of a truncated edge for it. ``hit`` is empty
+    when the term does not match the flattened body at all."""
+    flat = " ".join(str(text or "").split())
+    span = original_span if text == flat else None
+    hit = span or _match_span(flat, term)
+    at, last = hit or (0, len(term))
+    length = last - at
+    start = max(0, at - width // 2)
+    end = start + width + length
+    lead = "…" if start else ""
+    snippet = lead + inline_text(flat[start:end], end - start + 1) + ("…" if end < len(flat) else "")
+    if hit is None:
+        return snippet, [snippet, "", ""]
+    first, one_past = len(lead) + at - start, len(lead) + last - start
+    return snippet, [snippet[:first], snippet[first:one_past], snippet[one_past:]]
+
+
 def _snippet(text, term, width=40, *, original_span=None) -> str:
     """A window of the body around the first hit of ``term``, found by
     the search's own fold (NFKC + casefold, whitespace-insensitive) and
     mapped back to the displayed text."""
-    flat = " ".join(str(text or "").split())
-    span = original_span if text == flat else None
-    at, last = span or _match_span(flat, term) or (0, len(term))
-    length = last - at
-    start = max(0, at - width // 2)
-    end = start + width + length
-    return (("…" if start else "") + inline_text(flat[start:end], end - start + 1)
-            + ("…" if end < len(flat) else ""))
-
-
-def _search_excerpt(excerpt, term):
-    """Split the displayed snippet at the first match, preserving the source spelling."""
-    span = _match_span(excerpt, term)
-    if span is None:
-        return [excerpt, "", ""]
-    first, last = span
-    return [excerpt[:first], excerpt[first:last], excerpt[last:]]
+    return _snippet_parts(text, term, width, original_span=original_span)[0]
 
 
 # A bounded reading of a question as a source search: 「最後に残薬について報告されたのは
@@ -329,13 +334,13 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
         # Only a local reader reopens an occurrence. The display excerpt flattens
         # whitespace, so its offsets cannot address the original post or OCR page.
         span = _match_span(row['body_text'], terms[0]) if keep_message_id else None
-        excerpt = _snippet(row['body_text'], terms[0], width=160, original_span=span)
+        excerpt, excerpt_parts = _snippet_parts(row['body_text'], terms[0], width=160, original_span=span)
         item = {"project_id": project_id, "source_ref": row['source_ref'],
                 "text": f"・{prefix}{when} {label}{availability} {profession}: {excerpt}"}
         if keep_message_id:
             item.update(message_id=row['message_id'], source=row['source'], page=row['page'],
                         byline=f"{prefix}{when} · {profession} · 投稿 {row['message_id']}",
-                        original_available=row['original_available'], excerpt=_search_excerpt(excerpt, terms[0]),
+                        original_available=row['original_available'], excerpt=excerpt_parts,
                         source_span=span)
         items.append(item)
     partial = cursor is not None or result['next_cursor'] is not None
