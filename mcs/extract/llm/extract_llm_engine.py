@@ -268,13 +268,13 @@ def llm_extract(body: str, *, context: str | None = None,
             out.extend(result)
         return out
 
-    def split_piece(key, piece, start, remaining, repair=None, failed_reservation=None):
+    def split_piece(key, piece, start, remaining, repair=None, failed_reservations=()):
         if len(piece) <= 1:
             if meta_out is not None:
                 meta_out.update(
                     failed_chunk=str(key),
                     failure_reason="split_exhausted",
-                    _failed_reservations=[failed_reservation] if isinstance(failed_reservation, dict) else [],
+                    _failed_reservations=[res for res in failed_reservations if isinstance(res, dict)],
                 )
             return None
         smaller = max(1, len(piece) // 2)
@@ -365,7 +365,7 @@ def llm_extract(body: str, *, context: str | None = None,
             if (final.get("finish_reason") == "length"
                     or final.get("rejection") == "context_overflow"
                     or malformed_completion):
-                return split_piece(key, piece, start, remaining, failed_reservation=first_answered)
+                return split_piece(key, piece, start, remaining, failed_reservations=(first_answered,))
         drops: dict = {}
         v = (extract_validation.validate_piece(d, piece, body, drops, piece_context, references, source_offset=start)
              if d is not None and (quality_status or _response_has_required_fields(d)) else None)
@@ -527,8 +527,17 @@ def llm_extract(body: str, *, context: str | None = None,
                     medication_hints, body, start, piece, private=provider is None and repair_client is None)
                 repair_prompt = _repair_prompt(posted_at, issues, d, piece_hints, reference,
                     medication_reference, **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
-                rd, repair_provider = evidenced_call(repair_prompt, deadline=repair_deadline,
-                    need_s=_MIN_REPAIR_S, kind="repair", provider_override=repair_client)
+                try:
+                    rd, repair_provider = evidenced_call(repair_prompt, deadline=repair_deadline,
+                        need_s=_MIN_REPAIR_S, kind="repair", provider_override=repair_client)
+                except cloud_inference.CloudFallback as err:
+                    if v is None and isinstance(first_answered, dict):
+                        existing = getattr(err, "failed_reservations", None)
+                        err.failed_reservations = [
+                            first_answered,
+                            *(existing if isinstance(existing, list) else []),
+                        ]
+                    raise
                 repair_answered = getattr(_CALL_NOTES, "last_answered_reservation", None)
                 repair_response = getattr(_CALL_NOTES, "cloud_response", None)
                 bump("repairs")
@@ -540,6 +549,7 @@ def llm_extract(body: str, *, context: str | None = None,
                              or notes[-1].get("rejection") == "context_overflow"
                              or (notes[-1].get("status") == 200
                                  and notes[-1].get("finish_reason") == "stop"))):
+                    split_failed = (first_answered, repair_answered) if v is None else (repair_answered,)
                     if distinct_profile:
                         try:
                             active, request, answer, finish = repair_response
@@ -552,8 +562,8 @@ def llm_extract(body: str, *, context: str | None = None,
                             _CALL_NOTES.defer_reason = "repair_unavailable"
                             return _DEFERRED
                         return split_piece(key, piece, start, remaining, repair=proof,
-                                           failed_reservation=repair_answered)
-                    return split_piece(key, piece, start, remaining, failed_reservation=repair_answered)
+                                           failed_reservations=split_failed)
+                    return split_piece(key, piece, start, remaining, failed_reservations=split_failed)
                 if rd is _DEFERRED and v is None:
                     return _DEFERRED
                 if rd is not None and rd is not _DEFERRED:

@@ -760,12 +760,14 @@ def test_local_lane_falls_back_to_local_when_closed_cloud_attempt_left_partial_c
     assert not claim_rows(ledger)
 
 
+@pytest.mark.parametrize("second_first_reply", ["not-valid-json", "{}"])
 def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_chunk_reservation(
-        routed, monkeypatch):
+        routed, monkeypatch, second_first_reply):
     """When a post already has a current local extraction and chunk 2 of its cloud
-    re-extraction fails validation, only chunk 2's reservation gets a validation-failure
-    receipt; chunk 1's valid paid answer stays recoverable and the closed attempt is not
-    re-selected on the next cloud pass."""
+    re-extraction fails validation (either immediately on invalid JSON or after a structure-
+    rejected '{}' first reply followed by an invalid-JSON repair), every rejected reply of
+    chunk 2 gets a validation-failure receipt while chunk 1's valid paid answer stays
+    recoverable, and the closed attempt is not re-selected on the next cloud pass."""
     from contextlib import nullcontext
     from anthropic_client import AnthropicClient
     import cloud_policy
@@ -798,14 +800,20 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
                                       "extract_version": worker.EXTRACT_VERSION}), now - 300))
 
     seen_chunks = []
+    second_calls = 0
 
     def wire(self, method, request, timeout, **kwargs):
+        nonlocal second_calls
         content = request["messages"][0]["content"]
         prompt = content if isinstance(content, str) else "".join(block["text"] for block in content)
         piece = prompt.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
         is_first = "第1区間" in piece and "第2区間" not in piece
         seen_chunks.append("first" if is_first else "second")
-        reply_text = '{"symptoms":[]}' if is_first else "not-valid-json"
+        if is_first:
+            reply_text = '{"symptoms":[]}'
+        else:
+            second_calls += 1
+            reply_text = second_first_reply if second_calls == 1 else "not-valid-json"
         return 200, {}, json.dumps({
             "model": worker.anthropic_client.MODEL,
             "stop_reason": "end_turn",
@@ -820,27 +828,29 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
         second_pass = worker.run_pending(
             ledger, limit=1, budget_s=180, cloud_only=True, background=True)
 
-    assert seen_chunks == ["first", "second"]
+    expected_calls = ["first", "second"] if second_first_reply == "not-valid-json" else ["first", "second", "second"]
+    assert seen_chunks == expected_calls
     assert first_pass["done"] == 0 and first_pass["deferred"] == 1 and first_pass["failed"] == 0
     assert second_pass["done"] == 0 and second_pass["deferred"] == 0 and second_pass["failed"] == 0
 
     reserves = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_reserve")]
-    assert len(reserves) == 2
-    r0, r1 = reserves[0], reserves[1]
+    assert len(reserves) == len(expected_calls)
+    r0, failed_reserves = reserves[0], reserves[1:]
 
     failures = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_validation_failure")]
-    assert [item["reservation_id"] for item in failures] == [r1["reservation_id"]]
+    assert [item["reservation_id"] for item in failures] == [r["reservation_id"] for r in failed_reserves]
 
     recovered_0 = cloud_usage_record.recover_response(
         ledger, route=r0["route"], project_id=1, message_id=1, unit_key=r0["unit_key"],
         input_binding=r0["input_binding"], request_fp=r0["request_fp"],
         logical_request_fp=r0["logical_request_fp"], model=r0["model"], effort=r0.get("effort"))
-    recovered_1 = cloud_usage_record.recover_response(
-        ledger, route=r1["route"], project_id=1, message_id=1, unit_key=r1["unit_key"],
-        input_binding=r1["input_binding"], request_fp=r1["request_fp"],
-        logical_request_fp=r1["logical_request_fp"], model=r1["model"], effort=r1.get("effort"))
     assert recovered_0 is not None and recovered_0[1]["text"] == '{"symptoms":[]}'
-    assert recovered_1 is None
+    for r_bad in failed_reserves:
+        recovered_bad = cloud_usage_record.recover_response(
+            ledger, route=r_bad["route"], project_id=1, message_id=1, unit_key=r_bad["unit_key"],
+            input_binding=r_bad["input_binding"], request_fp=r_bad["request_fp"],
+            logical_request_fp=r_bad["logical_request_fp"], model=r_bad["model"], effort=r_bad.get("effort"))
+        assert recovered_bad is None
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts WHERE kind=? AND message_id=1 AND json_extract(meta,'$.error')=1",
         (worker.KIND,)).fetchone()
