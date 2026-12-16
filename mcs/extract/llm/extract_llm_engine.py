@@ -193,6 +193,7 @@ def llm_extract(body: str, *, context: str | None = None,
         # A rejected dispatch cannot inherit an earlier provider marker.
         _CALL_NOTES.provider_response = None
         _CALL_NOTES.cloud_response = None
+        _CALL_NOTES.last_answered_reservation = None
         _CALL_NOTES.defer_reason = None
         if (medication_hints is not None
                 and provider is None and provider_override is None
@@ -267,10 +268,14 @@ def llm_extract(body: str, *, context: str | None = None,
             out.extend(result)
         return out
 
-    def split_piece(key, piece, start, remaining, repair=None):
+    def split_piece(key, piece, start, remaining, repair=None, failed_reservation=None):
         if len(piece) <= 1:
             if meta_out is not None:
-                meta_out.update(failed_chunk=str(key), failure_reason="split_exhausted")
+                meta_out.update(
+                    failed_chunk=str(key),
+                    failure_reason="split_exhausted",
+                    _failed_reservations=[failed_reservation] if isinstance(failed_reservation, dict) else [],
+                )
             return None
         smaller = max(1, len(piece) // 2)
         if repair is not None:
@@ -329,6 +334,8 @@ def llm_extract(body: str, *, context: str | None = None,
         reference = _piece_reference(body, start, len(piece))
         piece_context = has_ctx or bool(reference)
         call_start = len(notes)
+        first_answered = None
+        repair_answered = None
         if quality_status:
             d = {k: value for k, value in cached.items()
                  if k not in ("_quality_status", "_provider_leaf")}
@@ -338,12 +345,15 @@ def llm_extract(body: str, *, context: str | None = None,
                 _call_prompt(prompt, thead, piece, start, body, piece_hints,
                              medication_hints, private=provider is None),
                 deadline=deadline, need_s=_MIN_CALL_S)
+            first_answered = getattr(_CALL_NOTES, "last_answered_reservation", None)
             first_provider = [first_provider]
         first_response = getattr(_CALL_NOTES, "cloud_response", None) if not quality_status else None
         piece_providers = first_provider if isinstance(d, dict) else []
         if deadline is not None and time.monotonic() > deadline:
             # A dispatched failure still consumes its attempt after the deadline.
             if d is None:
+                if meta_out is not None:
+                    meta_out["_failed_reservations"] = [first_answered] if isinstance(first_answered, dict) else []
                 return None
             _CALL_NOTES.defer_reason = "deadline"
             return _DEFERRED
@@ -355,7 +365,7 @@ def llm_extract(body: str, *, context: str | None = None,
             if (final.get("finish_reason") == "length"
                     or final.get("rejection") == "context_overflow"
                     or malformed_completion):
-                return split_piece(key, piece, start, remaining)
+                return split_piece(key, piece, start, remaining, failed_reservation=first_answered)
         drops: dict = {}
         v = (extract_validation.validate_piece(d, piece, body, drops, piece_context, references, source_offset=start)
              if d is not None and (quality_status or _response_has_required_fields(d)) else None)
@@ -519,6 +529,7 @@ def llm_extract(body: str, *, context: str | None = None,
                     medication_reference, **({"protected_prior": piece_prior} if piece_prior else {})) + piece + _PROMPT_TAIL
                 rd, repair_provider = evidenced_call(repair_prompt, deadline=repair_deadline,
                     need_s=_MIN_REPAIR_S, kind="repair", provider_override=repair_client)
+                repair_answered = getattr(_CALL_NOTES, "last_answered_reservation", None)
                 repair_response = getattr(_CALL_NOTES, "cloud_response", None)
                 bump("repairs")
                 if repair_deadline is not None and time.monotonic() > repair_deadline:
@@ -540,8 +551,9 @@ def llm_extract(body: str, *, context: str | None = None,
                         if proof is None:
                             _CALL_NOTES.defer_reason = "repair_unavailable"
                             return _DEFERRED
-                        return split_piece(key, piece, start, remaining, repair=proof)
-                    return split_piece(key, piece, start, remaining)
+                        return split_piece(key, piece, start, remaining, repair=proof,
+                                           failed_reservation=repair_answered)
+                    return split_piece(key, piece, start, remaining, failed_reservation=repair_answered)
                 if rd is _DEFERRED and v is None:
                     return _DEFERRED
                 if rd is not None and rd is not _DEFERRED:
@@ -575,8 +587,10 @@ def llm_extract(body: str, *, context: str | None = None,
 
         if v is None:
             if meta_out is not None:
+                failed_res = [res for res in (first_answered, repair_answered) if isinstance(res, dict)]
                 meta_out.update(failed_chunk=str(key), failure_reason=(
-                    "response_or_transport" if d is None else "validation"))
+                    "response_or_transport" if d is None else "validation"),
+                    _failed_reservations=failed_res)
             return None
         return finish_piece(key, v, quality_record, providers=piece_providers, repair=repair_proof)
 
@@ -639,6 +653,8 @@ def llm_extract(body: str, *, context: str | None = None,
                 return result
             outs.extend(result)
         if not outs:
+            if meta_out is not None:
+                meta_out.setdefault("_failed_reservations", [])
             return None
         if pending_quality:
             _CALL_NOTES.defer_reason = "deadline"

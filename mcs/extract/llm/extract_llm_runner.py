@@ -703,7 +703,10 @@ class _ExtractPass:
                                     observation[key] = copy.deepcopy(meta[key])
                             if observation:
                                 r["_failure_observation"] = observation
-                            raise cloud_inference.CloudFallback("cloud_validation_failed")
+                            err = cloud_inference.CloudFallback("cloud_validation_failed")
+                            if "_failed_reservations" in meta:
+                                err.failed_reservations = meta.pop("_failed_reservations")
+                            raise err
                         return result
                 except cloud_client.CloudNotSent:
                     # Only the unit's own monotonic observations decide (never the reason
@@ -758,8 +761,14 @@ class _ExtractPass:
                     observation["cloud_receipt_ids"] = receipts
                 if str(error) in {"cloud_validation_failed", "cloud_invalid_response",
                                   "cloud_incomplete_response", "cloud_repair_invalid"}:
-                    r["_cloud_failure_reservations"] = copy.deepcopy(
-                        getattr(provider, "answered_reservations", [])[-CLOUD_MAX_ATTEMPTS:])
+                    explicit = getattr(error, "failed_reservations", None)
+                    if isinstance(explicit, list):
+                        r["_cloud_failure_reservations"] = copy.deepcopy(explicit[-CLOUD_MAX_ATTEMPTS:])
+                    elif str(error) == "cloud_repair_invalid":
+                        r["_cloud_failure_reservations"] = []
+                    else:
+                        answered = getattr(provider, "answered_reservations", [])
+                        r["_cloud_failure_reservations"] = copy.deepcopy(answered[-1:])
                 r["_failure_observation"] = observation
                 if str(error) == "cloud_unit_changed":
                     provider.discard()

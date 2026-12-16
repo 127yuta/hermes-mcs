@@ -6,13 +6,15 @@
   "upgrade": "追加操作は不要です。反映には常駐の抽出ワーカー（ai.mcs.extract-drainer・extract-drainer-2・extract-drainer-night、独立モードでは抽出ワーカー）の再起動が必要です。",
   "details": [
     "cloud_lane_sql の通常バックログ分岐で、現在の本文ハッシュに対して closed（または読取り不能）の extract_cloud_attempt_v1 がある投稿を除外する。",
-    "現行ローカル抽出が既にある投稿でクラウド再抽出が検証失敗により終了した際も、失敗した予約に対する検証失敗記録を残す。",
+    "クラウド再抽出が応答不正または検証失敗で終了した際、正常に完了した先行チャンクの予約を巻き込まず、実際に失敗したチャンク要求の予約にだけ検証失敗記録を残す。",
     "ローカルレーンが _cloud_owned の途中チャンク付き投稿で cloud_send_blocked になった場合、クラウド試行が進行中なら失敗回数を加算せず短期 claim 保留を付けて後続投稿へ進み、通常バックログの試行が終了済みまたはローカル置換確定済みなら reset_local でローカル抽出を完了させる。"
   ],
   "refs": [
     "mcs/extract/llm/extract_llm_qc.py",
     "mcs/extract/llm/extract_llm_selection.py",
     "mcs/extract/llm/extract_llm_errors.py",
+    "mcs/extract/llm/extract_llm_provider.py",
+    "mcs/extract/llm/extract_llm_engine.py",
     "mcs/extract/llm/extract_llm_runner.py"
   ]
 }

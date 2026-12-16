@@ -758,3 +758,89 @@ def test_local_lane_falls_back_to_local_when_closed_cloud_attempt_left_partial_c
     assert report['done'] == 1 and report['deferred'] == 0 and report['failed'] == 0
     assert local_calls == [True]
     assert not claim_rows(ledger)
+
+
+def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_chunk_reservation(
+        routed, monkeypatch):
+    """When a post already has a current local extraction and chunk 2 of its cloud
+    re-extraction fails validation, only chunk 2's reservation gets a validation-failure
+    receipt; chunk 1's valid paid answer stays recoverable and the closed attempt is not
+    re-selected on the next cloud pass."""
+    from contextlib import nullcontext
+    from anthropic_client import AnthropicClient
+    import cloud_policy
+    import cloud_usage_record
+    import extract_llm_provider
+    from anthropic_runtime_testkit import _use_real_cloud_accounting
+    from test_cloud_response_recovery import legacy_cloud_routes
+
+    ledger, cfg, _calls, _reserves, _results = routed
+    _use_real_cloud_accounting(monkeypatch)
+    monkeypatch.setattr(worker.cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
+    monkeypatch.setattr(worker.cloud_backlog, "owner_alive", lambda: True)
+    monkeypatch.setattr(worker, "_probe_format", lambda **kwargs: pytest.fail("cloud probed local GPU"))
+    monkeypatch.setattr(extract_llm_provider, "_probe_format", worker._probe_format)
+    monkeypatch.setattr(extract_llm_runner, "_probe_format", worker._probe_format)
+
+    body = ("完全合成の第1区間の記録です。\n" * 240) + ("完全合成の第2区間の記録です。\n" * 240)
+    assert len(worker.plan_chunks(body, worker._CHUNK_SIZE)) == 2
+    ledger.save_messages([_message(1, body, project_id=1)])
+    h = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
+    now = worker.time.time()
+    with ledger.db:
+        ledger.db.execute("UPDATE messages SET first_seen=?", (now - 601,))
+        ledger.db.execute("UPDATE message_revisions SET observed_at=?", (now - 601,))
+        cloud_policy.capture_history_tx(ledger.db, "synthetic-multi-chunk-ack", now)
+        ledger.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+            "VALUES(?,1,1,'{\"symptoms\":[]}','Qwen3.5-9B',?,?)",
+            (worker.KIND, json.dumps({"inference_engine_version": "1.0", "hash": h,
+                                      "extract_version": worker.EXTRACT_VERSION}), now - 300))
+
+    seen_chunks = []
+
+    def wire(self, method, request, timeout, **kwargs):
+        content = request["messages"][0]["content"]
+        prompt = content if isinstance(content, str) else "".join(block["text"] for block in content)
+        piece = prompt.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        is_first = "第1区間" in piece and "第2区間" not in piece
+        seen_chunks.append("first" if is_first else "second")
+        reply_text = '{"symptoms":[]}' if is_first else "not-valid-json"
+        return 200, {}, json.dumps({
+            "model": worker.anthropic_client.MODEL,
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": reply_text}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }).encode()
+
+    monkeypatch.setattr(AnthropicClient, "request", wire)
+    with legacy_cloud_routes():
+        first_pass = worker.run_pending(
+            ledger, limit=1, budget_s=180, cloud_only=True, background=True)
+        second_pass = worker.run_pending(
+            ledger, limit=1, budget_s=180, cloud_only=True, background=True)
+
+    assert seen_chunks == ["first", "second"]
+    assert first_pass["done"] == 0 and first_pass["deferred"] == 1 and first_pass["failed"] == 0
+    assert second_pass["done"] == 0 and second_pass["deferred"] == 0 and second_pass["failed"] == 0
+
+    reserves = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_reserve")]
+    assert len(reserves) == 2
+    r0, r1 = reserves[0], reserves[1]
+
+    failures = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_validation_failure")]
+    assert [item["reservation_id"] for item in failures] == [r1["reservation_id"]]
+
+    recovered_0 = cloud_usage_record.recover_response(
+        ledger, route=r0["route"], project_id=1, message_id=1, unit_key=r0["unit_key"],
+        input_binding=r0["input_binding"], request_fp=r0["request_fp"],
+        logical_request_fp=r0["logical_request_fp"], model=r0["model"], effort=r0.get("effort"))
+    recovered_1 = cloud_usage_record.recover_response(
+        ledger, route=r1["route"], project_id=1, message_id=1, unit_key=r1["unit_key"],
+        input_binding=r1["input_binding"], request_fp=r1["request_fp"],
+        logical_request_fp=r1["logical_request_fp"], model=r1["model"], effort=r1.get("effort"))
+    assert recovered_0 is not None and recovered_0[1]["text"] == '{"symptoms":[]}'
+    assert recovered_1 is None
+    assert not ledger.db.execute(
+        "SELECT 1 FROM artifacts WHERE kind=? AND message_id=1 AND json_extract(meta,'$.error')=1",
+        (worker.KIND,)).fetchone()
