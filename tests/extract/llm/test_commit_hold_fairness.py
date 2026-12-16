@@ -840,7 +840,6 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
     chunk 2 gets a validation-failure receipt while chunk 1's valid paid answer stays
     recoverable, and the closed attempt is not re-selected on the next cloud pass."""
     from contextlib import nullcontext
-    from anthropic_client import AnthropicClient
     import cloud_policy
     import cloud_usage_record
     import extract_llm_provider
@@ -899,7 +898,9 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
             "usage": {"input_tokens": 10, "output_tokens": 5},
         }).encode()
 
-    monkeypatch.setattr(AnthropicClient, "request", wire)
+    # Patch the class the cloud unit will build: another test may have re-imported the
+    # provider module, so a class imported here can differ from the registry's.
+    monkeypatch.setattr(cloud_inference._client_class({"provider": "anthropic"}), "request", wire)
     with legacy_cloud_routes():
         first_pass = worker.run_pending(
             ledger, limit=1, budget_s=180, cloud_only=True, background=True)
@@ -941,7 +942,6 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
     receive its cloud_usage_validation_failure receipt and close the body's cloud
     attempt in the same transaction so a later cloud pass never resends it."""
     from contextlib import nullcontext
-    from anthropic_client import AnthropicClient
     import cloud_policy
     import cloud_usage_record
     import extract_llm_provider
@@ -971,7 +971,9 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
             "usage": {"input_tokens": 10, "output_tokens": 5},
         }).encode()
 
-    monkeypatch.setattr(AnthropicClient, "request", wire)
+    # Patch the class the cloud unit will build: another test may have re-imported the
+    # provider module, so a class imported here can differ from the registry's.
+    monkeypatch.setattr(cloud_inference._client_class({"provider": "anthropic"}), "request", wire)
     with legacy_cloud_routes():
         report = worker.run_pending(ledger, limit=1, budget_s=180)
         cloud_after = worker.run_pending(
