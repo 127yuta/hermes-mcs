@@ -2,16 +2,17 @@
 
 ### MCSの連絡を、探せる記録と次の確認へ。
 
-**MedicalCareStation（MCS）の記録を、自分のMacで収集・整理・検索。** Slack（推奨）・Discord・LINE WORKSへ届く通知から、連絡の確認、担当の記録、タスクの作成までつなげるローカルシステムです。
+**MedicalCareStation（MCS）の記録を、自分のMacで収集・整理・検索。** Slack（推奨）・Discord・LINE WORKSへ届く通知から、連絡の確認、担当の記録、タスクの作成までつなげるローカルシステムです。薬局では、訪問の予定・記録・報告をこのMacの在宅台帳で扱えます。
 
 | 導入のメリット | 具体的に |
 |---|---|
 | 連絡を見落としにくくする | 新しい連絡と返信を患者ごとにたどれます |
 | 次の担当を共有する | カードから確認・担当・タスクを記録できます |
 | 経過をまとめて確かめる | 薬・症状・予定・添付OCRを出典付きで整理し、過去の原文へ戻れます |
+| 在宅の記録と書類をまとめる | 訪問の予定・記録・計画・報告と在宅協力薬局の案件を、薬局の在宅台帳で扱えます |
 | データを手元に置く | 基本保存先は自分のMacです。外部送信の境界は導入前に確認できます |
 
-[画面を見る](#screens) · [できること](#features) · [導入する](#quickstart) · [データの行き先](#data) · [対象版](#release)
+[画面を見る](#screens) · [訪問薬剤管理](#homecare) · [できること](#features) · [導入する](#quickstart) · [データの行き先](#data) · [対象版](#release)
 
 > AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
 
@@ -57,11 +58,11 @@
 
 ![Slackの朝ブリーフ：要対応と新着を朝の1通で読む画面例](docs/screenshots/slack-gallery/10-morning-brief.png)
 
-急ぎでない連絡を朝の1通で確認し、静かな朝は送りません。
+まとめ配信（既定オフ）を有効にすると、急ぎでない連絡を朝の1通で確認できます。完全に静かな朝は送りません。
 
 ![Slackの定期まとめ：臨床区分と未取得を分けた画面例](docs/screenshots/slack-gallery/11-periodic-summary.png)
 
-昼・夕のまとめで、新着と未取得を分けて確認できます。
+まとめ配信では、新着と未取得を分けて確認できます。
 
 ![Slackの患者コンテキスト詳細：背景・進捗・原資料への導線](docs/screenshots/slack-gallery/12-patient-context-detail.png)
 
@@ -95,9 +96,15 @@ Discordでも、カードとスレッドで同じ確認・担当・タスク操�
 
 LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は本人との1:1トークで行います。朝ブリーフは、通常通知先とは別に設定した専用トークルームへ届きます。
 
-### 訪問薬剤管理（開発中）
+<a name="homecare"></a>
 
-薬局のMacで、訪問前の確認、当日予定、訪問後の記録、処方歴を扱う画面です。
+### 訪問薬剤管理（薬局の在宅台帳）
+
+薬局のMacの常駐画面で、訪問前の確認、当日予定、訪問後の記録、処方歴を扱います。台帳はこのMacの`data/homecare.db`に保存し、登録した職員の権限に応じて操作します。始め方は[ローカル患者ワークスペース](docs/guides/LOCAL_CHAT.md#homecare)を参照してください。
+
+![今日の対応：確認の記録が無い依頼・入居者を特定できない投稿・取得失敗の患者を並べた説明図](docs/screenshots/v150-homecare/01-today.svg)
+
+「今日」では、確認の記録が無い依頼や取得できていない患者を並べ、電話などMCSの外で済んだ対応も記録できます。この図は完全合成の説明図で、実画面の撮影ではありません。
 
 ![患者の訪問時の情報](docs/screenshots/visit-pharmacy/01-visit-sheet.png)
 
@@ -122,6 +129,8 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 ![職員と権限の管理](docs/screenshots/visit-pharmacy/06-staff.png)
 
 職員の資格・管理者権限・在籍状態を管理します。
+
+このMacと同じTailscaleアカウントのiPhoneや別のMacからは、個人用HTTPSの固定URLで同じ画面を開き、職員の権限に応じて台帳を編集できます（[スマホから使う](docs/guides/LOCAL_CHAT.md)）。
 
 ![MCSタイムライン](docs/screenshots/visit-pharmacy/07-timeline.png)
 
@@ -150,7 +159,7 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 | したいこと | hermes-mcsでできること |
 |---|---|
 | 新しい連絡を確認する | 要約カードで通知。Slack・Discordはカードとスレッド、LINE WORKSは連続投稿で確認 |
-| 急ぎと通常を分ける | 緊急・未判定・自事業所宛ては即時通知。急ぎでない投稿は時間窓や朝のまとめで確認 |
+| 急ぎと通常を分ける | 既定は1件ずつ通知。時間窓のまとめやまとめ配信（どちらも既定オフ）を有効にしても、緊急・依頼・未判定・自事業所宛ては即時に送ります |
 | 患者ごとに経過をたどる | 投稿・返信・添付を患者ごとのタイムラインと全文検索で確認 |
 | 長い連絡の要点を読む | 薬・症状・依頼・バイタル・検査値を出典付きで整理 |
 | 患者の記録をまとめて見る | 薬・最新バイタル・次回予定・未完了タスクなどを暫定集約 |
@@ -158,15 +167,19 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 | タスクを進める | 内容・担当・期限・理由を確認してから登録し、対応中・完了を記録 |
 | 添付を読む | 画像・PDFを保存し、有効化した環境ではOCR結果を出典付きで整理 |
 | 運用を診断する | 失敗理由・待ち件数・処理時間・費用を本文なしで点検 |
-| 薬局の訪問記録を扱う | 訪問薬剤管理画面で予定・記録・処方歴を確認 |
+| 今日の対応を締める | 確認が要る投稿を巡回で1件ずつ記録し、MCSの外で済んだ対応も手段と理由つきで残して、1日を締めます |
+| 訪問を計画・記録する | 繰り返しの訪問・予定の確認・急な訪問の空き探し、構造化した訪問記録、医師・ケアマネジャーへの報告を台帳で扱います |
+| 処方と計画を管理する | 処方歴・服用期間・取消、薬学的管理指導計画と計画書（確定前は「下書き」）を扱います |
+| 在宅協力薬局と連携する | 利用状態・代行案件・月次精算・実績報告を管理し、人が対応付けた患者の部屋だけMCSの定型の投稿から取り込みます |
+| 自分の端末から使う | 同じTailscaleアカウントのiPhoneや別のMacから、職員の権限に応じて台帳を編集 |
 
-詳しい操作は[利用者ガイド](docs/guides/USER_GUIDE.md)、画面の根拠は[Slack画像の案内](docs/screenshots/slack-gallery/README.md)と[LINE WORKS画像の案内](docs/screenshots/lineworks-gallery/README.md)を参照してください。
+詳しい操作は[利用者ガイド](docs/guides/USER_GUIDE.md)と[ローカル患者ワークスペース](docs/guides/LOCAL_CHAT.md)、画面の根拠は[Slack画像の案内](docs/screenshots/slack-gallery/README.md)と[LINE WORKS画像の案内](docs/screenshots/lineworks-gallery/README.md)を参照してください。
 
 <a name="quickstart"></a>
 
 ## 導入の流れ
 
-必要なものはmacOS 13以降のMac、Xcode Command Line Tools、Homebrew、空き約12GB、利用権限のあるMCSアカウントです。初回の推奨はApple silicon・Slack・standaloneです。
+必要なものはmacOS 13以降のMac、Xcode Command Line Tools、Homebrew、空き約12GB以上（選ばれるローカルモデルで増えます）、利用権限のあるMCSアカウントです。初回の推奨はApple silicon・Slack・standaloneです。
 
 ```bash
 git clone https://github.com/yusuketakuma/hermes-mcs.git
@@ -189,7 +202,8 @@ sh scripts/mcs install --mode standalone
 |---|---|
 | 保存先 | 投稿・患者情報とローカルAIによる整理結果は、このMacのSQLiteへ保存します。添付の実体は、MCS保存領域の`data/attachments/`へファイルとして保存します。SQLiteへ保存するのは`local_path`などの管理情報です。通常のSQLiteコピーには添付実体が含まれませんが、暗号化外部バックアップのformat v3では、検証済みの添付実体も暗号化して含めます。 |
 | 通知先と画面 | 通知を有効にすると、患者名・本文・要約・対象添付がSlack・Discord・LINE WORKSへ送られます。端末のロック画面にも患者名や本文が表示され得るため、通知プレビュー設定と閲覧権限を確認してください。 |
-| 外部AI | 外部AIは任意です。TypeSafe Jev、Anthropic、OpenAIへは、患者名を含み得る本文や文脈を匿名化なしで送ります。MCS投稿の処理では、新規導入では施設の確認記録に含めたサービスだけを利用します。確認制度導入前の既存環境では、確認記録がなくてもキーと設定に応じて自動利用します。在宅台帳の推論だけは所有者の決定によりAPIキー登録済みのクラウドを使えますが、電話番号・住所の番地以下・連絡先のメモ・NSIPS由来の処方は送りません。対象・費用・停止条件は[クラウドLLM設定](docs/guides/CLOUD_LLM.md)で管理します。 |
+| 外部AI | 外部AIは任意です。TypeSafe Jev、Anthropic、OpenAIへは、患者名を含み得る本文や文脈を匿名化なしで送ります。MCS投稿の処理では、新規導入では施設の確認記録に含めたサービスだけを利用します。確認制度導入前の既存環境では、確認記録がなくてもキーと設定に応じて自動利用します。AnthropicまたはOpenAIの送信が有効で、期間予算か、全体と提供元別の日額・月額の費用上限がある間は、保存済み投稿の再抽出と意味解析の未処理分も既定で送ります。止めるには`cloud-llm stop`などを使います。`provider`が`auto`のときは、新しい処理を使える提供元へ振り分け、認証・支払いの停止、提供元ごとの上限、一時的な障害ではもう一方へ切り替えます。合計の上限は共通です。在宅台帳の推論はローカルが既定です。所有者の決定によりAPIキー登録済みのクラウドも使えますが、電話番号・住所の番地以下・連絡先のメモ・入り方のメモ・NSIPS由来の処方は送りません。対象・費用・停止条件は[クラウドLLM設定](docs/guides/CLOUD_LLM.md)で管理します。 |
+| 自分の端末からの接続 | 個人用HTTPSの固定URLは、接続した端末のTailscaleアカウントと設定時のログインの一致、ブラウザで登録した職員のセッション、Origin・CSRFの確認がそろったときだけ書き込みを受け付けます（登録コードによる端末の登録を除く）。証明書の発行時に端末名とtailnetのDNS名が公開の証明書台帳に記録されるため、端末名に患者名や秘密情報を入れないでください。 |
 | 人の承認 | 依頼登録・更新、アラートの却下、スタンプ送信は人の確認と承認記録を伴います。外部AIの施設確認が必要なMCS投稿処理では、確認記録に含めたサービスだけへ送信します。MCSへの依頼投稿を自動化しません。 |
 | 暫定集約 | 患者情報とアラートは取得済み記録からの暫定集約です。確定した処方一覧ではなく、記録がないことを「対応していない」「情報がない」と断定しません。 |
 | 既読化 | 患者単位の既読化は、取得完了・DB保存・snapshot timestampを条件にします。返信は原則として本文を補完してから既読化します。ただし、保存済み抜粋の取得が再試行上限に達した場合は既読化を進めます。確認後に届いた返信も既読になる場合があります。 |
@@ -213,6 +227,7 @@ sh scripts/mcs install --mode standalone
 | 読む目的 | 文書 |
 |---|---|
 | 使い方・画面・データの読み方 | [利用者ガイド](docs/guides/USER_GUIDE.md) |
+| 常駐画面・訪問薬剤管理・自分の端末から使う | [ローカル患者ワークスペース](docs/guides/LOCAL_CHAT.md) |
 | 導入・接続・設定 | [初めての導入](docs/guides/EASY_SETUP.md) · [導入ガイド](docs/guides/INSTALLATION.md) · [スタンドアローン](docs/guides/STANDALONE.md) · [LINE WORKS](docs/guides/LINEWORKS.md) |
 | AIエージェントによる導入・更新 | [AGENT_START](docs/guides/AGENT_START.md) · [SETUP_AGENT](docs/guides/SETUP_AGENT.md) · [UPGRADE_AGENT](docs/guides/UPGRADE_AGENT.md) |
 | 安全・外部送信・法令対応 | [SECURITY](SECURITY.md) · [COMPLIANCE](docs/guides/COMPLIANCE.md) · [クラウドLLM](docs/guides/CLOUD_LLM.md) |
