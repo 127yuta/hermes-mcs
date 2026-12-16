@@ -83,9 +83,10 @@ assert.doesNotMatch(mixed.children.filter(node => node.tagName === "p").map(cont
 assert.match(content(mixed.children.find(node => node.className === "context-source")), /原文全体（分類範囲は未確認）[\s\S]*訪問しました/);
 async function checkReplyRecords() {
   sandbox.reply = {project_id: 101, message_id: 3, parent_id: 1};
+  vm.runInContext("state.project = reply.project_id", sandbox);
   sandbox.api = async (kind, params) => {
-    assert.equal(params.message, 3);
-    return kind === "attachments" ? {items: []} : {message: {patient_context:[{text:"合成の返信の記録",subject:"family",evidence:"合成の家族情報"}]}};
+    assert.equal(params.project, 101); assert.equal(params.message, 3);
+    return kind === "attachments" ? {items: []} : {message: {...sandbox.reply, patient_context:[{text:"合成の返信の記録",subject:"family",evidence:"合成の家族情報"}]}};
   };
   await vm.runInContext("showMessageInfo(reply, state.detailRequest)", sandbox);
   const text = content(document.getElementById("message-info"));
@@ -259,7 +260,7 @@ function checkStateChips() {
 async function checkPostNavigation() {
   // 投稿を開く keeps the open detail live until the new post has loaded; a failure leaves it usable.
   vm.runInContext("state.project = 101; document.getElementById('error').textContent = ''", sandbox);
-  const open = {message_id: 1, body_text: "合成の開いている投稿", body_state: "full", body_complete: true};
+  const open = {project_id: 101, message_id: 1, body_text: "合成の開いている投稿", body_state: "full", body_complete: true};
   sandbox.api = async kind => kind === "evidence" ? {message: open} : kind === "panel" ? {panel: {title: "合成の薬剤", items: []}} : {items: []};
   await vm.runInContext("openDetail({message_id: 1})", sandbox);
   const detail = vm.runInContext("state.detailRequest", sandbox);
@@ -278,15 +279,21 @@ async function checkPostNavigation() {
   sandbox.openDetail = message => opened.push(message.message_id);
   const answers = [];
   sandbox.api = () => new Promise(resolve => answers.push(resolve));
-  const closed = go.onclick(); vm.runInContext("closeDetail()", sandbox); answers.shift()({message: {message_id: 5}}); await closed;
-  const moved = go.onclick(); vm.runInContext("state.project = 102", sandbox); answers.shift()({message: {message_id: 5}}); await moved;
+  const closed = go.onclick(); vm.runInContext("closeDetail()", sandbox); answers.shift()({message: {project_id: 101, message_id: 5}}); await closed;
+  const moved = go.onclick(); vm.runInContext("state.project = 102", sandbox); answers.shift()({message: {project_id: 101, message_id: 5}}); await moved;
   vm.runInContext("state.project = 101", sandbox);
   const other = vm.runInContext("renderPanel", sandbox)({title: "合成", items: [{text: "別の項目", message_id: 6}]});
   const first = go.onclick(), second = button(other, "投稿を開く").onclick();
   const [answerFirst, answerSecond] = answers.splice(0);
-  answerSecond({message: {message_id: 6}}); await second;
-  answerFirst({message: {message_id: 5}}); await first;
+  answerSecond({message: {project_id: 101, message_id: 6}}); await second;
+  answerFirst({message: {project_id: 101, message_id: 5}}); await first;
   assert.deepEqual(opened, [6]);
+  for (const message of [{project_id: 102, message_id: 5}, {project_id: 101, message_id: 6}, {message_id: 5}]) {
+    const mismatched = go.onclick();
+    answers.shift()({message}); await mismatched;
+    assert.deepEqual(opened, [6], "a mismatched or incomplete result cannot replace the detail");
+    assert.match(document.getElementById("error").textContent, /患者と投稿を確認できません/);
+  }
   sandbox.openDetail = realOpen;
 }
 async function checkSideStatus() {
@@ -378,7 +385,7 @@ async function checkReviewFixes() {
   run("state.panel = ''");
   // Esc closes the open detail and focus returns to the opener; with the sheet open, Esc closes the sheet first.
   const opener = new Element("button"); opener.focus();
-  sandbox.api = async kind => kind === "evidence" ? {message: {message_id: 1, body_state: "full", body_complete: true}} : {items: []};
+  sandbox.api = async kind => kind === "evidence" ? {message: {project_id: 101, message_id: 1, body_state: "full", body_complete: true}} : {items: []};
   await run("openDetail({message_id: 1})");
   assert.equal(document.activeElement, byId("close-detail"));
   byId("detail").append(byId("close-detail")); byId("close-detail").focus();
@@ -2690,6 +2697,76 @@ async function checkDirectPatientTargets() {
   } finally {Object.assign(sandbox, previous);}
 }
 
+async function checkNotificationLinks() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {api: sandbox.api, openDetail: sandbox.openDetail, addEventListener: sandbox.addEventListener};
+  const query = document.querySelector, location = sandbox.location;
+  const tick = () => new Promise(setImmediate), opened = [], lookups = [], reads = [];
+  const item = key => "#item=" + key.repeat(32);
+  let finish, onChange;
+  const visit = async hash => {
+    sandbox.location = {hash, href: "https://example.invalid/" + hash};
+    onChange({newURL: sandbox.location.href});
+    await tick();
+  };
+  try {
+    run('hc.enabled = true; hc.mode = "today"; hc.scope = "all"; hc.scopeResolved = null');
+    document.querySelector = () => null;
+    sandbox.addEventListener = (name, handler) => {if (name === "hashchange") onChange = handler;};
+    run("watchScreenLinks()");
+    sandbox.openDetail = row => opened.push([row.project_id, row.message_id]);
+    sandbox.api = async (kind, params = {}) => {
+      if (kind === "patients") return {items: [1, 2].map(project_id => ({project_id, heading: "合成 同名", message_count: 1}))};
+      if (kind === "item") {
+        const key = params.item[0];
+        lookups.push(key);
+        const project_id = key === "a" ? 1 : 2;
+        const target = {item_id: params.item, project_id, message_id: project_id + 3};
+        if (key === "c") return new Promise(resolve => {finish = () => resolve(target);});
+        if (key === "d") target.item_id = "b".repeat(32);
+        return target;
+      }
+      if (kind === "evidence") {
+        reads.push(params.message);
+        return {message: {project_id: params.project, message_id: params.message}};
+      }
+      return {items: []};
+    };
+    sandbox.location = {hash: item("a")};
+    await run("restoreScreenFromHash()");
+    await visit(item("b"));
+    assert.deepEqual(opened, [[1, 4], [2, 5]]);
+    assert.equal(new URLSearchParams(sandbox.location.hash.slice(1)).get("project"), "2");
+    await visit(item("c"));
+    assert.equal(run("state.project"), null, "the previous patient leaves the screen while the link is checked");
+    await visit(item("a")); finish(); await tick();
+    assert.equal(run("state.project"), 1);
+    assert.deepEqual(opened, [[1, 4], [2, 5], [1, 4]], "the last link wins");
+    for (const hash of [item("a") + "&project=2", item("a") + "&item=" + "b".repeat(32),
+      "#item=123", "#project=1&project=2", "#screen=patients&view=register&patient=1&patient=2",
+      "#screen=patients&view=register&patient=9007199254740993", "#project=1&patient=2"]) {
+      await visit(hash);
+      assert.equal(run("state.project ?? hc.patient"), null);
+      assert.match(document.getElementById("timeline-status").textContent, /選び直し/);
+    }
+    assert.deepEqual(lookups, ["a", "b", "c", "a"], "ambiguous links are not looked up");
+    await visit(item("d"));
+    assert.equal(run("state.project"), null, "an answer for another item is rejected");
+    run('hc.scope = "home"; hc.scopeResolved = {projects: [1], patients: []}');
+    await visit(item("b"));
+    assert.equal(run("state.project"), null);
+    assert.match(document.getElementById("timeline-status").textContent, /表示範囲/);
+    assert.deepEqual(reads, [4, 5, 4]);
+    await visit(item("a"));
+    assert.equal(run("state.project"), 1);
+    assert.equal(new URLSearchParams(sandbox.location.hash.slice(1)).get("scope"), "home");
+  } finally {
+    run('hc.scope = "all"; hc.scopeResolved = null');
+    sandbox.location = location; document.querySelector = query;
+    Object.assign(sandbox, previous);
+  }
+}
+
 async function checkOpenMcsMissingKeepsTarget() {
   // A patient not found keeps its own id in the address, so 更新 does not open the previous patient.
   const run = code => vm.runInContext(code, sandbox);
@@ -4169,7 +4246,7 @@ async function checkEnrollmentFromNotification() {
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkResidentExpiry(); await checkResidentRenewal(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();

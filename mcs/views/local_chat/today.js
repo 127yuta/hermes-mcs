@@ -67,7 +67,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
     status.textContent = `${applied}。記録に反映されました。`;
     return {applied: true, commandId: run.answer.receipt.command_id, entries: run.preview.payload.entries};
   } catch (error) {
-    status.textContent = `${failure}。${recordError(error.message)}`;
+    status.textContent = `${failure}。${recordError(error.code || error.message)}`;
     return false;
   } finally {
     if (!done) {
@@ -83,16 +83,8 @@ function itemFields(item) {
     ["検出理由", item.reason]];
 }
 
-function roundMessage(item, source) {
-  const row = source.message;
-  if (!row || row.message_id !== item.message_id || row.project_id !== item.project_id) {
-    throw new Error("item_not_found");
-  }
-  return row;
-}
-
 async function readablePost(item) {
-  const row = roundMessage(item, await api("evidence", {project: item.project_id, message: item.message_id}));
+  const row = await readEvidence(item.project_id, item.message_id);
   if (row.body_state !== "full" || row.body_complete === false) throw new Error("message_not_found");
   return el("article", null, "review-post",
     el("h3", `投稿 #${row.message_id}　${postTime(row.posted_at_ts)}`),
@@ -313,9 +305,8 @@ function stepScreen(title, count, draw, closed) {
 
 async function roundEvidence(item, frame, evidence) {
   const project = item.project_id, current = frame.current;
-  const source = await api("evidence", {project, message: item.message_id});
+  const message = await readEvidence(project, item.message_id);
   if (!current()) return;
-  const message = roundMessage(item, source);
   const reply = Boolean(message.parent_id);
   evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), post(message, true, item));
   const complete = message.body_state === "full" && message.body_complete !== false;
@@ -335,9 +326,8 @@ async function roundEvidence(item, frame, evidence) {
   }
   let root = message;
   if (reply) {
-    const parent = await api("evidence", {project, message: message.parent_id});
+    root = await readEvidence(project, message.parent_id);
     if (!current()) return;
-    root = roundMessage({message_id: message.parent_id, project_id: project}, parent);
     evidence.append(el("h3", `元の投稿 · #${root.message_id}`), post(root, true, item));
   }
   const {thread, readReplies} = replySection({source: root, project, current, ready,
@@ -453,8 +443,7 @@ async function showRoundScreen(items, labels, actionLabels) {
       await roundEvidence(item, frame, evidence);
     } catch (error) {
       if (!frame.current() || queue[index] !== item) return;
-      const reason = error.message === "item_not_found" ? new Error("対象の投稿を確認できません。") : error;
-      evidence.replaceChildren(readProblem("投稿を読み込めませんでした。", reason, () => frame.render()));
+      evidence.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => frame.render()));
     }
   }, () => showToday({focusRound: true}));
 }

@@ -294,10 +294,11 @@ function writeHashParams(params) {
   } else if (globalThis.location) globalThis.location.hash = hash;
 }
 function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
-function rememberedId() {
-  const value = hashParams().get("project"), id = Number(value);
-  return /^\d+$/.test(value || "") && Number.isSafeInteger(id) && id > 0 ? id : null;
+function linkedId(params, key) {
+  const values = params.getAll(key), id = Number(values[0]);
+  return values.length === 1 && /^\d+$/.test(values[0]) && Number.isSafeInteger(id) && id > 0 ? id : null;
 }
+function rememberedId() {return linkedId(hashParams(), "project");}
 function scopeParams(values = {}) {
   if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
     values.scope = hc.scope;
@@ -423,9 +424,7 @@ function selectPatient(patient) {
     actions.push(requestsButton);
   }
   shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, `MCS ID ${patient.project_id}`);
-  const hash = hashParams();
-  hash.set("project", String(patient.project_id));
-  writeHashParams(hash);
+  writeScreenHash({project: patient.project_id});
   state.panelPage = 0; closeDetail(); patientList(); loadPatientContext(patient.project_id); loadSideStatus(); loadCounts(); loadMain();
   state.onSelect?.(patient.project_id);
 }
@@ -1043,6 +1042,16 @@ function replySection({source, project, current, render, selected = null, select
   };
   return {thread, readReplies};
 }
+// A post, its parent, and the evidence used before recording a review must
+// identify the exact room and message requested, including after a link change.
+async function readEvidence(project, message) {
+  const data = await api("evidence", {project, message});
+  const row = data?.message;
+  if (!row || row.project_id !== project || row.message_id !== message) {
+    throw Object.assign(new Error("指定された患者と投稿を確認できません。"), {code: "item_not_found"});
+  }
+  return row;
+}
 async function openDetail(row, {fromEvidence = false} = {}) {
   const project = state.project;
   if (row.project_id != null && row.project_id !== project) return;
@@ -1054,7 +1063,7 @@ async function openDetail(row, {fromEvidence = false} = {}) {
   const orphan = row.parent_id && row.parent_available === false;
   const content = $("detail-content");
   try {
-    const source = fromEvidence && root === row.message_id ? row : (await api("evidence", {project, message: root})).message;
+    const source = fromEvidence && root === row.message_id ? row : await readEvidence(project, root);
     if (!current()) return;
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
@@ -1123,8 +1132,8 @@ async function showMessageInfo(row, request, withContext = true) {
     if (Array.isArray(row.patient_context)) {info.append(contextSection(row)); return;}
     const target = el("div"); info.append(target);
     try {
-      const data = await api("evidence", {project, message: row.message_id});
-      if (current()) target.append(contextSection(data.message));
+      const source = await readEvidence(project, row.message_id);
+      if (current()) target.append(contextSection(source));
     } catch (error) {
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }

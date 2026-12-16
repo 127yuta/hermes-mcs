@@ -155,8 +155,8 @@ async function openPost(project, message) {
   const nav = ++state.navRequest, detail = state.detailRequest;
   const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
   try {
-    const source = await api("evidence", {project, message});
-    if (current()) return openDetail(source.message, {fromEvidence: true});
+    const source = await readEvidence(project, message);
+    if (current()) return openDetail(source, {fromEvidence: true});
   } catch (error) {if (current()) fail(error);}
 }
 function openPostButton(message) {

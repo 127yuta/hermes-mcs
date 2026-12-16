@@ -1255,6 +1255,7 @@ async function openLinkedPatient(projectId) {
 }
 
 async function openLinkedMessage(projectId, messageId) {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openLinkedMessage(projectId, messageId));
   const opening = openLinkedPatient(projectId), request = state.patientRequest;
   await opening;
   if (request === state.patientRequest) return openPost(projectId, messageId);
@@ -1317,29 +1318,37 @@ function writeScreenHash(extra = {}) {
   }
   writeHashParams(params);
 }
-function hashScreenRequest() {
-  const params = hashParams(), raw = params.get("screen") || params.get("mode");
+function hashScreenRequest(params = hashParams()) {
+  if (params.has("item")) {
+    const item = /^#item=[0-9a-f]{32}$/.test(location.hash) ? params.get("item") : null;
+    return screenRequest("patients", {view: "mcs", directory: true, item, invalidTarget: !item});
+  }
+  const raw = params.get("screen") || params.get("mode");
   const legacy = raw && LEGACY_MODE_MAP[raw] ? LEGACY_MODE_MAP[raw] : null;
   const options = legacy ? {...legacy} : {};
   if (legacy) options.screen = legacy.screen;
   else if (raw) options.screen = raw;
   const view = params.get("view");
   if (["mcs", "register", "unified"].includes(view)) options.view = view;
-  const patient = params.get("patient");
-  if (/^\d+$/.test(patient || "")) options.patient = Number(patient);
-  const id = params.get("id");
-  if (/^\d+$/.test(id || "")) options.id = Number(id);
-  const moduleScreen = raw?.includes(".");
-  if (moduleScreen && params.has("id") && !options.id ||
-      moduleScreen && options.patient && options.id && options.patient !== options.id ||
-      params.has("patient") && !options.patient && (moduleScreen || options.view === "register" || options.view === "unified")) {
-    options.invalidTarget = true;
+  for (const key of ["patient", "id", "project"]) {
+    if (!params.has(key)) continue;
+    const value = linkedId(params, key);
+    if (value == null) options.invalidTarget = true;
+    else options[key] = value;
   }
-  if (params.has("project")) {
-    options.project = rememberedId();
-    if (!options.project) options.invalidTarget = true;
-    if (!options.view) options.view = "mcs";
+  if (!options.screen) options.screen = params.has("project") ? "patients" : defaultScreenKey();
+  const patients = options.screen === "patients", moduleScreen = options.screen.includes(".");
+  if (patients) {
+    options.directory = !params.has("project") && !params.has("patient");
+    if (params.has("project") && !options.view) options.view = "mcs";
+    if (params.has("patient") && !options.view) options.view = "unified";
   }
+  const conflict = ["screen", "mode", "view", "scope"].some(key => params.getAll(key).length > 1) ||
+    (params.has("screen") && params.has("mode")) ||
+    (params.has("project") && (!patients || options.view !== "mcs")) ||
+    (params.has("patient") && (!hc.enabled || !moduleScreen && (!patients || options.view === "mcs"))) ||
+    (params.has("id") && (!moduleScreen || params.has("patient") && options.patient !== options.id));
+  if (conflict) return screenRequest("patients", {view: "mcs", invalidTarget: true});
   const filter = params.get("filter");
   if (["waiting", "mine", "unlinked", "summary_missing", "summary_stale"].includes(filter)) options.filter = filter;
   const station = params.get("station");
@@ -1348,7 +1357,6 @@ function hashScreenRequest() {
   if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
   const section = params.get("section");
   if (section) options.section = section;
-  if (!options.screen) options.screen = params.has("project") ? "patients" : defaultScreenKey();
   return screenRequest(options.screen, options);
 }
 // A badge states what the number counts and never shows one that was not read: today = open follow-ups in the caller's scope.
@@ -1477,7 +1485,8 @@ function scopeChoices(facilities) {
   return options;
 }
 async function loadScopeBar() {
-  const select = $("hc-scope"), params = hashParams(), requested = params.get("scope") ?? "all";
+  const select = $("hc-scope"), params = hashParams();
+  const requested = params.getAll("scope").length > 1 ? "" : params.get("scope") ?? "all";
   $("hc-scope-bar").hidden = !hc.enabled && requested === "all";
   if (!hc.enabled && requested === "all") return true;
   let unavailable = false, places = [];
@@ -1908,14 +1917,16 @@ async function showPatientsScreen(options = {}) {
   }
   if (hc.patientView === "unified") return options.patient == null ? showDirectory() : showHcPatient(options.patient);
   if (hc.patientView === "mcs") {
-    if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
+    if (options.item) shell.heading("通知の投稿を確認しています…");
+    else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
     ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
     $("timeline").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者または投稿の指定を読み取れません。一覧から選び直してください。");
-    if (options.project != null) $("timeline-status").textContent = "指定された患者を確認しています…";
+    if (options.item) $("timeline-status").textContent = "患者と投稿を照合しています。";
+    else if (options.project != null) $("timeline-status").textContent = "指定された患者を確認しています…";
     else if (hc.enabled) return showPatientBoard();
     return;
   }
@@ -1971,9 +1982,11 @@ function setScreen(key, options = {}) {
   document.body.dataset.patientSheet = definition?.usesPatientSheet ? "true" : "false";
   if (hc.enabled || hc.summary) renderScreenNav();
   renderPatientViewSwitch();
-  if (!options.invalidTarget) writeScreenHash({project});
+  if (options.item && hc.scope === "all") writeHashParams(new URLSearchParams({item: options.item}));
+  else if (!options.invalidTarget) writeScreenHash({project});
   let listed = Promise.resolve();
-  if (kind === "mcs") listed = loadPatients(false, {project, autoSelect: !hc.enabled && !options.invalidTarget});
+  if (kind === "mcs" && options.item) listed = loadNotification(options.item);
+  else if (kind === "mcs") listed = loadPatients(false, {project, autoSelect: !hc.enabled && !options.invalidTarget});
   else if (kind === "hc" || kind === "unified") listed = loadHcPatients().catch(fail);
   const shown = definition.show({...options, project});
   return Promise.all([listed, shown]);
@@ -1983,24 +1996,48 @@ function setMode(mode) {
   const legacy = LEGACY_MODE_MAP[mode] || {screen: mode};
   return setScreen(legacy.screen, legacy);
 }
-async function restoreScreenFromHash() {
-  const params = hashParams(), item = params.get("item");
-  if (params.has("item")) {
-    const request = state.patientRequest;
-    if (/^[0-9a-f]{32}$/.test(item)) {
-      try {
-        const target = await api("item", {item});
-        if (request === state.patientRequest) return openLinkedMessage(target.project_id, target.message_id);
-        return;
-      } catch (error) {
-        if (request !== state.patientRequest) return;
-        fail(error);
-      }
-    }
-    return setScreen("patients", {view: "mcs", invalidTarget: true});
+async function loadNotification(item) {
+  const request = state.patientRequest, detail = state.detailRequest;
+  const current = () => request === state.patientRequest && detail === state.detailRequest && !closingSession;
+  let target, message = "通知の投稿を確認できません。元の通知を開き直すか、一覧から患者を選んでください。";
+  try {
+    target = await api("item", {item});
+  } catch (error) {
+    message = error.message || message;
   }
-  const request = hashScreenRequest();
-  return setScreen(request.screen, request.options);
+  if (!current()) return;
+  if (target?.item_id === item && Number.isSafeInteger(target.project_id) && target.project_id > 0 &&
+      Number.isSafeInteger(target.message_id) && target.message_id > 0) {
+    if (scopeAllowsProject(target.project_id)) return openLinkedMessage(target.project_id, target.message_id);
+    message = "現在の表示範囲にはありません。範囲を確かめてから、元の通知を開き直してください。";
+  }
+  patientUnavailable("通知の投稿を開けませんでした", message);
+  return loadPatients(false, {autoSelect: false});
+}
+// A notification opened in the current tab, or Back to its previous screen, only
+// changes the fragment. Our own replaceState calls never emit hashchange.
+function watchScreenLinks() {
+  globalThis.addEventListener?.("hashchange", event => {
+    if (event.newURL === location.href) restoreScreenFromHash({sameTab: true}).catch(fail);
+  });
+}
+async function restoreScreenFromHash({sameTab = false} = {}) {
+  if (closingSession || printReturn) return;
+  const params = hashParams();
+  if (sameTab && !["item", "screen", "mode", "project", "patient", "id"].some(key => params.has(key))) return;
+  const {screen, options} = hashScreenRequest(params);
+  if (sameTab) {
+    const editing = hasEditors(hc.page);
+    let problem;
+    if (document.querySelector("dialog[open]")) problem = "確認画面を閉じてから、リンクを開き直してください。";
+    else if (params.has("scope") && (params.getAll("scope").length !== 1 || params.get("scope") !== hc.scope)) {
+      problem = "表示範囲が異なります。範囲を確かめてから、リンクを開き直してください。";
+    } else if (editing && options.invalidTarget) problem = "リンクの指定を確認できません。入力中の画面を残しました。";
+    if (problem || editing) writeScreenHash();
+    if (problem) {fail(new Error(problem)); return;}
+    shell.openList(false);
+  }
+  return setScreen(screen, options);
 }
 function openMcs(projectId) {
   // Open the exact room on its timeline, even after a search or a different patient view.
@@ -2159,6 +2196,7 @@ async function initHomecare() {
       const actor = $("hc-actor").closest("label");
       if (actor) actor.hidden = true;
       if (!await loadScopeBar()) return;
+      watchScreenLinks();
       $("hc-tools").hidden = !hc.summary;
       const params = hashParams();
       if (!params.has("item") && !params.has("project") && (params.has("patient") || params.has("id"))) {
@@ -2172,6 +2210,7 @@ async function initHomecare() {
     hc.meta = await api("hc/meta");
     await loadStaff();
     if (!await loadScopeBar()) return;
+    watchScreenLinks();
     $("hc-tools").hidden = false;
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
