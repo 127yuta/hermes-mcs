@@ -191,6 +191,17 @@ function setFormRequirements(form, kind, keypersons) {
   if (kind === "patient") {
     const contact = input("preferred_contact");
     if (!contact) return;
+    const birth = input("birth_date");
+    if (birth) {
+      const years = el("span", "", "field-age", {role: "status"});
+      birth.parentNode.firstChild.append(years);
+      const refreshAge = () => {
+        const value = birth.value ? age(birth.value) : null;
+        years.textContent = value != null && value >= 0 ? `（${value}歳）` : "";
+      };
+      birth.addEventListener("input", refreshAge);
+      refreshAge();
+    }
     const sync = () => {
       requiredField(input("phone"), contact.value === "patient");
       requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
@@ -271,7 +282,11 @@ function formProblems(form) {
       input.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
       box.classList.add("invalid"); box.append(message);
       const link = el("button", prefix + text, "text-button", {type: "button"});
-      link.onclick = () => {input.focus({preventScroll: true}); input.scrollIntoView({block: "center"});};
+      link.onclick = () => {
+        input.closest("details")?.setAttribute("open", "");
+        input.focus({preventScroll: true});
+        input.scrollIntoView({block: "center"});
+      };
       const item = el("li", null, "", link);
       list.append(item); marked.set(input, {box, item, message, original});
     }
@@ -396,7 +411,7 @@ function recordWrite(kind, record, values, extra = {}, idField = null) {
   return {op: `${kind}.update`, body: {id: record[idField || `${kind}_id`], values, expected_version: record.version}};
 }
 
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null,
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, additions = [],
   prepare = null, review = null, onConflict = null, compare = null, createLabel = "登録", defaults = {}, request = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
@@ -415,7 +430,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     form.append(set);
   }
   else for (const item of spec) form.append(field(item, initial[item[0]], kind));
-  if (keypersons) form.append(keypersons.node);
+  const initialEditors = record ? [] : [keypersons, ...additions].filter(Boolean);
+  if (initialEditors.length) form.append(el("div", null, "registration-extras", ...initialEditors.map(editor => editor.node)));
   const syncRequirements = setFormRequirements(form, kind, keypersons);
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
@@ -424,7 +440,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   // updates preferred_contact), but the comparison must keep what this form displayed.
   let current = record ? {...record} : record;
   form.addEventListener("change", event => {
-    if (event.target === keypersons?.node) problems.clear();
+    if (initialEditors.some(editor => event.target === editor.node)) problems.clear();
     if (message.dataset.tone === "done") message.textContent = "";
   });
   form.onsubmit = async event => {
@@ -434,8 +450,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     let data;
     const creating = !current;
     const values = {...formValues(form, spec), ...(creating ? fixed : {})};
-    if (keypersons && creating) {
-      const issues = keypersons.collect(form, values);
+    if (creating && initialEditors.length) {
+      const issues = initialEditors.flatMap(editor => editor.collect(form, values));
       if (problems.show(issues)) return;
     }
     const fields = [...form.children].filter(node => node !== save && node !== message && node !== problems.summary);
@@ -468,12 +484,13 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
         save.disabled = true;
         try {await onConflict();} finally {save.disabled = false;}
       }
-      if (problems.show(recordProblems(form, spec, error, keypersons))) message.textContent = "";
+      const issues = creating ? initialEditors.flatMap(editor => editor.problems?.(error) || []) : [];
+      if (problems.show(issues.length ? issues : recordProblems(form, spec, error, keypersons))) message.textContent = "";
       else message.focus();
       return;
     }
     current = data.record;
-    if (keypersons && creating) keypersons.node.remove();
+    if (creating) for (const editor of initialEditors) editor.node.remove();
     resetDraft();
     const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");
     if (close) close.textContent = "閉じる";

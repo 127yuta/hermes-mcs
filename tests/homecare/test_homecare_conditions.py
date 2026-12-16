@@ -29,6 +29,40 @@ def _patient(db, actor):
     return records.create(db, "patient", {"name": "合成 花子", "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
 
 
+def test_patient_create_has_optional_sourced_conditions_and_one_current_primary(db):
+    actor = _actor(db)
+    current = {"name": "合成疾患甲", "source": "doctor_document", "primary": True}
+    past = {"name": "合成疾患乙", "source": "patient_family", "ended_on": "2026-11-01"}
+    fields = {"name": "合成 受付", "phone": "000", "initial_conditions": [past, current]}
+    patient = homecare_api.write(db, "patient.create", {"actor": actor, "values": fields},
+                                 registry=REGISTRY, allowed=None, mcs_patients=set())["record"]
+    pid = patient["patient_id"]
+    assert conditions.primary(db, pid)["name"] == current["name"]
+    assert [row["name"] for row in conditions.for_patient(db, pid)] == [current["name"], past["name"]]
+    assert "initial_conditions" not in patient
+    with pytest.raises(records.InvalidFields):
+        records.update(db, "patient", pid, {"initial_conditions": [current]},
+                       expected_version=patient["version"], actor=actor, registry=REGISTRY)
+
+
+def test_invalid_initial_condition_rolls_back_patient_contacts_and_audit(db):
+    actor = _actor(db)
+    before = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    current = {"name": "合成疾患甲", "source": "other", "primary": True}
+    other = {"name": "合成疾患乙", "source": "patient_family"}
+    for items in (None, {}, [True], [other] * 31, [current, current],
+                  [current, {"name": "情報源なし"}], [current, other | {"primary": True}],
+                  [current | {"ended_on": "2026-11-01"}], [current | {"primary": 1}]):
+        with pytest.raises(records.InvalidFields) as error:
+            records.create(db, "patient", {"name": "合成", "phone": "000", "keypersons": [{"name": "合成連絡先"}],
+                                           "initial_conditions": items}, actor=actor, registry=REGISTRY)
+        assert all(key.startswith("initial_condition") for key in error.value.fields)
+    assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM patient_keypersons").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM patient_conditions").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == before
+
+
 def test_conditions_are_registered_edited_primary_and_ended(db):
     actor = _actor(db)
     patient = _patient(db, actor)

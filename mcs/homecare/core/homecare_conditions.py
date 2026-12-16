@@ -93,6 +93,32 @@ def create_condition(db, patient_id, values, *, actor):
         return create_condition_tx(db, patient_id, values, actor=actor)
 
 
+def register_initial_tx(db, patient_id, entries, *, actor):
+    """Register the new patient's sourced names and, only if chosen, one current primary."""
+    if len(entries) > 30:
+        raise records.InvalidFields(["initial_conditions"])
+    selected = None
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise records.InvalidFields(["initial_conditions"])
+        values = dict(entry)
+        choose = values.pop("primary", False)
+        try:
+            if type(choose) is not bool or choose and (selected or values.get("ended_on")):
+                raise records.InvalidFields(["primary"])
+            created = create_condition_tx(db, patient_id, values, actor=actor)
+        except records.InvalidFields as exc:
+            # The patient, contact and condition editors all have a field named 'name'.
+            error = records.InvalidFields(["initial_condition_" + field for field in exc.fields])
+            error.batch_index = index
+            raise error from exc
+        if choose:
+            selected = created
+    if selected:
+        set_primary_tx(db, patient_id, selected["condition_id"], actor=actor,
+                       expected_primary={}, expected_version=selected["version"])
+
+
 def _require_condition(db, condition_id):
     row = db.execute("SELECT * FROM patient_conditions WHERE condition_id=?", (condition_id,)).fetchone()
     if row is None:

@@ -1,0 +1,11 @@
+{
+  "category": "added",
+  "title": "患者の新規登録時に病名と既往歴を入力する",
+  "summary": "基本情報とキーパーソンに加え、情報源付きの病名を一度に30件まで登録できます。終了日を入力したものは既往歴になり、現在の病名のうち選んだ1件だけが主な病名になります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "登録画面で生年月日から年齢を表示し、連絡先や訪問先の入力欄を画面幅に合わせて並べます。",
+    "登録できない項目があれば、患者情報やキーパーソンだけを保存せず、入力欄に戻って修正できます。登録後の病名・既往歴の更新方法は変わりません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_conditions.py", "mcs/views/local_chat/clinical.js", "tests/homecare/test_homecare_conditions.py"]
+}

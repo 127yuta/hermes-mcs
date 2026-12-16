@@ -16,12 +16,12 @@ const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], 
 const PATIENT_STATUS = {active: "利用中", suspended: "休止", ended: "終了"};
 // The patient form is grouped by meaning; the flat spec is what is read back and sent.
 const PATIENT_GROUPS = [
-  ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"]]],
+  ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"],
+    ["status", "利用状態", "select", PATIENT_STATUS]]],
   ["連絡先", [["phone", "本人電話", "tel"], ["preferred_contact", "優先連絡先", "select", CONTACTS],
     ["contact_phone", "優先連絡先の電話（施設・その他）", "tel"], ["contact_note", "連絡しやすい時間など"]]],
   ["訪問先", [["postal_code", "郵便番号"], ["address", "住所"], ["residence", "施設・部屋"],
-    ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]],
-  ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
+    ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]]];
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
 const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
@@ -693,7 +693,7 @@ async function drawPatient(patientId, tab, current, section = "") {
 function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
   const keypersons = keypersonsEditor();
-  hcMain(card("患者の登録", [recordForm("patient", PATIENT_FORM, null, async saved => {
+  const form = recordForm("patient", PATIENT_FORM, null, async saved => {
     if (!current()) return;
     hc.patient = scopeAllowsPatient(saved.patient_id) ? saved.patient_id : null;
     writeScreenHash(); await loadHcPatients();
@@ -706,7 +706,8 @@ function newPatient(current) {
       scroller().scrollTop = 0;
       $("patient-name").focus({preventScroll: true});
     }
-  }, {groups: PATIENT_GROUPS, keypersons})], {wide: true}));
+  }, {groups: PATIENT_GROUPS, keypersons, additions: [initialConditionsEditor()]});
+  hcMain(el("section", null, "card patient-create", {"aria-label": "患者の登録"}, form));
 }
 
 // ---------- キーパーソン ----------
@@ -738,9 +739,10 @@ function keypersonContact(patient) {
 // Inputs are prefixed so they never collide with the patient's own fields.
 function keypersonsEditor() {
   const box = el("fieldset", null, "hc-group hc-keyperson-editor"), grid = el("div");
-  const add = el("button", "＋ キーパーソンを追加", "button", {type: "button"});
+  const add = el("button", null, "button", {type: "button"}, icon("plus"), el("span", "キーパーソンを追加"));
   const hint = el("p", null, "hc-quiet", {role: "status"});
-  box.append(el("legend", "キーパーソン"), hint, grid, add);
+  box.append(el("legend", "キーパーソン"), hint, grid, add,
+    actionHelp("キーパーソン", "連絡する順に追加します。優先連絡先に選ぶと、1番の人の電話番号を使います。"));
   let preferred = false, submitted = [];
   function renumber() {
     const rows = [...grid.children];
@@ -752,7 +754,7 @@ function keypersonsEditor() {
       requiredField(line.querySelector('[name="kp-phone"]'), first);
     });
     add.disabled = rows.length >= 10;
-    hint.textContent = (preferred ? "1番の人の氏名と電話番号が必要です。" : "必要な場合は連絡する順に追加してください。")
+    hint.textContent = (preferred ? "1番の人の氏名と電話番号が必要です。" : "")
       + (add.disabled ? "登録できるのは10人までです。" : "");
   }
   function addRow(focus) {

@@ -952,11 +952,58 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-form h4 { grid-column: 1 / -1; margin: 4px 0 0; }
 .hc-form > .form-wide, .hc-form > div, .hc-form > .text-button { grid-column: 1 / -1; }
 .hc-form > .text-button { justify-self: start; }
-/* The patient form: one group per meaning, three columns of fields in each. */
-.hc-form.hc-form-grouped { grid-template-columns: 1fr; gap: 14px; }
+/* Patient registration shares the available row across related fields. */
+.hc-form.hc-form-grouped { grid-template-columns: minmax(0, 1fr); gap: 9px; container: register-form / inline-size; }
 .hc-group { margin: 0; padding: 0; border: 0; min-width: 0; }
 .hc-group legend { width: 100%; margin-bottom: 6px; padding: 0 0 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); font-weight: 650; color: var(--ink-2); }
 .hc-group-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
+.hc-form-grouped > .hc-group > .hc-group-fields { gap: 6px 10px; }
+.hc-form-grouped .hc-field { min-width: 0; }
+.registration-extras { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
+.registration-extras > :has(:is(.hc-keyperson-row, .initial-condition)) { flex: 1 1 100%; }
+.registration-extras > .hc-group:not(:has(:is(.hc-keyperson-row, .initial-condition))) > legend { display: none; }
+.hc-form-grouped .hc-keyperson-editor > p:empty { display: none; }
+.hc-form-grouped :is(.initial-conditions, .hc-keyperson-editor) > .inline-help { vertical-align: middle; margin-left: 5px; }
+.field-age { color: var(--accent-ink); }
+@container register-form (min-width: 31rem) {
+  .hc-form-grouped > .hc-group > .hc-group-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hc-form-grouped > .hc-group > .hc-group-fields:has([name="address"]) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .hc-form-grouped .hc-field:has([name="address"]) { grid-column: span 3; }
+  .hc-form-grouped .hc-field:has([name="residence"]) { grid-column: span 2; }
+  .hc-form-grouped .hc-field:has(textarea:is([name="access_note"], [name="caution_note"])) { grid-column: span 3; }
+}
+@container register-form (min-width: 45rem) {
+  .hc-form-grouped > .hc-group > .hc-group-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .hc-form-grouped > .hc-group > .hc-group-fields:has([name="birth_date"]) {
+    grid-template-columns: 1.4fr 1.3fr minmax(10rem, 1fr) minmax(7rem, .6fr);
+  }
+}
+.initial-condition-rows { container: conditions / inline-size; min-width: 0; }
+.initial-condition {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end;
+  margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--line);
+  min-inline-size: 0; border-radius: var(--radius-sm); background: var(--bg-soft); gap: 6px 10px;
+}
+.initial-condition > legend { width: auto; margin: 0; padding: 0 4px; border: 0; }
+.initial-condition .hc-field { min-width: 0; }
+.initial-condition .hc-field textarea { min-height: var(--control); }
+.initial-condition > .text-button { justify-self: end; }
+.initial-condition .hc-field:has([name="condition-ended_on"]) { grid-area: 3 / 1; }
+.initial-condition .hc-field:has(textarea) { grid-column: auto; }
+@container conditions (max-width: 21rem) {
+  .initial-condition .hc-field:not(.hc-check) { grid-column: span 2; grid-row: auto; }
+}
+@container conditions (min-width: 37rem) {
+  .initial-condition { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .initial-condition .hc-field:has([name="condition-ended_on"]) { grid-area: 2 / 2; }
+  .initial-condition > .text-button { grid-column: 3; }
+}
+@container conditions (min-width: 60rem) {
+  .initial-condition { grid-template-columns: 1fr minmax(10rem, 1fr) repeat(3, minmax(9rem, .72fr)); }
+  .initial-condition .hc-field:has([name="condition-ended_on"]) { grid-area: 1 / 5; }
+  .initial-condition .hc-field:has(textarea) { grid-column: span 3; }
+  .initial-condition > .text-button { grid-column: 5; }
+}
 
 /* Checkbox groups */
 .hc-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0; padding: 0; border: 0; }

@@ -4348,6 +4348,34 @@ async function checkKeypersonContacts() {
   assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
 }
 
+function checkInitialConditions() {
+  const editor = vm.runInContext("initialConditionsEditor()", sandbox), form = document.createElement("form");
+  form.append(editor.node);
+  const add = editor.node.querySelector("button");
+  add.onclick(); add.onclick();
+  const values = {}, collect = () => editor.collect(form, values);
+  assert.equal(collect().length, 0);
+  assert.equal(values.initial_conditions, undefined, "an empty row is not a condition");
+  const [first, second] = editor.node.querySelectorAll('[name="condition-name"]');
+  second.value = "合成病名";
+  assert.equal(collect()[0].input.name, "condition-source");
+  const [source1, source2] = editor.node.querySelectorAll('[name="condition-source"]');
+  source2.value = "patient_family";
+  assert.equal(collect().length, 0);
+  assert.equal(editor.problems({code: "invalid_fields", batchIndex: 1, fields: ["initial_condition_name"]})[0].input, second);
+  first.value = second.value; source1.value = "other";
+  assert.equal(collect()[0].input, second);
+  first.value = "合成既往";
+  const [p1, p2] = editor.node.querySelectorAll('[name="condition-primary"]');
+  editor.node.querySelector('[name="condition-ended_on"]').value = "2026-12-01";
+  p1.checked = true; p1.onchange();
+  assert.equal(collect()[0].input, p1);
+  p2.checked = true; p2.onchange();
+  assert.equal(collect().length, 0);
+  assert.deepEqual(Array.from(values.initial_conditions, row => row.primary), [false, true]);
+  assert.equal(form.querySelector('[name="name"]'), null, "no duplicate patient fields");
+}
+
 function checkPatientFiles() {
   const run = code => vm.runInContext(code, sandbox), site = run("hc");
   const prior = {resident: site.resident, user: site.user, enabled: site.enabled, device: site.device};
@@ -6212,7 +6240,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   checkNotificationOperationsScreen();
   await checkTenantCollabAndNotifications();

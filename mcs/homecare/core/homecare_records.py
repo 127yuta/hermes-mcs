@@ -234,6 +234,9 @@ def create_tx(db, kind, values, *, actor, registry):
     else:
         values = dict(values)
         keypersons = values.pop("keypersons", None)
+        initial_conditions = values.pop("initial_conditions", [])
+        if not isinstance(initial_conditions, list):
+            raise InvalidFields(["initial_conditions"])
         if keypersons is not None and not isinstance(keypersons, list):
             raise InvalidFields(["keypersons"])
         row = _clean_patient(values)
@@ -253,6 +256,9 @@ def create_tx(db, kind, values, *, actor, registry):
         if row["preferred_contact"] == "keyperson" \
                 and not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, created_id)):
             raise InvalidFields(["preferred_contact"])
+        if initial_conditions:
+            import homecare_conditions
+            homecare_conditions.register_initial_tx(db, created_id, initial_conditions, actor=actor)
     created = get(db, kind, created_id)
     audit(db, created_id if first else actor, f"{kind}.create", created_id, None, created)
     return created
