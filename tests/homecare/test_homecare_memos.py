@@ -63,7 +63,7 @@ def test_visit_memo_compare_and_read_back(db):
     visits.update(db, REGISTRY, visit_id, {"start_time": "11:00"}, expected_version=1, actor=actor)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         post(first["memo_id"])
-    other = records.create(db, "patient", {"name": "別の合成患者"}, actor=actor, registry=REGISTRY)["patient_id"]
+    other = records.create(db, "patient", {"name": "別の合成患者", "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
     assert read(other) == []
     visits.create(db, REGISTRY, {"patient_id": patient, "kind": "pharmacy.home_visit",
                                  "visit_date": "2026-12-02"}, actor=actor)

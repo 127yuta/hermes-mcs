@@ -118,7 +118,7 @@ def test_confirm_preview_text_per_transport():
         == "確認 — タスク作成\n" + tail
     assert text.preview_text(
         "request", {"title": "t", "reason": "r"}, False) \
-        == ("確認 — タスク作成\n内容: t\n理由: r\n"
+        == ("確認 — タスク作成\n内容: t\n担当: 指定なし\n期限: 指定なし\n理由: r\n"
             "確定すると、この投稿にタスクを作成し、あなたの名前と理由を記録します。\n"
             "この確認は10分で無効になります。")
     report = {"field": "meds", "reason": "用量が違う"}

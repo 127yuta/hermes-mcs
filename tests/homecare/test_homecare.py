@@ -1851,6 +1851,7 @@ def test_resident_startup_can_enroll_before_the_first_snapshot(tmp_path, monkeyp
             self.tailnet_host = kwargs.get("tailnet_host")
             self.url = "https://example.invalid/"
             self.socket_path = kwargs.get("socket_path")
+            self.https_identity = kwargs.get("https_identity")
 
         def __enter__(self):
             return self

@@ -28,5 +28,5 @@ def test_repository_launcher_help_lists_jobs():
     result = subprocess.run(['/bin/sh', str(ROOT / 'scripts/mcs'), '--help'],
                             capture_output=True, text=True, timeout=10)
     assert result.returncode == 0
-    assert '|jobs ' in result.stdout
+    assert '使い方: sh scripts/mcs 操作 [オプション]' in result.stdout
     assert 'jobs: 失敗ジョブの調査と再試行' in result.stdout
