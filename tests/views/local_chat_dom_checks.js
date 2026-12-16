@@ -3348,6 +3348,7 @@ async function checkSummaryScreen() {
     // Older slots join the rail; the arrow keys move the pick, and an empty slot says nothing arrived.
     await find(panel, cls("load-more")).onclick();
     assert.deepEqual(asked, [["summaries", null], ["summaries", "2"]]);
+    assert.equal(document.activeElement, slots()[1], "focus the first added slot without changing the picked summary");
     assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着の記録なし"]);
     assert.equal(rows().length, 4, "loading more keeps the picked slot");
     // The arrows start from the slot that holds the focus, which Tab can move away from the picked one.
@@ -3361,6 +3362,46 @@ async function checkSummaryScreen() {
       find(panel, cls("summary-slots")).onkeydown({key, preventDefault() {}});
       assert.equal(document.activeElement, slots()[target]);
     }
+    // Moving across the phone strip or picking a different time wins over a late page or retry.
+    const more = () => find(panel, cls("load-more"));
+    let resolve, reads = 0;
+    sandbox.api = async (kind, values) => {
+      if (!values.cursor) return {items: [record, quiet], next_cursor: "1"};
+      reads += 1;
+      return new Promise(done => {resolve = done;});
+    };
+    await run("showSummaries()");
+    let left = 100;
+    more().getBoundingClientRect = () => ({top: 50, left});
+    const earlier = more().onclick();
+    assert.equal(more().getAttribute("aria-busy"), "true");
+    await more().onclick();
+    assert.equal(reads, 1);
+    left += 80;
+    resolve({items: [{...quiet, slot: "2026-12-05T12:00:00+09:00"}], next_cursor: "0"});
+    await earlier;
+    assert.equal(slots().length, 3);
+    assert.equal(document.activeElement, more(), "horizontal scrolling must not jump to an earlier slot");
+    sandbox.api = async () => {throw new Error("合成の失敗");};
+    const failed = more().onclick();
+    slots()[1].focus(); slots()[1].onclick();
+    await failed;
+    assert.equal(document.activeElement, slots()[1]);
+    assert.equal(slots()[1].getAttribute("aria-current"), "true");
+    assert.equal(more().getAttribute("aria-busy"), null);
+    assert.equal(all(panel, cls("read-problem")).length, 1);
+    sandbox.api = async () => ({items: [], next_cursor: null});
+    await more().onclick();
+    assert.equal(more().hidden, true);
+    assert.equal(all(panel, cls("read-problem")).length, 0);
+    assert.match(content(document.activeElement), /表示できるまとめはここまで/);
+    // The service can skip an entire page of unreadable records and still return a cursor.
+    sandbox.api = async (_, query) => query.cursor ? {items: [quiet], next_cursor: null} : {items: [], next_cursor: "2"};
+    await run("showSummaries()");
+    assert.equal(find(panel, cls("summary-layout")).hidden, false);
+    assert.equal(more().hidden, false);
+    await more().onclick();
+    assert.equal(slots()[0].getAttribute("aria-current"), "true");
     sandbox.api = async () => ({items: [morning], next_cursor: null});
     await run("showSummaries()");
     const brief = find(panel, cls("summary-brief"));

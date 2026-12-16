@@ -17,9 +17,9 @@ document.addEventListener("keydown", event => {
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
 });
-// WebKit can reveal just the caret, leaving the rest of a multiline field behind a fixed bar.
+// Browsers may reveal only the caret in a multiline field or a sliver of a time slot.
 $("timeline-panel").addEventListener("focusin", ({target}) => {
-  if (target.matches("textarea")) target.scrollIntoView({block: "nearest", inline: "nearest"});
+  if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
 $("show-context").onclick = () => {

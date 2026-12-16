@@ -1050,11 +1050,13 @@ function listContinuation({more, feedback, valid}, read, append, failure, follow
     more.scrollIntoView({block: "nearest", inline: "nearest"});
     // A result above the sender list can move the scrollbar even when the
     // button hasn't moved on screen. Follow the button only while it stays put.
-    const area = scroller(), position = () => more.getBoundingClientRect?.().top ?? area.scrollTop;
+    // The summary list scrolls horizontally on narrow screens.
+    const area = scroller(), position = () => more.getBoundingClientRect?.() ?? {top: area.scrollTop, left: 0};
     const start = position();
     const update = render => {
       if (!current()) {more.textContent = label; return;}
-      const waiting = area === scroller() && Math.abs(position() - start) < 2 && !readerMoved(more);
+      const now = position(), shift = Math.hypot(now.top - start.top, (now.left ?? 0) - (start.left ?? 0));
+      const waiting = area === scroller() && shift < 2 && !readerMoved(more);
       // WebKit may leave a visible sender post below the viewport when a
       // slower source page inserts rows above it. Measure any remaining shift.
       const top = !waiting ? following?.getBoundingClientRect?.().top : null;
@@ -1063,7 +1065,8 @@ function listContinuation({more, feedback, valid}, read, append, failure, follow
       const target = render();
       if (hold) area.scrollTop += following.getBoundingClientRect().top - top;
       if (!waiting) return;
-      const stay = target === more || feedback.contains(target);
+      // In a time-slot navigator the selected summary stays open alongside the list.
+      const stay = target === more || feedback.contains(target) || more.closest("nav")?.contains(target);
       if ((target.tabIndex ?? -1) < 0) target.tabIndex = -1;
       target.focus({preventScroll: true});
       target.scrollIntoView({block: stay ? "nearest" : "start", inline: "nearest"});

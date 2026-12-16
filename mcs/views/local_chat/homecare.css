@@ -1293,10 +1293,13 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
   .visit-time:not(.visit-time-none) { font-size: 1.25rem; }
 }
 /* まとめ配信: the slots by day in a rail, the picked slot beside it. On phones the rail is a strip above. */
-.summary-layout { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 24px; align-items: start; }
+.hc-page:has(> .summary-layout) { container: summaries / inline-size; }
+.summary-layout { display: grid; grid-template-columns: 13.5rem minmax(0, 1fr); gap: 24px; align-items: start; }
 .summary-rail { position: sticky; top: 0; display: grid; gap: 2px; max-height: calc(100dvh - var(--head-h) - 56px); overflow-y: auto; padding: 2px 4px 2px 2px; }
+.summary-rail :focus-visible { outline-offset: -3px; }
 .summary-rail .load-more { margin: 10px 0 0; justify-self: start; }
-.summary-page-error { flex: 0 0 16em; overflow-wrap: anywhere; }
+.summary-paging { min-width: 0; overflow-wrap: anywhere; }
+.summary-feedback:empty { display: none; }
 .summary-head h3 { margin: 0; font-size: var(--fs); }
 .summary-slots { display: contents; }
 .summary-day { margin: 12px 0 2px; padding: 0 10px; font-size: var(--fs-xs); font-weight: 550; color: var(--muted); }
@@ -1338,18 +1341,21 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .summary-text { overflow-wrap: anywhere; }
 .summary-none { color: var(--muted); }
 .summary-notes { margin: 8px 0 0; font-size: var(--fs-sm); color: var(--muted); }
-/* Beside the sidebar the pane is too narrow for the rail: below 1000px the slots are a strip above it. */
-@media (max-width: 999px) {
+/* Keep room for the posts even with large text or an open sidebar. */
+@container summaries (max-width: 60rem) {
   .summary-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .summary-rail { position: static; display: flex; gap: 6px; max-height: none; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; }
-  .summary-rail .load-more { flex-shrink: 0; align-self: center; margin: 0 0 0 4px; }
+  .summary-rail:has(.read-problem) .summary-slot { align-self: flex-start; }
+  .summary-paging { flex: 0 0 auto; max-width: min(26rem, 100% - 8px); align-self: center; margin-inline-start: 4px; }
+  .summary-rail :is(button, [tabindex]) { scroll-margin: 2px 4px; }
+  .summary-rail .load-more { width: 100%; margin: 0; }
   .summary-day { flex-shrink: 0; align-self: center; margin: 0; padding: 0 2px 0 6px; white-space: nowrap; }
   .summary-slot { flex-shrink: 0; grid-template-columns: auto; gap: 0; min-width: 68px; padding: 6px 10px; border: 1px solid var(--line); text-align: center; }
   .summary-slot[aria-current="true"] { border-color: var(--accent); }
   .summary-slot-marks:empty { display: none; }
   .summary-slot-marks { justify-self: center; max-width: 8em; }
 }
-@media (max-width: 699px) {
+@container summaries (max-width: 41rem) {
   .summary-head h2 { font-size: var(--fs-lg); }
   .summary-row { grid-template-columns: 1.9em minmax(3.2em, auto) minmax(0, 1fr); gap: 2px 8px; }
   .summary-action { grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; }
