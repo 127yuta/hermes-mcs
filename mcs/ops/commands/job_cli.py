@@ -58,8 +58,6 @@ _INPUT_ERRORS = {
 _READ_ERRORS = {
     "config_invalid": "設定を確認できません。mcs setup check で設定を確認してください。",
     "job_limit_invalid": "mcs jobs failed の --limit は1〜100件です。",
-    "retirable_limit_invalid": "mcs jobs retirable の --limit は1〜200件です。",
-    "bad_min_age_days": _INPUT_ERRORS["bad_min_age_days"],
     "job_id_invalid": _INPUT_ERRORS["bad_job_id"],
     "job_not_found": "指定したジョブの記録が見つかりません。一覧の job_id を確認してください。",
     "ledger_unavailable": "ジョブの保存先を開けません。導入先と台帳の状態を確認してください。",
@@ -157,16 +155,19 @@ def main(argv=None):
             if error:
                 print_guidance(_INPUT_ERRORS.get(error, "対象と理由を人が確認し、--confirm-human と --reason を指定してください。"))
                 return 1
+        elif args.action == "retirable":
+            if not 1 <= args.min_age_days <= 3650:
+                print_guidance(_INPUT_ERRORS["bad_min_age_days"])
+                return 1
+            if not 1 <= args.limit <= 200:
+                print_guidance("mcs jobs retirable の --limit は1〜200件です。")
+                return 1
         cfg = _config()
         with cloud_cli._reader() as (db, _deadline):
             if args.action == "failed":
                 _show_failed(db, cfg, args)
                 return 0
             if args.action == "retirable":
-                if not 1 <= args.min_age_days <= 3650:
-                    raise ValueError("bad_min_age_days")
-                if not 1 <= args.limit <= 200:
-                    raise ValueError("retirable_limit_invalid")
                 cutoff = time.time() - args.min_age_days * 86400
                 from semantic_policy import RETIRE_PROGRESS_KINDS as kinds
                 marks = ",".join("?" for _ in kinds)

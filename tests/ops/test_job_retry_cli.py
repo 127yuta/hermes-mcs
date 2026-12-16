@@ -340,6 +340,20 @@ def test_cli_unconfirmed_retire_never_opens_reader(monkeypatch, capsys):
     assert '--confirm-human' in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("option, value, bounds", [
+    ("--min-age-days", "0", "1〜3650"),
+    ("--min-age-days", "3651", "1〜3650"),
+    ("--limit", "0", "1〜200"),
+    ("--limit", "201", "1〜200"),
+])
+def test_retirable_rejects_out_of_range_input_before_reading(monkeypatch, capsys, option, value, bounds):
+    monkeypatch.setattr(job_cli, "_config", lambda: pytest.fail("unexpected config read"))
+    monkeypatch.setattr(cloud_cli, "_reader", lambda: pytest.fail("unexpected ledger read"))
+    assert job_cli.main(["retirable", option, value]) == 1
+    message = capsys.readouterr().out
+    assert option in message and bounds in message
+
+
 def test_cli_retirable_lists_content_free_hash_for_old_unstarted_jobs(world, capsys):
     ledger, job, payload, cfg = prepare_retirable(world)
     assert job_cli.main(['retirable', '--min-age-days', '30']) == 0
