@@ -190,6 +190,55 @@ def parse_text_mention_tokens(db, text):
     return tokens
 
 
+def resolve_text_mention_sources(db, text, *, now=None):
+    """Resolve non-quoted mention tokens in ``text`` into per-source staff sets and ordered recipients."""
+    tokens = parse_text_mention_tokens(db, text)
+    if not tokens:
+        return {
+            "ordered": [],
+            "via_name": set(),
+            "via_duty": set(),
+            "via_all": set(),
+            "has_duty": False,
+            "has_all": False,
+        }
+    found = []
+    via_name = set()
+    via_duty = set()
+    via_all = set()
+    has_duty = False
+    has_all = False
+    for kind, val in tokens:
+        if kind == "all":
+            if not has_all:
+                has_all = True
+                all_ids = active_staff_ids(db)
+                via_all.update(all_ids)
+                for sid in all_ids:
+                    if sid not in found:
+                        found.append(sid)
+        elif kind == "duty":
+            if not has_duty:
+                has_duty = True
+                duty_ids = current_duty_staff_ids(db, now=now)
+                via_duty.update(duty_ids)
+                for sid in duty_ids:
+                    if sid not in found:
+                        found.append(sid)
+        else:
+            via_name.add(val)
+            if val not in found:
+                found.append(val)
+    return {
+        "ordered": found,
+        "via_name": via_name,
+        "via_duty": via_duty,
+        "via_all": via_all,
+        "has_duty": has_duty,
+        "has_all": has_all,
+    }
+
+
 def resolve_text_mentions(db, text, *, now=None):
     """Extract staff IDs mentioned in non-quoted lines of ``text`` via @氏名, @全員/@all, or @当番/@onduty.
 
@@ -197,28 +246,7 @@ def resolve_text_mentions(db, text, *, now=None):
     matches as a prefix of a longer staff name, and quoted lines (starting with ``>`` / ``＞``) never
     re-trigger mentions (such as a rotated ``@当番``).
     """
-    tokens = parse_text_mention_tokens(db, text)
-    if not tokens:
-        return []
-    found = []
-    all_cache = None
-    duty_cache = None
-    for kind, val in tokens:
-        if kind == "all":
-            if all_cache is None:
-                all_cache = active_staff_ids(db)
-            for sid in all_cache:
-                if sid not in found:
-                    found.append(sid)
-        elif kind == "duty":
-            if duty_cache is None:
-                duty_cache = current_duty_staff_ids(db, now=now)
-            for sid in duty_cache:
-                if sid not in found:
-                    found.append(sid)
-        elif val not in found:
-            found.append(val)
-    return found
+    return resolve_text_mention_sources(db, text, now=now)["ordered"]
 
 
 def prefs(db, staff_id, *, now=None):

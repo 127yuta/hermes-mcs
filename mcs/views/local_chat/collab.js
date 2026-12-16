@@ -1579,7 +1579,12 @@ function taskMatchesActiveFilters(task) {
 }
 
 function buildTaskCard(task, handlers = {}) {
-  const {onRecordPatched = null, onReloadAll = null, preserveCommentsOpen = null} = handlers;
+  const {
+    onRecordPatched = null,
+    onReloadAll = null,
+    preserveCommentsOpen = null,
+    preserveCommentDraft = "",
+  } = handlers;
   const patchCard = (record, opts = {}) => (onRecordPatched ? onRecordPatched(task.task_id, record, opts) : onReloadAll?.());
 
   const focused = collabState.focusId && collabState.focusId === task.task_id;
@@ -1731,6 +1736,7 @@ function buildTaskCard(task, handlers = {}) {
   }
   const commentForm = el("form", null, "collab-reply-form");
   const commentInput = el("textarea", null, "", {rows: "2", maxlength: "1000", required: true, placeholder: "進捗や申し送りメモを追記（@で候補表示、Ctrl/Cmd+Enterで送信）"});
+  if (preserveCommentDraft) commentInput.value = preserveCommentDraft;
   const commentBtn = el("button", null, "button", el("span", "メモを追加"), {type: "submit"});
   commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput), commentBtn);
   bindCtrlEnterSubmit(commentInput, commentForm);
@@ -1745,7 +1751,7 @@ function buildTaskCard(task, handlers = {}) {
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
-      await patchCard(null, {forceCommentsOpen: true});
+      await patchCard(null, {forceCommentsOpen: true, clearCommentDraft: true});
     } catch (err) {
       statusLine.textContent = err.message || "追記できませんでした";
       setButtonBusy(commentBtn, false);
@@ -1848,7 +1854,11 @@ function mountTasksTab(container) {
 
   const taskHandlers = {
     onReloadAll: () => loadList(),
-    onRecordPatched: async (taskId, directRecord = null, {forceCommentsOpen = false, refreshCounts = false} = {}) => {
+    onRecordPatched: async (
+      taskId,
+      directRecord = null,
+      {forceCommentsOpen = false, clearCommentDraft = false, refreshCounts = false} = {},
+    ) => {
       const existing = findTaskNode(taskId);
       if (!existing) {
         loadList();
@@ -1860,7 +1870,9 @@ function mountTasksTab(container) {
         const liveNode = findTaskNode(taskId);
         if (!fresh || !liveNode?.parentNode) return;
         const prevThread = liveNode.querySelector(".collab-thread");
-        const keepOpen = forceCommentsOpen ? true : Boolean(prevThread?.open);
+        const curDraft = prevThread?.querySelector(".collab-reply-form")?.querySelector("textarea")?.value || "";
+        const keepDraft = clearCommentDraft ? "" : curDraft;
+        const keepOpen = forceCommentsOpen ? true : (Boolean(prevThread?.open) || Boolean(keepDraft));
         if (refreshCounts) {
           api("hc/tasks", {actor: hc.actor, view: "mine", status: "active", limit: 1})
             .then(d => {if (summaryBar.isConnected && d?.counts) renderCounts(d.counts);})
@@ -1876,6 +1888,7 @@ function mountTasksTab(container) {
         const nextCard = buildTaskCard(fresh, {
           ...taskHandlers,
           preserveCommentsOpen: keepOpen,
+          preserveCommentDraft: keepDraft,
         });
         nextCard.classList.add("is-updated");
         replaceNodeInPlace(liveNode, nextCard);
@@ -2203,15 +2216,21 @@ function mountHandoverTab(container) {
 // ---------- Embedded widgets for Patient Sheet and Today Screen ----------
 
 function patientCollabCard(patient, mcsLink, current) {
-  if (!notifEnabled() || !patient?.patient_id) return null;
-  const body = el("div", null, "sheet-collab-body", buildLoadingSkeleton(2, {compact: true, label: "テナント内連絡とタスクを確認しています…"}));
+  if (!hc.enabled || hc.readOnly || !patient?.patient_id) return null;
+  const body = el("div", null, "sheet-collab-body");
   const projectId = mcsLink?.project_id || null;
   let loadSeq = 0;
   const load = async () => {
     const seq = ++loadSeq;
+    const reqActor = hc.actor;
+    if (!notifEnabled() || !reqActor) {
+      body.replaceChildren(el("p", "画面上部で操作者を選択すると、この患者のテナント内連絡とタスクを表示します。", "hc-quiet"));
+      return;
+    }
+    body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "テナント内連絡とタスクを確認しています…"}));
     try {
-      const data = await api("hc/patient-collab", {actor: hc.actor, patient: patient.patient_id});
-      if (seq !== loadSeq || !current() || !body.isConnected) return;
+      const data = await api("hc/patient-collab", {actor: reqActor, patient: patient.patient_id});
+      if (seq !== loadSeq || hc.actor !== reqActor || !current() || !body.isConnected) return;
       const tasks = data.tasks || [], msgs = data.messages || [];
       if (!tasks.length && !msgs.length) {
         body.replaceChildren(el("p", "この患者に紐づく未完了のタスクやテナント内連絡はありません。", "hc-quiet"));
@@ -2303,12 +2322,11 @@ function patientCollabCard(patient, mcsLink, current) {
       }
       body.replaceChildren(...nodes);
     } catch {
-      if (seq === loadSeq && current() && body.isConnected) {
+      if (seq === loadSeq && hc.actor === reqActor && current() && body.isConnected) {
         body.replaceChildren(el("p", "テナント内連絡・タスクを読み込めませんでした。", "hc-quiet"));
       }
     }
   };
-  load();
   const actions = [
     el("button", "＋ テナント内連絡", "button", {
       type: "button",
@@ -2319,7 +2337,15 @@ function patientCollabCard(patient, mcsLink, current) {
       onclick: () => openQuickTaskDialog({patientId: patient.patient_id, patientName: patient.name, projectId, onCreated: load}),
     }),
   ];
-  return card("この患者のテナント内連絡・タスク", [body], {wide: true, actions});
+  const widget = card("この患者のテナント内連絡・タスク", [body], {wide: true, actions});
+  widget.classList.add("actor-restricted");
+  widget.refreshActor = () => {
+    const active = notifEnabled();
+    for (const btn of actions) btn.hidden = !active;
+    load();
+  };
+  widget.refreshActor();
+  return widget;
 }
 
 function attachTodayCollabStrip(host) {

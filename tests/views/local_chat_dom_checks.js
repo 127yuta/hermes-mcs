@@ -5604,6 +5604,59 @@ async function checkTenantCollabAndNotifications() {
       sandbox.Notification = prevNotif2;
     }
 
+    // Bookmarking/patching a task card preserves an unsent comment draft,
+    // and switching operators refreshes `patientCollabCard` and drops previous operator's private titles.
+    let bmState = false;
+    sandbox.hcPost = async (op) => {
+      if (op === "bookmark.toggle") {
+        bmState = !bmState;
+        return {bookmarked: bmState};
+      }
+      return {ok: true};
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks" || kind === "hc/task") {
+        const rec = {
+          task_id: 888, title: "しおり操作対象タスク", status: "in_progress", priority: "normal",
+          assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+          checklist: [], checklist_done: 0, checklist_total: 0, comments: [], bookmarked: bmState, version: 1,
+        };
+        return kind === "hc/task" ? {record: rec} : {items: [rec], next_before: null, counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0}};
+      }
+      if (kind === "hc/patient-collab") {
+        if (Number(params.actor) === 1) {
+          return {tasks: [], messages: [{message_id: 901, title: "職員1だけの秘密の個別連絡", body: "本文", author_name: "合成花子", created_at: 1800000000, acked_by_me: false, reply_count: 0}]};
+        }
+        return {tasks: [], messages: []};
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const tCardBefore = panelView.querySelector(".collab-task-card");
+    tCardBefore.querySelector(".collab-reply-form").querySelector("textarea").value = "しおり前後で保持される経過メモ";
+    const bmBtn = findBtn(tCardBefore, "しおり");
+    await bmBtn.onclick();
+    await new Promise(r => setImmediate(r));
+    const tCardAfter = panelView.querySelector(".collab-task-card");
+    assert.equal(
+      tCardAfter.querySelector(".collab-reply-form").querySelector("textarea").value,
+      "しおり前後で保持される経過メモ",
+      "replacing a task card preserves unsent progress comment draft",
+    );
+
+    const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, null, () => true)');
+    await new Promise(r => setImmediate(r));
+    assert.ok(pWidget.classList.contains("actor-restricted"));
+    assert.match(content(pWidget), /職員1だけの秘密の個別連絡/);
+    run("hc.actor = 2");
+    pWidget.refreshActor();
+    assert.doesNotMatch(content(pWidget), /職員1だけの秘密の個別連絡/, "previous operator contents clear immediately on switch");
+    await new Promise(r => setImmediate(r));
+    assert.match(content(pWidget), /この患者に紐づく未完了のタスクやテナント内連絡はありません/);
+    run("hc.actor = 1");
+
     // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
     await run('setScreen("collab", {section: "messages"})');
     await new Promise(r => setImmediate(r));

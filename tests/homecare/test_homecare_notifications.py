@@ -845,6 +845,25 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     )
     assert [m["staff_id"] for m in duty_typo_edit["mentions"]] == [s2]
 
+    # Posting `@当番 @合成職員C` while C is on duty, then removing `@合成職員C` keeps C via `@当番`;
+    # posting direct `@全員 @当番` while C is on duty, then removing `@全員` revokes non-duty B's access.
+    both_msg = homecare_messages.create(
+        db, {"channel": "general", "body": "@当番 @合成職員C 引き継ぎ確認"}, actor=s1)
+    assert [m["staff_id"] for m in both_msg["mentions"]] == [s3]
+    both_edited = homecare_messages.update(
+        db, both_msg["message_id"], {"body": "@当番 引き継ぎ確認", "version": both_msg["version"]}, actor=s1)
+    assert [m["staff_id"] for m in both_edited["mentions"]] == [s3]
+
+    dm_all_duty = homecare_messages.create(
+        db, {"channel": "direct", "body": "@全員 @当番 夜間連絡"}, actor=s1)
+    assert sorted(m["staff_id"] for m in dm_all_duty["mentions"]) == sorted([s1, s2, s3])
+    dm_narrowed = homecare_messages.update(
+        db, dm_all_duty["message_id"], {"body": "@当番 夜間連絡", "version": dm_all_duty["version"]}, actor=s1)
+    assert [m["staff_id"] for m in dm_narrowed["mentions"]] == [s3]
+    assert dm_all_duty["message_id"] not in [
+        m["message_id"] for m in homecare_messages.listing(db, actor=s2)["items"]
+    ]
+
     # 3. Multi-page local_chat_homecare.sync_notifications does not stall on historical posts in an untracked room
     ledger_path = tmp_path / "mcs_sync_ledger.db"
     store = ledger.Ledger(str(ledger_path))
