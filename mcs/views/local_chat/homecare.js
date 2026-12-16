@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, day: null, mode: "patients", patientView: "unified", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
+const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null, day: null, mode: "patients", patientView: "unified", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -23,7 +23,7 @@ const PATIENT_GROUPS = [
     ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]],
   ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
-const HC_ERRORS = {version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
+const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
@@ -210,12 +210,12 @@ function recordActions(label, reload) {
       box.closest("form")?.setAttribute("aria-busy", "true");
       let data;
       try {
-        data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true});
+        data = await hcPost(op, typeof body === "function" ? body(choice) : body, {quiet: true, verify: request.verify});
       } catch (error) {
         if (!box.isConnected || actor !== hc.actor) return;
         const stale = ["version_conflict", "team_changed", "already_linked", "not_linked", "already_assigned",
           "round_not_planned", "already_reversed", "not_reversible", "not_found", "allergy_rows_exist", "batch_stale",
-          "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided",
+          "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
           "already_confirmed", "not_confirmed", "already_provided"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
@@ -312,41 +312,34 @@ function registerSection(title, fill, add = null) {
   return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
 }
 function historyPages(list, first, render, fetchPage, label, current) {
-  // Older entries load a page at a time below the ones shown; the place they go is kept apart from the form below.
-  const more = el("div", null, "hc-more"); let shown = 0;
-  const append = page => {
-    const firstAdded = list.childElementCount;
-    for (const item of page.items) list.append(render(item));
-    if (firstAdded && page.items.length && (more.contains(document.activeElement) || document.activeElement === document.body)) {
-      const target = list.children[firstAdded];
-      const next = target.querySelector("summary, button:not(:disabled)") || target;
-      if (next === target) next.tabIndex = -1;
-      next.focus({preventScroll: true});
-      next.scrollIntoView({block: "nearest"});
-    }
-    shown += page.items.length; more.replaceChildren();
-    if (!page.more) return;
-    const button = el("button", label, "load-more"); button.type = "button";
-    button.onclick = async () => {
-      button.disabled = true;
-      let failed = null;
-      const next = await fetchPage(shown).catch(error => {failed = error; return null;});
-      if (!current() || !more.isConnected) return;
-      if (next) {append(next); return;}
-      // A repeated failure replaces the note rather than stacking another one.
-      button.disabled = false; more.querySelector(".state-note")?.remove();
-      more.append(el("p", "以前の記録を読み込めませんでした。", "state-note", {role: "alert"})); fail(failed);
-    };
-    more.append(button);
-  };
-  append(first);
-  return more;
+  const box = el("div", null, "hc-more");
+  const feedback = el("div"), more = el("button", label, "load-more");
+  list.append(...first.items.map(item => render(item)));
+  if (!first.more) return box;
+  let shown = first.items.length;
+  box.append(feedback, more);
+  listContinuation({more, feedback, valid: current}, () => fetchPage(shown), page => {
+    // A visit expands into two table rows. Count records for the API, but
+    // locate the first new row in the list after its fragment has been inserted.
+    const offset = list.children.length;
+    list.append(...page.items.map(item => render(item)));
+    shown += page.items.length;
+    if (!page.more) more.remove();
+    const entry = list.children[offset];
+    if (entry) return entry.querySelector("summary, button:not(:disabled)") || entry;
+    return page.more ? more : listEnd(feedback, "表示できる履歴はここまでです。");
+  }, "以前の記録を読み込めませんでした。");
+  return box;
 }
 
 // ---------- Screens ----------
 // Each screen takes a turn when it starts; a screen whose answer comes back after another one started draws nothing,
 // and a save made on a screen refreshes or moves on only while that screen is still the one shown.
-function hcScreen() {const turn = ++hc.view; return () => turn === hc.view;}
+function hcScreen() {
+  const turn = ++hc.view;
+  hc.patientIdentity = null;
+  return () => turn === hc.view;
+}
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
 function markPatient(patientId) {
   for (const button of $("patients").querySelectorAll(".patient")) {
@@ -459,17 +452,13 @@ function directoryActions(compact = false) {
   bulk.onclick = () => setScreen("patients", {view: "register", section: "links"});
   return [add, bulk];
 }
+const LEDGER_SEARCH_LIMIT = 100;
 function renderHcPatients(rows, unified, query) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const buttons = rows.map(row => patientChoice(row, unified));
   const empty = el("div", null, "empty");
-  const reset = el("button", "検索を解除", "text-button");
-  reset.type = "button";
-  reset.onclick = () => {
-    $("patient-search").value = ""; $("patient-search").focus();
-    return loadHcPatients();
-  };
+  const reset = clearPatientSearch(loadHcPatients);
   const show = which => {
     for (const filter of filters.querySelectorAll("button")) filter.setAttribute("aria-pressed", String(filter.dataset.link === which));
     pick.value = which;
@@ -483,7 +472,8 @@ function renderHcPatients(rows, unified, query) {
     count.textContent = `${query ? "検索結果　" : ""}${selected}${visible}人`;
     $("patient-count").textContent = String(visible);
     empty.hidden = visible > 0;
-    empty.replaceChildren(el("p", query ? "条件に合う患者が見つかりません。氏名の一部、フリガナ、IDで検索できます。"
+    const ids = unified ? "台帳ID・MCS ID" : "台帳ID";
+    empty.replaceChildren(el("p", query ? `条件に合う患者が見つかりません。氏名・フリガナの一部か、${ids}の全桁で検索してください。`
       : "この範囲に該当する患者はいません。"), ...(query ? [reset] : []));
   };
   filters.replaceChildren();
@@ -502,9 +492,19 @@ function renderHcPatients(rows, unified, query) {
   show("all");
   $("patients").scrollTop = 0;
 }
+// Each caller chooses its own search terms. A form on an open patient
+// must never inherit a filter entered in the sidebar.
+async function readPatientRows({unified = false, q = ""} = {}) {
+  const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
+  if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
+  if (!unified) return scopedRows(data.items, "patient");
+  // A shared MCS room may include patients outside the selected unit.
+  return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
+}
 async function loadHcPatients() {
   const request = ++hc.request, unified = hc.mode === "patients" && hc.patientView === "unified";
-  const q = $("patient-search").value.trim();
+  const search = $("patient-search"), q = search.value.trim();
+  clearSearchError(search);
   $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
   $("patient-count").textContent = "";
   $("patients").setAttribute("aria-busy", "true");
@@ -512,10 +512,20 @@ async function loadHcPatients() {
   $("directory-count").textContent = "読み込み中…";
   $("more-patients").hidden = true;
   try {
-    const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
+    // Switching from MCS or the combined list changes maxlength without
+    // changing the text already in the field. Never submit a shortened name.
+    if (!unified && [...q].length > LEDGER_SEARCH_LIMIT) {
+      hc.patients = [];
+      $("directory-count").textContent = "";
+      const hint = el("p", `台帳の検索語は${LEDGER_SEARCH_LIMIT}字以内にしてください。`,
+        "", {id: "patient-query-error", role: "alert"});
+      search.setAttribute("aria-invalid", "true");
+      search.setAttribute("aria-describedby", hint.id);
+      $("patients").replaceChildren(el("div", null, "empty", hint, clearPatientSearch(loadHcPatients)), ...directoryActions(true));
+      return false;
+    }
+    const rows = await readPatientRows({unified, q});
     if (request !== hc.request) return;
-    // A shared MCS room may include patients outside the selected unit.
-    const rows = data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
     if (unified) hc.people = rows;
     else hc.patients = rows;
     renderHcPatients(rows, unified, q);
@@ -534,6 +544,12 @@ async function loadHcPatients() {
 // The ledger patients the sidebar has listed: the register list, or the unified list's ledger-backed rows.
 const ledgerPatients = () => hc.mode === "patients" && hc.patientView === "unified"
   ? hc.people.filter(person => person.patient_id != null) : hc.patients;
+// The open chart and the latest sidebar search can name different people.
+function ledgerPatient(id) {
+  if (!scopeAllowsPatient(id)) return null;
+  if (hc.patient === id && hc.patientIdentity?.patient_id === id) return hc.patientIdentity;
+  return ledgerPatients().find(row => row.patient_id === id);
+}
 // Screens whose patient is a ledger patient: the register and unified views, and the patient-bound module screens.
 const ledgerPatientScreen = () => hc.mode.includes(".") || (hc.mode === "patients" && hc.patientView !== "mcs");
 function openNewHcPatient() {
@@ -565,8 +581,10 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
   shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
   return drawPatient(patientId, tab, current, section).catch(() => {
     if (!current()) return;
-    shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
-    hcMain(el("p", tab === "sheet" ? "患者シートを読み込めませんでした。「更新」で読み直してください。" : "患者の情報を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
+    if (!hc.patientIdentity) shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
+    const subject = tab === "sheet" ? "患者シート" : tab === "timeline" ? "タイムライン" : "患者の情報";
+    hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
+      () => current() && openPatientTab(patientId, tab, section)));
   });
 }
 function modulePatientTabs() {
@@ -576,57 +594,67 @@ function modulePatientTabs() {
     .map(([, view]) => [view.patientTab.key, view.patientTab.label, view.patientTab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 }
+async function openPatientTab(patientId, tab, section = "") {
+  await showHcPatient(patientId, tab, section);
+  if (hc.patient !== patientId || document.activeElement !== document.body) return;
+  const retry = hc.page?.querySelector(":scope > .read-problem > button");
+  const target = retry || $("heading-actions").querySelector(".tab[aria-selected=true]");
+  if (!target) return;
+  // On a short screen the tabs can scroll away when the latest post opens.
+  const last = tab === "timeline" && $("timeline").lastElementChild;
+  if (last && target.getBoundingClientRect?.().bottom <= 0) return focusPostStart(last);
+  target.focus({preventScroll: true});
+  if (retry || !$("page-sub").classList.contains("pinned")) {
+    target.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+}
 function patientTabs(patientId, tab, projectId = null) {
   const modules = modulePatientTabs().map(([key, label]) => [key, label]);
-  return tabs([
+  const strip = tabs([
     ...modules.filter(([key]) => key === hc.mode),
-    ...(projectId ? [["timeline", "タイムライン"]] : []),
+    ...(projectId || tab === "timeline" ? [["timeline", "タイムライン"]] : []),
     ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
     ...modules.filter(([key]) => key !== hc.mode),
-  ], tab, async key => {
-    if (key === tab) return;
-    await showHcPatient(patientId, key);
-    if (hc.patient === patientId && document.activeElement === document.body) {
-      $("heading-actions").querySelector(".tab[aria-selected=true]")?.focus({preventScroll: true});
-    }
+  ], tab, key => {
+    if (key !== tab) return openPatientTab(patientId, key);
   }, {label: "患者情報の切り替え"});
+  strip.classList.add("patient-tabs");
+  strip.addEventListener("focusin", event => revealTab(strip, event.target, 8));
+  return strip;
 }
 function patientHeading(patient, tab, projectId = null) {
+  hc.patientIdentity = {patient_id: patient.patient_id, name: patient.name};
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
+  shell.fitReadingArea?.();
 }
-async function timelineTabView(link, current) {
-  const box = el("div", null, "hc-page");
-  if (!link?.project_id) {
-    box.append(el("p", "MCS の患者と対応付けていないか、閲覧範囲の外です。", "empty"));
-    return box;
+function showPatientTimeline(patientId, room, current) {
+  hcMain();
+  // A room can be reassigned while earlier posts are being read.
+  async function verifyRoom() {
+    const data = await api("hc/patient", {patient: patientId});
+    if (!current()) return false;
+    if (data.patient?.patient_id === patientId && data.mcs?.project_id === room.project_id &&
+        scopeAllowsProject(room.project_id)) return true;
+    showNotice("MCSとの紐付けを確認できないため、患者シートに戻りました。");
+    await openPatientTab(patientId, "sheet");
+    return false;
   }
-  box.append(el("p", "タイムラインを読み込んでいます。", "empty"));
-  const data = await api("timeline", {project: link.project_id}).catch(() => null);
-  if (!current()) return box;
-  box.replaceChildren();
-  if (!data) {
-    box.append(el("p", "タイムラインを読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
-    return box;
-  }
-  const list = el("div", null, "timeline-embed");
-  for (const row of data.items || []) list.append(post(row, false, link));
-  box.append(list);
-  if (!(data.items || []).length) box.append(el("p", "保存済みの投稿はありません。", "empty"));
-  return box;
+  return loadTimeline({room, current, verifyRoom});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "") {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
   if (!current()) return;
-  const projectId = data.mcs?.project_id ?? null;
-  if (tab === "timeline" && !projectId) return drawPatient(patientId, "sheet", current);
-  patientHeading(data.patient, tab, projectId);
+  if (data.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
+  const room = data.mcs?.project_id && scopeAllowsProject(data.mcs.project_id) ? data.mcs : null;
+  if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
+  patientHeading(data.patient, tab, room?.project_id);
+  if (tab === "timeline") return showPatientTimeline(patientId, room, current);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
-  const content = tab === "timeline" ? await timelineTabView(data.mcs, current)
-       : tab === "sheet" ? sheetView(data, current)
+  const content = tab === "sheet" ? sheetView(data, current)
        : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
@@ -1259,6 +1287,7 @@ async function openLinkedPatient(projectId) {
 }
 
 async function openLinkedMessage(projectId, messageId) {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openLinkedMessage(projectId, messageId));
   const opening = openLinkedPatient(projectId), request = state.patientRequest;
   await opening;
   if (request === state.patientRequest) return openPost(projectId, messageId);
@@ -1321,29 +1350,37 @@ function writeScreenHash(extra = {}) {
   }
   writeHashParams(params);
 }
-function hashScreenRequest() {
-  const params = hashParams(), raw = params.get("screen") || params.get("mode");
+function hashScreenRequest(params = hashParams()) {
+  if (params.has("item")) {
+    const item = /^#item=[0-9a-f]{32}$/.test(location.hash) ? params.get("item") : null;
+    return screenRequest("patients", {view: "mcs", directory: true, item, invalidTarget: !item});
+  }
+  const raw = params.get("screen") || params.get("mode");
   const legacy = raw && LEGACY_MODE_MAP[raw] ? LEGACY_MODE_MAP[raw] : null;
   const options = legacy ? {...legacy} : {};
   if (legacy) options.screen = legacy.screen;
   else if (raw) options.screen = raw;
   const view = params.get("view");
   if (["mcs", "register", "unified"].includes(view)) options.view = view;
-  const patient = params.get("patient");
-  if (/^\d+$/.test(patient || "")) options.patient = Number(patient);
-  const id = params.get("id");
-  if (/^\d+$/.test(id || "")) options.id = Number(id);
-  const moduleScreen = raw?.includes(".");
-  if (moduleScreen && params.has("id") && !options.id ||
-      moduleScreen && options.patient && options.id && options.patient !== options.id ||
-      params.has("patient") && !options.patient && (moduleScreen || options.view === "register" || options.view === "unified")) {
-    options.invalidTarget = true;
+  for (const key of ["patient", "id", "project"]) {
+    if (!params.has(key)) continue;
+    const value = linkedId(params, key);
+    if (value == null) options.invalidTarget = true;
+    else options[key] = value;
   }
-  if (params.has("project")) {
-    options.project = rememberedId();
-    if (!options.project) options.invalidTarget = true;
-    if (!options.view) options.view = "mcs";
+  if (!options.screen) options.screen = params.has("project") ? "patients" : defaultScreenKey();
+  const patients = options.screen === "patients", moduleScreen = options.screen.includes(".");
+  if (patients) {
+    options.directory = !params.has("project") && !params.has("patient");
+    if (params.has("project") && !options.view) options.view = "mcs";
+    if (params.has("patient") && !options.view) options.view = "unified";
   }
+  const conflict = ["screen", "mode", "view", "scope"].some(key => params.getAll(key).length > 1) ||
+    (params.has("screen") && params.has("mode")) ||
+    (params.has("project") && (!patients || options.view !== "mcs")) ||
+    (params.has("patient") && (!hc.enabled || !moduleScreen && (!patients || options.view === "mcs"))) ||
+    (params.has("id") && (!moduleScreen || params.has("patient") && options.patient !== options.id));
+  if (conflict) return screenRequest("patients", {view: "mcs", invalidTarget: true});
   const filter = params.get("filter");
   if (["waiting", "mine", "unlinked", "summary_missing", "summary_stale"].includes(filter)) options.filter = filter;
   const station = params.get("station");
@@ -1352,7 +1389,6 @@ function hashScreenRequest() {
   if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
   const section = params.get("section");
   if (section) options.section = section;
-  if (!options.screen) options.screen = params.has("project") ? "patients" : defaultScreenKey();
   return screenRequest(options.screen, options);
 }
 // A badge states what the number counts and never shows one that was not read: today = open follow-ups in the caller's scope.
@@ -1481,7 +1517,8 @@ function scopeChoices(facilities) {
   return options;
 }
 async function loadScopeBar() {
-  const select = $("hc-scope"), params = hashParams(), requested = params.get("scope") ?? "all";
+  const select = $("hc-scope"), params = hashParams();
+  const requested = params.getAll("scope").length > 1 ? "" : params.get("scope") ?? "all";
   $("hc-scope-bar").hidden = !hc.enabled && requested === "all";
   if (!hc.enabled && requested === "all") return true;
   let unavailable = false, places = [];
@@ -1962,14 +1999,16 @@ async function showPatientsScreen(options = {}) {
   }
   if (hc.patientView === "unified") return options.patient == null ? showDirectory() : showHcPatient(options.patient);
   if (hc.patientView === "mcs") {
-    if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
+    if (options.item) shell.heading("通知の投稿を確認しています…");
+    else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
-    $("timeline").replaceChildren(); $("panel-view").replaceChildren();
+    ++state.contextRequest; clearTimeline();
+    $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者または投稿の指定を読み取れません。一覧から選び直してください。");
-    if (options.project != null) $("timeline-status").textContent = "指定された患者を確認しています…";
+    if (options.item) $("timeline-status").textContent = "患者と投稿を照合しています。";
+    else if (options.project != null) $("timeline-status").textContent = "指定された患者を確認しています…";
     else if (hc.enabled) return showPatientBoard();
     return;
   }
@@ -2019,15 +2058,19 @@ function setScreen(key, options = {}) {
   $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
   $("patients").removeAttribute("aria-busy");
   const search = $("patient-search");
-  search.maxLength = kind === "hc" ? 100 : 200;
-  search.placeholder = kind === "mcs" ? "患者名・MCS IDで検索" : "氏名・フリガナ・IDで検索";
-  search.setAttribute("aria-label", search.placeholder);
+  clearSearchError(search);
+  search.maxLength = kind === "hc" ? LEDGER_SEARCH_LIMIT : 200;
+  search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
+    kind === "unified" ? "氏名・かな・台帳ID・MCS ID" : "氏名・かな・台帳ID";
+  search.setAttribute("aria-label", search.placeholder + "で検索");
   document.body.dataset.patientSheet = definition?.usesPatientSheet ? "true" : "false";
   if (hc.enabled || hc.summary) renderScreenNav();
   renderPatientViewSwitch();
-  if (!options.invalidTarget) writeScreenHash({project});
+  if (options.item && hc.scope === "all") writeHashParams(new URLSearchParams({item: options.item}));
+  else if (!options.invalidTarget) writeScreenHash({project});
   let listed = Promise.resolve();
-  if (kind === "mcs") listed = loadPatients(false, {project, autoSelect: !hc.enabled && !options.invalidTarget});
+  if (kind === "mcs" && options.item) listed = loadNotification(options.item);
+  else if (kind === "mcs") listed = loadPatients(false, {project, selection: hc.enabled || options.invalidTarget ? "none" : "first"});
   else if (kind === "hc" || kind === "unified") listed = loadHcPatients().catch(fail);
   const shown = definition.show({...options, project});
   return Promise.all([listed, shown]);
@@ -2037,24 +2080,48 @@ function setMode(mode) {
   const legacy = LEGACY_MODE_MAP[mode] || {screen: mode};
   return setScreen(legacy.screen, legacy);
 }
-async function restoreScreenFromHash() {
-  const params = hashParams(), item = params.get("item");
-  if (params.has("item")) {
-    const request = state.patientRequest;
-    if (/^[0-9a-f]{32}$/.test(item)) {
-      try {
-        const target = await api("item", {item});
-        if (request === state.patientRequest) return openLinkedMessage(target.project_id, target.message_id);
-        return;
-      } catch (error) {
-        if (request !== state.patientRequest) return;
-        fail(error);
-      }
-    }
-    return setScreen("patients", {view: "mcs", invalidTarget: true});
+async function loadNotification(item) {
+  const request = state.patientRequest, detail = state.detailRequest;
+  const current = () => request === state.patientRequest && detail === state.detailRequest && !closingSession;
+  let target, message = "通知の投稿を確認できません。元の通知を開き直すか、一覧から患者を選んでください。";
+  try {
+    target = await api("item", {item});
+  } catch (error) {
+    message = error.message || message;
   }
-  const request = hashScreenRequest();
-  return setScreen(request.screen, request.options);
+  if (!current()) return;
+  if (target?.item_id === item && Number.isSafeInteger(target.project_id) && target.project_id > 0 &&
+      Number.isSafeInteger(target.message_id) && target.message_id > 0) {
+    if (scopeAllowsProject(target.project_id)) return openLinkedMessage(target.project_id, target.message_id);
+    message = "現在の表示範囲にはありません。範囲を確かめてから、元の通知を開き直してください。";
+  }
+  patientUnavailable("通知の投稿を開けませんでした", message);
+  return loadPatients(false, {selection: "none"});
+}
+// A notification opened in the current tab, or Back to its previous screen, only
+// changes the fragment. Our own replaceState calls never emit hashchange.
+function watchScreenLinks() {
+  globalThis.addEventListener?.("hashchange", event => {
+    if (event.newURL === location.href) restoreScreenFromHash({sameTab: true}).catch(fail);
+  });
+}
+async function restoreScreenFromHash({sameTab = false} = {}) {
+  if (closingSession || printReturn) return;
+  const params = hashParams();
+  if (sameTab && !["item", "screen", "mode", "project", "patient", "id"].some(key => params.has(key))) return;
+  const {screen, options} = hashScreenRequest(params);
+  if (sameTab) {
+    const editing = hasEditors(hc.page);
+    let problem;
+    if (document.querySelector("dialog[open]")) problem = "確認画面を閉じてから、リンクを開き直してください。";
+    else if (params.has("scope") && (params.getAll("scope").length !== 1 || params.get("scope") !== hc.scope)) {
+      problem = "表示範囲が異なります。範囲を確かめてから、リンクを開き直してください。";
+    } else if (editing && options.invalidTarget) problem = "リンクの指定を確認できません。入力中の画面を残しました。";
+    if (problem || editing) writeScreenHash();
+    if (problem) {fail(new Error(problem)); return;}
+    shell.openList(false);
+  }
+  return setScreen(screen, options);
 }
 function openMcs(projectId) {
   // Open the exact room on its timeline, even after a search or a different patient view.
@@ -2097,7 +2164,7 @@ async function showLinkedPharmacyPatient(projectId) {
   } catch (error) {if (request === hc.linkRequest) fail(error);}
 }
 let sessionChannel = null, closingSession = false;
-function closeResidentScreen(signedOut = false) {
+function closeResidentScreen(reason = "expired") {
   if (!hc.resident || closingSession) return;
   closingSession = true;
   // Even with an unsaved editor, a revoked screen must not stay visible behind
@@ -2105,43 +2172,90 @@ function closeResidentScreen(signedOut = false) {
   document.documentElement.hidden = true;
   document.title = "職員認証 | Hermes MCS";
   window.removeEventListener("beforeunload", guardPageLeave);
-  if (signedOut) sessionChannel?.postMessage("signout");
-  location.replace(signedOut ? "./enroll#signed-out" : "./enroll#expired");
+  if (reason === "changed") {
+    // A fragment-only navigation can leave this document in place. Discard the old patient route.
+    history.replaceState(null, "", "./");
+    location.reload();
+    return;
+  }
+  if (reason === "signed-out") sessionChannel?.postMessage("signout");
+  location.replace(reason === "signed-out" ? "./enroll#signed-out" : "./enroll#expired");
 }
-async function checkResidentSession() {
-  if (!hc.resident || !hc.user || closingSession) return;
-  try {
-    const current = await api("session");
-    if (current.authenticated === false || current.user && current.user.staff_id !== hc.user.staff_id)
-      closeResidentScreen();
-  } catch { /* A connection failure cannot establish that a session ended. */ }
+function sameResident(session) {
+  return session.user.staff_id === hc.user.staff_id && session.login === hc.login &&
+    session.read_only === hc.readOnly && session.staff_admin === hc.staffAdmin &&
+    session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled;
+}
+let checkingSession = null;
+async function checkResidentSession({fresh = false} = {}) {
+  if (!hc.resident || !hc.user || closingSession) return false;
+  // A sign-out or registration can happen after an earlier check left this tab.
+  // Share ordinary reads, but only the latest check can update or close this screen.
+  if (checkingSession && !fresh) return checkingSession;
+  const current = (async () => {
+    try {
+      const session = await api("session");
+      if (closingSession || checkingSession !== current) return false;
+      if (session.authenticated === false) {closeResidentScreen(); return false;}
+      if (session.resident !== true || !Number.isSafeInteger(session.user?.staff_id) || !session.login ||
+          typeof session.csrf !== "string" || !session.csrf ||
+          ![session.read_only, session.staff_admin, session.personal_viewer, session.homecare].every(v => typeof v === "boolean")) return false;
+      if (!sameResident(session)) {
+        closeResidentScreen("changed");
+        return false;
+      }
+      hc.csrf = session.csrf;
+      return true;
+    } catch {return false;} // A temporary failure cannot establish that a session ended.
+  })();
+  checkingSession = current;
+  try {return await current;} finally {
+    if (checkingSession === current) checkingSession = null;
+  }
 }
 function watchResidentSession() {
   // A message from another tab is only a hint. Verify the cookie with the server.
+  const recheck = () => checkResidentSession({fresh: true});
   if (globalThis.BroadcastChannel) {
     try {
       sessionChannel = new BroadcastChannel("mcs-resident");
-      sessionChannel.onmessage = checkResidentSession;
+      sessionChannel.onmessage = recheck;
     } catch { /* The regular server check also works without cross-tab messaging. */ }
   }
-  window.addEventListener("pageshow", event => {if (event.persisted) checkResidentSession();});
+  window.addEventListener("pageshow", event => {if (event.persisted) recheck();});
+}
+// The outcome belongs next to the decision, including when the page header is out of view.
+// Only an explicit “サインアウト” submits a write. A lost response offers a session check first.
+function reviewSignOut(step) {
+  const check = step === "check";
+  const title = check ? "サインアウトの結果が不明です" : step === "retry" ? "サインアウトしていません" : "このブラウザからサインアウトしますか";
+  const description = check ? "接続を確かめてから、ログイン状態を確認してください。確認だけではサインアウトしません。" :
+    (hasEditors(document.body) ? "保存していない入力は失われます。" : "") +
+    "このブラウザのほかのタブもサインアウトします。ほかの端末では引き続き使えます。再登録には新しいコードが必要です。";
+  return reviewAction({title, fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
+    description, accept: check ? "状態を確認" : "サインアウト"});
 }
 async function signOut(event) {
   const button = event.currentTarget || event.target;
   if (button.disabled || !hc.user) return;
-  const proceed = await reviewAction({title: "このブラウザからサインアウトしますか",
-    fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
-    description: (hasEditors(document.body) ? "保存していない入力は失われます。" : "") +
-      "このブラウザのほかのタブもサインアウトします。ほかの端末では引き続き使えます。再登録には新しいコードが必要です。",
-    accept: "サインアウト"});
-  if (!proceed || button.disabled) return;
-  button.disabled = true;
-  try {
-    await hcPost("session.signout", {}, {quiet: true});
-    closeResidentScreen(true);
-  } catch {
-    button.disabled = false;
-    fail(new Error("サインアウトの完了を確認できませんでした。画面を更新し、職員名が表示されていればもう一度サインアウトしてください。"));
+  let step = "confirm";
+  while (!closingSession) {
+    button.focus({preventScroll: true});
+    if (!await reviewSignOut(step) || button.disabled || closingSession) return;
+    button.disabled = true;
+    try {
+      if (step === "check") {
+        if (await checkResidentSession({fresh: true})) step = "retry";
+        continue;
+      }
+      await hcPost("session.signout", {}, {quiet: true, verify: data => data.revoked === true});
+      closeResidentScreen("signed-out");
+      return;
+    } catch (error) {
+      step = error.code === "screen_changed" ? "retry" : "check";
+    } finally {
+      if (!closingSession) button.disabled = false;
+    }
   }
 }
 async function initHomecare() {
@@ -2150,8 +2264,12 @@ async function initHomecare() {
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
     if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}
-    if (hc.resident && hc.user) watchResidentSession();
     hc.readOnly = session.read_only === true;
+    if (hc.resident && hc.user) {
+      hc.staffAdmin = session.staff_admin;
+      hc.personalViewer = session.personal_viewer;
+      watchResidentSession();
+    }
     const tools = $("viewer-tools");
     tools.hidden = !(hc.readOnly && hc.resident && hc.user);
     if (!tools.hidden) {
@@ -2168,6 +2286,7 @@ async function initHomecare() {
       const actor = $("hc-actor").closest("label");
       if (actor) actor.hidden = true;
       if (!await loadScopeBar()) return;
+      watchScreenLinks();
       $("hc-tools").hidden = !hc.summary;
       const params = hashParams();
       if (!params.has("item") && !params.has("project") && (params.has("patient") || params.has("id"))) {
@@ -2181,6 +2300,7 @@ async function initHomecare() {
     hc.meta = await api("hc/meta");
     await loadStaff();
     if (!await loadScopeBar()) return;
+    watchScreenLinks();
     $("hc-tools").hidden = false;
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;

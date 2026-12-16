@@ -17,6 +17,10 @@ document.addEventListener("keydown", event => {
 for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, event => {
   if (!event.target.closest(".nav-other")) closeOtherMenu();
 });
+// Browsers may reveal only the caret in a multiline field or a sliver of a time slot.
+$("timeline-panel").addEventListener("focusin", ({target}) => {
+  if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
+});
 $("skip-main").onclick = () => $("timeline-panel").focus();
 $("show-context").onclick = () => {
   const context = $("patient-context");
@@ -57,30 +61,85 @@ function placeRecordTools() {
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
+function showHeading(title, identity, display) {
+  const dialog = el("dialog", null, "action-review", {"aria-labelledby": "full-heading", "aria-describedby": "full-identity"});
+  const name = el("h2", title.textContent, null, {id: "full-heading"});
+  const position = el("p", identity.textContent, null, {id: "full-identity"});
+  const details = el("div", null, "review-details", name, position, {tabIndex: 0});
+  const close = el("button", "閉じる", "button", {type: "button"});
+  close.onclick = () => dialog.close();
+  dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+  dialog.onclose = () => {
+    dialog.remove();
+    if (display.hidden && title.getClientRects().length) title.focus({preventScroll: true});
+    else if (display.getClientRects().length) display.focus({preventScroll: true});
+  };
+  dialog.append(el("form", null, null, details, el("div", null, "review-actions", close)));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+// Keep short names as plain text. Unfold before measuring so a rotation can
+// restore the complete heading without changing the selected patient.
+function recordHeading(title, identity) {
+  const group = title.parentElement, frame = group.parentElement;
+  const display = el("button", null, "heading-reveal", icon("chevron"), {
+    type: "button", hidden: true, "aria-label": "見出しをすべて表示", "aria-haspopup": "dialog",
+    "aria-describedby": `${title.id} ${identity.id}`,
+  });
+  group.append(display);
+  display.onclick = () => showHeading(title, identity, display);
+  return () => {
+    if (!frame.offsetWidth) return;
+    group.classList.remove("short-heading");
+    const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
+    const wrapped = node => node.getBoundingClientRect().height > parseFloat(getComputedStyle(node).lineHeight) + 1;
+    const short = Boolean(tall && (wrapped(title) || wrapped(identity)));
+    group.classList.toggle("short-heading", short);
+    if (!short && document.activeElement === display) title.focus({preventScroll: true});
+    display.hidden = !short;
+  };
+}
 // Keep the patient name visible. If enlarged labels or several notices leave
 // too little space for a post, let the background move with the page, too.
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
+  const fitPage = recordHeading($("patient-name"), $("patient-id"));
+  const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   function fitReadingArea() {
-    const body = document.body, bar = $("view-bar"), navHeight = $("hc-modes").offsetHeight;
+    fitPage();
+    fitDetail();
+    const body = document.body, bar = $("view-bar"), sub = $("page-sub");
+    const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
-    const heading = $("page-head").offsetHeight, font = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    // Keep the identity visible. Let the controls scroll away if pinning them
-    // would leave only a few lines between the heading and bottom navigation.
-    const pinned = Boolean(reading && compact && bar.offsetHeight &&
-      innerHeight - navHeight - heading - bar.offsetHeight >= Math.max(144, 6 * font));
+    const tabs = sub.querySelector(".patient-tabs");
+    if (tabs && tabs.scrollWidth > tabs.clientWidth) {
+      const selected = tabs.querySelector(":focus") || tabs.querySelector("[aria-selected=true]");
+      if (selected) revealTab(tabs, selected, 8);
+    }
+    // Keep just the patient tabs below the name. The demographics above them
+    // can scroll away, and short windows need space to read more than a few lines.
+    const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
+      sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
+    const controls = reading && compact ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
+    const height = controls ? controls.offsetHeight - prefix : 0;
+    const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const pinned = height && innerHeight - navHeight - heading - height >= Math.max(144, 6 * font) ? controls : null;
+    const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
-      if (body.style.getPropertyValue(name) !== value + "px") body.style.setProperty(name, value + "px");
+      if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
     };
     setHeight("--mobile-nav-height", navHeight);
     setHeight("--name-height", heading);
-    setHeight("--patient-heading", heading + (pinned ? bar.offsetHeight : 0));
+    setHeight("--patient-heading", heading + (pinned ? height : 0));
+    setHeight("--patient-tabs-prefix", prefix);
     const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
     const flow = reading && (compact || innerHeight <= 600 || room < 16 * font);
-    if (bar.classList.contains("pinned") !== pinned) {
-      keepReadingPosition(() => bar.classList.toggle("pinned", pinned));
-      const focused = document.activeElement;
-      if (!pinned && bar.contains(focused)) focused.scrollIntoView({block: "nearest"});
+    for (const row of [bar, sub]) {
+      if (row.classList.contains("pinned") === (pinned === row)) continue;
+      keepReadingPosition(() => row.classList.toggle("pinned", pinned === row));
+      if (row === bar && pinned !== row && bar.contains(document.activeElement)) {
+        document.activeElement.scrollIntoView({block: "nearest"});
+      }
     }
     if (body.classList.contains("read-page") === flow) return;
     // Opening background evidence is intentional. Follow the selected evidence
@@ -93,24 +152,45 @@ if (globalThis.ResizeObserver) {
     }
     keepReadingPosition(() => body.classList.toggle("read-page", flow));
   }
+  // A chart may jump straight to a specific section before the observer runs.
+  shell.fitReadingArea = fitReadingArea;
   // Changing the scroll area can resize the background itself. Coalesce
   // changes outside observer delivery, including while a tab is in the background.
-  let pendingFit = null;
+  let pendingFit = null, resizing = false, anchor = null, capture = null;
+  const remember = () => {
+    clearTimeout(capture);
+    capture = null;
+    if (!resizing) anchor = readingAnchor();
+  };
   const scheduleFit = () => {
     if (pendingFit !== null) return;
-    pendingFit = setTimeout(() => {pendingFit = null; fitReadingArea();}, 0);
+    pendingFit = setTimeout(() => {
+      pendingFit = null;
+      fitReadingArea();
+      if (resizing) restoreReadingAnchor(anchor);
+      resizing = false;
+      remember();
+    }, 0);
   };
+  for (const area of [document, $("timeline-panel")]) {
+    area.addEventListener("scrollend", remember);
+    // Older browsers don't fire scrollend. Avoid measuring on every frame.
+    area.addEventListener("scroll", () => {capture ??= setTimeout(remember, 60);}, {passive: true});
+  }
   const readingArea = new ResizeObserver(scheduleFit);
-  for (const block of [...blocks, $("hc-modes")]) readingArea.observe(block);
-  window.addEventListener("resize", scheduleFit);
+  for (const block of [...blocks, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
+  const headingText = new MutationObserver(scheduleFit);
+  for (const id of ["patient-name", "patient-id", "detail-title", "detail-position"]) {
+    headingText.observe($(id), {childList: true});
+  }
+  window.addEventListener("resize", () => {resizing = true; scheduleFit();});
 }
-function clearSearchError() {
-  const input = $("message-search");
+function clearSearchError(input = $("message-search")) {
   if (input.getAttribute("aria-invalid") === "true") {
     input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");
   }
 }
-$("message-search").oninput = clearSearchError;
+for (const input of [$("message-search"), $("patient-search")]) input.oninput = () => clearSearchError(input);
 $("message-form").onsubmit = event => {
   event.preventDefault();
   state.query = $("message-search").value.trim();
@@ -123,8 +203,7 @@ $("clear-search").onclick = () => {
   (compactHeader?.matches ? $("toggle-search") : $("message-search")).focus();
   closeDetail(); loadMain();
 };
-$("older").onclick = () => loadTimeline(true);
-$("jump-latest").onclick = () => focusTimelinePost($("timeline").lastElementChild);
+$("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
 $("refresh").onclick = () => location.reload();
 function applyPatientFilters() {

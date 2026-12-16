@@ -1,7 +1,6 @@
 """Acknowledge exact exhausted OCR alerts without adopting text or clearing source gaps."""
 from __future__ import annotations
 
-import argparse
 from contextlib import closing
 import json
 import os
@@ -14,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _mcs_path  # noqa: E402,F401
 
 import attachment_ocr_ack as ack  # noqa: E402
+from cli_args import JapaneseArgumentParser, operator_hint
+from notification_plan_cli import add_plan_arguments, rejection_hint, unverified_hint
 from local_backup import operation_backup  # noqa: E402
 from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from mcs_util import strict_json, valid_text  # noqa: E402
@@ -233,26 +234,43 @@ def list_failures(root, after_attachment_id=0):
             db.rollback()
 
 
-class _Parser(argparse.ArgumentParser):
-    def error(self, message):
-        super().error('ocr_ack_arguments_invalid')
+class _Parser(JapaneseArgumentParser):
+    error_title = '入力内容を確認してください（ocr_ack_arguments_invalid）。'
+
+
+def _hint(action, result):
+    if action == 'list':
+        parts = ["件数はこのページの分です。"]
+        if result.get('unverified_count'):
+            parts.append("照合できない記録があります。受付の対象には含めていません。")
+        if result.get('pending_failed_count'):
+            parts.append("pending_failed_count はOCRが失敗または利用できない添付の件数です。受付済みのものも含みます。")
+        if result.get('next_after_attachment_id') is not None:
+            parts.append("続きは list に --after-attachment-id を付け、next_after_attachment_id の数値を指定します。")
+        if result.get('unacknowledged_count'):
+            parts.append("plan には unacknowledged_exhausted のIDを指定します。")
+        operator_hint("".join(parts))
+    elif action == 'plan':
+        operator_hint("計画を作成しました。まだ受付は行っていません。対象を確認し、計画は非公開のファイルに保存してください。")
+    else:
+        text = "警報の受付記録を確認しました。OCRは失敗、本文は未回収のままです。"
+        if result.get('receipt_state') == 'pending':
+            text += "控えの保存完了は確認できません。保存先を確認し、同じ操作ID・計画・操作者・理由を使ってください。"
+        operator_hint(text)
 
 
 def main(argv=None):
-    parser = _Parser(description=__doc__)
-    parser.add_argument('--root', type=Path, required=True)
+    parser = _Parser(description="OCRの失敗警報を確認し、運用上の受付を記録します。本文の回収や原本の確認を示す操作ではありません。")
+    parser.add_argument('--root', type=Path, required=True, help="導入先のMCSフォルダ")
     sub = parser.add_subparsers(dest='action', required=True)
-    listing = sub.add_parser('list')
-    listing.add_argument('--after-attachment-id', type=int, default=0)
-    plan = sub.add_parser('plan')
-    plan.add_argument('--artifact-id', type=int, action='append', required=True)
-    apply_parser = sub.add_parser('apply')
-    apply_parser.add_argument('--plan', type=Path, required=True)
-    apply_parser.add_argument('--command-id', required=True)
-    apply_parser.add_argument('--actor', required=True)
-    apply_parser.add_argument('--reason', required=True)
-    apply_parser.add_argument('--confirm-human', action='store_true')
-    apply_parser.add_argument('--wait-seconds', type=int, default=0)
+    listing = sub.add_parser('list', help="受付できる記録のIDと件数を表示（変更なし）")
+    listing.add_argument('--after-attachment-id', type=int, default=0, help="前のページの next_after_attachment_id の数値")
+    plan = sub.add_parser('plan', help="対象を照合し、計画のJSONを表示（変更なし）")
+    plan.add_argument('--artifact-id', type=int, action='append', required=True,
+                      help="list の unacknowledged_exhausted にあるID。繰り返して最大20件")
+    apply_parser = sub.add_parser('apply', help="確認した計画の受付を記録",
+                                  description="警報を受付済みにします。OCRの失敗と本文の欠落は残ります。")
+    add_plan_arguments(apply_parser)
     args = parser.parse_args(argv)
     from mcs_runtime import sqlite_wal_safe
     try:
@@ -275,7 +293,8 @@ def main(argv=None):
                                                     'ocr_outcome', 'source_coverage')}
             result.update(ocr_outcome='failed', source_coverage='unrecovered')
             result['acknowledged'] = len(receipt['targets'])
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
+        _hint(args.action, result)
         return 0
     except ValueError as error:
         allowed = {'command_id_conflict', 'bad_wait_seconds', 'unsafe_data_path', 'stale_plan',
@@ -286,11 +305,17 @@ def main(argv=None):
             'ocr_ack_already_acknowledged', 'ocr_ack_receipt_unverified', 'ocr_ack_restore_conflict',
             'ocr_ack_state_changed', 'backup_disk_low'}
         code = error.args[0] if len(error.args) == 1 and type(error.args[0]) is str else None
-        print(json.dumps({'outcome': 'rejected', 'error': code if code in allowed else 'ocr_ack_invalid'}))
+        code = code if code in allowed else 'ocr_ack_invalid'
+        print(json.dumps({'outcome': 'rejected', 'error': code}), flush=True)
+        rejection_hint(code)
         return 2
     except (OSError, sqlite3.Error, RecursionError):
         # A commit may already exist: the same UUID must be inspected/replayed.
-        print(json.dumps({'outcome': 'unknown', 'error': 'ocr_ack_operation_unverified'}))
+        print(json.dumps({'outcome': 'unknown', 'error': 'ocr_ack_operation_unverified'}), flush=True)
+        if args.action == 'apply':
+            unverified_hint()
+        else:
+            operator_hint("状態を確認できません。導入先と警報の記録を確認してください。")
         return 3
 
 

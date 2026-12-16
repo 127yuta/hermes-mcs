@@ -1301,6 +1301,16 @@ def _discard(tmp_path, request_id, command_id=None):
         return mcs_requests.apply_command(ledger, req)
 
 
+@pytest.mark.parametrize('code', ['slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict'])
+def test_setup_hold_guidance_requires_matching_record_and_explicit_reason(code, capsys):
+    assert setup.report_problem(ValueError(code)) == 1
+    text = capsys.readouterr().out
+    assert text.index('同名のチャンネル') < text.index('data/slack-channel-setup.json') < text.index('--discard-hold')
+    assert "記録は削除しません" in text
+    command, = (line.strip() for line in text.splitlines() if line.strip().startswith("mcs setup "))
+    assert command == "mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human --reason ''"
+
+
 def test_human_confirmed_discard_sets_the_unknown_intent_aside(tmp_path):
     """IA-033: the held record moves aside under a receipt; nothing is deleted."""
     state = _held(tmp_path)

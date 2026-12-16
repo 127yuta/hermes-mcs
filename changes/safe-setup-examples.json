@@ -1,0 +1,23 @@
+{
+  "category": "fixed",
+  "title": "端末登録と配布の案内で置き換える値を明示",
+  "summary": "職員ID、Slackの保留記録、CSDCの保存先の例が、端末で入出力の指定と解釈されるのを防ぎます。CSDCで監視登録を保留・中止した場合は受領の送信例を表示しません。",
+  "upgrade": "追加の設定は不要です。例の STAFF_ID と REQUEST_ID は実際のIDに、STATE_ROOT は配布の取り込み時と同じ保存先の絶対パスに置き換えてください。",
+  "details": [
+    "同じ職員が端末を追加するときは、本人の職員IDを指定し、ブラウザごとに発行したリンクを使います。個人用画面の手順は変わりません。",
+    "Slackのチャンネル作成結果が分からないときは、同名のチャンネルを確かめてから、退避する記録のIDと理由を指定するよう案内します。",
+    "CSDCでは受領の確認状況、試行記録の有無、拒否の記録に応じて案内を分けます。自動更新用の設定も、照会が時間切れになった場合は同じ用途で照合します。",
+    "登録・送信・退避の条件や承認手順、通知先、既定値は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/setup/account_setup.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/ops/setup/slack_channel_setup.py",
+    "mcs/ops/sdc/sdc_provision_cli.py",
+    "mcs/ops/sdc/sdc_cli.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/guides/INSTALLATION.md",
+    "docs/guides/UPGRADE_AGENT.md",
+    "docs/guides/SDC_SELF_MONITORING.md"
+  ]
+}

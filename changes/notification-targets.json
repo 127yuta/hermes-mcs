@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "同じタブで通知を開いたときに患者と投稿を照合",
+  "summary": "別の通知を開くと、前の患者の表示を消して、通知が指す患者と投稿を確認します。指定が重複したリンクや、指定と異なる投稿が返ったときは本文を開きません。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "入力を続けるときは移動前の確認で「戻る」を選べます。現在の表示範囲に含まれない投稿は開きません。",
+    "投稿の詳細、元の投稿、返信の背景情報、確認前の本文に同じ照合を使います。後から届いた古い通知の結果で、今の患者を切り替えません。",
+    "通知リンクの形式、通知を付ける条件、既定値、閲覧権限、既読や確認を記録する条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/today.js",
+    "tests/views/local_chat_dom_checks.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

@@ -83,6 +83,12 @@ def print_guidance(text: str) -> None:
     print(terminal_text(text))
 
 
+def operator_hint(text: str) -> None:
+    """Keep instructions next to JSON for interactive users, outside machine output."""
+    if sys.stderr.isatty() and sys.stdout.isatty():
+        print(terminal_text(text), file=sys.stderr, flush=True)
+
+
 def _fold_lines(output):
     # argparse still measures the usage synopsis and option labels itself.
     width = _columns()

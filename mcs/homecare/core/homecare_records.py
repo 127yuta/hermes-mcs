@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import re
 import time
 
-from mcs_util import search_fold
+from mcs_util import patient_name_key
 from homecare_store import Conflict, audit, transaction
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -344,15 +344,6 @@ def _unique_login(db, row, record_id):
 def staff_list(db):
     return [{**dict(row), "qualifications": qualifications(db, row["staff_id"])}
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
-
-
-# A search or a link suggestion accepts either Japanese syllabary. A link still needs a person to confirm.
-_KATAKANA = {code: code + 0x60 for code in range(0x3041, 0x3097)}
-
-
-def patient_name_key(text):
-    folded = search_fold(text)
-    return None if folded is None else folded.translate(_KATAKANA)
 
 
 def matches_patient(row, terms, *, project_id=None):

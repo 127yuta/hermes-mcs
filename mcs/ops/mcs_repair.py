@@ -1,7 +1,6 @@
 """Plan read-only repair observations and append private operator audit metadata."""
 from __future__ import annotations
 
-import argparse
 import fcntl
 import json
 import os
@@ -20,6 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 
 import upgrade_scope
+import repair_cli
+from cli_args import operator_hint
 from ledger import LedgerReader
 from ledger_jobs import JOB_REASON_CODES
 from ledger_audit import AuditReport, audit_db
@@ -61,13 +62,6 @@ class RepairPlan(TypedDict):
     warnings: list[str]
     upgrade_scope: NotRequired[dict]
     plan_digest: str
-
-
-class RepairParser(argparse.ArgumentParser):
-    """Keep invalid CLI input out of error reports."""
-
-    def error(self, message):
-        super().error("repair_arguments_invalid")
 
 
 class PublishedOutputError(OSError):
@@ -592,40 +586,7 @@ def finalize(value: RepairPlan, snapshot: str | Path, current_snapshot: str | Pa
 
 def main(argv: list[str] | None = None) -> int:
     """Provide explicit-path plan, record and finalize commands without config discovery."""
-    parser = RepairParser(description=__doc__)
-    subs = parser.add_subparsers(dest="command", required=True)
-    p = subs.add_parser("plan")
-    p.add_argument("--snapshot", required=True)
-    p.add_argument("--nonce")
-    p.add_argument("--scope-config")
-    p.add_argument("--max-steps", type=int, default=10_000_000)
-    p.add_argument("--out")
-    p = subs.add_parser("attachments")
-    p.add_argument("--snapshot", required=True)
-    p.add_argument("--attachment-root", required=True)
-    p.add_argument("--limit", type=int, default=1000)
-    p.add_argument("--max-seconds", type=float, default=30.0)
-    p.add_argument("--after-id", type=int, default=0)
-    p.add_argument("--out")
-    for name in ("record", "finalize"):
-        p = subs.add_parser(name)
-        for field in ("plan", "snapshot", "current-snapshot", "log", "nonce", "plan-digest"):
-            p.add_argument("--" + field, required=True)
-        p.add_argument("--scope-config")
-        p.add_argument("--backup-db", required=True)
-        p.add_argument("--backup-sha256", required=True)
-        if name == "record":
-            p.add_argument("--stage", choices=STAGES, required=True)
-            p.add_argument("--status", choices=("observed", "skipped", "blocked"), required=True)
-            p.add_argument("--confirm-human", action="store_true")
-            p.add_argument("--reason", choices=REASONS, required=True)
-            p.add_argument("--operator-sha256", required=True)
-            p.add_argument("--code-version", required=True)
-            p.add_argument("--errors", type=int, default=0)
-            p.add_argument("--receipt-sha256")
-        else:
-            p.add_argument("--out")
-    args = vars(parser.parse_args(argv))
+    args = vars(repair_cli.build_parser(STAGES, REASONS).parse_args(argv))
     command = args.pop("command")
     out = args.pop("out", None)
     try:
@@ -638,25 +599,24 @@ def main(argv: list[str] | None = None) -> int:
             from attachment_audit import audit
             # ids and the cursor go only to the private owner-only output
             result, private = audit(**args)
-            if out:
-                save_new(out, private)
-            print(json.dumps(result, sort_keys=True, allow_nan=False))
-            return 0
         else:
             plan_path = args.pop("plan")
             value = _read_json(plan_path)
             result = record(value, **args) if command == "record" else finalize(value, **args)
         if out:
-            save_new(out, result)
+            save_new(out, private if command == "attachments" else result)
         print(json.dumps(result, sort_keys=True, allow_nan=False))
-        return 0
     except PublishedOutputError:
         print(json.dumps({"ok": False, "error": "repair_output_sync_unconfirmed", "written": True}))
+        operator_hint("書き込み後の同期を確認できません。繰り返す前に、保存先のファイルや記録を確認してください。")
         return 1
-    except (OSError, ValueError, TypeError, KeyError, sqlite3.DatabaseError, RecursionError):
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.DatabaseError, RecursionError) as error:
         # Input, DB and filesystem error strings can contain private data.
         print(json.dumps({"ok": False, "error": "repair_input_or_evidence_refused"}))
+        operator_hint(repair_cli.refusal_hint(error))
         return 1
+    operator_hint(repair_cli.result_hint(command, result, out))
+    return 0
 
 
 if __name__ == "__main__":

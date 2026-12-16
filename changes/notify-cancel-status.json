@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "通知の取消と控えの保存状況を分けて確認",
+  "summary": "取消や運用警報の取り下げがDBに記録された後で退避が止まっても、拒否とは表示しません。控えの保存待ちと操作結果を確認できない場合を区別し、同じ操作IDで確認する方法を案内します。",
+  "upgrade": "追加設定は不要です。通知の取消で終了コード2を受け取った場合は、結果と控えの保存状況を確認してから再開してください。",
+  "details": [
+    "通知の取消はDBへ記録済みで退避未確認なら outcome=applied、receipt_state=pending を返します。結果が不明なら outcome=unknown を返し、いずれも終了コード2で停止します。通常の成功結果と保存済みの計画の形式は変わりません。",
+    "同じ操作で退避を再開するときは受領記録と対象を照合します。内容が食い違う記録からは再開しません。キーの重複などで計画を一意に読めない場合も操作を止めます。",
+    "引数のエラーに入力値を表示しません。OCR警報の一覧では、次ページの番号と受付対象のIDを区別し、受付後も本文未回収であることを示します。",
+    "送信先、配送の停止確認、承認、原本の取得・既読化やOCRの再試行条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/ops/notification_cancel.py",
+    "mcs/ops/ocr_failure_ack.py",
+    "mcs/ops/commands/notification_plan_cli.py",
+    "mcs/ops/commands/cli_args.py",
+    "mcs/ops/commands/job_cli.py",
+    "docs/guides/NOTIFICATION_RECOVERY.md"
+  ]
+}

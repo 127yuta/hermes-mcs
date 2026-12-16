@@ -88,6 +88,21 @@ def analysis_incomplete(ev) -> bool:
     return bool(inference) and not inference.get("complete")
 
 
+def _analysis_line(sources) -> str:
+    """Omit measured zeros, never interpret an absent or malformed count as zero."""
+    labels = (("pending", "未解析"), ("held", "保留"), ("failed", "解析失敗"), ("incomplete", "本文不完全"))
+    counts, missing = [], []
+    for key, label in labels:
+        value = sources.get(key) if isinstance(sources, dict) else None
+        if type(value) is not int or value < 0:
+            missing.append(label)
+        elif value:
+            counts.append(f"{label} {value}件")
+    if missing:
+        counts.append("件数未確認" if len(missing) == len(labels) else "・".join(missing) + "の件数は未確認")
+    return "解析未完了（背景情報）" + ("　" + " / ".join(counts) if counts else "")
+
+
 def context_status_lines(db, project_id, ev, *, now=None, history=True) -> list[str]:
     """How complete a patient-context reading is: reflection time, history acquisition (``history``),
     analysis and source coverage — the status lines every patient-context view ends with."""
@@ -99,9 +114,7 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True) -> list[
         status.append(_coverage_line(db, project_id))
     inference = ev["coverage"].get("inference") or {}
     if analysis_incomplete(ev):
-        sources = inference.get("sources") or {}
-        status.append(f"解析未完了（患者の背景情報）　未解析 {sources.get('pending', 0)}件 / 保留 {sources.get('held', 0)}件 / "
-                      f"解析失敗 {sources.get('failed', 0)}件 / 本文不完全 {sources.get('incomplete', 0)}件")
+        status.append(_analysis_line(inference.get("sources")))
         # every coverage state has wording; an unrecognised one is shown as unknown, never dropped
         status.append(patient_context_status.status_text(inference.get("status")))
         gap = (inference.get("dependencies") or {}).get("coverage")

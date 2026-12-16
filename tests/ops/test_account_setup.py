@@ -198,7 +198,10 @@ def test_interrupted_staff_id_prompt_issues_nothing(tmp_path, interrupt):
     cfg = {"remote_access": {"tailnet_host": HOST}}
     result, lines = _run(_args(account_mode="local-staff"), cfg, tmp_path, events, ["", interrupt])
     assert result == 0 and _actions(events) == ["remote-url"]
-    assert "remote-enroll --staff-id" in "".join(lines)
+    guide = "\n".join(lines)
+    assert "mcs setup remote-enroll --staff-id STAFF_ID" in guide
+    assert "端末・ブラウザごと" in guide and "30分以内に1回" in guide
+    assert "<職員ID>" not in guide
 
 def test_incomplete_mcs_confirmation_is_not_hidden_by_a_successful_staff_step(tmp_path):
     _ledger(tmp_path)

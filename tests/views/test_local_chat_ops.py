@@ -71,7 +71,13 @@ def call(server, method, path, body=None, cookie=None, login="nurse@example.inva
     host = "127.0.0.1:8765" if capability else TAILNET
     rows = [("Host", host), ("Origin", f"http://{host}" if capability else "https://" + TAILNET),
             ("Sec-Fetch-Site", "same-origin"),
-            ("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("X-MCS-CSRF", "synthetic-csrf")]
+            ("Content-Type", "application/json"), ("Content-Length", str(len(data)))]
+    if capability:
+        rows.append(("X-MCS-CSRF", server.csrf))
+    elif method == "POST" and cookie:
+        code, raw = call(server, "GET", "/api/session", cookie=cookie, login=login)
+        if code == 200 and (csrf := json.loads(raw).get("csrf")):
+            rows.append(("X-MCS-CSRF", csrf))
     if cookie is not None:
         rows.append(("Cookie", f"{hc.SESSION_COOKIE}={cookie}"))
     for name, value in rows + ([(IDENT, login)] if login else []):

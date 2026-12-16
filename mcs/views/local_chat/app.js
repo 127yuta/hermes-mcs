@@ -1,6 +1,6 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: "", project: null, lastProject: null, sections: [["", "タイムライン"]], cursor: null, query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
 const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "対象未確認"};
 const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
@@ -33,9 +33,7 @@ const shell = {
   },
   main(...nodes) {
     shell.placePatients();
-    // A screen that takes the main area ends any timeline load still on its way.
-    ++state.mainRequest;
-    for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;
+    clearTimeline();
     $("panel-view").hidden = false; $("panel-view").replaceChildren(...nodes);
     shell.openList(false);
   },
@@ -63,9 +61,9 @@ listSheet?.addEventListener?.("change", () => {
   } else if ($("sidebar").contains(document.activeElement)) $("patients-toggle").focus();
 });
 // The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.
-function scroller() {
-  const panel = $("timeline-panel"), style = globalThis.getComputedStyle?.(panel);
-  return !style || /auto|scroll/.test(style.overflowY) ? panel : document.scrollingElement || document.documentElement;
+function scroller(panel = $("timeline-panel"), page = document.scrollingElement || document.documentElement) {
+  const style = globalThis.getComputedStyle?.(panel);
+  return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
 async function api(kind, values = {}) {
   const params = new URLSearchParams();
@@ -85,6 +83,9 @@ async function api(kind, values = {}) {
   return data;
 }
 const errorTexts = {
+  snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
+  access_log_unavailable: "閲覧記録を保存できません。管理者に連絡してください。",
+  screen_changed: "画面の接続情報を確認できませんでした。接続を確かめて「更新」を押してください。",
   cursor_scope_or_generation_changed: "スナップショットが更新されました。「更新」で読み直してください。",
   bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
@@ -245,13 +246,26 @@ function replyBadge(replies) {
   for (const badge of badges) badge.title = title;
   return badges;
 }
-function patientList() {
-  let selected = null;
-  $("patients").replaceChildren();
+function clearPatientSearch(reload) {
+  const reset = el("button", "検索を解除", "text-button", {type: "button"});
+  reset.onclick = () => {
+    const search = $("patient-search");
+    search.value = ""; search.focus();
+    return reload();
+  };
+  return reset;
+}
+function patientList(added = null, follow = false) {
+  const list = $("patients");
+  let first, selected;
   // A remembered patient that is not on the loaded pages still shows, first, so the selection is visible.
   const open = state.openPatient, {q, filter, station} = state.patientPage;
   const pin = open && state.project === open.project_id && !q && !filter && !station && !state.patients.some(row => row.project_id === state.project);
-  const rows = pin ? [open, ...state.patients] : state.patients;
+  // Append a page in place. Rebuilding the earlier rows loses keyboard focus
+  // and returns the list to the patient currently open in the main panel.
+  if (!added) list.replaceChildren();
+  else if (!pin && list.firstElementChild?.dataset.pinned) list.firstElementChild.remove();
+  const rows = added || (pin ? [open, ...state.patients] : state.patients);
   for (const patient of rows) {
     const button = el("button", null, "patient" + (patient.project_id === state.project ? " selected" : ""));
     button.setAttribute("aria-current", patient.project_id === state.project ? "page" : "false");
@@ -270,17 +284,30 @@ function patientList() {
       else selectPatient(patient);
       $("patient-name").focus({preventScroll: true});
     };
-    $("patients").append(button);
+    if (pin && patient === open) button.dataset.pinned = "1";
+    list.append(button);
+    first ||= button;
     if (patient.project_id === state.project) selected = button;
   }
-  // The list is ordered by latest activity, so the open patient may move: keep its row in view.
-  selected?.scrollIntoView({block: "nearest"});
   if (state.patientListError) {
-    const note = el("p", state.patientListError, "state-note"); note.setAttribute("role", "status");
-    $("patients").append(note);
-  } else if (!rows.length) $("patients").append(el("p", "該当する患者はいません", "empty"));
+    const {error, retry} = state.patientListError;
+    list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
+  } else if (!list.children.length) {
+    const empty = el("div", null, "empty");
+    empty.append(el("p", q ? "該当する患者はいません。氏名の一部かMCS IDの全桁で検索してください。" : "該当する患者はいません。"));
+    if (q) empty.append(clearPatientSearch(loadPatients));
+    list.append(empty);
+  }
   $("patient-count").textContent = state.patientListError ? "" : `${state.patients.length}${state.patientPage.cursor ? "+" : ""}`;
   $("more-patients").hidden = !state.patientPage.cursor;
+  if (!added) {
+    if (selected) selected.scrollIntoView({block: "nearest"});
+    else list.scrollTop = 0;
+  } else if (follow) {
+    const target = first || (state.patientPage.cursor ? $("more-patients") : list.lastElementChild);
+    target?.focus({preventScroll: true});
+    target?.scrollIntoView({block: "start", inline: "nearest"});
+  }
 }
 // The open patient survives 「更新」 (a page reload) through the address hash, not browser storage.
 function hashParams() {return new URLSearchParams((printReturn?.hash ?? globalThis.location?.hash ?? "").replace(/^#/, ""));}
@@ -293,10 +320,11 @@ function writeHashParams(params) {
   } else if (globalThis.location) globalThis.location.hash = hash;
 }
 function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
-function rememberedId() {
-  const value = hashParams().get("project"), id = Number(value);
-  return /^\d+$/.test(value || "") && Number.isSafeInteger(id) && id > 0 ? id : null;
+function linkedId(params, key) {
+  const values = params.getAll(key), id = Number(values[0]);
+  return values.length === 1 && /^\d+$/.test(values[0]) && Number.isSafeInteger(id) && id > 0 ? id : null;
 }
+function rememberedId() {return linkedId(hashParams(), "project");}
 function scopeParams(values = {}) {
   if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
     values.scope = hc.scope;
@@ -320,20 +348,33 @@ async function rememberedPatient(id = rememberedId(), current = () => true) {
   } while (cursor);
   return null;
 }
+// Drop both the visible posts and the action that holds the previous cursor.
+function clearTimeline() {
+  ++state.mainRequest;
+  for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;
+  const timeline = $("timeline"), older = $("older");
+  older.onclick = null;
+  older.removeAttribute("aria-disabled");
+  timeline.removeAttribute("aria-busy");
+  timeline.classList.remove("timeline-embed");
+  timeline.replaceChildren();
+  $("timeline-status").replaceChildren();
+}
 function patientUnavailable(title, message, project = null) {
-  ++state.mainRequest; ++state.contextRequest;
+  clearTimeline(); ++state.contextRequest;
   shell.heading(title, project == null ? "" : `ID ${project}`);
-  $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
-  $("timeline").replaceChildren(); $("panel-view").replaceChildren();
+  $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
   $("panel-view").hidden = true;
   $("timeline-status").textContent = message;
   $("timeline-status").hidden = false;
 }
-async function loadPatients(more = false, {project = null, autoSelect = true} = {}) {
+async function loadPatients(more = false, {project = null, selection = "single"} = {}) {
+  const fromSheet = document.body.classList.contains("list-open");
+  const list = $("patients"), next = $("more-patients"), notice = $("directory-count");
   if (!more) {
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
-    $("more-patients").hidden = true;
-  } else if (!state.patientPage.cursor) return;
+    next.hidden = true;
+  } else if (!state.patientPage.cursor || next.disabled) return;
   const nFilters = [state.patientPage.filter, state.patientPage.station, state.patientPage.sort !== "activity"].filter(Boolean).length;
   $("filter-state").textContent = nFilters ? String(nFilters) : "";
   $("reset-filters").disabled = !nFilters;
@@ -343,21 +384,54 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
   const params = {...state.patientPage};
   if (!params.filter) delete params.filter;
   if (!params.station) delete params.station;
+  list.setAttribute("aria-busy", "true");
+  const previous = !more && list.querySelector(".patient");
+  notice.textContent = previous ? "検索中…　前の一覧を表示しています。" : "";
+  if (!more && !previous) {
+    list.replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
+    $("patient-count").textContent = "";
+  }
+  next.textContent = more ? "読み込み中…" : "患者をさらに表示";
+  next.disabled = more;
+  const top = list.scrollTop;
+  const follow = () => Math.abs(list.scrollTop - top) < 2 && !readerMoved(next);
+  let rows;
   try {
-    const data = await api("patients", scopeParams(params));
+    const page = await api("patients", scopeParams(params));
     if (!current()) return;
-    state.patientListError = "";
-    const rows = data.items.filter(row => scopeAllowsProject(row.project_id));
+    if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
+    rows = page.items.filter(row => scopeAllowsProject(row.project_id));
+    state.patientListError = null;
     state.patients = more ? state.patients.concat(rows) : rows;
-    state.patientPage.cursor = data.next_cursor;
+    state.patientPage.cursor = page.next_cursor;
   } catch (error) {
     if (!current()) return;
-    if (more) {fail(error); return;}
+    if (more) {
+      next.disabled = false;
+      next.textContent = "取得失敗　もう一度読み込む";
+      notice.textContent = error.message || "一覧の続きを取得できませんでした。";
+      if (follow()) next.focus();
+      return;
+    }
+    // Retry the original navigation. In particular, an invalid link must
+    // never open an unrelated patient just because the list is available.
     state.patients = [];
-    state.patientListError = "患者一覧を取得できませんでした。" + (error.message || "");
-    // A failed page does not say whether a particular linked record is available.
+    state.patientListError = {error, retry: () => {
+      $("patient-search").focus();
+      return loadPatients(false, {project, selection});
+    }};
+  } finally {
+    if (current()) {
+      list.removeAttribute("aria-busy");
+      if (!more) notice.textContent = "";
+    }
   }
-  if (!state.project && !more && project != null) {
+  if (more) {
+    next.textContent = "患者をさらに表示";
+    next.disabled = false;
+    return patientList(rows, follow());
+  }
+  if (!state.project && project != null) {
     try {
       const patient = await rememberedPatient(project, () => current() && !state.project);
       if (!current() || state.project) return;
@@ -368,10 +442,20 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
       patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
       fail(error);
     }
-  } else if (!state.project && !more && autoSelect) {
-    if (state.patients.length) return selectPatient(state.patients[0]);
+  } else if (!state.project && selection !== "none") {
+    // Only the unfiltered, standalone reader starts on the first patient.
+    // A page containing one result may still have more matches.
     const filtered = params.q || params.filter || params.station;
-    patientUnavailable("患者タイムライン", state.patientListError || (filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。"));
+    const single = params.q && rows?.length === 1 && !state.patientPage.cursor;
+    const first = selection === "first" && !filtered && rows?.length;
+    const stillSearching = params.q === $("patient-search").value.trim() &&
+      (!fromSheet || document.body.classList.contains("list-open"));
+    if (stillSearching && (single || first)) return selectPatient(rows[0]);
+    if (!$("panel-view").querySelector(".board-panel")) {
+      const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
+      const empty = filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。";
+      patientUnavailable("患者タイムライン", issue || (rows?.length ? "一覧で氏名とMCS IDを確認し、患者を選んでください。" : empty));
+    }
   }
   patientList();
 }
@@ -422,9 +506,7 @@ function selectPatient(patient) {
     actions.push(requestsButton);
   }
   shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, `MCS ID ${patient.project_id}`);
-  const hash = hashParams();
-  hash.set("project", String(patient.project_id));
-  writeHashParams(hash);
+  writeScreenHash({project: patient.project_id});
   state.panelPage = 0; closeDetail(); patientList(); loadPatientContext(patient.project_id); loadSideStatus(); loadCounts(); loadMain();
   state.onSelect?.(patient.project_id);
 }
@@ -456,13 +538,18 @@ const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
 function patientHeadingHeight() {
-  const bar = $("view-bar");
+  const bar = $("view-bar"), sub = $("page-sub");
+  if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   return $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+}
+function readingEdge(scroll) {
+  if (scroll !== $("timeline-panel")) return patientHeadingHeight();
+  // In the wide register the table of contents stays above the current item.
+  return scroll.getBoundingClientRect().top + (parseFloat(getComputedStyle(scroll).scrollPaddingTop) || 0);
 }
 function postStart(panel, article) {
   if (!article?.getBoundingClientRect) return null;
-  const edge = panel === $("timeline-panel") ? panel.getBoundingClientRect().top : patientHeadingHeight();
-  return article.getBoundingClientRect().top - edge;
+  return article.getBoundingClientRect().top - readingEdge(panel);
 }
 function showLatestPost() {
   const panel = scroller();
@@ -472,14 +559,57 @@ function showLatestPost() {
   const start = postStart(panel, $("timeline").lastElementChild);
   if (start != null && start < 0) panel.scrollTop += start;
 }
+function atLatestPost(panel, start) {
+  return Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
+}
+// By the time resize fires the browser has already wrapped the text to its new
+// width. Remember the visible item, not the number of pixels from the page top.
+function readingAnchor() {
+  const timeline = $("timeline"), panel = $("timeline-panel"), scroll = scroller();
+  if (scroll.scrollTop < 1 || !document.elementFromPoint) return null;
+  const last = !timeline.hidden && timeline.lastElementChild;
+  const content = last ? timeline : panel.querySelector(".hc-register");
+  if (!content) return null;
+  const top = readingEdge(scroll), bounds = content.getBoundingClientRect();
+  const latest = last && atLatestPost(scroll, postStart(scroll, last));
+  const itemAt = y => document.elementFromPoint(bounds.left + bounds.width / 2, y)?.closest(".post, .ledger-section");
+  const item = latest ? last : itemAt(top + 8) || itemAt(top + 44);
+  if (!item || !content.contains(item)) return null;
+  const rect = item.getBoundingClientRect(), offset = rect.top - top;
+  // Preserve progress within long posts. A gap above an item stays in pixels.
+  const fraction = offset < 0 && rect.height ? offset / rect.height : 0;
+  return {item, request: state.mainRequest, latest, offset, fraction};
+}
+function restoreReadingAnchor(anchor) {
+  if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+  const focus = document.activeElement;
+  if (focus?.matches("input, select, textarea, [contenteditable]")) {
+    if ($("timeline-panel").contains(focus)) focus.scrollIntoView({block: "nearest", inline: "nearest"});
+    return;
+  }
+  if (!anchor || anchor.request !== state.mainRequest) return;
+  const {item, latest, offset, fraction} = anchor;
+  if (!item.isConnected || !item.getClientRects().length) return;
+  if (latest) showLatestPost();
+  else {
+    const area = scroller(), next = item.getBoundingClientRect();
+    area.scrollTop += next.top - readingEdge(area) - (fraction ? fraction * next.height : offset);
+  }
+  // If tabs no longer fit above the text, keep keyboard navigation at the
+  // visible article or section instead of leaving focus offscreen.
+  if (focus?.closest(".patient-tabs") && focus.getBoundingClientRect().bottom <= 0) {
+    item.tabIndex = -1;
+    item.focus({preventScroll: true});
+  }
+}
 // The counts and background can arrive independently. Preserve the reader's
 // position even when the page and the timeline exchange scrolling duties.
 function keepReadingPosition(change) {
   const timeline = $("timeline");
-  const last = !state.panel && !state.query && !timeline.hidden && timeline.lastElementChild;
+  const last = !timeline.hidden && timeline.lastElementChild;
   if (!last?.getBoundingClientRect) return change();
   const panel = scroller(), start = postStart(panel, last);
-  const latest = Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
+  const latest = atLatestPost(panel, start);
   const reading = postStart(panel, timeline) <= 0;
   change();
   if (latest) showLatestPost();
@@ -557,19 +687,23 @@ async function loadPatientContext(project) {
     if (request !== state.contextRequest || project !== state.project) return;
     const groups = data.sections.filter(group => group.items.length);
     const preview = el("div", null, "context-preview"), details = el("details", null, "context-records"), sections = new Map();
-    if (!groups.length) preview.append(el("p", "表示できる患者コンテキストはまだ保存されていません。", "context-empty"));
     for (const group of groups.slice(0, 4)) {
       const entry = contextPreview(group);
       entry.onclick = () => openAt(sections.get(group), entry);
       preview.append(entry);
     }
     const total = groups.reduce((count, group) => count + group.items.length, 0);
-    const summary = el("summary", total ? `背景・根拠をすべて表示 · ${total}件` : "連携サマリーと取得状況を表示");
+    const status = (total ? "" : "分類別の記録はまだ保存されていません。 ") + contextState(data);
+    const label = total ? `背景・根拠をすべて表示 · ${total}件` : "取得状況を見る";
+    const summary = el("summary", null, null, el("span", status, "context-state"),
+      el("span", label, "context-more", icon("chevron")));
     details.append(summary);
     let opener = summary;
     function openAt(target, button) {
       details.open = true;
       opener = button;
+      // The pinned status can span several lines at larger text sizes.
+      details.style.setProperty("--context-summary-height", summary.offsetHeight + "px");
       target.scrollIntoView({block: "start"});
       target.focus({preventScroll: true});
     }
@@ -603,11 +737,8 @@ async function loadPatientContext(project) {
     const close = el("button", "背景を閉じる", "text-button");
     close.type = "button"; close.onclick = collapse;
     details.append(close);
-    const completeness = el("button", contextState(data), "context-completeness");
-    completeness.type = "button";
-    completeness.append(el("span", "取得状況を見る", "context-more"));
-    completeness.onclick = () => openAt(overview, completeness);
-    replacePatientInfo(panel, el("h2", "患者コンテキスト"), preview, details, completeness);
+    const content = groups.length ? [preview, details] : [details];
+    replacePatientInfo(panel, el("h2", "患者コンテキスト"), ...content);
   } catch (error) {
     if (request === state.contextRequest && project === state.project) replacePatientInfo(panel, el("h2", "患者コンテキスト"), readProblem("背景情報を取得できませんでした。", error, () => loadPatientContext(project)));
   }
@@ -651,12 +782,24 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed} = 
   // Never hide an unsummarized post or the reasons its text is missing.
   const original = summarized && row.body_text ?
     el("details", null, "post-original", el("summary", `原文（${Array.from(row.body_text).length}字）`), body) : null;
-  if (original) original.open = expandOriginal;
+  if (original) {
+    original.open = expandOriginal;
+    // Wait for the native disclosure to open. Only a direct activation should
+    // scroll here, since search and quoted items reveal a specific passage.
+    const reveal = () => {
+      if (original.isConnected && original.open) original.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    original.firstElementChild.onclick = () => {
+      if (!original.open) original.addEventListener("toggle", reveal, {once: true});
+    };
+  }
   if (summarized) content.append(postSummary(row, body, original));
-  content.append(original || body);
-  if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
-  // One footer row: the actions on the post, then its record states as chips (shown in the detail too).
+  // The closed original and reply actions can share a line. In a detail,
+  // keep the original above the urgency reasons and status chips.
   const footer = el("div", null, "post-footer");
+  if (original && !detailed) footer.append(original);
+  else content.append(original || body);
+  if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
   if (!detailed) {
     const button = el("button", `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`, "reply-link");
     button.type = "button";
@@ -827,7 +970,7 @@ function postSummary(row, body, original) {
         if (picked) picked.setAttribute("aria-pressed", "false");
         picked = wasOpen && picked === button ? null : button;
         if (picked) picked.setAttribute("aria-pressed", "true");
-        markBody(body, row.body_text, picked ? item.spans : []);
+        markBody(body, row.body_text, picked ? item.spans : [])?.scrollIntoView({block: "nearest"});
       };
       items.append(button);
     }
@@ -844,7 +987,26 @@ function markBody(node, text, spans) {
   let at = 0;
   for (const [start, end] of spans) {parts.push(text.slice(at, start), el("mark", text.slice(start, end), "source-mark")); at = end;}
   node.replaceChildren(...parts, text.slice(at));
-  node.querySelector("mark")?.scrollIntoView({block: "nearest"});
+  return node.querySelector("mark");
+}
+// Search offsets count Unicode code points, unlike the UTF-16 offsets used by
+// summary citations. Check against the displayed excerpt before pointing anywhere.
+function searchMark(node, hit) {
+  if (!node || !Array.isArray(hit?.source_span) || hit.source_span.length !== 2) return null;
+  const [start, end] = hit.source_span;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= end) return null;
+  const text = node.textContent, letters = Array.from(text);
+  if (end > letters.length) return null;
+  const quote = letters.slice(start, end).join("");
+  const shown = quote.replace(/[\s\u001c-\u001f]+/gu, " ").replaceAll("<", "＜").replaceAll(">", "＞");
+  if (shown !== hit.excerpt?.[1]) return null;
+  const offset = letters.slice(0, start).join("").length;
+  return markBody(node, text, [[offset, offset + quote.length]]);
+}
+function focusSearchTarget(target) {
+  target.tabIndex = -1;
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: "center"});
 }
 function postBody(row) {
   // A complete post with no text (a file-only post) has no body; only an incomplete one is 未取得.
@@ -871,68 +1033,158 @@ function physicianChip(viewed, detailed) {
   return chip(`医師 見ました 確認できません${detailed && reason ? `（${reason}）` : ""}`, "muted");
 }
 function chronological(rows) {return rows.slice().sort((a,b) => (a.posted_at_ts ?? -Infinity) - (b.posted_at_ts ?? -Infinity) || a.message_id - b.message_id);}
-function focusTimelinePost(article) {
+function focusPostStart(article) {
   if (!article) return;
   article.tabIndex = -1;
   article.focus({preventScroll: true});
   if (article === $("timeline").lastElementChild) showLatestPost();
-  else article.scrollIntoView({block: "nearest"});
+  else article.scrollIntoView({block: "start", inline: "nearest"});
 }
-async function loadTimeline(more = false) {
-  if (!state.project) return;
-  const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
-  const tools = $("timeline-tools"), older = $("older");
-  const moveFocus = more && document.activeElement === older;
-  $("error").hidden = true;
-  older.disabled = true;
-  status.hidden = more;
-  status.textContent = more ? "" : "投稿を読込中…";
-  if (!more) {
-    state.cursor = null;
-    timeline.replaceChildren();
-    tools.hidden = true;
-  }
-  try {
-    const data = await api("timeline", {project: state.project, cursor: more ? state.cursor : null});
-    if (request !== state.mainRequest) return;
-    const fragment = document.createDocumentFragment();
-    let lastDay = null, lastAdded;
-    for (const row of chronological(data.items)) {
-      const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
-      if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
-      lastAdded = post(row);
-      fragment.append(lastAdded);
+// Browsers may blur a disabled button, or leave the document body focused on a tap.
+function readerMoved(button) {
+  return (document.activeElement !== button && document.activeElement !== document.body) ||
+    globalThis.getSelection?.()?.isCollapsed === false;
+}
+// Additional pages in the same view have independent cursors. Follow the
+// newly appended rows only while the reader is still waiting at this button.
+function listContinuation({more, feedback, valid}, read, append, failure, following = null) {
+  const request = state.mainRequest, project = state.project;
+  const current = () => more.isConnected && (valid ? valid() : request === state.mainRequest && project === state.project);
+  bindReadButton(more, async label => {
+    feedback.replaceChildren();
+    more.scrollIntoView({block: "nearest", inline: "nearest"});
+    // A result above the sender list can move the scrollbar even when the
+    // button hasn't moved on screen. Follow the button only while it stays put.
+    // The summary list scrolls horizontally on narrow screens.
+    const area = scroller(), position = () => more.getBoundingClientRect?.() ?? {top: area.scrollTop, left: 0};
+    const start = position();
+    const update = render => {
+      if (!current()) return;
+      const now = position(), shift = Math.hypot(now.top - start.top, (now.left ?? 0) - (start.left ?? 0));
+      const waiting = area === scroller() && shift < 2 && !readerMoved(more);
+      // WebKit may leave a visible sender post below the viewport when a
+      // slower source page inserts rows above it. Measure any remaining shift.
+      const top = !waiting ? following?.getBoundingClientRect?.().top : null;
+      const hold = top != null && (following.contains(document.activeElement) || top <= readingEdge(area));
+      more.textContent = label;
+      const target = render();
+      if (hold) area.scrollTop += following.getBoundingClientRect().top - top;
+      if (!waiting) return;
+      // In a time-slot navigator the selected summary stays open alongside the list.
+      const stay = target === more || feedback.contains(target) || more.closest("nav")?.contains(target);
+      if ((target.tabIndex ?? -1) < 0) target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: stay ? "nearest" : "start", inline: "nearest"});
+    };
+    try {
+      const data = await read();
+      update(() => append(data));
+    } catch (error) {
+      update(() => {
+        feedback.replaceChildren(readProblem(failure, error));
+        return more;
+      });
     }
-    const panel = scroller(), previous = more && timeline.querySelector(".post");
-    const top = previous && previous.getBoundingClientRect?.().top;
-    state.cursor = data.next_cursor;
-    if (more) {
-      const first = timeline.firstElementChild;
-      if (first?.className === "date-divider" && first.textContent === lastDay) first.remove();
-      timeline.prepend(fragment);
-    } else timeline.replaceChildren(fragment);
-    const empty = !timeline.children.length;
-    status.hidden = !empty;
-    status.textContent = empty ? "保存済みの投稿はありません。" : "";
-    tools.hidden = empty || (!state.cursor && !more && data.items.length < 2);
-    older.hidden = !state.cursor;
-    older.disabled = false;
-    if (!more) showLatestPost();
-    else {
-      if (top != null) panel.scrollTop += previous.getBoundingClientRect().top - top;
-      // Do not steal focus if the reader moved elsewhere during a slow request.
-      if (moveFocus && (document.activeElement === older || document.activeElement === document.body)) {
-        if (lastAdded) focusTimelinePost(lastAdded);
-        else (older.hidden ? $("jump-latest") : older).focus();
+  }, current);
+}
+function listEnd(feedback, message) {
+  const end = el("p", message, "panel-head");
+  end.setAttribute("role", "status");
+  feedback.append(end);
+  return end;
+}
+// Measure twice. Remember where the request started, then anchor the reader
+// just before prepending a page or displaying an error.
+function trackEarlierPage(panel, button, first) {
+  const start = panel.scrollTop;
+  return () => {
+    const top = panel.scrollTop, active = document.activeElement;
+    const scrolled = Math.abs(top - start) >= 2;
+    if (!scrolled && !readerMoved(button)) return null;
+    const anchor = !scrolled && active !== document.body && active !== button ? active : first;
+    const before = anchor?.getBoundingClientRect?.().top;
+    return () => {
+      // Scrolling up goes back to the parent post, above the insertion point.
+      if (top < start - 1) panel.scrollTop = top;
+      else if (before != null) panel.scrollTop += anchor.getBoundingClientRect().top - before;
+    };
+  };
+}
+// Both patient views read the same page of parent posts. Keep the cursor on this
+// view, never on a different patient or on a newly selected tab.
+function loadTimeline({room = null, current = () => true, verifyRoom = null} = {}) {
+  const project = room ? room.project_id : state.project;
+  if (!project) return;
+  const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
+  const active = () => request === state.mainRequest && current();
+  const tools = $("timeline-tools"), older = $("older");
+  let cursor = null;
+  timeline.classList.toggle("timeline-embed", Boolean(room));
+  timeline.hidden = false;
+  timeline.replaceChildren();
+  tools.hidden = true;
+  // A native disabled button drops focus in WebKit, even when a read fails.
+  older.onclick = () => {if (cursor && active() && older.getAttribute("aria-disabled") !== "true") return read();};
+  return read();
+
+  async function read() {
+    const more = Boolean(cursor);
+    $("error").hidden = true;
+    older.setAttribute("aria-disabled", "true");
+    timeline.setAttribute("aria-busy", "true");
+    status.hidden = more;
+    status.textContent = more ? "" : "投稿を読込中…";
+    // WebKit can defer scrolling a focused control until after the request starts.
+    // Settle the button first so this movement isn't mistaken for the reader leaving.
+    if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
+    const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
+    try {
+      if (more && verifyRoom && (!await verifyRoom() || !active())) return;
+      const data = await api("timeline", {project, cursor});
+      if (!active()) return;
+      if (data.project_id !== project || data.items.some(row => row.project_id !== project)) {
+        throw new Error("選んだ患者の投稿か確認できませんでした。");
+      }
+      const fragment = document.createDocumentFragment();
+      let lastDay = null, lastAdded;
+      for (const row of chronological(data.items)) {
+        const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
+        if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
+        lastAdded = post(row, false, room);
+        fragment.append(lastAdded);
+      }
+      const restore = more && reader();
+      cursor = data.next_cursor;
+      if (more) {
+        const first = timeline.firstElementChild;
+        if (first?.className === "date-divider" && first.textContent === lastDay) first.remove();
+        timeline.prepend(fragment);
+      } else timeline.replaceChildren(fragment);
+      const empty = !timeline.children.length;
+      status.hidden = !empty;
+      status.textContent = empty ? "保存済みの投稿はありません。" : "";
+      tools.hidden = empty || (!cursor && !more && data.items.length < 2);
+      older.hidden = !cursor;
+      if (!more) showLatestPost();
+      else if (restore) restore();
+      else if (lastAdded) focusPostStart(lastAdded);
+      else (older.hidden ? $("jump-latest") : older).focus();
+    } catch (error) {
+      if (!active()) return;
+      if (!more && room) throw error;  // the chart retries by checking the ledger link again
+      const restore = more && reader();
+      status.hidden = false;
+      status.replaceChildren(readProblem(more ? "以前の投稿を取得できませんでした。" : "投稿を取得できませんでした。", error, more ? null : () => active() && read()));
+      if (!more) showPanelStart();
+      else if (restore) restore();
+      else older.focus();
+    } finally {
+      if (active()) {
+        older.removeAttribute("aria-disabled");
+        timeline.removeAttribute("aria-busy");
       }
     }
-  } catch (error) {
-    if (request !== state.mainRequest) return;
-    status.hidden = false;
-    status.replaceChildren(readProblem(more ? "以前の投稿を取得できませんでした。" : "投稿を取得できませんでした。", error, more ? null : () => loadTimeline()));
-    if (!more) showPanelStart();
-    else if (moveFocus && document.activeElement === document.body) {older.disabled = false; older.focus();}
-  } finally {if (request === state.mainRequest) older.disabled = false;}
+  }
 }
 function section(title) {const node = el("section", null, "detail-section"); node.append(el("h3", title)); return node;}
 function contextSection(row) {
@@ -996,7 +1248,8 @@ function detailReply(row, request, info, selected) {
 }
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
-function replySection({source, project, current, render, selected = null, selectedId = null, ready = null}) {
+function replySection({source, project, current, render, selected = null, selectedId = null, ready = null,
+                       scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
   const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
@@ -1008,7 +1261,9 @@ function replySection({source, project, current, render, selected = null, select
     if (!current() || older.disabled) return;
     older.disabled = true;
     ready?.(false);
+    const trigger = feedback.querySelector("button") || older;
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+    const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
       const page = await api("thread", {project, message: source.message_id, cursor});
       if (!current()) return;
@@ -1021,6 +1276,7 @@ function replySection({source, project, current, render, selected = null, select
         first ||= entry;
         fragment.append(entry);
       }
+      const restore = reader?.();
       list.prepend(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
@@ -1028,21 +1284,31 @@ function replySection({source, project, current, render, selected = null, select
       if (!list.children.length && !selected && !page.next_cursor) {
         feedback.append(el("p", selectedId ? "ほかに保存済みの返信はありません。" : "保存済みの返信はありません。"));
       }
-      if (cursor && (document.activeElement === document.body || document.activeElement === older)) {
-        const target = first || thread;
-        target.tabIndex = -1;
-        target.focus();
-      }
+      if (restore) restore();
+      else if (cursor) focusPostStart(first || thread);
       ready?.(true);
     } catch (error) {
       if (!current()) return;
+      const restore = reader?.();
       older.hidden = true;
       feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+      if (restore) restore();
+      else if (cursor) feedback.querySelector("button").focus();
     } finally {older.disabled = false;}
   };
   return {thread, readReplies};
 }
-async function openDetail(row, {fromEvidence = false} = {}) {
+// A post, its parent, and the evidence used before recording a review must
+// identify the exact room and message requested, including after a link change.
+async function readEvidence(project, message) {
+  const data = await api("evidence", {project, message});
+  const row = data?.message;
+  if (!row || row.project_id !== project || row.message_id !== message) {
+    throw Object.assign(new Error("指定された患者と投稿を確認できません。"), {code: "item_not_found"});
+  }
+  return row;
+}
+async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
   const project = state.project;
   if (row.project_id != null && row.project_id !== project) return;
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
@@ -1053,7 +1319,7 @@ async function openDetail(row, {fromEvidence = false} = {}) {
   const orphan = row.parent_id && row.parent_available === false;
   const content = $("detail-content");
   try {
-    const source = fromEvidence && root === row.message_id ? row : (await api("evidence", {project, message: root})).message;
+    const source = fromEvidence && root === row.message_id ? row : await readEvidence(project, root);
     if (!current()) return;
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
@@ -1065,24 +1331,37 @@ async function openDetail(row, {fromEvidence = false} = {}) {
     content.replaceChildren(original, thread);
     const jump = $("detail-replies");
     jump.hidden = false;
-    jump.onclick = () => {
-      const target = selected || thread;
-      target.tabIndex = -1;
-      target.focus({preventScroll: true});
-      target.scrollIntoView({block: "start"});
-    };
-    if (selected) selected.scrollIntoView({block: "nearest"});
-    await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request)]);
+    jump.onclick = () => focusPostStart(selected || thread);
+    const match = hit?.message_id === row.message_id ? hit : null;
+    const target = selected || original;
+    if (match?.source === "chat") {
+      const mark = searchMark(target.querySelector(".post-body:not(.post-body-missing)"), match);
+      const position = mark || el("p", "検索した箇所を照合できませんでした。原文を確認してください。", "state-note");
+      if (!mark) target.prepend(position);
+      focusSearchTarget(position);
+    } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
+    await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null)]);
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row)));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row, {hit})));
   }
 }
-function detailPosition(row) {
+function detailPosition(row, source = "") {
   const id = state.project && `MCS ID ${state.project}`;
   const entry = row.parent_id ? `返信 ${row.message_id}` : `投稿 ${row.message_id}`;
-  $("detail-position").textContent = [id, entry].filter(Boolean).join(" · ");
+  // Keep the patient identifier whole even if the post reference has to shorten.
+  const reference = el("span", (id ? " · " : "") + [entry, source].filter(Boolean).join(" · "), "post-reference");
+  $("detail-position").replaceChildren(reference);
+  if (id) $("detail-position").prepend(el("span", id, "record-number"));
 }
-async function showMessageInfo(row, request, withContext = true) {
+function attachmentSearchMark(entry, file, messageId, hit) {
+  if (!hit || file.message_id !== messageId || !Number.isSafeInteger(hit.artifact_id) ||
+      hit.artifact_id < 1 || file.ocr?.artifact_id !== hit.artifact_id ||
+      !Number.isSafeInteger(hit.page) || hit.page < 1) return null;
+  const mark = searchMark(entry.querySelector(`.ocr-text[data-page="${hit.page}"]`), hit);
+  if (mark) entry.open = true;
+  return mark;
+}
+async function showMessageInfo(row, request, withContext = true, hit = null) {
   const info = $("message-info"), project = state.project;
   if (!info || request !== state.detailRequest || (row.project_id != null && project != null && project !== row.project_id)) return;
   const token = info.infoToken = (info.infoToken || 0) + 1;
@@ -1092,7 +1371,7 @@ async function showMessageInfo(row, request, withContext = true) {
   const files = section(`添付 · ${label}`), flags = section(row.parent_id ? "この返信の状態" : "記録の状態");
   const list = el("div"), feedback = el("div"), more = el("button", "添付をさらに表示", "text-button");
   more.type = "button"; more.hidden = true;
-  files.append(list, more, feedback);
+  files.append(list, feedback, more);
   if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
   if (row.flags) flags.append(...flagLines(row.flags));
   else for (const text of row.metadata_flags || []) flags.append(el("p", text));
@@ -1100,20 +1379,58 @@ async function showMessageInfo(row, request, withContext = true) {
   if (flags.children.length > 1) info.append(flags);
   const readFiles = async (cursor = null) => {
     if (!current()) return;
+    // Keep focus on a stable node before disabling the load-more button
+    // or replacing the retry button. Some browsers blur a disabled button later.
+    if (hit && feedback.hasChildNodes()) {
+      feedback.tabIndex = -1;
+      feedback.focus({preventScroll: true});
+    }
     more.disabled = true;
-    feedback.replaceChildren(el("p", "添付を読み込んでいます…", "side-note"));
+    feedback.replaceChildren(el("p", hit ? "一致した添付を読み込んでいます…" : "添付を読み込んでいます…", "side-note"));
+    // A slow attachment must not pull the reader back after they have moved on.
+    const detail = $("detail");
+    const focus = document.activeElement, top = detail.scrollTop;
+    const follow = () => hit && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
     try {
       const page = await api("attachments", {project, message: row.message_id, cursor});
       if (!current()) return;
-      for (const file of page.items) list.append(attachmentEntry(file));
+      const move = follow();
       feedback.replaceChildren();
+      let mark;
+      for (const file of page.items) {
+        const entry = attachmentEntry(file);
+        list.append(entry);
+        mark ||= attachmentSearchMark(entry, file, row.message_id, hit);
+      }
       more.hidden = !page.next_cursor;
       more.onclick = () => readFiles(page.next_cursor);
-      if (!list.children.length && !page.next_cursor) feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+      if (hit && mark) {
+        detailPosition(row, `添付 ${hit.page}ページ`);
+        if (move) focusSearchTarget(mark);
+        else {
+          const jump = el("button", "添付の一致箇所へ", "text-button");
+          jump.type = "button";
+          jump.onclick = () => {
+            mark.closest("details").open = true;
+            focusSearchTarget(mark);
+          };
+          files.insertBefore(jump, list);
+        }
+        hit = null;
+      } else if (hit) {
+        const message = page.next_cursor ? "検索した添付を表示するには「添付をさらに表示」で続きを読み込んでください。"
+          : "検索した添付の箇所を照合できませんでした。添付の取得状況を確認してください。";
+        feedback.append(el("p", message, "state-note"));
+        if (move) focusSearchTarget(feedback);
+      } else if (!list.children.length && !page.next_cursor) {
+        feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+      }
     } catch (error) {
       if (!current()) return;
+      const move = follow();
       more.hidden = true;
       feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
+      if (move) focusSearchTarget(feedback);
     } finally {more.disabled = false;}
   };
   // The timeline, thread and evidence normally include the same scoped context.
@@ -1122,8 +1439,8 @@ async function showMessageInfo(row, request, withContext = true) {
     if (Array.isArray(row.patient_context)) {info.append(contextSection(row)); return;}
     const target = el("div"); info.append(target);
     try {
-      const data = await api("evidence", {project, message: row.message_id});
-      if (current()) target.append(contextSection(data.message));
+      const source = await readEvidence(project, row.message_id);
+      if (current()) target.append(contextSection(source));
     } catch (error) {
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
@@ -1156,7 +1473,9 @@ function attachmentEntry(file) {
   if (ocr.tables_unrecovered) entry.append(el("p", `読み取れなかった表が ${ocr.tables_unrecovered}件あり、文字記録に含まれていません。原本を確認してください。`, "state-note"));
   for (const page of ocr.pages || []) {
     entry.append(el("h4", `${page.page}ページ`, "ocr-page"));
-    entry.append(el("p", page.text == null ? "このページの文字は記録されていません" : page.text || "（文字なし）", page.text ? "ocr-text" : page.text == null ? "state-note" : "ocr-empty"));
+    const line = el("p", page.text == null ? "このページの文字は記録されていません" : page.text || "（文字なし）", page.text ? "ocr-text" : page.text == null ? "state-note" : "ocr-empty");
+    line.dataset.page = String(page.page);
+    entry.append(line);
     if (page.tables_unrecovered) entry.append(el("p", `このページの表 ${page.tables_unrecovered}件は読み取れなかったため含まれていません`, "state-note"));
   }
   const medical = ocr.medical || {};

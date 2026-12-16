@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "患者の背景情報で、未確認の件数と0件を区別します",
+  "summary": "患者画面と通知で、解析が終わっていない項目のうち、0件と確認できた内訳を省きます。件数を確認できない場合は「未確認」と表示します。",
+  "upgrade": "更新後にローカル画面を読み直してください。通知の表示は、更新した通知サービスの再起動後に変わります。",
+  "details": [
+    "過去の履歴取得の記録と、返信を含む全履歴の取得を確認できたかを区別します。",
+    "シグナルの判定が終わったか分からない場合や、一部の状態を読み取れない場合は、確認できた範囲を明示します。取得や解析の範囲、通知先、判定条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/notify/notify_views.py",
+    "mcs/patients/patient_context_status.py",
+    "mcs/views/patient_brief.py",
+    "tests/notify/test_patient_context_refresh_ui.py",
+    "tests/views/test_patient_brief.py",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/views/test_local_chat.py"
+  ]
+}

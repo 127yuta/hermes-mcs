@@ -226,12 +226,13 @@ def _match_span(text, term):
     return starts[hit], ends[hit + len(needle) - 1]
 
 
-def _snippet(text, term, width=40) -> str:
+def _snippet(text, term, width=40, *, original_span=None) -> str:
     """A window of the body around the first hit of ``term``, found by
     the search's own fold (NFKC + casefold, whitespace-insensitive) and
     mapped back to the displayed text."""
     flat = " ".join(str(text or "").split())
-    at, last = _match_span(flat, term) or (0, len(term))
+    span = original_span if text == flat else None
+    at, last = span or _match_span(flat, term) or (0, len(term))
     length = last - at
     start = max(0, at - width // 2)
     end = start + width + length
@@ -325,13 +326,17 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
         availability = '' if row['original_available'] else '（原本ファイルはローカル未保存）'
         when = posted_time_label(row['posted_at'])
         profession = inline_text(row['profession'], 20) or '職種不明'
-        excerpt = _snippet(row['body_text'], terms[0], width=160)
+        # Only a local reader reopens an occurrence. The display excerpt flattens
+        # whitespace, so its offsets cannot address the original post or OCR page.
+        span = _match_span(row['body_text'], terms[0]) if keep_message_id else None
+        excerpt = _snippet(row['body_text'], terms[0], width=160, original_span=span)
         item = {"project_id": project_id, "source_ref": row['source_ref'],
                 "text": f"・{prefix}{when} {label}{availability} {profession}: {excerpt}"}
         if keep_message_id:
             item.update(message_id=row['message_id'], source=row['source'], page=row['page'],
                         byline=f"{prefix}{when} · {profession} · 投稿 {row['message_id']}",
-                        original_available=row['original_available'], excerpt=_search_excerpt(excerpt, terms[0]))
+                        original_available=row['original_available'], excerpt=_search_excerpt(excerpt, terms[0]),
+                        source_span=span)
         items.append(item)
     partial = cursor is not None or result['next_cursor'] is not None
     count = ("この範囲で" if partial else "") + f"{len(items)}件"

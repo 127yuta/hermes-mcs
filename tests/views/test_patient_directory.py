@@ -1,5 +1,6 @@
 """Synthetic union of MCS rooms and the home-care patient register."""
 import ledger
+import local_chat_view
 import mcs_view
 import patient_directory
 
@@ -27,6 +28,13 @@ def test_people_unions_linked_register_and_mcs_rows_once(tmp_path):
         try:
             found = patient_directory.people(view, None, hc)
             by_name = patient_directory.people(view, None, hc, query="ごうせい ﾘｮｳ １")
+            # The MCS-only name is "合成 MCSのみ". Kana match across all three list orderings.
+            query = "ｍｃｓﾉﾐ　２"
+            assert [row["project_id"] for row in patient_directory.people(view, None, hc, query=query)["items"]] == [2]
+            for sort in ("activity", "waiting", "name"):
+                matches = local_chat_view.patients(view, None, query=query, sort=sort)
+                assert [row["project_id"] for row in matches["items"]] == [2]
+                assert not local_chat_view.patients(view, {1}, query=query, sort=sort)["items"]
             by_id = patient_directory.people(view, None, hc, query="２")
             assert [row["patient_id"] for row in by_name["items"]] == [linked["patient_id"]]
             assert {row["key"] for row in by_id["items"]} == {"hc:2", "mcs:2"}

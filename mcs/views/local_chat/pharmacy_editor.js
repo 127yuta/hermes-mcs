@@ -3,7 +3,7 @@
 const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
 function rxPatient(patientId) {
-  const person = ledgerPatients().find(row => row.patient_id === patientId);
+  const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `台帳ID ${patientId}`];
 }
 function rxPatientHeading(patientId) {
@@ -44,7 +44,7 @@ function rxSourcePicker(form, patientId) {
   load();
   return area;
 }
-function rxLineList(patientId, initial, problems) {
+function rxLineList(identity, initial, problems) {
   const list = el("div", null, "rx-lines"), count = el("h4", "薬剤");
   const add = el("button", "薬剤を追加", "button", {type: "button"});
   const master = el("input", null, "", {type: "date", "aria-label": "服用開始日（まとめて）"});
@@ -69,7 +69,7 @@ function rxLineList(patientId, initial, problems) {
   const remove = async row => {
     if (list.children.length < 2) return;
     const name = rxInput(row, "drug_name").value.trim();
-    if (name && !await reviewAction({title: "入力中の薬剤を外しますか？", fields: [rxPatient(patientId),
+    if (name && !await reviewAction({title: "入力中の薬剤を外しますか？", fields: [identity(),
       [row.querySelector("legend").textContent, name], ["用量", rxInput(row, "dose").value], ["用法", rxInput(row, "usage").value]],
       description: "この変更が記録に反映されるのは、処方を保存した後です。", accept: "薬剤を外す"})) return;
     if (!row.isConnected) return;
@@ -177,7 +177,9 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
   const form = el("form", null, "rx-form", {noValidate: true});
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const header = el("fieldset", null, "rx-main", el("legend", "処方元と処方日"));
-  form.append(rxPatientHeading(patientId), prescriptionAllergies(patientId), problems.summary);
+  // A copied draft can belong to a patient outside the current sidebar search.
+  const identity = () => copiedFrom ? patientRef(copiedFrom.patient) : rxPatient(patientId);
+  form.append(el("p", identity()[1], "rx-person"), prescriptionAllergies(patientId), problems.summary);
   if (copiedFrom) form.append(el("p", "処方から作った下書きです。処方日を入力し、服用期間とメモを確認してください。", "state-note"));
   for (const spec of RX_FORM) {
     const key = spec[0];
@@ -190,7 +192,7 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
   rxInput(header, "issued_on").required = true;
   let current = record && !copiedFrom ? record : null;
   const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
-  const data = el("div", null, "rx-data", header, rxLineList(patientId, record?.lines, problems));
+  const data = el("div", null, "rx-data", header, rxLineList(identity, record?.lines, problems));
   const tools = el("div", null, "rx-save", save, el("span", "次の画面で内容を確認します。", "hc-quiet"));
   form.append(data, tools, message);
   if (current) form.append(rxConfirmation(patientId, current, onSaved, form));
@@ -212,7 +214,7 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
       if (actor !== hc.actor) {message.textContent = "操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
       if (problems.show(rxProblems(form)) || !form.isConnected) {lock(false); return;}
       const input = values(), before = JSON.stringify(input);
-      const details = [rxPatient(patientId), ["処方日", input.issued_on], ["医療機関", input.institution], ["診療科", input.department],
+      const details = [identity(), ["処方日", input.issued_on], ["医療機関", input.institution], ["診療科", input.department],
         ["処方医", input.prescriber], ["メモ", input.note], ["薬剤", `${rows.length}件`]];
       if (copiedFrom && !current) {
         if (record.patient_id !== patientId) details.push(["写し元の患者", rxPatient(record.patient_id)[1]]);

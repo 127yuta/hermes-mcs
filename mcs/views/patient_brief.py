@@ -48,15 +48,14 @@ def open_signals(db, project_id, *, limit=50) -> dict:
     # Without a completed run (or with unreadable states) an empty list is not proof that nothing is open.
     unconfirmed = found["pipeline_last_run_at"] is None or bool(found["errors"])
     if found["pipeline_last_run_at"] is None:
-        notes.append("判定完了は未確認。判定済み分のみ表示。")
+        notes.append("判定完了は未確認です。判定済みの分を表示しています。" if items else "判定完了は未確認です。")
     if found["truncated"]:
         notes.append(f"新しい順に{found['returned']}件を表示（全{found['total']}件）。")
     if found["errors"]:
-        notes.append("一部状態不明。")
+        notes.append("一部のシグナルの状態を読み取れません。")
     return {"key": "signals", "label": "未解消のシグナル", "title": "未解消のシグナル", "head": [],
             "items": items, "notes": notes,
-            "empty": "判定済み範囲: 未解消シグナルなし。" if unconfirmed
-            else "未解消シグナルなし。"}
+            "empty": "確認できた範囲では該当なし。" if unconfirmed else "未解消シグナルなし。"}
 
 
 def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SECTIONS) -> dict:

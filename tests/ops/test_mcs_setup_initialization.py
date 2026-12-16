@@ -12,6 +12,18 @@ import mcs_util
 from mcs_setup_testkit import _DISCORD_CFG as _DISCORD_CFG, _SLACK_CFG as _SLACK_CFG, _init_env as _init_env, _plugin_env as _plugin_env
 
 
+def test_missing_hermes_points_to_setup_without_manual_credentials(monkeypatch, capsys):
+    monkeypatch.setattr(setup_integration.mcs_runtime, "standalone", lambda cfg: False)
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda cfg: "test_hermes")
+    monkeypatch.setattr(runtime_inspection, "executable_available", lambda exe: False)
+    cfg = {"notify": {"interactive": "slack"}}
+    assert not setup_integration._apply_plugin_integration(cfg, None)
+    assert not setup_integration._apply_slack_text_bootstrap(cfg, None, {})
+    output = capsys.readouterr().out
+    assert output.count("mcs setup check") == 2
+    assert "hermes config set" not in output and "<key>" not in output
+
+
 def test_init_heals_nondict_semantic(monkeypatch, tmp_path):
     """init is the provisioning/repair path: a malformed `semantic`
     block is reset with a notice instead of crashing on item
@@ -173,7 +185,9 @@ def test_init_set_cannot_mint_or_repin_canonical(
         argv += ["--set", setting]
     monkeypatch.setattr(mcs_setup.sys, "argv", argv)
     assert mcs_setup.main() == 1
-    assert "fact-source canonical --gate-evidence" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "fact-source canonical --gate-evidence" in output and "<report>" not in output
+    assert "--confirm-human" in output and "--reason reviewed_sealed_holdout" in output
     assert json.loads((tmp_path / "c.json").read_text()) == {
         "mcs_login_id": "u1", "notify_target": "slack",
         "semantic": {"mode": "off", "fact_source": source, "fact_source_gate": "existing:pin"}}
