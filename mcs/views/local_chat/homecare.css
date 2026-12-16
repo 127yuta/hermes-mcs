@@ -381,6 +381,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .patient-go { display: none; }
 body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .directory { container: patient-directory / inline-size; }
+.hc-page > .card + .directory { margin-top: 16px; }
 .directory-filter select, .directory-actions .short-action { display: none; }
 .directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(13rem, 1fr) auto; align-items: center; gap: 14px 20px; }
 .directory .hc-patient-view button { min-height: 38px; }
@@ -920,6 +921,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 /* Inline forms (care team, MCS link, route) */
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .hc-card-list { display: grid; gap: 8px; margin-top: 12px; }
+.hc-participation-section + .hc-participation-section { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.hc-participation-section h3 { margin: 0 0 4px; font-size: var(--fs); }
 /* Facilities. Keep the list short, with the selected task next to its residents. */
 .facility-directory { max-width: 1080px; margin-inline: auto; overflow-wrap: anywhere; }
 .facility-directory .hc-card-list { grid-template-columns: minmax(0, 1fr); }

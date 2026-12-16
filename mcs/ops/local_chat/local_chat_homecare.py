@@ -61,19 +61,24 @@ def mcs_activity(snapshot, allowed, project_ids=None):
             "SELECT project_id,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
             "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id",
             count_params)}
-        professions = {}
+        professions, unknown = {}, set()
         for row in view.db.execute(
                 "SELECT project_id,profession FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
                 "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id,profession",
                 count_params):
             if row["project_id"] not in projects:
                 continue
-            profession = " ".join(str(row["profession"] or "").split())
-            if profession:
-                professions.setdefault(row["project_id"], set()).add(profession)
+            # One post may name several professions ("薬剤師, ケアマネジャー"); a post without one
+            # leaves the room's mix unknown rather than narrowing it to the known ones.
+            names = {" ".join(name.split()) for name in str(row["profession"] or "").split(",")}
+            names.discard("")
+            if not names:
+                unknown.add(row["project_id"])
+            professions.setdefault(row["project_id"], set()).update(names)
         for project_id, row in activity.items():
             row["posts"] = counts.get(project_id, 0)
             row["professions"] = sorted(professions.get(project_id, ()))
+            row["profession_unknown_posts"] = project_id in unknown
         return list(activity.values())
     finally:
         view.close()
