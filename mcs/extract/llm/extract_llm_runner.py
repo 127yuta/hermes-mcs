@@ -1102,9 +1102,12 @@ class _ExtractPass:
                 with self._settle_lock() as held:
                     if held:
                         if not _current(self.ledger, r["message_id"], r["content_hash"]):
-                            if ending:
-                                _close_cloud_attempt(self.ledger, r)
-                            _fail(self.ledger, r, r["attempts"], lease=lease)
+                            def close_ending_tx():
+                                # A QC second attempt ends only once a paid request opened it.
+                                if not r.get("qc_cloud") or _open_attempt_contracts(self.ledger.db, r):
+                                    _close_cloud_attempt_tx(self.ledger.db, r)
+                            _fail(self.ledger, r, r["attempts"], lease=lease,
+                                  before_tx=close_ending_tx if ending else None)
                         elif ending or ending_backlog or r.get("_cloud_failure_reservations"):
                             def close_tx():
                                 if ending and r.get("qc_cloud"):
@@ -1297,18 +1300,20 @@ class _ExtractPass:
                     if held:
                         if not _current(self.ledger, r["message_id"],
                                         r["content_hash"]):
-                            if (r.get("_cloud_failed")
-                                    and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
-                                    and not r.get("qc_cloud")
-                                    and not cloud_backlog_attempt_closed_for_row(self.ledger.db, r)):
-                                _close_cloud_attempt(self.ledger, r)
+                            ends_backlog = (r.get("_cloud_failed")
+                                            and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
+                                            and not r.get("qc_cloud"))
+                            def close_backlog_tx():
+                                if not cloud_backlog_attempt_closed_for_row(self.ledger.db, r):
+                                    _close_cloud_attempt_tx(self.ledger.db, r)
                             # _fail carries auto_retry so a revived refail
                             # keeps the REVIVE_PER_INPUT cap. A timeout with
                             # /slots-observed contention retries free of the
                             # ceiling, bounded by its own per-body cap inside _fail.
                             _fail(self.ledger, r, r["attempts"], lease=lease,
                                   congestion_exempt=bool(r.get("_congested"))
-                                  and transport == "transport")
+                                  and transport == "transport",
+                                  before_tx=close_backlog_tx if ends_backlog else None)
                 record_cloud_failures()
                 return
             record_cloud_failures()

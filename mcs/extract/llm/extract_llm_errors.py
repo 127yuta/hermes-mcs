@@ -268,7 +268,7 @@ def _error_congestion_exemptions(ledger, mid: int, content_hash) -> int:
         (KIND, mid, EXTRACT_VERSION, content_hash)).fetchone()[0] or 0
 
 
-def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = False):
+def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = False, before_tx=None):
     """Record an error artifact with retry metadata — a transient failure
     must retry later, a permanent one must stop (Oracle B21). Prior
     error rows are folded in, not stacked."""
@@ -287,6 +287,10 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
             if (size != r["_chunk_size"] or layout != r.get("_checkpoint_layout")
                     or identities != r.get("_checkpoint_identity") or r.get("_checkpoint_conflict")):
                 return
+        if before_tx is not None:
+            # A paired write (the body's cloud attempt end) commits with the error row
+            # and its validation-failure receipts, or not at all.
+            before_tx()
         prev = _error_attempts(ledger, r["message_id"], r["content_hash"])
         revived = _error_auto_retry(ledger, r["message_id"],
                                     r["content_hash"])
