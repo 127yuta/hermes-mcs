@@ -9,7 +9,8 @@
     "local_chat_homecare に mcs_activity（投稿本文は読まず件数と職種だけ）と、参加状況・未リンク協力投稿の閲覧記録を戻した。",
     "mcs_local_chat の通知の取り下げ経路と operations.js の読込み、個人用HTTPSの常駐引数を戻した。remote_access_setup で閲覧専用指定の拒否などを戻した。",
     "画面の取得状態の表示語を共通の語彙（acquisitionLabel）に揃え、コア画面の職種名の直書きをモジュールの表示名に置き換えた（表示される文字は同じ）。",
-    "未登録だったエラーコード10件を登録した。"
+    "未登録だったエラーコード10件を登録した。",
+    "在宅APIの閲覧・操作の監査記録で、スラッシュやハイフンを含む経路（pharmacy/cooperation/events/unlinked・mcs-context・link-candidates）の種別を「.」「_」に置き換えて記録する。これまでは種別が invalid になり、何を閲覧したか判別できなかった。"
   ],
   "refs": [
     "mcs/homecare/pharmacy/pharmacy_api.py",

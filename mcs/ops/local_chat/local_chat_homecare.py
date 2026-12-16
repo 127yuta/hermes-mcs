@@ -377,7 +377,10 @@ def _record(handler, method, route, subject, outcome):
     if subject is None or not handler.server.tailnet_host:
         return True
     project, patients = subject
-    return handler._audit("view" if method == "GET" else "command", "homecare." + route,
+    # The access log keeps only [a-z0-9_.] kinds, so a route like pharmacy/cooperation/events/unlinked
+    # or mcs-context is spelled with dots and underscores instead of turning into "invalid".
+    kind = "homecare." + route.replace("/", ".").replace("-", "_")
+    return handler._audit("view" if method == "GET" else "command", kind,
                           project_id=project, patients=patients, outcome=outcome)
 
 
