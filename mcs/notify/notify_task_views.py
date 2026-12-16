@@ -240,11 +240,16 @@ def _snippet_parts(text, term, width=40, *, original_span=None):
     start = max(0, at - width // 2)
     end = start + width + length
     lead = "…" if start else ""
-    snippet = lead + inline_text(flat[start:end], end - start + 1) + ("…" if end < len(flat) else "")
+    tail = "…" if end < len(flat) else ""
+    window = flat[start:end]
+    shown = inline_text(window, end - start + 1)
+    snippet = lead + shown + tail
     if hit is None:
         return snippet, [snippet, "", ""]
-    first, one_past = len(lead) + at - start, len(lead) + last - start
-    return snippet, [snippet[:first], snippet[first:one_past], snippet[one_past:]]
+    # inline_text drops whitespace at the window's edge; the split follows the shown text.
+    offset = start + len(window) - len(window.lstrip())
+    first, one_past = max(0, at - offset), max(0, last - offset)
+    return snippet, [lead + shown[:first], shown[first:one_past], shown[one_past:] + tail]
 
 
 def _snippet(text, term, width=40, *, original_span=None) -> str:

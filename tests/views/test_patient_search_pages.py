@@ -108,6 +108,18 @@ def test_local_search_excerpt_hit_is_the_body_match_not_the_snippet_decoration(l
     assert hit["excerpt"][1] == body[start:end] == "."
 
 
+def test_local_search_excerpt_hit_stays_put_when_the_window_opens_on_a_space(led):
+    """inline_text drops whitespace at the window's edge; the hit split must follow the shown text,
+    or the highlight shifts right and opening the post can no longer match it."""
+    _patient(led)
+    body = "x " + "あ" * 79 + "発熱" + "い" * 100
+    _msg(led, 101, body=body)
+    result = notify_task_views.patient_search_view(led.db, 1, "発熱", keep_message_id=True)
+    hit = result["items"][0]
+    start, end = hit["source_span"]
+    assert hit["excerpt"][1] == body[start:end] == "発熱"
+
+
 def test_local_search_identifies_the_displayed_ocr_page_without_forwarding_private_references(tmp_path):
     import local_chat_view
     import original_source_keys
