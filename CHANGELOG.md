@@ -14,7 +14,7 @@
 
 > 更新前の確認：この版には、更新前に判断が要る変更が2つあります。
 >
-> - 外部AIへ送る範囲が既定で広がります。AnthropicまたはOpenAIの送信が有効で、期間予算か、全体の日額・月額上限と provider_order の全提供元の provider_budgets を持つ導入先では、設定を変えなくても、更新後から保存済み投稿の再抽出と意味解析の未処理分でも患者名を含む投稿本文を外部APIへ送ります。旧版の --reextract-backlog-until none は項目を削除するため、更新前に止めていた導入先も送ります。送らない場合は更新前に cloud-llm stop を実行し、更新後の版で --reextract-backlog-until none と --semantic-backlog-until none を実行してから cloud-llm resume --confirm-human で再開してください。
+> - 外部AIへ送る範囲が既定で広がります。AnthropicまたはOpenAIの送信が有効で、期間予算を持つか、全体の日額・月額上限に加えて送信先の提供元別上限（provider_budgets）を持つ導入先（provider=auto では provider_order の全提供元、提供元を固定した場合はその提供元だけ）では、設定を変えなくても、更新後から保存済み投稿の再抽出と意味解析の未処理分でも患者名を含む投稿本文を外部APIへ送ります。旧版の --reextract-backlog-until none は項目を削除するため、更新前に止めていた導入先も送ります。再抽出と意味解析は、それぞれの終了日時の項目で個別に判定します。送らない場合は、更新前に `mcs cloud-llm stop --confirm-human --reason '<理由>'` で止め、更新後の版で `mcs cloud-llm budget --reextract-backlog-until none --semantic-backlog-until none` を実行し、設定を確かめてから `mcs cloud-llm resume --confirm-human --reason '<理由>'` で再開してください。
 > - 個人用HTTPSの画面が編集できるようになります。すでに `--tailnet-https` を設定している導入先は、更新後に常駐画面が再起動すると、閲覧専用だった画面が編集できる画面に変わります。登録済みのブラウザのセッション（最長14日）は登録し直さずに書込みができ、最初の管理者として登録した本人は管理者の操作もできます。更新前に職員画面で登録済みの端末を見直し、不要な端末はサインアウトさせてください。閲覧専用のまま使う場合は、`mcs setup remote --off` で止めてから、転送方式の `mcs setup remote --my-devices` で設定し直してください（Unixソケットへの転送に対応した環境だけ）。個人用HTTPSの設定中に `--read-only` または `--my-devices` だけを実行すると、設定を変えずに終了コード1で止まります。
 >
 > 意味解析の候補指紋が変わります。fact_source=canonical の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。反映には Hermes gateway と worker（standalone では常駐処理）とローカル画面の常駐プロセスの再起動が要ります。詳しくは「更新時の注意」を確認してください。
@@ -800,7 +800,7 @@
 ### 動作・設定の変更
 
 - **保存済み投稿の再抽出と意味解析の未処理分を費用上限の範囲で既定でクラウドへ送る**
-  AnthropicまたはOpenAIの送信が有効な導入先では、期間予算か、全体と提供元別の日額・月額上限がある間、保存済み投稿の再抽出と意味解析の未処理分でも患者名を含む投稿本文を既定で外部APIへ送ります（従来は終了日時を設定した間だけ）。施設確認・対象患者・cloud-llm stop・費用上限の条件は従来どおりです。止めるには --reextract-backlog-until none・--semantic-backlog-until none か cloud-llm stop を使います。
+  AnthropicまたはOpenAIの送信が有効な導入先では、期間予算か、全体と提供元別の日額・月額上限がある間、保存済み投稿の再抽出と意味解析の未処理分でも患者名を含む投稿本文を既定で外部APIへ送ります（従来は終了日時を設定した間だけ）。施設確認・対象患者・cloud-llm stop・費用上限の条件は従来どおりです。止めるには `mcs cloud-llm budget --reextract-backlog-until none --semantic-backlog-until none` か、`mcs cloud-llm stop --confirm-human --reason '<理由>'` を使います。
 
 - **個人用HTTPSの固定URLは閲覧専用ではなくなり、自分の端末で訪問台帳を編集できます**
   `mcs setup remote --tailnet-https` で設定した個人用の画面は、閲覧専用ではなくなりました。このMacと同じTailscaleアカウントの端末から、通常の常駐画面と同じく職員の権限に応じて、訪問記録の閲覧・編集、添付の登録、1日締め、巡回記録、対応済みの記録、スタンプの送信、依頼の作成・変更ができます。転送方式の `--my-devices` と `--read-only` の画面は閲覧専用のままです。
@@ -837,13 +837,13 @@
 
 - 更新後の最初の起動で在宅台帳に項目が自動で追加されます。
 
-- 閲覧専用を使うときだけ mcs setup remote --my-devices または --read-only を実行してください。
+- 閲覧専用を使うときは `mcs setup remote --my-devices` または `mcs setup remote --read-only` を使います。すでに個人用HTTPS（`--tailnet-https`）を設定している場合は、先に `mcs setup remote --off` で止めてから、Unixソケットへの転送に対応した環境で閲覧専用の転送方式を設定し直してください。
 
 - 追加操作は不要です。過去の閲覧記録は変更しません。
 
 - 操作は必要ありません。
 
-- 設定の変更なしで更新後から送ります。対象は reextract_backlog_until・semantic_backlog_until の項目がなく、期間予算か、全体の日額・月額上限と provider_order の全提供元の provider_budgets を持つ導入先です。旧版の --reextract-backlog-until none は項目を削除するため、更新前に止めていた導入先も送ります。送らない場合は更新前に cloud-llm stop を実行し、更新後の版で --reextract-backlog-until none と --semantic-backlog-until none を実行してから cloud-llm resume --confirm-human で再開してください。候補指紋が変わるため、fact_source=canonical の環境では承認を更新するまで意味解析が止まります。
+- 設定の変更なしで更新後から送ります。対象は reextract_backlog_until・semantic_backlog_until の項目がなく、期間予算を持つか、全体の日額・月額上限に加えて送信先の提供元別上限（provider_budgets）を持つ導入先（provider=auto では provider_order の全提供元、提供元を固定した場合はその提供元だけ）です。旧版の --reextract-backlog-until none は項目を削除するため、更新前に止めていた導入先も送ります。再抽出と意味解析は、それぞれの終了日時の項目で個別に判定します。送らない場合は、更新前に `mcs cloud-llm stop --confirm-human --reason '<理由>'` で止め、更新後の版で `mcs cloud-llm budget --reextract-backlog-until none --semantic-backlog-until none` を実行し、設定を確かめてから `mcs cloud-llm resume --confirm-human --reason '<理由>'` で再開してください。候補指紋が変わるため、fact_source=canonical の環境では承認を更新するまで意味解析が止まります。
 
 - 設定変更・DB移行・追加操作は不要です。使うときは python3 mcs/ops/cloud_compare_label_queue.py を手で実行します（台帳は --root の data/ledger.db、既定は MCS_ROOT）。
 
