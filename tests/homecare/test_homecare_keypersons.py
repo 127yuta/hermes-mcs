@@ -142,7 +142,7 @@ def test_the_first_key_person_reaches_the_patient_read_the_sheet_and_the_contact
     homecare_api.write(db, "visit.create", {"actor": actor, "values": {
         "patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": "2026-06-15"}}, registry=REGISTRY,
         allowed=None, mcs_patients=list)
-    rows = homecare_outputs._daily_rows(db, REGISTRY, {"date": "2026-06-15", "staff_id": None})
+    rows = homecare_outputs._daily_rows(db, REGISTRY, {"date": "2026-06-15", "staff_id": None}, actor=actor)
     assert rows[0]["contact"][-1] == "合成 一夫 111"  # the contact report shows the first person only
 
 

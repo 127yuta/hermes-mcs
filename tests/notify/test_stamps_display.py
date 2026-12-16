@@ -573,13 +573,17 @@ def test_stamp_actor_names_reach_each_platform_without_pings(led, monkeypatch, p
                 (card | {"layout": 2}, cfg),
                 (card | {"thread_state": "failed"}, cfg),
                 (card | {"thread_state": "deleted"}, cfg),
-                (card | {"delivery_state": "revoked"}, cfg),
-                (card, {**cfg, "notify": {**cfg["notify"], "card_thread": False}}),
-                (card, None)]:
+                (card | {"delivery_state": "revoked"}, cfg)]:
             fallback_footer = "\n".join(item["text"] for item in
                 notify_render.card_content(led.db, fallback, cfg=fallback_cfg)["footer"])
             assert "スタンプ 👀1 · 自分 1投稿" in fallback_footer
             assert "再取得失敗" not in fallback_footer
+        # A Slack post card always has its own reply thread, so the switch
+        # (or no config) still shows the per-post rows instead of the total.
+        for thread_cfg in ({**cfg, "notify": {**cfg["notify"], "card_thread": False}}, None):
+            thread_footer = "\n".join(item["text"] for item in
+                notify_render.card_content(led.db, card, cfg=thread_cfg)["footer"])
+            assert "スタンプ 👀1 · 自分 1投稿" not in thread_footer
         blocks = [block for item in specs for block in slack_cards.render(item)[1]]
         assert not any("スタンプ 👀3" in element.get("text", "") for block in blocks
                    for element in block.get("elements", []))

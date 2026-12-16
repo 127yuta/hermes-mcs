@@ -333,6 +333,8 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
     # Off, explicit or unset, is the candidate the key did not exist for.
     if extraction.get('thin_cue_coverage') is False:
         extraction.pop('thin_cue_coverage')
+    if extraction.get('fewshot_select') is False:
+        extraction.pop('fewshot_select')  # the default spelled out identifies the same candidate
     for field in omitted_extract:
         extraction.pop(field, None)
     return payload_hash({

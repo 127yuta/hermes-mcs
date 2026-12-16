@@ -275,8 +275,10 @@ def _question_term(query):
                     or _QUESTION_LEAD.match(text))):
         return None
     latest = bool(_QUESTION_LEAD.match(text))
-    term = _QUESTION_SUBJECT_END.split(_QUESTION_LEAD.sub("", text))[0]
-    term = _QUESTION_TAIL.sub("", term, count=1).strip()
+    subject = _QUESTION_SUBJECT_END.split(_QUESTION_LEAD.sub("", text), maxsplit=1)
+    # A marker like 「について」 already ends the subject, so a noun ending in 記録/投稿 stays whole;
+    # only a question without one has its trailing phrasing dropped.
+    term = (subject[0] if len(subject) > 1 else _QUESTION_TAIL.sub("", subject[0], count=1)).strip()
     if not term or _QUESTION_WORD.search(term) or not search_fold(term):
         return "", latest
     return term, latest

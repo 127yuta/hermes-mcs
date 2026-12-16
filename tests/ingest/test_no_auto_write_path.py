@@ -327,8 +327,12 @@ BROWSER_NETWORK = re.compile(
 
 def test_enrollment_page_posts_only_to_the_local_enrollment_api():
     html = (ROOT / "mcs/views/local_chat/enroll.html").read_text(encoding="utf-8")
-    assert BROWSER_NETWORK.findall(html) == ["fetch("]
+    # The one write is the enrollment exchange; a lost answer is checked by reading the local session
+    # (a GET), never by sending the single-use code again.
+    assert BROWSER_NETWORK.findall(html) == ["fetch(", "fetch("]
     assert 'fetch("api/hc/enroll", {method: "POST"' in html
+    assert 'fetch("api/session", {cache: "no-store",' in html
+    assert html.count("method:") == 1
     assert all(term not in html for term in ("http://", "https://", "localStorage", "sessionStorage"))
 
 

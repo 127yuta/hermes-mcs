@@ -128,7 +128,7 @@ def test_enrollment_uses_the_configured_list(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.parametrize("cfg, message", [({"homecare": {"modules": ["合成不明"]}}, "合成不明"),
                                           ({"homecare": {"modules": []}}, "homecare.modules"),
-                                          (None, "config.json を読めない")])
+                                          (None, "config.json を読み取れません")])
 def test_enrollment_stops_on_a_bad_or_unreadable_list(tmp_path, monkeypatch, capsys, cfg, message):
     args = _enroll_ledger(tmp_path, monkeypatch, cfg)
     assert remote.enroll_command(args) == 1
