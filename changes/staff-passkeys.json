@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "固定URLからパスキーでログインし、共用PCで職員を切り替えられます",
+  "summary": "Tailscale専用HTTPSの固定URLをブックマークして使えます。個人端末は本人が選ぶと最長14日間ログインを保持します。管理者が承認した共用PCでは職員ごとにスマホかセキュリティキーで本人確認をします。「職員切替」を押すか、5分間操作がないと画面がロックされます。",
+  "upgrade": "同じ配信元、Tailscaleの登録、設定と台帳を引き継ぐ通常の更新では再登録は不要です。台帳の移行0036で端末の承認とパスキーの保存先を追加します。個人端末のログイン保持は既定でオフです。共用PCを使う場合だけ、配信元のMacで mcs setup remote-device --shared 端末名 を実行してください。",
+  "details": [
+    "個人端末ではログインから30分以内にパスキーを登録できます。配信元と異なるTailscaleアカウントの個人端末は管理者の承認が必要です。",
+    "共用PCの初回登録には職員と端末を指定した30分間有効な使い捨てコードを使えます。登録だけでは患者画面を開けません。ログインは最長8時間です。",
+    "管理者が職員の全端末をサインアウトすると、その職員のパスキーと未使用の登録コードも無効になります。通常のサインアウトではパスキーを残します。",
+    "Tailscale Serveを使う閲覧専用の設定は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_sessions.py",
+    "mcs/ops/local_chat/local_chat_passkeys.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/views/local_chat/resident_session.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

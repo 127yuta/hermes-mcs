@@ -167,7 +167,7 @@ def remote_access_problem(v):
     if "https_identity" in v and (v.get("viewer") != "personal" or "port" in v
                                   or not isinstance(v["https_identity"], str)
                                   or not re.fullmatch(r"[0-9a-f]{64}", v["https_identity"])):
-        return "HTTPSで直接接続できるのは、このMacとアカウントを確認した個人用の画面（viewer=personal）だけです"
+        return "Tailscale専用HTTPSを使うには、配信元のMacとアカウントを確認した設定（viewer=personal）が必要です"
     if "route_settings" in v and not (isinstance(v["route_settings"], str) and os.path.isabs(v["route_settings"])):
         return "route_settings: 訪問ルートの設定ファイルの絶対パスを指定してください"
     return None

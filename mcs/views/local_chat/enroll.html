@@ -6,6 +6,7 @@
 <title>職員認証 | Hermes MCS</title>
 <style>
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif; line-height: 1.55; color: #112d3a; background: #f2f7f8; }
 body { margin: 0; overflow-wrap: anywhere; font-size: .9375rem; }
 header { display: flex; align-items: center; gap: .65rem; background: #10313d; color: #fff; padding: .625rem clamp(.875rem,4vw,2rem); font-size: 1rem; font-weight: 700; }
@@ -20,8 +21,16 @@ input { color: #112d3a; font-size: 1rem; margin-top: .25rem; border: 1px solid #
 button { background: #00685f; color: white; border: 0; margin-top: 1rem; font-weight: 650; cursor: pointer; }
 button:disabled { opacity: .7; cursor: wait; }
 button:hover { background: #00554c; }
+button:active { background: #00433d; }
+button.secondary { margin-top: .5rem; border: 1px solid #96b7b6; background: white; color: #00554c; }
+button.secondary:hover { background: #eef7f7; }
+#remember-row { display: flex; align-items: center; gap: .625rem; margin-top: .5rem; min-height: 44px; font-weight: 500; font-size: .875rem; cursor: pointer; }
+#remember { flex: none; width: 1.2rem; min-height: 1.2rem; margin: 0; padding: 0; accent-color: #00685f; }
+#notice:not(:empty), #destination:not([hidden]) { margin-top: .5rem; color: #00554c; font-weight: 600; }
+#device-advice { margin-top: 1rem; padding-top: .875rem; border-top: 1px solid #cfdee3; }
+#login-help { display: block; margin-top: .375rem; }
 :focus-visible { outline: 3px solid #095fad; outline-offset: 3px; }
-.problem:not(:empty) { padding: .75rem; background: #fff2eb; border-left: 4px solid #ab3517; color: #822608; margin-top: 1rem; }
+.problem:not(:empty) { padding: .75rem; background: #fff2eb; border: 1px solid #d49472; border-radius: 8px; color: #822608; margin-top: 1rem; }
 details { margin-top: 1rem; border-top: 1px solid #cfdee3; }
 summary { min-height: 44px; padding: .75rem 0 .5rem; font-weight: 600; color: #005950; cursor: pointer; }
 details p+p { margin-top: .7rem; }
@@ -36,18 +45,25 @@ details p+p { margin-top: .7rem; }
   <h1 id="heading">このブラウザを登録</h1>
   <p id="intro">Tailscaleに接続し、この端末用の登録コードか登録リンクを貼り付けてください。</p>
   <p id="destination" hidden>登録後、閲覧権限を確認して通知の投稿を開きます。</p>
+  <p id="notice" role="status"></p>
+  <p id="m" class="problem" role="alert" tabindex="-1"></p>
   <form id="f" autocomplete="off">
     <label for="t">登録コード</label>
     <p id="ttl">発行から30分以内に1回使えます。</p>
     <p id="code-error" class="problem" role="alert"></p>
     <input id="t" required type="password" aria-describedby="ttl code-error" autocomplete="off" autocapitalize="none" spellcheck="false">
-    <label for="n">氏名（初回の管理者だけ）</label>
-    <p id="usage">2台目以降や再登録は空欄で進めます。</p>
-    <input id="n" maxlength="60" aria-describedby="usage" autocomplete="off">
-    <p id="m" class="problem" role="alert" tabindex="-1"></p>
-    <button type="submit" id="submit">登録して開く</button>
+    <div id="first-admin">
+      <label for="n">氏名（初回の管理者だけ）</label>
+      <p id="usage">2台目以降や再登録は空欄で進めます。</p>
+      <input id="n" maxlength="60" aria-describedby="usage" autocomplete="off">
+    </div>
   </form>
-  <details>
+  <label id="remember-row" hidden><input type="checkbox" id="remember" autocomplete="off">この個人端末でログインを14日間保持する</label>
+  <button type="submit" id="submit" form="f">登録して開く</button>
+  <button id="passkey" type="button" hidden>パスキーでログイン</button>
+  <button id="alternate" type="button" class="secondary" hidden></button>
+  <p id="device-advice" hidden>固定URLをブックマークすると、次回も同じ場所から開けます。<span id="login-help"></span></p>
+  <details id="more">
     <summary>端末の追加・コードの再発行</summary>
     <p>同じ職員で複数の端末を使えます。登録済みの端末と同じTailscaleアカウントで接続し、管理者に新しい登録リンクを依頼してください。</p>
     <p>端末やブラウザごとに登録が必要です。ここで登録しても、ほかの端末はサインアウトされません。</p>
@@ -57,11 +73,14 @@ details p+p { margin-top: .7rem; }
 <script>
 "use strict";
 const byId = id => document.getElementById(id);
+const mode = document.documentElement?.dataset?.device;
+const shared = mode === "shared", privateDevice = mode === "new" || mode === "personal";
+const passkey = byId("passkey"), alternate = byId("alternate"), notice = byId("notice");
 const intro = byId("intro"), codeError = byId("code-error");
 const token = byId("t"), nameField = byId("n"), message = byId("m"), button = byId("submit");
 // Preserve only the opaque item fragment of a notification opened before sign-in.
 // The authenticated item endpoint will check the registered staff member's scope.
-let item = "";
+let item = "", verifiedSession = null, keyBusy = false;
 function linkCode({search, hash}) {
   if (search && hash) return "";
   return /^[?#]t=([A-Za-z0-9_-]+)$/.exec(hash || search)?.[1] || "";
@@ -72,7 +91,7 @@ function receiveAddress() {
   const ended = hash === "#expired" || hash === "#signed-out";
   if (hasCode || ended) history.replaceState(null, "", ended ? "./" : location.pathname);
   // Keep the destination and form of an exchange already in progress.
-  if (token.readOnly) return;
+  if (token.readOnly || keyBusy) return;
   item = !search && /^#item=[0-9a-f]{32}$/.test(hash) ? hash : "";
   byId("destination").hidden = !item;
   if (!hasCode && !ended) return;
@@ -96,11 +115,29 @@ function receiveAddress() {
       "この端末用の新しい登録コードか登録リンクを貼り付けてください。";
   }
 }
-receiveAddress();
-globalThis.addEventListener?.("hashchange", receiveAddress);
+function loadAddress() {
+  const setup = location.hash === "#passkey" && mode === "personal";
+  const incoming = linkCode(location);
+  const ended = location.hash === "#expired" || location.hash === "#signed-out";
+  receiveAddress();
+  if (token.readOnly || keyBusy || !mode) return;
+  if (setup) {
+    history.replaceState(null, "", "./enroll");
+    prepareSetup();
+  } else if (mode === "new") {
+    byId("remember-row").hidden = false;
+  } else {
+    showLogin(Boolean(incoming || token.getAttribute("aria-invalid")));
+    if (ended) notice.textContent = shared
+      ? "職員画面をロックしました。別タブで開いたPDFや外部サイトは閉じてください。"
+      : "サインアウトしました。";
+  }
+}
+globalThis.addEventListener?.("hashchange", loadAddress);
 token.oninput = () => {
   token.removeAttribute("aria-invalid");
   codeError.textContent = message.textContent = "";
+  if (shared) return;
   intro.textContent = token.value ? "入力したコードでこのブラウザを登録します。"
     : "この端末用の登録コードか登録リンクを貼り付けてください。";
 };
@@ -144,13 +181,16 @@ async function registeredStaff() {
   const session = await response.json();
   if (!response.ok || session.resident !== true) throw Error("session");
   if (session.authenticated === false && !session.user) return null;
+  verifiedSession = session;
   return staffId(session);
 }
 async function register(code) {
+  const body = {token: code, name: nameField.value.trim()};
+  if (privateDevice && byId("remember").checked) body.remember = true;
   // This fixed relative endpoint keeps Origin available in WebKit without a Referer.
   const response = await fetch("api/hc/enroll", {method: "POST", mode: "cors", redirect: "error",
     credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store",
-    headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: code, name: nameField.value.trim()}),
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
     signal: globalThis.AbortSignal?.timeout?.(30000)});
   const data = await response.json();
   if (response.ok && data.ok === true) return {staff: staffId(data)};
@@ -176,7 +216,7 @@ async function confirmedSession() {
 }
 byId("f").onsubmit = async event => {
   event.preventDefault();
-  if (button.disabled) return;
+  if (button.disabled || keyBusy) return;
   const input = token.value.trim(), code = registrationCode(input);
   if (!checking && !code) {
     token.setAttribute("aria-invalid", "true");
@@ -184,7 +224,9 @@ byId("f").onsubmit = async event => {
     token.focus();
     return;
   }
+  if (shared) return usePasskey("register", code);
   message.textContent = "";
+  alternate.disabled = true;
   button.disabled = true;
   button.textContent = checking ? "登録状態を確認しています…" : "登録しています…";
   token.readOnly = nameField.readOnly = true;
@@ -201,7 +243,11 @@ byId("f").onsubmit = async event => {
         checking = true;
       }
     }
-    if (checking && await confirmedSession()) return openWorkspace();
+    if (checking && await confirmedSession()) {
+      if (privateDevice && verifiedSession.device?.can_register && !verifiedSession.device.has_passkey &&
+          !item && supportsKeys()) return showSetup();
+      return openWorkspace();
+    }
   } catch {
     checking = true;
     message.textContent = expectedStaff
@@ -209,10 +255,172 @@ byId("f").onsubmit = async event => {
       : "登録結果を確認できません。接続を確かめて「登録状態を確認」を押してください。コードは再送しません。";
   }
   token.readOnly = nameField.readOnly = checking;
+  alternate.disabled = checking;
   button.disabled = false;
   button.textContent = checking ? "登録状態を確認" : "登録して開く";
   message.focus();
 };
+
+function supportsKeys() {
+  return Boolean(globalThis.PublicKeyCredential && navigator.credentials?.create && navigator.credentials?.get);
+}
+
+function screens({form = false, key = false, remember = false, other = ""}) {
+  byId("f").hidden = button.hidden = !form;
+  byId("first-admin").hidden = true;
+  byId("more").hidden = true;
+  byId("remember-row").hidden = !remember;
+  passkey.hidden = !key;
+  alternate.hidden = !other;
+  alternate.textContent = other;
+  alternate.disabled = false;
+  message.textContent = notice.textContent = "";
+}
+
+function showLogin(withCode = false) {
+  const capable = supportsKeys();
+  const form = capable ? withCode : !shared;
+  const other = form ? "ログインに戻る" : shared ? "初めて使う方のパスキー登録" : "登録コードを使う";
+  screens({form, key: !form && capable, remember: !shared, other: capable ? other : ""});
+  byId("heading").textContent = form ? (shared ? "パスキーの初回登録" : "このブラウザを登録")
+    : shared ? "共用PCにログイン" : "職員ログイン";
+  intro.textContent = form ? (shared ? "管理者から受け取った、このPC用の登録コードを入力してください。"
+    : token.value ? "コードを読み込みました。「登録して開く」を押してください。" : "この端末用の登録コードか登録リンクを貼り付けてください。")
+    : shared ? "ご自身のスマホかセキュリティキーで本人確認をします。"
+    : "この端末の顔認証や指紋認証などで、パスキーを使えます。";
+  button.textContent = shared ? "スマホかセキュリティキーに登録" : "登録して開く";
+  passkey.textContent = "パスキーでログイン";
+  passkey.onclick = () => usePasskey("login");
+  alternate.onclick = () => {
+    token.value = codeError.textContent = "";
+    token.removeAttribute("aria-invalid");
+    showLogin(!form);
+    (form ? passkey : token).focus();
+  };
+  byId("device-advice").hidden = false;
+  byId("login-help").textContent = shared ? "5分間操作がないと自動でロックします。離席時は「職員切替」を押してください。"
+    : "初回は管理者から受け取った登録コードを使います。";
+  if (!capable) message.textContent = shared
+    ? "このブラウザではパスキーを使えません。対応するブラウザで開いてください。"
+    : "このブラウザではパスキーを使えないため、登録コードで開いてください。";
+}
+
+function showSetup() {
+  const adding = verifiedSession.device.has_passkey;
+  screens({key: true, other: adding ? "追加せずに戻る" : "今は登録せずに開く"});
+  byId("heading").textContent = passkey.textContent = adding ? "パスキーを追加" : "パスキーを登録";
+  intro.textContent = adding ? "別の端末やセキュリティキーに、本人用のパスキーを追加します。"
+    : "次回から顔認証や指紋認証などでログインできます。登録コードの再発行は不要です。";
+  passkey.onclick = () => usePasskey("register");
+  alternate.onclick = openWorkspace;
+  byId("device-advice").hidden = false;
+  byId("login-help").textContent = "自分だけが使う端末に登録してください。";
+  passkey.focus();
+}
+
+async function prepareSetup() {
+  screens({});
+  byId("heading").textContent = "パスキーを登録";
+  intro.textContent = "ログイン状態を確認しています…";
+  try {
+    if (!await registeredStaff()) return showLogin();
+    if (verifiedSession.device?.can_register && supportsKeys()) return showSetup();
+    intro.textContent = supportsKeys() ? "登録できるのはログイン後30分以内です。もう一度ログインしてください。"
+      : "パスキーに対応するブラウザで開いてください。";
+  } catch {
+    intro.textContent = "ログイン状態を確認できません。Tailscaleの接続を確認してください。";
+  }
+  alternate.hidden = false;
+  alternate.textContent = "固定URLに戻る";
+  alternate.onclick = openWorkspace;
+}
+
+function bytes(value) {
+  const base = value.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(base.padEnd(Math.ceil(base.length / 4) * 4, "=")), ch => ch.charCodeAt(0));
+}
+
+function encoded(value) {
+  return btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function exchange(step, body, csrf) {
+  const headers = {"Content-Type": "application/json"};
+  if (csrf) headers["X-MCS-CSRF"] = csrf;
+  const response = await fetch("api/hc/passkey." + step, {method: "POST", mode: "cors", credentials: "same-origin",
+    referrerPolicy: "no-referrer", cache: "no-store", redirect: "error", headers, body: JSON.stringify(body),
+    signal: globalThis.AbortSignal?.timeout?.(30000)});
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(Error("passkey"), {code: data.error});
+  return data;
+}
+
+const keyProblems = {
+  ...problems,
+  enrollment_invalid: "コードを確認できません。未使用の、このPC用のコードを入力してください。",
+  passkey_expired: "本人確認の時間が切れました。もう一度お試しください。",
+  passkey_recent_login: "ログインから30分を過ぎました。もう一度ログインしてから登録してください。",
+  passkey_limit: "登録できるパスキーの上限に達しました。管理者にご相談ください。",
+  passkey_external: "共用PCでは、ご自身のスマホかセキュリティキーを選んでください。",
+  passkey_busy: "現在、本人確認が混み合っています。少し待ってからもう一度お試しください。",
+  passkey_unavailable: "本人確認を完了できません。時間をおいて、もう一度お試しください。",
+  passkey_invalid: "パスキーを確認できません。この事業所に登録したパスキーを選んでください。",
+  screen_changed: "ログイン状態が変わりました。固定URLから開き直してください。"
+};
+
+async function usePasskey(action, code) {
+  if (keyBusy) return;
+  const creating = action === "register";
+  const csrf = creating && !shared ? verifiedSession?.csrf : null;
+  const primary = creating && shared ? button : passkey;
+  const label = primary.textContent;
+  let submitted = false;
+  keyBusy = primary.disabled = alternate.disabled = token.readOnly = true;
+  message.textContent = notice.textContent = "";
+  primary.textContent = "本人確認を待っています…";
+  try {
+    const {publicKey} = await exchange("begin", {action, code}, csrf);
+    publicKey.challenge = bytes(publicKey.challenge);
+    if (creating) publicKey.user.id = bytes(publicKey.user.id);
+    const key = creating ? await navigator.credentials.create({publicKey}) : await navigator.credentials.get({publicKey});
+    const reply = key.response;
+    const credential = {type: key.type, id: key.id, attachment: key.authenticatorAttachment, clientDataJSON: encoded(reply.clientDataJSON)};
+    if (creating) credential.attestationObject = encoded(reply.attestationObject);
+    else Object.assign(credential, {authenticatorData: encoded(reply.authenticatorData), signature: encoded(reply.signature),
+      userHandle: reply.userHandle && encoded(reply.userHandle)});
+    primary.textContent = creating ? "登録しています…" : "ログインを確認しています…";
+    submitted = true;
+    const result = await exchange("finish", {credential, remember: !shared && byId("remember").checked}, csrf);
+    if (creating && result.registered === true) {
+      token.value = "";
+      if (!shared) return openWorkspace();
+      showLogin();
+      notice.textContent = "パスキーを登録しました。続けてログインしてください。";
+      passkey.focus();
+    } else if (!creating && result.ok && staffId(result) === await registeredStaff()) {
+      return openWorkspace();
+    } else {
+      message.textContent = "ログインを確認できません。Cookieを許可して固定URLから開き直してください。";
+    }
+  } catch (error) {
+    if (error.name === "NotAllowedError" || error.name === "AbortError") {
+      message.textContent = "本人確認が完了しませんでした。準備ができたら、もう一度お試しください。";
+    } else if (error.name === "InvalidStateError") {
+      message.textContent = "このパスキーは登録済みです。ログインにお使いください。";
+    } else if (error.code && Object.hasOwn(keyProblems, error.code)) {
+      message.textContent = keyProblems[error.code];
+    } else if (submitted) {
+      message.textContent = "結果を確認できません。再送せず、接続を確かめて固定URLを開き直してください。";
+    } else {
+      message.textContent = "本人確認を開始できません。Tailscaleの接続とブラウザの設定を確認してください。";
+    }
+    message.focus();
+  } finally {
+    keyBusy = primary.disabled = alternate.disabled = token.readOnly = false;
+    if (!primary.hidden) primary.textContent = label;
+  }
+}
+loadAddress();
 </script>
 </body>
 </html>

@@ -117,6 +117,9 @@ function filesCard(patient, rows, rules, current) {
     const count = known && rules ? `${items.length}件登録済み（上限${rules.limit}件）` : "";
     note.replaceChildren(...(count ? [el("span", count, "file-count")] : []), el("span", canOpen ? "ファイルを開くと閲覧記録が残ります。" :
       "ファイルを開いたり登録したりするには、職員認証付きの常駐画面が必要です。"));
+    if (canOpen && isSharedPC() && known && items.some(row => row.format === "pdf")) {
+      note.append(el("span", "交代前にPDFのタブを閉じてください。「職員切替」では閉じません。"));
+    }
     if (!known) body.replaceChildren(readProblem("写真・書類の一覧を読み込めませんでした。", null, reload));
     else if (items.length) body.replaceChildren(el("ul", null, "", items.map(item)));
     else body.replaceChildren(...(count ? [] : [el("p", "登録はありません。", "hc-quiet")]));

@@ -235,6 +235,27 @@ button.chip:hover { filter: brightness(.96); }
 #viewer-devices:hover { background: var(--nav-hover); }
 #viewer-session { color: white; background: var(--nav-hover); border: 1px solid #83a4ae; }
 #viewer-session:hover { border-color: white; }
+#staff-session {
+  display: flex; align-items: center; gap: 7px; margin-left: auto; padding: 6px 10px; min-width: 0; max-width: 17rem;
+  min-height: 44px; border: 1px solid #83a4ae; border-radius: var(--radius-sm);
+  font-size: var(--fs-sm); color: white; background: var(--nav-hover);
+}
+#staff-session:hover { border-color: white; }
+#staff-session:active { background: var(--nav); }
+#staff-session .icon { flex: none; color: var(--nav-light); }
+#staff-session span { min-width: 3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#staff-session strong { white-space: nowrap; color: var(--nav-light); font-weight: 600; }
+.session-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.session-actions button { flex: auto; min-height: 44px; }
+.device-guide summary { font-weight: 600; color: var(--accent-ink); cursor: pointer; padding-block: 10px; }
+.device-guide details[open] summary { margin-bottom: 4px; }
+@media (min-width: 700px) {
+  #staff-session { flex: 0 1 14rem; min-width: 10rem; }
+}
+@media (max-width: 470px) {
+  .app-bar:has(#staff-session:not([hidden])) .brand span { display: none; }
+  #staff-session { max-width: calc(100% - 42px); }
+}
 
 .device-guide { padding: clamp(12px, 3vw, 22px); }
 .device-guide[open] { display: grid; grid-template-rows: minmax(0, 1fr); overflow: hidden; }

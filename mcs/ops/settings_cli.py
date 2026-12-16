@@ -286,6 +286,8 @@ def _print_semantic(semantic, root):
 
 
 def _screen_mode(remote):
+    if remote.get("https_identity"):
+        return "個人端末・承認済みの共用PC（職員の権限に応じて編集可能）"
     return {"personal": "個人用・閲覧専用（配信元と同じTailscaleアカウント）",
             "staff": "職員用・閲覧専用"}.get(remote.get("viewer"), "職員用（職員の権限に応じて編集可能）")
 

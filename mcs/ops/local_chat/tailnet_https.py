@@ -1,4 +1,4 @@
-"""Serve only the pinned personal workspace on the Mac's Tailscale addresses over TLS."""
+"""Serve the pinned workspace on the Mac's Tailscale addresses over TLS."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -92,7 +92,7 @@ class Gateway:
     """One identity and certificate for both families. The peer is looked up on every connection."""
 
     def __init__(self, cli, workspace, local, handler):
-        # The owner's own devices may write here: every connection is matched to the pinned account below.
+        # Pin the server. The request gate separately checks device approvals and staff sessions.
         if (not local or not workspace.https_identity
                 or workspace.https_identity != local.identity or workspace.tailnet_host != local.host
                 or workspace.viewer_login != local.login or not dedicated(cli)):
@@ -137,9 +137,9 @@ class Gateway:
         if not self.current():
             return
         with self.context.wrap_socket(raw, server_side=True) as stream:
-            login = client.peer_login(self.cli, self.local, peer)
-            if login and not self.stopped.is_set():
-                self.handler(stream, peer, self.workspace, verified_login=login)
+            member = client.verified_peer(self.cli, self.local, peer)
+            if member and not self.stopped.is_set():
+                self.handler(stream, peer, self.workspace, verified_peer=member)
 
     def maintain(self):
         # A changed network or account closes the listeners. launchd re-resolves the pinned identity.
