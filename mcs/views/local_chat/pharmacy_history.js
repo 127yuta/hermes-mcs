@@ -157,31 +157,77 @@ function rxCopyButtons(rx, reload) {
   return box;
 }
 
+// Only a prescription voided for the wrong patient can be copied across records.
+function rxRecipient(sourceId, choose) {
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・かな・台帳ID", autocomplete: "off", disabled: true});
+  const picker = pickList([]);
+  picker.disabled = true;
+  const status = el("div", null, "state-note", {role: "status"});
+  const fields = el("div", null, "rx-draft", reviewField("候補を絞り込む", search),
+    reviewField("写す先の患者（必須）", picker), status);
+  let candidates = [];
+  const filter = () => {
+    const terms = search.value.trim().split(/\s+/).map(directoryKey);
+    const rows = candidates.filter(row => {
+      const name = directoryKey(row.name + " " + (row.kana || ""));
+      return terms.every(term => name.includes(term) || String(row.patient_id) === term);
+    });
+    const placeholder = rows.length ? `患者を選択（${rows.length}人）` : "該当する患者はいません";
+    picker.replaceChildren(el("option", placeholder, "", {value: ""}),
+      ...rows.map(row => el("option", patientRef(row)[1], "", {value: String(row.patient_id)})));
+    picker.value = ""; picker.disabled = !rows.length;
+    choose(null);
+    status.textContent = !candidates.length ? "この範囲に写せるほかの患者はいません。" :
+      !rows.length ? "氏名やかなの一部か、台帳IDの全桁で検索してください。" : "";
+  };
+  const load = async () => {
+    picker.replaceChildren(el("option", "患者を読み込んでいます…", "", {value: ""}));
+    status.replaceChildren();
+    try {
+      const rows = await readPatientRows();
+      if (!fields.isConnected) return;
+      if (rows.some(row => !Number.isSafeInteger(row?.patient_id) || row.patient_id < 1)) throw new Error("患者のIDを確認できません。");
+      candidates = rows.filter(row => row.patient_id !== sourceId);
+      search.disabled = !candidates.length;
+      filter();
+    } catch (error) {
+      if (!fields.isConnected) return;
+      picker.replaceChildren(el("option", "取得できませんでした", "", {value: ""}));
+      status.replaceChildren(readProblem("写す先の患者を読み込めませんでした。", error, load));
+    }
+  };
+  search.oninput = filter;
+  picker.onchange = () => choose(candidates.find(row => row.patient_id === Number(picker.value)));
+  load();
+  return fields;
+}
+
 function rxDraftFrom(rx, reload) {
   const cross = rx.void_kind === "wrong_patient", box = el("div", null, "rx-draft");
   const note = el("p", "", "state-note", {role: "status"});
   const go = el("button", cross ? "写す先を確認" : "この処方から作る", "button", {type: "button"});
-  const picker = pickList([["", "患者を選択"]]);
+  let selected, fields;
   if (cross) {
-    const people = ledgerPatients().filter(entry => entry.patient_id !== rx.patient_id);
-    for (const entry of people) picker.append(el("option", patientRef(entry)[1], "", {value: String(entry.patient_id)}));
     go.disabled = true;
-    picker.onchange = () => {go.disabled = !picker.value; note.textContent = "";};
-    box.append(el("p", "取り消した処方は元の台帳に残ります。写す先の患者を選んでください。"),
-      reviewField("写す先の患者（必須）", picker));
-    if (!people.length) note.textContent = "選べる患者がいません。";
+    fields = rxRecipient(rx.patient_id, row => {
+      selected = row; go.disabled = !row; note.textContent = "";
+    });
+    box.append(el("p", "取り消した処方は元の台帳に残ります。写す先の患者を選んでください。"), fields);
   } else box.append(el("p", "処方日が空欄の下書きを作ります。元の処方は変わりません。", "hc-quiet"));
   go.onclick = async () => {
-    const id = cross ? Number(picker.value) : rx.patient_id;
-    if (!id || go.disabled) return;
-    const selected = ledgerPatients().find(person => person.patient_id === id);
+    if (go.disabled) return;
+    if (!cross) selected = ledgerPatient(rx.patient_id);
+    const id = selected?.patient_id;
+    if (!id || !scopeAllowsPatient(id)) {note.textContent = "患者を確認できません。台帳を読み直してください。"; return;}
     const actor = hc.actor;
     if (!actor) {note.textContent = HC_ERRORS.actor_required; $("hc-actor").focus(); return;}
-    go.disabled = true; picker.disabled = true; note.textContent = "患者を確認しています…";
+    go.disabled = true;
+    if (fields) fields.inert = true;
+    note.textContent = "患者を確認しています…";
     try {
       const {patient} = await api("hc/patient", {patient: id});
       if (!box.isConnected || actor !== hc.actor) return;
-      if (patient.patient_id !== id || !selected || selected.name !== patient.name) {
+      if (patient.patient_id !== id || selected?.patient_id !== id || selected.name !== patient.name || !scopeAllowsPatient(id)) {
         note.textContent = "患者の情報が変わりました。台帳を読み直してください。"; return;
       }
       if (cross) {
@@ -190,7 +236,7 @@ function rxDraftFrom(rx, reload) {
           ["元の患者", rxPatient(rx.patient_id)[1]], ["写す先", patientRef(patient)[1]], ...rxIdentity(rx).slice(1)],
         controls: [rxTable(rx.lines)], description: "薬剤と処方元を下書きに写します。元の患者のメモは写しません。登録は次の画面で確認します。",
         accept: "下書きを開く"});
-        if (!ok || !box.isConnected || actor !== hc.actor) return;
+        if (!ok || !box.isConnected || actor !== hc.actor || !scopeAllowsPatient(id)) return;
       }
       const draft = {...rx, issued_on: "", note: cross ? "" : rx.note};
       const form = rxForm(id, draft, async saved => {
@@ -201,7 +247,8 @@ function rxDraftFrom(rx, reload) {
       rxInput(form, "issued_on").focus();
     } catch {note.textContent = "患者の情報を確認できませんでした。もう一度お試しください。";}
     finally {
-      picker.disabled = false; go.disabled = false;
+      if (fields) fields.inert = false;
+      go.disabled = !selected;
       if (box.isConnected && actor !== hc.actor) note.textContent = "操作者が変わりました。もう一度お試しください。";
     }
   };
@@ -236,8 +283,8 @@ function rxEntry(rx, reload) {
   item.ontoggle = () => {
     if (!item.open) {content.querySelector(".rx-copy")?.clearCopy(); return;}
     if (content.childElementCount) return;
-    if (rx.voided_at) content.append(el("p", [
-      `取消し済み（${reason}）`, rx.void_note, actor ? `取消しを記録した職員　${staffRef(actor)[1]}` : ""
+    if (rx.voided_at && (rx.void_note || actor)) content.append(el("p", [
+      rx.void_note && `取消しメモ　${rx.void_note}`, actor && `記録者　${staffRef(actor)[1]}`
     ].filter(Boolean).join(" ／ "), "hc-caution"));
     const panels = new Map([["read", ["内容", () => {
       const view = rxReadView(rx);
@@ -300,7 +347,11 @@ function rxSourceManagement() {
 }
 
 function rxHistory(patientId, current, refreshBrief) {
-  const fetchPage = offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset});
+  const fetchPage = async offset => {
+    const data = await api("hc/pharmacy/prescriptions", {patient: patientId, offset});
+    if (data.items.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
+    return data;
+  };
   return registerSection("処方", async (box, reload, initial) => {
     if (!initial) refreshBrief?.();
     try {

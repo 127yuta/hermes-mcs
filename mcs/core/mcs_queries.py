@@ -21,6 +21,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from mcs_util import loads_dict, payload_hash, search_fold, strict_json, valid_hash
+from patient_name_search import patient_name_key
 import fetch_job_kinds
 from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, read_version,  # noqa: F401 - extraction_audit
                                valid_meta_pred)
@@ -419,12 +420,12 @@ def posted_epoch(posted_at: str) -> int | None:
 
 
 def register_search_fold(db) -> None:
-    """Make ``mcs_fold(text)`` (``search_fold``) callable in SQL on this
-    connection — read-only connections included; registered once."""
+    """Register general search and patient-name keys once, including on read-only connections."""
     try:
-        db.execute("SELECT mcs_fold('')").fetchone()
+        db.execute("SELECT mcs_fold(''), mcs_patient_name('')").fetchone()
     except sqlite3.OperationalError:
         db.create_function("mcs_fold", 1, search_fold, deterministic=True)
+        db.create_function("mcs_patient_name", 1, patient_name_key, deterministic=True)
 
 
 EXTRACTION_KINDS = ("extract_v1", "extract_llm", "canonical_projection", "semantic_facts_v4")

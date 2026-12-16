@@ -95,6 +95,25 @@ def test_original_is_rechecked_for_edit_delete_and_scope_revocation(led):
         patient_search.read_source(led.db, 1, ref)
 
 
+def test_local_search_identifies_the_displayed_ocr_page_without_forwarding_private_references(tmp_path):
+    import local_chat_view
+    import original_source_keys
+    ledger, key = seeded(tmp_path)
+    cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
+    try:
+        result = notify_task_views.patient_search_view(ledger.db, 1, "中止 資料:添付", cfg=cfg, keep_message_id=True)
+        hit = local_chat_view._search_hit(result["items"][0])
+        assert (hit["source"], hit["artifact_id"], hit["page"]) == original_source_keys.parse(key)
+        assert "source_ref" not in hit and "body_text" not in hit
+        start, end = hit["source_span"]
+        text = patient_search.read_source(ledger.db, 1, result["items"][0]["source_ref"], cfg=cfg)["body_text"]
+        assert text[start:end] == hit["excerpt"][1] == "中止"
+        card = notify_task_views.patient_search_view(ledger.db, 1, "中止 資料:添付", cfg=cfg)["items"][0]
+        assert "source_span" not in card and "artifact_id" not in card and card["text"] == hit["text"]
+    finally:
+        ledger.close()
+
+
 def test_ocr_search_does_not_require_local_inference_but_rejects_replaced_document(tmp_path):
     ledger, key = seeded(tmp_path)
     cfg = {'attachment_ocr': {'enabled': True, 'executable': '/synthetic/yomitoku'}}

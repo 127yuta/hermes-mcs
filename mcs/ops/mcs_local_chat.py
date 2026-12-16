@@ -475,10 +475,19 @@ class ChatHandler(BaseHTTPRequestHandler):
         """A JSON error carrying one fixed code."""
         self._json(status, {"error": code})
 
-    def _csrf_ok(self):
-        """Whether this write carries the per-launch CSRF token as JSON, which a cross-site page cannot do."""
-        return self.headers.get("Content-Type") == "application/json" and hmac.compare_digest(
-            self.headers.get("X-MCS-CSRF", "").encode(), self.server.csrf.encode())
+    def _csrf_token(self):
+        if not self.server.tailnet_host:
+            return self.server.csrf
+        return hc.browser_csrf(self.server.csrf, hc.session_cookie(self.headers.get("Cookie")), self.user)
+
+    def _csrf_matches(self):
+        values = self.headers.get_all("X-MCS-CSRF") or []
+        expected = self._csrf_token()
+        return bool(expected and len(values) == 1 and hmac.compare_digest(values[0].encode(), expected.encode()))
+
+    def _csrf_ok(self, content_type="application/json"):
+        """Both JSON and binary writes must pass the same launch and browser check."""
+        return self.headers.get_all("Content-Type") == [content_type] and self._csrf_matches()
 
     @contextmanager
     def _view(self):
@@ -592,6 +601,13 @@ class ChatHandler(BaseHTTPRequestHandler):
                 else:
                     self._send(403, UNREGISTERED, "text/plain; charset=utf-8", (("X-MCS-Session", "required"),))
                 return None
+            # A tab can outlive the server process or the registration in another tab.
+            # Reject a stale page before parsing a write or returning a different member's data.
+            # A session check itself never needs the old token; the cookie and tailnet login still apply.
+            if (self.user and route.startswith("api/") and route not in UNAUTHENTICATED_ROUTES
+                    and "X-MCS-CSRF" in self.headers and not self._csrf_matches()):
+                self._send(403, b'{"error":"screen_changed"}', "application/json", (("X-MCS-Session", "refresh"),))
+                return None
             if getattr(self.server, "read_only", False) and not reader_route(route, write=write):
                 self._send(403)
                 return None
@@ -602,9 +618,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             # pre-authentication the answer carries neither the CSRF token nor any record
             return {"authenticated": False, "resident": True}
         reader = getattr(self.server, "read_only", False)
-        return {"csrf": self.server.csrf, "homecare": self.server.homecare is not None and not reader,
+        return {"csrf": self._csrf_token(), "homecare": self.server.homecare is not None and not reader,
+                "staff_admin": bool(self.user and self.user.get("admin")),
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
-                "personal_viewer": bool(reader and self.user and getattr(self.server, "viewer_login", None)),
+                "personal_viewer": bool(self.user and getattr(self.server, "viewer_login", None)),
                 "stamps": False if reader else local_chat_stamps.available(self),
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),

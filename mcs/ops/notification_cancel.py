@@ -2,7 +2,6 @@
 送信結果不明の運用警報（認証切れ・復旧・収集失敗など）は証拠を保持したまま取り下げる。"""
 from __future__ import annotations
 
-import argparse
 from contextlib import closing
 import hashlib
 import json
@@ -17,6 +16,8 @@ import _mcs_path  # noqa: F401,E402
 
 import initial_import_state
 
+from cli_args import JapaneseArgumentParser, operator_hint
+from notification_plan_cli import add_plan_arguments, rejection_hint, unverified_hint
 from mcs_util import positive, strict_json, valid_text  # noqa: E402
 from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from writer_lock import acquire_run_lock, code_stamp, wait_run_lock
@@ -183,8 +184,7 @@ def build_plan(db, event_ids, *, action="cancel"):
         raise ValueError("bad_event_ids")
     requested_event_ids = frozenset(event_ids)
     targets = [_target(db, i, requested_event_ids) for i in sorted(event_ids)]
-    expanded = set(event_ids).union(*(e.get("unsealed_history", {}).get("event_ids", []) for e in targets))
-    if len(expanded) > 20:
+    if len(_affected_events(targets)) > 20:
         raise ValueError("history_cancel_scope_too_large")
     return {"version": 1, "events": targets}
 
@@ -292,6 +292,52 @@ def _withdraw(data, receipt):
                  lambda f: json.dump(receipt, f, ensure_ascii=False, indent=2), mode=0o600)
 
 
+class _ArchivePending(OSError):
+    """The cancellation is committed. Moving specs or writing the receipt did not finish."""
+
+
+class _ArchiveBlocked(ValueError):
+    """The committed cancellation is waiting on a safe, consistent archive."""
+
+
+class _ReceiptUnverified(ValueError):
+    """A prior record is present but cannot confirm the requested action."""
+
+
+def _confirmed_receipt(prior, request, digest):
+    if prior["payload_hash"] != digest:
+        raise ValueError("command_id_conflict")
+    try:
+        receipt = strict_json(prior["receipt_json"])
+        plan = request["plan"]
+        retire = plan.get("action") == "retire_operational_alert"
+        expected_kind = "ops.notification_retire_operational_alert" if retire else "ops.notification_cancel_unissued"
+        incomplete = (
+            not isinstance(receipt, dict) or prior["outcome"] != "applied" or receipt.get("outcome") != "applied"
+            or receipt.get("kind") != expected_kind
+            or any(receipt.get(k) != request[k] for k in ("command_id", "actor", "reason", "plan"))
+            or (retire and receipt.get("delivery_outcome") != "unknown")
+            or receipt.get("event_ids") != _affected_events(plan["events"])
+            or receipt.get("notice_specs") != _specs(plan)
+        )
+    except (KeyError, TypeError, AttributeError, ValueError, RecursionError):
+        incomplete = True
+    if incomplete:
+        raise _ReceiptUnverified("notification_receipt_unverified")
+    return receipt
+
+
+def _affected_events(events):
+    ids = {event["event_id"] for event in events}
+    for event in events:
+        ids.update(event.get("unsealed_history", {}).get("event_ids", []))
+    return sorted(ids)
+
+
+def _specs(plan):
+    return [item for event in plan["events"] for item in event["notice_specs"]]
+
+
 def apply(root, request, *, wait_seconds=0):
     """Cancel eligible intents with approval, locks, backup and an idempotent receipt."""
     if type(wait_seconds) is not int or not 0 <= wait_seconds <= 600:
@@ -326,12 +372,10 @@ def apply(root, request, *, wait_seconds=0):
                                      uri=True, timeout=1)) as db, db:
             db.row_factory = sqlite3.Row
             digest = payload_hash(request)
-            prior = db.execute("SELECT payload_hash,receipt_json FROM command_receipts "
+            prior = db.execute("SELECT payload_hash,receipt_json,outcome FROM command_receipts "
                                "WHERE command_id=?", (request["command_id"],)).fetchone()
             if prior:
-                if prior["payload_hash"] != digest:
-                    raise ValueError("command_id_conflict")
-                receipt = json.loads(prior["receipt_json"])
+                receipt = _confirmed_receipt(prior, request, digest)
                 transports = _transports(db, receipt["event_ids"])
                 if transports:
                     _workers_stopped(data, transports, locks)
@@ -369,7 +413,7 @@ def apply(root, request, *, wait_seconds=0):
                     raise ValueError("stale_plan")
                 if transports:
                     _workers_stopped(data, transports)
-                cancel_ids = sorted(set(ids).union(*(e.get("unsealed_history", {}).get("event_ids", []) for e in plan["events"])))
+                cancel_ids = _affected_events(plan["events"])
                 now = time.time()
                 if action == "retire_operational_alert":
                     # Only the outbox row moves; payload, progress
@@ -397,7 +441,7 @@ def apply(root, request, *, wait_seconds=0):
                            "command_id": request["command_id"], "actor": request["actor"],
                            "reason": request["reason"], "processed_at": now,
                            "event_ids": cancel_ids, "backup": backup, "plan": plan,
-                           "notice_specs": [s for e in plan["events"] for s in e["notice_specs"]],
+                           "notice_specs": _specs(plan),
                            "remote_operations": 0}
                 if action == "retire_operational_alert":
                     # Orphan send children may still deliver late — remote
@@ -413,30 +457,58 @@ def apply(root, request, *, wait_seconds=0):
                 db.commit()
             # Failed cleanup is retried with the same command_id; a committed
             # cancellation never turns back into a retryable notification.
-            _withdraw(data, receipt)
+            try:
+                _withdraw(data, receipt)
+            except OSError as error:
+                raise _ArchivePending(*error.args) from error
+            except ValueError as error:
+                raise _ArchiveBlocked(*error.args) from error
             return receipt
     finally:
         for fd in reversed(locks):
             os.close(fd)
 
 
+# Only stable operator codes can cross the CLI boundary. JSON errors, database
+# paths and user-supplied values must never become diagnostic messages.
+_REJECTIONS = frozenset({
+    "unsupported_event", "text_delivery_progress_present", "notification_already_issued",
+    "history_card_has_other_pending_intents", "unsupported_transport", "notice_delivery_not_proven_unsent",
+    "initial_history_source_changed", "history_cancel_scope_too_large", "bad_event_ids",
+    "unsafe_data_path", "worker_stop_unverified", "worker_not_stopped", "bad_wait_seconds",
+    "human_confirmation_reason_and_identity_required", "unknown_field", "operation_lock_held",
+    "lifecycle_operation_pending", "command_id_conflict", "bad_plan", "stale_plan",
+    "restore_delivery_held", "sqlite_runtime_unsafe", "backup_verification_failed",
+    "backup_deadline_exceeded", "backup_disk_low", "backup_static_snapshot_required",
+})
+
+
+def _result(value, hint):
+    print(json.dumps(value, ensure_ascii=False, indent=2), flush=True)
+    operator_hint(hint)
+
+
+def _plan(path):
+    try:
+        return strict_json(read_regular_nofollow(str(path), 65536, ValueError))
+    except (ValueError, OSError, RecursionError):
+        raise ValueError("bad_plan") from None
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = JapaneseArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="導入先のMCSフォルダ")
     sub = parser.add_subparsers(dest="action", required=True)
-    plan = sub.add_parser("plan", help="対象と状態の照合計画を表示（変更なし）")
-    plan.add_argument("--event-id", type=int, action="append", required=True)
-    plan.add_argument("--action", dest="plan_action",
-                      choices=["cancel", "retire_operational_alert"],
-                      default="cancel")
-    cancel = sub.add_parser("apply", help="計画に一致する通知を送信せず取消")
-    cancel.add_argument("--plan", type=Path, required=True)
-    cancel.add_argument("--command-id", required=True)
-    cancel.add_argument("--actor", required=True)
-    cancel.add_argument("--reason", required=True)
-    cancel.add_argument("--confirm-human", action="store_true")
-    cancel.add_argument("--wait-seconds", type=int, default=0,
-                        help="実行ロックの待機上限（0〜600秒、既定0）。更新ロックは待機しない")
+    plan = sub.add_parser("plan", help="対象と状態の照合計画を表示（変更なし）",
+                          description="対象を照合し、計画をJSONで表示します。非公開の新しいファイルに保存してください。")
+    plan.add_argument("--event-id", type=int, action="append", required=True,
+                      help="対象の通知ID。繰り返して指定でき、関連する初回履歴を含め最大20件")
+    plan.add_argument("--action", dest="plan_action", choices=["cancel", "retire_operational_alert"], default="cancel",
+                      help="通常の取消は cancel（既定）。結果不明の運用警報を取り下げる場合は retire_operational_alert")
+    cancel = sub.add_parser("apply", help="確認した通知の取消・運用警報の取り下げ",
+                            description="計画の対象を再照合し、取消または取り下げを記録します。送信先の投稿は削除しません。"
+                                        "結果には操作者と理由が含まれるので、非公開で保管してください。")
+    add_plan_arguments(cancel)
     args = parser.parse_args(argv)
     from mcs_runtime import sqlite_wal_safe
     try:
@@ -447,17 +519,44 @@ def main(argv=None):
                                          uri=True, timeout=1)) as db:
                 db.row_factory = sqlite3.Row
                 result = build_plan(db, args.event_id, action=args.plan_action)
+            hint = "計画を作成しました。通知の状態は変更していません。対象と関連する通知を確認してください。"
         else:
+            reviewed = _plan(args.plan)
             result = apply(args.root, {"command_id": args.command_id, "actor": args.actor,
-                                      "reason": args.reason, "human_confirmed": args.confirm_human,
-                                      "plan": json.loads(read_regular_nofollow(
-                                          str(args.plan), 65536, ValueError))}, wait_seconds=args.wait_seconds)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    except (OSError, ValueError, sqlite3.Error) as error:
-        print(json.dumps({"outcome": "rejected", "error": str(error)
-                          if isinstance(error, ValueError) else "operation_failed"}))
+                                       "reason": args.reason, "human_confirmed": args.confirm_human,
+                                       "plan": reviewed}, wait_seconds=args.wait_seconds)
+            hint = ("運用警報の取り下げを確認しました。過去の送信結果は不明のままです。"
+                    if result.get("action") == "retire_operational_alert"
+                    else "通知の取消と記録の退避を確認しました。過去の配送結果は変わりません。")
+    except (_ArchiveBlocked, _ArchivePending) as error:
+        cause = str(error) if isinstance(error, _ArchiveBlocked) else ""
+        code = cause if cause in {"spec_archive_conflict", "unsafe_spec_path", "invalid_delivery_id"} else "notification_archive_pending"
+        pending = {"outcome": "applied", "command_id": args.command_id, "receipt_state": "pending", "error": code}
+        if reviewed.get("action") == "retire_operational_alert":
+            pending.update(action="retire_operational_alert", delivery_outcome="unknown")
+            hint = "運用警報の取り下げは記録済みです。過去の送信結果は不明のままです。"
+        else:
+            hint = "通知の取消は記録済みです。停止した配送処理はまだ再開しないでください。"
+        _result(pending, hint + "退避と控えの保存完了は確認できません。退避先を確認してから、"
+                "同じ操作ID・計画・操作者・理由で再開してください。")
         return 2
+    except (OSError, sqlite3.Error, _ReceiptUnverified, RecursionError):
+        if args.action == "apply":
+            print(json.dumps({"outcome": "unknown", "error": "notification_operation_unverified"}), flush=True)
+            unverified_hint()
+        else:
+            _result({"outcome": "rejected", "error": "operation_failed"},
+                    "計画を作成できません。導入先と通知記録を確認してください。")
+        return 2
+    except ValueError as error:
+        code = str(error)
+        if code not in _REJECTIONS:
+            code = "operation_failed"
+        print(json.dumps({"outcome": "rejected", "error": code}), flush=True)
+        rejection_hint(code)
+        return 2
+    _result(result, hint)
+    return 0
 
 
 if __name__ == "__main__":

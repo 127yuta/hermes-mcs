@@ -80,14 +80,16 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
   if (max) input.max = max;
   return {input, node: reviewField(`${label}（必須）`, input)};
 }
-// Reserve two touch targets and their gap for the form. On short screens let
-// the title scroll off first, keeping the patient in view whenever it fits.
+// Reserve at least two touch targets and their gap. With large text, let the title scroll
+// before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
-  const subject = header.querySelector(".review-subject");
+  const subject = header.querySelector(".review-subject"), reason = content.querySelector("textarea");
   const fit = () => {
-    const space = details.clientHeight - 96;
-    const keep = header.offsetHeight <= space ? header.offsetHeight
-      : subject && subject.offsetHeight <= space ? subject.offsetHeight : 0;
+    const height = details.clientHeight;
+    const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
+    const required = Math.max(96, (reason?.offsetHeight || 0) + 14);
+    const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
+    if (reason) reason.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
     details.style.scrollPaddingBlockStart = `${keep + 4}px`;
     details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
@@ -98,6 +100,27 @@ function fitReview(details, header, content) {
   for (const node of [details, header, content]) observer.observe(node);
   fit();
   return observer;
+}
+function fitReviewViewport(dialog) {
+  const view = globalThis.visualViewport;
+  if (!view || !dialog.querySelector("input, textarea, select")) return;
+  const sync = () => {
+    // A software keyboard can shrink only the visual viewport. Let pinch zoom pan normally.
+    const height = Math.floor(view.height);
+    const gap = innerHeight - height;
+    if (view.scale !== 1 || height <= 0 || gap <= 1) {
+      dialog.style.removeProperty("--review-space");
+      dialog.style.insetBlock = "";
+      return;
+    }
+    const top = Math.max(0, Math.min(gap, Math.round(view.offsetTop)));
+    dialog.style.insetBlock = `${top}px ${gap - top}px`;
+    dialog.style.setProperty("--review-space", `${Math.max(1, height - 8)}px`);
+  };
+  const watch = new AbortController();
+  for (const type of ["resize", "scroll"]) view.addEventListener(type, sync, {signal: watch.signal});
+  sync();
+  return watch;
 }
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
@@ -156,8 +179,14 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
       dialog.close();
     };
     dialog.showModal();
+    const viewport = fitReviewViewport(dialog);
     const observer = fitReview(details, header, evidence);
-    dialog.onclose = () => {observer.disconnect(); dialog.remove(); resolve(choice);};
+    dialog.onclose = () => {
+      viewport?.abort();
+      observer.disconnect();
+      dialog.remove();
+      resolve(choice);
+    };
   });
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
@@ -187,10 +216,13 @@ function rowTable(headers, {label = "", className = "hc-table"} = {}) {
   for (const group of [thead, body]) group.setAttribute("role", "rowgroup");
   return {table, body};
 }
-function plainRow(cells) {
+function plainRow(cells, {rowHeader = false} = {}) {
   const row = el("tr"); row.setAttribute("role", "row");
-  for (const value of cells) {
-    const cell = el("td"); cell.setAttribute("role", "cell");
+  for (const [index, value] of cells.entries()) {
+    const heading = rowHeader && index === 0;
+    const cell = el(heading ? "th" : "td");
+    cell.setAttribute("role", heading ? "rowheader" : "cell");
+    if (heading) cell.scope = "row";
     if (value?.nodeType || value?.tagName) cell.append(value);
     else if (value == null || value === "") {
       cell.textContent = "—";
@@ -244,7 +276,9 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
     event.preventDefault();
     setStop(buttons[next]);
     buttons[next].focus({preventScroll: true});
-    buttons[next].scrollIntoView({block: "nearest", inline: "nearest"});
+    // Pinned strips reveal the tab horizontally on focus. Scrolling the page
+    // as well would shift the post being read on each arrow key.
+    if (!strip.closest(".pinned")) buttons[next].scrollIntoView({block: "nearest", inline: "nearest"});
   };
   return strip;
 }
@@ -314,6 +348,24 @@ function itemDetail(item, {title = "詳細", rows = [], evidence = [], actions =
   if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); box.append(tools);}
   return box;
 }
+// A native disabled button loses keyboard focus while the read is in flight.
+// Keep it focusable and reject a second activation until the request finishes.
+function bindReadButton(button, read, current = null) {
+  button.type = "button";
+  button.onclick = async () => {
+    if (button.hidden || button.getAttribute("aria-disabled") === "true" || (current && !current())) return;
+    const label = button.textContent;
+    button.setAttribute("aria-disabled", "true");
+    button.setAttribute("aria-busy", "true");
+    button.textContent = "読み込み中…";
+    button.focus({preventScroll: true});
+    try {await read(label);} finally {
+      if (button.textContent !== label) button.textContent = label;
+      button.removeAttribute("aria-disabled");
+      button.removeAttribute("aria-busy");
+    }
+  };
+}
 // A failed read can be repeated in place. Writes have their own result / unknown-state handling.
 function readProblem(label, error, retry) {
   const notice = el("div", null, "read-problem"), message = el("div");
@@ -323,11 +375,7 @@ function readProblem(label, error, retry) {
   notice.append(message);
   if (retry) {
     const button = el("button", "もう一度読み込む", "text-button");
-    button.type = "button";
-    button.onclick = async () => {
-      button.disabled = true;
-      try {await retry();} finally {button.disabled = false;}
-    };
+    bindReadButton(button, () => retry());
     notice.append(button);
   }
   return notice;
@@ -369,13 +417,30 @@ function restorePrintAddress() {
   printReturn = null;
 }
 
-// Only this explicit response means that a previously open screen must close.
-// A refusal for one record or action must not discard the reader's other work.
+// An obsolete page may be open after a restart or a change of browser registration.
+// A read can be repeated once after a verified refresh. Never replay a write, including sign-out.
+const screenChanged = "画面の接続情報が変わり、操作は反映されませんでした。内容を確認し、もう一度操作してください。";
 async function workspaceFetch(route, options = {}) {
-  const reply = await fetch(workspaceRequest(route), {
-    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", ...options
+  const read = !options.method || options.method === "GET";
+  // WebKit reports Origin: null for a same-origin mode POST under no-referrer.
+  // Permit only relative API names. The page also forbids base URLs and off-site connections.
+  if (!read && (options.method !== "POST" || typeof route !== "string" ||
+      !/^api\/(?:hc|ops)\/[a-z][a-z0-9_-]*(?:[./][a-z][a-z0-9_-]*)*$/.test(route))) {
+    throw new TypeError("操作先を確認できません。");
+  }
+  const scoped = typeof hc !== "undefined" && hc.resident && hc.user && route.startsWith("api/") && !/^api\/session(?:\?|$)/.test(route);
+  const send = () => fetch(workspaceRequest(route), {
+    ...options, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+    mode: read ? "same-origin" : "cors", redirect: "error",
+    headers: scoped && read ? {...options.headers, "X-MCS-CSRF": hc.csrf} : options.headers
   });
-  if (reply.status === 403 && reply.headers?.get?.("X-MCS-Session") === "required") closeResidentScreen();
+  const signal = reply => reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
+  let reply = await send();
+  if (scoped && signal(reply) === "refresh") {
+    if (await checkResidentSession() && read) reply = await send();
+  }
+  // A refusal for a single record or action must not discard the reader's other work.
+  if (signal(reply) === "required") closeResidentScreen();
   return reply;
 }
 

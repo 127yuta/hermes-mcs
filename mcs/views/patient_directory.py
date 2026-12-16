@@ -1,6 +1,6 @@
 """MCSの部屋と在宅台帳の患者を、人ごとに1行へ射影する。"""
 import homecare_links
-from homecare_records import matches_patient, patient_name_key
+from patient_name_search import matches_patient, patient_name_key
 import local_chat_view
 
 

@@ -330,9 +330,14 @@ def test_enrollment_page_posts_only_to_the_local_enrollment_api():
     # The one write is the enrollment exchange; a lost answer is checked by reading the local session
     # (a GET), never by sending the single-use code again.
     assert BROWSER_NETWORK.findall(html) == ["fetch(", "fetch("]
-    assert 'fetch("api/hc/enroll", {method: "POST"' in html
-    assert 'fetch("api/session", {cache: "no-store",' in html
-    assert html.count("method:") == 1
+    # A POST needs its Origin even in WebKit under no-referrer. Pin the path, credentials and redirect policy.
+    assert sorted(re.findall(r'\bfetch\("([^"]+)", \{method: "([A-Z]+)", mode: "([^"]+)", redirect: "error"', html)) == [
+        ("api/hc/enroll", "POST", "cors"), ("api/session", "GET", "same-origin")]
+    assert html.count('method: "POST"') == 1
+    assert html.count("method:") == 2
+    assert html.count('cache: "no-store"') == 2
+    assert 'credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store"' in html
+    assert "<base" not in html.lower()
     assert all(term not in html for term in ("http://", "https://", "localStorage", "sessionStorage"))
 
 

@@ -537,6 +537,16 @@ def _disconnect(store, args):
     return 0
 
 
+def _connected(args, message):
+    # A successful exit also covers cancellation or pending consent. Only an
+    # active connection can continue to receipt of the imported monitor profile.
+    print(message)
+    if getattr(args, 'import_provision', None):
+        import sdc_provision_cli
+        sdc_provision_cli.receipt_steps('monitor')
+    return 0
+
+
 def _connection(store, args):
     """Use the caller-owned Store for the existing R1 connection operation."""
     if args.reconcile_credential:
@@ -603,8 +613,7 @@ def _connection(store, args):
                 return 0
             connector.resume()
             service(True, store.root)
-            print('端末の現在の許可を確認して、送信を再開しました。')
-            return 0
+            return _connected(args, '端末の現在の許可を確認して、送信を再開しました。')
         receipt = store.read('enrollment-consent.json', {})
         same_claim = isinstance(receipt.get('identity'), dict) and receipt['identity'].get('claim_id') == state.get('claim_id')
         if state.get('state') == 'pending' and state.get('device_id') and same_claim and (receipt.get('pending_expires_at') is not None or state.get('enrollment_confirmation')):
@@ -618,7 +627,9 @@ def _connection(store, args):
                 # Explicit CLI repair only: never restore a disabled owner config.
                 if not installed:
                     service(True, store.root, reconcile_only=True)
-                print('保存済みの同意で登録状態を確認しました。管理者の承認前は監視情報を送りません。')
+                if result == 'SDC_ENROLLMENT_ACTIVE':
+                    return _connected(args, '保存済みの同意で登録の完了を確認しました。')
+                print('保存済みの同意で登録状態を確認しています。管理者の承認前は監視情報を送りません。')
                 return 0
             print('保存済みの同意では自動接続できません。期限・管理画面の登録状態を確認してください。')
             return 1
@@ -627,8 +638,7 @@ def _connection(store, args):
         status = connector.connect(None if state.get('device_id') else token)
         if status['state'] == 'active' and state.get('state') == 'active':
             service(True, store.root)
-            print('登録済みです。状態監視だけが有効です。')
-            return 0
+            return _connected(args, '登録済みです。状態監視だけが有効です。')
         _show_enrollment(status)
         if status['state'] not in ('admin_approved', 'active'):
             if type(status.get('pending_expires_at')) is int:
@@ -657,5 +667,4 @@ def _connection(store, args):
         else:
             connector.confirm()
             service(True, store.root)
-        print('接続しました。状態監視は5分周期です。')
-        return 0
+        return _connected(args, '接続しました。状態監視は5分周期です。')

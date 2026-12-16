@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "過去のまとめを読み込んでも、選んだ時刻に戻る必要がなくなりました",
+  "summary": "「まとめ配信」で過去の分を読み込んでいる間に別の時刻を選んだり、一覧をスクロールしたりしても、読んでいる位置を保ちます。待っている場合は追加した最初の時刻に移ります。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "文字を大きくすると、一覧をまとめの上に移して本文を読む幅を確保します。スマホでは横に並んだ時刻をキーボードで選ぶと、そのボタン全体が見えます。",
+    "以前のまとめを取得できない場合は、同じ場所で再度読み込めます。表示できるまとめがない期間を挟んでも、続きがあれば前の期間へ進めます。",
+    "まとめの内容、対象の患者、配信先と配信時刻は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/summary.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "docs/guides/LOCAL_CHAT.md",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

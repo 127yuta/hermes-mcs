@@ -1,5 +1,4 @@
 """患者ファイルの上げる・返す経路: 常駐モードの認証済み職員だけ。通常起動では経路そのものがない。"""
-import hmac
 import sqlite3
 from urllib.parse import parse_qs
 
@@ -61,9 +60,7 @@ def upload(handler, query):
         return
     # application/octet-stream is not a CORS-safelisted type either, so the header check of the JSON
     # writes holds here the same way: a cross-site page cannot send either without a preflight.
-    csrf_ok = handler.headers.get("Content-Type") == "application/octet-stream" and hmac.compare_digest(
-        handler.headers.get("X-MCS-CSRF", "").encode(), server.csrf.encode())
-    if handler.user is None or not csrf_ok:
+    if handler.user is None or not handler._csrf_ok("application/octet-stream"):
         handler._send(403)
         return
     length = handler.headers.get("Content-Length", "")

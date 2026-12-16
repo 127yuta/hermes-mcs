@@ -56,6 +56,8 @@ def test_search_registration_borrows_a_readonly_connection(tmp_path):
         mcs_queries.register_search_fold(db)
         assert db.execute("SELECT mcs_fold(?)", (" Ａ　B ",)).fetchone() == ("ab",)
         assert db.execute("SELECT mcs_fold(NULL)").fetchone() == (None,)
+        assert db.execute("SELECT mcs_fold('かな'), mcs_patient_name('かな'), mcs_patient_name(NULL)").fetchone() == (
+            "かな", "カナ", None)
         assert not db.in_transaction
         assert db.execute("SELECT COUNT(*) FROM sentinel").fetchone() == (0,)
     finally:

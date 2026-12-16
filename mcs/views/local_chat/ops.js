@@ -6,7 +6,7 @@
 // Kind → [label, emoji], as mcs/stamps/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {confirmed: "送信確認済み", unknown: "結果不明", rejected: "拒否", queued: "受理（送信待ち）"};
-const stampErrors = {stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
+const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
   stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
   stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
   stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
@@ -148,6 +148,7 @@ const requestOutcomes = {
   queued: "受理（送信待ち）",
 };
 const requestErrors = {
+  screen_changed: screenChanged,
   no_changes: "変更がありません。", loop_match_required: "Loop候補と元の投稿の一致を確認してください。",
   bad_title: "件名を1,000文字以内で入力してください。",
   bad_assignee: "担当を120文字以内で入力してください。",
@@ -238,7 +239,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   const loading = el("p", "依頼を読み込んでいます…", "context-empty");
   loading.setAttribute("role", "status");
   shell.main(loading);
-  let turn = state.mainRequest;
+  const turn = state.mainRequest;
   const current = () => turn === state.mainRequest && state.project === project;
   const page = cursor => api("requests", {project, status, cursor});
   let data;
@@ -254,28 +255,20 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   if (!items.length) list.append(el("p", "この状態の依頼はありません。", "context-empty"));
   list.append(...items.map(item => requestRow(project, item)));
   const more = el("button", "さらに表示", "load-more");
-  more.type = "button";
+  more.setAttribute("aria-label", "依頼をさらに表示");
   let cursor = data.next_cursor;
-  more.onclick = async () => {
-    more.disabled = true; feedback.replaceChildren();
-    let next;
-    try {next = await page(cursor);} catch (error) {
-      if (current()) {
-        feedback.append(readProblem("続きの依頼を読み込めませんでした。", error));
-        more.disabled = false; more.focus();
-      }
-      return;
-    }
-    if (!current()) return;
-    const added = (next.items || []).map(item => requestRow(project, item));
-    list.append(...added);
-    added[0]?.querySelector("button")?.focus();
-    cursor = next.next_cursor;
-    if (cursor) more.disabled = false; else more.remove();
-  };
   requestPage("依頼一覧", strip, list, feedback, ...(cursor ? [more] : []));
   if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
-  turn = state.mainRequest;
+  if (!cursor) return;
+  listContinuation({more, feedback}, () => page(cursor), next => {
+    const added = (next.items || []).map(item => requestRow(project, item));
+    list.append(...added);
+    cursor = next.next_cursor;
+    if (!cursor) more.remove();
+    if (added.length) return added[0];
+    if (cursor) return more;
+    return listEnd(feedback, "表示できる依頼はここまでです。");
+  }, "続きの依頼を読み込めませんでした。");
 }
 
 // What the extraction quoted for a Loop candidate, shown beside the request it would become.

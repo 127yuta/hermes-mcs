@@ -11,6 +11,7 @@ import homecare_files
 import homecare_records
 import homecare_store
 import local_chat_files
+import local_chat_homecare as hc
 import mcs_local_chat as chat
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -46,7 +47,8 @@ def _handler(ledger_path, staff_id, *, tailnet=True, user=True, csrf="token", bo
     obj.headers = Message()
     obj.headers["Content-Length"] = str(len(body))
     obj.headers["Content-Type"] = ctype
-    obj.headers["X-MCS-CSRF"] = "token"
+    obj.headers["Cookie"] = f"{hc.SESSION_COOKIE}=synthetic-browser"
+    obj.headers["X-MCS-CSRF"] = hc.browser_csrf("token", "synthetic-browser", obj.user) or "invalid"
     sent, jsoned, errors = [], [], []
     obj._send = lambda *args, **kw: sent.append(args)
     obj._json = lambda code, payload: jsoned.append((code, payload))
@@ -126,6 +128,18 @@ def test_upload_requires_resident_session_and_csrf(ledger):
     obj, sent, jsoned, _ = _handler(path, actor, body=_jpeg(), ctype="multipart/form-data")
     local_chat_files.upload(obj, query)
     assert sent[0][0] == 403  # a safelisted content type never carries the write
+    for reason in ("different_browser", "different_role", "repeated", "content_type"):
+        obj, sent, jsoned, _ = _handler(path, actor, body=_jpeg())
+        if reason == "different_browser":
+            obj.headers.replace_header("Cookie", f"{hc.SESSION_COOKIE}=new-browser")
+        elif reason == "different_role":
+            obj.user["admin"] = True
+        elif reason == "repeated":
+            obj.headers["X-MCS-CSRF"] = obj.headers["X-MCS-CSRF"]
+        else:
+            obj.headers["Content-Type"] = obj.headers["Content-Type"]
+        local_chat_files.upload(obj, query)
+        assert sent == [(403,)] and not jsoned and obj.rfile.tell() == 0, reason
 
 
 def test_upload_rejects_oversize_and_bad_format(ledger):

@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "WebKitを使うブラウザで端末を登録し、台帳の入力を保存できるようにします",
+  "summary": "送信元の確認に必要な情報がWebKitで欠けると、端末の登録や台帳の保存が拒否される問題を修正しました。ページのURLは送らず、送信元の照合を続けます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "台帳の更新、添付の保存、出力や承認操作の送り先は、この画面と同じ接続先の所定の処理に限ります。外部サイトへの送信や転送を許可しません。",
+    "端末登録時の接続元と職員の確認、書き込める範囲、承認条件、通知、既読の扱いに変更はありません。結果が不明な操作は自動で再送しません。",
+    "端末登録の入力欄は、項目名を押しても選びやすくしました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/enroll.html",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/homecare/test_homecare.py",
+    "tests/views/test_local_chat.py",
+    "tests/ingest/test_no_auto_write_path.py"
+  ]
+}

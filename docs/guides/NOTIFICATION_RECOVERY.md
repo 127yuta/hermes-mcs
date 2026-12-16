@@ -285,33 +285,45 @@ Discordのまとまりで、保存済みの計画がrender・カード・payload
 
 ## 4. 未発行の通知を送らず取り消す（Slack・Discord・LINE WORKS）
 
-送信しないことを運用者が決めた場合は、`mcs/ops/notification_cancel.py`で対象の通知IDを指定します。
-対象は、まだrenderへ発行していない更新通知（未発行の対応行が1件だけ）と、全送信試行が
-`not_sent`で再送上限に達した集計通知に限ります。既に発行した通知、本文の部分送信記録がある通知、
-配送結果不明の通知自体は拒否します。過去の別通知に結果不明の部品があっても、その記録は変更しません。
-Slack・Discord・LINE WORKSの通知を扱い、それ以外の送信先は`unsupported_transport`で拒否します。
+運用者が「この通知は送らない」と決めたときに、`mcs/ops/notification_cancel.py` で通知IDを指定します。通常の取消には次の条件があります。
 
-適用前に、対象通知の送信先ごとに配送側を停止します。停止の確認方法は送信先で異なります。
+- 更新通知はまだ配送用のデータ（render）を発行しておらず、カードとの対応が未発行の1件だけのものが対象です。
+- 初回履歴は、カードにひも付ける前なら同じ初回取得分の関連通知も対象になります。計画の `unsealed_history.event_ids` を確認してください。カードにひも付けた後は、同じカードにある保留中の通知をすべて指定する必要があります。
+- 集計通知は、再送上限に達し、通知サービスが1種類で、すべての配送用データと送信試行で `not_sent` を確認できるものだけが対象です。
+
+すでに発行した更新通知や、本文の部分送信記録がある通知、配送結果が不明な通知は通常の取消の対象外です。過去の別通知に結果不明の部品があっても、その記録は変わりません。Slack・Discord・LINE WORKS以外の送信先は `unsupported_transport` で拒否します。
+
+### 取消の前に配送処理の停止を確認する
+
+送信先が決まっている通知は、適用前に送信先ごとの配送処理を止めます。カードとの対応も送信先もまだない初回履歴だけの計画では、停止を示す記録は不要です。
 
 | 送信先 | 停止するもの | 適用時に確認する停止証跡 |
 | --- | --- | --- |
-| Slack・Discord | Hermes gatewayの通知ワーカー | `data/worker_status/<送信先>-*.json`の全起動記録が現行版で、記録されたプロセスが終了済み |
+| Slack・Discord（Hermes連携） | Hermes gatewayの通知ワーカー | 送信ロックが空き、`data/worker_status/<送信先>-*.json` にある全起動記録が現行版で、記録されたプロセスが終了済み |
+| Slack・Discord（standalone） | 独立接続の通知ワーカー | すべての送信ロックが空いていること。Hermes時代の起動記録は使わない |
 | LINE WORKS | 独立アダプター（例: `launchctl bootout "gui/$(id -u)/ai.mcs.lineworks"`、Linuxは`systemctl --user stop hermes-mcs-lineworks.service`） | `data/lineworks_state/send-*.lock`の全送信ロックを取得できる |
 
-LINE WORKSアダプターは起動中ずっと送信ロックを持つため、ロックを取れれば停止済みです。
-適用はそのロックを終了まで持ち続けるので、途中でアダプターが起動しても送信を始めません。
-送信ロックが1つも無い（一度も起動していない）場合は`worker_stop_unverified`で拒否します。
-複数の送信先を含む計画は、すべての送信先の停止証跡が必要です。
+複数の送信先を含む計画なら、すべての送信先で停止を確認してください。LINE WORKSのアダプターは起動中ずっと送信ロックを持つため、ロックの空きが停止の証拠になります。適用処理は該当するすべての送信ロックを確保し、終了まで保持します。送信ロックが1つもない場合は `worker_stop_unverified` で拒否されます。
 
-```sh
-(umask 077
- "$PY" mcs/ops/notification_cancel.py --root /absolute/path/to/mcs \
-   plan --event-id EVENT_ID > /absolute/private/cancel-plan.json)
-# 通知ワーカーを正規の手順で停止し、停止を確認してから実行する。
-"$PY" mcs/ops/notification_cancel.py --root /absolute/path/to/mcs apply \
-  --plan /absolute/private/cancel-plan.json --command-id COMMAND_UUID \
-  --actor OPERATOR --reason '運用者の指示で今回の通知を送らず取消' --confirm-human
-```
+### 計画を確認してから取り消す
+
+1. `/absolute/path/to/mcs` を導入先に、`EVENT_ID` を通知IDに置き換えます。複数の通知は `--event-id` を繰り返して指定します。初回履歴の関連通知を含めて最大20件です。`/absolute/private` は本人だけが使える保存先に置き換え、まだ使っていないファイル名で計画を作ります。
+
+   ```sh
+   (umask 077
+    set -C
+    "$PY" mcs/ops/notification_cancel.py --root "/absolute/path/to/mcs" \
+      plan --event-id EVENT_ID > "/absolute/private/cancel-plan.json")
+   ```
+
+2. コマンドが成功したことを確かめ、計画に含まれる対象をすべて照合してください。エラーや計画の不一致があれば適用しません。必要な配送処理を正規の手順で止め、停止を確認します。
+3. `COMMAND_UUID` を今回の操作用に控えた小文字のUUIDに置き換えます。`--actor` と `--reason` の `''` の間に、それぞれ操作者の識別名と確認した理由を入れてください。患者情報や秘密値を含めず、結果も非公開で保管してください。
+
+   ```sh
+   "$PY" mcs/ops/notification_cancel.py --root "/absolute/path/to/mcs" apply \
+     --plan "/absolute/private/cancel-plan.json" --command-id COMMAND_UUID \
+     --actor '' --reason '' --confirm-human
+   ```
 
 計画ファイルは0600で保存します。適用は停止証跡・更新/実行ロック・計画と現在状態の一致を確認し、
 変更前のDBを検証付きで退避してから、対象通知を取消状態（`suppressed`）へ変更します。
@@ -319,10 +331,19 @@ LINE WORKSアダプターは起動中ずっと送信ロックを持つため、�
 配送の保留を片付けても、通常の取消の適用は `lifecycle_operation_pending` で拒否され続けます。
 退避先は`data/backups/op-notification_cancel-*.db`です。台帳2つ分と空き容量の下限を合わせた空きがないときは、何も変えずに`backup_disk_low`で止まります。
 取消を記録した実行の退避は、作成から7日を過ぎると日次の保守が自動で消します。取消を記録する前に止まった実行の退避は自動では消えません。
-配送済み・未送信という事実の認定は行いません。集計の終端specは削除せず退避し、
-DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結果を残します。
-同じ計画とcommand IDでの再実行は同じreceiptを返し、途中で止まったspec退避だけを再開します。
-退避完了を確認してからワーカー（LINE WORKSはアダプター）を戻します。原投稿・配送記録・設定は保持します。
+取消の結果から配送済みか未送信かを判定することはできません。集計通知の配送用ファイル（spec）は削除せず退避し、DBと `data/notification_cancellations/COMMAND_UUID/receipt.json` に理由と結果を残します。原投稿・配送記録・設定は変わりません。**退避と控えの出力を確認してから、停止した配送処理を戻してください。**
+
+### 適用中に止まった場合
+
+通常の取消と、次に説明する運用警報の取り下げに共通の手順です。終了コードが2でも、DBには変更が保存されている場合があります。
+
+| 結果 | 次に確認すること |
+|---|---|
+| `outcome=applied` かつ `receipt_state=pending` | DBに記録済みです。配送用ファイルの退避か、結果の控えの保存が完了したかを確かめられません。停止した配送処理はそのままにし、退避先・空き容量・記録の競合を確認します。 |
+| `outcome=unknown` または結果が返らない | 保存できたか不明です。操作IDと計画を保管し、受領記録を照合します。別のIDで操作を繰り返さないでください。 |
+| `outcome=rejected` | 今回の操作は拒否されました。`error` に示された条件を確認してください。同じ操作IDに別の内容が保存されていれば `command_id_conflict` が返ります。 |
+
+**記録がなければ、その操作が実行される可能性があります。** 再開する前に、対象と承認内容をもう一度確認してください。初回と同じ操作ID・計画・操作者・理由を使い、DBに一致する記録があれば、取消や取り下げを繰り返さず、退避と控えの出力を再開します。
 
 ### 送信結果不明のまま残る運用警報の取り下げ
 
@@ -338,14 +359,21 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 通知だけです。payload・progress・attempts・accepted_ref は byte 単位で保持し、
 配送済み・未送信の認定は行いません。
 
+通知IDと保存先を置き換え、通常の取消とは別のファイルに計画を作ります。
+
 ```sh
 (umask 077
- "$PY" mcs/ops/notification_cancel.py --root /absolute/path/to/mcs \
-   plan --event-id EVENT_ID --action retire_operational_alert > /absolute/private/retire-plan.json)
-# update/run の排他ロックと lifecycle marker が空いていることを確認してから実行する。
-"$PY" mcs/ops/notification_cancel.py --root /absolute/path/to/mcs apply \
-  --plan /absolute/private/retire-plan.json --command-id COMMAND_UUID \
-  --actor OPERATOR --reason '送信結果が不明なまま残る運用警報を取り下げ' --confirm-human
+ set -C
+ "$PY" mcs/ops/notification_cancel.py --root "/absolute/path/to/mcs" \
+   plan --event-id EVENT_ID --action retire_operational_alert > "/absolute/private/retire-plan.json")
+```
+
+計画の作成が成功したら、対象と `action`、`delivery_outcome` を確認します。後述の適用条件をすべて満たすことを確かめ、今回の操作ID・操作者・理由を指定してから適用してください。
+
+```sh
+"$PY" mcs/ops/notification_cancel.py --root "/absolute/path/to/mcs" apply \
+  --plan "/absolute/private/retire-plan.json" --command-id COMMAND_UUID \
+  --actor '' --reason '' --confirm-human
 ```
 
 この経路はカード配送の記録を持たないため送信先 transport が空になり、
@@ -374,20 +402,28 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 バックアップの復元を採用した環境では `data/restore_pending.json` が残り、
 配送の保留を片付けても、OCR警報の受付は `lifecycle_operation_pending` で拒否され続けます。
 
-1. `"$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" list` で未受付の
-   失敗artifactのidと件数を確認します。件数はこのページの分です。
-   `next_after_attachment_id` に数値があれば、同じコマンドの末尾に
-   `--after-attachment-id <その数値>` を付けて次のページを表示します。
-   受付の記録や最新のOCR記録を照合できないときはエラーが返ります。
-   失敗元の証跡を照合できない失敗は一覧に載せず、`unverified_count` に数えます。この失敗は受付できないため、担当者に確認してもらいます。
-   患者名・本文・元ファイル名を操作理由や共有する計画へ記載しないでください。
-2. `"$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" plan --artifact-id <対象artifact>`
-   で計画を作成し、非公開ファイルに保存します。対象は1回最大20件です。
-3. 計画を確認後、`"$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" apply --plan <計画ファイル> --command-id <UUID> --actor <操作者> --reason <受付理由> --confirm-human`
-   で適用します。必要な場合だけ `--wait-seconds 600` で実行ロックの空きを待てます。
-4. receiptの `ocr_outcome=failed` と `source_coverage=unrecovered` を確認します。
-   `receipt_state=pending` はDB保存済み・receiptファイル出力待ちです。
-   同じUUIDと同じ計画・理由で再実行し、新しい受付として実行しないでください。
+1. `"$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" list` で現在の記録を照会します。各件数はこのページの分です。`pending_failed_count` はOCRが失敗したか、利用できない添付の件数で、受付済みのものも含みます。
+   - `next_after_attachment_id` に数値があれば、同じコマンドの末尾に `--after-attachment-id ATTACHMENT_ID` を付け、`ATTACHMENT_ID` をその数値に置き換えて次のページを開きます。
+   - 受付対象のIDは `unacknowledged_exhausted` に表示されます。ページを移動するための番号と区別してください。
+   - 受付記録や最新のOCR記録を照合できないときは、エラーが返ります。失敗の元の記録を照合できない場合は、受付対象に含めず `unverified_count` に数えます。担当者に確認を依頼してください。
+2. `ARTIFACT_ID` を受付対象のIDに置き換えて計画を作ります。`--artifact-id` は繰り返して最大20件まで指定できます。本人だけが使える保存先を指定し、患者名・本文・元ファイル名を受付理由や共有資料に書かないでください。
+
+   ```sh
+   (umask 077
+    set -C
+    "$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" \
+      plan --artifact-id ARTIFACT_ID > "/absolute/private/ocr-plan.json")
+   ```
+
+3. 計画が正常に作成されたことと対象を確認したら、同じ保存先と今回の操作ID（小文字のUUID）を指定します。`--actor` と `--reason` の `''` の間に操作者の識別名と受付理由を入れてください。必要な場合だけ `--wait-seconds 600` などを付けて実行ロックの空きを待てます。
+
+   ```sh
+   "$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" apply \
+     --plan "/absolute/private/ocr-plan.json" --command-id COMMAND_UUID \
+     --actor '' --reason '' --confirm-human
+   ```
+
+4. 受領記録（receipt）の `ocr_outcome=failed` と `source_coverage=unrecovered` を確認します。`receipt_state=pending` はDBに受付済みで、控えの出力待ちです。保存先を確認し、同じUUID・計画・操作者・理由で再開します。結果が不明な場合も、新しい受付としてやり直さず、元の受領記録を照合してください。
 
 適用は変更前のDBを検証付きで`data/backups/op-ocr_ack-*.db`へ退避します。台帳2つ分と空き容量の下限を合わせた空きがないときは、何も変えずに`backup_disk_low`で止まります。
 受付を記録した実行の退避は、作成から7日を過ぎると日次の保守が自動で消します。受付を記録できなかった実行の退避は、その場で消します。

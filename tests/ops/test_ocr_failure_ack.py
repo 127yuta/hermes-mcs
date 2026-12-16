@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import sqlite3
+import sys
 import time
 from types import SimpleNamespace
 import uuid
@@ -412,6 +413,33 @@ def test_cli_plan_and_apply_use_fixed_nonclinical_summary(case, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result['outcome'] == 'applied' and result['source_coverage'] == 'unrecovered'
     assert 'reason' not in result and 'actor' not in result and 'backup' not in result
+
+
+def test_cli_distinguishes_unrecovered_source_and_pending_receipt(case, monkeypatch, capsys):
+    path = case.data / 'private-ocr-plan.json'
+    path.write_text(json.dumps(plan(case)))
+    args = ['--root', str(case.root), 'apply', '--plan', str(path), '--command-id', str(uuid.uuid4()),
+            '--actor', 'synthetic-operator', '--reason', 'synthetic-private', '--confirm-human']
+
+    def interrupted(*args):
+        raise OSError('synthetic-private')
+
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    monkeypatch.setattr(sys.stderr, 'isatty', lambda: True)
+    with monkeypatch.context() as patch:
+        patch.setattr(operator, '_publish', interrupted)
+        assert operator.main(args) == 0
+    first = capsys.readouterr()
+    assert json.loads(first.out)['receipt_state'] == 'pending'
+    assert '未回収' in first.err.replace('\n', '') and '同じ操作ID' in first.err.replace('\n', '')
+    assert 'synthetic-private' not in first.out + first.err
+    assert operator.main(args) == 0
+    after = capsys.readouterr()
+    value = json.loads(after.out)
+    assert value['receipt_state'] == 'saved' and value['replayed']
+    assert value['source_coverage'] == 'unrecovered' and '未回収' in after.err.replace('\n', '')
+    assert '控え' not in after.err
+    assert case.db.execute("SELECT COUNT(*) FROM command_receipts").fetchone()[0] == 1
 
 
 def test_list_can_reach_later_exhausted_failure(case, capsys):

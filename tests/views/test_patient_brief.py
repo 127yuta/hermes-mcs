@@ -54,5 +54,19 @@ def test_unknown_patient_is_refused(snapshot):
 def test_signals_without_a_completed_run_do_not_claim_none(snapshot):
     signals = _brief(snapshot)["signals"]
     assert signals["items"] == []
-    assert signals["empty"] == "判定済み範囲: 未解消シグナルなし。"
-    assert any("判定済み分のみ表示" in note for note in signals["notes"])
+    assert signals["empty"] == "確認できた範囲では該当なし。"
+    assert signals["notes"] == ["判定完了は未確認です。"]
+
+
+def test_unreadable_signals_keep_the_limit_visible_even_after_a_run(monkeypatch):
+    import mcs_signals
+
+    found = {"items": [], "pipeline_last_run_at": 1.0, "errors": ["signal_state_corrupt"], "truncated": False}
+    monkeypatch.setattr(mcs_signals, "current_open", lambda *args, **kwargs: found)
+    partial = patient_brief.open_signals(None, 1)
+    assert partial["empty"] == "確認できた範囲では該当なし。"
+    assert partial["notes"] == ["一部のシグナルの状態を読み取れません。"]
+    found["errors"] = []
+    observed = patient_brief.open_signals(None, 1)
+    assert observed["empty"] == "未解消シグナルなし。"
+    assert not observed["notes"]

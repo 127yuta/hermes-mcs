@@ -547,6 +547,8 @@ def test_headers_forbid_cache_external_resources_and_embedding():
     assert headers["X-Frame-Options"] == "DENY"
     assert "default-src 'none'" in headers["Content-Security-Policy"]
     assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    policies = {item.strip() for item in headers["Content-Security-Policy"].split(";")}
+    assert {"base-uri 'none'", "connect-src 'self'"} <= policies
     assert not any("Access-Control" in key for key in headers)
 
 
@@ -824,7 +826,8 @@ def test_empty_signal_list_is_definite_only_after_a_complete_readable_run(monkey
         "items": [], "pipeline_last_run_at": last_run, "truncated": False, "returned": 0, "total": 0, "errors": errors})
     view = local_chat_view._signals(SimpleNamespace(db=None), 1)
     assert (view["empty"] == "未解消シグナルなし。") is definite
-    assert definite or view["empty"] == "判定済み範囲: 未解消シグナルなし。"
+    assert definite or view["empty"] == "確認できた範囲では該当なし。"
+    assert bool(view["notes"]) is not definite
 
 
 def test_drug_search_reads_only_the_approved_dictionary(monkeypatch, tmp_path):

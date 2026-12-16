@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "台帳や訪問予定の入力欄をキーボードで移るときも見える位置に保つ",
+  "summary": "TabやShift＋Tabで生年月日や訪問予定の日付、訪問先へのアクセス欄に移るとき、固定した見出しやメニューの下に隠れにくくなります。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "文字の大きさや画面の向きで見出しや下部メニューの高さが変わると、移動先が見えるようスクロール位置を調整します。",
+    "横に広い画面で台帳を開いたときは、目次の高さも考慮します。選択中の患者、入力内容、保存条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/mcs.css",
+    "docs/specs/interaction-model.md"
+  ]
+}

@@ -72,8 +72,8 @@ function shiftTabs(strip, direction) {
   };
   return button;
 }
-function revealTab(strip, tab) {
-  const start = tab.offsetLeft - tabFadeWidth, end = tab.offsetLeft + tab.offsetWidth + tabFadeWidth - strip.clientWidth;
+function revealTab(strip, tab, margin = tabFadeWidth) {
+  const start = tab.offsetLeft - margin, end = tab.offsetLeft + tab.offsetWidth + margin - strip.clientWidth;
   if (strip.scrollLeft > start) strip.scrollLeft = Math.max(0, start);
   else if (strip.scrollLeft < end) strip.scrollLeft = end;
 }
@@ -95,11 +95,10 @@ function loadMain() {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
   viewTabs();
-  for (const id of ["timeline-tools", "timeline", "timeline-status"]) if (!timeline) $(id).hidden = true;
+  if (!timeline) clearTimeline();
   $("panel-view").hidden = timeline;
-  if (timeline) {$("timeline").hidden = false; loadTimeline();}
+  if (timeline) loadTimeline();
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
-  else if (state.panel === "registered") loadRegistered();
   else if (state.panel) loadPanel();
   else loadSearch();
 }
@@ -150,21 +149,26 @@ function panelItem(item) {
   return row;
 }
 // A close, a different patient or a newer navigation drops a late answer.
-async function openPost(project, message) {
+async function openPost(project, message, hit = null) {
   if (!project || project !== state.project) return;
   const nav = ++state.navRequest, detail = state.detailRequest;
   const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
   try {
-    const source = await api("evidence", {project, message});
-    if (current()) return openDetail(source.message, {fromEvidence: true});
+    const source = await readEvidence(project, message);
+    if (current()) return openDetail(source, {fromEvidence: true, hit});
   } catch (error) {if (current()) fail(error);}
 }
-function openPostButton(message) {
-  const open = el("button", "投稿を開く", "text-button"), project = state.project;
+function openPostButton(message, hit = null) {
+  const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
+  const open = el("button", label, "text-button"), project = state.project;
+  const page = isOcrHit(hit) && hit.page ? `、${hit.page}ページ` : "";
   open.type = "button";
-  open.setAttribute("aria-label", `投稿を開く（投稿 ${message}）`);
+  open.setAttribute("aria-label", `${label}（投稿 ${message}${page}）`);
   open.setAttribute("aria-controls", "detail");
-  open.onclick = () => openPost(project, message);
+  open.onclick = () => {
+    open.focus({preventScroll: true});
+    return openPost(project, message, hit);
+  };
   return open;
 }
 // いまの状況: open signals and reply checks beside the timeline, only while the wide right column shows.
@@ -201,23 +205,49 @@ function sideCard(key, title, request, project) {
   return [card(title, [body], {actions: [all]}), loaded];
 }
 wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.project && state.sideProject !== state.project) loadSideStatus();});
-async function loadPanel(focusHeading = false) {
+// A page change replaces its own button. Follow the loading indicator to the
+// next heading (or retry button) only if the reader has stayed with it.
+function startRecordPage(target, label, follow) {
+  const main = target === $("panel-view"), scroll = main ? scroller() : $("detail");
+  const loading = el("p", label, "empty");
+  loading.setAttribute("role", "status");
+  target.replaceChildren(loading);
+  if (main) showPanelStart();
+  if (follow) {
+    loading.tabIndex = -1;
+    loading.focus({preventScroll: true});
+    if (!main) loading.scrollIntoView({block: "nearest"});
+  }
+  const start = scroll.scrollTop;
+  return view => {
+    const waiting = follow && document.activeElement === loading && Math.abs(scroll.scrollTop - start) < 2;
+    target.replaceChildren(view);
+    if (!waiting) return;
+    const heading = view.querySelector("h2"), entry = heading || view.querySelector("button");
+    if (heading) heading.tabIndex = -1;
+    entry.focus({preventScroll: true});
+    entry.scrollIntoView({block: heading ? "start" : "nearest", inline: "nearest"});
+  };
+}
+async function loadPanel(follow = false) {
   if (!state.project) return;
   const request = ++state.mainRequest, project = state.project, section = state.panel;
+  const registered = section === "registered";
+  const current = () => request === state.mainRequest && project === state.project;
   $("error").hidden = true;
-  $("panel-view").replaceChildren(el("p", "読込中…", "empty"));
+  const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
-    const data = await api("panel", {project, section, page: state.panelPage || null});
-    if (request !== state.mainRequest) return;
-    const view = renderPanel(data.panel, page => {state.panelPage = page; return loadPanel(true);});
-    $("panel-view").replaceChildren(view);
-    showPanelStart();
-    if (focusHeading && document.activeElement === document.body) {
-      const heading = view.querySelector("h2");
-      heading.tabIndex = -1;
-      heading.focus({preventScroll: true});
-    }
-  } catch (error) {if (request === state.mainRequest) {$("panel-view").replaceChildren(readProblem("記録を表示できませんでした。", error, loadPanel)); showPanelStart();}}
+    const data = registered ? await api("registered", {project})
+      : await api("panel", {project, section, page: state.panelPage || null});
+    if (!current()) return;
+    show(registered ? renderRegistered(data) : renderPanel(data.panel, page => {
+      state.panelPage = page;
+      return loadPanel(true);
+    }));
+  } catch (error) {
+    const label = registered ? "MCS登録データを取得できませんでした。" : "記録を表示できませんでした。";
+    if (current()) show(readProblem(label, error, () => loadPanel(true)));
+  }
 }
 function searchResults(query, data, senders) {
   const box = el("section", null, "panel search-results"), title = el("h2", `「${query}」の検索結果`);
@@ -226,7 +256,6 @@ function searchResults(query, data, senders) {
   const heading = el("div", null, "results-heading");
   title.tabIndex = -1;
   total.setAttribute("role", "status");
-  next.type = "button"; next.onclick = () => loadSearch(true);
   heading.append(title);
   if (data.query_note) heading.append(el("p", data.query_note, "panel-head"));
   heading.append(total);
@@ -245,70 +274,63 @@ function searchResults(query, data, senders) {
   box.append(heading, empty, scope, list, feedback, next);
   if (senders) box.append(senders);
   $("panel-view").replaceChildren(box);
-  return {list, empty, notes, scope, scopeLabel, total, feedback, more: next, ranges: []};
+  return {list, empty, notes, scope, scopeLabel, total, feedback, more: next, ranges: [], senders};
 }
-async function loadSearch(more = false) {
-  // A hit count describes only the displayed results. The scope explains anything we could not search.
-  if (!state.project || (more && !state.search?.cursor)) return;
+// A hit count describes only the displayed results. The scope explains anything we could not search.
+function addSourceResults(search, data) {
+  const {list, empty, notes, scope, scopeLabel, total, more: next, ranges} = search;
+  const offset = list.children.length;
+  list.append(...data.items.map(searchItem));
+  total.textContent = data.state === "unavailable" ? "原資料は検索対象外です"
+    : `原資料の一致　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""} · 新しい投稿順`;
+  empty.textContent = list.children.length ? "" : data.next_cursor ? "ここまでに検索した範囲では見つかりませんでした。「続きを検索」で残りを検索できます。"
+    : `${data.empty || "検索した範囲では見つかりませんでした。"}${data.state === "searched" ? "見つからないことは、記録がないことを意味しません。" : ""}`;
+  empty.hidden = !empty.textContent;
+  ranges.push({notes: data.notes || [], skipped: data.skipped ?? null});
+  notes.replaceChildren(...searchNotes(ranges));
+  if (data.state === "searched" && data.range_complete === false && !data.next_cursor) notes.append(el("p", "検索した範囲は記録の一部です。", "state-note"));
+  const excluded = ranges.some(range => Object.values(range.skipped || {}).some(value => value > 0));
+  const gaps = [];
+  if (ranges.some(range => range.skipped?.ocr_pending === null)) gaps.push("添付の文字は未検索");
+  if (excluded || (!data.next_cursor && data.range_complete === false)) gaps.push("一部を検索できませんでした");
+  const warning = gaps.join(" · ");
+  scopeLabel.textContent = warning ? `検索範囲 · ${warning}` : "検索した範囲と取得状況";
+  scopeLabel.classList.toggle("scope-warning", Boolean(warning));
+  scope.hidden = !notes.children.length;
+  if (ranges.length === 1 || !list.children.length) scope.open = !list.children.length;
+  search.cursor = data.next_cursor; next.hidden = !data.next_cursor;
+  return list.children[offset] || (next.hidden ? total : next);
+}
+async function loadSearch() {
+  if (!state.project) return;
   const request = ++state.mainRequest, project = state.project, query = state.query, view = $("panel-view");
   $("error").hidden = true;
   clearSearchError();
-  if (!more) {state.search = null; view.replaceChildren(el("p", "検索中…", "empty"));}
-  const button = state.search?.more;
-  const moveFocus = button && document.activeElement === button;
-  if (button) {button.disabled = true; state.search.feedback.replaceChildren();}
+  state.search = null;
+  view.replaceChildren(el("p", "検索中…", "empty"));
+  const sources = cursor => api("sources", {project, q: query, cursor});
   try {
-    const [data, senders] = await Promise.all([api("sources", {project, q: query, cursor: more ? state.search.cursor : null}), more ? null : senderMatches(project, query)]);
+    const [data, senders] = await Promise.all([sources(null), senderMatches(project, query)]);
     if (request !== state.mainRequest) return;
-    if (!more) state.search = searchResults(query, data, senders);
-    const {list, empty, notes, scope, scopeLabel, total, more: next, ranges} = state.search;
-    const offset = list.children.length;
-    for (const item of data.items) list.append(searchItem(item));
-    total.textContent = data.state === "unavailable" ? "原資料は検索対象外です"
-      : `原資料の一致　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""} · 新しい投稿順`;
-    empty.textContent = list.children.length ? "" : data.next_cursor ? "ここまでに検索した範囲では見つかりませんでした。「続きを検索」で残りを検索できます。"
-      : `${data.empty || "検索した範囲では見つかりませんでした。"}${data.state === "searched" ? "見つからないことは、記録がないことを意味しません。" : ""}`;
-    empty.hidden = !empty.textContent;
-    ranges.push({notes: data.notes || [], skipped: data.skipped ?? null});
-    notes.replaceChildren(...searchNotes(ranges));
-    if (data.state === "searched" && data.range_complete === false && !data.next_cursor) notes.append(el("p", "検索した範囲は記録の一部です。", "state-note"));
-    const excluded = ranges.some(range => Object.values(range.skipped || {}).some(value => value > 0));
-    const gaps = [];
-    if (ranges.some(range => range.skipped?.ocr_pending === null)) gaps.push("添付の文字は未検索");
-    if (excluded || (!data.next_cursor && data.range_complete === false)) gaps.push("一部を検索できませんでした");
-    const warning = gaps.join(" · ");
-    scopeLabel.textContent = warning ? `検索範囲 · ${warning}` : "検索した範囲と取得状況";
-    scopeLabel.classList.toggle("scope-warning", Boolean(warning));
-    scope.hidden = !notes.children.length;
-    if (!more || !list.children.length) scope.open = !list.children.length;
-    state.search.cursor = data.next_cursor; next.hidden = !data.next_cursor;
-    if (!more) showPanelStart();
-    else if (moveFocus) {
-      const first = list.children[offset];
-      if (first) {first.tabIndex = -1; first.focus();}
-      else if (next.hidden) {total.tabIndex = -1; total.focus();}
-      else {next.disabled = false; next.focus();}
-    }
+    const search = searchResults(query, data, senders);
+    addSourceResults(search, data);
+    listContinuation(search, () => sources(search.cursor), page => addSourceResults(search, page), "続きを検索できませんでした。", senders);
+    state.search = search;
+    showPanelStart();
   } catch (error) {
     if (request !== state.mainRequest) return;
-    if (more) {
-      const issue = readProblem("続きを検索できませんでした。", error);
-      state.search.feedback.replaceChildren(issue);
-      issue.scrollIntoView({block: "nearest"});
-    } else {
-      const invalid = ["bad_search_filter", "search_query_empty"].includes(error.code);
-      const problem = readProblem("検索できませんでした。", error, invalid ? null : () => loadSearch());
-      problem.id = "search-problem";
-      view.replaceChildren(problem);
-      if (invalid) {
-        $("message-search").setAttribute("aria-invalid", "true");
-        $("message-search").setAttribute("aria-describedby", "search-problem");
-        setSearchOpen(true);
-        $("message-search").focus({preventScroll: true});
-      }
-      showPanelStart();
+    const invalid = ["bad_search_filter", "search_query_empty"].includes(error.code);
+    const problem = readProblem("検索できませんでした。", error, invalid ? null : () => loadSearch());
+    problem.id = "search-problem";
+    view.replaceChildren(problem);
+    if (invalid) {
+      $("message-search").setAttribute("aria-invalid", "true");
+      $("message-search").setAttribute("aria-describedby", "search-problem");
+      setSearchOpen(true);
+      $("message-search").focus({preventScroll: true});
     }
-  } finally {if (button && request === state.mainRequest) button.disabled = false;}
+    showPanelStart();
+  }
 }
 const skippedKinds = [["ocr_pending", "OCR未完了"], ["body_unavailable", "本文未取得"], ["unclassified", "未分類"]];
 // The server's own note that a range is left; it is true only for the latest range.
@@ -336,35 +358,30 @@ async function senderMatches(project, query) {
   const feedback = el("div");
   more.setAttribute("aria-label", "投稿者名が一致する投稿の続きを表示");
   let cursor = null;
-  const page = async () => {
-    const data = await api("senders", {project, q: query, cursor});
+  const read = () => api("senders", {project, q: query, cursor});
+  const append = data => {
+    const offset = list.children.length;
     list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));
-    cursor = data.next_cursor; more.hidden = !cursor;
-    return data.items.length;
+    cursor = data.next_cursor;
+    more.hidden = !cursor;
+    return list.children[offset] || (more.hidden ? box : more);
   };
-  try {if (!await page()) return null;}
-  catch (error) {return error.code === "bad_request" ? null : el("p", "投稿者名での検索はできませんでした。", "state-note");}
-  more.onclick = async () => {
-    const request = state.mainRequest;
-    const moveFocus = document.activeElement === more, offset = list.children.length;
-    more.disabled = true; feedback.replaceChildren();
-    try {
-      await page();
-      if (request !== state.mainRequest || !moveFocus) return;
-      const focus = list.children[offset] || box;
-      focus.tabIndex = -1;
-      focus.focus();
-    } catch (error) {
-      if (request === state.mainRequest) feedback.replaceChildren(readProblem("投稿者名の一致を追加で読み込めませんでした。", error));
-    } finally {more.disabled = false;}
-  };
+  try {
+    append(await read());
+    if (!list.children.length) return null;
+  } catch (error) {return error.code === "bad_request" ? null : el("p", "投稿者名での検索はできませんでした。", "state-note");}
+  listContinuation({more, feedback}, read, append, "投稿者名の一致を追加で読み込めませんでした。");
   box.append(el("h3", "投稿者名が一致する投稿"), list, feedback, more);
   return box;
 }
+function isOcrHit(item) {
+  return item?.source === "attachment_ocr" || item?.source === "ocr";
+}
 function searchItem(item) {
   const row = el("div", null, "panel-item search-item"), meta = el("div", null, "panel-item-meta");
-  meta.append(chip(item.source === "ocr" ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", item.source === "ocr" ? "info" : "muted"));
-  if (item.message_id != null) meta.append(openPostButton(item.message_id));
+  const ocr = isOcrHit(item);
+  meta.append(chip(ocr ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", ocr ? "info" : "muted"));
+  if (item.message_id != null) meta.append(openPostButton(item.message_id, item));
   if (Array.isArray(item.excerpt)) {
     const [before, match, after] = item.excerpt;
     const body = el("p", before);
@@ -375,18 +392,6 @@ function searchItem(item) {
   } else row.append(el("p", item.text));
   row.append(meta);
   return row;
-}
-async function loadRegistered() {
-  if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project;
-  $("error").hidden = true;
-  $("panel-view").replaceChildren(el("p", "読込中…", "empty"));
-  try {
-    const data = await api("registered", {project});
-    if (request !== state.mainRequest) return;
-    $("panel-view").replaceChildren(renderRegistered(data));
-    showPanelStart();
-  } catch (error) {if (request === state.mainRequest) {$("panel-view").replaceChildren(readProblem("MCS登録データを取得できませんでした。", error, loadRegistered)); showPanelStart();}}
 }
 const registeredTones = {complete: "muted", empty: "muted", unknown: "warn", failed: "warn", stale: "warn"};
 function renderRegistered(data) {
@@ -450,16 +455,16 @@ const registeredReasons = {
   association_unverified: "MCS の医療記録との対応付けを確認できません", cached_session_required: "ログイン情報がないため取得していません",
   definition_mapping_changed: "検査項目の定義が変わりました", run_lock_busy: "別の取得処理が実行中でした", restore_in_progress: "復元処理の実行中でした",
 };
-function registeredTable(label, headers, rows, type, unit = "") {
+function registeredTable(label, headers, rows, type, dateHint = "") {
   const {table, body} = rowTable(headers, {label, className: type});
   const wide = type === "measurements" && headers.length > 3;
   if (wide) {table.classList.add("split-values"); table.dataset.values = String(headers.length - 1);}
   for (const cells of rows) {
-    const row = plainRow(cells);
+    const row = plainRow(cells, {rowHeader: true});
     // Visible labels on narrow screens supplement (never replace) the table's column headers.
     if (wide) for (const [index, cell] of [...row.children].entries()) {
-      if (!index && !unit) continue;
-      const hint = el("span", index ? headers[index] : unit, "measurement-label");
+      if (!index && !dateHint) continue;
+      const hint = el("span", index ? headers[index] : dateHint, "measurement-label");
       hint.setAttribute("aria-hidden", "true");
       if (index) cell.prepend(hint); else cell.append(hint);
     }
@@ -509,7 +514,23 @@ function registeredPeriod(row) {
   for (const name of names) medicines.append(el("li", name));
   return [dates, names.length ? medicines : "薬剤名未記録"];
 }
-const registeredDate = value => typeof value === "number" ? postTime(value) : value || "日付未記録";
+function registeredDates(rows) {
+  // Keep the recorded clock, precision and offset. Parsing through Date would
+  // reinterpret an observation without a zone in the device's local time.
+  const iso = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:\d{2})?$/;
+  const stamps = rows.map(row => typeof row.issued_at === "string" && iso.exec(row.issued_at));
+  const offset = stamps[0]?.[3];
+  const common = offset && stamps.every(stamp => stamp?.[3] === offset);
+  const zone = common ? (offset === "Z" ? "UTC" : offset) : "";
+  const dates = rows.map(({issued_at: value}, i) => {
+    if (typeof value === "number") return postTime(value);
+    const stamp = stamps[i];
+    if (!stamp) return value || "日付未記録";
+    const text = stamp[1] + " " + stamp[2] + (!zone && stamp[3] ? " " + stamp[3] : "");
+    return el("time", text, "measurement-time", {dateTime: value});
+  });
+  return {zone, dates};
+}
 function registeredCard(dataset) {
   const actions = [chip(dataset.state_label || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
   const title = dataset.item ? `${dataset.label}　${dataset.item.name || "項目名未記録"}` : dataset.label;
@@ -536,9 +557,12 @@ function registeredCard(dataset) {
     const keys = Object.keys(referenceParts).filter(key => rows.some(row => row[key] != null));
     if (!keys.length) keys.push("scalar");
     const label = [title, dataset.item?.unit].filter(Boolean).join(" ");
-    const headings = ["日時", ...keys.map(key => referenceParts[key] || "値")];
-    box.append(registeredTable(label, headings, rows.map(row =>
-      [registeredDate(row.issued_at), ...keys.map(key => row[key])]), "measurements", dataset.item?.unit));
+    const {dates, zone} = registeredDates(rows);
+    const headings = [zone ? `日時（${zone}）` : "日時", ...keys.map(key => referenceParts[key] || "値")];
+    // In narrow rows the column headers aren't visible. Repeat the offset beside the unit.
+    const hint = [zone, dataset.item?.unit].filter(Boolean).join(" · ");
+    box.append(registeredTable(label, headings, rows.map((row, i) =>
+      [dates[i], ...keys.map(key => row[key])]), "measurements", hint));
   }
   if (dataset.rows_total > rows.length) box.append(el("p", `他${dataset.rows_total - rows.length}件（先頭 ${rows.length} 件を表示）`, "panel-head"));
   return box;
@@ -547,11 +571,11 @@ async function showMeds(target, message, request, page = 0) {
   // Only the latest press for this panel may draw, whichever response arrives last.
   const token = target.medsToken = (target.medsToken || 0) + 1;
   const current = () => request === state.detailRequest && token === target.medsToken;
-  target.replaceChildren(el("p", "薬剤を読込中…", "empty"));
+  const show = startRecordPage(target, "薬剤を読込中…", true);
   try {
     const data = await api("panel", {project: state.project, section: "meds", message, page});
-    if (current()) target.replaceChildren(renderPanel(data.panel, next => showMeds(target, message, request, next)));
-  } catch (error) {if (current()) target.replaceChildren(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page)));}
+    if (current()) show(renderPanel(data.panel, next => showMeds(target, message, request, next)));
+  } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page)));}
 }
 $("patient-form").onsubmit = event => {event.preventDefault(); (state.onSearch || loadPatients)();};
 $("more-patients").onclick = () => loadPatients(true);

@@ -148,7 +148,7 @@ function appendSummarySlots(rail, records, buttons, previous, onPick) {
     button.setAttribute("aria-label", [day, summaryClock(slot), morning && "朝の確認事項", count, ...record.sections.map(s => s.short)].filter(Boolean).join(" "));
     button.append(el("b", summaryClock(slot)), el("span", morning ? "朝の確認" : count, "summary-slot-count"),
       el("span", record.sections.map(section => section.icon).join(""), "summary-slot-marks"));
-    button.onclick = () => onPick(record);
+    button.onclick = () => onPick(record, {focus: true});
     buttons.set(record, button); rail.append(button);
   }
 }
@@ -157,10 +157,9 @@ async function showSummaries() {
   shell.heading("まとめ配信");
   const rail = el("nav", null, "summary-rail"), slots = el("div", null, "summary-slots"), pane = el("section", null, "summary-pane"), layout = el("div", null, "summary-layout");
   rail.setAttribute("aria-label", "まとめの一覧");
-  const more = el("button", "以前のまとめを表示", "load-more"); more.type = "button"; more.hidden = true;
-  const pageError = el("div", null, "summary-page-error");
-  pageError.hidden = true;
-  rail.append(slots, pageError, more);
+  const more = el("button", "以前のまとめを表示", "load-more"), feedback = el("div", null, "summary-feedback");
+  more.hidden = true;
+  rail.append(slots, el("div", null, "summary-paging", feedback, more));
   const status = el("div", "まとめを読み込んでいます…", "summary-status");
   status.setAttribute("role", "status");
   layout.append(rail, pane); layout.hidden = true;
@@ -188,34 +187,36 @@ async function showSummaries() {
       : step && records[(focused >= 0 ? focused : records.indexOf(picked)) + step];
     if (next) {event.preventDefault(); pick(next, {focus: true});}
   };
-  async function load() {
-    // A disabled button gives up the keyboard focus, so whether it held it is read first.
-    const held = document.activeElement === more;
-    more.disabled = true;
-    let data;
-    const query = scopeParams({cursor});
-    try {data = await api("summaries", query);} catch (error) {
-      if (!current()) return;
-      const target = cursor ? pageError : status;
-      target.hidden = false;
-      target.replaceChildren(readProblem(cursor ? "以前のまとめを読み込めませんでした。" : "まとめを読み込めませんでした。", error, cursor ? null : load));
-      more.disabled = false;
-      if (held) more.focus();
-      return;
-    }
-    if (!current()) return;
+  const read = () => api("summaries", scopeParams({cursor}));
+  function append(data) {
     const first = !records.length;
-    pageError.hidden = true;
     appendSummarySlots(slots, data.items, buttons, records.at(-1), pick);
     records.push(...data.items);
     cursor = data.next_cursor;
-    more.hidden = !cursor; more.disabled = false;
-    layout.hidden = !records.length; status.hidden = records.length > 0;
-    status.textContent = "まだまとめはありません。設定した時刻になると、ここに表示します。";
-    if (first && records.length) pick(records[0]);
-    if (held) (buttons.get(data.items[0]) || (cursor ? more : buttons.get(picked)))?.focus();
+    more.hidden = !cursor;
+    // A page of unreadable records can have a cursor but no usable slots.
+    layout.hidden = !records.length && !cursor;
+    status.hidden = records.length > 0;
+    if (!records.length) {
+      status.textContent = cursor ? "この期間に表示できるまとめはありません。前の期間も確認できます。"
+        : "表示できるまとめはありません。配信されると、ここに表示します。";
+      return cursor ? more : status;
+    }
+    if (first) pick(records[0]);
+    return buttons.get(data.items[0]) || (cursor ? more : listEnd(feedback, "表示できるまとめはここまでです。"));
   }
-  more.onclick = () => {layout.dataset.keepSnapshot = "1"; return load();};
+  listContinuation({more, feedback, valid: current}, () => {
+    layout.dataset.keepSnapshot = "1";
+    return read();
+  }, append, "以前のまとめを読み込めませんでした。");
+  async function load() {
+    let data;
+    try {data = await read();} catch (error) {
+      if (current()) status.replaceChildren(readProblem("まとめを読み込めませんでした。", error, load));
+      return;
+    }
+    if (current()) append(data);
+  }
   await load();
 }
 hcScreens.register("summary", {label: "まとめ配信", order: 45, show: () => showSummaries(), available: () => Boolean(hc.summary), listKind: "none"});

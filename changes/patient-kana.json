@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "MCSの患者名をひらがなでもカタカナでも探せます",
+  "summary": "MCSの患者一覧でも、統合一覧や患者台帳と同じく、氏名のかなをひらがな・カタカナ・半角カナのどれで入力しても検索できます。",
+  "upgrade": "更新後に患者一覧で検索してください。追加設定やデータの変換は不要です。",
+  "details": [
+    "最新の投稿順、確認項目の多い順、名前順のいずれでも、検索条件に合う患者を絞ってからページに分けます。",
+    "IDの照合には引き続き全桁が必要です。氏名の漢字から読みを推測する機能はありません。",
+    "選べる患者の範囲、患者とMCSの連携候補、投稿本文と投稿者の検索条件、通知、既読化は変わりません。"
+  ],
+  "refs": [
+    "mcs/core/patient_name_search.py",
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/core/mcs_queries.py",
+    "mcs/views/local_chat_view.py",
+    "tests/views/test_patient_directory.py",
+    "tests/core/test_llm_availability.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}
