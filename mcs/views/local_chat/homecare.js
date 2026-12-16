@@ -1708,7 +1708,8 @@ function unlinkedPatientsCard() {
     if (rows.length > 10) section.append(el("p", `ほか ${rows.length - 10} 件は患者一覧で確認してください。`, "hc-quiet"));
     return section;
   };
-  api("hc/participation", {}).then(data => {
+  // The card is secondary: a failed read stays inside it and never blocks the patient list below.
+  Promise.resolve().then(() => api("hc/participation", {})).then(data => {
     body.replaceChildren();
     body.append(addRows(scopedRows(data.unlinked || [], "patient"), "MCS 未参加", "MCS と対応付いていない患者はいません。", patient => {
       const visit = patient.next_visit;
