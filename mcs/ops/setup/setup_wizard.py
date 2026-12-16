@@ -160,7 +160,7 @@ WIZARD = [
         ("runtime_mode", "choice:hermes,standalone", "hermes",
          "MCSの実行方法を選んでください", None),
         ("mcs_login_id", "req", None,
-         "MCS のログインID", None),
+         "薬局で使う MCS のログインID（パスワードはここに入力しません）", None),
     ]),
     ("外部チャットへの通知（任意）", [
         ("notify.interactive", "choice:off,slack,discord,lineworks", "off",
@@ -657,15 +657,15 @@ def parse_answer(kind: str, raw: str):
 
 
 _CHOICE_LABELS = {
-    "recommended": "必要な項目だけ設定する（わからない場合はこちら）",
-    "detailed": "すべての設定を一つずつ確認する",
+    "recommended": "必要な項目だけ設定する",
+    "detailed": "すべての設定を一つずつ確認する（収集範囲や通知の表示を調整したい方）",
     "hermes": "Hermes と連携する（Hermes を導入済みの方）",
     "standalone": "MCS だけで動かす（Hermes が不要）",
     "notify.preview_privacy=full": "患者名・発信者名を表示。要約や原文の一部も表示（full）",
     "notify.preview_privacy=initial": "患者名の各部分の先頭だけを残し、発信者名を省略（initial）。"
                                       "所属・要約や原文の一部は表示。本文中の氏名は伏せません",
     "notify.preview_privacy=minimal": "患者名と本文を省略。緊急度・依頼の有無・確認候補の件数などは表示（minimal）",
-    "notify.interactive=local": "ケアボードだけで使う（外部チャットへの通知なし）",
+    "notify.interactive=local": "ケアボードだけで使う — 外部チャットへの通知なし",
     "notify.interactive=off": "カードを使わない（文字だけの通知）",
     "update.mode=off": "新しい版を確認しない",
     "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
@@ -706,6 +706,8 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     marks = []
     initial = {"runtime_mode", "notify.interactive", "notify.preview_privacy", "setup.save"}
     default_label = "初期値" if key in initial or kind.startswith("req") else "推奨"
+    if key == "notify.interactive" and default == "local" and cur is None:
+        default_label = "推奨"
     def label(value):
         return ("はい" if value else "いいえ") if kind == "bool" and isinstance(value, bool) else _fmt(value)
     value_label = ("登録済み（非表示）" if key == "mcs_login_id" and cur is not None
@@ -786,13 +788,13 @@ def wizard(cfg: dict):
     Items whose feature is off are skipped via their gate. ``b`` backs up
     one answered item and restores the config as it was before that answer."""
     _tell("\nMCS の設定を始めます。番号や値を入力し、Enter で進みます。"
-          "\n空欄のまま Enter で現在の設定を保持します。未設定なら表示した初期値や推奨値を使います。"
-          "\n1つ前の項目へ戻るときは b、説明は ?、中止は q または Ctrl+C です。"
-          "\n必須のIDは施設の管理者に確認してください。"
-          "\n総数はここで入力する設定項目の質問部分だけの段階数です。選択に応じて変わります。"
-          "\nこの後にも追加機能の選択、保存前の確認、必要に応じた辞書・接続設定、診断があります。")
+          "\n設定済みの項目は Enter でそのまま使えます。未設定なら表示した初期値や推奨値を使います。"
+          "\n「設定項目」の後の英字は項目名です。回答だけを入力してください。"
+          "\n1つ前の項目へ戻るときは b、説明は ?、中止は q または Ctrl+C です。")
     detailed = ask("setup_detail", "choice:recommended,detailed", "recommended",
-                    "設定の進め方", None) == "detailed"
+                    "設定の進め方を選んでください。初めての方は 1 をおすすめします。", None) == "detailed"
+    _tell("\n総数はここで入力する設定項目の質問部分だけの段階数です。選択に応じて変わります。"
+          "\nこの後にも追加機能の選択、保存前の確認、必要に応じた辞書・接続設定、診断があります。")
     destinations = ("notify_target", "notify_system_target")
     basic = {"mcs_login_id", *destinations,
              "notify.interactive", "self_posts", "deep_history",
@@ -811,8 +813,8 @@ def wizard(cfg: dict):
     if not detailed and cfg.get("runtime_mode") in ("hermes", "standalone"):
         # the installer already built this runtime; switching it here alone
         # would leave the jobs and connections on the other one
-        _tell(f"\n  実行方法: {_CHOICE_LABELS[cfg['runtime_mode']]}（導入時に選択済み）"
-              "\n  変更する場合は、導入コマンドを --mode を付けて実行し直します。")
+        _tell(f"\n  実行方法（導入時に選択済み）: {_CHOICE_LABELS[cfg['runtime_mode']]}"
+              "\n  変更する場合は、導入コマンドに --mode を付けて実行し直します。")
     else:
         basic.add("runtime_mode")
     entries = [(title, item) for title, items in WIZARD for item in items]
@@ -860,6 +862,9 @@ def wizard(cfg: dict):
             # "local" is a wizard choice, not a new transport. Keep the existing wire format.
             kind, default = "choice:local,slack,discord,lineworks,off", "local"
             current = "local" if workspace_only(cfg) else None
+            if current is None:
+                desc = ("投稿をどこで確認しますか？ 初めての方は 1 で始められます。"
+                        "\n  外部チャットは後から追加できます。患者通知を有効にすると、通知先に患者情報が届きます。")
         if key == previous_system_key and key == f"notify.{get_key(cfg, 'notify.interactive')}.channel_id":
             current, present = None, False
         if key in ("notify.slack.channel_id", "notify.discord.channel_id"):

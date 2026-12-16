@@ -64,6 +64,18 @@ class WorkspaceWizardTests(unittest.TestCase):
             self.assertNotIn("notify_system_target", cfg)
             self.assertFalse(mcs_setup.validate_config(cfg)[0])
 
+    def test_first_setup_explains_the_recommendations_and_keeps_saved_choices(self):
+        cfg = deepcopy(FRESH)
+        _, text = self.wizard(cfg, {"mcs_login_id": "synthetic-login"})
+        self.assertIn("初めての方は 1 をおすすめします", text)
+        self.assertIn("1. 必要な項目だけ設定する（推奨・Enter で選択）", text)
+        self.assertIn("パスワードはここに入力しません", text)
+        self.assertIn("1. ケアボードだけで使う — 外部チャットへの通知なし（推奨・Enter で選択）", text)
+        self.assertIn("患者通知を有効にすると", text)
+        _, reopened = self.wizard(cfg)
+        self.assertNotIn("投稿をどこで確認しますか", reopened)
+        self.assertIn("Enter で保持", reopened)
+
     def test_local_choice_preserves_private_previsit_and_respects_both_approval_flags(self):
         for enabled, approved, active in ((True, True, True), (False, True, False),
                                           (True, False, False), (True, 1, False)):
@@ -400,16 +412,26 @@ class AdministratorTests(unittest.TestCase):
         code, text = self.setup_accounts("")
         self.assertEqual(code, 1)
         self.assertIn("公開の証明書台帳", text)
+        self.assertIn("Enter だけでは固定URLは有効になりません", text)
         del self.cfg["mcs_account_user_id"]
         self.assertEqual(self.setup_accounts("n")[0], 1)
         self.assertEqual(self.calls, [])
         self.assertNotIn("remote_access", self.cfg)
+
+    def test_first_admin_chooses_consent_separately_from_the_installation(self):
+        self.assertEqual(self.setup_accounts("2")[0], 1)
+        self.assertEqual(self.calls, [])
+        self.assertNotIn("remote_access", self.cfg)
+        self.assertEqual(self.setup_accounts("1", "1", "")[0], 0)
+        self.assertEqual(self.calls, ["publish", "open"])
 
     def test_qr_admin_and_repeat_use_the_existing_registration(self):
         self.assertIn("固定URL", account_setup.setup_warning(self.cfg, self.home))
         code, text = self.setup_accounts("はい", "2", "")
         self.assertEqual(code, 0, text)
         self.assertEqual(self.calls, ["publish", "qr"])
+        self.assertIn("このMacを共用する場合に推奨", text)
+        self.assertIn("端末の顔認証や指紋認証", text)
         self.assertIn("ブックマーク", text)
         self.assertIn("remote-device --help", text)
         self.assertIsNone(account_setup.setup_warning(self.cfg, self.home))

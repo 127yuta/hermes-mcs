@@ -465,7 +465,9 @@ Hermesなしで全MCS機能を使用する経路です。[STANDALONE.md](STANDAL
 INSTALLATION.md §B-1に従い、同じcheckoutから次を実行します。
 Slack・Discordを新しく接続する場合は、先に[アプリと許可範囲の準備](STANDALONE.md#slackとdiscordの接続準備)を確認します。Path AのHermes用manifest・profile・gateway設定は使いません。
 
-新規のMacではTailscaleも準備します。固定URLを使わない場合は、次の両方の行に `--without-tailscale` を付けてください。Phase 2で同じ条件の事前確認を済ませていれば、2行目から実行します。
+新規のMacで固定URLを使う場合は「1」（推奨）を選んでください。TailscaleがなければHomebrewがインストールし、導入済みならそのまま使います。固定URLの有効化には管理者本人の同意が必要です。
+
+固定URLを使わない場合は、次の両方の行に `--without-tailscale` を付けてください。Phase 2で同じ条件の事前確認を済ませていれば、2行目から実行します。
 
 ```bash
 ./install.sh --mode standalone --preflight

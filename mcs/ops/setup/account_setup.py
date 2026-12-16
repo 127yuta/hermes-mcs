@@ -118,7 +118,8 @@ def staff_count(path) -> int | None:
 
 def _confirm(ask, prompt: str, default: bool = True) -> bool:
     try:
-        answer = ask(prompt + (" [Y/n]: " if default else " [y/N]: ")).strip().lower()
+        choices = "1 はい（Enter） / 2 いいえ" if default else "1 はい / 2 いいえ（Enter）"
+        answer = ask(f"{prompt}\n  {choices}: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         return False
     if not answer:
@@ -140,11 +141,14 @@ def _check_workspace(cfg, remote, ask, out):
         out("設定済みの固定URLと画面の応答を確認します。設定は変わりません。")
         prompt = "mcs setup remote --url で確認しますか？"
     else:
-        out("このMacのTailscaleアプリを開き、テナント管理者本人のアカウントで接続してください。")
+        out("固定URLは、職場のTailscaleに接続した端末でケアボードを開くためのアドレスです。")
+        out("このMacでTailscaleを開き、最初の管理者本人のアカウントでサインインしてください。")
+        out("iPhoneで登録する場合は、iPhoneにもTailscaleを入れ、同じアカウントで接続します。")
         out("このMacのTailscale専用IPでHTTPS（8443番）を起動し、ケアボードの固定URLを設定します。")
         out("認証済みの職員は権限に応じて全患者の記録を閲覧し、台帳を編集できます。")
         out("証明書の発行時に、このMacの端末名とtailnetのDNS名が公開の証明書台帳に記録されます。")
-        out("閲覧専用で使う場合はここで終了し、mcs setup remote --help を確認してください。")
+        out("閲覧専用で使う場合は 2 を選び、mcs setup remote --help を確認してください。")
+        out("同意するときだけ 1 を入力します。Enter だけでは固定URLは有効になりません。")
         prompt = "この範囲で固定URLを有効にしますか？"
     if not _confirm(ask, prompt, default=configured):
         out("登録リンクは発行していません。再開は mcs setup accounts --local-staff です。")
@@ -177,8 +181,12 @@ def _setup_administrator(home, current, *, owner, reload_cfg, enroll, ask, out):
         first = state == "empty"
         out("最初のテナント管理者を登録します。" if first else
             "管理者は登録済みです。同じ職員に個人端末とパスキーを登録します。")
+        out("パスキーは、端末の顔認証や指紋認証、画面ロックの解除などでログインする方法です。")
         out("管理者本人だけが使う端末を選んでください。共用PCは後から承認します。")
-        out("  1. このMacで開く   2. iPhoneでQRコードを読む   3. 登録状態を再確認   0. 後で続ける")
+        out("  1. このMacで開く（自分専用のMacなら推奨）")
+        out("  2. iPhoneでQRコードを読む（このMacを共用する場合に推奨）")
+        out("  3. 登録状態を再確認（すでに登録を済ませた場合）")
+        out("  0. 後で続ける")
         try:
             choice = ask("選択 [1 / 2 / 3 / 0]: ").strip()
             if choice not in ("1", "2", "3"):
