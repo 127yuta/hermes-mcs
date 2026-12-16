@@ -10,6 +10,7 @@ from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
 import homecare_links
+import homecare_notifications
 import homecare_outputs
 import homecare_sessions
 import homecare_store
@@ -223,6 +224,76 @@ def _ids(rows):
     return projects
 
 
+def sync_notifications(db, snapshot, allowed):
+    """Synchronize overdue task alerts and newly arrived MCS posts into staff_notifications idempotently."""
+    try:
+        homecare_notifications.sync_overdue_tasks(db)
+    except (OSError, sqlite3.Error, ValueError):
+        pass
+    if snapshot is None:
+        return
+    try:
+        view = View(snapshot)
+    except (OSError, sqlite3.Error, ValueError):
+        return
+    try:
+        generation_id = view.meta.get("generation_id") or ""
+        last_gen = db.execute(
+            "SELECT value FROM notification_sync_state WHERE key='mcs_last_generation'").fetchone()
+        last_id_row = db.execute(
+            "SELECT value FROM notification_sync_state WHERE key='mcs_last_message_id'").fetchone()
+        if last_id_row is None:
+            max_id = view.db.execute("SELECT COALESCE(MAX(message_id), 0) FROM messages").fetchone()[0]
+            homecare_notifications.sync_mcs_posts(
+                db, [], generation_id=generation_id, max_message_id=int(max_id or 0))
+            return
+        if generation_id and last_gen is not None and last_gen["value"] == generation_id:
+            return
+        last_id = int(last_id_row["value"])
+        rows = view.db.execute(
+            "SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+            "m.body_text, m.body_state, p.patient_name "
+            "FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+            "WHERE m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+            "ORDER BY m.message_id ASC LIMIT 50",
+            (last_id,),
+        ).fetchall()
+        visible = [row for row in rows if allowed is None or row["project_id"] in allowed]
+        urgent_ids = set()
+        if visible:
+            msg_ids = [row["message_id"] for row in visible]
+            marks = ",".join("?" for _ in msg_ids)
+            try:
+                urgent_ids = {r[0] for r in view.db.execute(
+                    f"SELECT DISTINCT message_id FROM followup_items "
+                    f"WHERE kind='urgent' AND closed_at IS NULL AND message_id IN ({marks})",
+                    tuple(msg_ids),
+                )}
+            except sqlite3.Error:
+                urgent_ids = set()
+        events = []
+        for row in visible:
+            body_missing = row["body_state"] != "full"
+            events.append({
+                "message_id": row["message_id"],
+                "project_id": row["project_id"],
+                "sender_id": row["sender_id"],
+                "sender_name": row["sender_name"],
+                "patient_name": row["patient_name"],
+                "posted_at_ts": row["posted_at_ts"],
+                "body_preview": "" if body_missing else (row["body_text"] or "")[:240],
+                "body_missing": body_missing,
+                "urgent": row["message_id"] in urgent_ids,
+            })
+        max_seen = max([last_id, *(row["message_id"] for row in rows)]) if rows else last_id
+        homecare_notifications.sync_mcs_posts(
+            db, events, generation_id=generation_id, max_message_id=max_seen)
+    except (OSError, sqlite3.Error, ValueError):
+        return
+    finally:
+        view.close()
+
+
 def mcs_subject(method, route, query, body, result):
     """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
 
@@ -276,12 +347,37 @@ def mcs_subject(method, route, query, body, result):
         rows = (body or {}).get("rows") if isinstance(body, dict) else None
         ids = list(dict.fromkeys(_ids(rows if isinstance(rows, list) else ())))
         return (None, ids) if ids else None
+    if method == "GET" and route in ("notifications", "messages", "tasks"):
+        ids = list(dict.fromkeys(_ids(result.get("items"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route == "notifications.poll":
+        ids = list(dict.fromkeys(_ids(result.get("new_items"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route == "handover":
+        ids = list(dict.fromkeys(
+            _ids(result.get("mcs_recent")) + _ids(result.get("messages")) + _ids(result.get("tasks"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route in ("message", "task"):
+        ids = list(dict.fromkeys(_ids([result.get("record")])))
+        return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
+    if method == "POST" and route in ("message.create", "task.create"):
+        vals = (body or {}).get("values") if isinstance(body, dict) else None
+        project = _homecare_id(vals.get("project_id")) if isinstance(vals, dict) else None
+        return (project, [project]) if project is not None else None
     return None
 
 
 _READ_FIELDS = {
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
+    "notifications": frozenset({"actor", "unread", "category", "limit", "before"}),
+    "notifications.poll": frozenset({"actor", "after_id"}),
+    "notification-prefs": frozenset({"actor"}),
+    "handover": frozenset({"actor", "hours"}),
+    "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "q", "limit", "before"}),
+    "message": frozenset({"actor", "id"}),
+    "tasks": frozenset({"actor", "view", "status", "patient", "project", "q", "limit"}),
+    "task": frozenset({"actor", "id"}),
 }
 
 
@@ -308,6 +404,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             params = _read_params(route, query)
             if actor is not None:
                 params["actor"] = str(actor)
+            if route in ("notifications", "notifications.poll", "handover", "tasks"):
+                sync_notifications(db, server.snapshot, server.allowed)
             return homecare_api.read(db, route, params, registry=registry,
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),

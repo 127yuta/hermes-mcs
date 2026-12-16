@@ -627,6 +627,20 @@ function patientHeading(patient, tab, projectId = null) {
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
+  if (typeof openQuickMessageDialog === "function" && typeof notifEnabled === "function" && notifEnabled()) {
+    chips.push(
+      el("button", "院内連絡", "chip chip-info", {
+        type: "button",
+        title: "この患者について事業所内で連絡する",
+        onclick: () => openQuickMessageDialog({channel: "patient", patientId: patient.patient_id, patientName: patient.name, projectId}),
+      }),
+      el("button", "タスク追加", "chip chip-planned", {
+        type: "button",
+        title: "この患者のタスクを割り当てる",
+        onclick: () => openQuickTaskDialog({patientId: patient.patient_id, patientName: patient.name, projectId}),
+      }),
+    );
+  }
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
   shell.fitReadingArea?.();
 }
@@ -1338,6 +1352,9 @@ function currentScreenHash() {
     params.set("date", hc.day || siteToday());
   } else if (hc.mode === "office") {
     params.set("section", hc.officeSection || "staff");
+  } else if (hc.mode === "collab" && typeof collabState !== "undefined") {
+    params.set("section", collabState.tab || "notifications");
+    if (collabState.focusId != null) params.set("id", String(collabState.focusId));
   } else if (hc.mode.includes(".") && hc.patient != null) {
     params.set("id", String(hc.patient));
   }
@@ -1379,7 +1396,7 @@ function hashScreenRequest(params = hashParams()) {
     (params.has("screen") && params.has("mode")) ||
     (params.has("project") && (!patients || options.view !== "mcs")) ||
     (params.has("patient") && (!hc.enabled || !moduleScreen && (!patients || options.view === "mcs"))) ||
-    (params.has("id") && (!moduleScreen || params.has("patient") && options.patient !== options.id));
+    (params.has("id") && (!moduleScreen && options.screen !== "collab" || params.has("patient") && options.patient !== options.id));
   if (conflict) return screenRequest("patients", {view: "mcs", invalidTarget: true});
   const filter = params.get("filter");
   if (["waiting", "mine", "unlinked", "summary_missing", "summary_stale"].includes(filter)) options.filter = filter;
@@ -1402,7 +1419,7 @@ function navBadge(key) {
   badge.setAttribute("aria-label", badge.title);
   return badge;
 }
-const primaryIcons = {today: "today", patients: "patients", visits: "visits", facilities: "facilities", office: "office", summary: "summary"};
+const primaryIcons = {today: "today", patients: "patients", visits: "visits", facilities: "facilities", office: "office", summary: "summary", collab: "chat"};
 // A button for the screen. `extra` marks a module screen: shown as its own button on wide pages, under その他 on phones.
 function navButton(definition, extra = false) {
   const button = el("button", null, extra ? "nav-extra" : null);
@@ -2307,7 +2324,9 @@ async function initHomecare() {
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
+        if (typeof startNotificationCenter === "function") startNotificationCenter();
         if (hc.mode === "office") showOffice();
+        else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
       if (hc.mode === "office" && hasEditors(hc.page)) {
@@ -2316,6 +2335,7 @@ async function initHomecare() {
       }
       change();
     };
+    if (typeof startNotificationCenter === "function") startNotificationCenter();
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => {
       switch (document.body.dataset.listKind) {

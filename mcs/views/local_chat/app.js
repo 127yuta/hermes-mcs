@@ -185,6 +185,7 @@ async function checkSnapshotGeneration() {
     if (state.generation !== initial) return;
     if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
     pendingSnapshot(latest);
+    if (typeof pollNotifications === "function") pollNotifications({force: true});
     if (document.hidden || screen !== hc.view || readingSnapshot()) return;
     if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
     else if (hc.mode === "patients" && hc.patientView === "mcs") {
@@ -829,7 +830,8 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed} = 
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
   const stamp = localStampControls(row, room), request = requestCreateButton(row);
-  if (stamp || request) content.append(el("div", null, "post-commands", stamp, request));
+  const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
+  if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
   if (detailed && row.stamps) content.append(...stampDetail(row.stamps));
   article.append(content); return article;
 }
