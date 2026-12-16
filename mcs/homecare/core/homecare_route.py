@@ -158,9 +158,10 @@ def _homes(db, day, patient_ids):
 
 
 def _stop_place(db, rows, facility, cache, *, fetch):
-    """A stop's place: its facility when that has an address, else the first of its patients that has one.
+    """A stop's place: its facility when that has an address, else the first patient address that locates.
 
-    Each facility and each patient address is looked up at most once per plan.
+    Each facility and each patient address is looked up at most once per plan.  A shared stop tries each
+    resident's address in turn, because one resident's partial address must not hide the others.
     """
     address = (facility["address"] or "").strip() if facility is not None else ""
     if address:
@@ -168,13 +169,16 @@ def _stop_place(db, rows, facility, cache, *, fetch):
         if key not in cache:
             cache[key] = _located_facility(db, facility["facility_id"], address, fetch=fetch)
         return cache[key]
-    patient = next((row for row in rows if (row["address"] or "").strip()), None)
-    if patient is None:
-        return None
-    key = ("address", patient["address"].strip())
-    if key not in cache:
-        cache[key] = _located(db, patient, fetch=fetch)
-    return cache[key]
+    for patient in rows:
+        patient_address = (patient["address"] or "").strip()
+        if not patient_address:
+            continue
+        key = ("address", patient_address)
+        if key not in cache:
+            cache[key] = _located(db, patient, fetch=fetch)
+        if cache[key] is not None:
+            return cache[key]
+    return None
 
 
 def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all", fetch=_fetch):

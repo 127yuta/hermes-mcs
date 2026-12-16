@@ -1,6 +1,7 @@
 """Route settings and transport checks with synthetic temp files and a stub opener only; nothing is sent."""
 import json
 import os
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -194,6 +195,30 @@ def test_individual_visits_share_a_stop_only_at_the_same_time(db, tmp_path):
     single = next(stop for stop in planned["stops"] if stop["visits"] == 1)
     assert single["visit_ids"] == [later["visit_id"]] and single["facility_id"] == facility
     assert single["patient_id"] == other and single["patient_name"] == "合成 三"
+
+
+def test_a_stop_falls_back_to_a_later_patient_address_when_the_first_does_not_locate(db, tmp_path):
+    """施設に住所がなく先頭の入居者の住所が特定できなくても、後続の住所が特定できれば停車はルートに残る（#1028 レビュー）。"""
+    actor = _actor(db)
+    facility = _write(db, "facility.create", {"values": {"name": "合成施設"}, "actor": actor})["record"]["facility_id"]
+    first = _patient(db, actor, "合成 不明", address="不明地1-1")
+    second = _patient(db, actor, "合成 特定", address="合成市2-2")
+    for patient in (first, second):
+        _resident(db, actor, patient, facility)
+    visits = [_visit(db, actor, patient, "10:00", staff=actor) for patient in (first, second)]
+
+    def fetch(request):
+        url = request.full_url
+        if "msearch.gsi.go.jp" in url:
+            if "不明地" in urllib.parse.unquote(url):
+                return []
+            return [{"geometry": {"coordinates": [139.0, 35.0]}}]
+        return _fetch_stub(request)
+
+    planned = route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)
+    assert planned["unlocated"] == []
+    assert len(planned["stops"]) == 1
+    assert sorted(planned["stops"][0]["visit_ids"]) == sorted(row["visit_id"] for row in visits)
 
 
 def test_timeless_visits_share_a_stop_but_a_timed_and_a_timeless_do_not(db, tmp_path):
