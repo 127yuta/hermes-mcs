@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "統合マージで失われた閲覧監査・参加確認カード・個人用HTTPSの案内などを戻す",
+  "summary": "12月15〜16日の統合マージで失われた動作を戻しました。締め履歴と持越しを開くと患者別の閲覧記録が再び残ります。患者一覧の上部に「MCSへの参加を確かめる患者」が表示され、個人用HTTPSの案内は台帳を編集できると正しく示します。選択欄でEnterを押してもフォームは送信されません。モデル・取得範囲・通知・既読化・承認条件・送信条件と既定値は変わりません。",
+  "upgrade": "追加の操作は不要です。反映にはローカル画面の常駐プロセスの再起動が必要です。",
+  "details": [
+    "local_chat_closing の持越しと版ごとの履歴で、返した患者IDを100件ずつアクセスログに渡す（14日分の集計は件数だけなので対象外）。",
+    "患者一覧の上部に参加確認カードを置く。カードの読込に失敗しても一覧は表示する。一覧を開くたびに hc/participation の閲覧記録が残る。",
+    "account_setup と remote_access_setup の案内で、個人用HTTPS（--tailnet-https）を閲覧専用と表示しない。",
+    "利用案内（USER_GUIDE・LOCAL_CHAT）に、保存済み投稿のクラウド送信が既定でオンであること、v1.5.0 のまとめ配信・見出し・Loop候補の採用の説明を戻した。",
+    "agent 系ワークフローの claude-code-action を v1.0.296 に戻し、更新経路の記録の参照先を存在する受入票に直した。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_closing.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/ops/setup/account_setup.py",
+    "mcs/ops/setup/remote_access_setup.py"
+  ]
+}
