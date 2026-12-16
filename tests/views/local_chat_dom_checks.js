@@ -1404,6 +1404,23 @@ async function checkParticipationCard() {
     assert.doesNotMatch(content(panel), /未対応|見ていない/);
   } finally {sandbox.api = prior;}
 }
+function checkSelectEnterKeepsForm() {
+  const prior = sandbox.HTMLSelectElement;
+  class Select extends Element {}
+  sandbox.HTMLSelectElement = Select;
+  try {
+    const press = target => {
+      let blocked = false;
+      listeners.keydown.forEach(handler => handler({key: "Enter", target, preventDefault() {blocked = true;}}));
+      return blocked;
+    };
+    const form = new Element("form"), select = new Select("select"), input = new Element("input");
+    form.append(select, input); select.form = input.form = form;
+    assert.equal(press(select), true, "Enter in a select inside a form does not submit it");
+    assert.equal(press(input), false, "Enter in a text field keeps its usual submit");
+    assert.equal(press(new Select("select")), false, "a select outside a form is left alone");
+  } finally {if (prior === undefined) delete sandbox.HTMLSelectElement; else sandbox.HTMLSelectElement = prior;}
+}
 async function checkFacilityCandidateCard() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
@@ -4064,7 +4081,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   checkNotificationOperationsScreen();
   assert.deepEqual(storageUses, [], "browser storage used");
