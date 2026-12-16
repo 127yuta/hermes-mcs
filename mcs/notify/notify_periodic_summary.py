@@ -569,7 +569,10 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     if morning and snap.get("quiet_morning") is True and record["total"] == 0 and not record["deferred"]:
         return 0
     upcoming = next_slot(s, now)
-    skipped_rows = _rows(db, cfg, since, now - DAY_S) if since < now - DAY_S else []
+    # a post carried by id is listed however old it is, so it is never part of the skipped count
+    carried_set = set(carried)
+    skipped_rows = [r for r in (_rows(db, cfg, since, now - DAY_S) if since < now - DAY_S else [])
+                    if r["message_id"] not in carried_set]
     record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
                   skipped=len(skipped_rows))
     if morning:

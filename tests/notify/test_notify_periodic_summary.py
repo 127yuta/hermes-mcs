@@ -1507,3 +1507,18 @@ def test_deliver_issues_the_periodic_summary_before_the_daily_digest(led, monkey
     run_check._deliver(led, SimpleNamespace(no_notify=True), ON, result, time.monotonic() + 60)
     assert calls[:2] == ["periodic", "digest"]
     assert result["errors"] == []
+
+
+def test_a_carried_post_older_than_a_day_is_not_counted_as_skipped(led):
+    """A post carried by id into the digest is listed, so it is not also 'older than 24h, out of scope'."""
+    _patient(led)
+    day2 = "2026-10-02"
+    _post(led, 100, _at(DAY, 11, 53), facts={"summary": "合成薬Aの確認", "meds": [{"name": "合成薬A"}]})
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 12, 3)) == 1
+    led.db.execute("UPDATE notify_outbox SET state='failed',next_try=NULL")
+    led.db.commit()
+    assert summary.maybe_issue(led, ON, now=_at(day2, 13, 1)) == 1
+    record = _records(led)[-1]
+    assert record["content_ids"] == [100]
+    assert record["skipped"] == 0
+    assert "24時間より前" not in _text(led)
