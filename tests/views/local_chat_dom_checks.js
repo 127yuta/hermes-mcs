@@ -5989,6 +5989,39 @@ async function checkTenantCollabAndNotifications() {
       await new Promise(r => setImmediate(r));
       assert.match(content(panelView), /次ページから補充された未読/, "clearing page 1 loads remaining unread page instead of empty state");
 
+      // Quick dialogs lock fields while submitting and keep newer edits if mutated before POST resolves
+      let resolveQuickMsg = null;
+      sandbox.hcPost = (op) => {
+        if (op === "message.create") {
+          return new Promise(resolve => { resolveQuickMsg = () => resolve({ok: true}); });
+        }
+        return Promise.resolve({ok: true});
+      };
+      const prevShowModal = Element.prototype.showModal;
+      const prevClose = Element.prototype.close;
+      Element.prototype.showModal = function() { this.open = true; };
+      Element.prototype.close = function() { this.closed = true; this.open = false; this.onclose?.(); };
+      try {
+        run("openQuickMessageDialog({channel: 'general'})");
+        const qDlg = document.body.querySelectorAll("dialog").slice(-1)[0];
+        assert.ok(qDlg, "quick message dialog opened");
+        const qForm = qDlg.querySelector("form");
+        const qBody = qDlg.querySelector("textarea");
+        qBody.value = "クイック連絡1通目";
+        const qSubmit = qForm.onsubmit({preventDefault() {}});
+        assert.equal(qBody.disabled, true, "quick dialog locks form fields while POST is pending");
+        qBody.value = "送信中に変更された2通目の下書き";
+        resolveQuickMsg();
+        await qSubmit;
+        assert.notEqual(qDlg.closed, true, "quick dialog stays open when newer edits exist");
+        assert.equal(qBody.disabled, false);
+        assert.equal(qBody.value, "送信中に変更された2通目の下書き");
+        qDlg.remove();
+      } finally {
+        Element.prototype.showModal = prevShowModal;
+        Element.prototype.close = prevClose;
+      }
+
       // Same-ID initial sync that released a due snooze (`hasNewAlerts: true`, `latest_id === 75`) while this tab is hidden
       // marks `pendingViewRefresh` so returning to this tab refreshes the open collaboration list.
       let snoozeRefreshLoads = 0;

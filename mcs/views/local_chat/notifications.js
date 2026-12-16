@@ -195,6 +195,22 @@ function attachCharCounter(textarea, max = 2000) {
   return {node: counter, update};
 }
 
+function setFormControlsLocked(form, locked, snapshot = null) {
+  const controls = [...(form.querySelectorAll?.("input, textarea, select, button") || [])];
+  if (locked) {
+    const prev = new Map();
+    for (const ctrl of controls) {
+      prev.set(ctrl, Boolean(ctrl.disabled));
+      ctrl.disabled = true;
+    }
+    return prev;
+  }
+  for (const ctrl of controls) {
+    ctrl.disabled = snapshot?.has(ctrl) ? snapshot.get(ctrl) : false;
+  }
+  return null;
+}
+
 function bindCtrlEnterSubmit(textarea, form) {
   textarea.addEventListener("keydown", event => {
     if (event.isComposing || event.defaultPrevented) return;
@@ -1548,14 +1564,17 @@ function openQuickMessageDialog(preset = {}) {
       errorNote.textContent = "患者に紐づける場合は、患者画面から開くか連絡・タスク画面で患者を選んでください。";
       return;
     }
+    const prevDisabled = setFormControlsLocked(form, true);
     setButtonBusy(submit, true, "送信中…");
     errorNote.textContent = "";
     try {
+      const sentTitleRaw = titleInput.value;
+      const sentBodyRaw = bodyInput.value;
       const values = {
         channel: channel.value,
         priority: priority.value,
-        title: titleInput.value.trim(),
-        body: bodyInput.value.trim(),
+        title: sentTitleRaw.trim(),
+        body: sentBodyRaw.trim(),
         needs_resolution: needsResInput.checked,
         pinned: pinnedInput.checked,
         mentions,
@@ -1564,15 +1583,25 @@ function openQuickMessageDialog(preset = {}) {
       if (preset.projectId) values.project_id = preset.projectId;
       if (preset.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
       await hcPost("message.create", {values}, {quiet: true});
-      dialog.close();
+      const editedDuringSend = titleInput.value !== sentTitleRaw || bodyInput.value !== sentBodyRaw;
       showNotice("テナント内連絡を送信しました。", "info");
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
       if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
       preset.onCreated?.();
+      if (editedDuringSend) {
+        setFormControlsLocked(form, false, prevDisabled);
+        setButtonBusy(submit, false);
+        if (titleInput.value === sentTitleRaw) titleInput.value = "";
+        if (bodyInput.value === sentBodyRaw) bodyInput.value = "";
+        counter.update();
+      } else {
+        dialog.close();
+      }
     } catch (err) {
       errorNote.textContent = err.message || "送信できませんでした。";
+      setFormControlsLocked(form, false, prevDisabled);
       setButtonBusy(submit, false);
     }
   };
@@ -1648,13 +1677,17 @@ function openQuickTaskDialog(preset = {}) {
   form.onsubmit = async event => {
     event.preventDefault();
     if (submit.disabled) return;
+    const prevDisabled = setFormControlsLocked(form, true);
     setButtonBusy(submit, true, "作成中…");
     errorNote.textContent = "";
     try {
-      const checklist = checklistInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const sentTitleRaw = titleInput.value;
+      const sentChecklistRaw = checklistInput.value;
+      const sentDetailRaw = detailInput.value;
+      const checklist = sentChecklistRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       const values = {
-        title: titleInput.value.trim(),
-        detail: detailInput.value.trim(),
+        title: sentTitleRaw.trim(),
+        detail: sentDetailRaw.trim(),
         priority: priority.value,
         assignee_staff_id: assignee.value ? Number(assignee.value) : null,
         checklist,
@@ -1666,15 +1699,29 @@ function openQuickTaskDialog(preset = {}) {
       if (preset.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
       if (preset.sourceMessageId) values.source_message_id = preset.sourceMessageId;
       await hcPost("task.create", {values}, {quiet: true});
-      dialog.close();
+      const editedDuringSend = (
+        titleInput.value !== sentTitleRaw
+        || checklistInput.value !== sentChecklistRaw
+        || detailInput.value !== sentDetailRaw
+      );
       showNotice("タスクを登録しました。", "info");
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
       if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
       preset.onCreated?.();
+      if (editedDuringSend) {
+        setFormControlsLocked(form, false, prevDisabled);
+        setButtonBusy(submit, false);
+        if (titleInput.value === sentTitleRaw) titleInput.value = "";
+        if (checklistInput.value === sentChecklistRaw) checklistInput.value = "";
+        if (detailInput.value === sentDetailRaw) detailInput.value = "";
+      } else {
+        dialog.close();
+      }
     } catch (err) {
       errorNote.textContent = err.message || "タスクを登録できませんでした。";
+      setFormControlsLocked(form, false, prevDisabled);
       setButtonBusy(submit, false);
     }
   };
