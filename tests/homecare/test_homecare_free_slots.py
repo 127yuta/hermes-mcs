@@ -44,6 +44,20 @@ def test_blocking_events_close_the_day(world):
                                             "all_day": True, "title": "休み"}, actor=actor)
     assert actor not in homecare_schedule.free_slots(db, REGISTRY, day, 30)["staff"]
 
+def test_non_blocking_events_do_not_close_the_day(world):
+    """「その他」など不在でない種類の予定は、訪問の警告を塞がないのと同じく、空きの検索でも
+    埋まった時間に数えない（緊急訪問の人員提案から実際は動ける職員が落ちないように）。"""
+    db, actor, pid = world
+    monday = datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)
+    day = monday.isoformat()
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.other", "event_date": day,
+                                            "all_day": True, "title": "店内の雑務"}, actor=actor)
+    assert actor in homecare_schedule.free_slots(db, REGISTRY, day, 30)["staff"]
+    homecare_schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.meeting", "event_date": day,
+                                            "all_day": True, "title": "会議"}, actor=actor)
+    assert actor not in homecare_schedule.free_slots(db, REGISTRY, day, 30)["staff"]
+
+
 def test_windows_never_cross_close_even_with_late_visits(world):
     db, actor, pid = world
     monday = datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)
