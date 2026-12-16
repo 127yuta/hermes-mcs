@@ -98,7 +98,6 @@ def test_original_is_rechecked_for_edit_delete_and_scope_revocation(led):
 def test_local_search_excerpt_hit_is_the_body_match_not_the_snippet_decoration(led):
     """A long post truncates to a snippet headed by a decorative …; the excerpt hit must be the
     actual body match so opening the post can re-locate it, never the decoration itself."""
-    import patient_search
     _patient(led)
     body = "あ" * 100 + ".次" + "い" * 100
     _msg(led, 101, body=body)
