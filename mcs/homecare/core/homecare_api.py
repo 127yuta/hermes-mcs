@@ -651,6 +651,7 @@ def _read_tasks(db, params, ctx):
         patient_id=_opt_int(params, "patient"), project_id=_opt_int(params, "project"),
         bookmarked_only=params.get("bookmarked") == "1",
         query=params.get("q", ""), limit=_opt_int(params, "limit") or 60,
+        before=params.get("before") or None,
         allowed_projects=ctx.allowed)
 
 

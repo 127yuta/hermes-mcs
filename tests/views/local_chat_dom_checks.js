@@ -5426,6 +5426,68 @@ async function checkTenantCollabAndNotifications() {
     assert.ok(updatedTaskCard, "task card remains mounted after adding a comment");
     assert.match(content(updatedTaskCard), /合成の経過メモ追記/);
 
+    // Task list pagination appends page 2 via next_before cursor, and cross-tab BroadcastChannel poll-sync refreshes open collab feed
+    let taskListCursorSeen = null;
+    let taskListLoads = 0;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks") {
+        taskListLoads += 1;
+        taskListCursorSeen = params?.before || null;
+        if (params?.before) {
+          return {
+            items: [{
+              task_id: 777, title: "2ページ目の追加合成タスク", status: "open", priority: "normal",
+              assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+              checklist: [], checklist_done: 0, checklist_total: 0, comments: [], version: 1,
+            }],
+            next_before: null,
+            counts: {mine_open: 2, unassigned_open: 0, overdue: 0, due_today: 0},
+          };
+        }
+        return {
+          items: [{
+            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+          }],
+          next_before: "4:9999-12-31:1800000000.0:888",
+          counts: {mine_open: 2, unassigned_open: 0, overdue: 0, due_today: 0},
+        };
+      }
+      if (kind === "hc/notifications.poll") {
+        return {latest_id: 10, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const moreTasksBtn = findBtn(panelView, "残りのタスクをさらに表示");
+    assert.ok(moreTasksBtn, "task list renders load-more button when next_before is returned");
+    await moreTasksBtn.onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(taskListCursorSeen, "4:9999-12-31:1800000000.0:888");
+    assert.match(content(panelView), /自分担当の進行中合成タスク/);
+    assert.match(content(panelView), /2ページ目の追加合成タスク/);
+    assert.equal(findBtn(panelView, "残りのタスクをさらに表示"), undefined);
+
+    const prevBC = sandbox.BroadcastChannel;
+    try {
+      sandbox.BroadcastChannel = class {
+        constructor(name) { this.name = name; this.onmessage = null; }
+        postMessage() {}
+      };
+      run("notifState.channel = null; notifState.initialized = true; notifState.latestId = 10; startNotificationCenter();");
+      await new Promise(r => setImmediate(r));
+      const loadsBeforeBroadcast = taskListLoads;
+      run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, hasNewAlerts: false, summary: {latest_id: 11, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
+      await new Promise(r => setImmediate(r));
+      assert.equal(taskListLoads, loadsBeforeBroadcast + 1, "visible collab tab refreshes automatically when sibling tab advances latest_id");
+    } finally {
+      sandbox.BroadcastChannel = prevBC;
+      run("notifState.channel = null;");
+    }
+
     // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
     await run('setScreen("collab", {section: "messages"})');
     await new Promise(r => setImmediate(r));

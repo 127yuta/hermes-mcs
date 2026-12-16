@@ -1,6 +1,7 @@
 """テナント内メッセージ: 全体・患者・個別連絡、@氏名/@当番/@全員メンション、リアクションスタンプ、編集、解決状態、しおり。"""
 from __future__ import annotations
 
+import math
 import time
 
 import homecare_notifications as notifications
@@ -147,6 +148,14 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
         f"WHERE archived_at IS NULL AND parent_id IN ({marks}) GROUP BY parent_id",
         tuple(msg_ids),
     ))
+    reply_mentioned_roots = {
+        row[0] for row in db.execute(
+            f"SELECT DISTINCT rm.parent_id FROM tenant_messages rm "
+            f"JOIN tenant_message_mentions rmm ON rmm.message_id=rm.message_id "
+            f"WHERE rm.archived_at IS NULL AND rm.parent_id IN ({marks}) AND rmm.staff_id=?",
+            (*msg_ids, actor),
+        )
+    }
 
     saved = notifications.bookmarked_ids(db, actor, "message", msg_ids)
 
@@ -202,7 +211,7 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
             "acks": acks,
             "ack_count": len(acks),
             "acked_by_me": any(a["staff_id"] == actor for a in acks),
-            "mentioned_me": any(m["staff_id"] == actor for m in mentions),
+            "mentioned_me": any(m["staff_id"] == actor for m in mentions) or mid in reply_mentioned_roots,
             "reactions": reaction_summary,
             "linked_tasks": linked_tasks_map.get(mid, []),
             "reply_count": int(reply_counts.get(mid, 0)),
@@ -820,8 +829,12 @@ def listing(
         args.append(int(project_id))
     if only_mentions:
         clauses.append(
-            "EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?)")
-        args.append(actor)
+            "(EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?) "
+            " OR EXISTS(SELECT 1 FROM tenant_messages rm "
+            "           JOIN tenant_message_mentions rmm ON rmm.message_id=rm.message_id "
+            "           WHERE rm.parent_id=m.message_id AND rm.archived_at IS NULL AND rmm.staff_id=?))"
+        )
+        args.extend([actor, actor])
     if unacked_only:
         clauses.append("m.author_staff_id != ?")
         args.append(actor)
@@ -850,7 +863,7 @@ def listing(
                 ap, au, at, am = int(parts[0]), int(parts[1]), float(parts[2]), int(parts[3])
             except ValueError as exc:
                 raise ValueError("bad_request") from exc
-            if ap not in (0, 1) or au not in (0, 1) or am <= 0:
+            if ap not in (0, 1) or au not in (0, 1) or not math.isfinite(at) or am <= 0:
                 raise ValueError("bad_request")
             cursor_tuple = (ap, au, at, am)
         else:

@@ -60,6 +60,8 @@ const collabState = {
   taskStatus: "active",
   taskBookmarkedOnly: false,
   taskQuery: "",
+  taskNextBefore: null,
+  taskItems: [],
   handoverHours: 24,
   patientsCache: null,
   request: 0,
@@ -1746,6 +1748,7 @@ function mountTasksTab(container) {
       onclick: () => {
         if (collabState.taskView === key) return;
         collabState.taskView = key;
+        collabState.taskNextBefore = null;
         syncToolbarState();
         loadList();
       },
@@ -1755,7 +1758,12 @@ function mountTasksTab(container) {
   }
   const bmToggle = el("button", "しおり", collabState.taskBookmarkedOnly ? "chip chip-info" : "chip chip-muted", {
     type: "button", "aria-pressed": String(collabState.taskBookmarkedOnly),
-    onclick: () => {collabState.taskBookmarkedOnly = !collabState.taskBookmarkedOnly; syncToolbarState(); loadList();},
+    onclick: () => {
+      collabState.taskBookmarkedOnly = !collabState.taskBookmarkedOnly;
+      collabState.taskNextBefore = null;
+      syncToolbarState();
+      loadList();
+    },
   });
   const statusSelect = el("select", null, "",
     new Option("未完了（未着手・進行中）", "active"),
@@ -1764,14 +1772,18 @@ function mountTasksTab(container) {
     new Option("すべての状態", "all"),
   );
   statusSelect.value = collabState.taskStatus;
-  statusSelect.onchange = () => {collabState.taskStatus = statusSelect.value; loadList();};
+  statusSelect.onchange = () => {
+    collabState.taskStatus = statusSelect.value;
+    collabState.taskNextBefore = null;
+    loadList();
+  };
 
   const searchForm = el("form", null, "collab-search-form");
   const searchInput = el("input", null, "", {type: "search", placeholder: "タスク名・詳細・患者名で検索", value: collabState.taskQuery, maxlength: "120"});
   const flushSearch = bindDebouncedSearch(
     searchInput,
     () => collabState.taskQuery,
-    next => {collabState.taskQuery = next; loadList();},
+    next => {collabState.taskQuery = next; collabState.taskNextBefore = null; loadList();},
   );
   searchForm.append(searchInput, el("button", "検索", "button", {type: "submit"}));
   searchForm.onsubmit = event => {
@@ -1823,7 +1835,10 @@ function mountTasksTab(container) {
             .then(d => {if (summaryBar.isConnected && d?.counts) renderCounts(d.counts);})
             .catch(() => {});
         }
+        const idx = collabState.taskItems.findIndex(t => t.task_id === taskId);
+        if (idx >= 0) collabState.taskItems[idx] = fresh;
         if (!taskMatchesActiveFilters(fresh)) {
+          collabState.taskItems = collabState.taskItems.filter(t => t.task_id !== taskId);
           animateRemoveNode(liveNode, checkEmptyList);
           return;
         }
@@ -1839,39 +1854,52 @@ function mountTasksTab(container) {
     },
   };
 
-  const composer = buildTaskComposer(() => loadList({highlightFirst: true}));
+  const composer = buildTaskComposer(() => {
+    collabState.taskNextBefore = null;
+    loadList({highlightFirst: true});
+  });
   container.replaceChildren(composer, summaryBar, toolbar, filterMeta, listBox);
 
-  async function loadList({highlightFirst = false, background = false} = {}) {
+  async function loadList({append = false, highlightFirst = false, background = false, moreBtn = null} = {}) {
     if (!listBox.isConnected) return;
     if (background && isUserEditingInsideList(container)) return;
     const {req, signal} = beginCollabListFetch();
     let progressBar = null;
-    if (listBox.querySelectorAll(".collab-task-card").length > 0) {
-      progressBar = buildRevalidateBar("タスク一覧を更新しています…");
-      listBox.prepend(progressBar);
-    } else {
-      listBox.replaceChildren(buildLoadingSkeleton(3, {label: "タスクを読み込んでいます…"}));
+    if (!append) {
+      if (listBox.querySelectorAll(".collab-task-card").length > 0) {
+        progressBar = buildRevalidateBar("タスク一覧を更新しています…");
+        listBox.prepend(progressBar);
+      } else {
+        listBox.replaceChildren(buildLoadingSkeleton(3, {label: "タスクを読み込んでいます…"}));
+      }
     }
     try {
       const params = {actor: hc.actor, view: collabState.taskView, status: collabState.taskStatus};
       if (collabState.taskBookmarkedOnly) params.bookmarked = "1";
       if (collabState.taskQuery) params.q = collabState.taskQuery;
+      if (append && collabState.taskNextBefore) params.before = collabState.taskNextBefore;
       const data = await api("hc/tasks", params, {signal});
       if (req !== collabState.request || !listBox.isConnected) return;
       progressBar?.remove();
       renderCounts(data.counts || {});
-      let items = data.items || [];
+      const fetched = data.items || [];
+      if (append) {
+        const seen = new Set(collabState.taskItems.map(t => t.task_id));
+        for (const t of fetched) if (!seen.has(t.task_id)) collabState.taskItems.push(t);
+      } else {
+        collabState.taskItems = fetched;
+      }
+      collabState.taskNextBefore = data.next_before || null;
 
       // When navigated with a target task ID (e.g. from a completion notification), fetch it directly
       // so it always appears even if excluded by active/mine/search filters.
       let missingFocusNotice = null;
-      if (collabState.focusId && !items.some(t => t.task_id === collabState.focusId)) {
+      if (!append && collabState.focusId && !collabState.taskItems.some(t => t.task_id === collabState.focusId)) {
         try {
           const targeted = await api("hc/task", {actor: hc.actor, id: collabState.focusId}, {signal});
           if (req !== collabState.request || !listBox.isConnected) return;
           if (targeted?.record) {
-            items = [targeted.record, ...items];
+            collabState.taskItems = [targeted.record, ...collabState.taskItems];
           } else {
             missingFocusNotice = el("p", "指定されたタスクを表示できませんでした（現在の閲覧範囲外、または見つかりません）。", "state-note", {role: "status"});
           }
@@ -1881,6 +1909,7 @@ function mountTasksTab(container) {
         }
       }
 
+      const items = collabState.taskItems;
       const hasCustomFilter = Boolean(
         collabState.taskView !== "mine" || collabState.taskStatus !== "active"
         || collabState.taskBookmarkedOnly || collabState.taskQuery
@@ -1888,7 +1917,7 @@ function mountTasksTab(container) {
       if (hasCustomFilter) {
         filterMeta.hidden = false;
         filterMeta.replaceChildren(
-          el("span", `絞り込み中（${items.length}件表示）`, "hc-quiet"),
+          el("span", `絞り込み中（${items.length}${collabState.taskNextBefore ? "+" : ""}件表示）`, "hc-quiet"),
           el("button", "標準（自分の未完了）に戻す", "text-button", {
             type: "button",
             onclick: () => {
@@ -1896,6 +1925,7 @@ function mountTasksTab(container) {
               collabState.taskStatus = "active";
               collabState.taskBookmarkedOnly = false;
               collabState.taskQuery = "";
+              collabState.taskNextBefore = null;
               statusSelect.value = "active";
               searchInput.value = "";
               syncToolbarState();
@@ -1919,13 +1949,28 @@ function mountTasksTab(container) {
         return c;
       });
       if (missingFocusNotice) cards.unshift(missingFocusNotice);
+      if (collabState.taskNextBefore) {
+        const nextBtn = el("button", null, "load-more", el("span", "残りのタスクをさらに表示"), {
+          type: "button",
+          onclick: () => {
+            setButtonBusy(nextBtn, true, "読み込み中…");
+            loadList({append: true, moreBtn: nextBtn});
+          },
+        });
+        cards.push(nextBtn);
+      }
       listBox.replaceChildren(...cards);
-      listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
+      if (!append) listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
       if (req !== collabState.request || !listBox.isConnected) return;
-      listBox.replaceChildren(el("div", null, "read-problem", el("p", "タスクを読み込めませんでした。")));
+      if (append) {
+        setButtonBusy(moreBtn, false);
+        if (typeof showNotice === "function") showNotice("残りのタスクを読み込めませんでした。もう一度お試しください。", "warn");
+      } else {
+        listBox.replaceChildren(el("div", null, "read-problem", el("p", "タスクを読み込めませんでした。")));
+      }
     }
   }
 

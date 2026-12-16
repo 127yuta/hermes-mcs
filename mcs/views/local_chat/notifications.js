@@ -199,7 +199,7 @@ function bindCtrlEnterSubmit(textarea, form) {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       const busy = [...(form.querySelectorAll?.("button") || [])].some(
-        b => b.getAttribute?.("aria-busy") === "true" || b.classList?.contains?.("is-loading"),
+        b => b.disabled || b.getAttribute?.("aria-busy") === "true" || b.classList?.contains?.("is-loading"),
       );
       if (busy) return;
       if (typeof form.requestSubmit === "function") form.requestSubmit();
@@ -652,11 +652,15 @@ async function pollNotifications({force = false} = {}) {
     const nextLatest = Number(data.latest_id || 0);
     if (nextLatest !== prevAfterId) notifState.pollEtag = "";
     applyPollSummary(actor, data);
+    const incoming = Array.isArray(data.new_items) ? data.new_items : [];
+    // Always surface due snooze reminders even on initial load; suppress only historical non-snooze backlog.
+    const alertItems = wasInit ? incoming : incoming.filter(item => item.snoozed_due);
     try {
       notifState.channel?.postMessage({
         kind: "poll-sync",
         actor,
         ts: notifState.lastSyncedAt,
+        hasNewAlerts: alertItems.length > 0,
         summary: {
           latest_id: notifState.latestId,
           unread_total: notifState.unreadTotal,
@@ -671,9 +675,6 @@ async function pollNotifications({force = false} = {}) {
       });
     } catch {}
 
-    const incoming = Array.isArray(data.new_items) ? data.new_items : [];
-    // Always surface due snooze reminders even on initial load; suppress only historical non-snooze backlog.
-    const alertItems = wasInit ? incoming : incoming.filter(item => item.snoozed_due);
     if (alertItems.length) {
       for (const item of alertItems.slice(0, 3)) {
         if (!document.hidden) showNotifToast(item);
@@ -755,7 +756,16 @@ function startNotificationCenter() {
           return;
         }
         if (data.kind === "poll-sync" && data.summary) {
+          const prevLatest = notifState.latestId;
+          const wasInitialized = notifState.initialized;
+          const nextLatest = Number(data.summary.latest_id || 0);
           applyPollSummary(hc.actor, data.summary);
+          if (!document.hidden && (Boolean(data.hasNewAlerts) || (wasInitialized && nextLatest > prevLatest))) {
+            if (notifState.open) loadNotifDrawer();
+            if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
+              refreshActiveCollabTab({background: true});
+            }
+          }
           scheduleNextNotifPoll();
           return;
         }

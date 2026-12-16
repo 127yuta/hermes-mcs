@@ -693,3 +693,109 @@ def test_poll_cursor_pages_batches_over_twenty_and_multipage_mcs_sync_keeps_untr
         if i["mcs_message_id"] is not None
     )
     assert mcs_ids == [150, 250]
+
+
+def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_sync(db, tmp_path):
+    import ledger
+    from ops.local_chat import local_chat_homecare
+
+    s1, s2, s3, _p1 = _setup_tenant(db)
+
+    # 1. Reply-only @mention surfaces the parent thread in only_mentions=True and sets mentioned_me=True
+    root_msg = homecare_messages.create(
+        db, {"channel": "general", "title": "親スレッド", "body": "全体への情報共有です"}, actor=s1)
+    assert homecare_messages.listing(db, actor=s3, only_mentions=True)["items"] == []
+    homecare_messages.create(
+        db, {"parent_id": root_msg["message_id"], "body": "@合成職員C 確認をお願いします"}, actor=s2)
+    mentioned_threads = homecare_messages.listing(db, actor=s3, only_mentions=True)["items"]
+    assert [m["message_id"] for m in mentioned_threads] == [root_msg["message_id"]]
+    assert mentioned_threads[0]["mentioned_me"] is True
+    assert homecare_messages.detail(db, root_msg["message_id"], actor=s3)["mentioned_me"] is True
+
+    # 2. Keyset pagination on homecare_tasks.listing traverses mixed sort ranks without duplicates or drops
+    today_str = "2026-12-16"
+    created_task_ids = []
+    for spec in (
+        {"title": "期限切れタスク", "priority": "normal", "due_date": "2026-12-10", "assignee_staff_id": s2},
+        {"title": "本日タスク", "priority": "normal", "due_date": today_str, "assignee_staff_id": s2},
+        {"title": "至急タスク", "priority": "urgent", "assignee_staff_id": s2},
+        {"title": "高優先タスク", "priority": "high", "assignee_staff_id": s2},
+        {"title": "通常タスクA", "priority": "normal", "assignee_staff_id": s2},
+        {"title": "通常タスクB", "priority": "low", "assignee_staff_id": s1},
+    ):
+        created_task_ids.append(homecare_tasks.create(db, spec, actor=s1)["task_id"])
+    done_t = homecare_tasks.detail(db, created_task_ids[-1], actor=s1)
+    homecare_tasks.update(
+        db, done_t["task_id"], {"status": "done", "version": done_t["version"]}, actor=s1)
+
+    paged_ids = []
+    cursor = None
+    pages = 0
+    while True:
+        page = homecare_tasks.listing(
+            db, actor=s2, view="all", status="all", limit=2, before=cursor, today=today_str)
+        pages += 1
+        paged_ids.extend(item["task_id"] for item in page["items"])
+        cursor = page["next_before"]
+        if cursor is None:
+            break
+    assert pages == 3
+    assert len(paged_ids) == 6
+    assert set(paged_ids) == set(created_task_ids)
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_tasks.listing(db, actor=s2, before="0:2026-12-16:nan:1", today=today_str)
+
+    # 3. Multi-page local_chat_homecare.sync_notifications does not stall on historical posts in an untracked room
+    ledger_path = tmp_path / "mcs_sync_ledger.db"
+    store = ledger.Ledger(str(ledger_path))
+    try:
+        with store.db:
+            store.db.execute(
+                "INSERT INTO patients(project_id, patient_name, fetch_state, station_name) "
+                "VALUES(101, '合成 部屋101', 'complete', '合成ST'), (202, '合成 部屋202', 'complete', '合成ST')"
+            )
+            # 105 historical posts in untracked room 202 (message_id <= 200, first_seen > 0)
+            for mid in range(1, 106):
+                store.db.execute(
+                    "INSERT INTO messages(message_id, project_id, sender_id, sender_name, profession, "
+                    "organization, posted_at_ts, first_seen, body_text, body_state, content_hash, reply_count) "
+                    "VALUES(?, 202, 71, '過去投稿者', '看護師', '合成ST', ?, ?, ?, 'full', ?, 0)",
+                    (mid, 1_800_000_000 + mid, 1_800_000_000.0 + mid, f"過去投稿 {mid}", f"{mid:064x}"),
+                )
+            # 100 new posts in room 101 that fill Page 1 completely
+            for mid in range(201, 301):
+                store.db.execute(
+                    "INSERT INTO messages(message_id, project_id, sender_id, sender_name, profession, "
+                    "organization, posted_at_ts, first_seen, body_text, body_state, content_hash, reply_count) "
+                    "VALUES(?, 101, 72, '新着101', '看護師', '合成ST', ?, ?, ?, 'full', ?, 0)",
+                    (mid, 1_800_100_000 + mid, 1_800_100_000.0 + mid, f"新着101 {mid}", f"{mid:064x}"),
+                )
+            # 1 new post in untracked room 202 with later first_seen so it spills onto Page 2
+            store.db.execute(
+                "INSERT INTO messages(message_id, project_id, sender_id, sender_name, profession, "
+                "organization, posted_at_ts, first_seen, body_text, body_state, content_hash, reply_count) "
+                "VALUES(350, 202, 73, '新着202', '医師', '合成医院', 1800200350, 1800200350.0, '部屋202の新着連絡', 'full', ?, 0)",
+                (f"{350:064x}",),
+            )
+        snap_path = ledger.publish_snapshot(str(ledger_path), str(tmp_path / "snaps"))
+    finally:
+        store.close()
+
+    with homecare_store.transaction(db):
+        db.execute("DELETE FROM notification_sync_state")
+        db.execute(
+            "INSERT INTO notification_sync_state(key, value, updated_at) VALUES('mcs_last_message_id', '200', ?)",
+            (1_800_050_000.0,),
+        )
+
+    # Page 1 processes the 100 room-101 posts and initializes room 202 baseline at (0.0, 200) with more_pending=True
+    local_chat_homecare.sync_notifications(db, snap_path, None)
+    # Page 2 must skip historical 1..105 in room 202 and deliver message 350
+    local_chat_homecare.sync_notifications(db, snap_path, None)
+
+    synced_mcs_ids = {
+        item["mcs_message_id"]
+        for item in homecare_notifications.listing(db, actor=s2, category="mcs_post", limit=200)["items"]
+    }
+    assert 350 in synced_mcs_ids
+    assert synced_mcs_ids.isdisjoint(range(1, 106))

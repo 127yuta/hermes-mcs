@@ -485,15 +485,25 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                         pending_rows.extend(rows)
                 else:
                     cur_fs, cur_mid = cur
-                    rows = view.db.execute(
-                        f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-                        f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
-                        f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-                        f"WHERE m.project_id=? AND COALESCE(m.body_state, '') != 'deleted' "
-                        f"AND ({fs_col} > ? OR ({fs_col} = ? AND m.message_id > ?)) "
-                        f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
-                        (pid, cur_fs, cur_fs, cur_mid, batch_limit + 1),
-                    ).fetchall()
+                    if cur_fs <= 0.0:
+                        rows = view.db.execute(
+                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                            f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                            (pid, cur_mid, batch_limit + 1),
+                        ).fetchall()
+                    else:
+                        rows = view.db.execute(
+                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                            f"WHERE m.project_id=? AND COALESCE(m.body_state, '') != 'deleted' "
+                            f"AND ({fs_col} > ? OR ({fs_col} = ? AND m.message_id > ?)) "
+                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                            (pid, cur_fs, cur_fs, cur_mid, batch_limit + 1),
+                        ).fetchall()
                     pending_rows.extend(rows)
 
             pending_rows.sort(key=lambda r: (float(r["first_seen"] or 0.0), int(r["message_id"])))
@@ -635,7 +645,7 @@ _READ_FIELDS = {
     "patient-collab": frozenset({"actor", "patient"}),
     "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
     "message": frozenset({"actor", "id"}),
-    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit"}),
+    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before"}),
     "task": frozenset({"actor", "id"}),
 }
 

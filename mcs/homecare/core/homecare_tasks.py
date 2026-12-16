@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 
 import homecare_notifications as notifications
@@ -647,10 +648,11 @@ def listing(
     bookmarked_only=False,
     query="",
     limit=60,
+    before=None,
     today=None,
     allowed_projects=None,
 ):
-    """List tenant tasks matching filters along with summary counts."""
+    """List tenant tasks matching filters along with summary counts and keyset continuation cursor."""
     records.require_actor(db, actor)
     today = today or site_today()
     limit = max(1, min(int(limit or 60), 100))
@@ -702,24 +704,90 @@ def listing(
         clauses.append("(t.title LIKE ? OR t.detail LIKE ? OR COALESCE(p.name, '') LIKE ?)")
         args.extend([like, like, like])
 
+    rank_expr = (
+        "CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
+        "     WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
+        "     WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
+        "     WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
+        "     WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END"
+    )
+    cursor_where = ""
+    cursor_args = []
+    if before is not None:
+        cursor_tuple = None
+        if isinstance(before, str) and ":" in before:
+            parts = before.split(":")
+            if len(parts) != 4:
+                raise ValueError("bad_request")
+            try:
+                ar, ad, au, atid = int(parts[0]), parts[1], float(parts[2]), int(parts[3])
+            except ValueError as exc:
+                raise ValueError("bad_request") from exc
+            if ar not in range(6) or not math.isfinite(au) or (ad != "9999-12-31" and not records.calendar_date(ad)) or atid <= 0:
+                raise ValueError("bad_request")
+            cursor_tuple = (ar, ad, au, atid)
+        else:
+            try:
+                btid = int(before)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("bad_request") from exc
+            if type(before) is bool or btid <= 0:
+                raise ValueError("bad_request")
+            anchor = db.execute(
+                f"SELECT t.task_id, ({rank_expr}) AS sort_rank, "
+                f"COALESCE(t.due_date, '9999-12-31') AS sort_due, t.updated_at "
+                f"FROM tenant_tasks t WHERE t.task_id=?",
+                (today, today, btid),
+            ).fetchone()
+            if anchor is not None:
+                cursor_tuple = (
+                    int(anchor["sort_rank"]),
+                    str(anchor["sort_due"]),
+                    float(anchor["updated_at"]),
+                    int(anchor["task_id"]),
+                )
+            else:
+                cursor_where = " WHERE task_id<?"
+                cursor_args = [btid]
+        if cursor_tuple is not None:
+            ar, ad, au, atid = cursor_tuple
+            cursor_where = (
+                " WHERE (sort_rank > ? "
+                "OR (sort_rank = ? AND sort_due > ?) "
+                "OR (sort_rank = ? AND sort_due = ? AND updated_at < ?) "
+                "OR (sort_rank = ? AND sort_due = ? AND updated_at = ? AND task_id < ?))"
+            )
+            cursor_args = [ar, ar, ad, ar, ad, au, ar, ad, au, atid]
+
     where = " WHERE " + " AND ".join(clauses)
-    rows = db.execute(
-        f"SELECT t.*, a.name AS assignee_name, c.name AS creator_name, "
-        f"d.name AS completed_by_name, p.name AS patient_name "
-        f"FROM tenant_tasks t "
-        f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
-        f"JOIN staff c ON c.staff_id=t.created_by "
-        f"LEFT JOIN staff d ON d.staff_id=t.completed_by "
-        f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
-        f"{where} "
-        f"ORDER BY CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
-        f"              WHEN t.status IN ('open','in_progress') AND t.due_date=? THEN 1 "
-        f"              WHEN t.status IN ('open','in_progress') AND t.priority='urgent' THEN 2 "
-        f"              WHEN t.status IN ('open','in_progress') AND t.priority='high' THEN 3 "
-        f"              WHEN t.status IN ('open','in_progress') THEN 4 ELSE 5 END, "
-        f"COALESCE(t.due_date, '9999-12-31'), t.updated_at DESC, t.task_id DESC LIMIT ?",
-        (*args, today, today, limit),
+    raw_rows = db.execute(
+        f"WITH ranked AS ("
+        f"  SELECT t.*, a.name AS assignee_name, c.name AS creator_name, "
+        f"  d.name AS completed_by_name, p.name AS patient_name, "
+        f"  ({rank_expr}) AS sort_rank, COALESCE(t.due_date, '9999-12-31') AS sort_due "
+        f"  FROM tenant_tasks t "
+        f"  LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
+        f"  JOIN staff c ON c.staff_id=t.created_by "
+        f"  LEFT JOIN staff d ON d.staff_id=t.completed_by "
+        f"  LEFT JOIN patients p ON p.patient_id=t.patient_id "
+        f"  {where}"
+        f") SELECT * FROM ranked{cursor_where} "
+        f"ORDER BY sort_rank ASC, sort_due ASC, updated_at DESC, task_id DESC LIMIT ?",
+        (today, today, *args, *cursor_args, limit + 1),
     ).fetchall()
+    has_more = len(raw_rows) > limit
+    page_raw = raw_rows[:limit]
+    next_cursor = None
+    if has_more and page_raw:
+        last_r = page_raw[-1]
+        next_cursor = (
+            f"{int(last_r['sort_rank'])}:{last_r['sort_due']}:"
+            f"{repr(float(last_r['updated_at']))}:{int(last_r['task_id'])}"
+        )
+    clean_rows = [
+        {k: r[k] for k in r.keys() if k not in ("sort_rank", "sort_due")}
+        for r in page_raw
+    ]
 
     c_scope_sql, c_scope_args = notifications.project_scope_sql("project_id", allowed_projects)
     counts = {
@@ -742,6 +810,7 @@ def listing(
     return {
         "today": today,
         "counts": counts,
+        "next_before": next_cursor,
         "items": _hydrate(
-            db, rows, actor=actor, today=today, include_comments=True, allowed_projects=allowed_projects),
+            db, clean_rows, actor=actor, today=today, include_comments=True, allowed_projects=allowed_projects),
     }
