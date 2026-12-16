@@ -13,7 +13,8 @@ class Element {
   remove() {this.parentNode.children = this.parentNode.children.filter(node => node !== this);}
   after(node) {const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
   closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
-  set id(value) {nodes.set(value, this);}
+  get id() {return this._id ?? "";}
+  set id(value) {this._id = value; nodes.set(value, this);}
   setAttribute(name, value) {this[name] = value;}
   getAttribute(name) {return this[name] ?? null;}
   removeAttribute(name) {delete this[name];}
@@ -3483,6 +3484,38 @@ async function checkPatientDirectory() {
   assert.match(content(list), /条件に合う患者が見つかりません/);
   await list.querySelector("button").onclick();
   assert.equal(search.value, ""); assert.equal(visible().length, 4);
+
+  // Shared input, different ID spaces and limits. Never truncate to a different name.
+  search.value = "あ".repeat(101);
+  await run("loadHcPatients()");
+  assert.equal(visible().length, 4, "the combined list accepts 101 characters");
+  run('hc.patientView = "register"');
+  const queries = [];
+  sandbox.api = async (kind, {q}) => {
+    assert.equal(kind, "hc/patients");
+    queries.push(q);
+    return {items: q ? [] : rows.slice(0, 1)};
+  };
+  assert.equal(await run("loadHcPatients()"), false);
+  assert.equal(search.value.length, 101);
+  assert.equal(search.getAttribute("aria-invalid"), "true");
+  assert.equal(search.getAttribute("aria-describedby"), "patient-query-error");
+  assert.match(content(list), /100字以内/);
+  assert.equal(list.getAttribute("aria-busy"), null);
+  assert.equal(visible().length, 0);
+  assert.equal(run("ledgerPatients().length"), 0);
+  assert.deepEqual(queries, []);
+  await list.querySelector("button").onclick();
+  assert.equal(search.getAttribute("aria-invalid"), null);
+  assert.equal(search.getAttribute("aria-describedby"), null);
+  assert.equal(search.value, "");
+  search.value = "葛".repeat(99) + "𠮷";
+  await run("loadHcPatients()");
+  assert.deepEqual(queries, ["", search.value], "the API counts Unicode characters, not UTF-16 units");
+  assert.match(content(list), /台帳IDの全桁/);
+  assert.doesNotMatch(content(list), /MCS ID/);
+  run('hc.patientView = "unified"');
+  search.value = "";
 }
 async function checkPatientBoard() {
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");

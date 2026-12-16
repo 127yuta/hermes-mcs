@@ -155,13 +155,12 @@ if (globalThis.ResizeObserver) {
   }
   window.addEventListener("resize", scheduleFit);
 }
-function clearSearchError() {
-  const input = $("message-search");
+function clearSearchError(input = $("message-search")) {
   if (input.getAttribute("aria-invalid") === "true") {
     input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");
   }
 }
-$("message-search").oninput = clearSearchError;
+for (const input of [$("message-search"), $("patient-search")]) input.oninput = () => clearSearchError(input);
 $("message-form").onsubmit = event => {
   event.preventDefault();
   state.query = $("message-search").value.trim();

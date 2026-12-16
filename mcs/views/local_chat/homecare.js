@@ -455,6 +455,7 @@ function directoryActions(compact = false) {
   bulk.onclick = () => setScreen("patients", {view: "register", section: "links"});
   return [add, bulk];
 }
+const LEDGER_SEARCH_LIMIT = 100;
 function renderHcPatients(rows, unified, query) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
@@ -474,7 +475,8 @@ function renderHcPatients(rows, unified, query) {
     count.textContent = `${query ? "検索結果　" : ""}${selected}${visible}人`;
     $("patient-count").textContent = String(visible);
     empty.hidden = visible > 0;
-    empty.replaceChildren(el("p", query ? "条件に合う患者が見つかりません。氏名の一部、フリガナ、IDで検索できます。"
+    const ids = unified ? "台帳ID・MCS ID" : "台帳ID";
+    empty.replaceChildren(el("p", query ? `条件に合う患者が見つかりません。氏名・フリガナの一部か、${ids}の全桁で検索してください。`
       : "この範囲に該当する患者はいません。"), ...(query ? [reset] : []));
   };
   filters.replaceChildren();
@@ -495,7 +497,8 @@ function renderHcPatients(rows, unified, query) {
 }
 async function loadHcPatients() {
   const request = ++hc.request, unified = hc.mode === "patients" && hc.patientView === "unified";
-  const q = $("patient-search").value.trim();
+  const search = $("patient-search"), q = search.value.trim();
+  clearSearchError(search);
   $("patients").replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
   $("patient-count").textContent = "";
   $("patients").setAttribute("aria-busy", "true");
@@ -503,6 +506,18 @@ async function loadHcPatients() {
   $("directory-count").textContent = "読み込み中…";
   $("more-patients").hidden = true;
   try {
+    // Switching from MCS or the combined list changes maxlength without
+    // changing the text already in the field. Never submit a shortened name.
+    if (!unified && [...q].length > LEDGER_SEARCH_LIMIT) {
+      hc.patients = [];
+      $("directory-count").textContent = "";
+      const hint = el("p", `台帳の検索語は${LEDGER_SEARCH_LIMIT}字以内にしてください。`,
+        "", {id: "patient-query-error", role: "alert"});
+      search.setAttribute("aria-invalid", "true");
+      search.setAttribute("aria-describedby", hint.id);
+      $("patients").replaceChildren(el("div", null, "empty", hint, clearPatientSearch(loadHcPatients)), ...directoryActions(true));
+      return false;
+    }
     const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
     if (request !== hc.request) return;
     // A shared MCS room may include patients outside the selected unit.
@@ -1971,9 +1986,11 @@ function setScreen(key, options = {}) {
   $("directory-filter").replaceChildren(); $("directory-count").textContent = "";
   $("patients").removeAttribute("aria-busy");
   const search = $("patient-search");
-  search.maxLength = kind === "hc" ? 100 : 200;
-  search.placeholder = kind === "mcs" ? "患者名・MCS IDで検索" : "氏名・フリガナ・IDで検索";
-  search.setAttribute("aria-label", search.placeholder);
+  clearSearchError(search);
+  search.maxLength = kind === "hc" ? LEDGER_SEARCH_LIMIT : 200;
+  search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
+    kind === "unified" ? "氏名・かな・台帳ID・MCS ID" : "氏名・かな・台帳ID";
+  search.setAttribute("aria-label", search.placeholder + "で検索");
   document.body.dataset.patientSheet = definition?.usesPatientSheet ? "true" : "false";
   if (hc.enabled || hc.summary) renderScreenNav();
   renderPatientViewSwitch();
