@@ -1111,11 +1111,23 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 }
 
 /* ---------- 訪問予定 ---------- */
+.hc-page:has(> .day-week-content) { container: visit-day / inline-size; }
 .day-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
 .day-nav .button { min-width: 3.5rem; min-height: 44px; }
 .day-nav input { width: 11rem; min-width: 0; min-height: 44px; padding: 5px 8px; font-size: 1rem; }
-.day-nav .day-week { display: none; }
+.day-week[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .day-week-content { container: visit-week / inline-size; }
+:where(.day-nav:has(.day-week[aria-expanded="false"])) + .day-week-content:where(:not(:focus-within)) { display: none; }
+/* Keep the week open when it fits alongside the day's first visits. */
+@media (min-height: 541px) {
+  @container visit-day (min-width: 30rem) {
+    .day-nav .day-week { display: none; }
+    .day-week-content { display: block; }
+  }
+}
+@container visit-day (max-width: 21rem) {
+  .day-nav:has(.day-week) .day-date { flex-basis: max(9em, 56%); }
+}
 .week-strip {
   display: grid;
   grid-template-columns: auto repeat(7, minmax(min-content, 1fr));
@@ -1185,11 +1197,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .chip-filter { border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink-2); }
 .chip-filter[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #fff; }
 .visit-card { display: grid; grid-template-columns: max(76px, 4.2rem) minmax(0, 1fr); gap: 12px; width: 100%; padding: 10px 14px; border: 1px solid var(--line); border-left: 4px solid var(--planned-line); border-radius: var(--radius); background: var(--bg); text-align: left; }
+button.visit-card { padding-block: 6px; }
 button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-strong); }
 .visit-done { border-left-color: var(--done-line); }
 .visit-cancelled { border-left-color: var(--cancelled-line); background: var(--bg-soft); }
 .visit-cancelled .visit-name { color: var(--muted); }
-.visit-time { white-space: nowrap; font-size: max(22px, 1.25rem); font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.visit-time { white-space: nowrap; font-size: 1.25rem; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
 .visit-time-none { font-size: var(--fs-xs); font-weight: 550; color: var(--muted); padding-top: 4px; white-space: nowrap; }
 .visit-body { display: grid; gap: 1px; min-width: 0; }
 .visit-top { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
@@ -1290,7 +1303,9 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
   .day-nav .button { flex: 1 0 max(44px, 2.7em); min-width: 0; padding-inline: 3px; }
   .day-nav input { flex: 3.5 0 9em; max-width: 100%; padding-inline: 4px; }
   .visit-card { grid-template-columns: 4.2rem minmax(0, 1fr); gap: 10px; padding: 10px 12px; }
-  .visit-time:not(.visit-time-none) { font-size: 1.25rem; }
+  .visit-time:not(.visit-time-none) { font-size: 1.125rem; }
+  .day-entries { gap: 5px; }
+  .visit-top { column-gap: 6px; }
 }
 /* まとめ配信: the slots by day in a rail, the picked slot beside it. On phones the rail is a strip above. */
 .hc-page:has(> .summary-layout) { container: summaries / inline-size; }
@@ -1563,8 +1578,6 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .day-nav { display: flex; flex-wrap: wrap; }
   .day-nav .button { display: inline-flex; min-width: 3.25rem; }
   .day-nav input { width: 10.5rem; }
-  .day-nav:has(.day-week[aria-expanded="false"]) + .day-week-content:not(:focus-within) { display: none; }
-  .day-week[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
   .day-board { container: visit-board / inline-size; }
 }
 @media (max-height: 540px) and (min-width: 540px) and (max-width: 699px) {
@@ -1596,7 +1609,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .visit-wrap > .visit-card { align-items: start; }
 .visit-move-toggle {
   position: relative; justify-self: start; align-self: start; min-height: 44px; width: var(--move-button);
-  margin: max(46px, calc(17px + 1.875rem)) 0 10px 16px; padding-inline: 10px; color: var(--accent-ink);
+  margin: max(36px, calc(12px + 1.5rem)) 0 6px 16px; padding-inline: 10px; color: var(--accent-ink);
 }
 .visit-result:not(:empty) { padding: 6px 10px; color: var(--ink-2); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .visit-result button { margin-inline: 6px; }
@@ -1618,7 +1631,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 }
 @container day-entries (max-width: 18.5rem) {
   .visit-card { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .visit-move-toggle { justify-self: end; margin: 10px 12px 0 0; }
+  .visit-move-toggle { justify-self: end; margin: 6px 12px 0 0; }
   .visit-card:has(+ .visit-move-toggle) .visit-time {
     margin-inline-end: calc(var(--move-button) + 8px); min-height: max(44px, 2rem); align-content: center;
   }
