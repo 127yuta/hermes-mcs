@@ -542,10 +542,14 @@ function patientHeadingHeight() {
   if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   return $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
 }
+function readingEdge(scroll) {
+  if (scroll !== $("timeline-panel")) return patientHeadingHeight();
+  // In the wide register the table of contents stays above the current item.
+  return scroll.getBoundingClientRect().top + (parseFloat(getComputedStyle(scroll).scrollPaddingTop) || 0);
+}
 function postStart(panel, article) {
   if (!article?.getBoundingClientRect) return null;
-  const edge = panel === $("timeline-panel") ? panel.getBoundingClientRect().top : patientHeadingHeight();
-  return article.getBoundingClientRect().top - edge;
+  return article.getBoundingClientRect().top - readingEdge(panel);
 }
 function showLatestPost() {
   const panel = scroller();
@@ -555,6 +559,49 @@ function showLatestPost() {
   const start = postStart(panel, $("timeline").lastElementChild);
   if (start != null && start < 0) panel.scrollTop += start;
 }
+function atLatestPost(panel, start) {
+  return Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
+}
+// By the time resize fires the browser has already wrapped the text to its new
+// width. Remember the visible item, not the number of pixels from the page top.
+function readingAnchor() {
+  const timeline = $("timeline"), panel = $("timeline-panel"), scroll = scroller();
+  if (scroll.scrollTop < 1 || !document.elementFromPoint) return null;
+  const last = !timeline.hidden && timeline.lastElementChild;
+  const content = last ? timeline : panel.querySelector(".hc-register");
+  if (!content) return null;
+  const top = readingEdge(scroll), bounds = content.getBoundingClientRect();
+  const latest = last && atLatestPost(scroll, postStart(scroll, last));
+  const itemAt = y => document.elementFromPoint(bounds.left + bounds.width / 2, y)?.closest(".post, .ledger-section");
+  const item = latest ? last : itemAt(top + 8) || itemAt(top + 44);
+  if (!item || !content.contains(item)) return null;
+  const rect = item.getBoundingClientRect(), offset = rect.top - top;
+  // Preserve progress within long posts. A gap above an item stays in pixels.
+  const fraction = offset < 0 && rect.height ? offset / rect.height : 0;
+  return {item, request: state.mainRequest, latest, offset, fraction};
+}
+function restoreReadingAnchor(anchor) {
+  if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+  const focus = document.activeElement;
+  if (focus?.matches("input, select, textarea, [contenteditable]")) {
+    if ($("timeline-panel").contains(focus)) focus.scrollIntoView({block: "nearest", inline: "nearest"});
+    return;
+  }
+  if (!anchor || anchor.request !== state.mainRequest) return;
+  const {item, latest, offset, fraction} = anchor;
+  if (!item.isConnected || !item.getClientRects().length) return;
+  if (latest) showLatestPost();
+  else {
+    const area = scroller(), next = item.getBoundingClientRect();
+    area.scrollTop += next.top - readingEdge(area) - (fraction ? fraction * next.height : offset);
+  }
+  // If tabs no longer fit above the text, keep keyboard navigation at the
+  // visible article or section instead of leaving focus offscreen.
+  if (focus?.closest(".patient-tabs") && focus.getBoundingClientRect().bottom <= 0) {
+    item.tabIndex = -1;
+    item.focus({preventScroll: true});
+  }
+}
 // The counts and background can arrive independently. Preserve the reader's
 // position even when the page and the timeline exchange scrolling duties.
 function keepReadingPosition(change) {
@@ -562,7 +609,7 @@ function keepReadingPosition(change) {
   const last = !timeline.hidden && timeline.lastElementChild;
   if (!last?.getBoundingClientRect) return change();
   const panel = scroller(), start = postStart(panel, last);
-  const latest = Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
+  const latest = atLatestPost(panel, start);
   const reading = postStart(panel, timeline) <= 0;
   change();
   if (latest) showLatestPost();

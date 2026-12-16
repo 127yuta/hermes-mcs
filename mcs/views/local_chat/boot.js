@@ -156,18 +156,34 @@ if (globalThis.ResizeObserver) {
   shell.fitReadingArea = fitReadingArea;
   // Changing the scroll area can resize the background itself. Coalesce
   // changes outside observer delivery, including while a tab is in the background.
-  let pendingFit = null;
+  let pendingFit = null, resizing = false, anchor = null, capture = null;
+  const remember = () => {
+    clearTimeout(capture);
+    capture = null;
+    if (!resizing) anchor = readingAnchor();
+  };
   const scheduleFit = () => {
     if (pendingFit !== null) return;
-    pendingFit = setTimeout(() => {pendingFit = null; fitReadingArea();}, 0);
+    pendingFit = setTimeout(() => {
+      pendingFit = null;
+      fitReadingArea();
+      if (resizing) restoreReadingAnchor(anchor);
+      resizing = false;
+      remember();
+    }, 0);
   };
+  for (const area of [document, $("timeline-panel")]) {
+    area.addEventListener("scrollend", remember);
+    // Older browsers don't fire scrollend. Avoid measuring on every frame.
+    area.addEventListener("scroll", () => {capture ??= setTimeout(remember, 60);}, {passive: true});
+  }
   const readingArea = new ResizeObserver(scheduleFit);
   for (const block of [...blocks, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
   const headingText = new MutationObserver(scheduleFit);
   for (const id of ["patient-name", "patient-id", "detail-title", "detail-position"]) {
     headingText.observe($(id), {childList: true});
   }
-  window.addEventListener("resize", scheduleFit);
+  window.addEventListener("resize", () => {resizing = true; scheduleFit();});
 }
 function clearSearchError(input = $("message-search")) {
   if (input.getAttribute("aria-invalid") === "true") {
