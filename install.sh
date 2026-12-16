@@ -1095,7 +1095,8 @@ OS="$(uname -s)"
 # Existing installations and release replays retain their own choice, including an opt-out.
 if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] && [ "$WITHOUT_TAILSCALE" -eq 0 ] \
         && [ -z "${MCS_UPDATE_REINSTALL:-}" ] \
-        && { [ "$_fresh_install" -eq 1 ] || { [ -n "$_bootstrap_runtime_token" ] && [ "$CONFIG_OPTIONS_SAVED" -eq 0 ]; }; }; then
+        && [ "$CONFIG_CONFIGURED" -eq 0 ] && [ "$CONFIG_OPTIONS_SAVED" -eq 0 ] \
+        && { [ "$_fresh_install" -eq 1 ] || [ -n "$_bootstrap_runtime_token" ]; }; then
     WITH_TAILSCALE=1
 fi
 IS_ROOT=0; [ "$(id -u)" -ne 0 ] || IS_ROOT=1

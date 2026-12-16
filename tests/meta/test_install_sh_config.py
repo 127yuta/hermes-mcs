@@ -39,6 +39,23 @@ def test_new_standalone_prepares_tailnet_without_publishing_or_changing_the_save
         assert ("setup accounts" in result.stdout) is not decline
 
 
+@pytest.mark.parametrize("selected", [False, True])
+def test_configured_standalone_reuses_saved_tailnet_choice(tmp_path, selected):
+    home, _, stub, env = _world(tmp_path, configured=True, tailscale=False)
+    _real_config_writer(env)
+    config = home / ".mcs/config.json"
+    flags = ["--no-llm", "--no-plugin", "--no-recovery"]
+    saved = flags + (["--with-tailscale"] if selected else [])
+    config.write_text(json.dumps({
+        "runtime_mode": "standalone", "mcs_login_id": "synthetic-login",
+        "notify_target": "off", "install_args": saved,
+    }))
+    result = _run(env, None, *flags, "--no-services")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(config.read_text())["install_args"] == saved
+    assert ("brew install --cask tailscale-app" in _calls(stub)) is selected
+
+
 @pytest.mark.parametrize('no_services', [True, False])
 def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_path, no_services):
     import errno
