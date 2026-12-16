@@ -1389,13 +1389,12 @@ full mode では skip を一切認めず、`scope`の失敗・不明な mode・�
 ### CIの並列実行と診断
 
 `pytest-linux`は`tests/`・`integration/`全体を、`pytest-macos`は`tests/meta`・`tests/ops`を shard に分けて並列で実行します。
-`pytest-linux`は full で9 slice×4 shard＝36、docs で1 slice×4 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
-全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行します。
-`pytest-macos`は2 slice 固定で、`--per-slice cpu`を使います。収集した全テストをまず2 slice に分け、
-各 runner は自分の slice を利用可能な CPU 数と同じ数の shard に分けます。どちらの lane も自分の shard の完了と収集集合の一致を確認します。
+CI では shard の総数を`ci.yml`に固定し（runner の CPU 数から決めない）、`pytest-linux`は full で9 slice×4 shard＝36、docs で1 slice×4、
+`pytest-macos`は2 slice×4 shard＝8 です。各 slice は`ci/run_pytest_groups.py <lane> --slice K/M --per-slice P`で
+全体 M×P のうち K 番目の P 個（`--mcs-shard=i/M×P`）だけを実行し、自分の shard の完了と収集集合の一致を確認します。
 各 slice は shard 報告だけを固定名の小さい artifact（`pytest-report-<lane>-<slice>`、`overwrite: true`。失敗 job だけの再実行でその slice の分を置き換える）
 に上げ、gate が`actions/download-artifact`で集めて`--verify-reports DIR --slices M --per-slice P`を実行します。
-各 slice の shard 報告がちょうど1つずつそろい、全 shard が同じテスト集合を収集し、選択の合計が全体と一致して各テストがちょうど1回選ばれたことを
+1..M×P の報告がちょうど1つずつそろい、全 shard が同じテスト集合を収集し、選択の合計が全体と一致して各テストがちょうど1回選ばれたことを
 確認できなければ失敗です（slice 間で計画が食い違った場合も検出します）。報告が欠けた・読めない場合も失敗側に倒します。
 artifact 保存の失敗はインフラ要因の失敗で、[リリース記録](RELEASE_NOTES.md#失敗項目の再検証と受入)の`ci_local.sh`による代替確認の対象です。
 gate は判定結果と照合した報告を`ci-gate-<gate>` artifact にまとめ、受入の`lint-test`・`macos` lane はこの gate job と artifact を参照できます。
@@ -1403,14 +1402,13 @@ gate は判定結果と照合した報告を`ci-gate-<gate>` artifact にまと�
 各 shard はディレクトリ指定で同じ全体を収集し（root の`collect_ignore_glob`も有効）、ルート`conftest.py`の
 `--mcs-shard=I/N`が`ci/pytest_shards.py`の決定的な割り当てで自分の担当ファイル以外を deselect します。
 ファイル内の順序は保ちますが、ファイルの実行順と組合せは割り当てで変わり、同じディレクトリのファイルが別プロセスで同時に動きます。
-shard だけが失敗したときは、同じ lane の対象と`--mcs-shard=I/N --mcs-shard-durations=ci/pytest_durations.<lane>.json`
-（macOS ではさらに`--mcs-shard-slice=K/2`）で
+shard だけが失敗したときは、同じ lane の対象と`--mcs-shard=I/N --mcs-shard-durations=ci/pytest_durations.<lane>.json`で
 その shard を単独で再実行し、同時実行による失敗か回帰かを切り分けてください。
 `--slice`なしのとき（ローカル・クラウド実行）、Nは`--shards`、`MCS_TEST_SHARDS`、使えるCPU数（2〜8）の順に決まります。
 `--slice`は`--shards`と併用できず、`MCS_TEST_SHARDS`を無視します（slice の shard 数は`--per-slice`が決める）。
 
 runner は全 shard の終了を待ち、1つでも失敗すればジョブを失敗にします。exit 0 でも、各 shard の報告
-（Linux の`shard-<i>.report.json`、macOS の`slice-<k>-shard-<i>.report.json`：収集総数・選択数・node id の digest）と JUnit を突き合わせ、全テストがちょうど1回選ばれて
+（`shard-<i>.report.json`：収集総数・選択数・node id の digest）と JUnit を突き合わせ、全テストがちょうど1回選ばれて
 実行されたことを確認できなければ失敗にします。ハングガードで止まった shard は報告が完了しないため失敗になり、
 最後の出力行を表示します。ファイル数より shard が多いときだけ、空の shard の exit 5 を成功として扱います。
 全選択テストの実行を報告が示している shard では、JUnit の testcase 数の不一致は警告だけにします（数え方は pytest の

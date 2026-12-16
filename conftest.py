@@ -80,8 +80,6 @@ def pytest_addoption(parser):
     group = parser.getgroup("mcs-shard", "CI shards (ci/run_pytest_groups.py)")
     group.addoption("--mcs-shard", default=None, metavar="I/N",
                     help="run only the I-th of N deterministic test-file shards")
-    group.addoption("--mcs-shard-slice", default=None, metavar="K/M",
-                    help="shard only slice K of the M deterministic test-file slices")
     group.addoption("--mcs-shard-durations", default=None, metavar="PATH",
                     help="per-file seconds used to balance --mcs-shard")
     group.addoption("--mcs-shard-report", default=None, metavar="PATH",
@@ -122,21 +120,16 @@ def _configure_only_files(config):
 def _configure_shard(config):
     global _shard
     spec = config.getoption("--mcs-shard")
-    slice_spec = config.getoption("--mcs-shard-slice")
     if spec is None:
-        if slice_spec is not None:
-            raise pytest.UsageError("--mcs-shard-slice needs --mcs-shard")
         if config.getoption("--mcs-shard-durations") or config.getoption("--mcs-shard-report"):
             raise pytest.UsageError("--mcs-shard-durations/--mcs-shard-report need --mcs-shard")
         return
     shards = _shards()
     try:
         index, count = shards.parse_spec(spec)
-        slice_plan = shards.parse_spec(slice_spec) if slice_spec is not None else None
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
     _shard = {"module": shards, "index": index, "count": count,
-              "slice": slice_plan,
               "durations": config.getoption("--mcs-shard-durations"),
               "path": config.getoption("--mcs-shard-report"),
               "collect_not_passed": 0, "ran": set(), "report": None}
@@ -160,23 +153,16 @@ def pytest_collection_modifyitems(config, items):
     shards = _shard["module"]
     durations, split = shards.load_durations(_shard["durations"]) if _shard["durations"] else ({}, set())
     nodeids = [item.nodeid for item in items]
-    count = _shard["count"]
-    slice_plan = _shard["slice"]
-    if slice_plan is None:
-        assignment, info = shards.plan(nodeids, count, durations, split)
-    else:
-        assignment, info = shards.plan_slice(nodeids, *slice_plan, count, durations, split)
+    assignment, info = shards.plan(nodeids, _shard["count"], durations, split)
     mine = _shard["index"] - 1
-    keep = [item for item in items if assignment.get(item.nodeid) == mine]
-    drop = [item for item in items if assignment.get(item.nodeid) != mine]
+    keep = [item for item in items if assignment[item.nodeid] == mine]
+    drop = [item for item in items if assignment[item.nodeid] != mine]
     if drop:
         config.hook.pytest_deselected(items=drop)
     items[:] = keep
     _shard["selected"] = {item.nodeid for item in keep}
-    _shard["report"] = shards.report(nodeids, _shard["index"], count, assignment, info,
+    _shard["report"] = shards.report(nodeids, _shard["index"], _shard["count"], assignment, info,
                                      _shard["collect_not_passed"])
-    if slice_plan is not None:
-        _shard["report"]["slice"] = f"{slice_plan[0]}/{slice_plan[1]}"
     _write_shard_report(_shard)
 
 

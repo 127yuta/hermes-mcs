@@ -349,8 +349,8 @@ jobs:
     # script(1) and /usr/bin/perl timeouts are only exercised here (their
     # tests skip on Linux). meta/ and ops/ hold the installer, updater,
     # setup and service tests; -r fEs lists every skip so a macOS-only test
-    # that silently skipped is visible in the log. Two slices, with one
-    # pytest process per usable CPU on each runner, full mode only.
+    # that silently skipped is visible in the log. 2 slices x 4 shards = 8
+    # (subprocesses share a runner within each slice), full mode only.
     needs: scope
     if: needs.scope.outputs.mode == 'full'
     runs-on: macos-latest
@@ -362,7 +362,7 @@ jobs:
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
       MCS_CI_SLICES: "2"
-      MCS_CI_PER_SLICE: "cpu"
+      MCS_CI_PER_SLICE: "4"
       MCS_CI_SKIP_PERF: ${{ github.event_name == 'pull_request' && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -388,7 +388,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: pytest-report-macos-${{ matrix.slice }}
-          path: ${{ runner.temp }}/mcs-pytest-*/slice-*-shard-*.report.json
+          path: ${{ runner.temp }}/mcs-pytest-*/shard-*.report.json
           retention-days: 7
           if-no-files-found: ignore
           overwrite: true
@@ -431,7 +431,7 @@ jobs:
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
           MCS_CI_SLICES: "2"
-          MCS_CI_PER_SLICE: "cpu"
+          MCS_CI_PER_SLICE: "4"
         run: python3 ci/run_pytest_groups.py macos --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       - name: gate evidence
         if: ${{ !cancelled() }}

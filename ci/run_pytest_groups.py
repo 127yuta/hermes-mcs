@@ -5,8 +5,6 @@ Without --slice the shards are sized by the host (local and cloud runs). With
 --slice K/M --per-slice P the lane is cut into M*P shards in total and this
 process runs only slice K's P shards, so M matrix jobs together run every
 shard once; --verify-reports then checks the M jobs' shard reports together.
-With --per-slice cpu each slice independently shards its deterministic share
-using the runner's CPU count, and verification accepts different slice sizes.
 MCS_CI_SKIP_PERF=1 deselects tests marked perf, and MCS_CI_TEST_SCOPE=docs
 runs only the tests a documentation change can affect (ci/ci_scope.py).
 """
@@ -35,7 +33,6 @@ LANES = {
 MAX_SHARDS = 64
 TAIL_LINES = 20
 REPORT_NAME = re.compile(r"shard-([0-9]+)\.report\.json")
-SLICE_REPORT_NAME = re.compile(r"slice-([0-9]+)-" + REPORT_NAME.pattern)
 
 
 def _relay(name, stream, log, tail):
@@ -106,10 +103,6 @@ def _partition(parser, args):
     number, slices, per_slice = _positive(number), _positive(slices), _positive(args.per_slice)
     if not sep or number is None or slices is None or number > slices:
         parser.error(f"--slice must look like K/M with 1 <= K <= M, got {args.slice!r}")
-    if args.per_slice == "cpu":
-        _total(parser, slices, 1)
-        count = min(_cpu_count(), MAX_SHARDS)
-        return list(range(1, count + 1)), count, f"{number}/{slices}"
     if per_slice is None:
         parser.error("--slice needs --per-slice P with P >= 1")
     total = _total(parser, slices, per_slice)
@@ -175,7 +168,7 @@ def _empty(report, total):
     return report["selected"] == 0 and report["files_selected"] == 0 and report["files_total"] < total
 
 
-def _check(results, reports, xmls, indexes, total, slice_label=None):
+def _check(results, reports, xmls, indexes, total):
     """Return (problems, warnings, reports): problems make the run incomplete even when every shard exited 0."""
     problems, warnings, loaded = [], [], {}
     for index in indexes:
@@ -188,8 +181,7 @@ def _check(results, reports, xmls, indexes, total, slice_label=None):
         if not report.get("finished"):
             problems.append(f"{name}: the shard report was never completed (the process died during the run)")
             continue
-        if (report.get("index") != index or report.get("count") != total
-                or report.get("slice") != slice_label):
+        if report.get("index") != index or report.get("count") != total:
             problems.append(f"{name}: the report describes shard {report.get('index')}/{report.get('count')}")
             continue
         loaded[index] = report
@@ -212,7 +204,7 @@ def _check(results, reports, xmls, indexes, total, slice_label=None):
                 f"{name}: junit has {cases} testcases, expected {report['selected']} selected"
                 f" + {report['collect_not_passed']} collection reports")
     if len(loaded) == len(indexes):
-        if len(indexes) == total and slice_label is None:
+        if len(indexes) == total:
             problems += union_problems(loaded, total)
         else:
             # A slice sees only its own shards: they must agree on the collection,
@@ -226,7 +218,8 @@ def _check(results, reports, xmls, indexes, total, slice_label=None):
     return problems, warnings, loaded
 
 
-def _fixed_report_layout(directory, slices, per_slice):
+def verify_reports(directory, slices, per_slice):
+    """Problems with the shard reports that M slice jobs left under `directory` (searched recursively)."""
     total = slices * per_slice
     found = {}
     for path in sorted(Path(directory).rglob("shard-*.report.json")):
@@ -235,46 +228,13 @@ def _fixed_report_layout(directory, slices, per_slice):
             found.setdefault(int(match.group(1)), []).append(path)
     problems = [f"shard-{index}: a report for a shard outside 1..{total}" for index in sorted(found)
                 if not 1 <= index <= total]
-    expected = [(f"shard-{index}", index, total, None, (index - 1) // per_slice + 1, found.get(index, []))
-                for index in range(1, total + 1)]
-    return expected, problems
-
-
-def _cpu_report_layout(directory, slices):
-    found = {}
-    problems = []
-    for path in sorted(Path(directory).rglob("*shard-*.report.json")):
-        match = SLICE_REPORT_NAME.fullmatch(path.name)
-        if not match:
-            problems.append(f"{path.name}: expected a slice-numbered shard report")
-            continue
-        number, index = map(int, match.groups())
-        if not (1 <= number <= slices and 1 <= index <= MAX_SHARDS):
-            problems.append(f"{path.name}: slice or shard number is out of range")
-            continue
-        found.setdefault(number, {}).setdefault(index, []).append(path)
-    expected = []
-    for number in range(1, slices + 1):
-        shards = found.get(number, {})
-        if not shards:
-            problems.append(f"slice {number}: no shard reports")
-            continue
-        count = max(shards)
-        expected.extend((f"slice-{number}-shard-{index}", index, count, f"{number}/{slices}", number,
-                         shards.get(index, [])) for index in range(1, count + 1))
-    return expected, problems
-
-
-def verify_reports(directory, slices, per_slice):
-    """Verify the exact union of the fixed or CPU-sized slices' shard reports."""
-    if per_slice == "cpu":
-        expected, problems = _cpu_report_layout(directory, slices)
-    else:
-        expected, problems = _fixed_report_layout(directory, slices, per_slice)
     loaded = {}
-    for global_index, (name, index, count, label, number, paths) in enumerate(expected, 1):
+    for index in range(1, total + 1):
+        name = f"shard-{index}"
+        paths = found.get(index, [])
         if len(paths) != 1:
-            problems.append(f"{name}: {len(paths)} reports (slice {number} must upload exactly one)")
+            problems.append(f"{name}: {len(paths)} reports (slice {(index - 1) // per_slice + 1}"
+                            " must upload exactly one)")
             continue
         try:
             report = json.loads(paths[0].read_text())
@@ -285,43 +245,40 @@ def verify_reports(directory, slices, per_slice):
             problems.append(f"{name}: the shard report was never completed")
             continue
         try:
-            if report["index"] != index or report["count"] != count or report.get("slice") != label:
+            if report["index"] != index or report["count"] != total:
                 problems.append(f"{name}: the report describes shard {report['index']}/{report['count']},"
-                                f" expected {index}/{count}" + (f" in slice {label}" if label else
-                                                               f" ({slices} slices x {per_slice})"))
+                                f" expected {index}/{total} ({slices} slices x {per_slice})")
                 continue
             if report["ran"] != report["selected"]:
                 problems.append(f"{name}: ran {report['ran']} of {report['selected']} selected tests")
                 continue
-            if not (report["exitstatus"] == 0 or (report["exitstatus"] == 5 and _empty(report, count))):
+            if not (report["exitstatus"] == 0 or (report["exitstatus"] == 5 and _empty(report, total))):
                 problems.append(f"{name}: pytest exit status {report['exitstatus']}")
                 continue
             int(report["selected_sum"], 16), int(report["total_sum"], 16)
         except (KeyError, TypeError, ValueError):
             problems.append(f"{name}: the report lacks the fields of a shard report")
             continue
-        loaded[global_index] = report
+        loaded[index] = report
     if not problems:
-        problems = union_problems(loaded, len(expected))
+        problems = union_problems(loaded, total)
     return problems, loaded
 
 
 def _verify_main(parser, args):
     if args.slice is not None or args.shards is not None or args.output_dir is not None:
         parser.error("--verify-reports cannot be combined with --slice, --shards or --output-dir")
-    slices = _positive(args.slices)
-    per_slice = "cpu" if args.per_slice == "cpu" else _positive(args.per_slice)
+    slices, per_slice = _positive(args.slices), _positive(args.per_slice)
     if slices is None or per_slice is None:
-        parser.error("--verify-reports needs --slices M and --per-slice P (P >= 1 or cpu)")
-    _total(parser, slices, 1 if per_slice == "cpu" else per_slice)
+        parser.error("--verify-reports needs --slices M and --per-slice P with M, P >= 1")
+    total = _total(parser, slices, per_slice)
     problems, loaded = verify_reports(args.verify_reports, slices, per_slice)
     for problem in problems:
         print(f"incomplete run: {problem}", file=sys.stderr, flush=True)
     if problems:
         return 1
     first = loaded[1]
-    topology = f"{slices} CPU-sized slices" if per_slice == "cpu" else f"{slices} slices x {per_slice} shards"
-    print(f"{args.lane}: {topology} = {len(loaded)} shard reports;"
+    print(f"{args.lane}: {slices} slices x {per_slice} shards = {total} shard reports;"
           f" {first['total']} collected tests, each selected and run exactly once"
           f" (collection sha256 {first['total_digest']})", flush=True)
     return 0
@@ -333,9 +290,8 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--shards", help="number of shards (default: MCS_TEST_SHARDS, else CPUs from 2 to 8)")
     parser.add_argument("--slice", metavar="K/M",
-                        help="run slice K of M (MCS_TEST_SHARDS is ignored)")
-    parser.add_argument("--per-slice", metavar="P",
-                        help="shards per slice, or cpu for runner-sized slices, with --slice or --verify-reports")
+                        help="run slice K of M; the lane has M*P shards in total (MCS_TEST_SHARDS is ignored)")
+    parser.add_argument("--per-slice", metavar="P", help="shards per slice, with --slice or --verify-reports")
     parser.add_argument("--verify-reports", type=Path, metavar="DIR",
                         help="check the shard reports that every slice left under DIR, then exit")
     parser.add_argument("--slices", metavar="M", help="number of slices, with --verify-reports")
@@ -345,7 +301,6 @@ def main(argv=None):
     if args.slices is not None:
         parser.error("--slices needs --verify-reports (a test run takes --slice K/M)")
     indexes, total, label = _partition(parser, args)
-    cpu_slice = label if args.per_slice == "cpu" else None
     skip_perf = _env_choice(parser, "MCS_CI_SKIP_PERF", {"", "0", "1"}) == "1"
     scope = _env_choice(parser, "MCS_CI_TEST_SCOPE", {"", "full", "docs"})
     if args.output_dir is None:
@@ -367,12 +322,9 @@ def main(argv=None):
     else:
         if os.environ.get("MCS_TEST_SHARDS"):
             print("MCS_TEST_SHARDS is ignored: --per-slice sets this job's shards", flush=True)
-        span = f"{total} on this runner" if cpu_slice else f"{indexes[0]}-{indexes[-1]} of {total}"
-        print(f"pytest shards: {span} (slice {label};"
+        print(f"pytest shards: {indexes[0]}-{indexes[-1]} of {total} (slice {label};"
               f" usable CPUs: {_cpu_count()})", flush=True)
     extra = []
-    if cpu_slice is not None:
-        extra.append(f"--mcs-shard-slice={cpu_slice}")
     if skip_perf:
         print("perf tests: deselected (MCS_CI_SKIP_PERF=1)", flush=True)
         extra += ["-m", "not perf"]
@@ -386,8 +338,7 @@ def main(argv=None):
         extra.append(f"--mcs-only-files={only}")
     durations = ROOT / f"ci/pytest_durations.{args.lane}.json"
     xmls = {i: output / f"shard-{i}.xml" for i in indexes}
-    report_prefix = f"slice-{cpu_slice.split('/')[0]}-" if cpu_slice else ""
-    reports = {i: output / f"{report_prefix}shard-{i}.report.json" for i in indexes}
+    reports = {i: output / f"shard-{i}.report.json" for i in indexes}
     processes, threads, results, tails, started, elapsed = {}, [], {}, {}, {}, {}
     previous_term = signal.signal(signal.SIGTERM, _terminate)
     try:
@@ -433,7 +384,7 @@ def main(argv=None):
             print("a worker output stream did not close", file=sys.stderr, flush=True)
             results["output"] = 1
         signal.signal(signal.SIGTERM, previous_term)
-    problems, warnings, loaded = _check(results, reports, xmls, indexes, total, cpu_slice)
+    problems, warnings, loaded = _check(results, reports, xmls, indexes, total)
     if loaded:
         report = next(iter(loaded.values()))
         if report["unit"] != "seconds":

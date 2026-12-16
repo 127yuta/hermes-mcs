@@ -23,6 +23,11 @@ ENV = {key: value for key, value in os.environ.items()
        if key not in ("MCS_CI_SKIP_PERF", "MCS_CI_TEST_SCOPE", "MCS_TEST_SHARDS")}
 
 
+@pytest.fixture(autouse=True)
+def _isolate_docs_scope(monkeypatch):
+    monkeypatch.delenv("MCS_CI_TEST_SCOPE", raising=False)
+
+
 def _load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -513,47 +518,6 @@ def test_every_slice_together_is_verified_as_one_exact_run(tmp_path):
                             text=True, capture_output=True, timeout=30)
     assert result.returncode == 1
     assert "shard-5: 0 reports (slice 3 must upload exactly one)" in result.stderr
-
-
-def test_cpu_sized_slices_on_different_runners_prove_one_exact_run(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("MCS_CI_TEST_SCOPE", raising=False)
-    repo = tmp_path / "repo"
-    _synthetic_repo(tmp_path)
-    _synthetic_tests(repo, 16)
-    (repo / "pytest.ini").write_text("[pytest]\n")
-    shutil.copy(ROOT / "conftest.py", repo / "conftest.py")
-    shutil.copy(ROOT / "ci/pytest_shards.py", repo / "ci/pytest_shards.py")
-    (repo / "scripts/run_tests.sh").write_text(
-        "#!/bin/sh\nexec " + shlex.quote(sys.executable) + ' -m pytest "$@"\n')
-    monkeypatch.setattr(groups, "ROOT", repo)
-    monkeypatch.setitem(groups.LANES, "macos", ("tests",))
-    reports = tmp_path / "reports"
-    for number, cpus in ((1, 3), (2, 5)):
-        monkeypatch.setattr(groups, "_cpu_count", lambda cpus=cpus: cpus)
-        output = reports / f"artifact-{number}"
-        output.parent.mkdir(exist_ok=True)
-        assert groups.main(["macos", "--slice", f"{number}/2", "--per-slice", "cpu",
-                            "--output-dir", str(output)]) == 0
-        assert len(list(output.glob("shard-*.xml"))) == cpus
-        assert {path.name for path in output.glob("*.report.json")} == {
-            f"slice-{number}-shard-{index}.report.json" for index in range(1, cpus + 1)
-        }
-    verify = ["macos", "--verify-reports", str(reports), "--slices", "2", "--per-slice", "cpu"]
-    assert groups.main(verify) == 0
-    assert "2 CPU-sized slices = 8 shard reports; 48 collected tests" in capsys.readouterr().out
-    final = reports / "artifact-2/slice-2-shard-5.report.json"
-    report = final.read_text()
-    final.unlink()
-    assert groups.main(verify) == 1
-    assert "report describes shard 1/5, expected 1/4 in slice 2/2" in capsys.readouterr().err
-    final.write_text(report)
-    first = reports / "artifact-1/slice-1-shard-1.report.json"
-    other = reports / "artifact-1/slice-1-shard-2.report.json"
-    data = json.loads(first.read_text())
-    data["selected_sum"] = json.loads(other.read_text())["selected_sum"]
-    first.write_text(json.dumps(data))
-    assert groups.main(verify) == 1
-    assert "did not select every collected test exactly once" in capsys.readouterr().err
 
 
 def _reports(nodeids, total, assignment=None, info=None, **fields):
