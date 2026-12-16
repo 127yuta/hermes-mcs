@@ -302,10 +302,9 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
     due_note = f"期限: {due_date}{' ' + due_time if due_time else ''} / " if due_date else ""
     severity = "urgent" if priority == "urgent" else ("important" if priority == "high" else "normal")
-    assigned_recipients = set()
+    assign_nids = []
     if assignee is not None and assignee != actor:
-        assigned_recipients.add(assignee)
-        notifications.emit_tx(
+        assign_nids = notifications.emit_tx(
             db,
             recipients=[assignee],
             category="task_assigned",
@@ -324,8 +323,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     elif assignee is None and priority in ("urgent", "high"):
         others = [sid for sid in notifications.active_staff_ids(db) if sid != actor]
         if others:
-            assigned_recipients.update(others)
-            notifications.emit_tx(
+            assign_nids = notifications.emit_tx(
                 db,
                 recipients=others,
                 category="task_assigned",
@@ -341,6 +339,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 dedupe_key=f"task_unassigned:{task_id}:v1",
                 created_at=now,
             )
+    assigned_recipients = notifications.delivered_recipients(db, assign_nids)
     if detail:
         detail_mentions = [
             sid for sid in notifications.resolve_text_mentions(db, detail, now=now)
@@ -463,8 +462,9 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
     prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
     severity = "urgent" if priority == "urgent" else ("important" if priority == "high" else "normal")
 
+    reassign_nids = []
     if assignee is not None and assignee != before["assignee_staff_id"] and assignee != actor:
-        notifications.emit_tx(
+        reassign_nids = notifications.emit_tx(
             db,
             recipients=[assignee],
             category="task_assigned",
@@ -480,14 +480,14 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
             dedupe_key=f"task_assign:{task_id}:v{next_version}:{assignee}",
             created_at=now,
         )
+    delivered_reassign = notifications.delivered_recipients(db, reassign_nids)
 
     added_mentions_set = set()
     if detail and detail != (before["detail"] or ""):
         old_mentions = set(notifications.resolve_text_mentions(db, before["detail"] or "", now=now))
         added_mentions = [
             sid for sid in notifications.resolve_text_mentions(db, detail, now=now)
-            if sid != actor and sid not in old_mentions
-            and not (sid == assignee and assignee != before["assignee_staff_id"])
+            if sid != actor and sid not in old_mentions and sid not in delivered_reassign
         ]
         if added_mentions:
             added_mentions_set.update(added_mentions)

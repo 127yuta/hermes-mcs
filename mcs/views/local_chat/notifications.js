@@ -6,7 +6,7 @@ const NOTIF_CATEGORIES = {
   mcs_urgent: {label: "緊急MCS", tone: "warn"},
   mcs_post: {label: "MCS受信", tone: "planned"},
   mention: {label: "メンション", tone: "warn"},
-  message: {label: "院内連絡", tone: "info"},
+  message: {label: "テナント内連絡", tone: "info"},
   task_assigned: {label: "タスク割当", tone: "planned"},
   task_overdue: {label: "期限超過", tone: "warn"},
   task_updated: {label: "タスク更新", tone: "muted"},
@@ -55,6 +55,7 @@ const notifState = {
   showSettings: false,
   busy: false,
   queuedForce: false,
+  pendingViewRefresh: false,
   consecutiveErrors: 0,
   lastActivityAt: Date.now(),
   lastSyncedAt: 0,
@@ -463,6 +464,25 @@ function showBrowserNotification(item) {
   } catch {}
 }
 
+function showAggregateBrowserNotification(extraCount) {
+  if (!notifState.browserNotify || !globalThis.Notification) return;
+  if (Notification.permission !== "granted") return;
+  if (notifState.quietActive || extraCount <= 0) return;
+  try {
+    const notice = new Notification(`ほか ${extraCount} 件の新しい通知があります`, {
+      body: "クリックして Hermes MCS の通知一覧を開きます。",
+      tag: "hermes-mcs-notif-overflow",
+      silent: false,
+    });
+    notice.onclick = () => {
+      try {window.focus();} catch {}
+      notice.close();
+      if (!notifState.open) openNotifDrawer($("notif-bell"));
+      else loadNotifDrawer();
+    };
+  } catch {}
+}
+
 function showNotifToast(item) {
   const stack = $("notif-toasts");
   if (!stack) return;
@@ -678,13 +698,22 @@ async function pollNotifications({force = false} = {}) {
     } catch {}
 
     if (alertItems.length) {
-      for (const item of alertItems.slice(0, 3)) {
-        if (!document.hidden) showNotifToast(item);
-        showBrowserNotification(item);
-      }
+      const urgentAlerts = alertItems.filter(item => item.severity === "urgent");
+      const regularAlerts = alertItems.filter(item => item.severity !== "urgent");
       if (!document.hidden) {
+        for (const item of [...urgentAlerts, ...regularAlerts].slice(0, 3)) {
+          showNotifToast(item);
+        }
+      }
+      for (const item of urgentAlerts) showBrowserNotification(item);
+      for (const item of regularAlerts.slice(0, 3)) showBrowserNotification(item);
+      if (regularAlerts.length > 3) showAggregateBrowserNotification(regularAlerts.length - 3);
+      if (!document.hidden) {
+        notifState.pendingViewRefresh = false;
         if (notifState.open) loadNotifDrawer();
         if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
+      } else {
+        notifState.pendingViewRefresh = true;
       }
     }
     if (data.has_more_new && (!document.hidden || canDeliverBackgroundOsAlert())) {
@@ -720,6 +749,7 @@ function startNotificationCenter() {
     notifState.initialized = false;
     notifState.latestId = 0;
     notifState.listLatestId = 0;
+    notifState.pendingViewRefresh = false;
     notifState.pollEtag = "";
     notifState.consecutiveErrors = 0;
     notifState.unreadTotal = 0;
@@ -737,6 +767,7 @@ function startNotificationCenter() {
     notifState.initialized = false;
     notifState.latestId = 0;
     notifState.listLatestId = 0;
+    notifState.pendingViewRefresh = false;
     notifState.pollEtag = "";
     notifState.consecutiveErrors = 0;
     notifState.lastSyncedAt = 0;
@@ -764,10 +795,15 @@ function startNotificationCenter() {
           const wasInitialized = notifState.initialized;
           const nextLatest = Number(data.summary.latest_id || 0);
           applyPollSummary(hc.actor, data.summary);
-          if (!document.hidden && (Boolean(data.hasNewAlerts) || (wasInitialized && nextLatest > prevLatest))) {
-            if (notifState.open) loadNotifDrawer();
-            if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
-              refreshActiveCollabTab({background: true});
+          if (Boolean(data.hasNewAlerts) || (wasInitialized && nextLatest > prevLatest)) {
+            if (!document.hidden) {
+              notifState.pendingViewRefresh = false;
+              if (notifState.open) loadNotifDrawer();
+              if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
+                refreshActiveCollabTab({background: true});
+              }
+            } else {
+              notifState.pendingViewRefresh = true;
             }
           }
           scheduleNextNotifPoll();
@@ -787,6 +823,13 @@ document.addEventListener?.("visibilitychange", () => {
   } else {
     notifState.lastActivityAt = Date.now();
     notifState.consecutiveErrors = 0;
+    if (notifState.pendingViewRefresh) {
+      notifState.pendingViewRefresh = false;
+      if (notifState.open) loadNotifDrawer();
+      if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") {
+        refreshActiveCollabTab({background: true});
+      }
+    }
     pollNotifications({force: true});
   }
 });
@@ -897,7 +940,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
         }
         await hcPost("task.update", {
           task_id: rec.task_id,
-          values: {status: nextStatus, version: rec.version},
+          values: {status: nextStatus, assignee_staff_id: rec.assignee_staff_id || hc.actor, version: rec.version},
         }, {quiet: true});
         status.textContent = label;
         notifState.pollEtag = "";
@@ -1328,7 +1371,7 @@ function renderNotifDrawer() {
       type: "button",
       onclick: () => {closeNotifDrawer(); setScreen("collab", {section: "notifications"});},
     }),
-    el("button", "院内連絡を書く", "button", {
+    el("button", "テナント内連絡を書く", "button", {
       type: "button",
       onclick: () => {closeNotifDrawer(); openQuickMessageDialog();},
     }),
@@ -1391,7 +1434,7 @@ function activeStaffOptions() {
 function openQuickMessageDialog(preset = {}) {
   if (!notifEnabled()) return;
   const dialog = el("dialog", null, "action-review", {"aria-labelledby": "qm-title"});
-  const heading = el("h2", "院内連絡を送信", null, {id: "qm-title"});
+  const heading = el("h2", "テナント内連絡を送信", null, {id: "qm-title"});
   const contextLine = preset.patientName || preset.projectId
     ? el("p", `関連: ${preset.patientName || `MCS ID ${preset.projectId}`}${preset.mcsMessageId ? `（投稿 #${preset.mcsMessageId}）` : ""}`, "review-subject")
     : null;
@@ -1492,7 +1535,7 @@ function openQuickMessageDialog(preset = {}) {
       if (preset.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
       await hcPost("message.create", {values}, {quiet: true});
       dialog.close();
-      showNotice("院内連絡を送信しました。", "info");
+      showNotice("テナント内連絡を送信しました。", "info");
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
@@ -1518,7 +1561,7 @@ function openQuickTaskDialog(preset = {}) {
   if (preset.patientName || preset.projectId) {
     contextParts.push(`${preset.patientName || `MCS ID ${preset.projectId}`}${preset.mcsMessageId ? `（投稿 #${preset.mcsMessageId}）` : ""}`);
   }
-  if (preset.sourceMessageId) contextParts.push(`元の院内連絡 #${preset.sourceMessageId}`);
+  if (preset.sourceMessageId) contextParts.push(`元のテナント内連絡 #${preset.sourceMessageId}`);
   const contextLine = contextParts.length ? el("p", `関連: ${contextParts.join(" / ")}`, "review-subject") : null;
 
   const titleInput = el("input", null, "", {type: "text", maxlength: "160", required: true, value: preset.defaultTitle || "", placeholder: "やることを簡潔に入力"});
@@ -1620,7 +1663,7 @@ function postCollabButtons(row, room) {
   const patientName = room?.patient_name || state.openPatient?.patient_name || "";
   const preview = String(row.body_text || "").trim().slice(0, 48);
   const wrap = el("span", null, "post-collab-actions");
-  const msgBtn = el("button", null, "text-button", icon("chat"), el("span", "院内連絡"), {
+  const msgBtn = el("button", null, "text-button", icon("chat"), el("span", "テナント内連絡"), {
     type: "button",
     title: "このMCS投稿について事業所内で連絡する",
     onclick: () => openQuickMessageDialog({

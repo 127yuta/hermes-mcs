@@ -332,7 +332,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     if patient_id is not None:
         prow = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
         patient_name = prow["name"] if prow else None
-    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【院内連絡】")
+    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【テナント内連絡】")
     if needs_resolution:
         prefix = f"【要返答】{prefix}"
     heading = title or (parent["title"] if parent is not None and parent["title"] else "")
@@ -497,18 +497,48 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
     }
     existing_mentions = set(existing_rows)
     explicit_kept = {sid for sid, is_exp in existing_rows.items() if is_exp}
-    new_parsed_list = notifications.resolve_text_mentions(db, body, now=now)
-    if before["parent_id"] is not None and before["channel"] == "direct":
-        parent_row = db.execute(
-            "SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (before["parent_id"],)).fetchone()
-        allowed_participants = ({parent_row["author_staff_id"]} if parent_row else set()) | {
-            r["staff_id"] for r in db.execute(
-                "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (before["parent_id"],))
-        }
-        new_parsed_list = [sid for sid in new_parsed_list if sid in allowed_participants]
-    new_parsed = set(new_parsed_list)
+    body_changed = body != before["body"]
+    if not body_changed:
+        new_parsed_list = []
+        desired = set(existing_mentions)
+    else:
+        old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"] or ""))
+        new_token_list = notifications.parse_text_mention_tokens(db, body)
+        new_tokens = set(new_token_list)
+        removed_staff_ids = {sid for kind, sid in (old_tokens - new_tokens) if kind == "staff"}
 
-    desired = explicit_kept | new_parsed
+        new_parsed_list = []
+        preserved_group_mentions = set()
+        for kind, val in new_token_list:
+            if kind == "staff":
+                if val not in new_parsed_list:
+                    new_parsed_list.append(val)
+            elif kind == "all":
+                if ("all", None) in old_tokens:
+                    preserved_group_mentions |= (existing_mentions - explicit_kept) - removed_staff_ids
+                for sid in notifications.active_staff_ids(db):
+                    if sid not in new_parsed_list:
+                        new_parsed_list.append(sid)
+            elif kind == "duty":
+                if ("duty", None) in old_tokens:
+                    # Keep the original on-duty recipients resolved when @当番 was posted rather than re-resolving on edit.
+                    preserved_group_mentions |= (existing_mentions - explicit_kept) - removed_staff_ids
+                else:
+                    for sid in notifications.current_duty_staff_ids(db, now=now):
+                        if sid not in new_parsed_list:
+                            new_parsed_list.append(sid)
+
+        if before["parent_id"] is not None and before["channel"] == "direct":
+            parent_row = db.execute(
+                "SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (before["parent_id"],)).fetchone()
+            allowed_participants = ({parent_row["author_staff_id"]} if parent_row else set()) | {
+                r["staff_id"] for r in db.execute(
+                    "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (before["parent_id"],))
+            }
+            new_parsed_list = [sid for sid in new_parsed_list if sid in allowed_participants]
+            preserved_group_mentions &= allowed_participants
+        desired = explicit_kept | set(new_parsed_list) | preserved_group_mentions
+
     removed_direct = set()
     stale_body_mentions = set()
     if before["channel"] == "direct" and before["parent_id"] is None:

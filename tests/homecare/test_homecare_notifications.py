@@ -787,6 +787,64 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     assert s3_new[0]["category"] == "mention"
     assert s3_new[0]["entity_id"] == detail_task["task_id"]
 
+    # When task alerts are disabled (`tasks=False`) but `mentions=True`, mentioning the assignee or a colleague
+    # in a high-priority unassigned task still delivers 1 mention alert; when both are enabled, assignee gets 1 alert (no duplicate).
+    homecare_notifications.update_prefs(db, {"tasks": False, "mentions": True}, actor=s2)
+    s2_before_off = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
+    t_assigned_mention = homecare_tasks.create(
+        db,
+        {"title": "割当オフ時のメンション", "detail": "@合成職員B 確認お願いします", "assignee_staff_id": s2},
+        actor=s1,
+    )
+    t_unassigned_high = homecare_tasks.create(
+        db,
+        {"title": "高優先未割当のメンション", "priority": "high", "detail": "@合成職員B 引き受け検討お願いします"},
+        actor=s1,
+    )
+    s2_after_off = [
+        n for n in homecare_notifications.listing(db, actor=s2)["items"]
+        if n["notification_id"] not in s2_before_off
+    ]
+    assert sorted(n["entity_id"] for n in s2_after_off) == sorted(
+        [t_assigned_mention["task_id"], t_unassigned_high["task_id"]])
+    assert all(n["category"] == "mention" for n in s2_after_off)
+    homecare_notifications.update_prefs(db, {"tasks": True, "mentions": True}, actor=s2)
+    s2_before_on = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
+    homecare_tasks.create(
+        db,
+        {"title": "両方オン時の重複防止", "detail": "@合成職員B 重複なし確認", "assignee_staff_id": s2},
+        actor=s1,
+    )
+    s2_after_on = [
+        n for n in homecare_notifications.listing(db, actor=s2)["items"]
+        if n["notification_id"] not in s2_before_on
+    ]
+    assert len(s2_after_on) == 1
+    assert s2_after_on[0]["category"] == "task_assigned"
+
+    # Title-only edit and body typo edit preserving `@当番` after duty rotation keep the original on-duty recipient
+    d1 = homecare_duties.create(db, s2, 0, 720, actor=s1)
+    d2 = homecare_duties.create(db, s2, 720, 0, actor=s1)
+    duty_msg = homecare_messages.create(
+        db, {"channel": "general", "title": "旧件名", "body": "@当番 書類を確認してください"}, actor=s1)
+    assert [m["staff_id"] for m in duty_msg["mentions"]] == [s2]
+    homecare_duties.end(db, d1["duty_id"], actor=s1)
+    homecare_duties.end(db, d2["duty_id"], actor=s1)
+    homecare_duties.create(db, s3, 0, 720, actor=s1)
+    homecare_duties.create(db, s3, 720, 0, actor=s1)
+    duty_title_edit = homecare_messages.update(
+        db, duty_msg["message_id"], {"title": "新件名", "version": duty_msg["version"]}, actor=s1)
+    assert [m["staff_id"] for m in duty_title_edit["mentions"]] == [s2]
+    assert duty_msg["message_id"] in [
+        m["message_id"] for m in homecare_messages.listing(db, actor=s2, only_mentions=True)["items"]
+    ]
+    duty_typo_edit = homecare_messages.update(
+        db, duty_msg["message_id"],
+        {"body": "@当番 書類2枚を確認してください", "version": duty_title_edit["version"]},
+        actor=s1,
+    )
+    assert [m["staff_id"] for m in duty_typo_edit["mentions"]] == [s2]
+
     # 3. Multi-page local_chat_homecare.sync_notifications does not stall on historical posts in an untracked room
     ledger_path = tmp_path / "mcs_sync_ledger.db"
     store = ledger.Ledger(str(ledger_path))

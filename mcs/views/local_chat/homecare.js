@@ -629,7 +629,7 @@ function patientHeading(patient, tab, projectId = null) {
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   if (typeof openQuickMessageDialog === "function" && typeof notifEnabled === "function" && notifEnabled()) {
     chips.push(
-      el("button", "院内連絡", "chip chip-info", {
+      el("button", "テナント内連絡", "chip chip-info", {
         type: "button",
         title: "この患者について事業所内で連絡する",
         onclick: () => openQuickMessageDialog({channel: "patient", patientId: patient.patient_id, patientName: patient.name, projectId}),

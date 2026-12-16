@@ -5529,6 +5529,81 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(pollAfterIdSeen, 10, "next poll still requests from the last delivered poll cursor");
     assert.equal(run("notifState.latestId"), 55);
 
+    // 4+ new items deliver urgent OS notifications beyond the 3-toast cap,
+    // hidden polls mark pendingViewRefresh and refresh the open collab feed when visibility returns,
+    // and starting an unclaimed task from a notification card claims `assignee_staff_id = hc.actor`.
+    const osAlertsSeen = [];
+    let collabTaskRefreshes = 0;
+    let taskQuickPatch = null;
+    const prevHidden2 = document.hidden;
+    const prevNotif2 = sandbox.Notification;
+    try {
+      sandbox.Notification = class {
+        static permission = "granted";
+        constructor(title, opts) { osAlertsSeen.push({title, tag: opts?.tag}); }
+        close() {}
+      };
+      sandbox.api = async (kind, params) => {
+        if (kind === "hc/tasks") {
+          collabTaskRefreshes += 1;
+          return {items: [], next_before: null, counts: {mine_open: 0, unassigned_open: 0, overdue: 0, due_today: 0}};
+        }
+        if (kind === "hc/task") {
+          return {record: {task_id: 321, title: "未割当の高優先タスク", status: "open", assignee_staff_id: null, version: 1}};
+        }
+        if (kind === "hc/notifications.poll") {
+          if (Number(params?.after_id) >= 60) {
+            return {
+              latest_id: 60, unread_total: 4, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+              browser_notify: true, new_items: [],
+            };
+          }
+          return {
+            latest_id: 60, unread_total: 4, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+            browser_notify: true,
+            new_items: [
+              {notification_id: 56, category: "message", severity: "normal", title: "連絡1", os_title: "通常1"},
+              {notification_id: 57, category: "message", severity: "normal", title: "連絡2", os_title: "通常2"},
+              {notification_id: 58, category: "message", severity: "normal", title: "連絡3", os_title: "通常3"},
+              {notification_id: 59, category: "mcs_urgent", severity: "urgent", title: "緊急4", os_title: "緊急4"},
+            ],
+          };
+        }
+        return {items: []};
+      };
+      sandbox.hcPost = async (op, body) => {
+        if (op === "task.update") taskQuickPatch = body;
+        return {ok: true};
+      };
+      await run('setScreen("collab", {section: "tasks"})');
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      const beforeHiddenRefreshes = collabTaskRefreshes;
+      document.hidden = true;
+      run("notifState.initialized = true; notifState.actor = 1; notifState.latestId = 55; notifState.browserNotify = true; notifState.lastSyncedAt = 0;");
+      await run("pollNotifications({force: true})");
+      assert.deepEqual(
+        osAlertsSeen.map(a => a.title),
+        ["緊急4", "通常1", "通常2", "通常3"],
+        "4th urgent item is never dropped from browser notifications",
+      );
+      assert.equal(collabTaskRefreshes, beforeHiddenRefreshes, "hidden poll defers collab DOM refresh");
+      assert.equal(run("notifState.pendingViewRefresh"), true);
+      document.hidden = false;
+      listeners.visibilitychange.forEach(fn => fn());
+      await new Promise(r => setImmediate(r));
+      assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
+
+      const quickCard = run('buildNotificationCard({notification_id: 70, category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task", entity_id: 321, read: false})');
+      const quickStartBtn = findBtn(quickCard, "着手");
+      await quickStartBtn.onclick();
+      assert.equal(taskQuickPatch.values.status, "in_progress");
+      assert.equal(taskQuickPatch.values.assignee_staff_id, 1, "starting an unclaimed task from notification assigns it to actor");
+    } finally {
+      document.hidden = prevHidden2;
+      sandbox.Notification = prevNotif2;
+    }
+
     // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
     await run('setScreen("collab", {section: "messages"})');
     await new Promise(r => setImmediate(r));

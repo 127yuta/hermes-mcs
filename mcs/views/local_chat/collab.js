@@ -6,7 +6,7 @@
 // - Skeleton loading on first fetch, top progress bar on revalidation, and keyset cursor pagination.
 const COLLAB_TABS = [
   ["notifications", "通知"],
-  ["messages", "院内連絡"],
+  ["messages", "テナント内連絡"],
   ["tasks", "タスク"],
   ["handover", "引き継ぎ"],
 ];
@@ -320,7 +320,7 @@ function showCollab(options = {}) {
   if (!hc.actor) {
     hcMain(el("section", null, "card",
       el("h2", "操作者を選択してください"),
-      el("p", "画面上部で操作者を選ぶと、通知・院内連絡・タスク割り当て・引き継ぎサマリーを利用できます。"),
+      el("p", "画面上部で操作者を選ぶと、通知・テナント内連絡・タスク割り当て・引き継ぎサマリーを利用できます。"),
     ));
     return;
   }
@@ -431,7 +431,7 @@ function mountNotificationsTab(container) {
     unread: "未読の通知はありません。",
     snoozed: "スヌーズ（後で再通知）中の通知はありません。",
     bookmarked: "しおりを付けた通知はありません。",
-    all: "通知はまだありません。MCSの新着や院内連絡・タスク割り当てがあるとここに届きます。",
+    all: "通知はまだありません。MCSの新着やテナント内連絡・タスク割り当てがあるとここに届きます。",
   }[collabState.notifFilter]);
 
   async function loadList({append = false, moreBtn = null} = {}) {
@@ -611,7 +611,7 @@ function buildMessageComposer(onCreated) {
   draftBadge.hidden = true;
   const summary = el("summary", null, "collab-composer-summary",
     icon("chat"),
-    el("span", "新しい院内連絡を書く"),
+    el("span", "新しいテナント内連絡を書く"),
     draftBadge,
   );
   const form = el("form", null, "collab-form");
@@ -1214,7 +1214,7 @@ function mountMessagesTab(container) {
   const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
   const listBox = el("div", null, "collab-list");
 
-  const emptyMessage = () => "該当する院内連絡はありません。「新しい院内連絡を書く」から申し送りや相談を投稿できます。";
+  const emptyMessage = () => "該当するテナント内連絡はありません。「新しいテナント内連絡を書く」から申し送りや相談を投稿できます。";
 
   const findCardNode = messageId =>
     [...listBox.querySelectorAll(".collab-msg-card")].find(n => n.dataset?.messageId === String(messageId));
@@ -1282,10 +1282,10 @@ function mountMessagesTab(container) {
     let progressBar = null;
     if (!append) {
       if (listBox.querySelectorAll(".collab-msg-card").length > 0) {
-        progressBar = buildRevalidateBar("院内連絡を更新しています…");
+        progressBar = buildRevalidateBar("テナント内連絡を更新しています…");
         listBox.prepend(progressBar);
       } else {
-        listBox.replaceChildren(buildLoadingSkeleton(3, {label: "院内連絡を読み込んでいます…"}));
+        listBox.replaceChildren(buildLoadingSkeleton(3, {label: "テナント内連絡を読み込んでいます…"}));
       }
     }
     try {
@@ -1327,11 +1327,11 @@ function mountMessagesTab(container) {
           if (targeted?.record) {
             collabState.msgItems = [targeted.record, ...collabState.msgItems];
           } else {
-            missingFocusNotice = el("p", "指定された院内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
+            missingFocusNotice = el("p", "指定されたテナント内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
           }
         } catch (focusErr) {
           if (focusErr?.name === "AbortError") return;
-          missingFocusNotice = el("p", "指定された院内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
+          missingFocusNotice = el("p", "指定されたテナント内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
         }
       }
 
@@ -1403,7 +1403,7 @@ function mountMessagesTab(container) {
         setButtonBusy(moreBtn, false);
         if (typeof showNotice === "function") showNotice("過去の連絡を読み込めませんでした。もう一度お試しください。", "warn");
       } else {
-        listBox.replaceChildren(el("div", null, "read-problem", el("p", "院内連絡を読み込めませんでした。")));
+        listBox.replaceChildren(el("div", null, "read-problem", el("p", "テナント内連絡を読み込めませんでした。")));
       }
     }
   }
@@ -2081,9 +2081,9 @@ function mountHandoverTab(container) {
         chip(`MCS新着 ${c.mcs_recent || 0}件（未読 ${c.mcs_unread || 0}）`, c.mcs_unread ? "planned" : "muted"),
       );
 
-      const msgSec = el("section", null, "card", el("div", null, "card-head", el("h3", "重要・未解決・直近の院内連絡")));
+      const msgSec = el("section", null, "card", el("div", null, "card-head", el("h3", "重要・未解決・直近のテナント内連絡")));
       if (!(data.messages || []).length) {
-        msgSec.append(el("p", "この期間の重要な院内連絡はありません。", "hc-quiet"));
+        msgSec.append(el("p", "この期間の重要なテナント内連絡はありません。", "hc-quiet"));
       } else {
         for (const m of data.messages) {
           const unresolved = m.needs_resolution && !m.resolved_at;
@@ -2204,7 +2204,7 @@ function mountHandoverTab(container) {
 
 function patientCollabCard(patient, mcsLink, current) {
   if (!notifEnabled() || !patient?.patient_id) return null;
-  const body = el("div", null, "sheet-collab-body", buildLoadingSkeleton(2, {compact: true, label: "院内連絡とタスクを確認しています…"}));
+  const body = el("div", null, "sheet-collab-body", buildLoadingSkeleton(2, {compact: true, label: "テナント内連絡とタスクを確認しています…"}));
   const projectId = mcsLink?.project_id || null;
   let loadSeq = 0;
   const load = async () => {
@@ -2214,7 +2214,7 @@ function patientCollabCard(patient, mcsLink, current) {
       if (seq !== loadSeq || !current() || !body.isConnected) return;
       const tasks = data.tasks || [], msgs = data.messages || [];
       if (!tasks.length && !msgs.length) {
-        body.replaceChildren(el("p", "この患者に紐づく未完了のタスクや院内連絡はありません。", "hc-quiet"));
+        body.replaceChildren(el("p", "この患者に紐づく未完了のタスクやテナント内連絡はありません。", "hc-quiet"));
         return;
       }
       const nodes = [];
@@ -2258,7 +2258,7 @@ function patientCollabCard(patient, mcsLink, current) {
         }
       }
       if (msgs.length) {
-        nodes.push(el("h4", `最近の院内連絡 ${msgs.length}件`));
+        nodes.push(el("h4", `最近のテナント内連絡 ${msgs.length}件`));
         for (const m of msgs) {
           const unresolved = m.needs_resolution && !m.resolved_at;
           const ackChip = m.acked_by_me ? chip("確認済み", "done") : chip("未確認", "warn");
@@ -2304,13 +2304,13 @@ function patientCollabCard(patient, mcsLink, current) {
       body.replaceChildren(...nodes);
     } catch {
       if (seq === loadSeq && current() && body.isConnected) {
-        body.replaceChildren(el("p", "院内連絡・タスクを読み込めませんでした。", "hc-quiet"));
+        body.replaceChildren(el("p", "テナント内連絡・タスクを読み込めませんでした。", "hc-quiet"));
       }
     }
   };
   load();
   const actions = [
-    el("button", "＋ 院内連絡", "button", {
+    el("button", "＋ テナント内連絡", "button", {
       type: "button",
       onclick: () => openQuickMessageDialog({channel: "patient", patientId: patient.patient_id, patientName: patient.name, projectId, onCreated: load}),
     }),
@@ -2319,7 +2319,7 @@ function patientCollabCard(patient, mcsLink, current) {
       onclick: () => openQuickTaskDialog({patientId: patient.patient_id, patientName: patient.name, projectId, onCreated: load}),
     }),
   ];
-  return card("この患者の院内連絡・タスク", [body], {wide: true, actions});
+  return card("この患者のテナント内連絡・タスク", [body], {wide: true, actions});
 }
 
 function attachTodayCollabStrip(host) {

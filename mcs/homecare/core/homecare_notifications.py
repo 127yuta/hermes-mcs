@@ -25,8 +25,8 @@ MAX_SNOOZE_SECONDS = 14 * 86400
 OS_TITLES = {
     "mcs_post": "新しいMCS投稿が届きました",
     "mcs_urgent": "緊急の確認が必要なMCS投稿があります",
-    "message": "新しい院内連絡が届きました",
-    "mention": "あなた宛ての院内連絡があります",
+    "message": "新しいテナント内連絡が届きました",
+    "mention": "あなた宛てのテナント内連絡があります",
     "task_assigned": "新しいタスクが割り当てられました",
     "task_updated": "担当タスクに更新があります",
     "task_overdue": "期限を過ぎたタスクがあります",
@@ -126,13 +126,8 @@ def current_duty_staff_ids(db, now=None):
 _MENTION_BOUNDARY = re.compile(r"^(?:$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]|(?:さん|様|先生|氏|君)(?=$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]))")
 
 
-def resolve_text_mentions(db, text, *, now=None):
-    """Extract staff IDs mentioned in non-quoted lines of ``text`` via @氏名, @全員/@all, or @当番/@onduty.
-
-    Uses longest-match positional scanning with token boundary checks so a shorter staff name never
-    matches as a prefix of a longer staff name, and quoted lines (starting with ``>`` / ``＞``) never
-    re-trigger mentions (such as a rotated ``@当番``).
-    """
+def parse_text_mention_tokens(db, text):
+    """Parse ordered unique ``(kind, value)`` mention tokens from non-quoted lines of ``text``."""
     raw = str(text or "")
     if "@" not in raw and "＠" not in raw:
         return []
@@ -166,8 +161,7 @@ def resolve_text_mentions(db, text, *, now=None):
             candidates.append((compact_name, False, "staff", r["staff_id"]))
     candidates.sort(key=lambda item: len(item[0]), reverse=True)
 
-    found = []
-    duty_cache = None
+    tokens = []
     pos = 0
     length = len(normalized)
     while pos < length:
@@ -188,20 +182,42 @@ def resolve_text_mentions(db, text, *, now=None):
             if (head.lower() == token if ci else head == token):
                 if _MENTION_BOUNDARY.match(rest[tlen:]):
                     matched_len = tlen
-                    if kind == "all":
-                        for r in staff_rows:
-                            if r["staff_id"] not in found:
-                                found.append(r["staff_id"])
-                    elif kind == "duty":
-                        if duty_cache is None:
-                            duty_cache = current_duty_staff_ids(db, now=now)
-                        for sid in duty_cache:
-                            if sid not in found:
-                                found.append(sid)
-                    elif val not in found:
-                        found.append(val)
+                    pair = (kind, val)
+                    if pair not in tokens:
+                        tokens.append(pair)
                     break
         pos = at_idx + 1 + matched_len
+    return tokens
+
+
+def resolve_text_mentions(db, text, *, now=None):
+    """Extract staff IDs mentioned in non-quoted lines of ``text`` via @氏名, @全員/@all, or @当番/@onduty.
+
+    Uses longest-match positional scanning with token boundary checks so a shorter staff name never
+    matches as a prefix of a longer staff name, and quoted lines (starting with ``>`` / ``＞``) never
+    re-trigger mentions (such as a rotated ``@当番``).
+    """
+    tokens = parse_text_mention_tokens(db, text)
+    if not tokens:
+        return []
+    found = []
+    all_cache = None
+    duty_cache = None
+    for kind, val in tokens:
+        if kind == "all":
+            if all_cache is None:
+                all_cache = active_staff_ids(db)
+            for sid in all_cache:
+                if sid not in found:
+                    found.append(sid)
+        elif kind == "duty":
+            if duty_cache is None:
+                duty_cache = current_duty_staff_ids(db, now=now)
+            for sid in duty_cache:
+                if sid not in found:
+                    found.append(sid)
+        elif val not in found:
+            found.append(val)
     return found
 
 
@@ -373,6 +389,20 @@ def emit_tx(
         if cursor.rowcount:
             inserted.append(cursor.lastrowid)
     return inserted
+
+
+def delivered_recipients(db, notification_ids):
+    """Return recipient staff IDs for actually inserted ``notification_ids``."""
+    if not notification_ids:
+        return set()
+    marks = ",".join("?" for _ in notification_ids)
+    return {
+        row[0]
+        for row in db.execute(
+            f"SELECT recipient_staff_id FROM staff_notifications WHERE notification_id IN ({marks})",
+            tuple(notification_ids),
+        )
+    }
 
 
 def bookmarked_ids(db, staff_id, item_type, ids):
