@@ -53,6 +53,7 @@ from extract_llm_errors import (
     _claim,
     _fail,
     _llm_up,
+    _record_cloud_validation_failures,
     _release,
     _renew,
     _write_lock,
@@ -96,11 +97,13 @@ from extract_llm_provider import (
 )
 from extract_llm_qc import (
     _current,
+    _open_attempt_contracts,
     _prior_extract,
     _prior_identity,
     _prior_matches,
     _protected_prior_current,
     _thin_retry_content,
+    cloud_backlog_attempt_closed_for_row,
 )
 from extract_llm_selection import (
     _CloudSelectionIncomplete,
@@ -701,7 +704,10 @@ class _ExtractPass:
                                     observation[key] = copy.deepcopy(meta[key])
                             if observation:
                                 r["_failure_observation"] = observation
-                            raise cloud_inference.CloudFallback("cloud_validation_failed")
+                            err = cloud_inference.CloudFallback("cloud_validation_failed")
+                            if "_failed_reservations" in meta:
+                                err.failed_reservations = meta.pop("_failed_reservations")
+                            raise err
                         return result
                 except cloud_client.CloudNotSent:
                     # Only the unit's own monotonic observations decide (never the reason
@@ -756,13 +762,26 @@ class _ExtractPass:
                     observation["cloud_receipt_ids"] = receipts
                 if str(error) in {"cloud_validation_failed", "cloud_invalid_response",
                                   "cloud_incomplete_response", "cloud_repair_invalid"}:
-                    r["_cloud_failure_reservations"] = copy.deepcopy(
-                        getattr(provider, "answered_reservations", [])[-CLOUD_MAX_ATTEMPTS:])
+                    explicit = getattr(error, "failed_reservations", None)
+                    if isinstance(explicit, list):
+                        r["_cloud_failure_reservations"] = [
+                            dict(res) for res in explicit[-CLOUD_MAX_ATTEMPTS:]
+                            if isinstance(res, dict)
+                        ]
+                    elif str(error) == "cloud_repair_invalid":
+                        r["_cloud_failure_reservations"] = []
+                    else:
+                        answered = getattr(provider, "answered_reservations", [])
+                        r["_cloud_failure_reservations"] = [
+                            dict(res) for res in answered[-1:]
+                            if isinstance(res, dict)
+                        ]
                 r["_failure_observation"] = observation
                 if str(error) == "cloud_unit_changed":
                     provider.discard()
                 # An unknown send keeps its source/backend claim; only a known outcome can fall back.
-                r["_cloud_failed"] = provider.possibly_sent
+                # A pre-send policy refusal never failed on the provider even after a recovered chunk.
+                r["_cloud_failed"] = provider.possibly_sent and str(error) != "cloud_send_blocked"
                 replaced = (str(error) == "cloud_send_blocked"
                             and cloud_inference.supersede_refused(provider))
                 refusal = getattr(provider, "refusal", None)
@@ -777,7 +796,16 @@ class _ExtractPass:
                     self._owner_call(lambda: _close_cloud_attempt(
                         self.ledger, r, superseded_local=True))
                 unresolved = getattr(provider, 'unresolved', provider.possibly_sent)
-                if self.cloud_only or unresolved or (str(error) == "cloud_send_blocked" and (saved or chunks_out)):
+                attempt_closed = (
+                    not self.cloud_only and not unresolved and not r.get("qc_cloud")
+                    and str(error) == "cloud_send_blocked" and not replaced
+                    and bool(saved or chunks_out)
+                    and self._owner_call(
+                        lambda: cloud_backlog_attempt_closed_for_row(self.ledger.db, r))
+                )
+                if (self.cloud_only or unresolved
+                        or (str(error) == "cloud_send_blocked"
+                            and not attempt_closed and (saved or chunks_out))):
                     _CALL_NOTES.defer_reason = "cloud_unit_unresolved" if unresolved else "cloud_fallback"
                     return _DEFERRED
                 if str(error) == "cloud_unit_changed" and r.get("_cloud_owned"):
@@ -1044,20 +1072,53 @@ class _ExtractPass:
             transport = r.get("_transport")
             at = r.get("_transport_at")
 
-            def cloud_retry():
-                if (r.get("_defer_reason") == "cloud_fallback"
-                        and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING):
-                    # The body's one cloud attempt is over. Nothing is
-                    # re-stored, so the current audit keeps pointing at the
-                    # extraction; an unfinished attempt resumes instead.
+            def record_cloud_failures():
+                ending_backlog = (
+                    bool(r.get("_cloud_failed"))
+                    and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
+                    and not r.get("qc_cloud")
+                )
+                if r.get("_cloud_failure_reservations") or ending_backlog:
+                    def close_backlog_tx():
+                        if not cloud_backlog_attempt_closed_for_row(self.ledger.db, r):
+                            _close_cloud_attempt_tx(self.ledger.db, r)
+
                     with self._settle_lock() as held:
                         if held:
-                            _close_cloud_attempt(self.ledger, r)
+                            _record_cloud_validation_failures(
+                                self.ledger, r, lease=lease,
+                                before_tx=close_backlog_tx if ending_backlog else None)
+
+            def cloud_retry():
+                ending = (r.get("_defer_reason") == "cloud_fallback"
+                          and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING)
+                ending_backlog = (
+                    bool(r.get("_cloud_failed"))
+                    and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
+                    and not r.get("qc_cloud")
+                )
                 # the paid cloud attempt failed and local produced nothing: the
                 # retry backoff keeps the next pass from re-sending the same body
                 with self._settle_lock() as held:
-                    if held and not _current(self.ledger, r["message_id"], r["content_hash"]):
-                        _fail(self.ledger, r, r["attempts"], lease=lease)
+                    if held:
+                        if not _current(self.ledger, r["message_id"], r["content_hash"]):
+                            def close_ending_tx():
+                                # A QC second attempt ends only once a paid request opened it.
+                                if not r.get("qc_cloud") or _open_attempt_contracts(self.ledger.db, r):
+                                    _close_cloud_attempt_tx(self.ledger.db, r)
+                            _fail(self.ledger, r, r["attempts"], lease=lease,
+                                  before_tx=close_ending_tx if ending else None)
+                        elif ending or ending_backlog or r.get("_cloud_failure_reservations"):
+                            def close_tx():
+                                if ending and r.get("qc_cloud"):
+                                    if _open_attempt_contracts(self.ledger.db, r):
+                                        _close_cloud_attempt_tx(self.ledger.db, r)
+                                elif (ending or ending_backlog) and not r.get("qc_cloud"):
+                                    if not cloud_backlog_attempt_closed_for_row(self.ledger.db, r):
+                                        _close_cloud_attempt_tx(self.ledger.db, r)
+
+                            _record_cloud_validation_failures(
+                                self.ledger, r, lease=lease, before_tx=close_tx)
             if d is _DEFERRED:
                 # A refused local switch defers for its recorded local refusal;
                 # the cloud reason and code stay on the row for the attempt close.
@@ -1082,10 +1143,14 @@ class _ExtractPass:
                     r["_commit_hold"] = REVIVE_COOLDOWN_S
                     r["_hold_input_bound"] = True
                 elif (hold_reason in ("cloud_unit_unresolved", "cloud_guard")
+                      or (not self.cloud_only and r.get("_cloud_owned")
+                          and r.get("_defer_reason") == "cloud_fallback"
+                          and r.get("_fallback_code") == "cloud_send_blocked")
                       or (self.cloud_only and hold_reason in _CLOUD_LANE_SHORT_HOLDS)):
-                    # An unresolved or unverifiable cloud unit, and in the cloud lane a
-                    # reservation refusal, waits the short hold instead of re-heading the
-                    # next pass (a longer one is decided below).
+                    # An unresolved or unverifiable cloud unit, a cloud-owned partial unit a
+                    # local lane cannot send for, and in the cloud lane a reservation refusal,
+                    # wait the short hold instead of re-heading the next pass (a longer one is
+                    # decided below).
                     r["_commit_hold"] = True
                 self.deferred += 1
                 self._defer_note(hold_reason or "other")
@@ -1182,6 +1247,7 @@ class _ExtractPass:
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
+                    record_cloud_failures()
                     return
                 if r["human_src"]:
                     # A failed report re-extract settles like the thin
@@ -1207,6 +1273,7 @@ class _ExtractPass:
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
+                    record_cloud_failures()
                     return
                 if r["thin_src"]:
                     # A thin retry that failed still settles: re-mint
@@ -1227,18 +1294,29 @@ class _ExtractPass:
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
+                    record_cloud_failures()
                     return
                 with self._settle_lock() as held:
-                    if held and not _current(self.ledger, r["message_id"],
-                                             r["content_hash"]):
-                        # _fail carries auto_retry so a revived refail
-                        # keeps the REVIVE_PER_INPUT cap. A timeout with
-                        # /slots-observed contention retries free of the
-                        # ceiling, bounded by its own per-body cap inside _fail.
-                        _fail(self.ledger, r, r["attempts"], lease=lease,
-                              congestion_exempt=bool(r.get("_congested"))
-                              and transport == "transport")
+                    if held:
+                        if not _current(self.ledger, r["message_id"],
+                                        r["content_hash"]):
+                            ends_backlog = (r.get("_cloud_failed")
+                                            and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING
+                                            and not r.get("qc_cloud"))
+                            def close_backlog_tx():
+                                if not cloud_backlog_attempt_closed_for_row(self.ledger.db, r):
+                                    _close_cloud_attempt_tx(self.ledger.db, r)
+                            # _fail carries auto_retry so a revived refail
+                            # keeps the REVIVE_PER_INPUT cap. A timeout with
+                            # /slots-observed contention retries free of the
+                            # ceiling, bounded by its own per-body cap inside _fail.
+                            _fail(self.ledger, r, r["attempts"], lease=lease,
+                                  congestion_exempt=bool(r.get("_congested"))
+                                  and transport == "transport",
+                                  before_tx=close_backlog_tx if ends_backlog else None)
+                record_cloud_failures()
                 return
+            record_cloud_failures()
             # a usable result whose last call (an optional repair) failed
             # still saw an outage; no call note at all means an answer
             if r.get("_cloud_mode") != "on":

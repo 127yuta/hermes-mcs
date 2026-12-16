@@ -268,7 +268,7 @@ def _error_congestion_exemptions(ledger, mid: int, content_hash) -> int:
         (KIND, mid, EXTRACT_VERSION, content_hash)).fetchone()[0] or 0
 
 
-def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = False):
+def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = False, before_tx=None):
     """Record an error artifact with retry metadata — a transient failure
     must retry later, a permanent one must stop (Oracle B21). Prior
     error rows are folded in, not stacked."""
@@ -287,6 +287,10 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
             if (size != r["_chunk_size"] or layout != r.get("_checkpoint_layout")
                     or identities != r.get("_checkpoint_identity") or r.get("_checkpoint_conflict")):
                 return
+        if before_tx is not None:
+            # A paired write (the body's cloud attempt end) commits with the error row
+            # and its validation-failure receipts, or not at all.
+            before_tx()
         prev = _error_attempts(ledger, r["message_id"], r["content_hash"])
         revived = _error_auto_retry(ledger, r["message_id"],
                                     r["content_hash"])
@@ -315,15 +319,35 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
         if not witness:
             raise RuntimeError("extract_insert_unverified")
         _verify_atomic_witness(ledger.db, r, witness)
-        observation = r.get("_failure_observation") if isinstance(r, dict) else None
-        fallback = observation.get("fallback_code") if isinstance(observation, dict) else None
-        if fallback in {"cloud_validation_failed", "cloud_invalid_response",
-                        "cloud_incomplete_response", "cloud_repair_invalid"}:
-            for reservation in r.get("_cloud_failure_reservations") or []:
+        _record_validation_failures_tx(ledger, r)
+
+
+def _record_validation_failures_tx(ledger, r):
+    observation = r.get("_failure_observation") if isinstance(r, dict) else None
+    fallback = observation.get("fallback_code") if isinstance(observation, dict) else None
+    if fallback in {"cloud_validation_failed", "cloud_invalid_response",
+                    "cloud_incomplete_response", "cloud_repair_invalid"}:
+        for reservation in r.get("_cloud_failure_reservations") or []:
+            if isinstance(reservation, dict) and type(reservation.get("reservation_id")) is str:
                 cloud_usage_record.record_validation_failure_tx(
                     ledger, reservation,
                     failure_reason=observation.get("failure_reason") or fallback,
                     repair_issues=observation.get("repair_issues"))
+
+
+def _record_cloud_validation_failures(ledger, r, *, lease=None, before_tx=None):
+    """Record validation-failed paid answers (and any paired attempt close) in one transaction."""
+    if ledger.db.in_transaction:
+        return
+    with ledger.db:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        if not _source_writable(ledger.db, r):
+            return
+        if lease is not None and not _owns_current_source(ledger, r, lease):
+            return
+        if before_tx is not None:
+            before_tx()
+        _record_validation_failures_tx(ledger, r)
 
 
 def _error_auto_retry(ledger, mid: int, content_hash) -> int:
