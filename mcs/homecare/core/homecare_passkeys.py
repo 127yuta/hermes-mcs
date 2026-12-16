@@ -16,6 +16,13 @@ def for_member(db, staff_id, rp):
     return row[0] if row else secrets.token_urlsafe(32)
 
 
+def exclusions(db, staff_id, rp):
+    """Only the authorized registration ceremony for this member may see these public IDs."""
+    return [{"type": "public-key", "id": row[0]} for row in db.execute(
+        "SELECT credential_id FROM staff_passkeys WHERE staff_id=? AND rp_id=? "
+        "AND revoked_at IS NULL AND credential_id IS NOT NULL", (staff_id, rp))]
+
+
 def credential(db, digest, rp):
     row = db.execute("SELECT * FROM staff_passkeys WHERE credential_hash=? AND rp_id=? AND revoked_at IS NULL",
                      (digest, rp)).fetchone()
@@ -48,12 +55,13 @@ def register(db, peer, policy, cookie, invitation, staff_id, rp, handle, key):
         if any(r[0] != handle for r in prior) or sum(r[1] is None for r in prior) >= 10:
             raise ValueError("passkey_limit")
         db.execute("INSERT INTO staff_passkeys(credential_hash,staff_id,rp_id,user_handle,public_key,sign_count,"
-                   "backup_eligible,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                   (key.digest, staff_id, rp, handle, key.point, key.count, int(key.backup_eligible), time.time()))
+                   "backup_eligible,created_at,credential_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (key.digest, staff_id, rp, handle, key.point, key.count, int(key.backup_eligible), time.time(),
+                    key.credential_id))
         audit(db, staff_id, "passkey.register", staff_id, None, {"shared": policy.shared})
 
 
-def authenticate(db, peer, policy, verified, count):
+def authenticate(db, peer, policy, verified, count, credential_id):
     """Complete a verified assertion once. Never hold a database write lock while checking crypto."""
     with transaction(db):
         if devices.policy(db, peer) != policy:
@@ -67,8 +75,8 @@ def authenticate(db, peer, policy, verified, count):
         if not member or not (policy.shared or policy.staff_id == member["staff_id"]):
             raise ValueError("passkey_invalid")
         now = time.time()
-        db.execute("UPDATE staff_passkeys SET last_used_at=?,sign_count=? WHERE credential_hash=?",
-                   (now, count, key["credential_hash"]))
+        db.execute("UPDATE staff_passkeys SET last_used_at=?,sign_count=?,credential_id=COALESCE(credential_id,?) "
+                   "WHERE credential_hash=?", (now, count, credential_id, key["credential_hash"]))
         session = sessions.create_session(db, member["staff_id"], peer.login, now,
                                           peer=peer, passkey_hash=key["credential_hash"])
         audit(db, member["staff_id"], "passkey.login", member["staff_id"], None, {"shared": policy.shared})

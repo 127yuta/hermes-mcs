@@ -347,9 +347,12 @@ function encoded(value) {
 async function exchange(step, body, csrf) {
   const headers = {"Content-Type": "application/json"};
   if (csrf) headers["X-MCS-CSRF"] = csrf;
-  const response = await fetch("api/hc/passkey." + step, {method: "POST", mode: "cors", credentials: "same-origin",
-    referrerPolicy: "no-referrer", cache: "no-store", redirect: "error", headers, body: JSON.stringify(body),
-    signal: globalThis.AbortSignal?.timeout?.(30000)});
+  const options = {method: "POST", mode: "cors", redirect: "error",
+    credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store",
+    headers, body: JSON.stringify(body), signal: globalThis.AbortSignal?.timeout?.(30000)};
+  if (step !== "begin" && step !== "finish") throw Error("passkey");
+  const response = step === "begin" ? await fetch("api/hc/passkey.begin", options)
+    : await fetch("api/hc/passkey.finish", options);
   const data = await response.json();
   if (!response.ok) throw Object.assign(Error("passkey"), {code: data.error});
   return data;
@@ -381,7 +384,10 @@ async function usePasskey(action, code) {
   try {
     const {publicKey} = await exchange("begin", {action, code}, csrf);
     publicKey.challenge = bytes(publicKey.challenge);
-    if (creating) publicKey.user.id = bytes(publicKey.user.id);
+    if (creating) {
+      publicKey.user.id = bytes(publicKey.user.id);
+      for (const item of publicKey.excludeCredentials || []) item.id = bytes(item.id);
+    }
     const key = creating ? await navigator.credentials.create({publicKey}) : await navigator.credentials.get({publicKey});
     const reply = key.response;
     const credential = {type: key.type, id: key.id, attachment: key.authenticatorAttachment, clientDataJSON: encoded(reply.clientDataJSON)};

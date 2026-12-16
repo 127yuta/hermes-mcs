@@ -65,12 +65,12 @@ function scroller(panel = $("timeline-panel"), page = document.scrollingElement 
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
-async function api(kind, values = {}) {
+async function api(kind, values = {}, {signal} = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await workspaceFetch(`api/${kind}?${params}`);}
+  try {reply = await workspaceFetch(`api/${kind}?${params}`, {signal});}
   catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}

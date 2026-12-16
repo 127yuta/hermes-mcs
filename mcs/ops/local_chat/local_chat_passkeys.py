@@ -21,6 +21,7 @@ ACTIVITY = "api/hc/session.activity"
 _COOKIE = "__Host-mcs_ceremony"
 _TTL = 120
 _LIMIT = 256
+_PER_DEVICE = 8
 
 
 @dataclass(frozen=True, repr=False)
@@ -47,7 +48,8 @@ class Ceremonies:
             self.pending.pop(previous, None)
             now = time.monotonic()
             self.pending = {k: v for k, v in self.pending.items() if v.expires > now}
-            if len(self.pending) >= _LIMIT:
+            if (len(self.pending) >= _LIMIT or
+                    sum(item.device_key == exchange.device_key for item in self.pending.values()) >= _PER_DEVICE):
                 raise ValueError("passkey_busy")
             self.pending[token] = exchange
         return token
@@ -97,6 +99,7 @@ def _begin(db, handler, policy, body, cookie):
         label = f"MCS 職員 {staff_id}"
         opts.update(rp={"id": rp, "name": "Hermes MCS"}, user={"id": handle, "name": label, "displayName": label},
                     pubKeyCredParams=[{"type": "public-key", "alg": -7}],
+                    excludeCredentials=keys.exclusions(db, staff_id, rp),
                     authenticatorSelection=select, attestation="none")
     else:
         raise ValueError("passkey_invalid")
@@ -133,7 +136,7 @@ def _finish(db, handler, policy, body, cookie):
             raise ValueError("passkey_invalid")
         stored = keys.credential(db, webauthn.credential_hash(response), rp)
         count = webauthn.authenticate(*args, stored)
-        session, staff_id = keys.authenticate(db, peer, policy, stored, count)
+        session, staff_id = keys.authenticate(db, peer, policy, stored, count, response["id"])
         keep = not policy.shared and body.get("remember") is True
         headers = [("Set-Cookie", hc.session_header(session, remember=keep))]
         if policy.shared:

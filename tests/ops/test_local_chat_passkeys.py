@@ -258,6 +258,41 @@ class PasskeyTests(unittest.TestCase):
         devices.approve(self.db, PERSONAL, shared=False)
         self.assertFalse(self.personal.request("/api/session")["authenticated"])
 
+    def test_registration_excludes_only_the_members_live_keys_and_backfills_old_ids(self):
+        key = self.register(self.personal)
+        self.register(self.shared, code=self.pair())
+        csrf = self.personal.request("/api/session")["csrf"]
+
+        def excluded():
+            return self.personal.request(BEGIN, {"action": "register"}, csrf=csrf)["publicKey"]["excludeCredentials"]
+
+        ids = [{"id": b64(key.raw_id), "type": "public-key"}]
+        self.assertEqual(excluded(), ids)
+        self.db.execute("UPDATE staff_passkeys SET credential_id=NULL WHERE staff_id=1")
+        self.assertEqual(excluded(), [])
+        self.personal.cookies.clear()
+        public = self.personal.request(BEGIN, {"action": "login"})["publicKey"]
+        self.assertNotIn("excludeCredentials", public)
+        self.assertNotIn("allowCredentials", public)
+        self.personal.request(FINISH, {"credential": key.respond(public)})
+        csrf = self.personal.request("/api/session")["csrf"]
+        self.assertEqual(excluded(), ids)
+        self.db.execute("UPDATE staff_passkeys SET revoked_at=1 WHERE staff_id=1")
+        token = self.pair(staff=1)
+        opts = self.shared.request(BEGIN, {"action": "register", "code": token})["publicKey"]
+        self.assertEqual(opts["excludeCredentials"], [])
+
+    def test_pending_limit_is_per_device_and_expired_challenges_release_capacity(self):
+        self.pair()
+        body = {"action": "login"}
+        for _ in range(auth._PER_DEVICE):
+            Browser(self.server, SHARED).request(BEGIN, body)
+        self.assertEqual(self.shared.request(BEGIN, body, expect=403)["error"], "passkey_busy")
+        Browser(self.server, PERSONAL).request(BEGIN, body)
+        with patch.object(auth.time, "monotonic", return_value=time.monotonic() + auth._TTL + 1):
+            self.shared.request(BEGIN, body)
+        self.assertEqual(len(self.server.ceremonies.pending), 1)
+
     def test_shared_switch_does_not_change_other_devices(self):
         first = self.register(self.shared, code=self.pair(1))
         second = self.register(self.shared, code=self.pair(2))

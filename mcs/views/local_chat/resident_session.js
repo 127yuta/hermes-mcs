@@ -33,16 +33,19 @@ function sameResident(session) {
     session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled &&
     session.device?.session === hc.device?.session && session.device?.mode === hc.device?.mode;
 }
-let checkingSession = null;
+let checkingSession = null, sessionRevision = 0;
 async function checkResidentSession({fresh = false} = {}) {
   if (!hc.resident || !hc.user || closingSession) return false;
   // A sign-out or registration can happen after an earlier check left this tab.
   // Share ordinary reads, but only the latest check can update or close this screen.
   if (checkingSession && !fresh) return checkingSession;
+  ++sessionRevision;
   const current = (async () => {
+    const controller = isSharedPC() ? new AbortController() : null;
+    const timer = controller && setTimeout(() => controller.abort(), 10000);
     try {
       const sent = Date.now();
-      const session = await api("session");
+      const session = await api("session", {}, {signal: controller?.signal});
       if (closingSession || checkingSession !== current) return false;
       if (session.authenticated === false) {closeResidentScreen(); return false;}
       if (session.resident !== true || !Number.isSafeInteger(session.user?.staff_id) || !session.login ||
@@ -60,6 +63,7 @@ async function checkResidentSession({fresh = false} = {}) {
       }
       return true;
     } catch {return false;} // A temporary failure cannot establish that a session ended.
+    finally {if (controller) clearTimeout(timer);}
   })();
   checkingSession = current;
   try {return await current;} finally {
@@ -193,7 +197,10 @@ async function verifySharedScreen() {
   // Hide before asking. A suspended tab, a restored page or an offline browser must not
   // display the previous member's last frame while waiting for confirmation.
   document.documentElement.hidden = true;
-  if (await checkResidentSession({fresh: true}) || checkingSession || closingSession || switchingStaff) return;
+  const check = checkResidentSession({fresh: true});
+  const revision = sessionRevision;
+  // A newer check may already have finished and cleared checkingSession.
+  if (await check || revision !== sessionRevision || closingSession || switchingStaff) return;
   releaseSharedBrowser();
   closeResidentScreen();
 }

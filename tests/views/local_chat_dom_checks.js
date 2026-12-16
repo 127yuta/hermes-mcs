@@ -2668,7 +2668,7 @@ async function checkSharedWorkstation() {
     const doc = {body, documentElement: {}, cookie: "__Host-mcs_unlocked=one.proof",
       addEventListener: (name, fn) => {events[name] = fn;}};
     const state = {resident: true, user: {staff_id: 1}, csrf: "synthetic", device: {mode: "shared", session: "one", idle_seconds: 300}};
-    const context = vm.createContext({document: doc, hc: state, Date: {now: () => time},
+    const context = vm.createContext({document: doc, hc: state, Date: {now: () => time}, AbortController,
       location: {replace: path => visited.push(path)}, history: {replaceState() {}},
       setTimeout: (fn, ms) => {delays.set(fn, ms); return fn;}, clearTimeout: id => delays.delete(id),
       window: {removeEventListener() {}, addEventListener() {}}, guardPageLeave() {},
@@ -2715,6 +2715,17 @@ async function checkSharedWorkstation() {
   Object.assign(active.context.hc, {login: "shared", readOnly: false, staffAdmin: false, personalViewer: false, enabled: true});
   await active.events.visibilitychange();
   assert.equal(active.doc.documentElement.hidden, false);
+  const fresh = active.context.api;
+  let stale;
+  active.context.api = () => new Promise(resolve => {stale = resolve;});
+  const oldVerification = active.context.verifySharedScreen();
+  active.context.api = fresh;
+  await active.context.verifySharedScreen();
+  stale({authenticated: false});
+  await oldVerification;
+  assert.equal(active.doc.documentElement.hidden, false, "a stale failure must not hide the verified session");
+  assert.equal(active.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  assert.deepEqual(visited, []);
   await active.context.switchStaff();
   assert.deepEqual(writes.at(-1), ["api/hc/session.signout", true, "renewed"]);
   assert.deepEqual(visited, ["./enroll#expired", "./enroll#signed-out"]);
@@ -2728,6 +2739,18 @@ async function checkSharedWorkstation() {
   await restored.context.verifySharedScreen();
   assert.equal(restored.doc.body.children.length, 0);
   assert.equal(restored.doc.cookie, "__Host-mcs_unlocked=two.other", "a stale page cannot lock the next user");
+  const stalled = tab();
+  stalled.context.api = (_kind, _args, {signal}) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(Error("session timeout")));
+  });
+  const verification = stalled.context.verifySharedScreen();
+  assert.equal(stalled.doc.documentElement.hidden, true);
+  const timeout = [...delays].find(([_fn, delay]) => delay === 10000);
+  assert.ok(timeout, "a stalled shared screen check must have a deadline");
+  timeout[0]();
+  await verification;
+  assert.match(stalled.doc.cookie, /Max-Age=0/);
+  assert.equal(stalled.doc.body.children.length, 0);
 }
 async function checkSignOutRecovery() {
   residentSession();
@@ -5096,7 +5119,10 @@ async function checkPasskeyLogin(source, item) {
     let cancel = true;
     const answer = {type: "public-key", id: "test", authenticatorAttachment: "cross-platform",
       response: {clientDataJSON: [1], signature: [2], authenticatorData: [3], userHandle: [4], attestationObject: [5]}};
-    const navigator = {credentials: {create: async () => answer, get: async () => {
+    const navigator = {credentials: {create: async ({publicKey}) => {
+      assert.deepEqual([...publicKey.excludeCredentials[0].id], [3]);
+      return answer;
+    }, get: async () => {
       if (cancel) throw Object.assign(Error("cancelled"), {name: "NotAllowedError"});
       return answer;
     }}};
@@ -5104,7 +5130,8 @@ async function checkPasskeyLogin(source, item) {
       const body = options.body && JSON.parse(options.body);
       calls.push({path, body, options});
       if (path === "api/session") return {ok: true, json: async () => ({resident: true, user: {staff_id: 5}})};
-      if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"}}})};
+      if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"},
+        excludeCredentials: [{type: "public-key", id: "Aw"}]}})};
       return {ok: true, json: async () => body.credential.attestationObject
         ? {ok: true, registered: true} : {ok: true, user: {staff_id: 5}}};
     };

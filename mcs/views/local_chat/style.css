@@ -223,7 +223,7 @@ button.chip:hover { filter: brightness(.96); }
 .brand-mark { width: 30px; height: 30px; flex: none; }
 .local-badge { display: inline-flex; align-items: center; gap: 7px; font-size: var(--fs-xs); color: #d4e8e7; white-space: nowrap; }
 .local-badge::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #65e3be; }
-.hc-tools[hidden] + .local-badge { margin-left: auto; }
+.hc-tools[hidden] ~ .local-badge { margin-left: auto; }
 .hc-tools { display: contents; }
 .app-bar:has(#viewer-tools:not([hidden])) { flex-wrap: wrap; }
 #viewer-tools { display: flex; flex: 1 1 17em; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); }

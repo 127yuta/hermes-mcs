@@ -140,6 +140,7 @@ class Credential:
     point: bytes
     count: int
     backup_eligible: bool
+    credential_id: str
 
 
 def register(credential, challenge, origin, rp):
@@ -163,7 +164,7 @@ def register(credential, challenge, origin, rp):
              and all(isinstance(key[k], bytes) and len(key[k]) == 32 for k in (-2, -3)))
     point = b"\x04" + key[-2] + key[-3]
     _openssl(["ec", "-pubin", "-inform", "DER", "-noout"], _P256 + point)
-    return Credential(digest, point, count, bool(flags & 8))
+    return Credential(digest, point, count, bool(flags & 8), credential["id"])
 
 
 def authenticate(credential, challenge, origin, rp, stored):
