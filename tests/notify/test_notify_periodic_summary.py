@@ -1522,3 +1522,22 @@ def test_a_carried_post_older_than_a_day_is_not_counted_as_skipped(led):
     assert record["content_ids"] == [100]
     assert record["skipped"] == 0
     assert "24時間より前" not in _text(led)
+
+
+def test_a_carried_post_still_unlisted_counts_as_skipped(led):
+    """A carried extraction-pending post is in no digest: with a pharmacy-only filter it stays
+    unlisted, so once older than 24h it is counted as out of scope like any other missed post."""
+    cfg = {**ON, "periodic_summary": {**ON["periodic_summary"], "sections": ["pharmacy"]}}
+    _patient(led)
+    day2 = "2026-10-02"
+    _post(led, 100, _at(DAY, 11, 53), facts={"summary": "合成薬Aの確認", "meds": [{"name": "合成薬A"}]})
+    _post(led, 101, _at(DAY, 11, 53))   # extraction never completes: pending on both days
+    assert summary.maybe_issue(led, cfg, now=_at(DAY, 12, 3)) == 1
+    led.db.execute("UPDATE notify_outbox SET state='failed',next_try=NULL")
+    led.db.commit()
+    assert summary.maybe_issue(led, cfg, now=_at(day2, 13, 1)) == 1
+    record = _records(led)[-1]
+    assert record["content_ids"] == [100]
+    assert 101 not in record["content_ids"]
+    assert record["skipped"] == 1
+    assert "24時間より前の1件は対象外" in _text(led)
