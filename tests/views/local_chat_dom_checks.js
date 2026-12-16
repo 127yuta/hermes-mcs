@@ -1064,6 +1064,8 @@ async function checkPatientSearchSelection() {
   };
   search.value = "旧検索"; submit(); await new Promise(setImmediate);
   search.value = "新検索"; submit();
+  assert.equal(rows.getAttribute("aria-busy"), "true");
+  assert.match(content(byId("directory-count")), /前の一覧/);
   rows.children.find(row => content(row).includes("合成 患者22")).onclick();
   assert.equal(byId("patient-name").textContent, "合成 患者22");
   assert.equal(more.hidden, true);
@@ -1071,14 +1073,56 @@ async function checkPatientSearchSelection() {
   assert.match(content(rows), /合成 患者33/);
   assert.doesNotMatch(content(rows), /合成 患者11|合成 患者22/);
   assert.equal(more.hidden, false);
+  assert.equal(rows.getAttribute("aria-busy"), null);
+  assert.equal(content(byId("directory-count")), "");
+  const kept = rows.firstElementChild;
   search.value = "";  // Editing the field does not submit another search.
+  more.focus();
+  const page = more.onclick();
+  assert.equal(more.disabled, true);
   await more.onclick();
+  await page;
+  assert.equal(rows.firstElementChild, kept);
+  assert.match(content(document.activeElement), /合成 患者55/);
+  assert.equal(document.activeElement.scrollOptions.block, "start");
   assert.deepEqual(pages, [["新検索", null], ["新検索", "new-page"]]);
   assert.match(content(rows), /合成 患者33[\s\S]*合成 患者55/);
   assert.doesNotMatch(content(rows), /合成 患者22/);
   assert.equal(byId("patient-name").textContent, "合成 患者22");
   assert.equal(more.hidden, true);
 
+  const load = sandbox.api;
+  let fail = true;
+  sandbox.api = async (kind, {cursor}) => {
+    if (!cursor) return {items: [patient(66)], next_cursor: "another"};
+    if (fail) throw new Error("合成 続きの取得失敗");
+    return {items: [patient(77)]};
+  };
+  await run("loadPatients()");
+  more.focus();
+  await more.onclick();
+  assert.match(content(rows), /合成 患者66/);
+  assert.match(content(byId("directory-count")), /合成 続きの取得失敗/);
+  assert.equal(more.disabled, false);
+  assert.match(content(more), /もう一度/);
+  fail = false;
+  const retry = more.onclick();
+  rows.firstElementChild.focus();
+  await retry;
+  assert.equal(document.activeElement, rows.firstElementChild);
+  assert.match(content(rows), /合成 患者66[\s\S]*合成 患者77/);
+  assert.equal(content(byId("directory-count")), "");
+  // A pinned patient becomes an ordinary row once their own page arrives.
+  sandbox.api = async (kind, {cursor}) => cursor ? {items: [patient(22)]} : {items: [patient(88)], next_cursor: "last"};
+  await run("loadPatients()");
+  assert.match(content(rows.firstElementChild), /合成 患者22/);
+  more.focus();
+  await more.onclick();
+  assert.equal(rows.children.length, 2);
+  assert.match(content(rows.firstElementChild), /合成 患者88/);
+  assert.match(content(document.activeElement), /合成 患者22/);
+
+  sandbox.api = load;
   search.value = "切替前"; submit();
   await run('setMode("pharmacy")');
   answer({items: [patient(66)], next_cursor: "abandoned-page"}); await new Promise(setImmediate);

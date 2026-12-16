@@ -1,6 +1,6 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: "", project: null, lastProject: null, sections: [["", "タイムライン"]], cursor: null, query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], cursor: null, query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
 const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "対象未確認"};
 const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
@@ -85,6 +85,8 @@ async function api(kind, values = {}) {
   return data;
 }
 const errorTexts = {
+  snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
+  access_log_unavailable: "閲覧記録を保存できません。管理者に連絡してください。",
   screen_changed: "画面の接続情報を確認できませんでした。接続を確かめて「更新」を押してください。",
   cursor_scope_or_generation_changed: "スナップショットが更新されました。「更新」で読み直してください。",
   bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
@@ -246,13 +248,26 @@ function replyBadge(replies) {
   for (const badge of badges) badge.title = title;
   return badges;
 }
-function patientList() {
-  let selected = null;
-  $("patients").replaceChildren();
+function clearPatientSearch(reload) {
+  const reset = el("button", "検索を解除", "text-button", {type: "button"});
+  reset.onclick = () => {
+    const search = $("patient-search");
+    search.value = ""; search.focus();
+    return reload();
+  };
+  return reset;
+}
+function patientList(added = null, follow = false) {
+  const list = $("patients");
+  let first, selected;
   // A remembered patient that is not on the loaded pages still shows, first, so the selection is visible.
   const open = state.openPatient, {q, filter, station} = state.patientPage;
   const pin = open && state.project === open.project_id && !q && !filter && !station && !state.patients.some(row => row.project_id === state.project);
-  const rows = pin ? [open, ...state.patients] : state.patients;
+  // Append a page in place. Rebuilding the earlier rows loses keyboard focus
+  // and returns the list to the patient currently open in the main panel.
+  if (!added) list.replaceChildren();
+  else if (!pin && list.firstElementChild?.dataset.pinned) list.firstElementChild.remove();
+  const rows = added || (pin ? [open, ...state.patients] : state.patients);
   for (const patient of rows) {
     const button = el("button", null, "patient" + (patient.project_id === state.project ? " selected" : ""));
     button.setAttribute("aria-current", patient.project_id === state.project ? "page" : "false");
@@ -271,17 +286,28 @@ function patientList() {
       else selectPatient(patient);
       $("patient-name").focus({preventScroll: true});
     };
-    $("patients").append(button);
+    if (pin && patient === open) button.dataset.pinned = "1";
+    list.append(button);
+    first ||= button;
     if (patient.project_id === state.project) selected = button;
   }
-  // The list is ordered by latest activity, so the open patient may move: keep its row in view.
-  selected?.scrollIntoView({block: "nearest"});
   if (state.patientListError) {
-    const note = el("p", state.patientListError, "state-note"); note.setAttribute("role", "status");
-    $("patients").append(note);
-  } else if (!rows.length) $("patients").append(el("p", "該当する患者はいません", "empty"));
+    const {error, retry} = state.patientListError;
+    list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
+  } else if (!list.children.length) {
+    const empty = el("div", null, "empty");
+    empty.append(el("p", q ? "該当する患者はいません。氏名の一部かMCS IDの全桁で検索してください。" : "該当する患者はいません。"));
+    if (q) empty.append(clearPatientSearch(loadPatients));
+    list.append(empty);
+  }
   $("patient-count").textContent = state.patientListError ? "" : `${state.patients.length}${state.patientPage.cursor ? "+" : ""}`;
   $("more-patients").hidden = !state.patientPage.cursor;
+  if (!added) selected?.scrollIntoView({block: "nearest"});
+  else if (follow) {
+    const target = first || (state.patientPage.cursor ? $("more-patients") : list.lastElementChild);
+    target?.focus({preventScroll: true});
+    target?.scrollIntoView({block: "start", inline: "nearest"});
+  }
 }
 // The open patient survives 「更新」 (a page reload) through the address hash, not browser storage.
 function hashParams() {return new URLSearchParams((printReturn?.hash ?? globalThis.location?.hash ?? "").replace(/^#/, ""));}
@@ -332,10 +358,11 @@ function patientUnavailable(title, message, project = null) {
   $("timeline-status").hidden = false;
 }
 async function loadPatients(more = false, {project = null, autoSelect = true} = {}) {
+  const list = $("patients"), next = $("more-patients"), notice = $("directory-count");
   if (!more) {
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
-    $("more-patients").hidden = true;
-  } else if (!state.patientPage.cursor) return;
+    next.hidden = true;
+  } else if (!state.patientPage.cursor || next.disabled) return;
   const nFilters = [state.patientPage.filter, state.patientPage.station, state.patientPage.sort !== "activity"].filter(Boolean).length;
   $("filter-state").textContent = nFilters ? String(nFilters) : "";
   $("reset-filters").disabled = !nFilters;
@@ -345,21 +372,54 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
   const params = {...state.patientPage};
   if (!params.filter) delete params.filter;
   if (!params.station) delete params.station;
+  list.setAttribute("aria-busy", "true");
+  const previous = !more && list.querySelector(".patient");
+  notice.textContent = previous ? "検索中…　前の一覧を表示しています。" : "";
+  if (!more && !previous) {
+    list.replaceChildren(el("p", "患者一覧を読み込んでいます。", "empty"));
+    $("patient-count").textContent = "";
+  }
+  next.textContent = more ? "読み込み中…" : "患者をさらに表示";
+  next.disabled = more;
+  const top = list.scrollTop;
+  const follow = () => Math.abs(list.scrollTop - top) < 2 && !readerMoved(next);
+  let rows;
   try {
-    const data = await api("patients", scopeParams(params));
+    const page = await api("patients", scopeParams(params));
     if (!current()) return;
-    state.patientListError = "";
-    const rows = data.items.filter(row => scopeAllowsProject(row.project_id));
+    if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
+    rows = page.items.filter(row => scopeAllowsProject(row.project_id));
+    state.patientListError = null;
     state.patients = more ? state.patients.concat(rows) : rows;
-    state.patientPage.cursor = data.next_cursor;
+    state.patientPage.cursor = page.next_cursor;
   } catch (error) {
     if (!current()) return;
-    if (more) {fail(error); return;}
+    if (more) {
+      next.disabled = false;
+      next.textContent = "取得失敗　もう一度読み込む";
+      notice.textContent = error.message || "一覧の続きを取得できませんでした。";
+      if (follow()) next.focus();
+      return;
+    }
+    // Retry the original navigation. In particular, an invalid link must
+    // never open an unrelated patient just because the list is available.
     state.patients = [];
-    state.patientListError = "患者一覧を取得できませんでした。" + (error.message || "");
-    // A failed page does not say whether a particular linked record is available.
+    state.patientListError = {error, retry: () => {
+      $("patient-search").focus();
+      return loadPatients(false, {project, autoSelect});
+    }};
+  } finally {
+    if (current()) {
+      list.removeAttribute("aria-busy");
+      if (!more) notice.textContent = "";
+    }
   }
-  if (!state.project && !more && project != null) {
+  if (more) {
+    next.textContent = "患者をさらに表示";
+    next.disabled = false;
+    return patientList(rows, follow());
+  }
+  if (!state.project && project != null) {
     try {
       const patient = await rememberedPatient(project, () => current() && !state.project);
       if (!current() || state.project) return;
@@ -370,10 +430,11 @@ async function loadPatients(more = false, {project = null, autoSelect = true} = 
       patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
       fail(error);
     }
-  } else if (!state.project && !more && autoSelect) {
+  } else if (!state.project && autoSelect) {
     if (state.patients.length) return selectPatient(state.patients[0]);
     const filtered = params.q || params.filter || params.station;
-    patientUnavailable("患者タイムライン", state.patientListError || (filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。"));
+    const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
+    patientUnavailable("患者タイムライン", issue || (filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。"));
   }
   patientList();
 }
@@ -898,17 +959,20 @@ function focusPostStart(article) {
   if (article === $("timeline").lastElementChild) showLatestPost();
   else article.scrollIntoView({block: "start", inline: "nearest"});
 }
+// Browsers may blur a disabled button, or leave the document body focused on a tap.
+function readerMoved(button) {
+  return (document.activeElement !== button && document.activeElement !== document.body) ||
+    globalThis.getSelection?.()?.isCollapsed === false;
+}
 // Measure twice. Remember where the request started, then anchor the reader
-// just before prepending a page or displaying an error. A disabled button can
-// lose focus to the body, including after a keyboard activation.
+// just before prepending a page or displaying an error.
 function trackEarlierPage(panel, button, first) {
   const start = panel.scrollTop;
   return () => {
     const top = panel.scrollTop, active = document.activeElement;
     const scrolled = Math.abs(top - start) >= 2;
-    const moved = active !== button && active !== document.body;
-    if (!scrolled && !moved && globalThis.getSelection?.()?.isCollapsed !== false) return null;
-    const anchor = !scrolled && moved ? active : first;
+    if (!scrolled && !readerMoved(button)) return null;
+    const anchor = !scrolled && active !== document.body && active !== button ? active : first;
     const before = anchor?.getBoundingClientRect?.().top;
     return () => {
       // Scrolling up goes back to the parent post, above the insertion point.

@@ -110,7 +110,7 @@
       <div id="hc-patient-view" class="hc-patient-view" role="group" aria-label="患者の表示" hidden></div>
       <form id="patient-form" role="search" aria-label="患者を探す">
         <label class="sr-only" for="patient-search">患者名・IDで検索</label>
-        <input id="patient-search" type="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off">
+        <input id="patient-search" type="search" enterkeyhint="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off">
         <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
       </form>
       <details id="patient-filters" class="patient-filters">
@@ -154,7 +154,7 @@
       <button id="toggle-search" class="text-button" type="button" aria-expanded="false" aria-controls="message-form"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span></button>
       <form id="message-form" role="search" aria-label="選んだ患者の投稿を検索">
         <label class="sr-only" for="message-search">この患者の本文・添付の文字・投稿者名を検索</label>
-        <input id="message-search" type="search" placeholder="投稿を検索" title="本文・添付の文字・投稿者名で検索" maxlength="500" autocomplete="off">
+        <input id="message-search" type="search" enterkeyhint="search" placeholder="投稿を検索" title="本文・添付の文字・投稿者名で検索" maxlength="500" autocomplete="off">
         <button class="button" type="submit" aria-label="検索"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span></button>
         <button id="clear-search" class="text-button" type="button" hidden>解除</button>
       </form>

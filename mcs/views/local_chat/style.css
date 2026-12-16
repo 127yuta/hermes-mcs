@@ -304,6 +304,11 @@ body:not([data-list-kind="mcs"]) .patient-filters { display: none; }
 #filter-state:not(:empty) { background: var(--accent); color: white; padding: 0 6px; border-radius: 5px; }
 .filter-fields { display: grid; gap: 6px; padding: 6px 0; }
 .filter-fields label { display: grid; gap: 6px; align-items: center; grid-template-columns: 6.2em minmax(0, 1fr); font-size: var(--fs-xs); }
+body[data-list-kind="mcs"] .sidebar .directory-count:not(:empty) {
+  display: block; margin: 0; text-align: left; font-size: var(--fs-sm); overflow-wrap: anywhere;
+}
+/* Keep a paging error beside its retry button even when the drawer itself scrolls. */
+.sidebar .directory-count:has(~ .sidebar-more:not([hidden])) { order: 1; color: var(--danger); }
 #patients { flex: 1 0 9rem; overflow-y: auto; margin: 0 -8px; padding: 4px 8px; border-top: 1px solid var(--line); }
 .patient { display: flex; align-items: start; width: 100%; gap: 8px; padding: 9px 10px; margin: 3px 0; border: 1px solid transparent; border-radius: 9px; text-align: left; line-height: 1.5; }
 .patient:hover { background: var(--bg-hover); }
@@ -311,7 +316,7 @@ body:not([data-list-kind="mcs"]) .patient-filters { display: none; }
 .patient .patient-label { flex: 1; min-width: 0; font-weight: 650; }
 .patient small { margin-top: 3px; color: var(--muted); font-weight: 400; }
 .patient.selected small { color: #315d59; }
-.sidebar-more { width: 100%; min-height: 44px; padding: 8px; font-size: var(--fs-sm); color: var(--accent-ink); font-weight: 600; text-align: left; border-radius: var(--radius-sm); }
+.sidebar-more { order: 2; width: 100%; min-height: 44px; padding: 8px; font-size: var(--fs-sm); color: var(--accent-ink); font-weight: 600; text-align: left; border-radius: var(--radius-sm); }
 .sidebar-more:hover { background: var(--bg-hover); }
 
 /* Workspace: the name and ID always share a heading. */

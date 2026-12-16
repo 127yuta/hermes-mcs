@@ -460,12 +460,7 @@ function renderHcPatients(rows, unified, query) {
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const buttons = rows.map(row => patientChoice(row, unified));
   const empty = el("div", null, "empty");
-  const reset = el("button", "検索を解除", "text-button");
-  reset.type = "button";
-  reset.onclick = () => {
-    $("patient-search").value = ""; $("patient-search").focus();
-    return loadHcPatients();
-  };
+  const reset = clearPatientSearch(loadHcPatients);
   const show = which => {
     for (const filter of filters.querySelectorAll("button")) filter.setAttribute("aria-pressed", String(filter.dataset.link === which));
     pick.value = which;
