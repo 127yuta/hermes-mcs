@@ -360,3 +360,29 @@ def test_closed_backlog_window_keeps_the_no_new_post_sends_statement(monkeypatch
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
     setup_wizard.confirm_save(cfg, plugin_profile="named")
     assert "個別の投稿・添付OCR・意味解析の新規送信は行いません" in capsys.readouterr().out
+
+
+def test_expired_cloud_until_closes_every_backlog_window_in_the_save_preview(monkeypatch, capsys):
+    block = {"mode": "on", "project_ids": [1], "provider": "anthropic",
+             "until": "2020-01-01T00:00:00+09:00",
+             "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+             "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+    cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    output = capsys.readouterr().out
+    assert "保存済み投稿の再抽出（期限なし）" not in output
+    assert "意味解析の滞留分（期限なし）" not in output
+    assert "個別の投稿・添付OCR・意味解析の新規送信は行いません" in output
+
+
+def test_future_cloud_until_keeps_the_open_backlog_windows(monkeypatch, capsys):
+    block = {"mode": "on", "project_ids": [1], "provider": "anthropic",
+             "until": "2999-01-01T00:00:00+09:00",
+             "daily_cost_limit_usd": 30, "monthly_cost_limit_usd": 300,
+             "provider_budgets": {"anthropic": {"daily_cost_limit_usd": 15, "monthly_cost_limit_usd": 150}}}
+    cfg = {"notify_target": "slack:C123", "notify": {"interactive": "slack"}, "cloud_llm": block}
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save(cfg, plugin_profile="named", key_presence={"anthropic": True})
+    output = capsys.readouterr().out
+    assert "保存済み投稿の再抽出（期限なし）" in output and "意味解析の滞留分（期限なし）" in output

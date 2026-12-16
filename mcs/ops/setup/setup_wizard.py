@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
+import time
 
 from cli_args import print_guidance as _tell, terminal_text, terminal_value
 from mcs_config import positive_number_problem, transport_enabled
@@ -1122,14 +1123,17 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         _tell(f"  外部AI追加処理: {cloud['mode']} / {reason}。")
     # A window sends only while cloud sending is on with a key; judge=local keeps semantic work local.
     # Like the sending path, a route left out of routes or an empty project scope plans nothing.
+    # An expired cloud_llm.until stops every new send at runtime, so no window can be open.
+    cloud_expired = (cloud.get("until") is not None
+                     and time.time() >= cloud_policy.until_epoch(cloud["until"]))
     open_windows = [f"{label} {cloud[key]} まで" if key in cloud else f"{label}（期限なし）"
                     for label, key, route, window, kept_local in (
         ("保存済み投稿の再抽出", "reextract_backlog_until", "reextract",
          cloud_policy.reextract_backlog_window, False),
         ("意味解析の滞留分", "semantic_backlog_until", "semantic_backlog",
          cloud_policy.semantic_backlog_window, local_judge))
-                    if cloud["mode"] == "on" and cloud_key and not kept_local and window(cfg)
-                    and route in cloud["routes"] and cloud["project_ids"] != []]
+                    if cloud["mode"] == "on" and cloud_key and not cloud_expired and not kept_local
+                    and window(cfg) and route in cloud["routes"] and cloud["project_ids"] != []]
     if open_windows:
         _tell("  OpenAI・Anthropicへの個別の投稿・意味解析の送信期間: " + "、".join(open_windows)
               + "。送信条件と費用上限を満たす場合に限ります。添付OCRの新規送信は行いません。"
