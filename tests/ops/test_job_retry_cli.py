@@ -1,5 +1,7 @@
 """Synthetic diagnosis-bound retries use existing receipts and safety checks."""
 import json
+import sqlite3
+import sys
 import time
 import uuid
 
@@ -76,11 +78,7 @@ def test_retry_restore_hold_precedes_writer_under_the_lock(world, monkeypatch, w
 
     monkeypatch.setattr(notify_spool, "restore_writer_hold", locked_gate)
     monkeypatch.setattr(ledger_module, "Ledger", lambda *a, **k: pytest.fail("restore-held retry opened a writer"))
-    assert job_cli.main([
-        "retry", "--job-id", str(req["job_id"]), "--diagnosis-hash", req["diagnosis_hash"],
-        "--expected-payload-hash", req["expected_payload_hash"], "--remediation", req["remediation"],
-        "--additional-attempts", "1", "--confirm-human", "--reason", req["reason"],
-    ]) == 1
+    assert job_cli.main(_retry_args(req)) == 1
     assert observed == [True] and ledger.db.total_changes == before
 
 
@@ -135,6 +133,80 @@ def test_cli_failed_list_is_content_free_and_public_route_works(world, monkeypat
     assert report['jobs'][0]['reason_code'] == 'unknown'
 
 
+def _retry_args(req):
+    return ['retry', '--job-id', str(req['job_id']), '--diagnosis-hash', req['diagnosis_hash'],
+            '--expected-payload-hash', req['expected_payload_hash'], '--remediation', req['remediation'],
+            '--additional-attempts', '1', '--confirm-human', '--reason', req['reason']]
+
+
+@pytest.mark.parametrize("manual_limit, expected", [(None, "上限に達しています"), (7, "を省いてください")])
+def test_failed_job_hints_respect_the_stored_limit_without_changing_json(world, monkeypatch, capsys,
+                                                                        manual_limit, expected):
+    ledger, job, payload, cfg = world
+    if manual_limit:
+        ledger.db.execute("UPDATE fetch_jobs SET payload=? WHERE job_id=?",
+                          (json.dumps({**payload, 'manual_attempt_limit': manual_limit}), job))
+        ledger.db.commit()
+    args = ['failed', '--job-id', str(job)]
+    req = request(world)
+    assert job_cli.main(args) == 0
+    pipe = capsys.readouterr()
+    assert not pipe.err
+    monkeypatch.setattr(sys.stdout, 'isatty', lambda: True)
+    monkeypatch.setattr(sys.stderr, 'isatty', lambda: True)
+    assert job_cli.main(args) == 0
+    terminal = capsys.readouterr()
+    assert terminal.out == pipe.out
+    assert json.loads(pipe.out)['jobs'][0]['diagnosis_hash'] == req['diagnosis_hash']
+    assert expected in terminal.err.replace('\n', '') and '--additional-attempts' in terminal.err
+    assert 'synthetic-private' not in terminal.err
+    ledger.db.execute("UPDATE fetch_jobs SET state='pending' WHERE job_id=?", (job,))
+    ledger.db.commit()
+    assert job_cli.main(args) == 0
+    blocked = capsys.readouterr()
+    assert 'blockers' in blocked.err and '--additional-attempts' not in blocked.err
+
+
+@pytest.mark.parametrize("key, value", [("--diagnosis-hash", "synthetic-private"),
+                                        ("--expected-payload-hash", "synthetic-private"),
+                                        ("--command-id", ""), ("--job-id", "0")])
+def test_bad_fields_identify_the_option_before_reading(world, monkeypatch, capsys, key, value):
+    monkeypatch.setattr(cloud_cli, '_reader', lambda: pytest.fail('unexpected read'))
+    args = _retry_args(request(world)) + ['--command-id', str(uuid.uuid4())]
+    args[args.index(key) + 1] = value
+    assert job_cli.main(args) == 1
+    out = capsys.readouterr().out
+    assert key in out and 'synthetic' not in out and '--confirm-human' not in out
+
+
+def test_job_lost_reply_retains_id_and_replays_once(world, monkeypatch, capsys):
+    ledger, job, payload, cfg = world
+    args = _retry_args(request(world))
+    save = job_cli.locked_command.apply_locked
+    before_save = []
+
+    def interrupted(req, **kwargs):
+        before_save.append(capsys.readouterr().err)
+        assert save(req, **kwargs)['outcome'] == 'applied'
+        raise sqlite3.OperationalError('synthetic-private')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.stdout, 'isatty', lambda: True)
+        patch.setattr(sys.stderr, 'isatty', lambda: True)
+        patch.setattr(job_cli.locked_command, 'apply_locked', interrupted)
+        assert job_cli.main(args) == 1
+    output = capsys.readouterr()
+    command_id = ledger.db.execute("SELECT command_id FROM command_receipts").fetchone()[0]
+    assert len(before_save) == 1 and command_id in before_save[0]
+    assert command_id in output.out and '--command-id' in output.out
+    assert '新しいID' in output.out and '記録がない場合' in output.out.replace('\n', '')
+    assert 'synthetic' not in output.out + output.err
+    assert job_cli.main(args + ['--command-id', command_id]) == 0
+    assert json.loads(capsys.readouterr().out)['outcome'] == 'applied'
+    assert ledger.db.execute("SELECT count(*) FROM command_receipts").fetchone()[0] == 1
+    assert ledger.db.execute("SELECT state FROM fetch_jobs WHERE job_id=?", (job,)).fetchone()[0] == 'pending'
+
+
 def test_cli_retry_uses_writer_lock_and_identical_command_is_replayable(world, monkeypatch, capsys):
     import writer_lock
     ledger, job, payload, cfg = world
@@ -142,9 +214,7 @@ def test_cli_retry_uses_writer_lock_and_identical_command_is_replayable(world, m
     calls = []
     real = writer_lock.acquire_run_lock
     monkeypatch.setattr(writer_lock, 'acquire_run_lock', lambda path: calls.append(path) or real(path))
-    args = ['retry', '--job-id', str(job), '--diagnosis-hash', req['diagnosis_hash'],
-            '--expected-payload-hash', req['expected_payload_hash'], '--remediation', req['remediation'],
-            '--additional-attempts', '1', '--confirm-human', '--reason', req['reason'], '--command-id', req['command_id']]
+    args = _retry_args(req) + ['--command-id', req['command_id']]
     assert job_cli.main(args) == 0
     first = json.loads(capsys.readouterr().out)
     assert job_cli.main(args) == 0
@@ -192,9 +262,7 @@ def test_config_becomes_unreadable_under_writer_lock_changes_nothing(world, monk
     configs = iter([cfg, None])
     monkeypatch.setattr(mcs_util, 'load_config_checked', lambda: next(configs))
     before = ledger.db.total_changes
-    args = ['retry', '--job-id', str(job), '--diagnosis-hash', req['diagnosis_hash'],
-            '--expected-payload-hash', req['expected_payload_hash'], '--remediation', req['remediation'],
-            '--additional-attempts', '1', '--confirm-human', '--reason', req['reason'], '--command-id', req['command_id']]
+    args = _retry_args(req) + ['--command-id', req['command_id']]
     assert job_cli.main(args) == 1
     assert ledger.db.total_changes == before
     assert ledger.db.execute('SELECT count(*) FROM command_receipts').fetchone()[0] == 0

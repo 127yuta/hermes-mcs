@@ -240,6 +240,12 @@ def _unsettled_cloud(db, row):
 
 def diagnose_job(db, cfg, job_id, now=None):
     """Describe a job without changing it or exposing its payload or source text."""
+    report, _ = diagnose_retry(db, cfg, job_id, now)
+    return report
+
+
+def diagnose_retry(db, cfg, job_id, now=None):
+    """Return the existing report and whether retry needs a budget extension, in one read."""
     _snapshot(db)
     if not positive(job_id):
         raise ValueError("job_id_invalid")
@@ -262,6 +268,7 @@ def _diagnose(db, cfg, job_id, now, metrics):
         blockers.append("invalid_attempts")
     digest = None
     payload = None
+    retry_problem = None
     if row["kind"] == "semantic" and positive(row["project_id"]):
         source, error = retry_job_row(db, row["project_id"], job_id)
         if not error:
@@ -348,7 +355,9 @@ def _diagnose(db, cfg, job_id, now, metrics):
               "remediation_code": remedy["code"], "blockers": blockers, "warnings": warnings,
               "expected_payload_hash": digest}
     result["diagnosis_hash"] = payload_hash({**result, "scope": scope, "evidence_id": evidence_id, "source_witness": source_witness})
-    return result
+    # Input and attempt count already bind the ceiling. Keep the report,
+    # diagnosis hash and machine-readable CLI output stable.
+    return result, retry_problem == "attempt_limit"
 
 
 def list_failed(db, cfg, limit=50, now=None):
@@ -359,5 +368,5 @@ def list_failed(db, cfg, limit=50, now=None):
     ids = [row[0] for row in db.execute("SELECT job_id FROM main.fetch_jobs WHERE state='failed' "
                                          "ORDER BY job_id DESC LIMIT ?", (limit + 1,))]
     metrics = _metrics(db, ids[:limit], stop_when_bound=True) if ids else []
-    return {"jobs": [_diagnose(db, cfg, job_id, now, metrics) for job_id in ids[:limit]],
+    return {"jobs": [_diagnose(db, cfg, job_id, now, metrics)[0] for job_id in ids[:limit]],
             "truncated": len(ids) > limit}
