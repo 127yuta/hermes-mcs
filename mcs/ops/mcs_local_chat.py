@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCS 訪問薬剤管理で指定した患者の投稿を閲覧し、台帳を指定した場合は訪問記録を読み書きする。"""
+"""ケアボードで指定した患者の投稿を閲覧し、台帳を指定した場合は訪問記録を読み書きする。"""
 import base64
 from contextlib import contextmanager
 import hashlib
@@ -50,7 +50,7 @@ MAX_BODY = 64 * 1024
 IDENTITY = "Tailscale-User-Login"
 SERVE_PROBE_PATH = "mcs-setup-probe"
 RESIDENT_SOCKET_NAME = "local-chat.sock"
-UNREGISTERED = "職員認証が必要です。固定URLから画面を開き、登録コードを入力してください。".encode()
+UNREGISTERED = "職員認証が必要です。固定URLからケアボードを開き、登録コードを入力してください。".encode()
 DEVICE_REFUSED = "この端末からは開けません。事業所のTailscaleに接続し、管理者に端末の承認を確認してください。".encode()
 # Credential exchange and session status only. Passkeys require a separately verified direct TLS peer.
 UNAUTHENTICATED_ROUTES = frozenset({"enroll", "api/hc/enroll", "api/session"})
@@ -749,7 +749,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 raise ValueError("bad_scope")
             if actor_values and actor_values[0] and str(actor) != actor_values[0]:
                 raise ValueError("bad_scope")
-        # ``actor`` is meaningless for home/facility/unit scopes. ローカル画面が選択中の
+        # ``actor`` is meaningless for home/facility/unit scopes. ケアボードが選択中の
         # 操作者IDを添えても、担当者に関係しない範囲の読み取りを拒否しない。
         projects, patients = None, None
         db = homecare_store.connect_readonly(self.server.homecare)
@@ -955,9 +955,9 @@ def main(argv=None):
     parser.add_argument("--access-log-dir", type=Path,
                         help="患者ごとの閲覧者を記録する事業所のデータフォルダ。配下の access_log/ を mcs_compliance.py で確認できます")
     parser.add_argument("--cmd-int", type=Path,
-                        help="常駐画面のスタンプ操作を受け付けるフォルダ（data/cmd_int）を明示します")
+                        help="ケアボードのスタンプ操作を受け付けるフォルダ（data/cmd_int）を明示します")
     parser.add_argument("--command-inbox", type=Path,
-                        help="常駐画面からの依頼を受け付けるフォルダ（data/cmd）を明示します")
+                        help="ケアボードからの依頼を受け付けるフォルダ（data/cmd）を明示します")
     parser.add_argument("--live-ledger", type=Path,
                         help="依頼の処理結果を確認する原本の ledger.db を明示します。読み取り専用です")
     args = parser.parse_args(argv)
@@ -967,7 +967,7 @@ def main(argv=None):
     viewer_login = None
     if args.my_devices:
         if not args.read_only and not https_identity:
-            parser.guidance_error("--my-devices には --read-only が必要です。Tailscale専用HTTPSの常駐画面は例外です。")
+            parser.guidance_error("--my-devices には --read-only が必要です。Tailscale専用HTTPSのケアボードは例外です。")
         from remote_access_setup import device_login
         viewer_login = device_login(args.tailnet_host)
         if viewer_login is None:
@@ -1006,7 +1006,7 @@ def main(argv=None):
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger,
                             read_only=args.read_only, viewer_login=viewer_login, https_identity=https_identity)
     except ValueError:
-        parser.exit(2, "常駐画面を起動できません。ソケットの場所とアクセス権、接続設定を確認してください。\n")
+        parser.exit(2, "ケアボードを起動できません。ソケットの場所とアクセス権、接続設定を確認してください。\n")
     except (OSError, sqlite3.Error, RuntimeError):
         parser.exit(2, "訪問台帳を開けないため、サーバーは起動していません。\n")
     with server:

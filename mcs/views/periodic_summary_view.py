@@ -1,4 +1,4 @@
-"""ローカル画面「まとめ配信」に、保存したまとめの記録を新しい順に、閲覧範囲の患者だけで返す。"""
+"""ケアボード「まとめ配信」に、保存したまとめの記録を新しい順に、閲覧範囲の患者だけで返す。"""
 from mcs_queries import loads_dict
 from notify_card_identity import project_display_name
 from notify_periodic_summary import KIND, SECTIONS, brief_rows

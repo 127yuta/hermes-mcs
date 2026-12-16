@@ -1,4 +1,4 @@
-"""常駐画面の静的ファイルを認証後に少ない接続で配信する。"""
+"""ケアボードの静的ファイルを認証後に少ない接続で配信する。"""
 from functools import cache
 import gzip
 from pathlib import Path

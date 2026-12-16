@@ -10,7 +10,7 @@ import config_edit
 import install_options_contract
 import mcs_util
 from cli_args import JapaneseArgumentParser, print_guidance as _tell, terminal_value
-from mcs_config import remote_access, validate_config
+from mcs_config import remote_access, remote_access_stopped, validate_config
 
 CARD_CHOICES = ("off", "slack", "discord", "lineworks")
 _MORNING_OPTIONS = {
@@ -139,7 +139,8 @@ def morning_delivery(cfg) -> str:
     """The chat form the next morning delivery takes, in one short operator-facing phrase."""
     import notify_digest
     import summary_schedule
-    digest_on = notify_digest.settings(cfg) is not None
+    from chat_destination import patient_delivery_off
+    digest_on = notify_digest.settings(cfg) is not None and not patient_delivery_off(cfg)
     summary = summary_schedule.settings(cfg)
     brief = bool(summary and summary.get("morning_brief") is True and summary_schedule.target(cfg) is not None)
     if brief and digest_on:
@@ -295,18 +296,23 @@ def _screen_mode(remote):
 def _print_screen(cfg, local):
     """Describe the saved policy. Only the remote command actually probes the workspace."""
     remote = remote_access(cfg)
-    _tell("ローカル常駐画面")
+    _tell("ケアボード")
     if remote:
         method = "Tailscale専用IPのHTTPS" if remote.get("https_identity") else "Tailscale Serve"
         _tell(f"  利用設定: {_screen_mode(remote)}")
         _tell(f"  接続方法: {method}")
-        _tell("  固定URLの確認: mcs setup remote --url")
-    elif cfg.get("remote_access"):
+        _tell("  固定URLの確認\n    mcs setup remote --url")
+    elif remote_access_stopped(cfg):
+        _tell("  利用設定: 停止済み")
+        _tell("  固定URLの再開（Tailscale専用HTTPS）\n    mcs setup accounts --local-staff")
+    elif "remote_access" in cfg:
         _tell("  設定を読み取れません。mcs settings doctor で内容を確認してください。")
     else:
         _tell("  利用設定: なし")
     selected = local["tailscale_capability"] == "selected"
     _tell(f"  導入時のTailscaleの選択: {'あり' if selected else 'なし'}")
+    if selected and "remote_access" not in cfg:
+        _tell("  固定URLとテナント管理者の初回設定\n    mcs setup accounts")
 
 
 def _print_list(cfg, as_json):
@@ -324,10 +330,11 @@ def _print_list(cfg, as_json):
     system_target = notify_sender.target(cfg, "run_failed")
     _tell("通知")
     _tell(f"  カード通知: {terminal_value(ntf['card'])}")
-    _tell(f"  患者通知の送信先: {terminal_value(ntf['patient_target'] or 'なし')}")
+    _tell(f"  患者通知の送信先: {terminal_value(notify_sender.target(cfg, 'new_messages') or 'なし')}")
     _tell(f"  運用通知の送信先: {terminal_value(system_target or 'なし')}")
-    _tell("  通知プレビュー: " + choice_label("notify.preview_privacy", preview_privacy(cfg)))
-    _tell("  カードの本文は変わりません。")
+    if ntf["card"] != "off":
+        _tell("  通知プレビュー: " + choice_label("notify.preview_privacy", preview_privacy(cfg)))
+        _tell("  カードの本文は変わりません。")
     scopes = [name for name, status in ntf["scopes"].items() if status == "configured"]
     _tell("  接続設定があるサービス: " + ("・".join(scopes) or "なし"))
     _tell(f"  朝の配信: {current['morning_delivery']}")
@@ -558,18 +565,18 @@ def _capability_notes(cfg, changes):
 
 def _screen_note(cfg, changes, enable):
     if not enable:
-        return "このMacの常駐画面を停止すると、登録済みの全端末で固定URLが使えなくなります。"
+        return "このMacのケアボードを停止すると、登録済みの全端末で固定URLが使えなくなります。"
     import settings_ops
     # Publication runs after the approved settings are saved. Reflect a viewer
     # change from the same command using the ledger's ordering and deletion rules.
     try:
         trial = settings_ops.edit_copy(cfg, changes)
     except (TypeError, ValueError, RecursionError):
-        return "常駐画面の利用範囲を確認できません。設定内容を確認してください。"
+        return "ケアボードの利用範囲を確認できません。設定内容を確認してください。"
     remote = remote_access(trial)
     if trial.get("remote_access") and not remote:
-        return "常駐画面の設定に誤りがあります。利用範囲を確認できません。"
-    return f"常駐画面を有効にする設定: {_screen_mode(remote or {})}。固定URLの確認だけなら mcs setup remote --url を使います。"
+        return "ケアボードの設定に誤りがあります。利用範囲を確認できません。"
+    return f"ケアボードを有効にする設定: {_screen_mode(remote or {})}。固定URLの確認だけなら mcs setup remote --url を使います。"
 
 
 def _settings_snapshot():
@@ -818,7 +825,7 @@ def apply_settings(args):
         import mcs_setup
         rc = mcs_setup.main(["remote"] + (["--off"] if not local_screen else []))
         if rc:
-            _tell("ローカル常駐画面の切替は完了していません。表示された対処を確認してください。")
+            _tell("ケアボードの切替は完了していません。表示された対処を確認してください。")
             return rc
     if effect_changes:
         rc = sync_services()
@@ -854,7 +861,7 @@ def doctor(args):
     if card == "lineworks" and not current["credentials_present"]["lineworks"]:
         warnings.append("lineworks: 認証情報ファイルを確認できません。adapter initが必要な場合があります")
     if current["local_screen"]["enabled"] and current["local_screen"]["tailscale_capability"] != "selected":
-        problems.append("local_screen: 常駐画面の設定がありますが、導入時にTailscaleが選択されていません。mcs setup remote --url で接続先を確認してください")
+        problems.append("local_screen: ケアボードの設定がありますが、導入時にTailscaleが選択されていません。mcs setup remote --url で接続先を確認してください")
     if current["ocr"]["enabled"] and current["ocr"]["engine_capability"] != "selected":
         warnings.append("ocr: OCRが有効ですが、導入時にYomitokuが選択されていません")
     report = {"ok": not problems, "problems": problems, "warnings": warnings,
@@ -882,7 +889,7 @@ def edit(args):
 
 
 def _add_change_args(p):
-    notice = p.add_argument_group("通知と常駐画面")
+    notice = p.add_argument_group("通知とケアボード")
     notice.add_argument("--notify-card", choices=CARD_CHOICES, help="操作ボタン付きのカードを送るサービス")
     target = "slack:ID、discord:ID、lineworks:ID、local、off、none（設定を削除）"
     notice.add_argument("--notify-text", metavar="TARGET", help="患者通知の送信先。" + target)
@@ -892,7 +899,7 @@ def _add_change_args(p):
                              "minimal は患者名と本文を省略。カード本文は変わりません")
     notice.add_argument("--card-thread", choices=("on", "off"), help="詳細のスレッド表示を設定。Slackの投稿への返信は常にスレッドに表示")
     notice.add_argument("--local-screen", choices=("on", "off"),
-                        help="常駐画面を有効化または停止。初回の on は職員の権限に応じて編集可能。"
+                        help="ケアボードを有効化または停止。初回の on は職員の権限に応じて編集可能。"
                              "固定URLの確認だけなら mcs setup remote --url")
     from setup_wizard import FEATURES
     daily = p.add_argument_group("朝の配信")

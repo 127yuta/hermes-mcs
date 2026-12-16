@@ -71,7 +71,7 @@ async function api(kind, values = {}, {signal} = {}) {
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
   try {reply = await workspaceFetch(`api/${kind}?${params}`, {signal});}
-  catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
+  catch {throw new Error("ケアボードに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。"), {code: data.error});

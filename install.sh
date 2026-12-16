@@ -9,20 +9,19 @@
 #   通常のユーザーで実行します。sudo は使いません。
 #
 # 接続方法を選ぶ
-#   --mode standalone   MCS 単独で使う（新規導入の推奨）。
-#                       専用の Python 環境と公式接続 SDK を導入します。
+#   --mode standalone   ケアボードを使う（新規導入の標準）。
+#                       専用の Python 環境を用意。外部チャットへの通知は任意です。
 #   --mode hermes       Hermes を通じて接続します。
 #   省略時は既存の設定を優先します。HERMES_HOME は Hermes の保存先です。
 #   保存先の指定は Hermes 接続時のみ可能です（省略時 ~/.hermes）。
 #
 # このMacで使う機能
-#   --with-tailscale    他のMacやスマホから画面を開くために Tailscale を導入。
-#                       サインイン後に mcs setup remote --help で方式を確認。
-#                       職員の登録は mcs setup accounts --local-staff へ。
+#   --with-tailscale    Tailscale を導入（Mac の新規単独導入では標準）。
+#                       mcs setup で接続範囲を確認し、固定URLとテナント管理者を設定。
 #   --with-yomitoku     非商用OCR専用の Python 3.13 環境とモデルを導入。
 #                       利用開始には attachment_ocr の設定が必要です。
 #   --without-tailscale / --without-yomitoku
-#                       次回の導入に引き継ぎません。ソフトは残ります。
+#                       今回は導入せず、次回にも引き継ぎません。導入済みのソフトは残ります。
 #                       遠隔接続の停止は mcs setup remote --off です。
 #
 # MCS の導入に必要なソフトを、次の6段階で準備します。
@@ -208,7 +207,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="32c1eb46ecbed216c5c87133e5f2fdb621a7fb8a0f52d162dc0ec0f9599c2024"
+INSTALL_RUNTIME_SHA256="278b451e3e2a28ee82170c3f0495889b427520b3805b6f3f771f75a735264a92"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -662,6 +661,7 @@ if [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$ARG_HOME" ]; then RUNTIME_MODE=hermes
 CONFIG_ABSENT=0
 CONFIG_EMPTY=0
 CONFIG_CONFIGURED=0
+CONFIG_OPTIONS_SAVED=0
 RESUME_UNCONFIGURED=0
 CONFIG_BASE=""
 if [ -e "$MCS_ROOT/config.json" ] || [ -L "$MCS_ROOT/config.json" ]; then
@@ -721,6 +721,8 @@ try:
     configured = all(isinstance(cfg.get(k), str) and bool(cfg[k].strip())
                      for k in ("mcs_login_id", "notify_target"))
     state = "empty" if not cfg else ("configured" if configured else "existing")
+    if state == "existing" and "install_args" in cfg:
+        state = "options-saved"
     print(mode + ":" + state + ":" + token)
 except (OSError, ValueError, AttributeError, TypeError, RecursionError):
     raise SystemExit(1) from None
@@ -733,6 +735,7 @@ PYMODE
     case "${MODE_DETAIL%%:*}" in
         empty) CONFIG_EMPTY=1 ;;
         configured) CONFIG_CONFIGURED=1 ;;
+        options-saved) CONFIG_OPTIONS_SAVED=1 ;;
     esac
     case "$RUNTIME_MODE" in hermes|standalone) ;; *) die "接続方法を読み取れません。--mode hermes または --mode standalone を指定してください" ;; esac
 else
@@ -756,12 +759,16 @@ if [ "$MODE" = install ] && [ "$CONFIG_ABSENT" -eq 0 ] \
     esac
 fi
 # Only a fresh install without saved authority may acquire a new default.
-if [ "$RUNTIME_EXPLICIT" -eq 0 ] && { { [ "$CONFIG_ABSENT" -eq 1 ] \
+_fresh_install=0
+if { { [ "$CONFIG_ABSENT" -eq 1 ] \
         && { { [ ! -e "$MCS_ROOT/data" ] && [ ! -L "$MCS_ROOT/data" ]; } || _data_is_fresh_hold; }; } || { [ "$CONFIG_EMPTY" -eq 1 ] \
         && [ ! -e "$MCS_ROOT/data/.provider-settings-authority.json" ] \
         && [ ! -L "$MCS_ROOT/data/.provider-settings-authority.json" ] \
         && [ ! -e "$MCS_ROOT/data/install_options.json" ] \
         && [ ! -L "$MCS_ROOT/data/install_options.json" ]; }; }; then
+    _fresh_install=1
+fi
+if [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ "$_fresh_install" -eq 1 ]; then
     if [ -z "$ARG_HOME" ]; then
         RUNTIME_MODE=standalone
         RUNTIME_EXPLICIT=1
@@ -774,10 +781,10 @@ fi
 if [ "$MODE" = install ] && [ -t 0 ] && [ -t 1 ] && [ -z "$ARG_HOME" ] \
         && { [ "$_choose_runtime" -eq 1 ] || { [ "$RUNTIME_EXPLICIT" -eq 0 ] && [ -n "$_bootstrap_runtime_token" ]; }; }; then
     printf '%s\n' "MCS の導入を始めます。番号を入力して Enter キーで進みます。" \
-        "Slack / Discord との連携方式を選んでください。" \
+        "患者の記録はケアボードで確認できます。使う実行環境を選んでください。" \
         "  1) MCS 単独で使う（推奨。Hermes Agent の導入は不要です）" \
         "  2) Hermes Agent と連携する" \
-        "LINE WORKS を使う場合も、通知先は後の初期設定で選べます。"
+        "Slack・Discord・LINE WORKSへの通知は、必要な場合だけ初期設定で追加できます。"
     choose '選択 [1・推奨 / 2 / 0・中止]: '
     case "$_answer" in
         1) RUNTIME_MODE=standalone ;;
@@ -1084,6 +1091,13 @@ SETUP="$REPO/mcs/ops/mcs_setup.py"
 # shellcheck disable=SC2016  # printed for the user, never run here
 BREW_INSTALL='/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
 OS="$(uname -s)"
+# Only a new standalone Mac (or its verified, uncommitted bootstrap) acquires this default.
+# Existing installations and release replays retain their own choice, including an opt-out.
+if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] && [ "$WITHOUT_TAILSCALE" -eq 0 ] \
+        && [ -z "${MCS_UPDATE_REINSTALL:-}" ] \
+        && { [ "$_fresh_install" -eq 1 ] || { [ -n "$_bootstrap_runtime_token" ] && [ "$CONFIG_OPTIONS_SAVED" -eq 0 ]; }; }; then
+    WITH_TAILSCALE=1
+fi
 IS_ROOT=0; [ "$(id -u)" -ne 0 ] || IS_ROOT=1
 
 # Quote data for the generated shell shim and XML/sed replacements.
@@ -1642,7 +1656,8 @@ dry_run_plan() {
         plan_line "追加OCR" "$MCS_ROOT/ocr-venv に Python 3.13・Yomitoku ${_yomitoku_ver:-未検出}・CPUモデルを導入（非商用向け、利用開始は別途設定）"
     fi
     if [ "$WITH_TAILSCALE" -eq 1 ]; then
-        plan_line "遠隔接続" "Tailscale アプリを導入（brew --cask tailscale-app。導入済みなら維持）。サインイン後に mcs setup remote で tailnet への公開と常駐を設定"
+        plan_line "ケアボード" "Tailscaleを準備。初期設定で同意した後に、組織のTailscale内だけの固定URLとテナント管理者の職員認証を設定します"
+        plan_line "" "新規の専用HTTPSでは証明書台帳に端末名とtailnetのDNS名が公開されます。Tailscaleの導入を省く場合は --without-tailscale"
     fi
     plan_line "省略項目の保存" "$MCS_ROOT/config.json （更新計画の install_args に表示。旧記録は保持）"
 }

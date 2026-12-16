@@ -18,8 +18,25 @@ def _fresh_config(runtime, *, saved=True):
         },
     }
     if saved:
-        config['install_args'] = SAVED_FLAGS
+        config['install_args'] = SAVED_FLAGS + (['--with-tailscale'] if runtime == 'standalone' else [])
     return config
+
+
+@pytest.mark.parametrize("decline", [True, False])
+def test_new_standalone_prepares_tailnet_without_publishing_or_changing_the_saved_choice(tmp_path, decline):
+    home, _, stub, env = _world(tmp_path, tailscale=False)
+    _real_config_writer(env)
+    for attempt in range(2):
+        extra = ["--without-tailscale"] if decline and not attempt else []
+        result = _run(env, None, "--no-llm", "--no-plugin", "--no-recovery", "--no-services", *extra)
+        assert result.returncode == 0, result.stdout + result.stderr
+        cfg = json.loads((home / ".mcs/config.json").read_text())
+        assert cfg["runtime_mode"] == "standalone"
+        assert ("--with-tailscale" in cfg["install_args"]) is not decline
+        assert ("brew install --cask tailscale-app" in _calls(stub)) is not decline
+        assert "remote_access" not in cfg
+        assert not any(c.startswith("tailscale ") or "mcs_setup.py slack-channels" in c for c in _calls(stub))
+        assert ("setup accounts" in result.stdout) is not decline
 
 
 @pytest.mark.parametrize('no_services', [True, False])
@@ -62,8 +79,9 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
             process.wait()
         os.close(master)
     calls = _calls(stub)
-    for action in ('init', 'services', 'slack-channels'):
+    for action in ('init', 'services'):
         assert sum(f'mcs_setup.py {action}' in call for call in calls) == int(not no_services), calls
+    assert not any('mcs_setup.py slack-channels' in call for call in calls)
     assert not any('gateway' in call or 'conversations.' in call for call in calls)
     if no_services:
         assert '初期設定を始める'.encode() not in output

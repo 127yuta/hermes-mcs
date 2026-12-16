@@ -96,8 +96,8 @@ def _begin(db, handler, policy, body, cookie):
         select = {"residentKey": "required", "requireResidentKey": True, "userVerification": "required"}
         if policy.shared:
             select["authenticatorAttachment"] = "cross-platform"
-        label = f"MCS 職員 {staff_id}"
-        opts.update(rp={"id": rp, "name": "Hermes MCS"}, user={"id": handle, "name": label, "displayName": label},
+        label = f"ケアボード 職員 {staff_id}"
+        opts.update(rp={"id": rp, "name": "ケアボード"}, user={"id": handle, "name": label, "displayName": label},
                     pubKeyCredParams=[{"type": "public-key", "alg": -7}],
                     excludeCredentials=keys.exclusions(db, staff_id, rp),
                     authenticatorSelection=select, attestation="none")

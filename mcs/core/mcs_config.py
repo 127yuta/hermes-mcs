@@ -152,6 +152,11 @@ def remote_access(cfg):
     return value if isinstance(value, dict) and value and remote_access_problem(value) is None else None
 
 
+def remote_access_stopped(cfg) -> bool:
+    """Stopping the workspace saves an empty block. A first installation has no block yet."""
+    return isinstance(cfg, dict) and cfg.get("remote_access") == {}
+
+
 def remote_access_problem(v):
     """An empty object disables the resident workspace. Only a pinned personal viewer may use direct TLS."""
     if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings", "viewer", "https_identity"}:

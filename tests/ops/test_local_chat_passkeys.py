@@ -190,6 +190,8 @@ class PasskeyTests(unittest.TestCase):
         self.assertEqual(begin["authenticatorSelection"]["userVerification"], "required")
         self.assertEqual(begin["authenticatorSelection"]["residentKey"], "required")
         self.assertEqual(begin["rp"]["id"], RP)
+        self.assertEqual(begin["rp"]["name"], "ケアボード")
+        self.assertRegex(begin["user"]["displayName"], r"^ケアボード 職員 [1-9][0-9]*$")
         answer = browser.request(FINISH, {"credential": key.respond(begin)}, csrf=csrf)
         self.assertEqual(answer, {"ok": True, "registered": True})
         return key

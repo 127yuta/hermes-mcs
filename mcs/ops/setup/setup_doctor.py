@@ -533,10 +533,17 @@ def _show_environment(report):
 
 def _show_report(report, cfg, *, home, probes, config_ok):
     from operational_status import status_lines
+    import account_setup
+    import setup_wizard
 
     _tell(f"動作診断: 実行方法={_LABELS[report['mode']]}、Python={report['python']}、SQLite={report['sqlite']}")
     _show_priorities(report["checks"], report["card_worker"], probes=probes, config_ok=config_ok)
+    if config_ok and account_setup.direct_setup(cfg):
+        warning = account_setup.setup_warning(cfg, home)
+        _tell("ケアボード: " + (warning or "管理者は登録済みです。固定URLの接続確認は mcs setup remote --url"))
     _tell("\n通知と収集")
+    if config_ok and setup_wizard.workspace_only(cfg):
+        _tell("  外部チャットへの通知はオフです。ケアボードで新着を確認してください。")
     _show_delivery(report["card_worker"], cfg if config_ok else None)
     for line in status_lines(report["operations"]):
         _tell(line)

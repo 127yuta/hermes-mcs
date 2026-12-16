@@ -6,14 +6,13 @@
 
 ## 初めて導入する場合
 
-新規導入の推奨・既定はmacOS・Apple silicon・Slackのstandaloneです。既存のHermes設定は維持します。
+新規のMacでは、MCS単独でケアボードを使う構成が標準です。Apple siliconを推奨します。事業所のTailscale内で固定URLを開き、職員がパスキーでログインします。既存のHermes設定は維持します。
 [能力・有効条件と受入の状況](INSTALLATION.md#capabilities-acceptance)は導入ガイドの単一表を参照してください。
 
 [はじめての導入ガイド](EASY_SETUP.md)でMacの準備とリポジトリの取得を済ませ、
 `sh scripts/mcs install --mode standalone`でMCS単独の方式を指定します。方式の選択画面を使う場合は`--mode standalone`を省き、`1)`の推奨を選びます。
 Hermes Agentと連携する導入は`2)`です。独立実行ではHermesを導入せず、
-MCS専用の実行環境がSlack・Discordの接続と定期処理を担当します。
-LINE WORKSの通知先は、どちらの方式でも後の初期設定で選びます。
+MCS専用の実行環境が定期処理を担当します。Slack・Discord・LINE WORKSへの通知は任意です。通知先と接続情報を設定するまで外部チャットへの通知は始まりません。
 
 [共通CLI](../../mcs/ops/mcs_cli.py)から導入する場合は、取得したリポジトリのルートで
 `sh scripts/mcs install --mode standalone`を使えます。
@@ -41,7 +40,9 @@ sh scripts/mcs install --mode standalone --preflight
 sh scripts/mcs install --mode standalone
 ```
 
-installer内で初期設定を完了した場合は再度initを実行せず、下の診断へ進みます。後回し・中断した場合だけ`~/.local/bin/mcs setup`で再開します。従来の直接入口`$HOME/.mcs/venv/bin/python3 mcs/ops/mcs_setup.py init --runtime-mode standalone`も利用できます。
+インストーラー内で設定を終えたら、下の診断へ進みます。後から基本設定を始めるには `~/.local/bin/mcs setup`、固定URLや管理者の登録を再開するには `~/.local/bin/mcs setup accounts` を使います。新規のMacで固定URLを使わない場合は、事前確認と導入の両方に `--without-tailscale` を付けます。
+
+[初回の職員登録](EASY_SETUP.md#アカウント初期設定の分岐)では、管理者が専用ChromeでMCSへログインし、事業所のTailscale内に固定URLを設定します。個人端末で氏名とパスキーを登録し、`mcs setup remote --url` で表示したURLをブックマークします。
 
 ```bash
 PY="$HOME/.mcs/venv/bin/python3"
@@ -54,8 +55,7 @@ MCSの収集前にはChromeのログインとCDPポート`:9333`も準備しま�
 installerはHermesを取得・設定せず、独立venvへ[公式SDKの固定バージョン](../../deployment/requirements-standalone.txt)を導入します。
 導入は[SHA256付きの一覧](../../deployment/requirements-standalone.lock)と照合し、記録と中身が違う配布物は導入しません。
 ローカルLLM、独立host、repo外の復旧watchdogも登録します。
-ウィザードはMCSのログイン、配信先、操作・閲覧範囲と非表示の秘密入力を案内します。
-既存値は保持されます。認証情報不足のまま起動成功と扱いません。
+既定では `notify_target` が `off` になり、外部チャットのアカウントやトークンは不要です。SDKは動作環境の一部として導入します。使いたいサービスを後から `mcs setup` で選ぶと、通知先・利用範囲・認証情報の入力へ進みます。既存の接続先は保持されます。
 
 自前のローカルLLMを使う場合は`--no-llm`、配置内容を先に見る場合は`--dry-run`を追加できます。
 収集・解析は標準ライブラリのみ、接続SDKは独立入口だけが使用します。

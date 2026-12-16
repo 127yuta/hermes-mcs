@@ -2,7 +2,7 @@
 
 ### MCSの連絡を、探せる記録と次の確認へ。
 
-**MedicalCareStation（MCS）の記録を、自分のMacで収集・整理・検索。** Slack（推奨）・Discord・LINE WORKSへ届く通知から、連絡の確認、担当の記録、タスクの作成までつなげるローカルシステムです。薬局では、訪問の予定・記録・報告をこのMacの在宅台帳で扱えます。
+**MedicalCareStation（MCS）の記録を、自分のMacで収集・整理・検索。** MacやiPhoneで事業所の固定URLを開き、職員ごとのパスキーでログインします。**ケアボード**で患者の経過をたどり、訪問の予定・記録・報告を在宅台帳に残せます。Slack・Discord・LINE WORKSへの通知は任意です。
 
 | 導入のメリット | 具体的に |
 |---|---|
@@ -12,7 +12,7 @@
 | 在宅の記録と書類をまとめる | 訪問の予定・記録・計画・報告と在宅協力薬局の案件を、薬局の在宅台帳で扱えます |
 | データを手元に置く | 基本保存先は自分のMacです。外部送信の境界は導入前に確認できます |
 
-[画面を見る](#screens) · [訪問薬剤管理](#homecare) · [できること](#features) · [導入する](#quickstart) · [データの行き先](#data) · [対象版](#release)
+[画面を見る](#screens) · [ケアボード](#homecare) · [できること](#features) · [導入する](#quickstart) · [データの行き先](#data) · [対象版](#release)
 
 > AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
 
@@ -20,7 +20,7 @@
 
 ## 画面イメージ
 
-掲載画像の名前・投稿・数値はすべて架空の説明用データです。実患者・実投稿・秘密値を使っていません。
+[ケアボードと職員認証の使い方](docs/guides/LOCAL_CHAT.md)を先に確認できます。以下は、外部通知を追加した場合の画面例です。掲載画像の名前・投稿・数値はすべて架空の説明用データです。実患者・実投稿・秘密値を使っていません。
 
 ### Slack：通知から確認・担当・タスクまで
 
@@ -98,9 +98,9 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 
 <a name="homecare"></a>
 
-### 訪問薬剤管理（薬局の在宅台帳）
+### ケアボードで訪問の予定と記録を管理する
 
-薬局のMacの常駐画面で、訪問前の確認、当日予定、訪問後の記録、処方歴を扱います。台帳はこのMacの`data/homecare.db`に保存し、登録した職員の権限に応じて操作します。始め方は[ローカル患者ワークスペース](docs/guides/LOCAL_CHAT.md#homecare)を参照してください。
+ケアボードでは、訪問前の確認、当日予定、訪問後の記録、処方歴を扱います。台帳はこのMacの`data/homecare.db`に保存し、登録した職員の権限に応じて操作します。始め方は[台帳の使い方](docs/guides/LOCAL_CHAT.md#homecare)を参照してください。
 
 「今日」では確認の記録が無い依頼や取得できていない患者を並べ、電話などMCSの外で済んだ対応も記録できます。
 
@@ -136,9 +136,9 @@ Tailscaleに接続したiPhoneやMacから、ブックマークに保存した�
 
 ### 運用確認
 
-![ローカル患者ワークスペース画面例](docs/screenshots/local-chat/01-patient-workspace.png)
+![ケアボードで患者の経過を確認する画面例](docs/screenshots/local-chat/01-patient-workspace.png)
 
-ローカル画面で患者ごとの記録と原資料を確認できます。
+ケアボードで患者ごとの記録と原資料を確認できます。
 
 ![初期設定と診断の画面例](docs/screenshots/setup-check.png)
 
@@ -156,7 +156,7 @@ Tailscaleに接続したiPhoneやMacから、ブックマークに保存した�
 
 | したいこと | hermes-mcsでできること |
 |---|---|
-| 新しい連絡を確認する | 要約カードで通知。Slack・Discordはカードとスレッド、LINE WORKSは連続投稿で確認 |
+| 新しい連絡を確認する | ケアボードで患者ごとに要約と原文を確認。希望すればSlack・DiscordのカードやLINE WORKSの連続投稿でも確認 |
 | 急ぎと通常を分ける | 既定は1件ずつ通知。時間窓のまとめやまとめ配信（どちらも既定オフ）を有効にしても、緊急・依頼・未判定・自事業所宛ては即時に送ります |
 | 患者ごとに経過をたどる | 投稿・返信・添付を患者ごとのタイムラインと全文検索で確認 |
 | 長い連絡の要点を読む | 薬・症状・依頼・バイタル・検査値を出典付きで整理 |
@@ -171,13 +171,13 @@ Tailscaleに接続したiPhoneやMacから、ブックマークに保存した�
 | 在宅協力薬局と連携する | 利用状態・代行案件・月次精算・実績報告を管理し、人が対応付けた患者の部屋だけMCSの定型の投稿から取り込みます |
 | 個人端末や共用PCから使う | [同じ固定URL](docs/guides/LOCAL_CHAT.md#固定urlとパスキーでログインする)から開き、職員の権限に応じて台帳を編集 |
 
-詳しい操作は[利用者ガイド](docs/guides/USER_GUIDE.md)と[ローカル患者ワークスペース](docs/guides/LOCAL_CHAT.md)、画面の根拠は[Slack画像の案内](docs/screenshots/slack-gallery/README.md)と[LINE WORKS画像の案内](docs/screenshots/lineworks-gallery/README.md)を参照してください。
+詳しい操作は[利用者ガイド](docs/guides/USER_GUIDE.md)と[ケアボード](docs/guides/LOCAL_CHAT.md)、画面の根拠は[Slack画像の案内](docs/screenshots/slack-gallery/README.md)と[LINE WORKS画像の案内](docs/screenshots/lineworks-gallery/README.md)を参照してください。
 
 <a name="quickstart"></a>
 
 ## 導入の流れ
 
-必要なものはmacOS 13以降のMac、Xcode Command Line Tools、Homebrew、空き約12GB以上（選ばれるローカルモデルで増えます）、利用権限のあるMCSアカウントです。初回の推奨はApple silicon・Slack・standaloneです。
+macOS 13以降のMac（Apple silicon推奨）、Xcode Command Line Tools、Homebrew、約12GB以上の空き容量、利用権限のあるMCSアカウントが必要です。必要な空き容量はローカルモデルによって増えます。標準構成ではMCS単独で動かし、事業所のTailscale内でケアボードを使います。
 
 ```bash
 git clone https://github.com/yusuketakuma/hermes-mcs.git
@@ -187,8 +187,11 @@ sh scripts/mcs install --mode standalone
 ```
 
 1. `--preflight` で導入を妨げる問題を0件にします。
-2. 初期設定でMCSログインと通知先を接続します。
-3. `mcs setup postinstall` で正常動作を確認します。
+2. 初期設定では「ケアボードだけで使う」を選び、専用ChromeでMCSへログインします。
+3. 配信元のMacでTailscaleに接続し、公開される端末名などを確認して固定URLを有効にします。最初のテナント管理者が個人端末で氏名とパスキーを登録します。中断したら `mcs setup accounts` で続けられます。
+4. `mcs setup remote --url` で表示した固定URLをブックマークし、`mcs setup postinstall` で導入後の状態を確認します。
+
+外部通知を追加する場合の推奨はSlackです。通知先と操作を許可する範囲は `mcs setup` で設定します。更新時は既存の接続方法と通知設定を引き継ぎます。
 
 詳しい手順は[初めての導入・更新](docs/guides/EASY_SETUP.md)と[導入ガイド](docs/guides/INSTALLATION.md)へ。Hermesを使わない構成は[スタンドアローン](docs/guides/STANDALONE.md)、LINE WORKSは[接続ガイド](docs/guides/LINEWORKS.md)、更新・復旧は[UPGRADE_AGENT](docs/guides/UPGRADE_AGENT.md)を参照してください。AIエージェントに任せる場合は[AGENT_START](docs/guides/AGENT_START.md)を最初に読ませてください。
 
@@ -225,7 +228,7 @@ sh scripts/mcs install --mode standalone
 | 読む目的 | 文書 |
 |---|---|
 | 使い方・画面・データの読み方 | [利用者ガイド](docs/guides/USER_GUIDE.md) |
-| 常駐画面・訪問薬剤管理・自分の端末から使う | [ローカル患者ワークスペース](docs/guides/LOCAL_CHAT.md) |
+| 自分の端末や共用PCから使う | [ケアボードと職員認証](docs/guides/LOCAL_CHAT.md) |
 | 導入・接続・設定 | [初めての導入](docs/guides/EASY_SETUP.md) · [導入ガイド](docs/guides/INSTALLATION.md) · [スタンドアローン](docs/guides/STANDALONE.md) · [LINE WORKS](docs/guides/LINEWORKS.md) |
 | AIエージェントによる導入・更新 | [AGENT_START](docs/guides/AGENT_START.md) · [SETUP_AGENT](docs/guides/SETUP_AGENT.md) · [UPGRADE_AGENT](docs/guides/UPGRADE_AGENT.md) |
 | 安全・外部送信・法令対応 | [SECURITY](SECURITY.md) · [COMPLIANCE](docs/guides/COMPLIANCE.md) · [クラウドLLM](docs/guides/CLOUD_LLM.md) |
