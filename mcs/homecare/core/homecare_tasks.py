@@ -1,6 +1,7 @@
-"""テナント内タスク割り当て: 担当・期限・優先度・状態管理・経過コメント・通知自動発火。"""
+"""テナント内タスク割り当て: 担当・期限・優先度・チェックリスト・元連絡リンク・経過コメント・通知自動発火。"""
 from __future__ import annotations
 
+import json
 import time
 
 import homecare_notifications as notifications
@@ -10,14 +11,15 @@ from homecare_visits import site_today
 
 STATUSES = ("open", "in_progress", "done", "cancelled")
 PRIORITIES = ("low", "normal", "high", "urgent")
+MAX_CHECKLIST_ITEMS = 30
 CREATE_FIELDS = (
     "title", "detail", "priority", "assignee_staff_id",
     "patient_id", "project_id", "mcs_message_id", "visit_id",
-    "due_date", "due_time",
+    "source_message_id", "checklist", "due_date", "due_time",
 )
 UPDATE_FIELDS = (
     "title", "detail", "status", "priority", "assignee_staff_id",
-    "due_date", "due_time", "completion_note", "version",
+    "checklist", "due_date", "due_time", "completion_note", "version",
 )
 
 STATUS_LABELS = {
@@ -62,7 +64,60 @@ def _check_due(values, bad):
     return due_date, due_time
 
 
-def _hydrate(db, rows, *, today, include_comments=False):
+def _clean_checklist(raw, bad):
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > MAX_CHECKLIST_ITEMS:
+        bad.append("checklist")
+        return []
+    cleaned = []
+    next_id = 1
+    seen_ids = set()
+    for entry in raw:
+        if isinstance(entry, str):
+            text = entry.strip()
+            if not text:
+                continue
+            if len(text) > 160:
+                bad.append("checklist")
+                return []
+            while next_id in seen_ids:
+                next_id += 1
+            seen_ids.add(next_id)
+            cleaned.append({"id": next_id, "text": text, "done": False})
+            next_id += 1
+        elif isinstance(entry, dict):
+            text = str(entry.get("text") or "").strip()
+            done = entry.get("done", False)
+            cid = entry.get("id")
+            if not text or len(text) > 160 or type(done) is not bool:
+                bad.append("checklist")
+                return []
+            if cid is None:
+                while next_id in seen_ids:
+                    next_id += 1
+                cid = next_id
+                next_id += 1
+            elif type(cid) is not int or cid <= 0 or cid in seen_ids:
+                bad.append("checklist")
+                return []
+            seen_ids.add(cid)
+            cleaned.append({"id": cid, "text": text, "done": done})
+        else:
+            bad.append("checklist")
+            return []
+    return cleaned
+
+
+def _parse_checklist(raw_json):
+    try:
+        items = json.loads(raw_json or "[]")
+        return items if isinstance(items, list) else []
+    except (TypeError, ValueError):
+        return []
+
+
+def _hydrate(db, rows, *, actor, today, include_comments=False):
     if not rows:
         return []
     task_ids = [r["task_id"] for r in rows]
@@ -71,6 +126,7 @@ def _hydrate(db, rows, *, today, include_comments=False):
         f"SELECT task_id, COUNT(*) FROM tenant_task_comments WHERE task_id IN ({marks}) GROUP BY task_id",
         tuple(task_ids),
     ))
+    saved = notifications.bookmarked_ids(db, actor, "task", task_ids)
     comments_map = {}
     if include_comments:
         for row in db.execute(
@@ -81,18 +137,37 @@ def _hydrate(db, rows, *, today, include_comments=False):
         ):
             comments_map.setdefault(row["task_id"], []).append(dict(row))
 
+    source_msg_ids = {r["source_message_id"] for r in rows if r["source_message_id"] is not None}
+    source_titles = {}
+    if source_msg_ids:
+        smarks = ",".join("?" for _ in source_msg_ids)
+        for row in db.execute(
+            f"SELECT message_id, title, body FROM tenant_messages WHERE message_id IN ({smarks})",
+            tuple(source_msg_ids),
+        ):
+            label = (row["title"] or row["body"] or "").strip()
+            source_titles[row["message_id"]] = label[:50] + ("…" if len(label) > 50 else "")
+
     out = []
     for r in rows:
         tid = r["task_id"]
         active = r["status"] in ("open", "in_progress")
         overdue = bool(active and r["due_date"] and r["due_date"] < today)
         due_today = bool(active and r["due_date"] and r["due_date"] == today)
+        checklist = _parse_checklist(r["checklist_json"])
+        done_checks = sum(1 for item in checklist if item.get("done"))
         item = {
             **dict(r),
             "overdue": overdue,
             "due_today": due_today,
+            "bookmarked": tid in saved,
+            "checklist": checklist,
+            "checklist_done": done_checks,
+            "checklist_total": len(checklist),
+            "source_message_label": source_titles.get(r["source_message_id"]) if r["source_message_id"] else None,
             "comment_count": int(comment_counts.get(tid, 0)),
         }
+        item.pop("checklist_json", None)
         if include_comments:
             item["comments"] = comments_map.get(tid, [])
         out.append(item)
@@ -114,7 +189,7 @@ def _fetch_row(db, task_id):
 
 
 def create_tx(db, values, *, actor, allowed_projects=None):
-    """Create a task assignment and notify the assignee (or tenant for urgent unassigned tasks)."""
+    """Create a task assignment, cross-fill patient/MCS links, and notify recipients."""
     if not db.in_transaction:
         raise RuntimeError("task write outside transaction")
     records.require_actor(db, actor)
@@ -132,6 +207,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     project_id = _positive_or_none(values, bad, "project_id")
     mcs_message_id = _positive_or_none(values, bad, "mcs_message_id")
     visit_id = _positive_or_none(values, bad, "visit_id")
+    source_message_id = _positive_or_none(values, bad, "source_message_id")
+    checklist = _clean_checklist(values.get("checklist"), bad)
     due_date, due_time = _check_due(values, bad)
 
     if mcs_message_id is not None and project_id is None:
@@ -145,25 +222,50 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     if visit_id is not None and db.execute(
             "SELECT 1 FROM visits WHERE visit_id=?", (visit_id,)).fetchone() is None:
         bad.append("visit_id")
-    if project_id is not None and allowed_projects is not None and project_id not in allowed_projects:
-        raise ValueError("project_not_allowed")
+    if source_message_id is not None:
+        src = db.execute(
+            "SELECT message_id, channel, author_staff_id, patient_id, project_id, mcs_message_id "
+            "FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
+            (source_message_id,),
+        ).fetchone()
+        if src is None:
+            bad.append("source_message_id")
+        else:
+            if src["channel"] == "direct" and src["author_staff_id"] != actor and db.execute(
+                "SELECT 1 FROM tenant_message_mentions WHERE message_id=? AND staff_id=?",
+                (source_message_id, actor),
+            ).fetchone() is None:
+                bad.append("source_message_id")
+            if patient_id is None and src["patient_id"] is not None:
+                patient_id = src["patient_id"]
+            if project_id is None and src["project_id"] is not None:
+                project_id = src["project_id"]
+            if mcs_message_id is None and src["mcs_message_id"] is not None:
+                mcs_message_id = src["mcs_message_id"]
+
+    if "patient_id" not in bad and "project_id" not in bad:
+        patient_id, project_id = notifications.resolve_patient_and_project(
+            db, patient_id, project_id, allowed_projects=allowed_projects)
     if bad:
         raise records.InvalidFields(bad)
 
     now = time.time()
+    checklist_json = json.dumps(checklist, ensure_ascii=False)
     cursor = db.execute(
         "INSERT INTO tenant_tasks("
         "title, detail, status, priority, assignee_staff_id, created_by, "
-        "patient_id, project_id, mcs_message_id, visit_id, due_date, due_time, "
-        "version, created_at, updated_at) "
-        "VALUES(?,?,'open',?,?,?,?,?,?,?,?,?,1,?,?)",
+        "patient_id, project_id, mcs_message_id, visit_id, source_message_id, "
+        "checklist_json, due_date, due_time, version, created_at, updated_at) "
+        "VALUES(?,?,'open',?,?,?,?,?,?,?,?,?,?,?,1,?,?)",
         (title, detail, priority, assignee, actor,
-         patient_id, project_id, mcs_message_id, visit_id, due_date, due_time, now, now),
+         patient_id, project_id, mcs_message_id, visit_id, source_message_id,
+         checklist_json, due_date, due_time, now, now),
     )
     task_id = cursor.lastrowid
     audit(db, actor, "tenant_task.create", task_id, None, {
         "title": title, "priority": priority, "assignee_staff_id": assignee,
-        "patient_id": patient_id, "project_id": project_id, "due_date": due_date,
+        "patient_id": patient_id, "project_id": project_id, "source_message_id": source_message_id,
+        "checklist_count": len(checklist), "due_date": due_date,
     })
 
     row = _fetch_row(db, task_id)
@@ -206,7 +308,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 dedupe_key=f"task_unassigned:{task_id}:v1",
                 created_at=now,
             )
-    return _hydrate(db, [row], today=site_today(), include_comments=True)[0]
+    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
 
 
 def create(db, values, *, actor, allowed_projects=None):
@@ -215,8 +317,8 @@ def create(db, values, *, actor, allowed_projects=None):
         return create_tx(db, values, actor=actor, allowed_projects=allowed_projects)
 
 
-def update_tx(db, task_id, values, *, actor):
-    """Update a task's status, assignee, priority, due date, or details with version check."""
+def update_tx(db, task_id, values, *, actor, allowed_projects=None):
+    """Update a task's status, assignee, priority, checklist, due date, or details with version check."""
     if not db.in_transaction:
         raise RuntimeError("task write outside transaction")
     records.require_actor(db, actor)
@@ -225,7 +327,8 @@ def update_tx(db, task_id, values, *, actor):
     if not isinstance(values, dict) or records.unknown_fields(values, UPDATE_FIELDS):
         raise records.InvalidFields(["values"])
     before = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
-    if before is None:
+    if before is None or (before["project_id"] is not None and allowed_projects is not None
+                          and before["project_id"] not in allowed_projects):
         raise ValueError("not_found")
     version = values.get("version")
     if type(version) is not int:
@@ -249,6 +352,11 @@ def update_tx(db, task_id, values, *, actor):
             bad.append("assignee_staff_id")
     else:
         assignee = before["assignee_staff_id"]
+
+    if "checklist" in values:
+        checklist_json = json.dumps(_clean_checklist(values["checklist"], bad), ensure_ascii=False)
+    else:
+        checklist_json = before["checklist_json"]
 
     if "due_date" in values or "due_time" in values:
         merged_due = {
@@ -277,9 +385,9 @@ def update_tx(db, task_id, values, *, actor):
     next_version = before["version"] + 1
     db.execute(
         "UPDATE tenant_tasks SET title=?, detail=?, status=?, priority=?, assignee_staff_id=?, "
-        "due_date=?, due_time=?, completed_at=?, completed_by=?, completion_note=?, "
+        "checklist_json=?, due_date=?, due_time=?, completed_at=?, completed_by=?, completion_note=?, "
         "version=?, updated_at=? WHERE task_id=?",
-        (title, detail, status, priority, assignee, due_date, due_time,
+        (title, detail, status, priority, assignee, checklist_json, due_date, due_time,
          completed_at, completed_by, completion_note, next_version, now, task_id),
     )
     audit(db, actor, "tenant_task.update", task_id,
@@ -288,9 +396,8 @@ def update_tx(db, task_id, values, *, actor):
           {"status": status, "priority": priority,
            "assignee_staff_id": assignee, "due_date": due_date})
 
-    # Mark actor's own task notifications read when actor updates the task
     db.execute(
-        "UPDATE staff_notifications SET read_at=COALESCE(read_at, ?) "
+        "UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
         "WHERE recipient_staff_id=? AND entity_type='tenant_task' AND entity_id=?",
         (now, actor, task_id),
     )
@@ -300,7 +407,6 @@ def update_tx(db, task_id, values, *, actor):
     prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
     severity = "urgent" if priority == "urgent" else ("important" if priority == "high" else "normal")
 
-    # 1. Reassigned to a different active staff member
     if assignee is not None and assignee != before["assignee_staff_id"] and assignee != actor:
         notifications.emit_tx(
             db,
@@ -319,7 +425,6 @@ def update_tx(db, task_id, values, *, actor):
             created_at=now,
         )
 
-    # 2. Completed -> notify creator
     if status == "done" and before["status"] != "done" and row["created_by"] != actor:
         note_part = f" / メモ: {completion_note}" if completion_note else ""
         notifications.emit_tx(
@@ -338,7 +443,6 @@ def update_tx(db, task_id, values, *, actor):
             dedupe_key=f"task_done:{task_id}:v{next_version}",
             created_at=now,
         )
-    # 3. Other status/priority/due changes -> notify stakeholders (excluding actor and already-notified new assignee)
     elif (status != before["status"] or priority != before["priority"] or due_date != before["due_date"]):
         stakeholders = [
             sid for sid in (assignee, row["created_by"])
@@ -363,17 +467,57 @@ def update_tx(db, task_id, values, *, actor):
                 created_at=now,
             )
 
-    return _hydrate(db, [row], today=site_today(), include_comments=True)[0]
+    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
 
 
-def update(db, task_id, values, *, actor):
+def update(db, task_id, values, *, actor, allowed_projects=None):
     """Update a task."""
     with transaction(db):
-        return update_tx(db, task_id, values, actor=actor)
+        return update_tx(db, task_id, values, actor=actor, allowed_projects=allowed_projects)
 
 
-def comment_tx(db, task_id, body, *, actor):
-    """Add a progress comment to a task and notify stakeholders."""
+def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
+    """Toggle one checklist item of a task with optimistic version check."""
+    if not db.in_transaction:
+        raise RuntimeError("task write outside transaction")
+    records.require_actor(db, actor)
+    if type(task_id) is not int or task_id <= 0 or type(item_id) is not int or type(done) is not bool or type(version) is not int:
+        raise records.InvalidFields(["task_id"])
+    before = db.execute("SELECT * FROM tenant_tasks WHERE task_id=?", (task_id,)).fetchone()
+    if before is None or (before["project_id"] is not None and allowed_projects is not None
+                          and before["project_id"] not in allowed_projects):
+        raise ValueError("not_found")
+    if before["version"] != version:
+        raise Conflict("version_conflict")
+    checklist = _parse_checklist(before["checklist_json"])
+    matched = False
+    for entry in checklist:
+        if entry.get("id") == item_id:
+            entry["done"] = done
+            matched = True
+            break
+    if not matched:
+        raise ValueError("not_found")
+    now = time.time()
+    next_version = version + 1
+    db.execute(
+        "UPDATE tenant_tasks SET checklist_json=?, version=?, updated_at=? WHERE task_id=?",
+        (json.dumps(checklist, ensure_ascii=False), next_version, now, task_id),
+    )
+    audit(db, actor, "tenant_task.checklist", task_id, None, {"item_id": item_id, "done": done})
+    row = _fetch_row(db, task_id)
+    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
+
+
+def toggle_check(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
+    """Toggle one checklist item on a task."""
+    with transaction(db):
+        return toggle_check_tx(db, task_id, item_id, done, actor=actor, version=version,
+                               allowed_projects=allowed_projects)
+
+
+def comment_tx(db, task_id, body, *, actor, allowed_projects=None):
+    """Add a progress comment to a task, resolve @mentions, and notify stakeholders."""
     if not db.in_transaction:
         raise RuntimeError("task write outside transaction")
     records.require_actor(db, actor)
@@ -384,7 +528,8 @@ def comment_tx(db, task_id, body, *, actor):
     if bad:
         raise records.InvalidFields(bad)
     row = _fetch_row(db, task_id)
-    if row is None:
+    if row is None or (row["project_id"] is not None and allowed_projects is not None
+                       and row["project_id"] not in allowed_projects):
         raise ValueError("not_found")
     now = time.time()
     cursor = db.execute(
@@ -395,13 +540,32 @@ def comment_tx(db, task_id, body, *, actor):
     db.execute("UPDATE tenant_tasks SET updated_at=? WHERE task_id=?", (now, task_id))
     audit(db, actor, "tenant_task.comment", task_id, None, {"comment_id": comment_id})
 
+    actor_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]
+    prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
+    mentioned = [sid for sid in notifications.resolve_text_mentions(db, clean_body, now=now) if sid != actor]
+    if mentioned:
+        notifications.emit_tx(
+            db,
+            recipients=mentioned,
+            category="mention",
+            severity="important",
+            title=f"タスクでメンション: {prefix}{row['title']}",
+            summary=f"{actor_name}: {clean_body}",
+            entity_type="tenant_task",
+            entity_id=task_id,
+            patient_id=row["patient_id"],
+            project_id=row["project_id"],
+            mcs_message_id=row["mcs_message_id"],
+            actor_staff_id=actor,
+            dedupe_key=f"task_comment:{task_id}:{comment_id}:mention",
+            created_at=now,
+        )
+
     prior_commenters = [r["author_staff_id"] for r in db.execute(
         "SELECT DISTINCT author_staff_id FROM tenant_task_comments WHERE task_id=?", (task_id,))]
     stakeholders = [sid for sid in [row["assignee_staff_id"], row["created_by"], *prior_commenters]
-                    if sid is not None and sid != actor]
+                    if sid is not None and sid != actor and sid not in mentioned]
     if stakeholders:
-        actor_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]
-        prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
         notifications.emit_tx(
             db,
             recipients=stakeholders,
@@ -418,24 +582,24 @@ def comment_tx(db, task_id, body, *, actor):
             dedupe_key=f"task_comment:{task_id}:{comment_id}",
             created_at=now,
         )
-    author_name = db.execute("SELECT name FROM staff WHERE staff_id=?", (actor,)).fetchone()["name"]
     return {"comment_id": comment_id, "task_id": task_id, "author_staff_id": actor,
-            "author_name": author_name, "body": clean_body, "created_at": now}
+            "author_name": actor_name, "body": clean_body, "created_at": now}
 
 
-def comment(db, task_id, body, *, actor):
+def comment(db, task_id, body, *, actor, allowed_projects=None):
     """Add a comment to a task."""
     with transaction(db):
-        return comment_tx(db, task_id, body, actor=actor)
+        return comment_tx(db, task_id, body, actor=actor, allowed_projects=allowed_projects)
 
 
-def detail(db, task_id, *, actor):
+def detail(db, task_id, *, actor, allowed_projects=None):
     """Fetch one task with all comments."""
     records.require_actor(db, actor)
     row = _fetch_row(db, task_id)
-    if row is None:
+    if row is None or (row["project_id"] is not None and allowed_projects is not None
+                       and row["project_id"] not in allowed_projects):
         raise ValueError("not_found")
-    return _hydrate(db, [row], today=site_today(), include_comments=True)[0]
+    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
 
 
 def listing(
@@ -446,9 +610,11 @@ def listing(
     status="active",
     patient_id=None,
     project_id=None,
+    bookmarked_only=False,
     query="",
     limit=60,
     today=None,
+    allowed_projects=None,
 ):
     """List tenant tasks matching filters along with summary counts."""
     records.require_actor(db, actor)
@@ -459,8 +625,9 @@ def listing(
     if status not in ("active", "open", "in_progress", "done", "cancelled", "all"):
         raise ValueError("bad_request")
 
-    clauses = []
-    args = []
+    scope_sql, scope_args = notifications.project_scope_sql("t.project_id", allowed_projects)
+    clauses = [scope_sql]
+    args = list(scope_args)
     if status == "active":
         clauses.append("t.status IN ('open', 'in_progress')")
     elif status != "all":
@@ -483,15 +650,22 @@ def listing(
         clauses.append("t.patient_id=?")
         args.append(int(patient_id))
     if project_id is not None:
+        if allowed_projects is not None and int(project_id) not in allowed_projects:
+            raise ValueError("project_not_allowed")
         clauses.append("t.project_id=?")
         args.append(int(project_id))
+    if bookmarked_only:
+        clauses.append(
+            "EXISTS(SELECT 1 FROM staff_bookmarks bm WHERE bm.staff_id=? "
+            "AND bm.item_type='task' AND bm.item_id=t.task_id)")
+        args.append(actor)
     q = str(query or "").strip()
     if q:
         like = f"%{q}%"
         clauses.append("(t.title LIKE ? OR t.detail LIKE ? OR COALESCE(p.name, '') LIKE ?)")
         args.extend([like, like, like])
 
-    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    where = " WHERE " + " AND ".join(clauses)
     rows = db.execute(
         f"SELECT t.*, a.name AS assignee_name, c.name AS creator_name, "
         f"d.name AS completed_by_name, p.name AS patient_name "
@@ -510,25 +684,26 @@ def listing(
         (*args, today, today, limit),
     ).fetchall()
 
+    c_scope_sql, c_scope_args = notifications.project_scope_sql("project_id", allowed_projects)
     counts = {
         "mine_open": db.execute(
-            "SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND assignee_staff_id=?",
-            (actor,)).fetchone()[0],
+            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND assignee_staff_id=? AND {c_scope_sql}",
+            (actor, *c_scope_args)).fetchone()[0],
         "unassigned_open": db.execute(
-            "SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND assignee_staff_id IS NULL"
-        ).fetchone()[0],
+            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND assignee_staff_id IS NULL AND {c_scope_sql}",
+            c_scope_args).fetchone()[0],
         "overdue": db.execute(
-            "SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date<?",
-            (today,)).fetchone()[0],
+            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date<? AND {c_scope_sql}",
+            (today, *c_scope_args)).fetchone()[0],
         "due_today": db.execute(
-            "SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND due_date=?",
-            (today,)).fetchone()[0],
+            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND due_date=? AND {c_scope_sql}",
+            (today, *c_scope_args)).fetchone()[0],
         "total_open": db.execute(
-            "SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress')"
-        ).fetchone()[0],
+            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND {c_scope_sql}",
+            c_scope_args).fetchone()[0],
     }
     return {
         "today": today,
         "counts": counts,
-        "items": _hydrate(db, rows, today=today, include_comments=True),
+        "items": _hydrate(db, rows, actor=actor, today=today, include_comments=True),
     }

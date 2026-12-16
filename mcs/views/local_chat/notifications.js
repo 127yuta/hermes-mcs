@@ -1,6 +1,7 @@
 "use strict";
-// Real-time local tenant notification center: bell badge, polling, cross-tab sync,
-// non-PHI browser notifications, toast stack, quick actions, and quick compose dialogs.
+// Real-time local tenant notification center: bell badge, polling with queued-force retry,
+// cross-tab sync, snooze reminders, bookmarks, non-PHI browser notifications, accessible toast stack,
+// quick actions, templates, @mention helpers, and quick compose dialogs.
 const NOTIF_CATEGORIES = {
   mcs_urgent: {label: "緊急MCS", tone: "warn"},
   mcs_post: {label: "MCS受信", tone: "planned"},
@@ -13,6 +14,19 @@ const NOTIF_CATEGORIES = {
   handover: {label: "引き継ぎ", tone: "info"},
 };
 
+const MESSAGE_TEMPLATES = [
+  {label: "申し送り", title: "シフト申し送り", body: "【対象・背景】\n\n【確認・引き継ぎ事項】\n", priority: "normal", needsResolution: false},
+  {label: "折り返し依頼", title: "折り返し連絡のお願い", body: "【相手先】\n【用件】\n【希望時間帯】\n", priority: "important", needsResolution: true},
+  {label: "訪問前の確認", title: "訪問前の確認相談", body: "次回の訪問前に以下の点を確認したいです。\n・", priority: "normal", needsResolution: true},
+  {label: "至急共有", title: "至急の情報共有", body: "@当番 至急ご確認ください。\n", priority: "urgent", needsResolution: true},
+];
+
+const TASK_TEMPLATES = [
+  {label: "連絡・照会", title: "関係機関への連絡・照会", checklist: "内容を整理する\n先方へ連絡する\n結果を記録・共有する"},
+  {label: "書類準備", title: "書類・報告書の作成と送付", checklist: "下書きを作成する\n内容を確認する\n送付・控えを保存する"},
+  {label: "訪問準備", title: "次回訪問の準備", checklist: "持参物を確認する\n前回からの変化を確認する"},
+];
+
 const NOTIF_POLL_MS = 15000;
 const BASE_DOC_TITLE = "MCS 訪問薬剤管理";
 
@@ -22,14 +36,18 @@ const notifState = {
   latestId: 0,
   unreadTotal: 0,
   unreadUrgent: 0,
+  snoozedTotal: 0,
+  bookmarkedTotal: 0,
   byCategory: {},
+  onDuty: false,
   quietActive: false,
   browserNotify: false,
   open: false,
-  unreadOnly: true,
+  drawerFilter: "unread", // "unread" | "snoozed" | "bookmarked" | "all"
   category: "",
   showSettings: false,
   busy: false,
+  queuedForce: false,
   timer: null,
   channel: null,
   items: [],
@@ -47,6 +65,70 @@ function notifTime(ts) {
   if (age < 3600) return `${Math.floor(age / 60)}分前`;
   if (age < 86400) return `${Math.floor(age / 3600)}時間前`;
   return postTime(ts);
+}
+
+function bindCtrlEnterSubmit(textarea, form) {
+  textarea.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      if (typeof form.requestSubmit === "function") form.requestSubmit();
+      else form.dispatchEvent(new Event("submit", {cancelable: true}));
+    }
+  });
+}
+
+function insertAtCursor(textarea, token) {
+  const cur = textarea.value || "";
+  const start = typeof textarea.selectionStart === "number" ? textarea.selectionStart : cur.length;
+  const end = typeof textarea.selectionEnd === "number" ? textarea.selectionEnd : cur.length;
+  const prefix = start > 0 && !/\s$/.test(cur.slice(0, start)) ? " " : "";
+  const inserted = `${prefix}${token} `;
+  textarea.value = cur.slice(0, start) + inserted + cur.slice(end);
+  const caret = start + inserted.length;
+  textarea.focus();
+  try {textarea.setSelectionRange(caret, caret);} catch {}
+}
+
+function mentionQuickBar(textarea) {
+  const bar = el("div", null, "collab-quick-tokens", el("span", "宛先挿入:", "hc-quiet"));
+  for (const token of ["@当番", "@全員"]) {
+    bar.append(el("button", token, "chip chip-info", {
+      type: "button",
+      title: token === "@当番" ? "現在当番中の職員をメンション" : "在籍職員全員をメンション",
+      onclick: () => insertAtCursor(textarea, token),
+    }));
+  }
+  for (const s of activeStaffOptions().slice(0, 8)) {
+    if (s.staff_id === hc.actor) continue;
+    bar.append(el("button", `@${s.name}`, "chip chip-muted", {
+      type: "button",
+      onclick: () => insertAtCursor(textarea, `@${s.name}`),
+    }));
+  }
+  return bar;
+}
+
+function computeSnoozeTarget(choice) {
+  const nowSec = Date.now() / 1000;
+  if (choice === "30m") return {minutes: 30};
+  if (choice === "1h") return {minutes: 60};
+  if (choice === "3h") return {minutes: 180};
+  // Compute JST wall-clock target for "evening" (today 17:00 JST, or +2h if past) and "tomorrow_morning" (tomorrow 09:00 JST)
+  const jstNow = new Date(Date.now() + 9 * 3600e3);
+  if (choice === "evening") {
+    const target = new Date(jstNow);
+    target.setUTCHours(17, 0, 0, 0);
+    const utcSec = (target.getTime() - 9 * 3600e3) / 1000;
+    return utcSec > nowSec + 600 ? {until_ts: utcSec} : {minutes: 120};
+  }
+  if (choice === "morning") {
+    const target = new Date(jstNow);
+    target.setUTCDate(target.getUTCDate() + 1);
+    target.setUTCHours(9, 0, 0, 0);
+    return {until_ts: (target.getTime() - 9 * 3600e3) / 1000};
+  }
+  return {minutes: 60};
 }
 
 function broadcastNotifSync(kind = "refresh") {
@@ -67,8 +149,9 @@ function updateBellBadge() {
   badge.textContent = n > 99 ? "99+" : String(n);
   badge.classList.toggle("urgent", notifState.unreadUrgent > 0);
   bell.classList.toggle("has-unread", n > 0);
-  bell.setAttribute("aria-label", n > 0 ? `通知を開く（未読 ${n}件）` : "通知を開く（未読なし）");
-  bell.title = n > 0 ? `未読の通知 ${n}件` : "通知";
+  const dutyNote = notifState.onDuty ? "・現在当番中" : "";
+  bell.setAttribute("aria-label", n > 0 ? `通知を開く（未読 ${n}件${dutyNote}）` : `通知を開く（未読なし${dutyNote}）`);
+  bell.title = n > 0 ? `未読の通知 ${n}件${dutyNote}` : `通知${dutyNote}`;
   if (!closingSession) {
     document.title = n > 0 ? `(${n > 99 ? "99+" : n}) ${BASE_DOC_TITLE}` : BASE_DOC_TITLE;
   }
@@ -103,6 +186,7 @@ function showNotifToast(item) {
   const toast = el("div", null, `notif-toast notif-sev-${item.severity}`, {role: "status"});
   const head = el("div", null, "notif-toast-head",
     chip(meta.label, meta.tone),
+    item.snoozed_due ? chip("リマインド", "info") : null,
     el("span", notifTime(item.created_at), "notif-time"),
   );
   const close = el("button", null, "notif-toast-close", icon("close"), {
@@ -113,21 +197,46 @@ function showNotifToast(item) {
     item.summary ? el("p", item.summary) : null,
     {type: "button"},
   );
+  let timerId = null;
+  let closed = false;
+  const duration = item.severity === "urgent" ? 12000 : 6500;
   const dismissToast = () => {
+    if (closed) return;
+    closed = true;
+    if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
     toast.classList.add("leaving");
     setTimeout(() => toast.remove(), 180);
   };
+  const startTimer = (ms = duration) => {
+    if (closed) return;
+    if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
+    timerId = setTimeout(dismissToast, ms);
+  };
+  const pauseTimer = () => {
+    if (timerId != null && globalThis.clearTimeout) {clearTimeout(timerId); timerId = null;}
+  };
+  // WCAG 2.2: pause auto-dismiss while hovered or focused so readers aren't cut off mid-action.
+  toast.addEventListener("pointerenter", pauseTimer);
+  toast.addEventListener("pointerleave", () => startTimer(3500));
+  toast.addEventListener("focusin", pauseTimer);
+  toast.addEventListener("focusout", event => {
+    if (!toast.contains(event.relatedTarget)) startTimer(3500);
+  });
   close.onclick = dismissToast;
   body.onclick = () => {dismissToast(); openNotificationTarget(item);};
   head.append(close);
   toast.append(head, body);
   stack.prepend(toast);
   while (stack.children.length > 3) stack.lastElementChild.remove();
-  setTimeout(dismissToast, item.severity === "urgent" ? 12000 : 6500);
+  startTimer();
 }
 
 async function pollNotifications({force = false} = {}) {
-  if (!notifEnabled() || notifState.busy) return;
+  if (!notifEnabled()) return;
+  if (notifState.busy) {
+    if (force) notifState.queuedForce = true;
+    return;
+  }
   if (!force && document.hidden) return;
   const actor = hc.actor;
   notifState.busy = true;
@@ -140,7 +249,10 @@ async function pollNotifications({force = false} = {}) {
     notifState.latestId = Number(data.latest_id || 0);
     notifState.unreadTotal = Number(data.unread_total || 0);
     notifState.unreadUrgent = Number(data.unread_urgent || 0);
+    notifState.snoozedTotal = Number(data.snoozed_total || 0);
+    notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
     notifState.byCategory = data.unread_by_category || {};
+    notifState.onDuty = Boolean(data.on_duty);
     notifState.quietActive = Boolean(data.quiet_active);
     notifState.browserNotify = Boolean(data.browser_notify);
     updateBellBadge();
@@ -156,6 +268,10 @@ async function pollNotifications({force = false} = {}) {
     // Keep last known badge on temporary read errors without disrupting the workspace.
   } finally {
     notifState.busy = false;
+    if (notifState.queuedForce) {
+      notifState.queuedForce = false;
+      pollNotifications({force: true});
+    }
   }
 }
 
@@ -164,7 +280,7 @@ function startNotificationCenter() {
   if (bell && !bell.dataset.bound) {
     bell.dataset.bound = "1";
     bell.onclick = () => {
-      if (notifState.open) closeNotifDrawer();
+      if (notifState.open) closeNotifDrawer(true);
       else openNotifDrawer(bell);
     };
   }
@@ -174,6 +290,8 @@ function startNotificationCenter() {
     notifState.latestId = 0;
     notifState.unreadTotal = 0;
     notifState.unreadUrgent = 0;
+    notifState.snoozedTotal = 0;
+    notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
     closeNotifDrawer();
     updateBellBadge();
@@ -185,6 +303,8 @@ function startNotificationCenter() {
     notifState.latestId = 0;
     notifState.unreadTotal = 0;
     notifState.unreadUrgent = 0;
+    notifState.snoozedTotal = 0;
+    notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
   }
   updateBellBadge();
@@ -221,6 +341,13 @@ async function markAllNotificationsRead(category = "") {
   await pollNotifications({force: true});
 }
 
+async function toggleItemBookmark(itemType, itemId) {
+  const res = await hcPost("bookmark.toggle", {item_type: itemType, item_id: itemId}, {quiet: true});
+  broadcastNotifSync();
+  pollNotifications({force: true});
+  return res;
+}
+
 async function openNotificationTarget(item) {
   closeNotifDrawer();
   if (!item.read) {
@@ -252,7 +379,8 @@ function buildNotificationCard(item, {onChanged = null, compact = false} = {}) {
   const card = el("article", null, cardCls);
   const top = el("div", null, "notif-item-head",
     chip(meta.label, meta.tone),
-    !item.read ? chip("未読", "info") : null,
+    item.snoozed_active ? chip(`後で ${postTime(item.snoozed_until)}`, "planned") : (!item.read ? chip("未読", "info") : null),
+    item.bookmarked ? chip("しおり", "info") : null,
     item.patient_name ? chip(item.patient_name, "muted") : null,
     el("span", notifTime(item.created_at), "notif-time"),
   );
@@ -265,7 +393,6 @@ function buildNotificationCard(item, {onChanged = null, compact = false} = {}) {
   openBtn.onclick = () => openNotificationTarget(item);
   actions.append(openBtn);
 
-  // Quick actions directly on notification card
   if (item.entity_type === "tenant_message") {
     const ackBtn = el("button", "確認済みにする", "text-button", {type: "button"});
     ackBtn.onclick = async () => {
@@ -314,7 +441,7 @@ function buildNotificationCard(item, {onChanged = null, compact = false} = {}) {
     actions.append(startBtn, doneBtn);
   }
 
-  if (!item.read) {
+  if (!item.read && !item.snoozed_active) {
     const readBtn = el("button", "既読", "text-button", {type: "button"});
     readBtn.onclick = async () => {
       readBtn.disabled = true;
@@ -327,6 +454,68 @@ function buildNotificationCard(item, {onChanged = null, compact = false} = {}) {
     };
     actions.append(readBtn);
   }
+
+  // Snooze / unsnooze control (Slack "Remind me later" style)
+  if (item.snoozed_active) {
+    const unsnoozeBtn = el("button", "スヌーズ解除", "text-button", {
+      type: "button",
+      onclick: async () => {
+        unsnoozeBtn.disabled = true;
+        try {
+          await hcPost("notification.snooze", {notification_id: item.notification_id}, {quiet: true});
+          broadcastNotifSync();
+          await pollNotifications({force: true});
+          onChanged?.();
+        } catch {
+          unsnoozeBtn.disabled = false;
+        }
+      },
+    });
+    actions.append(unsnoozeBtn);
+  } else {
+    const snoozeSelect = el("select", null, "notif-snooze-select",
+      new Option("後で再通知…", ""),
+      new Option("30分後", "30m"),
+      new Option("1時間後", "1h"),
+      new Option("3時間後", "3h"),
+      new Option("今日の夕方（17:00）", "evening"),
+      new Option("明日の朝（09:00）", "morning"),
+    );
+    snoozeSelect.setAttribute("aria-label", "この通知を後で再通知する");
+    snoozeSelect.onchange = async () => {
+      if (!snoozeSelect.value) return;
+      const spec = computeSnoozeTarget(snoozeSelect.value);
+      snoozeSelect.disabled = true;
+      try {
+        await hcPost("notification.snooze", {notification_id: item.notification_id, ...spec}, {quiet: true});
+        status.textContent = "後で再通知します";
+        broadcastNotifSync();
+        await pollNotifications({force: true});
+        onChanged?.();
+      } catch (err) {
+        status.textContent = err.message || "設定できませんでした";
+        snoozeSelect.value = "";
+        snoozeSelect.disabled = false;
+      }
+    };
+    actions.append(snoozeSelect);
+  }
+
+  // Personal bookmark ("しおり")
+  const bmBtn = el("button", null, "text-button", icon("bookmark"), el("span", item.bookmarked ? "しおり解除" : "しおり"), {
+    type: "button",
+    "aria-pressed": String(Boolean(item.bookmarked)),
+    onclick: async () => {
+      bmBtn.disabled = true;
+      try {
+        await toggleItemBookmark("notification", item.notification_id);
+        onChanged?.();
+      } catch {
+        bmBtn.disabled = false;
+      }
+    },
+  });
+  actions.append(bmBtn);
 
   if (!compact) {
     const dismissBtn = el("button", "一覧から隠す", "text-button", {type: "button"});
@@ -355,18 +544,19 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
   box.append(status, form);
 
   const toggles = [
-    ["mcs_urgent", "緊急のMCS投稿を通知する"],
+    ["mcs_urgent", "緊急のMCS投稿を通知する（後追い緊急検出を含む）"],
     ["mcs_posts", "通常のMCS新着投稿を通知する"],
-    ["mcs_mine_only", "通常のMCS通知は自分の担当患者だけにする"],
-    ["mentions", "自分宛てのメンション・個別連絡を通知する"],
+    ["mcs_mine_only", "通常のMCS通知は自分の担当患者（未割当の共通患者を含む）だけにする"],
+    ["duty_override", "自分が当番時間帯（事業所の当番設定）のときは担当外のMCS新着も受け取る"],
+    ["mentions", "自分宛てのメンション（@氏名・@当番・@全員）と個別連絡を通知する"],
     ["messages", "事業所全体の連絡を通知する"],
     ["tasks", "タスクの割り当て・更新・完了を通知する"],
     ["task_overdue", "期限を過ぎたタスクを通知する"],
-    ["browser_notify", "ブラウザのOS通知を使う（患者名や本文は出さず件名のみ）"],
+    ["browser_notify", "ブラウザのOS通知を使う（患者名や本文は出さず固定件名のみ）"],
   ];
 
   api("hc/notification-prefs", {actor: hc.actor}).then(pref => {
-    status.textContent = "";
+    status.textContent = pref.on_duty ? "現在あなたは当番時間帯に入っています。" : "";
     const checks = {};
     for (const [key, label] of toggles) {
       const input = el("input", null, "", {type: "checkbox", name: key, checked: Boolean(pref[key])});
@@ -437,17 +627,27 @@ async function loadNotifDrawer() {
   list.replaceChildren(el("p", "通知を読み込んでいます…", "empty"));
   try {
     const params = {actor: hc.actor, limit: 30};
-    if (notifState.unreadOnly) params.unread = "1";
+    if (notifState.drawerFilter === "unread") params.unread = "1";
+    else if (notifState.drawerFilter === "snoozed") params.snoozed = "1";
+    else if (notifState.drawerFilter === "bookmarked") params.bookmarked = "1";
     if (notifState.category) params.category = notifState.category;
     const data = await api("hc/notifications", params);
     if (!notifState.open) return;
     notifState.items = data.items || [];
     notifState.unreadTotal = Number(data.unread_total || 0);
     notifState.unreadUrgent = Number(data.unread_urgent || 0);
+    notifState.snoozedTotal = Number(data.snoozed_total || 0);
+    notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
     notifState.latestId = Number(data.latest_id || 0);
     updateBellBadge();
     if (!notifState.items.length) {
-      list.replaceChildren(el("p", notifState.unreadOnly ? "未読の通知はありません。" : "通知はまだありません。", "empty"));
+      const emptyMsg = {
+        unread: "未読の通知はありません。",
+        snoozed: "スヌーズ（後で再通知）中の通知はありません。",
+        bookmarked: "しおりを付けた通知はありません。",
+        all: "通知はまだありません。",
+      }[notifState.drawerFilter] || "通知はありません。";
+      list.replaceChildren(el("p", emptyMsg, "empty"));
       return;
     }
     list.replaceChildren(...notifState.items.map(item => buildNotificationCard(item, {
@@ -455,7 +655,7 @@ async function loadNotifDrawer() {
       onChanged: () => loadNotifDrawer(),
     })));
   } catch {
-    list.replaceChildren(el("p", "通知を読み込めませんでした。「再読込」でお試しください。", "read-problem"));
+    list.replaceChildren(el("p", "通知を読み込めませんでした。", "read-problem"));
   }
 }
 
@@ -464,8 +664,13 @@ function renderNotifDrawer() {
   if (!drawer) return;
   const closeBtn = el("button", null, "text-button notif-close", icon("close"), el("span", "閉じる"), {type: "button"});
   closeBtn.onclick = () => closeNotifDrawer(true);
-  const head = el("div", null, "notif-drawer-head",
+  const headTitle = el("div", null, "notif-drawer-title-group",
     el("h2", "通知", null, {id: "notif-drawer-title", tabIndex: -1}),
+    notifState.onDuty ? chip("当番中", "info") : null,
+    notifState.quietActive ? chip("静音中", "muted") : null,
+  );
+  const head = el("div", null, "notif-drawer-head",
+    headTitle,
     el("div", null, "notif-drawer-head-actions",
       el("button", null, "text-button", icon("sliders"), el("span", notifState.showSettings ? "一覧へ" : "設定"), {
         type: "button",
@@ -476,21 +681,23 @@ function renderNotifDrawer() {
   );
 
   if (notifState.showSettings) {
-    const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm({
-      onSaved: () => {},
-    }));
+    const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm());
     drawer.replaceChildren(head, body);
     return;
   }
 
-  const unreadBtn = el("button", "未読", notifState.unreadOnly ? "chip chip-info" : "chip chip-muted", {
-    type: "button", "aria-pressed": String(notifState.unreadOnly),
-    onclick: () => {notifState.unreadOnly = true; renderNotifDrawer();},
-  });
-  const allBtn = el("button", "すべて", !notifState.unreadOnly ? "chip chip-info" : "chip chip-muted", {
-    type: "button", "aria-pressed": String(!notifState.unreadOnly),
-    onclick: () => {notifState.unreadOnly = false; renderNotifDrawer();},
-  });
+  const filterChips = el("div", null, "chips");
+  for (const [key, label] of [
+    ["unread", `未読${notifState.unreadTotal ? ` ${notifState.unreadTotal}` : ""}`],
+    ["snoozed", `後で${notifState.snoozedTotal ? ` ${notifState.snoozedTotal}` : ""}`],
+    ["bookmarked", "しおり"],
+    ["all", "すべて"],
+  ]) {
+    filterChips.append(el("button", label, notifState.drawerFilter === key ? "chip chip-info" : "chip chip-muted", {
+      type: "button", "aria-pressed": String(notifState.drawerFilter === key),
+      onclick: () => {notifState.drawerFilter = key; renderNotifDrawer();},
+    }));
+  }
   const readAllBtn = el("button", "すべて既読", "text-button", {
     type: "button",
     disabled: notifState.unreadTotal <= 0,
@@ -499,13 +706,10 @@ function renderNotifDrawer() {
       renderNotifDrawer();
     },
   });
-  const bar = el("div", null, "notif-drawer-bar",
-    el("div", null, "chips", unreadBtn, allBtn),
-    readAllBtn,
-  );
+  const bar = el("div", null, "notif-drawer-bar", filterChips, readAllBtn);
   const list = el("div", null, "notif-drawer-list");
   const foot = el("div", null, "notif-drawer-foot",
-    el("button", "連絡・タスク画面を開く", "button button-primary", {
+    el("button", "連絡・タスク画面", "button button-primary", {
       type: "button",
       onclick: () => {closeNotifDrawer(); setScreen("collab", {section: "notifications"});},
     }),
@@ -513,7 +717,7 @@ function renderNotifDrawer() {
       type: "button",
       onclick: () => {closeNotifDrawer(); openQuickMessageDialog();},
     }),
-    el("button", "タスクを割り当て", "button", {
+    el("button", "タスク作成", "button", {
       type: "button",
       onclick: () => {closeNotifDrawer(); openQuickTaskDialog();},
     }),
@@ -545,12 +749,14 @@ function closeNotifDrawer(restoreFocus = false) {
   }
 }
 
+// Capture-phase Escape closes only the open notification drawer without tearing down background panels.
 document.addEventListener?.("keydown", event => {
   if (event.key === "Escape" && notifState.open && !event.defaultPrevented && !event.isComposing) {
     event.preventDefault();
+    event.stopImmediatePropagation?.();
     closeNotifDrawer(true);
   }
-});
+}, true);
 document.addEventListener?.("pointerdown", event => {
   if (!notifState.open) return;
   const drawer = $("notif-drawer"), bell = $("notif-bell");
@@ -558,7 +764,7 @@ document.addEventListener?.("pointerdown", event => {
   closeNotifDrawer(false);
 });
 
-// ---------- Quick compose dialogs (from any MCS post, patient sheet, or bell drawer) ----------
+// ---------- Quick compose dialogs (from any MCS post, patient sheet, message, or bell drawer) ----------
 
 function activeStaffOptions() {
   return (hc.staff || []).filter(s => s.active);
@@ -585,8 +791,23 @@ function openQuickMessageDialog(preset = {}) {
     new Option("緊急", "urgent"),
   );
   const titleInput = el("input", null, "", {type: "text", maxlength: "120", value: preset.defaultTitle || "", placeholder: "件名（任意）"});
-  const bodyInput = el("textarea", null, "", {rows: "4", maxlength: "2000", required: true, placeholder: "連絡内容を入力してください"});
+  const bodyInput = el("textarea", null, "", {rows: "4", maxlength: "2000", required: true, placeholder: "連絡内容を入力（@氏名・@当番・@全員 でメンション可、Ctrl/Cmd+Enterで送信）"});
+  const needsResInput = el("input", null, "", {type: "checkbox", checked: Boolean(preset.needsResolution)});
   const pinnedInput = el("input", null, "", {type: "checkbox"});
+
+  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型文:", "hc-quiet"));
+  for (const tpl of MESSAGE_TEMPLATES) {
+    tplBar.append(el("button", tpl.label, "chip chip-muted", {
+      type: "button",
+      onclick: () => {
+        if (!titleInput.value.trim()) titleInput.value = tpl.title;
+        bodyInput.value = (bodyInput.value ? bodyInput.value + "\n" : "") + tpl.body;
+        priority.value = tpl.priority;
+        needsResInput.checked = tpl.needsResolution;
+        bodyInput.focus();
+      },
+    }));
+  }
 
   const mentionBox = el("div", null, "collab-mention-picks");
   const mentionChecks = [];
@@ -602,11 +823,14 @@ function openQuickMessageDialog(preset = {}) {
   const submit = el("button", "連絡を送信", "button button-primary", {type: "submit"});
 
   const content = el("div", null, "review-content",
+    tplBar,
     reviewField("送信先区分", channel),
     reviewField("重要度", priority),
     reviewField("件名（任意）", titleInput),
     reviewField("本文（必須）", bodyInput),
+    mentionQuickBar(bodyInput),
     mentionChecks.length ? el("fieldset", null, "collab-fieldset", el("legend", "宛先・メンションする職員"), mentionBox) : null,
+    el("label", null, "notif-pref-row", needsResInput, el("span", "相談・要返答として投稿（解決するまで追跡）")),
     el("label", null, "notif-pref-row", pinnedInput, el("span", "重要連絡として上部にピン留めする")),
     errorNote,
   );
@@ -614,11 +838,13 @@ function openQuickMessageDialog(preset = {}) {
     el("div", null, "review-details", el("div", null, "review-header", heading, contextLine), content),
     el("div", null, "review-actions", cancel, submit),
   );
+  bindCtrlEnterSubmit(bodyInput, form);
   form.onsubmit = async event => {
     event.preventDefault();
     const mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
-    if (channel.value === "direct" && !mentions.length) {
-      errorNote.textContent = "個別連絡では宛先職員を1人以上選んでください。";
+    const hasTextMention = /[@＠]\S+/.test(bodyInput.value);
+    if (channel.value === "direct" && !mentions.length && !hasTextMention) {
+      errorNote.textContent = "個別連絡では宛先職員を選ぶか、本文に @氏名 を入力してください。";
       return;
     }
     if (channel.value === "patient" && !preset.patientId && !preset.projectId) {
@@ -633,6 +859,7 @@ function openQuickMessageDialog(preset = {}) {
         priority: priority.value,
         title: titleInput.value.trim(),
         body: bodyInput.value.trim(),
+        needs_resolution: needsResInput.checked,
         pinned: pinnedInput.checked,
         mentions,
       };
@@ -645,6 +872,7 @@ function openQuickMessageDialog(preset = {}) {
       broadcastNotifSync();
       pollNotifications({force: true});
       if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab();
+      preset.onCreated?.();
     } catch (err) {
       errorNote.textContent = err.message || "送信できませんでした。";
       submit.disabled = false;
@@ -661,9 +889,12 @@ function openQuickTaskDialog(preset = {}) {
   if (!notifEnabled()) return;
   const dialog = el("dialog", null, "action-review", {"aria-labelledby": "qt-title"});
   const heading = el("h2", "タスクを割り当て", null, {id: "qt-title"});
-  const contextLine = preset.patientName || preset.projectId
-    ? el("p", `関連: ${preset.patientName || `MCS ID ${preset.projectId}`}${preset.mcsMessageId ? `（投稿 #${preset.mcsMessageId}）` : ""}`, "review-subject")
-    : null;
+  const contextParts = [];
+  if (preset.patientName || preset.projectId) {
+    contextParts.push(`${preset.patientName || `MCS ID ${preset.projectId}`}${preset.mcsMessageId ? `（投稿 #${preset.mcsMessageId}）` : ""}`);
+  }
+  if (preset.sourceMessageId) contextParts.push(`元の院内連絡 #${preset.sourceMessageId}`);
+  const contextLine = contextParts.length ? el("p", `関連: ${contextParts.join(" / ")}`, "review-subject") : null;
 
   const titleInput = el("input", null, "", {type: "text", maxlength: "160", required: true, value: preset.defaultTitle || "", placeholder: "やることを簡潔に入力"});
   const assignee = el("select", null, "", new Option("未割当（誰でも引き受け可）", ""));
@@ -678,12 +909,27 @@ function openQuickTaskDialog(preset = {}) {
   );
   const dueDate = el("input", null, "", {type: "date", value: preset.dueDate || siteToday()});
   const dueTime = el("input", null, "", {type: "time", value: ""});
-  const detailInput = el("textarea", null, "", {rows: "3", maxlength: "2000", placeholder: "背景・引き継ぎメモ（任意）"});
+  const checklistInput = el("textarea", null, "", {rows: "3", maxlength: "1500", placeholder: "1行に1項目ずつ入力するとチェックリストになります（任意）"});
+  const detailInput = el("textarea", null, "", {rows: "3", maxlength: "2000", value: preset.defaultDetail || "", placeholder: "背景・引き継ぎメモ（任意、Ctrl/Cmd+Enterで作成）"});
+
+  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型:", "hc-quiet"));
+  for (const tpl of TASK_TEMPLATES) {
+    tplBar.append(el("button", tpl.label, "chip chip-muted", {
+      type: "button",
+      onclick: () => {
+        if (!titleInput.value.trim()) titleInput.value = tpl.title;
+        checklistInput.value = tpl.checklist;
+        titleInput.focus();
+      },
+    }));
+  }
+
   const errorNote = el("p", "", "state-note", {role: "alert"});
   const cancel = el("button", "キャンセル", "button", {type: "button", onclick: () => dialog.close()});
   const submit = el("button", "タスクを作成", "button button-primary", {type: "submit"});
 
   const content = el("div", null, "review-content",
+    tplBar,
     reviewField("タスク名（必須）", titleInput),
     reviewField("担当者", assignee),
     reviewField("優先度", priority),
@@ -691,6 +937,7 @@ function openQuickTaskDialog(preset = {}) {
       reviewField("期限日", dueDate),
       reviewField("時刻（任意）", dueTime),
     ),
+    reviewField("手順チェックリスト（任意・1行1項目）", checklistInput),
     reviewField("詳細・メモ（任意）", detailInput),
     errorNote,
   );
@@ -698,28 +945,34 @@ function openQuickTaskDialog(preset = {}) {
     el("div", null, "review-details", el("div", null, "review-header", heading, contextLine), content),
     el("div", null, "review-actions", cancel, submit),
   );
+  bindCtrlEnterSubmit(detailInput, form);
+  bindCtrlEnterSubmit(checklistInput, form);
   form.onsubmit = async event => {
     event.preventDefault();
     submit.disabled = true;
     errorNote.textContent = "";
     try {
+      const checklist = checklistInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       const values = {
         title: titleInput.value.trim(),
         detail: detailInput.value.trim(),
         priority: priority.value,
         assignee_staff_id: assignee.value ? Number(assignee.value) : null,
+        checklist,
         due_date: dueDate.value || null,
         due_time: dueTime.value || "",
       };
       if (preset.patientId) values.patient_id = preset.patientId;
       if (preset.projectId) values.project_id = preset.projectId;
       if (preset.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
+      if (preset.sourceMessageId) values.source_message_id = preset.sourceMessageId;
       await hcPost("task.create", {values}, {quiet: true});
       dialog.close();
       showNotice("タスクを登録しました。", "info");
       broadcastNotifSync();
       pollNotifications({force: true});
       if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab();
+      preset.onCreated?.();
     } catch (err) {
       errorNote.textContent = err.message || "タスクを登録できませんでした。";
       submit.disabled = false;

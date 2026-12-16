@@ -1762,6 +1762,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 12px 14px; background: var(--bg-soft); border-bottom: 1px solid var(--line);
 }
+.notif-drawer-title-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .notif-drawer-head h2 { margin: 0; font-size: var(--fs-lg); }
 .notif-drawer-head-actions { display: flex; align-items: center; gap: 4px; }
 .notif-drawer-bar {
@@ -1869,6 +1870,31 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-handover-main { display: grid; gap: 3px; flex: 1 1 18rem; min-width: 0; }
 .collab-handover-main p { margin: 0; }
 .post-collab-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.notif-snooze-select { min-height: 32px; padding: 3px 8px; font-size: var(--fs-xs); max-width: 11.5rem; }
+.collab-quick-tokens { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.collab-reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin: 4px 0 6px; }
+.collab-reaction-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 30px; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--bg-soft); color: var(--muted-ink);
+  font-size: var(--fs-xs); font-weight: 550; font-variant-numeric: tabular-nums;
+}
+.collab-reaction-btn:hover { background: var(--bg-hover); border-color: var(--line-strong); color: var(--ink); }
+.collab-reaction-btn.has-count { border-color: var(--line-strong); color: var(--ink); }
+.collab-reaction-btn.is-mine { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.collab-linked-tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 6px; }
+.collab-edit-form { display: grid; gap: 8px; margin: 6px 0; }
+.collab-checklist { display: grid; gap: 6px; margin: 6px 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); }
+.collab-checklist:empty { display: none; }
+.collab-checklist-head { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
+.collab-check-item { display: flex; align-items: center; gap: 8px; min-height: 34px; font-size: var(--fs-sm); cursor: pointer; }
+.collab-check-item.is-done span { color: var(--muted); text-decoration: line-through; }
+.collab-check-add { display: flex; gap: 6px; align-items: center; margin-top: 2px; }
+.collab-check-add input { flex: 1 1 auto; min-height: 34px; font-size: var(--fs-sm); }
+.sheet-collab-body { display: grid; gap: 8px; }
+.sheet-collab-body h4 { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.today-collab-slot:empty { display: none; }
+.today-collab-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; margin-bottom: 10px; }
 
 @media (max-width: 699px) {
   .notif-drawer {

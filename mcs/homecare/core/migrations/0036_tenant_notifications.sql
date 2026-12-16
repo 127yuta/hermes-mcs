@@ -1,4 +1,5 @@
--- Tenant-wide notifications, internal staff messages, task assignments, and notification preferences.
+-- Tenant-wide notifications, internal staff messages, reactions, bookmarks,
+-- task assignments with checklists, snooze support, and notification preferences.
 -- All tables live inside homecare.db (never mutating the MCS ledger or snapshot).
 
 CREATE TABLE tenant_messages (
@@ -12,13 +13,18 @@ CREATE TABLE tenant_messages (
   body TEXT NOT NULL CHECK (length(trim(body)) BETWEEN 1 AND 2000),
   priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal', 'important', 'urgent')),
   pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1)),
+  needs_resolution INTEGER NOT NULL DEFAULT 0 CHECK (needs_resolution IN (0, 1)),
+  resolved_at REAL,
+  resolved_by INTEGER REFERENCES staff(staff_id),
   author_staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
+  edited_at REAL,
   version INTEGER NOT NULL DEFAULT 1,
   archived_at REAL,
   archived_by INTEGER REFERENCES staff(staff_id),
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL,
-  CHECK ((archived_at IS NULL) = (archived_by IS NULL))
+  CHECK ((archived_at IS NULL) = (archived_by IS NULL)),
+  CHECK ((resolved_at IS NULL) = (resolved_by IS NULL))
 );
 CREATE INDEX tenant_messages_channel ON tenant_messages(channel, archived_at, pinned DESC, created_at DESC);
 CREATE INDEX tenant_messages_patient ON tenant_messages(patient_id, archived_at, created_at DESC)
@@ -41,6 +47,15 @@ CREATE TABLE tenant_message_acks (
   PRIMARY KEY (message_id, staff_id)
 );
 
+CREATE TABLE tenant_message_reactions (
+  message_id INTEGER NOT NULL REFERENCES tenant_messages(message_id),
+  staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
+  reaction TEXT NOT NULL CHECK (reaction IN ('understood', 'checked', 'thanks', 'working', 'consult')),
+  created_at REAL NOT NULL,
+  PRIMARY KEY (message_id, staff_id, reaction)
+);
+CREATE INDEX tenant_message_reactions_msg ON tenant_message_reactions(message_id, created_at ASC);
+
 CREATE TABLE tenant_tasks (
   task_id INTEGER PRIMARY KEY,
   title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 160),
@@ -53,6 +68,8 @@ CREATE TABLE tenant_tasks (
   project_id INTEGER CHECK (project_id IS NULL OR project_id > 0),
   mcs_message_id INTEGER CHECK (mcs_message_id IS NULL OR mcs_message_id > 0),
   visit_id INTEGER REFERENCES visits(visit_id),
+  source_message_id INTEGER REFERENCES tenant_messages(message_id),
+  checklist_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(checklist_json)),
   due_date TEXT CHECK (due_date IS NULL OR due_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
   due_time TEXT NOT NULL DEFAULT '' CHECK (due_time = '' OR due_time GLOB '[0-2][0-9]:[0-5][0-9]'),
   completed_at REAL,
@@ -67,6 +84,8 @@ CREATE INDEX tenant_tasks_assignee ON tenant_tasks(assignee_staff_id, status, du
   WHERE assignee_staff_id IS NOT NULL;
 CREATE INDEX tenant_tasks_patient ON tenant_tasks(patient_id, status)
   WHERE patient_id IS NOT NULL;
+CREATE INDEX tenant_tasks_source_msg ON tenant_tasks(source_message_id)
+  WHERE source_message_id IS NOT NULL;
 
 CREATE TABLE tenant_task_comments (
   comment_id INTEGER PRIMARY KEY,
@@ -95,6 +114,8 @@ CREATE TABLE staff_notifications (
   mcs_message_id INTEGER CHECK (mcs_message_id IS NULL OR mcs_message_id > 0),
   actor_staff_id INTEGER REFERENCES staff(staff_id),
   dedupe_key TEXT NOT NULL CHECK (length(trim(dedupe_key)) BETWEEN 1 AND 200),
+  snoozed_until REAL,
+  snooze_alerted_at REAL,
   created_at REAL NOT NULL,
   read_at REAL,
   dismissed_at REAL,
@@ -104,11 +125,22 @@ CREATE INDEX staff_notifications_inbox ON staff_notifications(recipient_staff_id
 CREATE INDEX staff_notifications_unread ON staff_notifications(recipient_staff_id, notification_id DESC)
   WHERE read_at IS NULL AND dismissed_at IS NULL;
 
+CREATE TABLE staff_bookmarks (
+  staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
+  item_type TEXT NOT NULL CHECK (item_type IN ('notification', 'message', 'task')),
+  item_id INTEGER NOT NULL CHECK (item_id > 0),
+  note TEXT NOT NULL DEFAULT '' CHECK (length(note) <= 200),
+  created_at REAL NOT NULL,
+  PRIMARY KEY (staff_id, item_type, item_id)
+);
+CREATE INDEX staff_bookmarks_staff ON staff_bookmarks(staff_id, item_type, created_at DESC);
+
 CREATE TABLE staff_notification_prefs (
   staff_id INTEGER PRIMARY KEY REFERENCES staff(staff_id),
   mcs_posts INTEGER NOT NULL DEFAULT 1 CHECK (mcs_posts IN (0, 1)),
   mcs_urgent INTEGER NOT NULL DEFAULT 1 CHECK (mcs_urgent IN (0, 1)),
   mcs_mine_only INTEGER NOT NULL DEFAULT 0 CHECK (mcs_mine_only IN (0, 1)),
+  duty_override INTEGER NOT NULL DEFAULT 1 CHECK (duty_override IN (0, 1)),
   messages INTEGER NOT NULL DEFAULT 1 CHECK (messages IN (0, 1)),
   mentions INTEGER NOT NULL DEFAULT 1 CHECK (mentions IN (0, 1)),
   tasks INTEGER NOT NULL DEFAULT 1 CHECK (tasks IN (0, 1)),

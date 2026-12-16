@@ -985,6 +985,10 @@ function sheetView(data, current) {
   }
   grid.append(filesCard(patient, data.files, data.file_rules, current));
   grid.append(historyCard(patient.patient_id, current));
+  if (typeof patientCollabCard === "function") {
+    const collab = patientCollabCard(patient, data.mcs, current);
+    if (collab) grid.append(collab);
+  }
   grid.append(mcsCard(data.mcs, current));
   return grid;
 }
