@@ -1071,6 +1071,12 @@ class _ExtractPass:
             transport = r.get("_transport")
             at = r.get("_transport_at")
 
+            def record_cloud_failures():
+                if r.get("_cloud_failure_reservations"):
+                    with self._settle_lock() as held:
+                        if held:
+                            _record_cloud_validation_failures(self.ledger, r, lease=lease)
+
             def cloud_retry():
                 ending = (r.get("_defer_reason") == "cloud_fallback"
                           and r.get("_fallback_code") in _CLOUD_ATTEMPT_ENDING)
@@ -1087,7 +1093,7 @@ class _ExtractPass:
                     if held:
                         if not _current(self.ledger, r["message_id"], r["content_hash"]):
                             _fail(self.ledger, r, r["attempts"], lease=lease)
-                        elif ending:
+                        elif ending or r.get("_cloud_failure_reservations"):
                             _record_cloud_validation_failures(self.ledger, r, lease=lease)
             if d is _DEFERRED:
                 # A refused local switch defers for its recorded local refusal;
@@ -1217,6 +1223,7 @@ class _ExtractPass:
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
+                    record_cloud_failures()
                     return
                 if r["human_src"]:
                     # A failed report re-extract settles like the thin
@@ -1242,6 +1249,7 @@ class _ExtractPass:
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
+                    record_cloud_failures()
                     return
                 if r["thin_src"]:
                     # A thin retry that failed still settles: re-mint
@@ -1262,18 +1270,23 @@ class _ExtractPass:
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
+                    record_cloud_failures()
                     return
                 with self._settle_lock() as held:
-                    if held and not _current(self.ledger, r["message_id"],
-                                             r["content_hash"]):
-                        # _fail carries auto_retry so a revived refail
-                        # keeps the REVIVE_PER_INPUT cap. A timeout with
-                        # /slots-observed contention retries free of the
-                        # ceiling, bounded by its own per-body cap inside _fail.
-                        _fail(self.ledger, r, r["attempts"], lease=lease,
-                              congestion_exempt=bool(r.get("_congested"))
-                              and transport == "transport")
+                    if held:
+                        if not _current(self.ledger, r["message_id"],
+                                        r["content_hash"]):
+                            # _fail carries auto_retry so a revived refail
+                            # keeps the REVIVE_PER_INPUT cap. A timeout with
+                            # /slots-observed contention retries free of the
+                            # ceiling, bounded by its own per-body cap inside _fail.
+                            _fail(self.ledger, r, r["attempts"], lease=lease,
+                                  congestion_exempt=bool(r.get("_congested"))
+                                  and transport == "transport")
+                        elif r.get("_cloud_failure_reservations"):
+                            _record_cloud_validation_failures(self.ledger, r, lease=lease)
                 return
+            record_cloud_failures()
             # a usable result whose last call (an optional repair) failed
             # still saw an outage; no call note at all means an answer
             if r.get("_cloud_mode") != "on":

@@ -324,10 +324,11 @@ def _record_validation_failures_tx(ledger, r):
     if fallback in {"cloud_validation_failed", "cloud_invalid_response",
                     "cloud_incomplete_response", "cloud_repair_invalid"}:
         for reservation in r.get("_cloud_failure_reservations") or []:
-            cloud_usage_record.record_validation_failure_tx(
-                ledger, reservation,
-                failure_reason=observation.get("failure_reason") or fallback,
-                repair_issues=observation.get("repair_issues"))
+            if isinstance(reservation, dict) and type(reservation.get("reservation_id")) is str:
+                cloud_usage_record.record_validation_failure_tx(
+                    ledger, reservation,
+                    failure_reason=observation.get("failure_reason") or fallback,
+                    repair_issues=observation.get("repair_issues"))
 
 
 def _record_cloud_validation_failures(ledger, r, *, lease=None):

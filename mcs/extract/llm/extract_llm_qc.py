@@ -565,15 +565,34 @@ def cloud_backlog_attempt_closed_sql(msg: str = "m") -> str:
                OR json_type({content},'$.hash') IS NOT 'text'
                OR (json_extract({content},'$.hash')={msg}.content_hash
                    AND COALESCE(json_extract({content},'$.purpose'),'backlog')='backlog'
-                   AND COALESCE(json_extract({content},'$.superseded_local'),0)!=1
                    AND json_extract({content},'$.state')='closed')))"""
 
 
 def cloud_backlog_attempt_closed_for_row(db, r) -> bool:
-    """Whether row ``r``'s plain stored-post cloud re-extraction already ended for its current body."""
+    """Whether row ``r``'s plain stored-post cloud re-extraction positively closed for its current body.
+
+    Used before discarding leftover partial cloud chunks in ``reset_local``:
+    requires a valid closed plain-backlog record for this body hash and no
+    unreadable attempt record on the message, so corrupted receipts fail closed
+    and keep the paid unit held rather than overwriting it locally."""
+    content = json_or_null("ca.content")
+    bad = json_or_null("cu.content")
     row = db.execute(
-        f"SELECT {cloud_backlog_attempt_closed_sql('m')} FROM messages m "
-        "WHERE m.message_id=? AND m.project_id IS ? AND m.content_hash=?",
+        f"""SELECT EXISTS (SELECT 1 FROM artifacts ca
+                WHERE ca.kind='{CLOUD_ATTEMPT_KIND}' AND ca.message_id=m.message_id
+                  AND (ca.project_id IS NULL OR ca.project_id=m.project_id)
+                  AND json_type({content})='object'
+                  AND json_type({content},'$.hash')='text'
+                  AND json_extract({content},'$.hash')=m.content_hash
+                  AND COALESCE(json_extract({content},'$.purpose'),'backlog')='backlog'
+                  AND json_extract({content},'$.state')='closed')
+               AND NOT EXISTS (SELECT 1 FROM artifacts cu
+                WHERE cu.kind='{CLOUD_ATTEMPT_KIND}' AND cu.message_id=m.message_id
+                  AND (cu.project_id IS NULL OR cu.project_id=m.project_id)
+                  AND (json_type({bad}) IS NOT 'object'
+                       OR json_type({bad},'$.hash') IS NOT 'text'))
+            FROM messages m
+            WHERE m.message_id=? AND m.project_id IS ? AND m.content_hash=?""",
         (r["message_id"], r["project_id"], r["content_hash"])).fetchone()
     return row is not None and bool(row[0])
 

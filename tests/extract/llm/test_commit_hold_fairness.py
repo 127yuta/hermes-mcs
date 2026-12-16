@@ -647,13 +647,19 @@ def test_local_lane_holds_cloud_owned_partial_unit_without_charging_error_and_ad
     recovery; when a recovered partial chunk cannot continue locally because the next
     request hits cloud_send_blocked, it must neither burn failure attempts nor re-head
     the next limit=1 pass ahead of pure local pending posts."""
+    import cloud_policy
     import cloud_usage_record
-    ledger, _cfg, _calls, *_ = routed
+    ledger, cfg, _calls, *_ = routed
+    cfg['cloud_llm']['provider'] = 'anthropic'
+    monkeypatch.setattr(cloud_policy, 'block_reason', lambda *_args, **_kwargs: 'daily_cap')
     old(ledger, mid=1, pid=2)
     old(ledger, mid=2, pid=1)
     _local_backend(monkeypatch)
     now = worker.time.time()
     with ledger.db:
+        ledger.db.execute('UPDATE messages SET first_seen=?', (now - 601,))
+        ledger.db.execute('UPDATE message_revisions SET observed_at=?', (now - 601,))
+        cloud_policy.capture_history_tx(ledger.db, 'synthetic-partial-ack', now)
         ledger.db.execute(
             "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
             "VALUES(?,1,2,'{}',?,?,?)",
@@ -687,11 +693,14 @@ def test_local_lane_holds_cloud_owned_partial_unit_without_charging_error_and_ad
 
 def test_closed_backlog_cloud_attempt_with_current_local_extract_is_excluded_from_cloud_lane(tmp_path):
     """A plain backlog cloud attempt that already closed on a post with a current local
-    extraction must not stay selectable in cloud_lane_sql (unless the body changes)."""
+    extraction must not stay selectable in cloud_lane_sql (unless the body changes),
+    while a corrupted attempt receipt fails closed in both selection and reset_local."""
+    import extract_llm_qc
     ledger = _ledger(tmp_path)
     try:
         ledger.save_messages([_message(1, '完全合成の投稿本文です。', project_id=2)])
         h = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
+        row = dict(ledger.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
         now = worker.time.time()
         with ledger.db:
             ledger.db.execute(
@@ -702,7 +711,8 @@ def test_closed_backlog_cloud_attempt_with_current_local_extract_is_excluded_fro
         lane, params = worker.cloud_lane_sql(now)
         query = worker._selection_sql(ledger.db, "DESC", lane, cloud_followup=True)
         args = (*params, None, None, None, now, now, 10)
-        assert [row["message_id"] for row in ledger.db.execute(query, args)] == [1]
+        assert [r["message_id"] for r in ledger.db.execute(query, args)] == [1]
+        assert not extract_llm_qc.cloud_backlog_attempt_closed_for_row(ledger.db, row)
 
         with ledger.db:
             ledger.db.execute(
@@ -711,9 +721,21 @@ def test_closed_backlog_cloud_attempt_with_current_local_extract_is_excluded_fro
                 (worker.CLOUD_ATTEMPT_KIND,
                  json.dumps({"hash": h, "purpose": "backlog", "state": "closed"}), now))
         assert ledger.db.execute(query, args).fetchall() == []
+        assert extract_llm_qc.cloud_backlog_attempt_closed_for_row(ledger.db, row)
+
+        with ledger.db:
+            bad_cur = ledger.db.execute(
+                "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                "VALUES(?,2,1,'not-json','','{}',?)",
+                (worker.CLOUD_ATTEMPT_KIND, now))
+            bad_id = bad_cur.lastrowid
+        assert ledger.db.execute(query, args).fetchall() == []
+        assert not extract_llm_qc.cloud_backlog_attempt_closed_for_row(ledger.db, row)
+        with ledger.db:
+            ledger.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (bad_id,))
 
         ledger.save_messages([_message(1, '完全合成の更新後本文です。', project_id=2)])
-        assert [row["message_id"] for row in ledger.db.execute(query, args)] == [1]
+        assert [r["message_id"] for r in ledger.db.execute(query, args)] == [1]
     finally:
         ledger.close()
 
@@ -722,13 +744,19 @@ def test_local_lane_falls_back_to_local_when_closed_cloud_attempt_left_partial_c
     """Once a plain-backlog cloud attempt is already closed for the current body, the cloud
     lane will never finish leftover partial chunks; a local pass hitting cloud_send_blocked
     on an unsent remaining chunk must fall back via reset_local and complete locally."""
+    import cloud_policy
     import cloud_usage_record
-    ledger, _cfg, _calls, *_ = routed
+    ledger, cfg, _calls, *_ = routed
+    cfg['cloud_llm']['provider'] = 'anthropic'
+    monkeypatch.setattr(cloud_policy, 'block_reason', lambda *_args, **_kwargs: 'daily_cap')
     old(ledger, mid=1, pid=1)
     _local_backend(monkeypatch)
     h = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
     now = worker.time.time()
     with ledger.db:
+        ledger.db.execute('UPDATE messages SET first_seen=?', (now - 601,))
+        ledger.db.execute('UPDATE message_revisions SET observed_at=?', (now - 601,))
+        cloud_policy.capture_history_tx(ledger.db, 'synthetic-closed-partial-ack', now)
         ledger.db.execute(
             "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
             "VALUES(?,1,1,'{}',?,?,?)",
@@ -780,6 +808,7 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
     from test_cloud_response_recovery import legacy_cloud_routes
 
     ledger, cfg, _calls, _reserves, _results = routed
+    cfg["cloud_llm"]["provider"] = "anthropic"
     _use_real_cloud_accounting(monkeypatch)
     monkeypatch.setattr(worker.cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
     monkeypatch.setattr(worker.cloud_backlog, "owner_alive", lambda: True)
@@ -803,6 +832,7 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
                 inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
                 "hash": h,
                 "extract_version": worker.EXTRACT_VERSION,
+                "thin_retried": True,
             }), now - 300))
 
     seen_chunks = []
@@ -860,3 +890,45 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
     assert not ledger.db.execute(
         "SELECT 1 FROM artifacts WHERE kind=? AND message_id=1 AND json_extract(meta,'$.error')=1",
         (worker.KIND,)).fetchone()
+
+
+def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_reservation(
+        routed, monkeypatch):
+    """When a non-cloud_only pass hits a cloud validation failure and falls back to
+    reset_local() to adopt a local extraction, the rejected paid cloud answer must
+    still receive its cloud_usage_validation_failure receipt."""
+    from anthropic_client import AnthropicClient
+    import cloud_usage_record
+    import extract_llm_provider
+    from anthropic_runtime_testkit import _use_real_cloud_accounting
+    from test_cloud_response_recovery import legacy_cloud_routes
+
+    ledger, cfg, _calls, _reserves, _results = routed
+    cfg["cloud_llm"]["provider"] = "anthropic"
+    _use_real_cloud_accounting(monkeypatch)
+    _local_backend(monkeypatch)
+    monkeypatch.setattr(extract_llm_provider, "_probe_format", worker._probe_format)
+    old(ledger, mid=1, pid=1)
+
+    def wire(self, method, request, timeout, **kwargs):
+        return 200, {}, json.dumps({
+            "model": worker.anthropic_client.MODEL,
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "not-valid-json"}],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }).encode()
+
+    monkeypatch.setattr(AnthropicClient, "request", wire)
+    with legacy_cloud_routes():
+        report = worker.run_pending(ledger, limit=1, budget_s=180)
+
+    assert report["done"] == 1 and report["failed"] == 0
+    reserves = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_reserve")]
+    assert len(reserves) == 1
+    failures = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_validation_failure")]
+    assert [item["reservation_id"] for item in failures] == [reserves[0]["reservation_id"]]
+    r0 = reserves[0]
+    assert cloud_usage_record.recover_response(
+        ledger, route=r0["route"], project_id=1, message_id=1, unit_key=r0["unit_key"],
+        input_binding=r0["input_binding"], request_fp=r0["request_fp"],
+        logical_request_fp=r0["logical_request_fp"], model=r0["model"], effort=r0.get("effort")) is None
