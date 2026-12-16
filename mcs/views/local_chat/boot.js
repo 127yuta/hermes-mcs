@@ -175,7 +175,7 @@ $("clear-search").onclick = () => {
   closeDetail(); loadMain();
 };
 $("older").onclick = () => loadTimeline(true);
-$("jump-latest").onclick = () => focusTimelinePost($("timeline").lastElementChild);
+$("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
 $("refresh").onclick = () => location.reload();
 function applyPatientFilters() {

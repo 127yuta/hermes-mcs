@@ -1488,7 +1488,8 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 }
 @media (max-width: 479px) and (max-height: 500px) {
   .round-screen { display: block; overflow-y: auto; }
-  .round-head { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+  .round-screen.pin-heading { scroll-padding-block-start: calc(var(--round-heading) + 6px); }
+  .round-screen.pin-heading .round-head { position: sticky; top: 0; background: var(--bg); z-index: 1; }
   .round-body, .round-actions, .round-status { overflow: visible; }
   .round-actions { display: grid; }
 }

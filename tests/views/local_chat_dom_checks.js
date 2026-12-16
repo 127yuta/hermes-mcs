@@ -21,7 +21,7 @@ class Element {
     const handlers = this.handlers?.[type];
     if (handlers?.delete(handler) && !handlers.size) delete this.listeners[type];
   }
-  scrollIntoView() {}
+  scrollIntoView(options) {this.scrollOptions = options;}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
   click() {this.onclick?.({preventDefault() {}});}
@@ -150,9 +150,37 @@ async function checkReplyDetailSelection() {
   };
   await run("openDetail")(row(41));
   assert.match(content(detail), /選択した返信 41[\s\S]*合成の返信41/);
-  await button(detail, "以前の返信を表示").onclick();
+  const older = button(detail, "以前の返信を表示");
+  older.focus();
+  const reading = older.onclick();
+  document.body.focus(); // A disabled button loses focus in the browser.
+  byId("detail").scrollTop += 300;
+  await reading;
+  assert.equal(document.activeElement, document.body, "do not return to the new replies after a scroll");
   assert.equal(content(detail).split("合成の返信41").length, 2);
   assert.match(content(detail), /合成の返信42[\s\S]*合成の返信43/);
+  run("closeDetail()");
+
+  // An earlier page may fail without invalidating the replies already on screen.
+  let fail = true;
+  sandbox.api = async (kind, {cursor}) => {
+    if (kind !== "thread") return {items: []};
+    if (!cursor) return {items: [row(43)], next_cursor: "older"};
+    if (fail) throw new Error("合成の返信取得エラー");
+    return {items: [row(42)]};
+  };
+  await run("openDetail")(root, {fromEvidence: true});
+  const previous = button(detail, "以前の返信を表示");
+  previous.focus();
+  await previous.onclick();
+  const retry = button(detail, "もう一度読み込む");
+  assert.equal(document.activeElement, retry);
+  assert.match(content(detail), /合成の返信43/);
+  fail = false;
+  document.body.focus();
+  await retry.onclick();
+  assert.match(content(document.activeElement), /合成の返信42/);
+  assert.equal(document.activeElement.scrollOptions.block, "start");
   run("closeDetail()");
 }
 async function checkDatePagination() {
@@ -169,11 +197,21 @@ async function checkDatePagination() {
   document.getElementById("older").focus();
   await vm.runInContext("loadTimeline(true)", sandbox);
   assert.match(content(document.activeElement), /合成 2/, "after loading older messages, continue from the new post nearest to the previous range");
+  assert.equal(document.activeElement.scrollOptions.block, "start", "show the sender and beginning of a long post");
   const timeline = document.getElementById("timeline");
   assert.equal(timeline.children.filter(node => node.className === "date-divider").length, 1);
   assert.equal(document.getElementById("timeline-status").textContent, "");
   assert.match(content(timeline), /合成 1[\s\S]*合成 2[\s\S]*合成 3[\s\S]*合成 4/);
-  await vm.runInContext("loadTimeline(true)", sandbox);
+  const panel = document.getElementById("timeline-panel"), anchor = timeline.querySelector(".post");
+  anchor.getBoundingClientRect = () => ({top: 90 * timeline.children.indexOf(anchor) - panel.scrollTop});
+  document.getElementById("older").focus();
+  const reading = vm.runInContext("loadTimeline(true)", sandbox);
+  document.body.focus();
+  panel.scrollTop += 230;
+  const top = anchor.getBoundingClientRect().top;
+  await reading;
+  assert.equal(anchor.getBoundingClientRect().top, top, "hold the post being read while an earlier page arrives");
+  assert.equal(document.activeElement, document.body);
   assert.equal(timeline.children.filter(node => node.className === "date-divider").length, 2);
   assert.equal(document.getElementById("older").hidden, true);
   document.getElementById("jump-latest").click();

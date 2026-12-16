@@ -63,9 +63,9 @@ listSheet?.addEventListener?.("change", () => {
   } else if ($("sidebar").contains(document.activeElement)) $("patients-toggle").focus();
 });
 // The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.
-function scroller() {
-  const panel = $("timeline-panel"), style = globalThis.getComputedStyle?.(panel);
-  return !style || /auto|scroll/.test(style.overflowY) ? panel : document.scrollingElement || document.documentElement;
+function scroller(panel = $("timeline-panel"), page = document.scrollingElement || document.documentElement) {
+  const style = globalThis.getComputedStyle?.(panel);
+  return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
 async function api(kind, values = {}) {
   const params = new URLSearchParams();
@@ -891,18 +891,36 @@ function physicianChip(viewed, detailed) {
   return chip(`医師 見ました 確認できません${detailed && reason ? `（${reason}）` : ""}`, "muted");
 }
 function chronological(rows) {return rows.slice().sort((a,b) => (a.posted_at_ts ?? -Infinity) - (b.posted_at_ts ?? -Infinity) || a.message_id - b.message_id);}
-function focusTimelinePost(article) {
+function focusPostStart(article) {
   if (!article) return;
   article.tabIndex = -1;
   article.focus({preventScroll: true});
   if (article === $("timeline").lastElementChild) showLatestPost();
-  else article.scrollIntoView({block: "nearest"});
+  else article.scrollIntoView({block: "start", inline: "nearest"});
+}
+// Measure twice. Remember where the request started, then anchor the reader
+// just before prepending a page or displaying an error. A disabled button can
+// lose focus to the body, including after a keyboard activation.
+function trackEarlierPage(panel, button, first) {
+  const start = panel.scrollTop;
+  return () => {
+    const top = panel.scrollTop, active = document.activeElement;
+    const scrolled = Math.abs(top - start) >= 2;
+    const moved = active !== button && active !== document.body;
+    if (!scrolled && !moved && globalThis.getSelection?.()?.isCollapsed !== false) return null;
+    const anchor = !scrolled && moved ? active : first;
+    const before = anchor?.getBoundingClientRect?.().top;
+    return () => {
+      // Scrolling up goes back to the parent post, above the insertion point.
+      if (top < start - 1) panel.scrollTop = top;
+      else if (before != null) panel.scrollTop += anchor.getBoundingClientRect().top - before;
+    };
+  };
 }
 async function loadTimeline(more = false) {
   if (!state.project) return;
   const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
   const tools = $("timeline-tools"), older = $("older");
-  const moveFocus = more && document.activeElement === older;
   $("error").hidden = true;
   older.disabled = true;
   status.hidden = more;
@@ -912,6 +930,7 @@ async function loadTimeline(more = false) {
     timeline.replaceChildren();
     tools.hidden = true;
   }
+  const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
   try {
     const data = await api("timeline", {project: state.project, cursor: more ? state.cursor : null});
     if (request !== state.mainRequest) return;
@@ -923,8 +942,7 @@ async function loadTimeline(more = false) {
       lastAdded = post(row);
       fragment.append(lastAdded);
     }
-    const panel = scroller(), previous = more && timeline.querySelector(".post");
-    const top = previous && previous.getBoundingClientRect?.().top;
+    const restore = more && reader();
     state.cursor = data.next_cursor;
     if (more) {
       const first = timeline.firstElementChild;
@@ -938,20 +956,17 @@ async function loadTimeline(more = false) {
     older.hidden = !state.cursor;
     older.disabled = false;
     if (!more) showLatestPost();
-    else {
-      if (top != null) panel.scrollTop += previous.getBoundingClientRect().top - top;
-      // Do not steal focus if the reader moved elsewhere during a slow request.
-      if (moveFocus && (document.activeElement === older || document.activeElement === document.body)) {
-        if (lastAdded) focusTimelinePost(lastAdded);
-        else (older.hidden ? $("jump-latest") : older).focus();
-      }
-    }
+    else if (restore) restore();
+    else if (lastAdded) focusPostStart(lastAdded);
+    else (older.hidden ? $("jump-latest") : older).focus();
   } catch (error) {
     if (request !== state.mainRequest) return;
+    const restore = more && reader();
     status.hidden = false;
     status.replaceChildren(readProblem(more ? "以前の投稿を取得できませんでした。" : "投稿を取得できませんでした。", error, more ? null : () => loadTimeline()));
     if (!more) showPanelStart();
-    else if (moveFocus && document.activeElement === document.body) {older.disabled = false; older.focus();}
+    else if (restore) restore();
+    else {older.disabled = false; older.focus();}
   } finally {if (request === state.mainRequest) older.disabled = false;}
 }
 function section(title) {const node = el("section", null, "detail-section"); node.append(el("h3", title)); return node;}
@@ -1016,7 +1031,8 @@ function detailReply(row, request, info, selected) {
 }
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
-function replySection({source, project, current, render, selected = null, selectedId = null, ready = null}) {
+function replySection({source, project, current, render, selected = null, selectedId = null, ready = null,
+                       scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
   const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
@@ -1029,6 +1045,7 @@ function replySection({source, project, current, render, selected = null, select
     older.disabled = true;
     ready?.(false);
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+    const reader = cursor ? trackEarlierPage(scrollPanel(), older, list.firstElementChild) : null;
     try {
       const page = await api("thread", {project, message: source.message_id, cursor});
       if (!current()) return;
@@ -1041,6 +1058,7 @@ function replySection({source, project, current, render, selected = null, select
         first ||= entry;
         fragment.append(entry);
       }
+      const restore = reader?.();
       list.prepend(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
@@ -1048,16 +1066,16 @@ function replySection({source, project, current, render, selected = null, select
       if (!list.children.length && !selected && !page.next_cursor) {
         feedback.append(el("p", selectedId ? "ほかに保存済みの返信はありません。" : "保存済みの返信はありません。"));
       }
-      if (cursor && (document.activeElement === document.body || document.activeElement === older)) {
-        const target = first || thread;
-        target.tabIndex = -1;
-        target.focus();
-      }
+      if (restore) restore();
+      else if (cursor) focusPostStart(first || thread);
       ready?.(true);
     } catch (error) {
       if (!current()) return;
+      const restore = reader?.();
       older.hidden = true;
       feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+      if (restore) restore();
+      else if (cursor) feedback.querySelector("button").focus();
     } finally {older.disabled = false;}
   };
   return {thread, readReplies};
@@ -1095,12 +1113,7 @@ async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
     content.replaceChildren(original, thread);
     const jump = $("detail-replies");
     jump.hidden = false;
-    jump.onclick = () => {
-      const target = selected || thread;
-      target.tabIndex = -1;
-      target.focus({preventScroll: true});
-      target.scrollIntoView({block: "start"});
-    };
+    jump.onclick = () => focusPostStart(selected || thread);
     const match = hit?.message_id === row.message_id ? hit : null;
     const target = selected || original;
     if (match?.source === "chat") {

@@ -229,9 +229,17 @@ function stepScreen(title, count, draw, closed) {
   document.body.append(overlay);
   setModal(overlay, true);
   const state = {index: 0, count, closed: false, turn: 0, locked: false};
+  // On short phones the entire round scrolls. Its navigation can wrap as
+  // text grows. Leave room for the focused reply below it or let it scroll.
+  const layout = globalThis.ResizeObserver && new ResizeObserver(() => {
+    const height = overlay.firstElementChild.offsetHeight;
+    overlay.classList.toggle("pin-heading", overlay.clientHeight - height >= 144);
+    overlay.style.setProperty("--round-heading", height + "px");
+  });
   const close = () => {
     if (state.closed) return;
     state.closed = true;
+    layout?.disconnect();
     overlay.removeEventListener("keydown", keys);
     setModal(overlay, false);
     overlay.remove();
@@ -273,6 +281,9 @@ function stepScreen(title, count, draw, closed) {
     const navigation = el("div", null, "round-navigation", previous, next);
     if (state.count) head.append(navigation);
     overlay.append(head, body, status, actions);
+    layout?.disconnect();
+    layout?.observe(overlay);
+    layout?.observe(head);
     const api = {body, status, actions, close, back, forward, go, render, guard, locked: () => state.locked,
                  current: () => turn === state.turn && overlay.isConnected && !state.closed,
                  syncCount: count => {state.count = count; state.index = Math.min(state.index, Math.max(0, count - 1));}};
@@ -331,6 +342,7 @@ async function roundEvidence(item, frame, evidence) {
     evidence.append(el("h3", `元の投稿 · #${root.message_id}`), post(root, true, item));
   }
   const {thread, readReplies} = replySection({source: root, project, current, ready,
+    scrollPanel: () => scroller(frame.body, frame.body.parentElement),
     selectedId: reply ? message.message_id : null, render: row => post(row, true, item)});
   evidence.append(thread);
   await readReplies();
