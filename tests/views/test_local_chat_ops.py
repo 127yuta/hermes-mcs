@@ -64,7 +64,7 @@ def env(tmp_path):
     return SimpleNamespace(server=server, cookie=session, staff=staff, inbox=inbox, cmd_int=cmd_int, live=live, snapshot=snapshot)
 
 
-def call(server, method, path, body=None, cookie=None, login="nurse@example.invalid", capability=False):
+def call(server, method, path, body=None, cookie=None, login="nurse@example.invalid", capability=False, csrf=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
     obj.server, obj.path, obj.headers, obj.serve_peer = server, path, Message(), True
     data = b"" if body is None else json.dumps(body).encode()
@@ -72,7 +72,9 @@ def call(server, method, path, body=None, cookie=None, login="nurse@example.inva
     rows = [("Host", host), ("Origin", f"http://{host}" if capability else "https://" + TAILNET),
             ("Sec-Fetch-Site", "same-origin"),
             ("Content-Type", "application/json"), ("Content-Length", str(len(data)))]
-    if capability:
+    if csrf is not None:
+        rows.append(("X-MCS-CSRF", csrf))
+    elif capability:
         rows.append(("X-MCS-CSRF", server.csrf))
     elif method == "POST" and cookie:
         code, raw = call(server, "GET", "/api/session", cookie=cookie, login=login)
@@ -534,8 +536,12 @@ def test_notification_operations_require_session_and_csrf(env):
     assert notification_preview(env, event_id, cookie=None)[0] == 403
     status, _raw = notification_preview(env, event_id)
     assert status == 200
+    status, raw = call(env.server, "GET", "/api/session", cookie=env.cookie)
+    assert status == 200
+    previous = json.loads(raw)["csrf"]
     env.server.csrf = "other-csrf"
-    assert notification_preview(env, event_id)[0] == 403
+    assert notification_preview(env, event_id, csrf=previous)[0] == 403
+    assert notification_preview(env, event_id)[0] == 200
 
 
 def test_notification_retire_backup_failure_is_structured_and_unchanged(env, monkeypatch):

@@ -144,12 +144,14 @@ AUTHORITY = f"{HOST}:8443"
 
 
 def _direct_post(server, path, body, *, login=LOGIN, host=AUTHORITY, origin="https://" + AUTHORITY,
-                 cookie="synthetic-session", csrf="synthetic-csrf", content_type="application/json"):
+                 cookie="synthetic-session", csrf=..., content_type="application/json"):
     """One POST as the direct TLS gateway hands it over; the first status sent."""
     req = chat.ChatHandler.__new__(chat.ChatHandler)
     req.server, req.path, req.headers = server, path, Message()
     req.verified_login, req.serve_peer = login, False
     req.rfile = io.BytesIO(body)
+    if csrf is ...:
+        csrf = server.browser_csrf
     for name, value in (("Host", host), ("Origin", origin), ("Sec-Fetch-Site", "same-origin"),
                         ("Cookie", f"{chat.hc.SESSION_COOKIE}={cookie}" if cookie else None),
                         ("Content-Type", content_type), ("Content-Length", str(len(body))), ("X-MCS-CSRF", csrf)):
@@ -171,6 +173,22 @@ def writable(monkeypatch, tmp_path):
                              command_inbox=tmp_path / "cmd", cmd_int=tmp_path / "cmd_int")
     sessions = {"synthetic-session": {"staff_id": 7, "name": "合成 職員"}}
     monkeypatch.setattr(chat.hc, "session_user", lambda _server, token, _login: sessions.get(token))
+    monkeypatch.setattr(chat.local_chat_stamps, "available", lambda _handler: False)
+    monkeypatch.setattr(chat.periodic_summary_view, "enabled", lambda: False)
+    server.homecare, server.route_settings = tmp_path / "homecare.db", None
+    req = chat.ChatHandler.__new__(chat.ChatHandler)
+    req.server, req.path, req.headers = server, "/api/session", Message()
+    req.verified_login, req.serve_peer = LOGIN, False
+    req.headers["Host"] = AUTHORITY
+    req.headers["Cookie"] = f"{chat.hc.SESSION_COOKIE}=synthetic-session"
+    sent = []
+    req._send = lambda *args: sent.append(args)
+    req.do_GET()
+    assert sent[0][0] == 200
+    session = json.loads(sent[0][1])
+    assert session["personal_viewer"] is True and session["read_only"] is False and session["homecare"] is True
+    server.browser_csrf = session["csrf"]
+    assert server.browser_csrf and server.browser_csrf != server.csrf
     return server
 
 
@@ -191,6 +209,7 @@ def test_direct_writes_need_the_owners_device_a_staff_session_and_the_csrf_heade
     assert post(cookie=None) == 403             # no staff session
     assert post(cookie="revoked") == 403
     assert post(csrf=None) == 403 and post(csrf="other") == 403
+    assert post(csrf=writable.csrf) == 403
     assert post(origin=None) == 403 and post(origin="https://" + HOST) == 403
     assert written == []
     assert post() == 200

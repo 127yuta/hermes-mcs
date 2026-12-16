@@ -196,7 +196,7 @@ function staffProfile(person, manage, reload) {
 function deviceGuideButton(person, manage) {
   const label = person.staff_id === hc.user.staff_id ? "自分の端末を追加" : "この職員の端末を追加";
   return el("button", label, "button", {type: "button", "aria-haspopup": "dialog",
-    onclick: () => showDeviceGuide(person, {manage})});
+    onclick: () => showDeviceGuide(person, {manage, personal: hc.personalViewer === true})});
 }
 
 // The bookmark has no patient fragment or enrollment token. Credentials are only issued on the host Mac.
@@ -265,7 +265,8 @@ function staffSessions(person, reload) {
   const end = recordActions("端末の管理", reload);
   const self = person.staff_id === hc.user.staff_id;
   const revoke = el("button", "全端末のサインアウトを確認", "button", {type: "button"});
-  end.controls.append(deviceGuideButton(person, true),
+  if (self || !hc.personalViewer) end.controls.append(deviceGuideButton(person, true));
+  end.controls.append(
     el("p", "紛失などでこの職員の全端末をサインアウトします。再度開くには端末ごとに新しい登録コードかリンクが必要です。"), revoke);
   revoke.onclick = () => end.submit({op: "session.revoke_staff", body: {staff_id: person.staff_id, expected_version: person.version},
     progress: "この職員のログインを終了しています…",

@@ -4960,6 +4960,28 @@ async function checkDeviceGuide() {
   assert.doesNotMatch(guidance({}), /remote-enroll/);
   assert.doesNotMatch(content(sandbox.deviceSteps({staff_id: "invalid"}, {manage: true})), /remote-enroll/);
 
+  const workspace = vm.runInContext("hc", sandbox);
+  const previous = {user: workspace.user, personalViewer: workspace.personalViewer};
+  const guide = sandbox.showDeviceGuide;
+  try {
+    Object.assign(workspace, {user: person, personalViewer: true});
+    let steps;
+    sandbox.showDeviceGuide = (member, options) => {steps = content(sandbox.deviceSteps(member, options)).replaceAll("\n", "");};
+    sandbox.deviceGuideButton(person, true).click();
+    assert.match(steps, /remote-enroll --me --qr/);
+    assert.doesNotMatch(steps, /--staff-id/);
+    const other = {staff_id: 18, name: "合成 管理者"};
+    const panel = sandbox.staffSessions(other, () => {});
+    assert.doesNotMatch(content(panel), /この職員の端末を追加/);
+    assert.match(content(panel), /全端末のサインアウトを確認/);
+    workspace.personalViewer = false;
+    button(sandbox.staffSessions(other, () => {}), "この職員の端末を追加").click();
+    assert.match(steps, /--staff-id 18/);
+  } finally {
+    sandbox.showDeviceGuide = guide;
+    Object.assign(workspace, previous);
+  }
+
   const location = sandbox.location, saved = sandbox.navigator, copied = [];
   const origin = "https://demo.example-tailnet.ts.net:8443";
   try {

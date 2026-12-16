@@ -621,7 +621,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         return {"csrf": self._csrf_token(), "homecare": self.server.homecare is not None and not reader,
                 "staff_admin": bool(self.user and self.user.get("admin")),
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
-                "personal_viewer": bool(reader and self.user and getattr(self.server, "viewer_login", None)),
+                "personal_viewer": bool(self.user and getattr(self.server, "viewer_login", None)),
                 "stamps": False if reader else local_chat_stamps.available(self),
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
