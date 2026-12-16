@@ -173,7 +173,6 @@ $("clear-search").onclick = () => {
   (compactHeader?.matches ? $("toggle-search") : $("message-search")).focus();
   closeDetail(); loadMain();
 };
-$("older").onclick = () => loadTimeline(true);
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
 $("refresh").onclick = () => location.reload();

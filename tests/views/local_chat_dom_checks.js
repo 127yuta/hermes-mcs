@@ -186,17 +186,17 @@ async function checkReplyDetailSelection() {
 }
 async function checkDatePagination() {
   vm.runInContext("state.project = 101; state.query = ''", sandbox);
-  const row = (id, day) => ({message_id:id, posted_at_ts:day, body_state:"full", body_text:`合成 ${id}`});
+  const row = (id, day) => ({project_id:101, message_id:id, posted_at_ts:day, body_state:"full", body_text:`合成 ${id}`});
   const day = 1793491200;
   const pages = [
     {items:[row(4, day + 40), row(3, day + 30)], next_cursor:"older"},
     {items:[row(2, day + 20), row(1, day + 10)], next_cursor:"oldest"},
     {items:[row(0, day - 86400)], next_cursor:null}
   ];
-  sandbox.api = async () => pages.shift();
+  sandbox.api = async () => ({project_id: 101, ...pages.shift()});
   await vm.runInContext("loadTimeline()", sandbox);
   document.getElementById("older").focus();
-  await vm.runInContext("loadTimeline(true)", sandbox);
+  await document.getElementById("older").onclick();
   assert.match(content(document.activeElement), /合成 2/, "after loading older messages, continue from the new post nearest to the previous range");
   assert.equal(document.activeElement.scrollOptions.block, "start", "show the sender and beginning of a long post");
   const timeline = document.getElementById("timeline");
@@ -206,7 +206,7 @@ async function checkDatePagination() {
   const panel = document.getElementById("timeline-panel"), anchor = timeline.querySelector(".post");
   anchor.getBoundingClientRect = () => ({top: 90 * timeline.children.indexOf(anchor) - panel.scrollTop});
   document.getElementById("older").focus();
-  const reading = vm.runInContext("loadTimeline(true)", sandbox);
+  const reading = document.getElementById("older").onclick();
   document.body.focus();
   panel.scrollTop += 230;
   const top = anchor.getBoundingClientRect().top;
@@ -377,7 +377,7 @@ async function checkReviewFixes() {
   sandbox.getComputedStyle = node => ({overflowY: node === byId("timeline-panel") ? "visible" : "auto"});
   run("state.project = 101; state.panel = ''; state.query = ''");
   byId("timeline").hidden = false;
-  sandbox.api = async () => ({items: [{message_id: 1, posted_at_ts: 1793491200, body_state: "full", body_text: "合成"}], next_cursor: null});
+  sandbox.api = async () => ({project_id: 101, items: [{project_id: 101, message_id: 1, posted_at_ts: 1793491200, body_state: "full", body_text: "合成"}], next_cursor: null});
   await run("loadTimeline()");
   assert.equal(page.scrollTop, 900);
   // A long latest post starts under the sticky patient name. Header updates
@@ -3568,6 +3568,49 @@ async function checkPatientBoard() {
   await panel.querySelector(".read-problem").querySelector("button").onclick();
   assert.match(content(panel), /この範囲で表示できるMCSの患者はいません/);
 }
+async function checkLedgerTimeline() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const older = byId("older"), timeline = byId("timeline"), patient = {patient_id: 1, name: "合成 花子", status: "active"};
+  const item = (id, project = 101) => ({
+    project_id: project, message_id: id, posted_at_ts: 1793491200 + id, body_state: "full", body_text: `合成投稿 ${id}`
+  });
+  let problem = "", requests = 0, charts = 0;
+  sandbox.api = async (kind, args) => {
+    if (kind === "hc/patient") {
+      assert.equal(args.patient, 1);
+      charts++;
+      return {patient, mcs: {project_id: 101}};
+    }
+    assert.equal(kind, "timeline"); assert.equal(args.project, 101);
+    requests++;
+    if (!args.cursor) return {project_id: 101, items: [item(4), item(3)], next_cursor: "earlier"};
+    assert.equal(args.cursor, "earlier");
+    return {project_id: problem === "page" ? 102 : 101, items: [item(2), item(1, problem === "item" ? 102 : 101)], next_cursor: null};
+  };
+  await run('showHcPatient(1, "timeline")');
+  assert.equal(timeline.hidden, false);
+  assert.equal(older.hidden, false);
+  assert.match(content(timeline), /合成投稿 3[\s\S]*合成投稿 4/);
+  for (problem of ["item", "page"]) {
+    older.focus();
+    const job = older.onclick();
+    assert.equal(older.getAttribute("aria-disabled"), "true");
+    older.onclick();
+    await job;
+    assert.equal(older.getAttribute("aria-disabled"), null);
+    assert.equal(document.activeElement, older);
+    assert.doesNotMatch(content(timeline), /合成投稿 [12]/);
+    assert.match(content(byId("timeline-status")), /以前の投稿を取得できませんでした/);
+  }
+  problem = "";
+  await older.onclick();
+  assert.equal(requests, 4, "one page per action even on a repeated click");
+  assert.equal(charts, 4, "check the current patient link before every additional page");
+  assert.equal(older.hidden, true);
+  assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
+  assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
+  assert.match(content(document.activeElement), /合成投稿 2/);
+}
 async function checkModulePatientTab() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   run(`hc.enabled = true; hc.meta.modules = [{name: "synthetic"}];
@@ -4648,7 +4691,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}

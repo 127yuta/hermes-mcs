@@ -82,6 +82,7 @@ body[data-view="mcs"] main { background: var(--bg); }
 #timeline, #timeline-tools { max-width: 920px; }
 #timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 6px; }
 #timeline-status:has(.read-problem) { padding: 4px 0; text-align: left; }
+#older[aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 #jump-latest { margin-inline-start: auto; }
 #timeline .post:focus-visible { outline-offset: -2px; }
 

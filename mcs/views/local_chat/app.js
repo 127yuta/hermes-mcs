@@ -1,6 +1,6 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], cursor: null, query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
 const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "対象未確認"};
 const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
@@ -33,9 +33,7 @@ const shell = {
   },
   main(...nodes) {
     shell.placePatients();
-    // A screen that takes the main area ends any timeline load still on its way.
-    ++state.mainRequest;
-    for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;
+    clearTimeline();
     $("panel-view").hidden = false; $("panel-view").replaceChildren(...nodes);
     shell.openList(false);
   },
@@ -350,11 +348,22 @@ async function rememberedPatient(id = rememberedId(), current = () => true) {
   } while (cursor);
   return null;
 }
+// Drop both the visible posts and the action that holds the previous cursor.
+function clearTimeline() {
+  ++state.mainRequest;
+  for (const id of ["timeline-tools", "timeline", "timeline-status"]) $(id).hidden = true;
+  const timeline = $("timeline"), older = $("older");
+  older.onclick = null;
+  older.removeAttribute("aria-disabled");
+  timeline.removeAttribute("aria-busy");
+  timeline.classList.remove("timeline-embed");
+  timeline.replaceChildren();
+  $("timeline-status").replaceChildren();
+}
 function patientUnavailable(title, message, project = null) {
-  ++state.mainRequest; ++state.contextRequest;
+  clearTimeline(); ++state.contextRequest;
   shell.heading(title, project == null ? "" : `ID ${project}`);
-  $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
-  $("timeline").replaceChildren(); $("panel-view").replaceChildren();
+  $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
   $("panel-view").hidden = true;
   $("timeline-status").textContent = message;
   $("timeline-status").hidden = false;
@@ -993,57 +1002,81 @@ function trackEarlierPage(panel, button, first) {
     };
   };
 }
-async function loadTimeline(more = false) {
-  if (!state.project) return;
+// Both patient views read the same page of parent posts. Keep the cursor on this
+// view, never on a different patient or on a newly selected tab.
+function loadTimeline({room = null, current = () => true, verifyRoom = null} = {}) {
+  const project = room ? room.project_id : state.project;
+  if (!project) return;
   const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
+  const active = () => request === state.mainRequest && current();
   const tools = $("timeline-tools"), older = $("older");
-  $("error").hidden = true;
-  older.disabled = true;
-  status.hidden = more;
-  status.textContent = more ? "" : "投稿を読込中…";
-  if (!more) {
-    state.cursor = null;
-    timeline.replaceChildren();
-    tools.hidden = true;
-  }
-  const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
-  try {
-    const data = await api("timeline", {project: state.project, cursor: more ? state.cursor : null});
-    if (request !== state.mainRequest) return;
-    const fragment = document.createDocumentFragment();
-    let lastDay = null, lastAdded;
-    for (const row of chronological(data.items)) {
-      const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
-      if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
-      lastAdded = post(row);
-      fragment.append(lastAdded);
+  let cursor = null;
+  timeline.classList.toggle("timeline-embed", Boolean(room));
+  timeline.hidden = false;
+  timeline.replaceChildren();
+  tools.hidden = true;
+  // A native disabled button drops focus in WebKit, even when a read fails.
+  older.onclick = () => {if (cursor && active() && older.getAttribute("aria-disabled") !== "true") return read();};
+  return read();
+
+  async function read() {
+    const more = Boolean(cursor);
+    $("error").hidden = true;
+    older.setAttribute("aria-disabled", "true");
+    timeline.setAttribute("aria-busy", "true");
+    status.hidden = more;
+    status.textContent = more ? "" : "投稿を読込中…";
+    // WebKit can defer scrolling a focused control until after the request starts.
+    // Settle the button first so this movement isn't mistaken for the reader leaving.
+    if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
+    const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
+    try {
+      if (more && verifyRoom && (!await verifyRoom() || !active())) return;
+      const data = await api("timeline", {project, cursor});
+      if (!active()) return;
+      if (data.project_id !== project || data.items.some(row => row.project_id !== project)) {
+        throw new Error("選んだ患者の投稿か確認できませんでした。");
+      }
+      const fragment = document.createDocumentFragment();
+      let lastDay = null, lastAdded;
+      for (const row of chronological(data.items)) {
+        const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
+        if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
+        lastAdded = post(row, false, room);
+        fragment.append(lastAdded);
+      }
+      const restore = more && reader();
+      cursor = data.next_cursor;
+      if (more) {
+        const first = timeline.firstElementChild;
+        if (first?.className === "date-divider" && first.textContent === lastDay) first.remove();
+        timeline.prepend(fragment);
+      } else timeline.replaceChildren(fragment);
+      const empty = !timeline.children.length;
+      status.hidden = !empty;
+      status.textContent = empty ? "保存済みの投稿はありません。" : "";
+      tools.hidden = empty || (!cursor && !more && data.items.length < 2);
+      older.hidden = !cursor;
+      if (!more) showLatestPost();
+      else if (restore) restore();
+      else if (lastAdded) focusPostStart(lastAdded);
+      else (older.hidden ? $("jump-latest") : older).focus();
+    } catch (error) {
+      if (!active()) return;
+      if (!more && room) throw error;  // the chart retries by checking the ledger link again
+      const restore = more && reader();
+      status.hidden = false;
+      status.replaceChildren(readProblem(more ? "以前の投稿を取得できませんでした。" : "投稿を取得できませんでした。", error, more ? null : () => active() && read()));
+      if (!more) showPanelStart();
+      else if (restore) restore();
+      else older.focus();
+    } finally {
+      if (active()) {
+        older.removeAttribute("aria-disabled");
+        timeline.removeAttribute("aria-busy");
+      }
     }
-    const restore = more && reader();
-    state.cursor = data.next_cursor;
-    if (more) {
-      const first = timeline.firstElementChild;
-      if (first?.className === "date-divider" && first.textContent === lastDay) first.remove();
-      timeline.prepend(fragment);
-    } else timeline.replaceChildren(fragment);
-    const empty = !timeline.children.length;
-    status.hidden = !empty;
-    status.textContent = empty ? "保存済みの投稿はありません。" : "";
-    tools.hidden = empty || (!state.cursor && !more && data.items.length < 2);
-    older.hidden = !state.cursor;
-    older.disabled = false;
-    if (!more) showLatestPost();
-    else if (restore) restore();
-    else if (lastAdded) focusPostStart(lastAdded);
-    else (older.hidden ? $("jump-latest") : older).focus();
-  } catch (error) {
-    if (request !== state.mainRequest) return;
-    const restore = more && reader();
-    status.hidden = false;
-    status.replaceChildren(readProblem(more ? "以前の投稿を取得できませんでした。" : "投稿を取得できませんでした。", error, more ? null : () => loadTimeline()));
-    if (!more) showPanelStart();
-    else if (restore) restore();
-    else {older.disabled = false; older.focus();}
-  } finally {if (request === state.mainRequest) older.disabled = false;}
+  }
 }
 function section(title) {const node = el("section", null, "detail-section"); node.append(el("h3", title)); return node;}
 function contextSection(row) {

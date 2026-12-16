@@ -626,33 +626,31 @@ function patientHeading(patient, tab, projectId = null) {
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
 }
-async function timelineTabView(link, current) {
-  const box = el("div", null, "hc-page");
-  if (!link?.project_id) {
-    box.append(el("p", "MCS の患者と対応付けていないか、閲覧範囲の外です。", "empty"));
-    return box;
+function showPatientTimeline(patientId, room, current) {
+  hcMain();
+  // A room can be reassigned while earlier posts are being read.
+  async function verifyRoom() {
+    const data = await api("hc/patient", {patient: patientId});
+    if (!current()) return false;
+    if (data.patient?.patient_id === patientId && data.mcs?.project_id === room.project_id &&
+        scopeAllowsProject(room.project_id)) return true;
+    showNotice("MCSとの紐付けを確認できないため、患者シートに戻りました。");
+    await openPatientTab(patientId, "sheet");
+    return false;
   }
-  box.append(el("p", "タイムラインを読み込んでいます。", "empty"));
-  const data = await api("timeline", {project: link.project_id});
-  if (!current()) return box;
-  box.replaceChildren();
-  const list = el("div", null, "timeline-embed");
-  for (const row of data.items || []) list.append(post(row, false, link));
-  box.append(list);
-  if (!(data.items || []).length) box.append(el("p", "保存済みの投稿はありません。", "empty"));
-  return box;
+  return loadTimeline({room, current, verifyRoom});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "") {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
   if (!current()) return;
   if (data.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
-  const projectId = data.mcs?.project_id ?? null;
-  if (tab === "timeline" && !projectId) return drawPatient(patientId, "sheet", current);
-  patientHeading(data.patient, tab, projectId);
+  const room = data.mcs?.project_id && scopeAllowsProject(data.mcs.project_id) ? data.mcs : null;
+  if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
+  patientHeading(data.patient, tab, room?.project_id);
+  if (tab === "timeline") return showPatientTimeline(patientId, room, current);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
-  const content = tab === "timeline" ? await timelineTabView(data.mcs, current)
-       : tab === "sheet" ? sheetView(data, current)
+  const content = tab === "sheet" ? sheetView(data, current)
        : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
@@ -1950,8 +1948,8 @@ async function showPatientsScreen(options = {}) {
     if (options.item) shell.heading("通知の投稿を確認しています…");
     else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("timeline-tools").hidden = true;
-    $("timeline").replaceChildren(); $("panel-view").replaceChildren();
+    ++state.contextRequest; clearTimeline();
+    $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
     if (options.invalidTarget) return patientUnavailable("リンクを確認してください", "患者または投稿の指定を読み取れません。一覧から選び直してください。");

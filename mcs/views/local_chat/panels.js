@@ -95,9 +95,9 @@ function loadMain() {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
   viewTabs();
-  for (const id of ["timeline-tools", "timeline", "timeline-status"]) if (!timeline) $(id).hidden = true;
+  if (!timeline) clearTimeline();
   $("panel-view").hidden = timeline;
-  if (timeline) {$("timeline").hidden = false; loadTimeline();}
+  if (timeline) loadTimeline();
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
   else if (state.panel === "registered") loadRegistered();
   else if (state.panel) loadPanel();
