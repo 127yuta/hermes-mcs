@@ -5,6 +5,7 @@ import copy
 import re
 import time
 
+from chat_destination import patient_delivery_off
 from cli_args import print_guidance as _tell, terminal_text, terminal_value
 from mcs_config import positive_number_problem, transport_enabled
 from summary_schedule import configured_target as _summary_target
@@ -83,7 +84,7 @@ def _signals_on(cfg):
 
 
 def _digest_on(cfg):
-    return (cfg.get("daily_digest") or {}).get("enabled") is True
+    return not patient_delivery_off(cfg) and (cfg.get("daily_digest") or {}).get("enabled") is True
 
 
 def _summary_on(cfg):
@@ -245,11 +246,11 @@ WIZARD = [
     ]),
     ("朝のまとめ通知", [
         ("daily_digest.enabled", "bool", False,
-         "朝に1日分のまとめを通知先へ送りますか？（件数とID。患者名は次の項目で選びます）", _ask_destination),
+         "朝に1日分のまとめを患者通知の送り先に送りますか？", lambda cfg: not patient_delivery_off(cfg)),
         ("daily_digest.hour_jst", "int", 8,
          "日次ダイジェストを送る時刻（JST・0-23時）", _digest_on),
         ("daily_digest.include_names", "bool", False,
-         "日次ダイジェストの一覧に患者名を添える（送信先は notify_target）",
+         "朝のまとめ通知の一覧に患者名を添えますか？",
          _digest_on),
         ("daily_digest.scope", "opt", None,
          "日次ダイジェストの対象患者（例: station:○○ / project:1,2 / days:3。空欄=全患者）",
@@ -380,7 +381,7 @@ FEATURES = {
     "periodic_summary.morning_brief_suppress_digest": ("単独の朝のまとめ通知を控える",
         "朝のまとめ配信に同梱できた日は、単独の朝のまとめ通知を送りません。オフでは両方を送ります。"),
     "daily_digest.enabled": ("朝のまとめ通知",
-        "毎朝1回、1日分の動きを件数とIDの一覧にして通知先へ送ります。"),
+        "毎朝1回、1日分の動きをまとめて、カードまたは患者ごとの文字通知と同じ送り先に送ります。"),
     "daily_digest.include_names": ("朝のまとめに患者名",
         "朝のまとめの一覧に患者名を添えます。オフではIDだけを載せます。"),
     "daily_digest.compact_with_periodic": ("朝のまとめの重複整理",
@@ -1063,7 +1064,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     mode = cfg.get("runtime_mode", "hermes")
     interactive = ntf.get("interactive", "off")
     local_only = workspace_only(cfg)
-    patient_off = cfg.get("notify_target") == "off" and not _cards_on(cfg) and not ntf.get("routes")
+    patient_off = patient_delivery_off(cfg) and not ntf.get("routes")
     scope = ntf.get(interactive) or {}
     digest = cfg.get("daily_digest") or {}
     def transfer_status():
@@ -1114,9 +1115,11 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         _tell(f"  通知プレビュー: {privacy}。\n  カードの本文は変わりません。")
     elif not local_only:
         _tell("  ボタン付き通知: 使いません（文章のみの通知）")
-    if digest.get("enabled") is True:
+    if _digest_on(cfg):
         _tell("  朝のまとめ通知: 有効 / 一覧の患者名: "
               + ("表示する" if digest.get("include_names") is True else "表示しない"))
+    elif digest.get("enabled") is True:
+        _tell("  朝のまとめ通知: 患者通知の送り先がないため配信しません。設定は保持します。")
     else:
         _tell("  朝のまとめ通知: 無効")
     summary = cfg.get("periodic_summary") or {}

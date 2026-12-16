@@ -19,6 +19,7 @@ import homecare_sessions as sessions
 import homecare_store as store
 import mcs_setup
 import mcs_util
+import notify_digest
 import notify_sender
 import remote_access_setup as remote
 import remote_registration
@@ -103,6 +104,7 @@ class WorkspaceWizardTests(unittest.TestCase):
                 prompts, text = self.wizard(cfg, {**fields, "notify.interactive": "off", "notify_target": ["off", "off"],
                                                   "notify_system_target": ["b", target]})
                 self.assertEqual(prompts.count("notify_system_target"), 2)
+                self.assertNotIn("daily_digest.enabled", prompts)
                 self.assertIn("エラーや動作状況を送るチャンネルID", text)
                 self.assertFalse(slack_channel_setup.preflight_errors(cfg)[0])
                 self.assertFalse(slack_channel_setup.required(cfg))
@@ -116,6 +118,24 @@ class WorkspaceWizardTests(unittest.TestCase):
                 prior = deepcopy(cfg)
                 self.wizard(cfg)
                 self.assertEqual(cfg, prior)
+
+    def test_saved_digest_waits_for_patient_delivery_in_both_setup_modes(self):
+        saved = {"enabled": True, "include_names": True, "hour_jst": 7, "scope": "all",
+                 "compact_with_periodic": False, "skip_when_quiet": False}
+        for detail in ("recommended", "detailed"):
+            with self.subTest(detail=detail):
+                cfg = {"runtime_mode": "hermes", "mcs_login_id": "synthetic", "notify_target": "off",
+                       "notify": {"interactive": "off"}, "notify_system_target": "discord:1234567890",
+                       "daily_digest": deepcopy(saved)}
+                prompts, _ = self.wizard(cfg, {"setup_detail": detail})
+                self.assertFalse(any(p.startswith("daily_digest.") for p in prompts))
+                self.assertEqual(cfg["daily_digest"], saved)
+                self.assertEqual(settings_cli.morning_delivery(cfg), "なし")
+                self.assertEqual(notify_digest.maybe_enqueue(None, cfg, now=172800), 0)
+                prompts, _ = self.wizard(cfg, {"setup_detail": detail, "notify_target": "discord:1234567891"})
+                self.assertIn("daily_digest.enabled", prompts)
+                self.assertEqual(cfg["daily_digest"], saved)
+                self.assertEqual(settings_cli.morning_delivery(cfg), "日次サマリーを単独で送信")
 
     def test_back_from_system_route_can_reselect_board_only(self):
         cfg = {**deepcopy(FRESH), "mcs_login_id": "synthetic-login", "notify_target": "off",
@@ -270,6 +290,7 @@ class LocalSetupCommandTests(unittest.TestCase):
     def test_save_distinguishes_system_alerts_from_an_independent_summary(self):
         cfg = {**deepcopy(FRESH), "notify_target": "off", "notify_system_target": "discord:1234567890",
                "notify": {"interactive": "off"},
+               "daily_digest": {"enabled": True, "include_names": True},
                "periodic_summary": {"enabled": True, "target": "discord:1234567891"}}
         with patch("builtins.input", return_value=""):
             self.assertFalse(setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={}))
@@ -277,7 +298,11 @@ class LocalSetupCommandTests(unittest.TestCase):
         self.assertIn("動作状況・エラー通知先: discord:1234567890", preview)
         self.assertIn("患者ごとの通知はオフ", preview)
         self.assertNotIn("通知する情報: 患者名", preview)
+        self.assertIn("朝のまとめ通知: 患者通知の送り先がないため配信しません", preview)
+        self.assertNotIn("朝のまとめ通知: 有効", preview)
+        self.assertNotIn("朝のまとめ通知: オン", preview)
         self.assertIn("まとめ配信: 有効（患者名と要約を含みます） / 専用の送り先: discord:1234567891", preview)
+        self.assertEqual(settings_cli.morning_delivery(cfg), "まとめ配信")
 
 
 class AdministratorTests(unittest.TestCase):

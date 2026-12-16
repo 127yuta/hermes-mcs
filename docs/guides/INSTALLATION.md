@@ -639,9 +639,9 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify_max_age_h` | num | なし | この時間より古い投稿は通知しない。設定時は期間内の新規取込みを既読でも通知（既読投稿は投稿時刻が必要） |
 | `notify_all_replies` | bool | false | 新しく取得した返信を既読でも通知。通知期間（`notify_max_age_h`）は返信にも適用する。初回認識前の投稿、初回認識したグループで投稿時刻が不明のもの、履歴の一括取込みは対象外 |
 | `hermes_bin` | str | 自動検出 | `hermes` コマンドのパス |
-| `daily_digest.enabled` | bool | `false`（版の既定に従う） | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
+| `daily_digest.enabled` | bool | `false`（版の既定に従う） | [朝のまとめ通知](USER_GUIDE.md#朝の日次サマリーと期限の通知)をカードの送り先に送る。カードを使わない場合は `notify_target` に送る。両方がオフなら設定を保持し、配信しない。運用通知先には振り替えない |
 | `daily_digest.hour_jst` | int(0-23) | `8` | 日次ダイジェストを送る時刻（JST。この時刻以降の最初の実行で1日1回） |
-| `daily_digest.include_names` | bool | `false` | 一覧の project ID に患者名を添える（送信先は `notify_target`） |
+| `daily_digest.include_names` | bool | `false` | 朝のまとめ通知の一覧で project ID に患者名を添える |
 | `daily_digest.homecare_notices` | bool | `false` | 在宅台帳の「台帳のお知らせ」の規則ごとの件数を日次ダイジェストに載せる（患者名・薬の名前は載せない）。範囲を絞った一覧（`施設:`・`患者:`・`個人宅` など・`職員:`）では出さない |
 | `periodic_summary.enabled` | bool | `false`（版の既定に従う） | まとめ配信（前回のまとめ以降に届いた投稿の要約。患者名を含む）を使う |
 | `periodic_summary.target` | str | なし | まとめ配信の専用の送り先（`slack:<チャンネルID>`・`discord:<チャンネルID>`・`lineworks:<トークルームID>`）。Slack は `slack:new` で非公開チャンネル `mcs-matome` を自動作成して、そのIDに置き換える。Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作って指定する。未設定ならチャットへは送らず、記録だけ残す。患者ごとの通知先・運用通知先・カードのチャンネル（LINE WORKS のトークルームを含む）・`notify.routes` の経路と同じチャンネル（スレッド指定や書き方の違いを含む）は設定エラーになり、送信時も送らない |
