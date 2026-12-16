@@ -415,7 +415,9 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   form.append(save, message);
-  let current = record;
+  // The form's own baseline: other sections may refresh the shared record (a keyperson save
+  // updates preferred_contact), but the comparison must keep what this form displayed.
+  let current = record ? {...record} : record;
   form.addEventListener("change", event => {
     if (event.target === keypersons?.node) problems.clear();
     if (message.dataset.tone === "done") message.textContent = "";
