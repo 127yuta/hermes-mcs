@@ -790,10 +790,26 @@ def test_local_lane_falls_back_to_local_when_closed_cloud_attempt_left_partial_c
     assert not claim_rows(ledger)
 
 
-def _pass_summary(report):
+def _pass_summary(report, history_errors=()):
     """The fields that say why a pass selected, deferred or skipped a post (shown in full on failure)."""
     keys = ("selected", "done", "deferred", "failed", "skipped", "defer_reasons", "fallback_codes")
-    return json.dumps({key: report.get(key) for key in keys}, ensure_ascii=False, sort_keys=True, default=str)
+    summary = {key: report.get(key) for key in keys}
+    summary["history_errors"] = list(history_errors)
+    return json.dumps(summary, ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _record_history_errors(monkeypatch):
+    """Keep each send-history read failure so a held unit names its cause on failure."""
+    seen = []
+    original = cloud_inference._history_read_error
+
+    def record(phase, error, **kwargs):
+        seen.append(f"{phase}: {type(error).__name__}: {error!r} "
+                    f"refusal={getattr(error, 'history_refusal', None)!r}")
+        return original(phase, error, **kwargs)
+
+    monkeypatch.setattr(cloud_inference, "_history_read_error", record)
+    return seen
 
 
 @pytest.mark.parametrize("second_first_reply", ["not-valid-json", "{}"])
@@ -821,6 +837,7 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
     monkeypatch.setattr(worker, "_probe_format", lambda **kwargs: pytest.fail("cloud probed local GPU"))
     monkeypatch.setattr(extract_llm_provider, "_probe_format", worker._probe_format)
     monkeypatch.setattr(extract_llm_runner, "_probe_format", worker._probe_format)
+    history_errors = _record_history_errors(monkeypatch)
 
     body = ("完全合成の第1区間の記録です。\n" * 187) + ("完全合成の第2区間の記録です。\n" * 120)
     assert len(worker.plan_chunks(body, worker._CHUNK_SIZE)) == 2
@@ -871,7 +888,7 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
             ledger, limit=1, budget_s=180, cloud_only=True, background=True)
 
     expected_calls = ["first", "second"] if second_first_reply == "not-valid-json" else ["first", "second", "second"]
-    assert seen_chunks == expected_calls, _pass_summary(first_pass) + " / " + _pass_summary(second_pass)
+    assert seen_chunks == expected_calls, _pass_summary(first_pass, history_errors) + " / " + _pass_summary(second_pass)
     assert first_pass["done"] == 0 and first_pass["deferred"] == 1 and first_pass["failed"] == 0
     assert second_pass["done"] == 0 and second_pass["deferred"] == 0 and second_pass["failed"] == 0
 
@@ -919,6 +936,7 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
     monkeypatch.setattr(extract_llm_provider, "_probe_format", worker._probe_format)
     monkeypatch.setattr(worker.cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
     monkeypatch.setattr(worker.cloud_backlog, "owner_alive", lambda: True)
+    history_errors = _record_history_errors(monkeypatch)
     old(ledger, mid=1, pid=1)
     now = worker.time.time()
     with ledger.db:
@@ -940,7 +958,7 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
         cloud_after = worker.run_pending(
             ledger, limit=1, budget_s=180, cloud_only=True, background=True)
 
-    assert report["done"] == 1 and report["failed"] == 0, _pass_summary(report)
+    assert report["done"] == 1 and report["failed"] == 0, _pass_summary(report, history_errors)
     assert cloud_after["selected"] == 0 and cloud_after["done"] == 0 and cloud_after["deferred"] == 0, _pass_summary(cloud_after)
     reserves = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_reserve")]
     assert len(reserves) == 1
