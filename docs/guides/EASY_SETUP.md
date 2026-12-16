@@ -1,14 +1,14 @@
 # はじめての導入・更新・困ったときの操作
 
 Macの「ターミナル」で、画面の質問に番号を入力して進みます。選択に迷ったら「推奨」を選んでください。Enterだけで進む場合は、画面に表示された選択になります。
-事業所のテナント管理者本人が、配信元のMacと自分の端末を使って初回登録を行います。MCSのログイン情報や、職員に許可する操作が分からないときは、施設の管理担当者に確認してください。
+固定URLを使う場合は、事業所のテナント管理者本人が配信元のMacと自分の端末で初回登録を行います。MCSのログイン情報や、職員に許可する操作が分からないときは、施設の管理担当者に確認してください。
 
 ## 1. 始める前に用意するもの
 
 - macOS 13以降のMac。普段使うユーザーでログインします。
 - 空き容量約12GBとインターネット接続。
 - 利用権限のある薬局共有のMCSアカウントのログインIDとパスワード。
-- 事業所のTailscaleアカウント。管理者が自分のMacかiPhoneでパスキーを登録できるようにします。TailscaleでMagicDNSとHTTPS証明書を有効にしてください。
+- 固定URLを使う場合は、事業所のTailscaleアカウントと管理者本人のMacかiPhone。TailscaleでMagicDNSとHTTPS証明書を有効にしてください。
 - 通知を使う場合は、施設が使用を認めたSlack・Discord・LINE WORKSの通知先と接続設定。これから選ぶ場合の推奨はSlackです。Slackを新しく用意する場合は、workspaceでアプリを作成できる権限と、Bot token・App-level token・操作を許可する人のユーザーIDが必要です。投稿先は既存チャンネルのIDを使うか、初期設定で非公開の`mcs`・`mcslog`を自動作成できます。Socket Modeと必要な権限は[Slackの接続準備](STANDALONE.md#slackとdiscordの接続準備)を確認してください。
 
 パスワードや接続用の秘密情報は、端末の専用入力欄に入力します。入力中に文字が表示されないのは正常です。チャットや問い合わせメールに貼らないでください。
@@ -17,7 +17,9 @@ Macの「ターミナル」で、画面の質問に番号を入力して進み�
 ## 2. 初めてインストールする
 
 すでに導入済みなら「4. 更新する」へ進んでください。既存の設定フォルダを削除してやり直す必要はありません。
-初めてのMacでは、MCS単独でケアボードを使います。以下はApple siliconのMacを想定した手順です。既存環境では設定済みの方式を引き継ぎます。AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ提案する依頼文)を使えます。Codex・Claude Code・Devinなどへ依頼するときは、リポジトリURL（https://github.com/yusuketakuma/hermes-mcs）を読み込ませ、初期設定と正常動作の確認が終わるまで同じセッションを維持してください。Mac上で操作する権限がないエージェントは導入を実行せず、本人の端末で行う手順を案内します。
+Apple siliconのMacでは、MCS単独で固定URLからケアボードを使うのが標準です。手順5でほかの方式も選べます。既存環境では設定済みの方式を引き継ぎます。
+
+AIへ任せる場合は、[AGENT_STARTの依頼文](AGENT_START.md#利用者へ提案する依頼文)を使えます。Codex・Claude Code・Devinなどへ依頼するときは、リポジトリURL（https://github.com/yusuketakuma/hermes-mcs）を読み込ませ、初期設定と正常動作の確認が終わるまで同じセッションを維持してください。Mac上で操作する権限がないエージェントは導入を実行せず、本人の端末で行う手順を案内します。
 
 1. MacのSpotlight検索（⌘＋スペース）で「ターミナル」を検索して開きます。
 2. 初めて使うMacでは、次のコマンドを入力し、表示される画面に沿って開発用の基本ツールを入れます。インストーラの完了を確認してから次へ進みます。すでに入っていると表示された場合は次へ進みます。
@@ -33,25 +35,44 @@ Macの「ターミナル」で、画面の質問に番号を入力して進み�
    eval "$(/opt/homebrew/bin/brew shellenv)"
    ```
 
-4. 次の4行を順に実行します。取得したフォルダは運用中も使うので、移動・削除しないでください。`--preflight`は何も変更せず、不足しているものだけを表示します。
+4. 次の2行でソフトを取得し、作業用のフォルダに移ります。このフォルダは運用中も使うので、移動・削除しないでください。
 
    ```sh
    git clone https://github.com/yusuketakuma/hermes-mcs.git ~/hermes-mcs
    cd ~/hermes-mcs
+   ```
+
+5. **次のうち1つだけ選びます。** まず1行目の `--preflight` で、Macの設定を変えずに必要なものがそろっているか確認します。不足があれば解消してから、同じ組の2行目で導入します。
+
+   **MCS単独で固定URLを使う（標準）**。Tailscaleも準備します。
+
+   ```sh
    sh scripts/mcs install --mode standalone --preflight
    sh scripts/mcs install --mode standalone
    ```
 
-5. MacにMCS単独の実行環境とTailscaleを用意します。固定URLを使わない場合は、事前確認と導入の両方で `--without-tailscale` を付けます。Hermesと連携する場合は `--mode hermes` を指定します。導入済みのMacでは現在の方式を引き継ぎます。
+   **MCS単独で固定URLを使わない**。Tailscaleの導入と職員登録を省きます。
+
+   ```sh
+   sh scripts/mcs install --mode standalone --without-tailscale --preflight
+   sh scripts/mcs install --mode standalone --without-tailscale
+   ```
+
+   **Hermesと連携する**。固定URLも使う場合は、両方の行の末尾に `--with-tailscale` を付けてください。
+
+   ```sh
+   sh scripts/mcs install --mode hermes --preflight
+   sh scripts/mcs install --mode hermes
+   ```
+
 6. 導入後の案内で初期設定へ進みます。後で行う場合は、次のコマンドで再開できます。
 
    ```sh
    ~/.local/bin/mcs setup
    ```
 
-「ソフトの準備が完了しました」と表示されたら、次にMCSへのログインと、固定URLで使う職員の登録を済ませます。
-導入前に問題の有無だけ確認したい場合は `./install.sh --preflight`、変更予定だけ確認したい場合は `./install.sh --dry-run` を使います。
-連携方式をコマンドで指定する場合は `./install.sh --mode hermes` または `./install.sh --mode standalone` を使います。選択画面は初回の対話導入で表示され、導入済みの環境では設定済みの方式を保持します。
+「ソフトの準備が完了しました」と表示されたら、次にMCSへログインします。固定URLを使う場合は職員の登録も済ませてください。
+導入前に変更予定だけ確認するには、手順5で選んだ1行目の `--preflight` を `--dry-run` に置き換えます。
 
 ## 3. 初期設定を進める
 
@@ -101,6 +122,10 @@ Macの「ターミナル」で、画面の質問に番号を入力して進み�
 ~/.local/bin/mcs setup accounts
 ```
 
+**固定URLを使わない構成で導入した場合**は、MCSのログイン確認が済んだら職員登録を省き、下の `mcs setup postinstall` に進んでください。後から固定URLを追加するには、導入時のフォルダで `./install.sh --with-tailscale` を実行してから `mcs setup accounts` を開きます。
+
+**固定URLを初めて使う場合**は、次の手順で登録します。手順1で有効にしなかった場合は登録を中断し、手順2以降には進みません。初期設定は未完了のままです。後で `mcs setup accounts` から再開できます。
+
 1. 配信元のMacでテナント管理者本人がTailscaleにサインインします。証明書を発行するとMacの端末名とtailnetのDNS名が公開の証明書台帳に載ります。職員の閲覧・編集範囲も確認し、同意する場合に「はい」を入力します。この画面では職員の権限に応じて全患者の記録を閲覧し、訪問台帳を編集できます。Enterだけでは固定URLを作りません。
 2. 自分のMacで開くか、同じTailscaleアカウントのiPhoneでQRコードを読み取ります。共用PCで最初の管理者を登録しないでください。
 3. 最初の管理者は氏名を入力し、「登録して開く」から「パスキーを登録」へ進みます。端末で本人確認を済ませたら、配信元のMacに戻ってEnterを押します。管理者・個人端末・パスキーの登録がそろうと完了です。
@@ -109,8 +134,6 @@ Macの「ターミナル」で、画面の質問に番号を入力して進み�
 **ほかの端末で使う場合**は、[同じ職員で端末を追加する](LOCAL_CHAT.md#同じ職員で端末を追加する)か、[共用PCを承認して職員を切り替える](LOCAL_CHAT.md#共用pcで職員を切り替える)手順へ進みます。職員の登録済み台帳に、別の管理者を自動で作ることはありません。
 
 **既存の固定URL**は、応答確認でEnterを押すと、接続方法を変えずに確認できます。閲覧専用の設定はそのままです。[Tailscale Serveを使っている職場](LOCAL_CHAT.md#職員ごとに登録する場合)では、従来どおり端末ごとに職員を登録します。
-
-**固定URLを使わない場合**は `--without-tailscale` で新規導入し、MCSのログインまで進めます。後から追加するときは `./install.sh --with-tailscale` を実行してから `mcs setup accounts` を開きます。
 
 ログインと接続の確認が済んだら、次のコマンドで動作を確かめます。標準構成では管理者の個人端末やパスキーが未登録のままだと、正常終了しません。連続して正常なら終了し、問題があればAIエージェントへ渡せる修正依頼を`~/.mcs/data/postinstall-watch/agent-repair-brief.md`へ保存します。
 

@@ -165,10 +165,24 @@ github.com / huggingface.co への疎通・既存 hermes-agent checkout・
 - **B** は、事業所のTailscale内で固定URLを使う標準構成です。最初のテナント管理者が個人端末でパスキーを登録します。Slack・Discord・LINE WORKSは後から追加できます。
 - **A** は、Hermes Agentと連携する構成です。通知の有無と、固定URLを使うかどうかは別に選べます。
 
+新規導入で固定URLを使うかどうかは事前確認の前に決めます。Path Aで使う場合は `--with-tailscale`、Path Bで使わない場合は `--without-tailscale` を付けます。事前確認、変更予定の確認、導入のすべてで同じ指定を使います。
+
 - A → `./install.sh --mode hermes --preflight` が exit 0 であることを確認してPhase 3
 - B → `./install.sh --mode standalone --preflight` が exit 0 であることを確認してPhase 6
 
 mode付きのpreflightは読取り専用です。mode未指定の予備確認が通っても、選んだ方式の前提確認を省略しません。
+
+### 既存環境で外部通知を止める場合（両方式共通）
+
+常駐処理を導入・再起動する前に、次の順で確認します。新規導入で既存の通知経路がなければこの確認は不要です。
+
+1. 患者通知、運用通知、専用の送り先があるまとめ配信、LINE WORKSの訪問前の個別通知を分けて確認します。通常の患者通知を止めても、承認済みの個別通知は続くことがあります。
+2. 停止対象の送信元を調べます。Hermesの定期ジョブ、MCS単独の常駐処理、別に起動したアダプター、手動実行やcrontabも対象です。承認された範囲で停止するか、外部配信しない設定に切り替えます。保留中の通知は削除しません。
+3. 設定と稼働状態の両方で停止を確認します。停止や設定変更の承認がない場合や停止を確認できない場合は、未確認の経路を明示し、配信を再開し得る導入・起動や実データの収集を保留します。読取り専用の確認は続けられます。
+
+`init --yes` で通知先を省いても既存の `notify_target` は残ります。`notify.interactive=off` だけでは文字の通知を止められません。
+
+`run_check.py --no-notify` が省くのは、その回の通知の一括送信です。カードの保守処理や別のジョブは止まりません。送信待ちの通知が後で届くこともあります。
 
 ## Phase 3 — Path A: 依存の自動導入
 
@@ -223,7 +237,7 @@ install を止めないが、表示されたコマンドをユーザーに案内
 - `lineworks` → [専用導入手順](LINEWORKS.md)。Phase 5のMCS設定では
   `notify.lineworks`の許可範囲を指定し、専用CLIで秘密値を入力・診断する。
   Slack/Discord用plugin設定・gateway同期は行わない
-- `off` を選んだらPhase 5に進む。新規のローカル設定では `notify_target=off` を保存し、カードも使わない。`notify.interactive=off` だけでは文字の通知が残る。運用通知やまとめ配信の送り先は別に確認し、既存の設定やジョブを許可なく変更しない。
+- `off` を選んだ場合、新規導入では `notify_target=off` を保存し、カードも使わない。既存環境ではPhase 2の手順で対象の配信が止まったことを確認してからPhase 5に進む。
 
 ### 4-2. Slack の場合（推奨）
 
@@ -290,7 +304,7 @@ installer 内で初期設定を完了した場合は `init` を繰り返さず�
   を実行してもらう（`mcs_setup` は Python ≥3.14 必須 — install.sh が
   用意した venv インタプリタ）。全項目が
   説明付きで順に出る。
-- **非対話**では §0-1 の方法で本人が認証情報を用意する。外部通知が不要なら、ログインIDを指定し、通知先は指定しない。次の例はSlackを明示的に選んだ場合のみ使う。
+- **非対話**では §0-1 の方法で本人が認証情報を用意する。新規導入で外部通知が不要なら、ログインIDを指定し、通知先は指定しない。既存環境で配信を止める場合はPhase 2に従う。次の例はSlackを明示的に選んだ場合のみ使う。
 
   ```bash
   # secrets は §0-1 に従って同じ端末の環境変数に準備済み
@@ -424,21 +438,22 @@ blocker 一覧と launchd agent の状態は `check` で確認する:
 ### 5-5. 動作確認
 
 [専用Chromeとセッション確認](INSTALLATION.md#初回の専用chromeとセッション確認両モード共通)に従い、ユーザー端末の`mcs setup browser`で専用profile準備・本人ログイン・MCSセッションを確認し、初回収集は別状態で確認する。CDP応答だけで認証成功とせず、CDPもtoken cacheもない初回の`bootstrap_error`を自動再ログイン待ちだけで解消すると仮定しない。`manual_required:multi_user_host`は停止を保持し、専用OSユーザー追加だけで解決扱いしない。
-実データの取得・通知・既読化が既存の承認範囲に含まれることを確認し、
-範囲外ならその操作の承認だけを得てから実行する。
+実データの取得が承認済みの場合だけ、次の収集を実行する。外部通知を止める場合は、常駐処理の設定後にもPhase 2の停止状態を確認する。確認できなければ `--no-notify` を付けても収集しない。
 
-固定URLが不要な場合は、MCSのログイン確認まででよい。固定URLを使う場合は `mcs setup accounts` で職員認証まで進める。初回の手順はPhase 6を参照する。既存のTailscale Serveの設定、管理者、職員権限は維持する。
+固定URLを使わない構成ではMCSのログイン確認まででよい。固定URLを使う場合は `mcs setup accounts` を開き、Phase 6の手順2と3に従う。既存のTailscale Serveの設定、管理者、職員権限は維持する。
+
+添付の取得は `--download-files`、既読化は `--mark-read` をそれぞれ承認済みの場合に限り追加する。外部配信のテストは送信先と範囲を確認し、承認された場合だけ `--no-notify` を外して実行する。
 
 【実行】
 
 ```bash
 PY=~/.hermes/hermes-agent/venv/bin/python
-"$PY" mcs/ingest/run_check.py --json --download-files --mark-read
+"$PY" mcs/ingest/run_check.py --json --no-notify
 "$PY" mcs/views/mcs_view.py status
 ```
 
 【検証】`run_check` が exit 0 で終了し、`status` に患者・メッセージ
-数が出る。外部通知を選んだ場合は、新着投稿が通知先に届くことも本人に確認してもらう。
+数が出る。外部配信をテストした場合は、新着投稿が通知先に届くことも本人に確認してもらう。
 
 【失敗時】`data/mcs.log` の必要部分をローカルで確認し、状態・件数・
 エラー分類だけを報告する。`session_expired`
@@ -450,16 +465,18 @@ Hermesなしで全MCS機能を使用する経路です。[STANDALONE.md](STANDAL
 INSTALLATION.md §B-1に従い、同じcheckoutから次を実行します。
 Slack・Discordを新しく接続する場合は、先に[アプリと許可範囲の準備](STANDALONE.md#slackとdiscordの接続準備)を確認します。Path AのHermes用manifest・profile・gateway設定は使いません。
 
+新規のMacではTailscaleも準備します。固定URLを使わない場合は、次の両方の行に `--without-tailscale` を付けてください。Phase 2で同じ条件の事前確認を済ませていれば、2行目から実行します。
+
 ```bash
 ./install.sh --mode standalone --preflight
 ./install.sh --mode standalone
 ```
 
-新規のMacではインストーラーがTailscaleも準備します。使わない場合は事前確認と導入の両方に `--without-tailscale` を付けます。基本設定を始めるコマンドは `~/.local/bin/mcs setup` です。インストーラー内で済ませた手順は繰り返しません。
+基本設定を始めるコマンドは `~/.local/bin/mcs setup` です。インストーラー内で済ませた手順は繰り返しません。既存の外部通知を止める場合は、実データの収集前にPhase 2の停止状態をもう一度確認します。
 
-1. 新規のローカル設定では、通知先やBotの認証情報は不要です。非対話で `mcs setup --yes --login-id <ID>` を使った場合も、固定URLと職員登録は本人の操作が残ります。基本設定を保存済みなら `~/.local/bin/mcs setup accounts` で再開します。
-2. 薬局共有のMCSアカウントを専用Chromeで確認します。配信元のMacで管理者本人がTailscaleにサインインします。MagicDNSとHTTPS証明書の設定、端末名とtailnetのDNS名が公開の証明書台帳に載ること、職員の閲覧・編集範囲を確認します。固定URLを有効にするかは本人に選んでもらいます。
-3. 最初の管理者はこのMacまたは同じTailscaleアカウントのiPhoneで氏名を登録し、パスキーを作成します。登録リンクやQRコードを会話へ転記しません。登録後に `mcs setup remote --url` で応答を確認し、本人に固定URLをブックマークしてもらいます。管理者の権限変更や共用PCの承認はこの手順には含みません。
+1. 新規導入でケアボードだけを使う場合は、通知先やBotの認証情報は不要です。`mcs setup --yes --login-id <ID>` などで基本設定を保存済みなら `~/.local/bin/mcs setup accounts` で再開します。専用Chromeで薬局共有のMCSアカウントを確認します。**固定URLを使わない構成では手順2と3を省き、診断に進みます。**
+2. **固定URLを初めて使う場合**は、配信元のMacで管理者本人がTailscaleにサインインします。MagicDNSとHTTPS証明書の設定、端末名とtailnetのDNS名が公開の証明書台帳に載ること、職員の閲覧・編集範囲を確認します。本人が有効化を見送った場合は手順3を省き、初期設定は未完了と伝えます。後で `mcs setup accounts` から再開できます。
+3. **固定URLを有効にした場合だけ**、最初の管理者がこのMacまたは同じTailscaleアカウントのiPhoneで氏名を登録し、パスキーを作成します。登録リンクやQRコードを会話へ転記しません。登録後に `mcs setup remote --url` で応答を確認し、本人に固定URLをブックマークしてもらいます。管理者の権限変更や共用PCの承認はこの手順には含みません。
 
 同じcheckoutから診断と常駐処理の状態を確認します。
 
