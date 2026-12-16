@@ -865,7 +865,7 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
             ledger, limit=1, budget_s=180, cloud_only=True, background=True)
 
     expected_calls = ["first", "second"] if second_first_reply == "not-valid-json" else ["first", "second", "second"]
-    assert seen_chunks == expected_calls
+    assert seen_chunks == expected_calls, (first_pass, second_pass)
     assert first_pass["done"] == 0 and first_pass["deferred"] == 1 and first_pass["failed"] == 0
     assert second_pass["done"] == 0 and second_pass["deferred"] == 0 and second_pass["failed"] == 0
 
@@ -934,8 +934,8 @@ def test_non_cloud_only_validation_failure_falling_back_to_local_records_failed_
         cloud_after = worker.run_pending(
             ledger, limit=1, budget_s=180, cloud_only=True, background=True)
 
-    assert report["done"] == 1 and report["failed"] == 0
-    assert cloud_after["selected"] == 0 and cloud_after["done"] == 0 and cloud_after["deferred"] == 0
+    assert report["done"] == 1 and report["failed"] == 0, report
+    assert cloud_after["selected"] == 0 and cloud_after["done"] == 0 and cloud_after["deferred"] == 0, cloud_after
     reserves = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_reserve")]
     assert len(reserves) == 1
     failures = [json.loads(row["meta"]) for row in ledger.artifacts("cloud_usage_validation_failure")]
