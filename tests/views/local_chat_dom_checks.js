@@ -1387,7 +1387,8 @@ async function checkParticipationCard() {
     if (kind === "hc/participation") return {
       window_days: 30,
       unlinked: [{patient_id: 7, name: "合成 未参加", kana: "ゴウセイ ミサンカ", next_visit: {visit_date: "2026-12-11", start_time: "09:00"}}],
-      narrow: [{patient_id: 8, name: "合成 偏り", kana: "ゴウセイ カタヨリ", project_id: 11, profession: "医師", posts: 4}],
+      narrow: [{patient_id: 8, name: "合成 偏り", kana: "ゴウセイ カタヨリ", project_id: 11, profession: "医師", posts: 4},
+               ...Array.from({length: 11}, (_, i) => ({patient_id: 20 + i, name: `合成 偏り${i + 2}`, kana: "", project_id: 20 + i, profession: "薬剤師", posts: 2}))],
       unmeasured: {out_of_scope: 0, incomplete: 1, no_posts: 0, profession_unknown: 0, shared_room: 0},
       projects: [11]};
     return {items: [], next_cursor: null};
@@ -1401,6 +1402,9 @@ async function checkParticipationCard() {
     assert.match(content(panel), /MCS のグループとの紐づけがありません/);
     assert.match(content(panel), /直近30日の投稿の記録は医師のみです/);
     assert.match(content(panel), /取得未完了1件/);
+    // Past the first ten, the rest of the one-sided rooms stay reachable inside the card.
+    assert.match(content(panel), /ほか 2 件を表示/);
+    assert.match(content(panel), /合成 偏り12/);
     assert.doesNotMatch(content(panel), /未対応|見ていない/);
   } finally {sandbox.api = prior;}
 }

@@ -6,6 +6,7 @@
   "details": [
     "local_chat_closing の持越しと版ごとの履歴で、返した患者IDを100件ずつアクセスログに渡す（14日分の集計は件数だけなので対象外）。",
     "患者一覧の上部に参加確認カードを置く。カードの読込に失敗しても一覧は表示する。一覧を開くたびに hc/participation の閲覧記録が残る。",
+    "参加確認カードの「投稿が偏っている」は、1件の投稿に複数の職種が書かれていれば各職種を数え、職種の分からない投稿がある部屋は偏りと判定せず「職種不明」に数える。11件目以降はカード内で展開して確かめられる。",
     "account_setup と remote_access_setup の案内で、個人用HTTPS（--tailnet-https）を閲覧専用と表示しない。",
     "利用案内（USER_GUIDE・LOCAL_CHAT）に、保存済み投稿のクラウド送信が既定でオンであること、v1.5.0 のまとめ配信・見出し・Loop候補の採用の説明を戻した。",
     "agent 系ワークフローの claude-code-action を v1.0.296 に戻し、更新経路の記録の参照先を存在する受入票に直した。"
@@ -13,6 +14,8 @@
   "refs": [
     "mcs/ops/local_chat/local_chat_closing.py",
     "mcs/views/local_chat/homecare.js",
+    "mcs/homecare/core/homecare_participation.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
     "mcs/ops/setup/account_setup.py",
     "mcs/ops/setup/remote_access_setup.py"
   ]

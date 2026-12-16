@@ -1705,7 +1705,15 @@ function unlinkedPatientsCard() {
     const list = el("div", null, "hc-card-list");
     for (const patient of rows.slice(0, 10)) list.append(rowFor(patient));
     section.append(list);
-    if (rows.length > 10) section.append(el("p", `ほか ${rows.length - 10} 件は患者一覧で確認してください。`, "hc-quiet"));
+    if (rows.length > 10) {
+      // The patient list does not show this judgement, so the rest stay reachable here.
+      const more = el("details", null, "hc-details");
+      more.append(el("summary", `ほか ${rows.length - 10} 件を表示`));
+      const rest = el("div", null, "hc-card-list");
+      for (const patient of rows.slice(10)) rest.append(rowFor(patient));
+      more.append(rest);
+      section.append(more);
+    }
     return section;
   };
   // The card is secondary: a failed read stays inside it and never blocks the patient list below.

@@ -89,3 +89,21 @@ def test_participation_does_not_call_zero_or_unknown_profession_posts_narrow(db)
     assert answer["narrow"] == []
     assert answer["unmeasured"] == {"out_of_scope": 1, "incomplete": 0, "no_posts": 1,
                                     "profession_unknown": 1, "shared_room": 0}
+
+
+def test_participation_does_not_call_a_known_profession_beside_unknown_posts_narrow(db):
+    actor = _staff(db)
+    partly = _patient(db, actor, "合成 一部不明", "ゴウセイ イチブフメイ")
+    joint = _patient(db, actor, "合成 複数職種", "ゴウセイ フクスウ")
+    links.link(db, partly, 31, actor=actor)
+    links.link(db, joint, 32, actor=actor)
+    rows = [{**_activity(31, ["医師"], posts=2), "profession_unknown_posts": True},
+            {**_activity(32, ["ケアマネジャー", "薬剤師"], posts=3), "profession_unknown_posts": False}]
+
+    answer = homecare_api.read(db, "participation", {}, registry=REGISTRY, mcs_patients=lambda: [],
+                               mcs_activity=lambda project_ids=None: rows)
+
+    assert answer["narrow"] == []
+    assert answer["unmeasured"] == {"out_of_scope": 0, "incomplete": 0, "no_posts": 0,
+                                    "profession_unknown": 1, "shared_room": 0}
+    assert answer["projects"] == [31, 32]
