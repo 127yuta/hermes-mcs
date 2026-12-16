@@ -160,10 +160,11 @@ button.chip:hover { filter: brightness(.96); }
 .kv > div { display: contents; }
 .kv dt { font-size: var(--fs-xs); color: var(--muted); padding-top: 2px; }
 .kv dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.action-review { width: min(35rem, calc(100% - 24px)); max-height: calc(100dvh - 32px); max-width: none; overflow: auto; overscroll-behavior: contain; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--bg); }
+.action-review { --review-space: calc(100dvh - 32px); width: min(35rem, calc(100% - 24px)); max-height: var(--review-space); max-width: none; overflow: auto; overscroll-behavior: contain; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); background: var(--bg); }
 .action-review::backdrop { background: rgb(8 34 47 / 56%); }
-.action-review form { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 14px; max-height: calc(100dvh - 34px); padding: clamp(16px, 4vw, 24px); overflow-wrap: anywhere; }
-.review-details { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; display: grid; grid-auto-rows: max-content; gap: 14px; padding: 0 4px 4px; margin-inline: -4px; }
+/* Leave space for a field and its focus ring. On very short screens the actions scroll with the dialog. */
+.action-review form { display: grid; grid-template-rows: minmax(max(58px, 2rem + 12px), 1fr) auto; gap: 14px; max-height: calc(var(--review-space) - 2px); padding: clamp(16px, 4vw, 24px); overflow-wrap: anywhere; }
+.review-details { overflow-y: auto; scrollbar-width: thin; display: grid; grid-auto-rows: max-content; gap: 14px; padding: 0 4px 4px; margin-inline: -4px; }
 /* Use the space the values actually have. It reflows when text size changes in an open modal. */
 .review-content { container: review / inline-size; display: grid; gap: inherit; min-width: 0; }
 .action-review :is(input, textarea, select, button, [tabindex]) { scroll-margin: 5px; }
@@ -173,7 +174,7 @@ button.chip:hover { filter: brightness(.96); }
   .action-review .review-details .kv { padding-block: 8px; }
 }
 @media (max-height: 460px) {
-  .action-review form { gap: 8px; padding-block: 10px; }
+  .action-review form { gap: 6px; padding-block: 6px; }
   .review-details { gap: 6px; }
   .action-review .review-details .kv { padding-block: 6px; }
 }

@@ -3685,6 +3685,41 @@ async function checkConditionAllergyDisplay() {
   assert.match(text, /合成ペニシリン/);
 }
 
+function checkReviewKeyboard() {
+  const saved = {visualViewport: sandbox.visualViewport, innerHeight: sandbox.innerHeight, AbortController: sandbox.AbortController};
+  const view = Object.assign(new EventTarget(), {height: 844, offsetTop: 0, scale: 1});
+  const dialog = new Element("dialog");
+  dialog.style = {setProperty(key, value) {this[key] = value;}, removeProperty(key) {delete this[key];}};
+  try {
+    Object.assign(sandbox, {visualViewport: view, innerHeight: 844, AbortController});
+    assert.equal(sandbox.fitReviewViewport(dialog), undefined, "no keyboard tracking without fields");
+    dialog.append(new Element("textarea"));
+    const watch = sandbox.fitReviewViewport(dialog);
+    const resize = (height, offsetTop, scale = 1) => {
+      Object.assign(view, {height, offsetTop, scale});
+      view.dispatchEvent(new Event("resize"));
+    };
+    resize(417, 186);
+    assert.equal(dialog.style["--review-space"], "409px");
+    assert.equal(dialog.style.insetBlock, "186px 241px");
+    view.offsetTop = 500;
+    view.dispatchEvent(new Event("scroll"));
+    assert.equal(dialog.style.insetBlock, "427px 0px", "ignore rubber-band overscroll");
+    resize(417, 12, 2);
+    assert.equal(dialog.style.insetBlock, "", "do not jump under pinch zoom");
+    assert.equal(dialog.style["--review-space"], undefined);
+    resize(417, 0);
+    resize(844, 0);
+    assert.equal(dialog.style.insetBlock, "");
+    assert.equal(dialog.style["--review-space"], undefined);
+    watch.abort();
+    resize(345, 30);
+    assert.equal(dialog.style.insetBlock, "", "no tracking after close");
+  } finally {
+    Object.assign(sandbox, saved);
+  }
+}
+
 function checkReviewViewport() {
   const saved = sandbox.ResizeObserver, focused = document.activeElement;
   const observed = [], details = new Element("div"), header = new Element("div");
@@ -4366,7 +4401,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
-  checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
+  checkReviewKeyboard(); checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

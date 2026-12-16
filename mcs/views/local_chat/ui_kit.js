@@ -101,6 +101,27 @@ function fitReview(details, header, content) {
   fit();
   return observer;
 }
+function fitReviewViewport(dialog) {
+  const view = globalThis.visualViewport;
+  if (!view || !dialog.querySelector("input, textarea, select")) return;
+  const sync = () => {
+    // A software keyboard can shrink only the visual viewport. Let pinch zoom pan normally.
+    const height = Math.floor(view.height);
+    const gap = innerHeight - height;
+    if (view.scale !== 1 || height <= 0 || gap <= 1) {
+      dialog.style.removeProperty("--review-space");
+      dialog.style.insetBlock = "";
+      return;
+    }
+    const top = Math.max(0, Math.min(gap, Math.round(view.offsetTop)));
+    dialog.style.insetBlock = `${top}px ${gap - top}px`;
+    dialog.style.setProperty("--review-space", `${Math.max(1, height - 8)}px`);
+  };
+  const watch = new AbortController();
+  for (const type of ["resize", "scroll"]) view.addEventListener(type, sync, {signal: watch.signal});
+  sync();
+  return watch;
+}
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
 function reviewAction({title, fields, description = "", accept, reason = null, controls = [], collect = null}) {
@@ -158,8 +179,14 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
       dialog.close();
     };
     dialog.showModal();
+    const viewport = fitReviewViewport(dialog);
     const observer = fitReview(details, header, evidence);
-    dialog.onclose = () => {observer.disconnect(); dialog.remove(); resolve(choice);};
+    dialog.onclose = () => {
+      viewport?.abort();
+      observer.disconnect();
+      dialog.remove();
+      resolve(choice);
+    };
   });
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
