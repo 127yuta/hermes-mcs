@@ -391,7 +391,7 @@ def _ci_local_body(job):
     return RUNNER.read_text().split(f"job_{job.replace('-', '_')}() {{\n", 1)[1].split("\n}\n", 1)[0]
 
 
-@pytest.mark.parametrize("lane,slices,per_slice", [("linux", 9, 4), ("macos", 2, 4)])
+@pytest.mark.parametrize("lane,slices,per_slice", [("linux", 9, 4), ("macos", 2, "cpu")])
 def test_matrix_slices_and_shards_agree_everywhere(lane, slices, per_slice):
     jobs = _jobs()
     job, gate_job = f"pytest-{lane}", {"linux": "lint-test", "macos": "macos"}[lane]
@@ -405,12 +405,15 @@ def test_matrix_slices_and_shards_agree_everywhere(lane, slices, per_slice):
     for mode in ("full", "docs") if lane == "linux" else ("full",):
         # every slice job and the gate use the same M (the docs run is a single slice)
         assert len(_evaluate(matrix, mode)) == int(_evaluate(env_slices, mode)) == int(_evaluate(gate_slices, mode))
-    assert slices * per_slice <= groups.MAX_SHARDS
     # the local runner loops over the same slices with the same partition
     local = _ci_local_body(job)
     assert f"MCS_CI_SLICES={slices} MCS_CI_PER_SLICE={per_slice} " in local
     assert f"for MCS_CI_SLICE in {' '.join(map(str, range(1, slices + 1)))}; do" in local
     assert f"MCS_CI_SLICES={slices} MCS_CI_PER_SLICE={per_slice}\n" in _ci_local_body(gate_job)
+    if per_slice == "cpu":
+        assert "slice-*-shard-*.report.json" in jobs[job]
+        return
+    assert slices * per_slice <= groups.MAX_SHARDS
     # the union of the slices is exactly the shards 1..M*P, without overlap
     covered = [i for number in range(1, slices + 1) for i in groups.slice_indexes(number, per_slice)]
     assert covered == list(range(1, slices * per_slice + 1))

@@ -129,9 +129,15 @@ def plan(nodeids, count, durations=None, split=()):
     return assignment, info
 
 
+def plan_slice(nodeids, number, slices, count, durations, split):
+    outer, _ = plan(nodeids, slices, durations)
+    return plan([nodeid for nodeid in nodeids if outer[nodeid] == number - 1],
+                count, durations, split)
+
+
 def report(nodeids, index, count, assignment, info, collect_not_passed):
     """Collection-time shard report (1-based index)."""
-    mine = [nodeid for nodeid in nodeids if assignment[nodeid] == index - 1]
+    mine = [nodeid for nodeid in nodeids if assignment.get(nodeid) == index - 1]
     return {
         "index": index,
         "count": count,
