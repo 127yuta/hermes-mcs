@@ -248,6 +248,27 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
   };
   return strip;
 }
+// Peer groups of related content. Panels stay in the DOM when hidden, so an unfinished form is not discarded by switching tabs.
+function tabbedPanels(items, initial) {
+  const wrap = el("div", null, "tabbed-panels"), panels = new Map();
+  let current = initial;
+  const select = key => {
+    current = key;
+    [...strip.children].forEach((button, index) => button.setAttribute("aria-selected", String(items[index][0] === key)));
+    for (const [name, panel] of panels) panel.hidden = name !== key;
+  };
+  const strip = tabs(items.map(([key, label]) => [key, label]), initial, select);
+  wrap.append(strip);
+  for (const [key, , nodes] of items) {
+    const panel = el("div", null, "tabbed-panel");
+    panel.setAttribute("role", "tabpanel");
+    panel.append(...nodes);
+    panels.set(key, panel);
+    wrap.append(panel);
+  }
+  select(initial);
+  return {node: wrap, select, current: () => current};
+}
 // One work/communication item as a compact row. Screens fill `badges`, `meta` and `actions` with their own words;
 // the shape (patient, reason, time, actions, one activation path) stays the same so rows do not diverge by source.
 function itemRow(item, {title = "", reason = "", time = null, badges = [], place = "", meta = "", actions = [], onOpen = null} = {}) {

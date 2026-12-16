@@ -79,7 +79,8 @@ hc.modules.pharmacy = {
     const coverage = coveragePeriods(patientId, current, requirements.refresh);
     const notes = pharmacyFollowup(patientId, current, previsit.refresh);
     const carePlans = pharmacyPlans(patientId, current);
-    return [previsit.node, prescriptions, coverage, requirements.node, ...notes, carePlans];
+    const cooperation = coopPatientSection(patientId, current);
+    return [previsit.node, prescriptions, cooperation, coverage, requirements.node, ...notes, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part, go) {
@@ -91,6 +92,7 @@ hc.modules.pharmacy = {
       nodes.push(el("p", coverage ? `保険: ${kindNames[coverage.kind] || coverage.kind}${level}` : "保険: 未登録", "hc-quiet"));
       if (part.count_exception) nodes.push(el("p", "回数の例外: あり", "hc-caution"));
     }
+    nodes.push(...coopSheetNodes(part));
     if (part.prescriptions.length) {
       const latest = part.prescriptions[0].issued_on;
       nodes.push(el("p", "取消しを除き、処方日の新しい順に3件まで表示します。", "hc-quiet"));

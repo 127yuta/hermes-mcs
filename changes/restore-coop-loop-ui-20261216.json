@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "統合マージで消えた在宅協力薬局の画面とLoop候補の採用操作をローカル画面へ戻す",
+  "summary": "統合マージで常駐ローカル画面から消えていた操作を、v1.5.0の形に戻します。在宅協力薬局の画面（ナビの「在宅協力」、患者台帳の「在宅協力薬局」の節、訪問シートの協力状態と注意）と、「今日の対応」のLoop候補カードの「Loop候補を依頼に採用」です（changes/v150-homecare-cooperation-pharmacy.json、changes/v150-loop-adoption-local-gui.json）。採用を選ぶと患者の部屋を開いてから依頼の作成画面を表示します。サーバー側の経路・保存形式・承認条件は変わりません。",
+  "upgrade": "local chatサーバーの再起動で適用されます。設定とデータの移行は不要です。在宅協力の画面は、在宅台帳と薬局モジュールが有効な環境だけに表示されます。Loop候補の採用は職員セッションでログインした人の画面操作だけで行われ、確認チェックと送信前の確認画面を経て、既存の監査付き依頼コマンドとして登録されます。",
+  "details": [
+    "在宅協力薬局の画面では、v1.5.0の制度利用・患者情報・代行案件・直接連絡・事故等の記録・月次精算・実績報告の表示と入力を戻します。入力フォームは現在の台帳の共通フォームを使うため、未保存の入力の保護と、項目ごとの誤りの表示が他の台帳と同じ動作になります。",
+    "Loop候補の依頼の作成画面には、候補の引用、元の投稿を展開して読む欄、同じ依頼であることを確認するチェックが付き、送信前の確認画面に採用する候補の番号を表示します。",
+    "台帳・施設画面の目的別タブ、選択肢でのEnterによる送信の防止、施設画面の折りたたみ、訪問日の印刷出力の別カード化は戻しません。これらはv1.5.0の変更記録に書かれていますが、現在の画面では台帳の目次などに置き換わっています。",
+    "入力欄に保存済みの値0を表示するとき、空欄ではなく0と表示します（v1.5.0の動作）。交通費0円などの金額が空欄に見えないようにするためです。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/ops.js",
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "mcs/views/local_chat/record_forms.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/index.html",
+    "mcs/ops/local_chat/local_chat_assets.py",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

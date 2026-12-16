@@ -2832,6 +2832,116 @@ async function checkTodayScreen() {
   assert.equal(document.body.querySelector(".round-screen"), null);
   run('hc.resident = false; hc.user = null; hc.enabled = false');
 }
+async function checkLoopAdoptionCard() {
+  const run = code => vm.runInContext(code, sandbox);
+  residentSession();
+  run('hc.enabled = true; hc.todayKind = ""; state.project = null');
+  const loop = {item_id: "c".repeat(32), kind: "loop", project_id: 1, message_id: 100,
+                patient_name: "合成 花子", reason: "合成の依頼候補があります", first_seen_at: 1793491200,
+                last_seen_at: 1793491200, opened_at: 1793491200};
+  sandbox.api = async (kind, params) => {
+    if (kind === "followups") return {items: [loop], next_cursor: null, not_counted: [], snapshot: {generated_at: 0}};
+    if (kind === "item") {
+      assert.equal(params.id, loop.item_id);
+      return {item: {project_id: 1, message_id: 100,
+        loop_candidate: {artifact_id: 9, description: "合成の訪問確認", adoption_eligible: true},
+        evidence: [{kind: "loop_evidence", source: "Loop候補の引用", text: "木曜の訪問日を確認してください"}]}};
+    }
+    if (kind === "patients") return {items: [{project_id: 1, heading: "合成 花子", message_count: 1}], next_cursor: null};
+    if (kind === "evidence") {
+      assert.equal(params.project, 1); assert.equal(params.message, 100);
+      return {message: {message_id: 100, sender_name: "合成 看護師", posted_at_ts: 1793491200,
+        body_text: "木曜の訪問日を確認してください", body_state: "full", body_complete: true}};
+    }
+    if (kind === "ops/closing.carryover") return {count: 0, items: []};
+    return {items: [], next_cursor: null};
+  };
+  await run("showToday()");
+  const adopt = button(document.getElementById("panel-view"), "Loop候補を依頼に採用");
+  assert.ok(adopt, "loop cards expose the local adoption action");
+  adopt.onclick({stopPropagation() {}});
+  await settle();
+  // The request form belongs to the patient's room, so adopting opens that room first.
+  assert.equal(run("state.project"), 1);
+  const form = requestForm();
+  assert.equal(form.title.value, "合成の訪問確認");
+  assert.match(content(form.form), /Loop候補の根拠/);
+  assert.match(content(form.form), /木曜の訪問日を確認してください/);
+  assert.match(content(form.form), /候補と元の投稿が同じ依頼であることを確認しました/);
+  const source = find(form.form, child => child.className === "request-source");
+  assert.ok(source, "the adoption form can open the source post without leaving the form");
+  source.open = true;
+  await source.listeners.toggle();
+  await settle();
+  assert.match(content(source), /合成 看護師/);
+  assert.match(content(source), /木曜の訪問日を確認してください/);
+  // Sending without the match confirmation is refused before any preview.
+  const body = vm.runInContext("requestBody", sandbox);
+  const request = {mode: "create", project: 1, sourceMessageId: 100, loop: {artifact_id: 9},
+    loopConfirmed: {checked: false}, title: {value: "合成の訪問確認"}, assignee: {value: ""}, due: {value: ""}, reason: {value: "合成の理由"}};
+  assert.throws(() => body(request), /loop_match_required/);
+  request.loopConfirmed.checked = true;
+  const sent = body(request);
+  assert.equal(sent.loop_artifact_id, 9);
+  assert.equal(sent.loop_match_confirmed, true);
+  run('hc.resident = false; hc.user = null; hc.enabled = false; state.project = null');
+}
+async function checkCooperationScreens() {
+  const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
+  if (!run("Boolean(hc.modules.pharmacy)")) return;
+  run('hc.enabled = true; hc.meta.modules = [{name: "pharmacy"}]');
+  assert.equal(Boolean(run('hcScreens.items["pharmacy.cooperation"].available()')), true, "the cooperation screen is reachable with the module on");
+  const requested = {case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "requested", requested_at: "", reason: "合成の代行依頼"};
+  sandbox.api = async (kind, params) => {
+    if (kind === "hc/pharmacy/cooperation/enrollments") return {items: [{patient_id: 1, patient_name: "合成 花子", status: "preparing", management_no: "", profile_missing: ["管理番号"]}]};
+    if (kind === "hc/pharmacy/cooperation/cases") return params.status === "requested" ? {items: [requested], more: false} : {items: [], more: false};
+    if (kind === "hc/pharmacy/cooperation/events/unlinked") return {items: [], more: false};
+    if (kind === "hc/pharmacy/cooperation/settlement") {
+      assert.equal(params.month, "2026-11");
+      return {items: [{case_id: 3, patient_id: 1, patient_name: "合成 花子", status: "reported", management_no: "K-1", base_amount: 5000,
+        transport_amount: 300, settlement_amount: 7800, settlement_status: "unconfirmed", version: 1}],
+        case_count: 1, settlement_total: 7800, transport_total: 300, unconfirmed: 1};
+    }
+    if (kind === "hc/pharmacy/cooperation/performance") {
+      assert.deepEqual([params.month, params.months], ["2026-11", 3]);
+      return {record: {active_patients: 1, medical_patients: 1, care_patients: 0, unknown_insurance_patients: 0, request_count: 1, accepted_count: 0,
+        declined_count: 0, direct_contact_count: 0, nonbillable_count: 0, same_day_report_rate: null, incident_counts: {accident: 0}}, text: "合成の実績報告"};
+    }
+    throw new Error(`unexpected ${kind}`);
+  };
+  await run('showCooperationScreen({month: "2026-11"})'); await settle();
+  const screen = content(main);
+  assert.match(screen, /滞留の案件[\s\S]*患者未確定の投稿[\s\S]*制度利用の患者[\s\S]*手続き不足/);
+  assert.match(screen, /合成の代行依頼/);
+  assert.match(screen, /契約・患者説明・職種説明・初回文書・管理番号/);
+  assert.match(screen, /合計 1件・精算額 7,800円（交通費 300円を含む）・未確認 1件/);
+  assert.match(screen, /登録患者 1人（医療1・介護0・不明0）[\s\S]*合成の実績報告/);
+  assert.deepEqual(main.querySelectorAll(".tab").map(node => node.textContent), ["対応", "利用患者", "精算・報告"]);
+  // The patient register section: no enrollment yet offers the registration form; every list says when it is empty.
+  sandbox.api = async (kind, params) => {
+    assert.equal(params.patient, 1);
+    if (kind === "hc/pharmacy/cooperation/enrollment") return {record: null};
+    if (kind === "hc/pharmacy/cooperation/profile") return {record: null, missing: ["管理番号"], patient_proposals: [], patient_version: 1};
+    if (kind === "hc/pharmacy/cooperation/cases" || kind === "hc/pharmacy/cooperation/events" ||
+        kind === "hc/pharmacy/cooperation/contacts" || kind === "hc/pharmacy/cooperation/incidents") return {items: [], more: false};
+    throw new Error(`unexpected ${kind}`);
+  };
+  const section = run("coopPatientSection(1, () => true)"); await settle();
+  assert.equal(section.dataset.registerSection, "cooperation");
+  const register = content(section);
+  assert.match(register, /在宅協力薬局[\s\S]*制度利用はまだ登録されていません/);
+  assert.match(register, /管理番号 未登録[\s\S]*不足: 管理番号/);
+  assert.match(register, /直接連絡の記録はまだありません。[\s\S]*事故・ヒヤリハット・苦情の記録はまだありません。[\s\S]*代行案件はまだありません。/);
+  assert.ok(section.querySelector('[name="backup_pharmacy_name"]'), "the enrollment form is offered before any enrollment");
+  // The visit sheet carries the enrollment state and the shared cautions.
+  const go = (key, label) => run("el")("button", label, key);
+  const sheet = run("hc.modules.pharmacy.sheet")({label: "最近の処方", coverage: null, prescriptions: [],
+    cooperation_enrollment: {status: "active", contracted: 1, patient_explained: 1, professions_explained: 1, initial_document_delivered: 1},
+    cooperation_profile: {medical_narcotics: 1, narcotics_note: "合成の注意"}, cooperation_cases: [{status: "accepted", reason: "合成の代行"}],
+    cooperation_events: []}, go);
+  assert.match(content(sheet), /在宅協力薬局: 利用中（開始手続き済）[\s\S]*医療用麻薬あり（合成の注意）[\s\S]*代行案件: 引受け・合成の代行/);
+  run("hc.meta.modules = []; hc.enabled = false");
+}
 function checkResidencyDisplay() {
   const run = code => vm.runInContext(code, sandbox);
   const rows = run(`contactPairs({postal_code:"1234567",address:"合成市1-2-3",residence:"旧入力 101",current_residency:{label:"合成施設 / 北棟 / 101"}}).slice(0,2).map(row => row[0] + "=" + row[1]).join("|")`);
@@ -3893,7 +4003,7 @@ function checkNotificationOperationsScreen() {
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
