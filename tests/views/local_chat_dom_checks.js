@@ -1379,6 +1379,52 @@ async function checkAbsenceCancelAndUndo() {
   assert.ok(button(body, "訂正"), "failed history does not hide the period");
   sandbox.reviewAction = priorReview;
 }
+async function checkParticipationCard() {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; hc.patientView = "register"; hc.patient = null');
+  const prior = sandbox.api;
+  sandbox.api = async kind => {
+    if (kind === "hc/participation") return {
+      window_days: 30,
+      unlinked: [{patient_id: 7, name: "合成 未参加", kana: "ゴウセイ ミサンカ", next_visit: {visit_date: "2026-12-11", start_time: "09:00"}}],
+      narrow: [{patient_id: 8, name: "合成 偏り", kana: "ゴウセイ カタヨリ", project_id: 11, profession: "医師", posts: 4},
+               ...Array.from({length: 11}, (_, i) => ({patient_id: 20 + i, name: `合成 偏り${i + 2}`, kana: "", project_id: 20 + i, profession: "薬剤師", posts: 2}))],
+      unmeasured: {out_of_scope: 0, incomplete: 1, no_posts: 0, profession_unknown: 0, shared_room: 0},
+      projects: [11]};
+    return {items: [], next_cursor: null};
+  };
+  try {
+    await run("showPatientsScreen({})");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.ok(panel.querySelector(".directory"), "the patient directory still renders with the card");
+    assert.match(content(panel), /MCSへの参加を確かめる患者/);
+    assert.match(content(panel), /MCS 未参加/);
+    assert.match(content(panel), /MCS のグループとの紐づけがありません/);
+    assert.match(content(panel), /直近30日の投稿の記録は医師のみです/);
+    assert.match(content(panel), /取得未完了1件/);
+    // Past the first ten, the rest of the one-sided rooms stay reachable inside the card.
+    assert.match(content(panel), /ほか 2 件を表示/);
+    assert.match(content(panel), /合成 偏り12/);
+    assert.doesNotMatch(content(panel), /未対応|見ていない/);
+  } finally {sandbox.api = prior;}
+}
+function checkSelectEnterKeepsForm() {
+  const prior = sandbox.HTMLSelectElement;
+  class Select extends Element {}
+  sandbox.HTMLSelectElement = Select;
+  try {
+    const press = target => {
+      let blocked = false;
+      listeners.keydown.forEach(handler => handler({key: "Enter", target, preventDefault() {blocked = true;}}));
+      return blocked;
+    };
+    const form = new Element("form"), select = new Select("select"), input = new Element("input");
+    form.append(select, input); select.form = input.form = form;
+    assert.equal(press(select), true, "Enter in a select inside a form does not submit it");
+    assert.equal(press(input), false, "Enter in a text field keeps its usual submit");
+    assert.equal(press(new Select("select")), false, "a select outside a form is left alone");
+  } finally {if (prior === undefined) delete sandbox.HTMLSelectElement; else sandbox.HTMLSelectElement = prior;}
+}
 async function checkFacilityCandidateCard() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
@@ -4039,7 +4085,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewViewport(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   checkNotificationOperationsScreen();
   assert.deepEqual(storageUses, [], "browser storage used");

@@ -59,6 +59,19 @@ def test_personal_setup_guides_only_the_owners_own_devices(tmp_path):
     assert "--staff-id" not in "".join(lines) and "--first-admin" not in "".join(lines)
 
 
+@pytest.mark.parametrize(("remote", "editable"), [
+    ({"https_identity": "f" * 64}, True),
+    ({}, False),
+])
+def test_personal_guidance_names_ledger_editing_only_for_direct_https(tmp_path, remote, editable):
+    # Only the direct HTTPS workspace starts writable (resident_argv); Serve's personal workspace stays read-only.
+    cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal"} | remote}
+    _, lines = _run(_args(), cfg, tmp_path, [])
+    steps = "".join(account_setup.overview(cfg, "local-staff"))
+    for text in ("".join(lines), steps):
+        assert ("訪問台帳の編集" in text) is editable and ("閲覧専用" in text or "閲覧画面" in text) is not editable
+
+
 def test_mcs_only_branch_never_creates_local_staff_accounts(tmp_path):
     events = []
     result, lines = _run(_args(), {}, tmp_path, events)
