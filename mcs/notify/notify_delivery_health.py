@@ -166,48 +166,70 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
                 if delivery_ids is not None else "")
     if delivery_ids is not None and not delivery_ids:
         return
-    rows = db.execute(
-        "SELECT p.delivery_id,p.part_id,p.state,p.kind,p.error_code,r.card_id,r.transport,"
-        "COALESCE(p.updated_at,r.created_at) oldest,"
-        "EXISTS(SELECT 1 FROM notification_renders newer "
-        "WHERE newer.card_id=r.card_id AND newer.render_rev>r.render_rev "
-        "AND newer.state='delivered') superseded "
-        "FROM notification_render_parts p "
-        "JOIN notification_renders r USING(delivery_id) "
-        # Card-less notices (digest, urgent re-checks) also seal overflow parts.
-        "LEFT JOIN notification_cards c USING(card_id) "
-        "WHERE r.state='delivered' AND (r.card_id IS NULL OR (c.revoked_at IS NULL "
-        "AND c.delivery_state NOT IN ('revoked','message_deleted'))) "
-        "AND p.kind!='card' AND p.state IN ('pending','unknown','not_sent','held') "
-        # c.card_id (=r.card_id) defers this proof until revoked/deleted cards are filtered out.
-        "AND NOT EXISTS (SELECT 1 FROM notification_renders done "
-        " JOIN notification_render_parts sent ON sent.delivery_id=done.delivery_id "
-        " WHERE done.card_id=c.card_id AND done.render_rev>r.render_rev "
-        " AND done.state='delivered' AND done.transport IS r.transport "
-        f" AND ({proof_scope}) "
-        " AND done.profile IS r.profile AND done.application_id IS r.application_id "
-        " AND done.guild_id IS r.guild_id AND done.team_id IS r.team_id "
-        " AND done.channel_id IS r.channel_id AND sent.kind=p.kind "
-        " AND sent.state='delivered' AND typeof(sent.remote_id)='text' AND sent.remote_id!='' "
-        " AND ((typeof(p.payload_sha256)='text' AND length(p.payload_sha256)=64 "
-        "       AND p.payload_sha256 NOT GLOB '*[^0-9a-f]*' "
-        "       AND sent.payload_sha256=p.payload_sha256) "
-        # Unavailable sources have no file hash. A later receipt for that exact
-        # attachment can prove its failure caption or subsequently available file.
-        "   OR (p.kind='attachment_part' AND p.payload_sha256 IS NULL "
-        "       AND (p.error_code IS 'attachment_unavailable' OR EXISTS ("
-        "         SELECT 1 FROM json_each(CASE WHEN json_valid(r.spec_json) "
-        "           THEN r.spec_json ELSE '{}' END,'$.parts.manifest') m "
-        "         WHERE json_extract(CASE WHEN m.type='object' THEN m.value END,'$.part_id')=p.part_id "
-        "           AND json_type(CASE WHEN m.type='object' THEN m.value END,'$.attachment_id')='integer' "
-        "           AND json_extract(CASE WHEN m.type='object' THEN m.value END,'$.attachment_id')=p.attachment_id "
-        "           AND json_type(CASE WHEN m.type='object' THEN m.value END,'$.unavailable')='true')))) "
-        # Body ordinals can move between renders; the source-bound name and
-        # content hash must agree, while attachment IDs identify their source.
-        " AND ((p.kind='body_part' AND p.name IS NOT NULL AND p.name!='' AND sent.name=p.name) "
-        "   OR (p.kind='attachment_part' AND p.attachment_id>0 AND sent.attachment_id=p.attachment_id) "
-        "   OR (p.kind='thread' AND sent.part_id=p.part_id)))" + live + selected,
-        proof_params + retired + tuple(delivery_ids or ()))
+
+    # Visit later renders once per card and destination, even if many old parts are
+    # unresolved. Only the candidates are restricted by delivery_ids. Proof may be
+    # supplied by any later matching receipt, never by a later card revision alone.
+    # CROSS JOIN keeps the scoped render lookup ahead of the delivered parts scan.
+    rows = db.execute(f'''
+        WITH pending AS MATERIALIZED (
+          SELECT p.delivery_id,p.part_id,p.state,p.kind,p.error_code,r.card_id,r.transport,
+                 COALESCE(p.updated_at,r.created_at) oldest,r.render_rev,
+                 r.profile,r.application_id,r.guild_id,r.team_id,r.channel_id,
+                 CASE WHEN typeof(p.payload_sha256)='text' AND length(p.payload_sha256)=64
+                            AND p.payload_sha256 NOT GLOB '*[^0-9a-f]*'
+                      THEN p.payload_sha256 END valid_hash,
+                 -- A body can move ordinal. Attachments are bound to their original file.
+                 CASE WHEN p.kind='body_part' AND p.name!='' THEN p.name
+                      WHEN p.kind='attachment_part' AND p.attachment_id>0 THEN p.attachment_id
+                      WHEN p.kind='thread' THEN p.part_id END source,
+                 ({proof_scope}) valid_scope,
+                 -- Only proven unavailable attachments may lack a content hash.
+                 CASE WHEN p.kind='attachment_part' AND p.payload_sha256 IS NULL THEN
+                      (p.error_code IS 'attachment_unavailable' OR EXISTS (
+                         SELECT 1 FROM json_each(CASE WHEN json_valid(r.spec_json)
+                           THEN r.spec_json ELSE '{{}}' END,'$.parts.manifest') m
+                         WHERE json_extract(CASE WHEN m.type='object' THEN m.value END,'$.part_id')=p.part_id
+                           AND json_type(CASE WHEN m.type='object' THEN m.value END,'$.attachment_id')='integer'
+                           AND json_extract(CASE WHEN m.type='object' THEN m.value END,'$.attachment_id')=p.attachment_id
+                           AND json_type(CASE WHEN m.type='object' THEN m.value END,'$.unavailable')='true'))
+                 ELSE 0 END unavailable
+          FROM notification_render_parts p
+          JOIN notification_renders r USING(delivery_id)
+          -- Card-less notices may have unfinished overflow parts.
+          LEFT JOIN notification_cards c USING(card_id)
+          WHERE r.state='delivered' AND (r.card_id IS NULL OR (c.revoked_at IS NULL
+             AND c.delivery_state NOT IN ('revoked','message_deleted')))
+          AND p.kind!='card' AND p.state IN ('pending','unknown','not_sent','held') {live} {selected}
+        ), scopes AS (
+          SELECT card_id,transport,profile,application_id,guild_id,team_id,channel_id,
+                 MIN(render_rev) first_rev
+          FROM pending WHERE valid_scope AND card_id IS NOT NULL AND source IS NOT NULL
+            AND (valid_hash IS NOT NULL OR unavailable)
+          GROUP BY card_id,transport,profile,application_id,guild_id,team_id,channel_id
+        ), proven AS MATERIALIZED (
+          SELECT DISTINCT old.delivery_id,old.part_id
+          FROM scopes s
+          CROSS JOIN notification_renders done ON done.card_id=s.card_id
+           AND done.state='delivered' AND done.render_rev>s.first_rev AND done.transport IS s.transport
+           AND done.profile IS s.profile AND done.application_id IS s.application_id
+           AND done.guild_id IS s.guild_id AND done.team_id IS s.team_id AND done.channel_id IS s.channel_id
+          CROSS JOIN notification_render_parts sent ON sent.delivery_id=done.delivery_id
+           AND sent.state='delivered' AND typeof(sent.remote_id)='text' AND sent.remote_id!=''
+          CROSS JOIN pending old ON old.card_id=done.card_id AND old.render_rev<done.render_rev
+           AND old.transport IS done.transport AND old.profile IS done.profile
+           AND old.application_id IS done.application_id AND old.guild_id IS done.guild_id
+           AND old.team_id IS done.team_id AND old.channel_id IS done.channel_id
+           AND old.kind=sent.kind AND old.source=CASE sent.kind WHEN 'body_part' THEN sent.name
+                   WHEN 'attachment_part' THEN sent.attachment_id WHEN 'thread' THEN sent.part_id END
+           AND (old.unavailable OR sent.payload_sha256=old.valid_hash)
+        )
+        SELECT p.delivery_id,p.part_id,p.state,p.kind,p.error_code,p.card_id,p.transport,p.oldest,
+          EXISTS(SELECT 1 FROM notification_renders newer WHERE newer.card_id=p.card_id
+             AND newer.render_rev>p.render_rev AND newer.state='delivered') superseded
+        FROM pending p
+        WHERE NOT EXISTS(SELECT 1 FROM proven q WHERE q.delivery_id=p.delivery_id AND q.part_id=p.part_id)
+        ''', proof_params + retired + tuple(delivery_ids or ()))
     checked, covered, cache = proof_state if proof_state is not None else (set(), set(), {})
     for row in rows:
         if row['kind'] == 'file_group' and row['transport'] == 'discord' and _discord_group_covered(db, row):
