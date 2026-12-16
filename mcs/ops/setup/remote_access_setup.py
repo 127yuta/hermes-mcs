@@ -413,7 +413,7 @@ def _publish(cli, host, target, legacy):
     if published is None:
         print("このMacのTailscaleアプリはUnix socketへの転送に対応していません。")
         print("職員で共有する場合は、転送に対応するTailscaleが必要です。")
-        print("自分の端末で閲覧する場合は、個人用のHTTPSを使えます。")
+        print("自分の端末だけで使う場合は、個人用のHTTPSを使えます。")
         print("証明書の発行時に、端末名とtailnetのDNS名が公開されます。")
         print("  mcs setup remote --tailnet-https")
         return 1
@@ -593,7 +593,7 @@ def enroll_command(args) -> int:
     host = remote.get("tailnet_host")
     personal = remote.get("viewer") == "personal"
     if getattr(args, "me", False) and not personal:
-        print("個人用の閲覧画面が未設定です。接続方法を確認してください。")
+        print("個人用の画面が未設定です。接続方法を確認してください。")
         print("  mcs setup remote --help  （--tailnet-https または --my-devices）")
         return 1
     qr = getattr(args, "qr", False)
@@ -691,7 +691,7 @@ def add_parser(sub, services) -> None:
         "remote-enroll", help="職員の初回登録や端末の追加に使うリンクを発行します",
         description="同じ職員で複数の端末を使うときは、端末のブラウザごとに発行します。\n"
                     "登録リンクは30分以内に1回だけ使えます。リンクやコードの共有は避けてください。\n\n"
-                    "個人用の閲覧画面に端末を追加する例\n"
+                    "個人用の画面に端末を追加する例\n"
                     "  mcs setup remote-enroll --me --qr\n"
                     "    iPhoneでQRコードを読み取ります。\n"
                     "  mcs setup remote-enroll --me\n"
