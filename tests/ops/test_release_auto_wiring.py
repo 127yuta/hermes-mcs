@@ -18,6 +18,8 @@ imports are never evidence of a running tick.
 import ast
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 SKIP_DIRS = {'tests', 'integration', 'docs', 'resources', 'changes',
              'evaluation', 'deployment', '.git'}
@@ -103,16 +105,22 @@ def _imports(tree):
     return deps
 
 
-def _census():
-    trees = {p: _parse(p) for p in _files()}
+@pytest.fixture(scope="module")
+def source_trees():
+    return {p: _parse(p) for p in _files()}
+
+
+@pytest.fixture(scope="module")
+def census(source_trees):
+    trees = source_trees
     v3_marked = {p.stem: p for p, t in trees.items()
                  if t is not None and 'v3' in _docstring_first_line(t)}
     imports = {p: _imports(t) for p, t in trees.items() if t is not None}
     return v3_marked, imports
 
 
-def test_census_names_every_v3_file_exactly_once():
-    v3_marked, _ = _census()
+def test_census_names_every_v3_file_exactly_once(census):
+    v3_marked, _ = census
     modules = set(WIRED) | set(WAITING)
     entries = {Path(e).stem for e in V3_ENTRIES}
     by_stem = {stem: str(path.relative_to(ROOT)) for stem, path in v3_marked.items()}
@@ -122,8 +130,8 @@ def test_census_names_every_v3_file_exactly_once():
     assert not (set(WIRED) & set(WAITING))
 
 
-def test_wired_modules_reachability_names_both_sides():
-    v3_marked, imports = _census()
+def test_wired_modules_reachability_names_both_sides(census):
+    v3_marked, imports = census
     modules = set(v3_marked) - {Path(e).stem for e in V3_ENTRIES}
     stem_to_path = {p.stem: p for p in imports}
     seeds = set()
@@ -147,8 +155,8 @@ def test_wired_modules_reachability_names_both_sides():
                                f"newly waiting: {sorted(waiting - WAITING)}")
 
 
-def test_entry_reference_changes_are_named():
-    v3_marked, imports = _census()
+def test_entry_reference_changes_are_named(census):
+    v3_marked, imports = census
     modules = set(v3_marked)
     for rel, expected in ENTRY_IMPORTS.items():
         path = ROOT / rel
@@ -159,13 +167,12 @@ def test_entry_reference_changes_are_named():
             f"(added {sorted(actual - expected)}, removed {sorted(expected - actual)})")
 
 
-def test_tick_invocation_stays_at_single_driver_boundary():
+def test_tick_invocation_stays_at_single_driver_boundary(source_trees):
     """owner.tick is live only through release_auto_driver; recover_tick stays waiting."""
     driver = ROOT / 'mcs/ops/update/release_auto_driver.py'
-    trees = {p: _parse(p) for p in _files()}
     owner_offenders = []
     recovery_offenders = []
-    for path, tree in trees.items():
+    for path, tree in source_trees.items():
         if tree is None:
             continue
         owner_names = set()
