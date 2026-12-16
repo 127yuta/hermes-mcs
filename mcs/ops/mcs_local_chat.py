@@ -2,6 +2,7 @@
 """ケアボードで指定した患者の投稿を閲覧し、台帳を指定した場合は訪問記録を読み書きする。"""
 import base64
 from contextlib import contextmanager
+import gzip
 import hashlib
 import hmac
 import json
@@ -146,6 +147,34 @@ def _prepare_unix_socket(path):
 
 
 SCOPED_VIEWS = frozenset({"patients", "followups", "summaries", "board", "people"})
+_GEN_CACHE_LOCK = threading.Lock()
+_GEN_CACHE: dict[tuple, dict] = {}
+
+
+def _generation_meta(snapshot):
+    sig = None
+    try:
+        resolved = Path(snapshot).resolve()
+        st = resolved.stat()
+        sig = (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    if sig is not None:
+        with _GEN_CACHE_LOCK:
+            cached = _GEN_CACHE.get(sig)
+            if cached is not None:
+                return dict(cached)
+    view = View(snapshot)
+    try:
+        meta = dict(view.meta)
+    finally:
+        view.close()
+    if sig is not None:
+        with _GEN_CACHE_LOCK:
+            if len(_GEN_CACHE) >= 32:
+                _GEN_CACHE.clear()
+            _GEN_CACHE[sig] = dict(meta)
+    return meta
 
 
 def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None):
@@ -190,11 +219,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     if route == "generation":
         if project is not None or message is not None or cursor or text:
             raise ValueError("bad_arguments")
-        view = View(snapshot)
-        try:
-            return dict(view.meta)
-        finally:
-            view.close()
+        return _generation_meta(snapshot)
     if route in ("summaries", "followups", "board"):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
@@ -470,18 +495,29 @@ class ChatHandler(BaseHTTPRequestHandler):
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
                          + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
 
-    def _json(self, status, data, headers=()):
+    def _accepts_gzip(self):
+        encodings = self.headers.get_all("Accept-Encoding") or ()
+        return any(part.strip().lower() == "gzip" for value in encodings for part in value.split(","))
+
+    def _json(self, status, data, headers=(), *, compress=True):
         body = json.dumps(data, ensure_ascii=False).encode()
-        if headers:
-            self._send(status, body, "application/json", headers)
+        extra = tuple(headers) if headers else ()
+        if compress and len(body) >= 1024 and self._accepts_gzip():
+            body = gzip.compress(body, compresslevel=4, mtime=0)
+            extra = extra + (("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding"))
+        if extra:
+            self._send(status, body, "application/json", extra)
         else:
             self._send(status, body, "application/json")
 
     def _error(self, status, code):
         """A JSON error carrying one fixed code."""
-        self._json(status, {"error": code})
+        self._json(status, {"error": code}, compress=False)
 
     def _csrf_token(self):
         if not self.server.tailnet_host:
@@ -682,7 +718,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         elif route == "enroll" and self.server.tailnet_host:
             self._enrollment(200)
         elif route == "api/session":
-            self._json(200, self._session())
+            # Never compress responses carrying per-session CSRF secrets (BREACH defense-in-depth).
+            self._json(200, self._session(), compress=False)
         elif route == "api/hc/stamp-status":
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":

@@ -1,0 +1,931 @@
+"""Synthetic-only tests for local tenant notifications, chat-inspired collaboration features, and review fixes."""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_api
+import homecare_duties
+import homecare_identities
+import homecare_links
+import homecare_messages
+import homecare_notifications
+import homecare_store
+import homecare_tasks
+import homecare_team
+from homecare_visits import SITE_TIME
+import local_chat_homecare as hc
+
+import homecare_testkit
+
+REGISTRY = homecare_testkit.REGISTRY
+first_staff = homecare_testkit.first_staff
+staff = homecare_testkit.staff
+patient = homecare_testkit.patient
+
+
+@pytest.fixture
+def db(tmp_path):
+    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    yield connection
+    connection.close()
+
+
+def _setup_tenant(db):
+    s1 = first_staff(db, name="合成管理者A")["staff_id"]
+    s2 = staff(db, s1, name="合成職員B")["staff_id"]
+    s3 = staff(db, s1, name="合成職員C")["staff_id"]
+    p1 = patient(db, s1, name="合成患者1")["patient_id"]
+    return s1, s2, s3, p1
+
+
+def test_notification_emit_dedupes_snoozes_bookmarks_and_preserves_non_phi_os_title(db):
+    _s1, s2, _s3, p1 = _setup_tenant(db)
+    base_now = 1_800_000_000.0
+    with homecare_store.transaction(db):
+        ids1 = homecare_notifications.emit_tx(
+            db,
+            recipients=[s2, s2],
+            category="mcs_urgent",
+            severity="urgent",
+            title="【緊急MCS】合成患者1（合成投稿者）",
+            summary="合成の緊急本文プレビュー",
+            entity_type="mcs_message",
+            entity_id=501,
+            patient_id=p1,
+            project_id=101,
+            mcs_message_id=501,
+            dedupe_key="mcs:101:501",
+            created_at=base_now,
+        )
+        ids2 = homecare_notifications.emit_tx(
+            db,
+            recipients=[s2],
+            category="mcs_urgent",
+            severity="urgent",
+            title="重複通知",
+            entity_type="mcs_message",
+            entity_id=501,
+            dedupe_key="mcs:101:501",
+            created_at=base_now,
+        )
+    assert len(ids1) == 1
+    assert ids2 == []
+    nid = ids1[0]
+
+    listed = homecare_notifications.listing(db, actor=s2, unread_only=True, now=base_now + 10)
+    assert listed["unread_total"] == 1
+    item = listed["items"][0]
+    assert item["os_title"] == homecare_notifications.OS_TITLES["mcs_urgent"]
+    assert "合成患者1" not in item["os_title"]
+    assert "合成の緊急本文" not in item["os_title"]
+
+    # Snooze hides from unread count until due, then re-alerts once
+    homecare_notifications.snooze(db, nid, actor=s2, minutes=30, now=base_now + 10)
+    during = homecare_notifications.listing(db, actor=s2, unread_only=True, now=base_now + 60)
+    assert during["unread_total"] == 0
+    assert during["snoozed_total"] == 1
+    snoozed_list = homecare_notifications.listing(db, actor=s2, snoozed_only=True, now=base_now + 60)
+    assert [i["notification_id"] for i in snoozed_list["items"]] == [nid]
+
+    # Once snooze expires, release_due_snoozes returns it once and unread count recovers
+    after_due = base_now + 30 * 60 + 20
+    due = homecare_notifications.release_due_snoozes(db, actor=s2, now=after_due)
+    assert [i["notification_id"] for i in due] == [nid]
+    assert homecare_notifications.release_due_snoozes(db, actor=s2, now=after_due + 5) == []
+    poll = homecare_notifications.poll(db, actor=s2, after_id=nid, due_snoozes=due, now=after_due)
+    assert poll["unread_total"] == 1
+    assert [i["notification_id"] for i in poll["new_items"]] == [nid]
+
+    # Bookmark toggle and filter
+    bm = homecare_notifications.toggle_bookmark(db, "notification", nid, actor=s2)
+    assert bm["bookmarked"] is True
+    bm_list = homecare_notifications.listing(db, actor=s2, bookmarked_only=True, now=after_due)
+    assert [i["notification_id"] for i in bm_list["items"]] == [nid]
+    assert homecare_notifications.toggle_bookmark(db, "notification", nid, actor=s2)["bookmarked"] is False
+
+    homecare_notifications.mark_read(db, [nid], actor=s2)
+    assert homecare_notifications.listing(db, actor=s2, unread_only=True, now=after_due)["unread_total"] == 0
+
+    homecare_notifications.dismiss(db, nid, actor=s2)
+    assert homecare_notifications.listing(db, actor=s2, now=after_due)["items"] == []
+
+
+def test_notification_prefs_quiet_hours_and_duty_override(db):
+    s1, s2, s3, p1 = _setup_tenant(db)
+    p2 = patient(db, s1, name="合成患者2_未割当")["patient_id"]
+    homecare_links.link(db, p1, 101, actor=s1)
+    homecare_links.link(db, p2, 102, actor=s1)
+    # Assign s1 to p1 so p1 has an explicit care team (not s2/s3), while p2 has no care_team (office default)
+    homecare_team.assign(db, REGISTRY, p1, s1, "pharmacy.primary_pharmacist", expected_assignments=[], actor=s1)
+
+    # Register s3 on duty 20:00..08:00 JST
+    homecare_duties.create(db, s3, 20 * 60, 8 * 60, actor=s1)
+
+    for sid in (s2, s3):
+        homecare_notifications.update_prefs(
+            db, {"mcs_mine_only": True, "duty_override": True, "quiet_start": "22:00", "quiet_end": "08:00"},
+            actor=sid,
+        )
+
+    t_night = datetime(2026, 12, 16, 23, 30, tzinfo=SITE_TIME).timestamp()
+    pref_s3 = homecare_notifications.prefs(db, s3, now=t_night)
+    assert pref_s3["on_duty"] is True
+    assert homecare_notifications.in_quiet_hours(pref_s3, now=t_night) is True
+
+    # Baseline first
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="g0", max_message_id=10, now=t_night)
+
+    # Event on p1 (explicit team=s1 only) and p2 (office default=everyone) at 23:30 JST (s3 is on duty, s2 is not)
+    events = [
+        {"message_id": 11, "project_id": 101, "sender_id": "8888", "sender_name": "外部医師",
+         "patient_name": "合成患者1", "body_preview": "p1投稿", "body_missing": False, "urgent": False},
+        {"message_id": 12, "project_id": 102, "sender_id": "8888", "sender_name": "外部医師",
+         "patient_name": "合成患者2", "body_preview": "p2投稿", "body_missing": False, "urgent": False},
+    ]
+    homecare_notifications.sync_mcs_posts(db, events, generation_id="g1", max_message_id=12, now=t_night)
+
+    # s2 (not on p1 team, not on duty) gets only office-default p2 (12)
+    assert [i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s2)["items"]] == [12]
+    # s3 (not on p1 team, BUT on duty with duty_override=True) gets both 11 and 12!
+    assert sorted(i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s3)["items"]) == [11, 12]
+
+
+def test_mcs_sync_pagination_and_late_urgent_promotion(db):
+    s1, s2, _s3, p1 = _setup_tenant(db)
+    homecare_links.link(db, p1, 101, actor=s1)
+    homecare_identities.create(db, s1, "mcs_sender", "9001", actor=s1)
+    base_ts = 1_800_100_000.0
+
+    # Baseline at message 100
+    assert homecare_notifications.sync_mcs_posts(
+        db, [], generation_id="gen-1", max_message_id=100, now=base_ts) == 0
+
+    # Page 1 of gen-2 with more_pending=True: generation must NOT be sealed yet
+    page1 = [{"message_id": 101, "project_id": 101, "sender_id": "9001", "sender_name": "合成管理者A",
+              "patient_name": "合成患者1", "body_preview": "初回通常投稿", "body_missing": False, "urgent": False}]
+    homecare_notifications.sync_mcs_posts(
+        db, page1, generation_id="gen-2", max_message_id=101, more_pending=True, now=base_ts + 5)
+
+    # Page 2 of same gen-2 still runs because more_pending withheld mcs_last_generation
+    page2 = [{"message_id": 102, "project_id": 101, "sender_id": "9999", "sender_name": "外部看護師",
+              "patient_name": "合成患者1", "body_preview": "2ページ目投稿", "body_missing": False, "urgent": False}]
+    homecare_notifications.sync_mcs_posts(
+        db, page2, generation_id="gen-2", max_message_id=102, more_pending=False, now=base_ts + 10)
+    s2_ids = sorted(i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s2)["items"])
+    assert s2_ids == [101, 102]
+
+    # Later generation gen-3 promotes message 102 to urgent via followup_items
+    late_urgents = [{
+        "item_id": "a" * 32,
+        "project_id": 101,
+        "message_id": 102,
+        "first_seen_at": base_ts + 30,
+        "sender_id": "9999",
+        "sender_name": "外部看護師",
+        "patient_name": "合成患者1",
+        "body_preview": "後から緊急判定された本文",
+    }]
+    promoted = homecare_notifications.sync_mcs_posts(
+        db, [], generation_id="gen-3", max_message_id=102, urgent_followups=late_urgents, now=base_ts + 35)
+    assert promoted == 3  # s1, s2, and s3 all receive late urgent promotion
+    s2_urgents = homecare_notifications.listing(db, actor=s2, category="mcs_urgent")["items"]
+    assert len(s2_urgents) == 1
+    assert "後追い検出" in s2_urgents[0]["title"]
+
+
+def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):
+    s1, s2, s3, p1 = _setup_tenant(db)
+    homecare_links.link(db, p1, 101, actor=s1)
+    # Put s3 on duty across the full 24h day (two half-open windows) so @当番 resolves deterministically at any minute.
+    homecare_duties.create(db, s3, 0, 720, actor=s1)
+    homecare_duties.create(db, s3, 720, 0, actor=s1)
+
+    # Create message from MCS project_id=101 only -> auto-fills patient_id=p1 and parses @合成職員B & @当番 (s3)
+    msg = homecare_messages.create(
+        db,
+        {"channel": "patient", "project_id": 101, "mcs_message_id": 777,
+         "title": "処方相談", "body": "@合成職員B @当番 対応方針を相談したいです",
+         "needs_resolution": True},
+        actor=s1,
+    )
+    assert msg["patient_id"] == p1
+    assert msg["project_id"] == 101
+    assert sorted(m["staff_id"] for m in msg["mentions"]) == sorted([s2, s3])
+    assert msg["needs_resolution"] is True
+    assert msg["resolved"] is False
+
+    # Both s2 and s3 received 'mention' notifications
+    assert homecare_notifications.listing(db, actor=s2)["items"][0]["category"] == "mention"
+    assert homecare_notifications.listing(db, actor=s3)["items"][0]["category"] == "mention"
+
+    # Scoped read (--project 999) hides project 101 messages and notifications
+    assert homecare_messages.listing(db, actor=s2, allowed_projects=frozenset({999}))["items"] == []
+    assert homecare_notifications.listing(db, actor=s2, allowed_projects=frozenset({999}))["items"] == []
+
+    # Quick stamp reaction toggle (press once -> add, press again -> remove)
+    r1 = homecare_messages.react(db, msg["message_id"], "understood", actor=s2)
+    assert r1["added"] is True
+    assert r1["reactions"][0]["count"] == 1 and r1["reactions"][0]["mine"] is True
+    r2 = homecare_messages.react(db, msg["message_id"], "understood", actor=s3)
+    assert r2["reactions"][0]["count"] == 2
+    r3 = homecare_messages.react(db, msg["message_id"], "understood", actor=s2)
+    assert r3["added"] is False and r3["reactions"][0]["count"] == 1
+
+    # Author edits message body -> sets edited_at and bumps version
+    edited = homecare_messages.update(
+        db, msg["message_id"],
+        {"title": "処方相談（追記）", "body": "@合成職員B @当番 詳細を追記しました", "version": msg["version"]},
+        actor=s1,
+    )
+    assert edited["edited_at"] is not None
+    assert edited["title"] == "処方相談（追記）"
+    # Non-author cannot edit
+    with pytest.raises(ValueError, match="admin_required"):
+        homecare_messages.update(
+            db, msg["message_id"], {"body": "他人編集", "version": edited["version"]}, actor=s2)
+
+    # Unresolved filter finds it; resolving clears it from unresolved_only
+    assert len(homecare_messages.listing(db, actor=s2, unresolved_only=True)["items"]) == 1
+    res = homecare_messages.resolve(db, msg["message_id"], True, actor=s2, version=edited["version"])
+    assert res["resolved"] is True
+    assert homecare_messages.listing(db, actor=s2, unresolved_only=True)["items"] == []
+
+
+def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient_brief(db):
+    s1, s2, s3, p1 = _setup_tenant(db)
+    homecare_links.link(db, p1, 101, actor=s1)
+
+    src_msg = homecare_messages.create(
+        db, {"channel": "patient", "patient_id": p1, "title": "元になった連絡", "body": "確認お願いします"},
+        actor=s1,
+    )
+    # Auto-filled project_id from 1:1 patient link
+    assert src_msg["project_id"] == 101
+
+    task = homecare_tasks.create(
+        db,
+        {"title": "チェックリスト付きタスク", "assignee_staff_id": s2,
+         "source_message_id": src_msg["message_id"],
+         "checklist": ["主治医へ連絡", "家族へ説明"], "due_date": "2026-12-16"},
+        actor=s1,
+    )
+    assert task["patient_id"] == p1
+    assert task["project_id"] == 101
+    assert task["checklist_total"] == 2
+    assert task["checklist_done"] == 0
+    assert task["source_message_label"] == "元になった連絡"
+
+    # Source message now carries reverse linked_tasks reference
+    msg_detail = homecare_messages.detail(db, src_msg["message_id"], actor=s1)
+    assert [t["task_id"] for t in msg_detail["linked_tasks"]] == [task["task_id"]]
+
+    # Toggle checklist item 1 done
+    toggled = homecare_tasks.toggle_check(
+        db, task["task_id"], task["checklist"][0]["id"], True, actor=s2, version=task["version"])
+    assert toggled["checklist_done"] == 1
+
+    # Task comment mentioning @合成職員C notifies s3 with 'mention' category
+    homecare_tasks.comment(db, task["task_id"], "@合成職員C 確認を手伝ってください", actor=s2)
+    s3_notifs = homecare_notifications.listing(db, actor=s3)["items"]
+    assert any(n["category"] == "mention" and n["entity_id"] == task["task_id"] for n in s3_notifs)
+
+    # Patient sheet brief includes both the open task and the patient message
+    brief = homecare_notifications.patient_brief(db, p1, actor=s2, today="2026-12-16")
+    assert [t["task_id"] for t in brief["tasks"]] == [task["task_id"]]
+    assert [m["message_id"] for m in brief["messages"]] == [src_msg["message_id"]]
+
+
+def test_homecare_api_routes_and_audit_subject(db):
+    s1, s2, _s3, p1 = _setup_tenant(db)
+
+    created = homecare_api.write(
+        db, "task.create",
+        {"actor": s1, "values": {"title": "API経由タスク", "assignee_staff_id": s2, "patient_id": p1, "project_id": 101,
+                                 "checklist": ["手順1"]}},
+        registry=REGISTRY, allowed=frozenset({101}), mcs_patients=lambda: [],
+    )
+    rec = created["record"]
+    tid = rec["task_id"]
+
+    checked = homecare_api.write(
+        db, "task.toggle-check",
+        {"actor": s2, "task_id": tid, "item_id": rec["checklist"][0]["id"], "done": True, "version": rec["version"]},
+        registry=REGISTRY, allowed=frozenset({101}), mcs_patients=lambda: [],
+    )
+    assert checked["record"]["checklist_done"] == 1
+
+    # Scoped API read hides out-of-scope project 101 when allowed={202}
+    hidden = homecare_api.read(
+        db, "tasks", {"actor": str(s2), "view": "mine", "status": "active"},
+        registry=REGISTRY, mcs_patients=lambda: [], allowed=frozenset({202}),
+    )
+    assert hidden["items"] == []
+
+    # Poll without new items does not create spurious MCS audit subject
+    poll = homecare_api.read(
+        db, "notifications.poll", {"actor": str(s2), "after_id": "999999"},
+        registry=REGISTRY, mcs_patients=lambda: [], allowed=frozenset({101}),
+    )
+    assert hc.mcs_subject("GET", "notifications.poll", "", None, poll) is None
+
+    # Listing with project_id reports MCS audit subject
+    notifs = homecare_api.read(
+        db, "notifications", {"actor": str(s2)},
+        registry=REGISTRY, mcs_patients=lambda: [], allowed=frozenset({101}),
+    )
+    assert hc.mcs_subject("GET", "notifications", "", None, notifs) == (None, [101])
+
+    pcollab = homecare_api.read(
+        db, "patient-collab", {"actor": str(s2), "patient": str(p1)},
+        registry=REGISTRY, mcs_patients=lambda: [], allowed=frozenset({101}),
+    )
+    assert hc.mcs_subject("GET", "patient-collab", "", None, pcollab) == (None, [101])
+    assert time.time() > 0
+
+
+def test_message_keyset_pagination_and_reply_edit(db):
+    s1, s2, _s3, _p1 = _setup_tenant(db)
+
+    m1 = homecare_messages.create(db, {"channel": "general", "body": "合成メッセージ1"}, actor=s1)
+    m2 = homecare_messages.create(db, {"channel": "general", "body": "合成メッセージ2", "pinned": True}, actor=s1)
+    m3 = homecare_messages.create(
+        db, {"channel": "general", "body": "合成メッセージ3", "needs_resolution": True}, actor=s1)
+    m4 = homecare_messages.create(db, {"channel": "general", "body": "合成メッセージ4"}, actor=s1)
+
+    # Replying to m1 bumps its updated_at above m4 while keeping m2 (pinned) and m3 (unresolved) ahead.
+    rep = homecare_messages.create(db, {"parent_id": m1["message_id"], "body": "合成返信"}, actor=s2)
+    edited_rep = homecare_messages.update(
+        db, rep["message_id"], {"body": "合成返信（編集）", "version": rep["version"]}, actor=s2)
+    assert edited_rep["body"] == "合成返信（編集）"
+    assert edited_rep["edited_at"] is not None
+
+    # Page 2 items at a time across mixed pinned / unresolved / bumped-updated_at order: zero loss, zero duplicates.
+    seen_ids = []
+    cursor = None
+    for _ in range(5):
+        page = homecare_messages.listing(db, actor=s1, limit=2, before=cursor)
+        page_ids = [item["message_id"] for item in page["items"]]
+        assert not (set(page_ids) & set(seen_ids))
+        seen_ids.extend(page_ids)
+        cursor = page["next_before"]
+        if cursor is None:
+            break
+    assert seen_ids == [m2["message_id"], m3["message_id"], m1["message_id"], m4["message_id"]]
+
+
+def test_notifications_poll_etag_304_and_invalidation(tmp_path):
+    db_path = tmp_path / "poll_etag.db"
+    conn = homecare_store.connect(db_path, REGISTRY.modules)
+    try:
+        s1, s2, _s3, _p1 = _setup_tenant(conn)
+    finally:
+        conn.close()
+
+    server = SimpleNamespace(
+        homecare=db_path,
+        homecare_registry=REGISTRY,
+        snapshot=None,
+        allowed=None,
+        tailnet_host=None,
+        route_settings=None,
+    )
+
+    def call_poll(query, if_none_match=""):
+        sent = {}
+
+        class DummyHandler:
+            def __init__(self):
+                self.server = server
+                self.user = None
+                self.headers = {"If-None-Match": if_none_match} if if_none_match else {}
+
+            def _send(self, code, payload, mime, extra_headers=()):
+                sent["code"] = code
+                sent["payload"] = payload
+                sent["headers"] = dict(extra_headers)
+
+            def _json(self, code, body, headers=()):
+                sent["code"] = code
+                sent["body"] = body
+                sent["headers"] = dict(headers)
+
+            def _error(self, code, err):
+                sent["code"] = code
+                sent["error"] = err
+
+            def _audit(self, *args, **kwargs):
+                return True
+
+        hc.handle(DummyHandler(), "GET", "notifications.poll", query=query)
+        return sent
+
+    first = call_poll(f"actor={s2}&after_id=0")
+    assert first["code"] == 200
+    etag = first["headers"].get("ETag")
+    assert etag and etag.startswith('"hcnp-')
+
+    # Identical state returns 304 Not Modified with empty body
+    second = call_poll(f"actor={s2}&after_id=0", if_none_match=etag)
+    assert second["code"] == 304
+    assert second["payload"] == b""
+
+    # New message changes unread_total and latest_id -> 200 OK with updated ETag or new_items
+    conn = homecare_store.connect(db_path, REGISTRY.modules)
+    try:
+        homecare_messages.create(conn, {"channel": "general", "body": "新着テスト"}, actor=s1)
+    finally:
+        conn.close()
+
+    third = call_poll(f"actor={s2}&after_id=0", if_none_match=etag)
+    assert third["code"] == 200
+    assert json.loads(json.dumps(third["body"]))["unread_total"] == 1
+
+
+def test_poll_first_notification_from_zero_and_scoped_mark_all_read(db):
+    s1, s2, _s3, _p1 = _setup_tenant(db)
+    # Empty initial poll returns no historical new_items
+    init = homecare_notifications.poll(db, actor=s2, after_id=0, initial=True)
+    assert init["latest_id"] == 0 and init["new_items"] == []
+
+    # First-ever notification arrives while client cursor is still 0 (initialized=True -> initial=False)
+    with homecare_store.transaction(db):
+        ids_202 = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="mcs_post", severity="normal",
+            title="部屋202", entity_type="mcs_message", entity_id=2001, project_id=202,
+            dedupe_key="scope-test:202:2001",
+        )
+        ids_101 = homecare_notifications.emit_tx(
+            db, recipients=[s2], category="mcs_post", severity="normal",
+            title="部屋101", entity_type="mcs_message", entity_id=1001, project_id=101,
+            dedupe_key="scope-test:101:1001",
+        )
+    after_first = homecare_notifications.poll(db, actor=s2, after_id=0, initial=False)
+    assert [n["notification_id"] for n in after_first["new_items"]] == [ids_202[0], ids_101[0]]
+
+    # Bulk read-all inside allowed={101} must NOT clear unread state for hidden project 202
+    homecare_notifications.mark_all_read(
+        db, actor=s2, up_to_id=ids_101[0], allowed_projects=frozenset({101}))
+    assert homecare_notifications.listing(db, actor=s2, unread_only=True, allowed_projects=frozenset({101}))["unread_total"] == 0
+    assert homecare_notifications.listing(db, actor=s2, unread_only=True, allowed_projects=frozenset({202}))["unread_total"] == 1
+
+
+def test_direct_message_security_mentions_replies_editing_and_task_source_isolation(db):
+    s1, s2, s3, _p1 = _setup_tenant(db)
+    # Prefix-collision staff name: "合成職員" is a prefix of "合成職員B" and "合成職員C"
+    s_short = staff(db, s1, name="合成職員")["staff_id"]
+    homecare_duties.create(db, s3, 0, 720, actor=s1)
+    homecare_duties.create(db, s3, 720, 0, actor=s1)
+
+    # @合成職員B must match ONLY s2, never s_short
+    dm = homecare_messages.create(
+        db, {"channel": "direct", "body": "@合成職員B @合成職員C 秘密の個別相談"}, actor=s1)
+    assert sorted(m["staff_id"] for m in dm["mentions"]) == sorted([s2, s3])
+    assert homecare_messages.listing(db, actor=s_short)["items"] == []
+
+    # Reply from B without mentioning A is still authorized for original sender A (reactions succeed)
+    # and quoted "@当番" lines must NOT pull new participants into a direct thread.
+    rep = homecare_messages.create(
+        db, {"parent_id": dm["message_id"], "body": "> @当番 元の引用\n承知しました"}, actor=s2)
+    react_by_sender = homecare_messages.react(db, rep["message_id"], "understood", actor=s1)
+    assert react_by_sender["added"] is True
+
+    # Editing a direct message to remove @合成職員C revokes C's visibility
+    edited = homecare_messages.update(
+        db, dm["message_id"], {"body": "@合成職員B のみに変更した内容", "version": dm["version"]}, actor=s1)
+    assert [m["staff_id"] for m in edited["mentions"]] == [s2]
+    assert homecare_messages.listing(db, actor=s3)["items"] == []
+
+    # Task linked to a direct message hides source_message_label and source_message_id from non-participants
+    task = homecare_tasks.create(
+        db, {"title": "公開タスク名", "source_message_id": dm["message_id"]}, actor=s1)
+    for_participant = homecare_tasks.detail(db, task["task_id"], actor=s2)
+    for_outsider = homecare_tasks.detail(db, task["task_id"], actor=s_short)
+    assert for_participant["source_message_id"] == dm["message_id"]
+    assert for_participant["source_message_label"] is not None
+    assert for_outsider["source_message_id"] is None
+    assert for_outsider["source_message_label"] is None
+
+
+def test_facility_group_room_does_not_attribute_notification_to_single_resident(db):
+    s1, s2, _s3, p1 = _setup_tenant(db)
+    # Link ONLY one resident to a shared facility_group room
+    homecare_links.link(db, p1, 505, actor=s1, kind="facility_group")
+    base_ts = 1_800_200_000.0
+    homecare_notifications.sync_mcs_posts(
+        db, [], generation_id="fg-0", max_message_id=10,
+        project_baselines={505: (base_ts, 10)}, now=base_ts,
+    )
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [{"message_id": 11, "project_id": 505, "sender_id": "7777", "sender_name": "施設職員",
+          "patient_name": "合成グループ部屋", "first_seen": base_ts + 5,
+          "body_preview": "別入居者の連絡", "body_missing": False, "urgent": True}],
+        generation_id="fg-1", max_message_id=11, now=base_ts + 10,
+    )
+    items = homecare_notifications.listing(db, actor=s2)["items"]
+    assert len(items) == 1
+    assert items[0]["project_id"] == 505
+    assert items[0]["patient_id"] is None
+
+
+def test_mcs_sync_catchup_older_id_and_scope_widening(db):
+    _s1, s2, _s3, _p1 = _setup_tenant(db)
+    base_ts = 1_800_300_000.0
+
+    # Initial all-project baseline: room 101 at (base_ts, 50), room 202 at (base_ts, 60)
+    homecare_notifications.sync_mcs_posts(
+        db, [], generation_id="g0", max_message_id=60,
+        project_baselines={101: (base_ts, 50), 202: (base_ts, 60)},
+        scope_tag="all", now=base_ts,
+    )
+
+    # Scoped run (only room 101) processes message 102 in room 101
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [{"message_id": 102, "project_id": 101, "sender_id": "8001", "sender_name": "外部",
+          "patient_name": "部屋101", "first_seen": base_ts + 10, "body_preview": "101新着",
+          "body_missing": False, "urgent": False}],
+        generation_id="g1", max_message_id=102, scope_tag="s_only101", now=base_ts + 12,
+    )
+
+    # Returning to full scope catches room 202 message 101 (ID < 102) AND catch-up message 40 (ID < 50, newer first_seen)
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [
+            {"message_id": 101, "project_id": 202, "sender_id": "8002", "sender_name": "外部",
+             "patient_name": "部屋202", "first_seen": base_ts + 11, "body_preview": "202新着",
+             "body_missing": False, "urgent": False},
+            {"message_id": 40, "project_id": 101, "sender_id": "8003", "sender_name": "外部",
+             "patient_name": "部屋101", "first_seen": base_ts + 20, "body_preview": "遅延取得投稿",
+             "body_missing": False, "urgent": False},
+        ],
+        generation_id="g1", max_message_id=102, scope_tag="all", now=base_ts + 25,
+    )
+    seen_mcs_ids = sorted(i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s2)["items"])
+    assert seen_mcs_ids == [40, 101, 102]
+
+
+def test_revoked_direct_participant_excluded_from_reply_alerts_and_duty_rotation_edits(db):
+    import homecare_records as records
+
+    s1, s2, s3, _p1 = _setup_tenant(db)
+    s4 = staff(db, s1, name="合成職員D")["staff_id"]
+
+    # 1. Direct thread A -> (B, C); C replies, then A edits root to remove C -> B's next reply must NOT notify C.
+    dm = homecare_messages.create(
+        db, {"channel": "direct", "body": "@合成職員B @合成職員C 初期相談"}, actor=s1)
+    rep_c = homecare_messages.create(
+        db, {"parent_id": dm["message_id"], "body": "Cからの返信"}, actor=s3)
+    edited = homecare_messages.update(
+        db, dm["message_id"], {"body": "@合成職員B 宛先変更後の相談", "version": dm["version"]}, actor=s1)
+    assert [m["staff_id"] for m in edited["mentions"]] == [s2]
+
+    # C cannot view, react, or ack on either the root or C's earlier reply once revoked
+    assert homecare_messages.listing(db, actor=s3)["items"] == []
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.react(db, rep_c["message_id"], "understood", actor=s3)
+
+    # Clear existing notifications for C, then B posts a new private reply
+    c_before = [n["notification_id"] for n in homecare_notifications.listing(db, actor=s3)["items"]]
+    assert c_before == []  # dismissed when C was removed from dm
+    homecare_messages.create(
+        db, {"parent_id": dm["message_id"], "body": "C除外後の秘密の返信"}, actor=s2)
+    assert homecare_notifications.listing(db, actor=s3)["items"] == []
+
+    # 2. Explicit picker recipient (`mentions=[s2]`) who was ALSO typed in body (`@合成職員B`) stays authorized
+    #    when `@合成職員B` is removed from body text during an edit.
+    dm_exp = homecare_messages.create(
+        db, {"channel": "direct", "mentions": [s2], "body": "@合成職員B 本文メンション付き"}, actor=s1)
+    dm_exp_edited = homecare_messages.update(
+        db, dm_exp["message_id"], {"body": "本文からメンションを消した編集", "version": dm_exp["version"]}, actor=s1)
+    assert [m["staff_id"] for m in dm_exp_edited["mentions"]] == [s2]
+
+    # 3. @当番 direct message -> duty rotates from s3 to s4 + reply updates updated_at -> author deletes @当番
+    #    -> original duty staff s3 loses visibility.
+    d_s3 = homecare_duties.create(db, s3, 0, 720, actor=s1)
+    d_s3_pm = homecare_duties.create(db, s3, 720, 0, actor=s1)
+    dm_duty = homecare_messages.create(
+        db, {"channel": "direct", "body": "@当番 当番宛ての個別連絡"}, actor=s1)
+    assert [m["staff_id"] for m in dm_duty["mentions"]] == [s3]
+    homecare_duties.end(db, d_s3["duty_id"], actor=s1)
+    homecare_duties.end(db, d_s3_pm["duty_id"], actor=s1)
+    homecare_duties.create(db, s4, 0, 720, actor=s1)
+    homecare_duties.create(db, s4, 720, 0, actor=s1)
+    homecare_messages.create(db, {"parent_id": dm_duty["message_id"], "body": "交代後の返信"}, actor=s1)
+    dm_duty_edited = homecare_messages.update(
+        db, dm_duty["message_id"], {"body": "@合成職員B 個別指名へ変更", "version": dm_duty["version"]}, actor=s1)
+    assert [m["staff_id"] for m in dm_duty_edited["mentions"]] == [s2]
+    assert homecare_messages.listing(db, actor=s3)["items"] == []
+
+    # 4. Archiving a parent closes reply mutations consistently with detail()
+    gen = homecare_messages.create(db, {"channel": "general", "body": "親連絡"}, actor=s1)
+    gen_rep = homecare_messages.create(db, {"parent_id": gen["message_id"], "body": "子返信"}, actor=s2)
+    gen_fresh = homecare_messages.detail(db, gen["message_id"], actor=s1)
+    homecare_messages.archive(db, gen["message_id"], actor=s1, version=gen_fresh["version"])
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.react(db, gen_rep["message_id"], "checked", actor=s2)
+
+    # 5. Validation edge cases: invalid quiet_start raises InvalidFields (not KeyError); empty string snooze minutes rejected
+    with pytest.raises(records.InvalidFields) as exc_prefs:
+        homecare_notifications.update_prefs(db, {"quiet_start": "25:00"}, actor=s2)
+    assert "quiet_start" in exc_prefs.value.fields
+
+    s2_notif = homecare_notifications.listing(db, actor=s2)["items"][0]["notification_id"]
+    with pytest.raises(records.InvalidFields) as exc_snooze:
+        homecare_notifications.snooze(db, s2_notif, actor=s2, minutes="")
+    assert "minutes" in exc_snooze.value.fields
+
+
+def test_poll_cursor_pages_batches_over_twenty_and_multipage_mcs_sync_keeps_untracked_room(db):
+    _s1, s2, _s3, _p1 = _setup_tenant(db)
+    base_now = 1_800_400_000.0
+    created_ids = []
+    with homecare_store.transaction(db):
+        for idx in range(25):
+            nids = homecare_notifications.emit_tx(
+                db, recipients=[s2], category="message", severity="urgent" if idx == 24 else "normal",
+                title=f"一括通知 {idx + 1}", entity_type="tenant_message", entity_id=1000 + idx,
+                dedupe_key=f"batch25:{idx}", created_at=base_now + idx,
+            )
+            created_ids.extend(nids)
+    assert len(created_ids) == 25
+
+    first_poll = homecare_notifications.poll(db, actor=s2, after_id=0, initial=False, now=base_now + 30)
+    assert len(first_poll["new_items"]) == 20
+    assert first_poll["has_more_new"] is True
+    assert first_poll["latest_id"] == created_ids[19]
+
+    second_poll = homecare_notifications.poll(
+        db, actor=s2, after_id=first_poll["latest_id"], initial=False, now=base_now + 31)
+    assert [n["notification_id"] for n in second_poll["new_items"]] == created_ids[20:]
+    assert second_poll["has_more_new"] is False
+    assert second_poll["latest_id"] == created_ids[24]
+
+    # Multi-page MCS sync with more_pending=True must not advance global mcs_last_message_id past untracked rooms
+    with homecare_store.transaction(db):
+        db.execute("DELETE FROM notification_sync_state")
+        db.execute("INSERT INTO notification_sync_state(key, value, updated_at) VALUES('mcs_last_message_id', '100', ?)",
+                   (base_now,))
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [{"message_id": 250, "project_id": 101, "sender_id": "8101", "sender_name": "外部A",
+          "patient_name": "部屋101", "first_seen": base_now + 5, "body_preview": "1ページ目",
+          "body_missing": False, "urgent": False}],
+        generation_id="mp-1", max_message_id=250, more_pending=True,
+        project_baselines={101: (0.0, 100), 202: (0.0, 100)}, scope_tag="all", now=base_now + 10,
+    )
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [{"message_id": 150, "project_id": 202, "sender_id": "8102", "sender_name": "外部B",
+          "patient_name": "部屋202", "first_seen": base_now + 8, "body_preview": "2ページ目低ID",
+          "body_missing": False, "urgent": False}],
+        generation_id="mp-1", max_message_id=250, more_pending=False,
+        scope_tag="all", now=base_now + 12,
+    )
+    mcs_ids = sorted(
+        i["mcs_message_id"]
+        for i in homecare_notifications.listing(db, actor=s2)["items"]
+        if i["mcs_message_id"] is not None
+    )
+    assert mcs_ids == [150, 250]
+
+
+def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_sync(db, tmp_path):
+    import ledger
+    from ops.local_chat import local_chat_homecare
+
+    s1, s2, s3, _p1 = _setup_tenant(db)
+
+    # 1. Reply-only @mention surfaces the parent thread in only_mentions=True and sets mentioned_me=True
+    root_msg = homecare_messages.create(
+        db, {"channel": "general", "title": "親スレッド", "body": "全体への情報共有です"}, actor=s1)
+    assert homecare_messages.listing(db, actor=s3, only_mentions=True)["items"] == []
+    rep_msg = homecare_messages.create(
+        db, {"parent_id": root_msg["message_id"], "body": "@合成職員C 確認をお願いします"}, actor=s2)
+    mentioned_threads = homecare_messages.listing(db, actor=s3, only_mentions=True)["items"]
+    assert [m["message_id"] for m in mentioned_threads] == [root_msg["message_id"]]
+    assert mentioned_threads[0]["mentioned_me"] is True
+    assert homecare_messages.detail(db, root_msg["message_id"], actor=s3)["mentioned_me"] is True
+
+    # Editing the reply to remove @合成職員C clears it from only_mentions and detail().mentioned_me
+    homecare_messages.update(
+        db, rep_msg["message_id"], {"body": "確認済みです", "version": rep_msg["version"]}, actor=s2)
+    assert homecare_messages.listing(db, actor=s3, only_mentions=True)["items"] == []
+    assert homecare_messages.detail(db, root_msg["message_id"], actor=s3)["mentioned_me"] is False
+
+    # 2. Keyset pagination on homecare_tasks.listing traverses mixed sort ranks without duplicates or drops
+    today_str = "2026-12-16"
+    created_task_ids = []
+    for spec in (
+        {"title": "期限切れタスク", "priority": "normal", "due_date": "2026-12-10", "assignee_staff_id": s2},
+        {"title": "本日タスク", "priority": "normal", "due_date": today_str, "assignee_staff_id": s2},
+        {"title": "至急タスク", "priority": "urgent", "assignee_staff_id": s2},
+        {"title": "高優先タスク", "priority": "high", "assignee_staff_id": s2},
+        {"title": "通常タスクA", "priority": "normal", "assignee_staff_id": s2},
+        {"title": "通常タスクB", "priority": "low", "assignee_staff_id": s1},
+    ):
+        created_task_ids.append(homecare_tasks.create(db, spec, actor=s1)["task_id"])
+    done_t = homecare_tasks.detail(db, created_task_ids[-1], actor=s1)
+    homecare_tasks.update(
+        db, done_t["task_id"], {"status": "done", "version": done_t["version"]}, actor=s1)
+
+    paged_ids = []
+    cursor = None
+    pages = 0
+    while True:
+        page = homecare_tasks.listing(
+            db, actor=s2, view="all", status="all", limit=2, before=cursor, today=today_str)
+        pages += 1
+        paged_ids.extend(item["task_id"] for item in page["items"])
+        cursor = page["next_before"]
+        if cursor is None:
+            break
+    assert pages == 3
+    assert len(paged_ids) == 6
+    assert set(paged_ids) == set(created_task_ids)
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_tasks.listing(db, actor=s2, before="0:2026-12-16:nan:1", today=today_str)
+
+    # Numeric `before` pointing to an out-of-scope task must NOT leak out-of-scope sort_rank into scoped paging
+    in_scope_urgent = homecare_tasks.create(
+        db, {"title": "範囲内101の緊急タスク", "priority": "urgent", "project_id": 101, "assignee_staff_id": s2},
+        actor=s1,
+    )
+    out_of_scope_done = homecare_tasks.create(
+        db, {"title": "範囲外202の完了タスク", "priority": "low", "project_id": 202, "assignee_staff_id": s2},
+        actor=s1,
+    )
+    homecare_tasks.update(
+        db, out_of_scope_done["task_id"], {"status": "done", "version": out_of_scope_done["version"]}, actor=s1)
+    scoped_page = homecare_tasks.listing(
+        db, actor=s2, view="all", status="all", before=out_of_scope_done["task_id"],
+        today=today_str, allowed_projects=frozenset({101}),
+    )
+    assert in_scope_urgent["task_id"] in [t["task_id"] for t in scoped_page["items"]]
+
+    # Mentions in task `detail` on create and update notify the mentioned colleague without duplicating assignee alerts
+    s3_before_ids = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s3)["items"]}
+    detail_task = homecare_tasks.create(
+        db,
+        {
+            "title": "詳細メンション付きタスク",
+            "detail": "@合成職員C @合成職員B 書類の確認をお願いします",
+            "assignee_staff_id": s2,
+        },
+        actor=s1,
+    )
+    s3_new = [
+        n for n in homecare_notifications.listing(db, actor=s3)["items"]
+        if n["notification_id"] not in s3_before_ids
+    ]
+    assert len(s3_new) == 1
+    assert s3_new[0]["category"] == "mention"
+    assert s3_new[0]["entity_id"] == detail_task["task_id"]
+
+    # When task alerts are disabled (`tasks=False`) but `mentions=True`, mentioning the assignee or a colleague
+    # in a high-priority unassigned task still delivers 1 mention alert; when both are enabled, assignee gets 1 alert (no duplicate).
+    homecare_notifications.update_prefs(db, {"tasks": False, "mentions": True}, actor=s2)
+    s2_before_off = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
+    t_assigned_mention = homecare_tasks.create(
+        db,
+        {"title": "割当オフ時のメンション", "detail": "@合成職員B 確認お願いします", "assignee_staff_id": s2},
+        actor=s1,
+    )
+    t_unassigned_high = homecare_tasks.create(
+        db,
+        {"title": "高優先未割当のメンション", "priority": "high", "detail": "@合成職員B 引き受け検討お願いします"},
+        actor=s1,
+    )
+    s2_after_off = [
+        n for n in homecare_notifications.listing(db, actor=s2)["items"]
+        if n["notification_id"] not in s2_before_off
+    ]
+    assert sorted(n["entity_id"] for n in s2_after_off) == sorted(
+        [t_assigned_mention["task_id"], t_unassigned_high["task_id"]])
+    assert all(n["category"] == "mention" for n in s2_after_off)
+    homecare_notifications.update_prefs(db, {"tasks": True, "mentions": True}, actor=s2)
+    s2_before_on = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s2)["items"]}
+    homecare_tasks.create(
+        db,
+        {"title": "両方オン時の重複防止", "detail": "@合成職員B 重複なし確認", "assignee_staff_id": s2},
+        actor=s1,
+    )
+    s2_after_on = [
+        n for n in homecare_notifications.listing(db, actor=s2)["items"]
+        if n["notification_id"] not in s2_before_on
+    ]
+    assert len(s2_after_on) == 1
+    assert s2_after_on[0]["category"] == "task_assigned"
+
+    # Title-only edit and body typo edit preserving `@当番` after duty rotation keep the original on-duty recipient
+    d1 = homecare_duties.create(db, s2, 0, 720, actor=s1)
+    d2 = homecare_duties.create(db, s2, 720, 0, actor=s1)
+    duty_msg = homecare_messages.create(
+        db, {"channel": "general", "title": "旧件名", "body": "@当番 書類を確認してください"}, actor=s1)
+    assert [m["staff_id"] for m in duty_msg["mentions"]] == [s2]
+    homecare_duties.end(db, d1["duty_id"], actor=s1)
+    homecare_duties.end(db, d2["duty_id"], actor=s1)
+    homecare_duties.create(db, s3, 0, 720, actor=s1)
+    homecare_duties.create(db, s3, 720, 0, actor=s1)
+    duty_title_edit = homecare_messages.update(
+        db, duty_msg["message_id"], {"title": "新件名", "version": duty_msg["version"]}, actor=s1)
+    assert [m["staff_id"] for m in duty_title_edit["mentions"]] == [s2]
+    assert duty_msg["message_id"] in [
+        m["message_id"] for m in homecare_messages.listing(db, actor=s2, only_mentions=True)["items"]
+    ]
+    duty_typo_edit = homecare_messages.update(
+        db, duty_msg["message_id"],
+        {"body": "@当番 書類2枚を確認してください", "version": duty_title_edit["version"]},
+        actor=s1,
+    )
+    assert [m["staff_id"] for m in duty_typo_edit["mentions"]] == [s2]
+
+    # Posting `@当番 @合成職員C` while C is on duty, then removing `@合成職員C` keeps C via `@当番`;
+    # posting direct `@全員 @当番` while C is on duty, then removing `@全員` revokes non-duty B's access.
+    both_msg = homecare_messages.create(
+        db, {"channel": "general", "body": "@当番 @合成職員C 引き継ぎ確認"}, actor=s1)
+    assert [m["staff_id"] for m in both_msg["mentions"]] == [s3]
+    both_edited = homecare_messages.update(
+        db, both_msg["message_id"], {"body": "@当番 引き継ぎ確認", "version": both_msg["version"]}, actor=s1)
+    assert [m["staff_id"] for m in both_edited["mentions"]] == [s3]
+
+    dm_all_duty = homecare_messages.create(
+        db, {"channel": "direct", "body": "@全員 @当番 夜間連絡"}, actor=s1)
+    assert sorted(m["staff_id"] for m in dm_all_duty["mentions"]) == sorted([s1, s2, s3])
+    dm_narrowed = homecare_messages.update(
+        db, dm_all_duty["message_id"], {"body": "@当番 夜間連絡", "version": dm_all_duty["version"]}, actor=s1)
+    assert [m["staff_id"] for m in dm_narrowed["mentions"]] == [s3]
+    assert dm_all_duty["message_id"] not in [
+        m["message_id"] for m in homecare_messages.listing(db, actor=s2)["items"]
+    ]
+
+    # Handover summary counts reflect all matching messages beyond the 30-row display limit
+    batch_msgs = [
+        homecare_messages.create(db, {"channel": "general", "body": f"申し送りテスト {idx}"}, actor=s1)
+        for idx in range(32)
+    ]
+    for m_ack in batch_msgs[-30:]:
+        homecare_messages.ack(db, m_ack["message_id"], actor=s2)
+    ho = homecare_notifications.handover_summary(db, actor=s2)
+    assert len(ho["messages"]) == 30
+    assert ho["counts"]["unacked_messages"] >= 2
+
+    # 3. Multi-page local_chat_homecare.sync_notifications does not stall on historical posts in an untracked room
+    ledger_path = tmp_path / "mcs_sync_ledger.db"
+    store = ledger.Ledger(str(ledger_path))
+    try:
+        with store.db:
+            store.db.execute(
+                "INSERT INTO patients(project_id, patient_name, fetch_state, station_name) "
+                "VALUES(101, '合成 部屋101', 'complete', '合成ST'), (202, '合成 部屋202', 'complete', '合成ST')"
+            )
+            # 105 historical posts in untracked room 202 (message_id <= 200, first_seen > 0)
+            for mid in range(1, 106):
+                store.db.execute(
+                    "INSERT INTO messages(message_id, project_id, sender_id, sender_name, profession, "
+                    "organization, posted_at_ts, first_seen, body_text, body_state, content_hash, reply_count) "
+                    "VALUES(?, 202, 71, '過去投稿者', '看護師', '合成ST', ?, ?, ?, 'full', ?, 0)",
+                    (mid, 1_800_000_000 + mid, 1_800_000_000.0 + mid, f"過去投稿 {mid}", f"{mid:064x}"),
+                )
+            # 100 new posts in room 101 that fill Page 1 completely
+            for mid in range(201, 301):
+                store.db.execute(
+                    "INSERT INTO messages(message_id, project_id, sender_id, sender_name, profession, "
+                    "organization, posted_at_ts, first_seen, body_text, body_state, content_hash, reply_count) "
+                    "VALUES(?, 101, 72, '新着101', '看護師', '合成ST', ?, ?, ?, 'full', ?, 0)",
+                    (mid, 1_800_100_000 + mid, 1_800_100_000.0 + mid, f"新着101 {mid}", f"{mid:064x}"),
+                )
+            # 1 new post in untracked room 202 with later first_seen so it spills onto Page 2
+            store.db.execute(
+                "INSERT INTO messages(message_id, project_id, sender_id, sender_name, profession, "
+                "organization, posted_at_ts, first_seen, body_text, body_state, content_hash, reply_count) "
+                "VALUES(350, 202, 73, '新着202', '医師', '合成医院', 1800200350, 1800200350.0, '部屋202の新着連絡', 'full', ?, 0)",
+                (f"{350:064x}",),
+            )
+        snap_path = ledger.publish_snapshot(str(ledger_path), str(tmp_path / "snaps"))
+    finally:
+        store.close()
+
+    with homecare_store.transaction(db):
+        db.execute("DELETE FROM notification_sync_state")
+        db.execute(
+            "INSERT INTO notification_sync_state(key, value, updated_at) VALUES('mcs_last_message_id', '200', ?)",
+            (1_800_050_000.0,),
+        )
+
+    # Page 1 processes the 100 room-101 posts and initializes room 202 baseline at (0.0, 200) with more_pending=True
+    local_chat_homecare.sync_notifications(db, snap_path, None)
+    # Page 2 must skip historical 1..105 in room 202 and deliver message 350
+    local_chat_homecare.sync_notifications(db, snap_path, None)
+
+    synced_mcs_ids = {
+        item["mcs_message_id"]
+        for item in homecare_notifications.listing(db, actor=s2, category="mcs_post", limit=200)["items"]
+    }
+    assert 350 in synced_mcs_ids
+    assert synced_mcs_ids.isdisjoint(range(1, 106))

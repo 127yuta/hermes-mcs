@@ -44,7 +44,9 @@ import homecare_external_visits as external
 import homecare_handovers
 import homecare_meetings as meetings
 import homecare_memos
+import homecare_messages
 import homecare_monthly
+import homecare_notifications
 import homecare_organizations
 import homecare_post_suggestions as post_suggestions
 import homecare_preferences
@@ -55,6 +57,7 @@ import homecare_series
 import homecare_sessions
 import homecare_stats
 import homecare_suggestions as suggestions
+import homecare_tasks
 import homecare_urgent
 
 # Fixed, non-clinical codes the browser may see.
@@ -83,7 +86,7 @@ def _empty_list(*_args, **_kwargs):
 
 
 def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list,
-         followup_items=_no_items, mcs_activity=_empty_list):
+         followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
     ``followup_items(ids)`` the follow-up item ids inside it."""
@@ -99,7 +102,7 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
         if spec is not None:
             ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
-                                            mcs_activity=mcs_activity)
+                                            mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
@@ -580,6 +583,83 @@ def _read_participation(db, params, ctx):
     return homecare_participation.participation(db, ctx.mcs_activity(project_ids=projects), today=visits.site_today())
 
 
+def _opt_int(params, name):
+    raw = params.get(name)
+    if raw in (None, ""):
+        return None
+    return _id(raw)
+
+
+def _read_notifications(db, params, ctx):
+    actor = _id(params.get("actor"))
+    limit = _opt_int(params, "limit") or 50
+    before = _opt_int(params, "before")
+    return homecare_notifications.listing(
+        db, actor=actor, unread_only=params.get("unread") == "1",
+        snoozed_only=params.get("snoozed") == "1", bookmarked_only=params.get("bookmarked") == "1",
+        category=params.get("category") or None, limit=limit, before=before,
+        allowed_projects=ctx.allowed)
+
+
+def _read_notifications_poll(db, params, ctx):
+    actor = _id(params.get("actor"))
+    raw_after = params.get("after_id") or "0"
+    if not (isinstance(raw_after, str) and raw_after.isascii() and raw_after.isdigit()):
+        raise ValueError("bad_request")
+    return homecare_notifications.poll(
+        db, actor=actor, after_id=int(raw_after), initial=params.get("initial") == "1",
+        allowed_projects=ctx.allowed, due_snoozes=ctx.due_snoozes)
+
+
+def _read_notification_prefs(db, params, ctx):
+    return homecare_notifications.prefs(db, _id(params.get("actor")))
+
+
+def _read_handover(db, params, ctx):
+    actor = _id(params.get("actor"))
+    hours = _opt_int(params, "hours") or 24
+    return homecare_notifications.handover_summary(
+        db, actor=actor, hours=hours, allowed_projects=ctx.allowed)
+
+
+def _read_patient_collab(db, params, ctx):
+    return homecare_notifications.patient_brief(
+        db, _id(params.get("patient")), actor=_id(params.get("actor")),
+        allowed_projects=ctx.allowed)
+
+
+def _read_messages(db, params, ctx):
+    actor = _id(params.get("actor"))
+    return homecare_messages.listing(
+        db, actor=actor, channel=params.get("channel") or None,
+        patient_id=_opt_int(params, "patient"), project_id=_opt_int(params, "project"),
+        only_mentions=params.get("mentions") == "1", unacked_only=params.get("unacked") == "1",
+        unresolved_only=params.get("unresolved") == "1", bookmarked_only=params.get("bookmarked") == "1",
+        query=params.get("q", ""), limit=_opt_int(params, "limit") or 40,
+        before=params.get("before") or None, allowed_projects=ctx.allowed)
+
+
+def _read_message(db, params, ctx):
+    return {"record": homecare_messages.detail(
+        db, _id(params.get("id")), actor=_id(params.get("actor")), allowed_projects=ctx.allowed)}
+
+
+def _read_tasks(db, params, ctx):
+    actor = _id(params.get("actor"))
+    return homecare_tasks.listing(
+        db, actor=actor, view=params.get("view") or "mine", status=params.get("status") or "active",
+        patient_id=_opt_int(params, "patient"), project_id=_opt_int(params, "project"),
+        bookmarked_only=params.get("bookmarked") == "1",
+        query=params.get("q", ""), limit=_opt_int(params, "limit") or 60,
+        before=params.get("before") or None,
+        allowed_projects=ctx.allowed)
+
+
+def _read_task(db, params, ctx):
+    return {"record": homecare_tasks.detail(
+        db, _id(params.get("id")), actor=_id(params.get("actor")), allowed_projects=ctx.allowed)}
+
+
 READS = {
     "stats": homecare_registry.read(_read_stats),
     "settings": homecare_registry.read(_read_settings),
@@ -631,6 +711,15 @@ READS = {
     "patient": homecare_registry.read(_read_patient),
     "linked": homecare_registry.read(_read_linked),
     "link-candidates": homecare_registry.read(_read_link_candidates),
+    "notifications": homecare_registry.read(_read_notifications),
+    "notifications.poll": homecare_registry.read(_read_notifications_poll),
+    "notification-prefs": homecare_registry.read(_read_notification_prefs),
+    "handover": homecare_registry.read(_read_handover),
+    "patient-collab": homecare_registry.read(_read_patient_collab),
+    "messages": homecare_registry.read(_read_messages),
+    "message": homecare_registry.read(_read_message),
+    "tasks": homecare_registry.read(_read_tasks),
+    "task": homecare_registry.read(_read_task),
 }
 
 
@@ -1419,6 +1508,133 @@ def _write_link_bulk(db, body, op, ctx):
     return {"results": results, "linked": sum(1 for row in results if row["ok"])}
 
 
+def _write_notification_read(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.mark_read_tx(
+            db, body.get("notification_ids"), actor=body.get("actor"), allowed_projects=ctx.allowed)
+
+
+def _write_notification_read_all(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.mark_all_read_tx(
+            db, actor=body.get("actor"), category=body.get("category") or None,
+            up_to_id=body.get("up_to_id"), allowed_projects=ctx.allowed)
+
+
+def _write_notification_dismiss(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.dismiss_tx(
+            db, body.get("notification_id"), actor=body.get("actor"), allowed_projects=ctx.allowed)
+
+
+def _write_notification_snooze(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.snooze_tx(
+            db, body.get("notification_id"), actor=body.get("actor"),
+            until_ts=body.get("until_ts"), minutes=body.get("minutes"),
+            allowed_projects=ctx.allowed)
+
+
+def _write_bookmark_toggle(db, body, op, ctx):
+    with transaction(db):
+        return homecare_notifications.toggle_bookmark_tx(
+            db, body.get("item_type"), body.get("item_id"),
+            actor=body.get("actor"), note=body.get("note", ""),
+            allowed_projects=ctx.allowed)
+
+
+def _write_notification_prefs_update(db, body, op, ctx):
+    with transaction(db):
+        return {"prefs": homecare_notifications.update_prefs_tx(db, body.get("values"), actor=body.get("actor"))}
+
+
+def _write_message_create(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_messages.create_tx(
+            db, body.get("values"), actor=body.get("actor"), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_message_update(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_messages.update_tx(
+            db, body.get("message_id"), body.get("values"),
+            actor=body.get("actor"), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_message_react(db, body, op, ctx):
+    with transaction(db):
+        return homecare_messages.react_tx(
+            db, body.get("message_id"), body.get("reaction"),
+            actor=body.get("actor"), allowed_projects=ctx.allowed)
+
+
+def _write_message_resolve(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_messages.resolve_tx(
+            db, body.get("message_id"), body.get("resolved"),
+            actor=body.get("actor"), version=body.get("version"),
+            allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_message_ack(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_messages.ack_tx(
+            db, body.get("message_id"), actor=body.get("actor"),
+            note=body.get("note", ""), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_message_pin(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_messages.pin_tx(
+            db, body.get("message_id"), body.get("pinned"), actor=body.get("actor"),
+            version=body.get("version"), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_message_archive(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_messages.archive_tx(
+            db, body.get("message_id"), actor=body.get("actor"),
+            version=body.get("version"), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_task_create(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_tasks.create_tx(
+            db, body.get("values"), actor=body.get("actor"), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_task_update(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_tasks.update_tx(
+            db, body.get("task_id"), body.get("values"),
+            actor=body.get("actor"), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_task_toggle_check(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_tasks.toggle_check_tx(
+            db, body.get("task_id"), body.get("item_id"), body.get("done"),
+            actor=body.get("actor"), version=body.get("version"),
+            allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
+def _write_task_comment(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_tasks.comment_tx(
+            db, body.get("task_id"), body.get("body"),
+            actor=body.get("actor"), allowed_projects=ctx.allowed)
+    return {"record": record}
+
+
 WRITES = {
     "meeting.create": homecare_registry.write(_write_meeting_create),
     "meeting.update": homecare_registry.write(_write_meeting_update),
@@ -1509,6 +1725,23 @@ WRITES = {
     "link": homecare_registry.write(_write_link),
     "unlink": homecare_registry.write(_write_link),
     "link.bulk": homecare_registry.write(_write_link_bulk, transactional=False),
+    "notification.read": homecare_registry.write(_write_notification_read),
+    "notification.read-all": homecare_registry.write(_write_notification_read_all),
+    "notification.dismiss": homecare_registry.write(_write_notification_dismiss),
+    "notification.snooze": homecare_registry.write(_write_notification_snooze),
+    "bookmark.toggle": homecare_registry.write(_write_bookmark_toggle),
+    "notification-prefs.update": homecare_registry.write(_write_notification_prefs_update),
+    "message.create": homecare_registry.write(_write_message_create),
+    "message.update": homecare_registry.write(_write_message_update),
+    "message.react": homecare_registry.write(_write_message_react),
+    "message.resolve": homecare_registry.write(_write_message_resolve),
+    "message.ack": homecare_registry.write(_write_message_ack),
+    "message.pin": homecare_registry.write(_write_message_pin),
+    "message.archive": homecare_registry.write(_write_message_archive),
+    "task.create": homecare_registry.write(_write_task_create),
+    "task.update": homecare_registry.write(_write_task_update),
+    "task.toggle-check": homecare_registry.write(_write_task_toggle_check),
+    "task.comment": homecare_registry.write(_write_task_comment),
 }
 
 

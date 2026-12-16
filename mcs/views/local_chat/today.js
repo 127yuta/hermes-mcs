@@ -653,6 +653,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   const controls = el("div", null, "today-controls");
   host.append(queue);
   queue.append(toolbar, controls);
+  if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host);
   hcMain(host);
   const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応", loop: "Loop候補", notify_review: "通知レベルの見直し"};
   const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};

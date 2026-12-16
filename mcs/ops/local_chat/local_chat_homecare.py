@@ -3,8 +3,11 @@ import functools
 import hashlib
 import hmac
 import json
+from pathlib import Path
 import sqlite3
 from contextlib import closing
+import threading
+import time
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs
 
@@ -12,6 +15,7 @@ from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
 import homecare_links
+import homecare_notifications
 import homecare_outputs
 import homecare_devices
 import homecare_sessions
@@ -36,12 +40,35 @@ def one_param(params, name, default=None):
     return values[0]
 
 
+_PATIENTS_CACHE_LOCK = threading.Lock()
+_PATIENTS_CACHE: dict[tuple, list[dict]] = {}
+
+
 def mcs_patients(snapshot, allowed):
+    sig = None
+    try:
+        resolved = Path(snapshot).resolve()
+        st = resolved.stat()
+        scope_key = None if allowed is None else tuple(sorted(allowed))
+        sig = (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, scope_key)
+    except OSError:
+        sig = None
+    if sig is not None:
+        with _PATIENTS_CACHE_LOCK:
+            cached = _PATIENTS_CACHE.get(sig)
+            if cached is not None:
+                return [dict(row) for row in cached]
     view = View(snapshot)
     try:
-        return local_chat_view.patient_names(view, allowed)
+        rows = local_chat_view.patient_names(view, allowed)
     finally:
         view.close()
+    if sig is not None:
+        with _PATIENTS_CACHE_LOCK:
+            if len(_PATIENTS_CACHE) >= 32:
+                _PATIENTS_CACHE.clear()
+            _PATIENTS_CACHE[sig] = [dict(row) for row in rows]
+    return rows
 
 
 def mcs_activity(snapshot, allowed, project_ids=None):
@@ -227,6 +254,314 @@ def _ids(rows):
     return projects
 
 
+def _scope_tag(allowed):
+    if allowed is None:
+        return "all"
+    ids = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
+    raw = ",".join(str(pid) for pid in ids).encode()
+    return "s_" + hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _open_urgent_followups(view, allowed, *, after_cursor=None, batch_limit=100):
+    """Page currently open urgent follow-up rows inside ``allowed`` past ``after_cursor`` (ts, item_id)."""
+    if allowed is not None and not allowed:
+        return [], False, after_cursor
+    clauses = [
+        "f.kind='urgent'",
+        "f.closed_at IS NULL",
+        "f.message_id IS NOT NULL",
+        "COALESCE(m.body_state, '') != 'deleted'",
+    ]
+    args = []
+    if allowed is not None:
+        allowed_sorted = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
+        if not allowed_sorted:
+            return [], False, after_cursor
+        clauses.append(f"f.project_id IN ({','.join('?' for _ in allowed_sorted)})")
+        args.extend(allowed_sorted)
+    if after_cursor is not None:
+        cur_ts, cur_item = float(after_cursor[0]), str(after_cursor[1] or "")
+        clauses.append("(f.first_seen_at > ? OR (f.first_seen_at = ? AND f.item_id > ?))")
+        args.extend([cur_ts, cur_ts, cur_item])
+    try:
+        rows = view.db.execute(
+            "SELECT f.item_id, f.project_id, f.message_id, f.first_seen_at, "
+            "m.sender_id, m.sender_name, m.body_text, m.body_state, p.patient_name "
+            "FROM followup_items f "
+            "LEFT JOIN messages m ON m.message_id=f.message_id "
+            "LEFT JOIN patients p ON p.project_id=f.project_id "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY f.first_seen_at ASC, f.item_id ASC LIMIT ?",
+            (*args, batch_limit + 1),
+        ).fetchall()
+    except sqlite3.Error:
+        return [], False, after_cursor
+    more_urgent = len(rows) > batch_limit
+    page = rows[:batch_limit]
+    last_cursor = (
+        (float(page[-1]["first_seen_at"]), str(page[-1]["item_id"])) if page else after_cursor
+    )
+    items = [
+        {
+            "item_id": r["item_id"],
+            "project_id": r["project_id"],
+            "message_id": r["message_id"],
+            "first_seen_at": r["first_seen_at"],
+            "sender_id": r["sender_id"],
+            "sender_name": r["sender_name"],
+            "patient_name": r["patient_name"],
+            "body_preview": "" if r["body_state"] != "full" else (r["body_text"] or "")[:240],
+        }
+        for r in page
+    ]
+    return items, more_urgent, last_cursor
+
+
+def _snapshot_has_first_seen(view):
+    try:
+        cols = {row[1] for row in view.db.execute("PRAGMA table_info(messages)")}
+        return "first_seen" in cols
+    except sqlite3.Error:
+        return False
+
+
+def _project_max_cursors(view, allowed, *, has_first_seen):
+    """Per-project maximum ``(first_seen, message_id)`` across visible rooms in ``view``."""
+    scope_clause = ""
+    scope_args = ()
+    if allowed is not None:
+        allowed_sorted = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
+        if not allowed_sorted:
+            return {}
+        scope_clause = f"WHERE project_id IN ({','.join('?' for _ in allowed_sorted)})"
+        scope_args = tuple(allowed_sorted)
+    fs_expr = "COALESCE(first_seen, 0.0)" if has_first_seen else "0.0"
+    baselines = {}
+    for row in view.db.execute(
+        f"SELECT project_id, {fs_expr} AS fs, message_id FROM messages {scope_clause}",
+        scope_args,
+    ):
+        pid = int(row["project_id"])
+        cand = (float(row["fs"] or 0.0), int(row["message_id"] or 0))
+        prev = baselines.get(pid)
+        if prev is None or cand > prev:
+            baselines[pid] = cand
+    # Ensure projects present in patients table with zero messages still get (0.0, 0) baseline
+    for row in view.db.execute(f"SELECT project_id FROM patients {scope_clause}", scope_args):
+        baselines.setdefault(int(row["project_id"]), (0.0, 0))
+    return baselines
+
+
+_SYNC_LOCK = threading.Lock()
+_SYNC_MEMO: dict[tuple[str, str], dict] = {}
+
+
+def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
+    """Synchronize overdue task alerts, newly arrived MCS posts, and late urgent promotions idempotently.
+
+    Non-blocking across concurrent poll threads, scoped per allowed project set, and uses per-project
+    ``(first_seen, message_id)`` plus urgent follow-up cursors so catch-up posts, scope widening, and
+    >100 open urgent follow-ups never drop alerts.
+    """
+    if not _SYNC_LOCK.acquire(blocking=False):
+        return
+    try:
+        scope_tag = _scope_tag(allowed)
+        memo_key = (str(Path(homecare_path).resolve()), scope_tag) if homecare_path is not None else None
+        memo = _SYNC_MEMO.get(memo_key) if memo_key else None
+        now_mono = time.monotonic()
+        if memo is None or now_mono - memo.get("overdue_at", 0.0) >= 20.0:
+            try:
+                homecare_notifications.sync_overdue_tasks(db)
+            except (OSError, sqlite3.Error, ValueError):
+                pass
+            if memo_key is not None:
+                if len(_SYNC_MEMO) >= 32 and memo is None:
+                    _SYNC_MEMO.clear()
+                memo = _SYNC_MEMO.setdefault(memo_key, {})
+                memo["overdue_at"] = now_mono
+
+        if snapshot is None:
+            return
+        try:
+            st = Path(snapshot).stat()
+            snap_sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return
+        if memo is not None and memo.get("snap_sig") == snap_sig and not memo.get("more_pending"):
+            return
+        try:
+            view = View(snapshot)
+        except (OSError, sqlite3.Error, ValueError):
+            return
+        try:
+            generation_id = view.meta.get("generation_id") or ""
+            gen_key = "mcs_last_generation" if scope_tag == "all" else f"mcs_last_generation:{scope_tag}"
+            last_gen = db.execute("SELECT value FROM notification_sync_state WHERE key=?", (gen_key,)).fetchone()
+            last_id_row = db.execute(
+                "SELECT value FROM notification_sync_state WHERE key='mcs_last_message_id'").fetchone()
+            existing_proj_cursors = homecare_notifications.project_sync_cursors(db)
+            has_first_seen = _snapshot_has_first_seen(view)
+
+            # First-ever initialization for this homecare DB: record per-project baselines without historical flood.
+            if last_id_row is None and not existing_proj_cursors:
+                max_id = view.db.execute("SELECT COALESCE(MAX(message_id), 0) FROM messages").fetchone()[0]
+                baselines = _project_max_cursors(view, allowed, has_first_seen=has_first_seen)
+                # Advance urgent baseline to latest currently open urgent follow-up without emitting historical alerts.
+                init_urgents, _, _ = _open_urgent_followups(view, allowed, after_cursor=None, batch_limit=1000)
+                homecare_notifications.sync_mcs_posts(
+                    db, [], generation_id=generation_id, max_message_id=int(max_id or 0),
+                    urgent_followups=init_urgents, project_baselines=baselines, scope_tag=scope_tag)
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+
+            if generation_id and last_gen is not None and last_gen["value"] == generation_id:
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+
+            if allowed is not None and not allowed:
+                homecare_notifications.sync_mcs_posts(
+                    db, [], generation_id=generation_id,
+                    max_message_id=int(last_id_row["value"]) if last_id_row else 0,
+                    scope_tag=scope_tag)
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+
+            # Collect candidate projects in scope
+            scope_clause = ""
+            scope_args = ()
+            if allowed is not None:
+                allowed_sorted = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
+                scope_clause = f"AND m.project_id IN ({','.join('?' for _ in allowed_sorted)}) "
+                scope_args = tuple(allowed_sorted)
+
+            global_last_id = int(last_id_row["value"]) if last_id_row else 0
+            # Build per-project cursor predicate so each room advances independently by (first_seen, message_id)
+            fs_col = "COALESCE(m.first_seen, 0.0)" if has_first_seen else "0.0"
+            in_scope_projects = {
+                int(r[0]) for r in view.db.execute(
+                    "SELECT project_id FROM patients"
+                    + (f" WHERE project_id IN ({','.join('?' for _ in scope_args)})" if scope_args else ""),
+                    scope_args,
+                )
+            } | {
+                int(r[0]) for r in view.db.execute(
+                    "SELECT DISTINCT m.project_id FROM messages m WHERE 1=1 " + scope_clause,
+                    scope_args,
+                )
+            }
+
+            batch_limit = 100
+            pending_rows = []
+            new_project_baselines = {}
+            for pid in sorted(in_scope_projects):
+                cur = existing_proj_cursors.get(pid)
+                if cur is None:
+                    # Room not yet tracked per-project: catch messages past legacy global cursor without flooding older history,
+                    # and initialize its baseline to current max if no messages exceed global_last_id.
+                    rows = view.db.execute(
+                        f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                        f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                        f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                        f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+                        f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                        (pid, global_last_id, batch_limit + 1),
+                    ).fetchall()
+                    if not rows:
+                        # Record baseline so future catch-up posts in this room use per-project (first_seen, message_id)
+                        b_row = view.db.execute(
+                            f"SELECT {fs_col} AS fs, m.message_id FROM messages m WHERE m.project_id=? "
+                            f"ORDER BY {fs_col} DESC, m.message_id DESC LIMIT 1",
+                            (pid,),
+                        ).fetchone()
+                        new_project_baselines[pid] = (
+                            (float(b_row["fs"] or 0.0), int(b_row["message_id"] or 0)) if b_row else (0.0, 0)
+                        )
+                    else:
+                        new_project_baselines[pid] = (0.0, global_last_id)
+                        pending_rows.extend(rows)
+                else:
+                    cur_fs, cur_mid = cur
+                    if cur_fs <= 0.0:
+                        rows = view.db.execute(
+                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                            f"WHERE m.project_id=? AND m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                            (pid, cur_mid, batch_limit + 1),
+                        ).fetchall()
+                    else:
+                        rows = view.db.execute(
+                            f"SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                            f"{fs_col} AS first_seen, m.body_text, m.body_state, p.patient_name "
+                            f"FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                            f"WHERE m.project_id=? AND COALESCE(m.body_state, '') != 'deleted' "
+                            f"AND ({fs_col} > ? OR ({fs_col} = ? AND m.message_id > ?)) "
+                            f"ORDER BY {fs_col} ASC, m.message_id ASC LIMIT ?",
+                            (pid, cur_fs, cur_fs, cur_mid, batch_limit + 1),
+                        ).fetchall()
+                    pending_rows.extend(rows)
+
+            pending_rows.sort(key=lambda r: (float(r["first_seen"] or 0.0), int(r["message_id"])))
+            more_msgs = len(pending_rows) > batch_limit
+            visible = pending_rows[:batch_limit]
+
+            cur_urgent = homecare_notifications.urgent_sync_cursor(db, scope_tag)
+            open_urgents, more_urgents, urgent_last_cursor = _open_urgent_followups(
+                view, allowed, after_cursor=cur_urgent, batch_limit=100)
+            more_pending = more_msgs or more_urgents
+
+            urgent_ids = {u["message_id"] for u in open_urgents}
+            if visible:
+                msg_ids = [row["message_id"] for row in visible]
+                marks = ",".join("?" for _ in msg_ids)
+                try:
+                    urgent_ids |= {r[0] for r in view.db.execute(
+                        f"SELECT DISTINCT message_id FROM followup_items "
+                        f"WHERE kind='urgent' AND closed_at IS NULL AND message_id IN ({marks})",
+                        tuple(msg_ids),
+                    )}
+                except sqlite3.Error:
+                    pass
+            events = []
+            for row in visible:
+                body_missing = row["body_state"] != "full"
+                events.append({
+                    "message_id": row["message_id"],
+                    "project_id": row["project_id"],
+                    "sender_id": row["sender_id"],
+                    "sender_name": row["sender_name"],
+                    "patient_name": row["patient_name"],
+                    "posted_at_ts": row["posted_at_ts"],
+                    "first_seen": float(row["first_seen"] or 0.0),
+                    "body_preview": "" if body_missing else (row["body_text"] or "")[:240],
+                    "body_missing": body_missing,
+                    "urgent": row["message_id"] in urgent_ids,
+                })
+            max_seen = max([global_last_id, *(row["message_id"] for row in visible)]) if visible else global_last_id
+            homecare_notifications.sync_mcs_posts(
+                db, events, generation_id=generation_id, max_message_id=max_seen,
+                urgent_followups=open_urgents, more_pending=more_pending,
+                project_baselines=new_project_baselines or None,
+                scope_tag=scope_tag, urgent_cursor_advance=urgent_last_cursor)
+            if memo is not None:
+                memo["snap_sig"] = snap_sig
+                memo["more_pending"] = more_pending
+        except (OSError, sqlite3.Error, ValueError):
+            return
+        finally:
+            view.close()
+    finally:
+        _SYNC_LOCK.release()
+
+
 def mcs_subject(method, route, query, body, result):
     """``(project, patient ids)`` whose MCS room data a home-care answer used, or None.
 
@@ -280,12 +615,41 @@ def mcs_subject(method, route, query, body, result):
         rows = (body or {}).get("rows") if isinstance(body, dict) else None
         ids = list(dict.fromkeys(_ids(rows if isinstance(rows, list) else ())))
         return (None, ids) if ids else None
+    if method == "GET" and route in ("notifications", "messages", "tasks"):
+        ids = list(dict.fromkeys(_ids(result.get("items"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route == "notifications.poll":
+        ids = list(dict.fromkeys(_ids(result.get("new_items"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route == "handover":
+        ids = list(dict.fromkeys(
+            _ids(result.get("mcs_recent")) + _ids(result.get("messages")) + _ids(result.get("tasks"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route == "patient-collab":
+        ids = list(dict.fromkeys(_ids(result.get("messages")) + _ids(result.get("tasks"))))
+        return (None, ids) if ids else None
+    if method == "GET" and route in ("message", "task"):
+        ids = list(dict.fromkeys(_ids([result.get("record")])))
+        return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
+    if method == "POST" and route in ("message.create", "task.create"):
+        vals = (body or {}).get("values") if isinstance(body, dict) else None
+        project = _homecare_id(vals.get("project_id")) if isinstance(vals, dict) else None
+        return (project, [project]) if project is not None else None
     return None
 
 
 _READ_FIELDS = {
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
+    "notifications": frozenset({"actor", "unread", "snoozed", "bookmarked", "category", "limit", "before"}),
+    "notifications.poll": frozenset({"actor", "after_id", "initial"}),
+    "notification-prefs": frozenset({"actor"}),
+    "handover": frozenset({"actor", "hours"}),
+    "patient-collab": frozenset({"actor", "patient"}),
+    "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
+    "message": frozenset({"actor", "id"}),
+    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before"}),
+    "task": frozenset({"actor", "id"}),
 }
 
 
@@ -312,12 +676,25 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             params = _read_params(route, query)
             if actor is not None:
                 params["actor"] = str(actor)
+            if route in ("notifications", "notifications.poll", "handover", "tasks"):
+                sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare)
+            due_snoozes = None
+            if route == "notifications.poll":
+                actor_id = _homecare_id(params.get("actor"))
+                if actor_id is not None:
+                    try:
+                        due_snoozes = homecare_notifications.release_due_snoozes(
+                            db, actor=actor_id, allowed_projects=server.allowed)
+                    except (OSError, sqlite3.Error, ValueError):
+                        due_snoozes = None
             return homecare_api.read(db, route, params, registry=registry,
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,
                                      mcs_activity=lambda project_ids=None: mcs_activity(server.snapshot, server.allowed,
-                                                                                        project_ids))
+                                                                                        project_ids),
+                                     allowed=server.allowed,
+                                     due_snoozes=due_snoozes)
         resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
@@ -502,6 +879,20 @@ def handle(handler, method, route, query=None, body=None):
         if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok"):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
+            elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
+                raw_tag = json.dumps([
+                    result.get("latest_id"), result.get("has_more_new"),
+                    result.get("unread_total"), result.get("unread_urgent"),
+                    result.get("snoozed_total"), result.get("bookmarked_total"),
+                    sorted((result.get("unread_by_category") or {}).items()),
+                    result.get("on_duty"), result.get("quiet_active"), result.get("browser_notify"),
+                ], separators=(",", ":")).encode()
+                etag = '"hcnp-' + hashlib.sha256(raw_tag).hexdigest()[:24] + '"'
+                inm = handler.headers.get("If-None-Match") or ""
+                if any(part.strip() in ("*", etag, "W/" + etag) for part in inm.split(",")):
+                    handler._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
+                else:
+                    handler._json(200, result, headers=(("ETag", etag),))
             else:
                 handler._json(200, result)
         else:

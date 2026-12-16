@@ -65,13 +65,24 @@ function scroller(panel = $("timeline-panel"), page = document.scrollingElement 
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
-async function api(kind, values = {}, {signal} = {}) {
+async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null} = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await workspaceFetch(`api/${kind}?${params}`, {signal});}
-  catch {throw new Error("ケアボードに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
+  let fetchOpts;
+  if (ifNoneMatch || signal) {
+    fetchOpts = {};
+    if (ifNoneMatch) fetchOpts.headers = {"If-None-Match": ifNoneMatch};
+    if (signal) fetchOpts.signal = signal;
+  }
+  try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
+  catch (err) {
+    if (err?.name === "AbortError") throw err;
+    throw new Error("ケアボードに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");
+  }
+  if (reply.status === 304) return null;
+  if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。"), {code: data.error});
@@ -175,7 +186,7 @@ function usePendingSnapshot() {
   snapshotNote();
 }
 async function checkSnapshotGeneration() {
-  if (generationCheckBusy || document.hidden || (!state.generation && !hc.resident)) return;
+  if (generationCheckBusy || document.hidden || (hc.resident && globalThis.navigator?.onLine === false) || (!state.generation && !hc.resident)) return;
   generationCheckBusy = true;
   const initial = state.generation, screen = hc.view;
   try {
@@ -185,6 +196,7 @@ async function checkSnapshotGeneration() {
     if (state.generation !== initial) return;
     if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
     pendingSnapshot(latest);
+    if (typeof pollNotifications === "function") pollNotifications({force: true});
     if (document.hidden || screen !== hc.view || readingSnapshot()) return;
     if (hc.mode === "today" || hc.mode === "summary") await setScreen(hc.mode);
     else if (hc.mode === "patients" && hc.patientView === "mcs") {
@@ -198,6 +210,7 @@ async function checkSnapshotGeneration() {
 const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
+globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
 const patientTitle = patient => patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
 function patientIdentity(project, patient = state.openPatient) {
@@ -829,7 +842,8 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed} = 
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
   const stamp = localStampControls(row, room), request = requestCreateButton(row);
-  if (stamp || request) content.append(el("div", null, "post-commands", stamp, request));
+  const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
+  if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
   if (detailed && row.stamps) content.append(...stampDetail(row.stamps));
   article.append(content); return article;
 }
