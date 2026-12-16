@@ -1098,6 +1098,7 @@ def test_japanese_help_is_read_only(tmp_path):
     assert '次の6段階' in result.stdout
     assert 'ケアボードを使う（新規導入の標準）' in result.stdout
     assert '固定URLとテナント管理者' in result.stdout
+    assert 'TailscaleがなければHomebrewで導入します' in result.stdout
     assert '外部チャットへの通知は任意' in result.stdout
     assert 'MCS 単独接続では使用しません' in result.stdout
     assert 'パスワード・トークンは画面に表示しません' in result.stdout

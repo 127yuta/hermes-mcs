@@ -56,17 +56,12 @@ def test_configured_standalone_reuses_saved_tailnet_choice(tmp_path, selected):
     assert ("brew install --cask tailscale-app" in _calls(stub)) is selected
 
 
-@pytest.mark.parametrize('no_services', [True, False])
-def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_path, no_services):
+def _interactive_install(env, flags, answers, expected=0):
     import errno
     import pty
     import select
     import time
 
-    _, _, stub, env = _world(tmp_path)
-    flags = ['--mode', 'hermes', '--no-brew', '--no-llm', '--no-plugin', '--no-recovery']
-    if no_services:
-        flags.append('--no-services')
     master, slave = pty.openpty()
     process = subprocess.Popen(['sh', str(INSTALL), *flags],
                                stdin=slave, stdout=slave, stderr=slave, env=env)
@@ -74,8 +69,7 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
     output = b''
     deadline = time.monotonic() + 60
     try:
-        # Accept installation and, if offered, the recommended immediate setup.
-        os.write(master, b'1\n1\n')
+        os.write(master, answers)
         while True:
             remaining = deadline - time.monotonic()
             assert remaining > 0 and select.select([master], [], [], remaining)[0], output
@@ -89,12 +83,56 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
                 break
             output += chunk
             assert len(output) < 100000
-        assert process.wait(timeout=max(0.1, deadline - time.monotonic())) == 0, output
+        assert process.wait(timeout=max(0.1, deadline - time.monotonic())) == expected, output
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
         os.close(master)
+    return output
+
+
+@pytest.mark.parametrize(("installed", "answer", "selected"), [
+    (False, b"\n", True), (True, b"1\n", True), (False, b"2\n", False),
+])
+def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, installed, answer, selected):
+    home, _, stub, env = _world(tmp_path, tailscale=installed)
+    flags = ["--mode", "standalone", "--no-llm", "--no-plugin", "--no-recovery", "--no-services"]
+    output = _interactive_install(env, flags, answer + b"1\n").decode()
+    question = "iPhoneや別のMacからもケアボードを開きますか？"
+    assert output.index(question) < output.index("この内容で導入する") < output.index("【1/6】")
+    assert "固定URLを使う（推奨）" in output
+    assert ("Homebrewで自動インストール" in output) is not installed
+    assert ("Tailscaleは導入済み" in output) is installed
+    assert "本人が同意してから" in output
+    assert _calls(stub).count("brew install --cask tailscale-app") == int(selected and not installed)
+    assert ("setup remote --url" in output) is selected
+    assert ("--with-tailscale" in json.loads((home / ".mcs/config.json").read_text())["install_args"]) is selected
+    if selected:
+        assert output.index("setup browser") < output.index("setup accounts") < output.index("setup remote --url")
+        assert output.index("setup remote --url") < output.index("setup postinstall")
+    assert not any(call.startswith("tailscale ") for call in _calls(stub))
+    rerun = _interactive_install(env, flags, b"1\n").decode()
+    assert question not in rerun
+    assert ("setup remote --url" in rerun) is selected
+
+
+def test_first_mac_can_cancel_the_tailnet_choice_before_writing(tmp_path):
+    home, _, stub, env = _world(tmp_path, tailscale=False)
+    output = _interactive_install(env, ["--mode", "standalone"], b"bad\n0\n", expected=130)
+    assert "1 または 2 を入力してください".encode() in output
+    assert not (home / ".mcs").exists()
+    assert not any(call.startswith(("brew install", "tailscale ", "uv ")) for call in _calls(stub))
+
+
+@pytest.mark.parametrize('no_services', [True, False])
+def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_path, no_services):
+    _, _, stub, env = _world(tmp_path)
+    flags = ['--mode', 'hermes', '--no-brew', '--no-llm', '--no-plugin', '--no-recovery']
+    if no_services:
+        flags.append('--no-services')
+    output = _interactive_install(env, flags, b'1\n1\n')
+    assert '固定URLの選択'.encode() not in output
     calls = _calls(stub)
     for action in ('init', 'services'):
         assert sum(f'mcs_setup.py {action}' in call for call in calls) == int(not no_services), calls

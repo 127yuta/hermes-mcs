@@ -392,6 +392,21 @@ def test_tailscale_is_installed_only_for_a_mac_other_devices_reach(tmp_path):
     assert "setup remote" in again.stdout
 
 
+def test_failed_tailscale_install_explains_how_to_retry_or_defer(tmp_path):
+    home, _, stub, env = _world(tmp_path, tailscale=False)
+    brew = stub / "bin/brew"
+    brew.rename(stub / "original-brew")
+    brew.write_text('#!/bin/sh\n[ "$*" != "install --cask tailscale-app" ] || exit 1\n'
+                    'exec "$STUB_ROOT/original-brew" "$@"\n')
+    brew.chmod(0o755)
+    result = _run(env, None, "--mode", "standalone", "--no-llm", "--no-plugin", "--no-recovery", "--no-services")
+    assert result.returncode == 1
+    assert "Tailscaleをインストールできませんでした" in result.stderr
+    assert "--without-tailscale" in result.stderr
+    assert not (home / ".mcs/config.json").exists()
+    assert not any("mcs_setup.py init" in call for call in _calls(stub))
+
+
 def test_an_installed_tailscale_is_kept_and_no_brew_needs_one(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path)
     tailscale = stub_root / "bin" / "tailscale"
