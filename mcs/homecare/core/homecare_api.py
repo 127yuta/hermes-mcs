@@ -619,7 +619,7 @@ def _read_handover(db, params, ctx):
     actor = _id(params.get("actor"))
     hours = _opt_int(params, "hours") or 24
     return homecare_notifications.handover_summary(
-        db, actor=actor, hours=hours, allowed_projects=ctx.allowed)
+        db, actor=actor, hours=hours, allowed_projects=ctx.allowed, overview=params.get("overview") == "1")
 
 
 def _read_patient_collab(db, params, ctx):

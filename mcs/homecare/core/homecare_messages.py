@@ -900,15 +900,9 @@ def listing(
     """List visible top-level tenant messages with replies, reactions, linked tasks, and counts."""
     records.require_actor(db, actor)
     limit = max(1, min(int(limit or 40), 100))
-    scope_sql, scope_args = notifications.project_scope_sql("m.project_id", allowed_projects)
-    clauses = [
-        "m.archived_at IS NULL",
-        "m.parent_id IS NULL",
-        scope_sql,
-        "(m.channel != 'direct' OR m.author_staff_id=? "
-        " OR EXISTS(SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))",
-    ]
-    args = [*scope_args, actor, actor]
+    visible, visible_args = notifications.visible_threads_sql(actor, allowed_projects)
+    clauses = [visible]
+    args = list(visible_args)
     if channel:
         if channel not in CHANNELS:
             raise ValueError("bad_request")
@@ -931,11 +925,8 @@ def listing(
         )
         args.extend([actor, actor])
     if unacked_only:
-        clauses.append("m.author_staff_id != ?")
-        args.append(actor)
-        clauses.append(
-            "NOT EXISTS(SELECT 1 FROM tenant_message_acks ak WHERE ak.message_id=m.message_id AND ak.staff_id=?)")
-        args.append(actor)
+        clauses.append(notifications.UNACKED_MESSAGE_SQL)
+        args.extend([actor, actor])
     if unresolved_only:
         clauses.append("m.needs_resolution=1 AND m.resolved_at IS NULL")
     if bookmarked_only:
@@ -971,10 +962,8 @@ def listing(
             anchor = db.execute(
                 f"SELECT m.message_id, m.pinned, (m.needs_resolution=1 AND m.resolved_at IS NULL) AS unres, m.updated_at "
                 f"FROM tenant_messages m "
-                f"WHERE m.message_id=? AND m.archived_at IS NULL AND m.parent_id IS NULL AND {scope_sql} "
-                f"AND (m.channel != 'direct' OR m.author_staff_id=? "
-                f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))",
-                (bid, *scope_args, actor, actor),
+                f"WHERE m.message_id=? AND {visible}",
+                (bid, *visible_args),
             ).fetchone()
             if anchor is not None:
                 cursor_tuple = (

@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "「今日」の未確認件数と連絡一覧の対象を統一",
+  "summary": "「今日」から未確認の連絡を開いたとき、過去の通常連絡を含めて件数と一覧が一致します。件数を表示するための通信には、患者名や連絡本文を含めません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "連絡一覧、患者シート、引き継ぎで、閲覧できるMCSの範囲と個別連絡の宛先を同じ条件で確認します。引き継ぎの対象期間や通知・既読化の条件は変わりません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_notifications.py", "mcs/homecare/core/homecare_messages.py", "mcs/homecare/core/homecare_api.py", "mcs/ops/local_chat/local_chat_homecare.py", "tests/homecare/test_homecare_notifications.py"]
+}

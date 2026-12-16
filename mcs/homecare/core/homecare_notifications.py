@@ -84,6 +84,23 @@ def project_scope_sql(column, allowed_projects):
     return f"({column} IS NULL OR {column} IN ({marks}))", tuple(allowed)
 
 
+def visible_threads_sql(actor, allowed_projects):
+    """Root messages visible in the feed, patient sheet and handover, with the same direct recipients."""
+    scope, args = project_scope_sql("m.project_id", allowed_projects)
+    clause = (
+        f"m.archived_at IS NULL AND m.parent_id IS NULL AND {scope} "
+        "AND (m.channel != 'direct' OR m.author_staff_id=? OR EXISTS("
+        "SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))"
+    )
+    return clause, (*args, actor, actor)
+
+
+UNACKED_MESSAGE_SQL = (
+    "m.author_staff_id != ? AND NOT EXISTS("
+    "SELECT 1 FROM tenant_message_acks ak WHERE ak.message_id=m.message_id AND ak.staff_id=?)"
+)
+
+
 def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=None):
     """Cross-fill and verify linked patient_id <-> project_id so MCS timeline and patient sheet stay unified."""
     if project_id is not None and allowed_projects is not None and project_id not in allowed_projects:
@@ -1271,7 +1288,7 @@ def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     """Compact summary of open tasks and recent/unresolved tenant messages for one patient sheet."""
     records.require_actor(db, actor)
     today = today or site_today()
-    scope_sql, scope_args = project_scope_sql("m.project_id", allowed_projects)
+    visible, args = visible_threads_sql(actor, allowed_projects)
     msg_rows = db.execute(
         f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
         f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
@@ -1279,11 +1296,9 @@ def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
         f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
         f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
         f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        f"WHERE m.archived_at IS NULL AND m.parent_id IS NULL AND m.patient_id=? AND {scope_sql} "
-        f"AND (m.channel != 'direct' OR m.author_staff_id=? "
-        f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?)) "
+        f"WHERE m.patient_id=? AND {visible} "
         f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, m.created_at DESC LIMIT 8",
-        (actor, int(patient_id), *scope_args, actor, actor),
+        (actor, int(patient_id), *args),
     ).fetchall()
 
     t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
@@ -1313,32 +1328,45 @@ def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     }
 
 
-def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
+def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, overview=False):
     """Shift handover summary: unacknowledged/unresolved messages, due/overdue tasks, and recent MCS activity."""
     records.require_actor(db, actor)
     today = today or site_today()
     now = time.time()
     since = now - max(1, min(int(hours or 24), 168)) * 3600
 
-    m_scope_sql, m_scope_args = project_scope_sql("m.project_id", allowed_projects)
-    msg_where = (
-        f"m.archived_at IS NULL AND m.parent_id IS NULL AND {m_scope_sql} "
-        f"AND (m.pinned=1 OR (m.needs_resolution=1 AND m.resolved_at IS NULL) "
-        f"     OR m.priority IN ('important', 'urgent') OR m.created_at>=?) "
-        f"AND (m.channel != 'direct' OR m.author_staff_id=? "
-        f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?))"
-    )
+    msg_where, msg_args = visible_threads_sql(actor, allowed_projects)
+    # Today's counters link to the whole filtered feed. Only the shift view has a lookback window.
+    if not overview:
+        msg_where += (
+            " AND (m.pinned=1 OR (m.needs_resolution=1 AND m.resolved_at IS NULL) "
+            "OR m.priority IN ('important', 'urgent') OR m.created_at>=?)"
+        )
+        msg_args = (*msg_args, since)
     msg_agg = db.execute(
-        f"SELECT "
-        f"COALESCE(SUM(CASE WHEN m.author_staff_id != ? "
-        f"  AND NOT EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) "
-        f"  THEN 1 ELSE 0 END), 0) AS unacked_n, "
+        f"SELECT COALESCE(SUM(CASE WHEN {UNACKED_MESSAGE_SQL} THEN 1 ELSE 0 END), 0) AS unacked_n, "
         f"COALESCE(SUM(CASE WHEN m.needs_resolution=1 AND m.resolved_at IS NULL THEN 1 ELSE 0 END), 0) AS unres_n "
         f"FROM tenant_messages m WHERE {msg_where}",
-        (actor, actor, *m_scope_args, since, actor, actor),
+        (actor, actor, *msg_args),
     ).fetchone()
-    unacked_messages_total = int(msg_agg["unacked_n"] or 0)
-    unresolved_messages_total = int(msg_agg["unres_n"] or 0)
+
+    t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
+    task_agg = db.execute(
+        f"SELECT COUNT(*) AS open_n, "
+        f"COALESCE(SUM(CASE WHEN t.due_date<? THEN 1 ELSE 0 END), 0) AS overdue_n, "
+        f"COALESCE(SUM(CASE WHEN t.due_date=? THEN 1 ELSE 0 END), 0) AS today_n "
+        f"FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') AND {t_scope_sql}",
+        (today, today, *t_scope_args),
+    ).fetchone()
+    counts = {
+        "unacked_messages": msg_agg["unacked_n"],
+        "unresolved_messages": msg_agg["unres_n"],
+        "overdue_tasks": task_agg["overdue_n"],
+        "due_today_tasks": task_agg["today_n"],
+        "open_tasks": task_agg["open_n"],
+    }
+    if overview:
+        return {"counts": counts}
 
     msg_rows = db.execute(
         f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
@@ -1353,25 +1381,13 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
         f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
         f"CASE m.priority WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, "
         f"m.created_at DESC LIMIT 30",
-        (actor, *m_scope_args, since, actor, actor),
+        (actor, *msg_args),
     ).fetchall()
     messages = [
         {**dict(r), "pinned": bool(r["pinned"]), "needs_resolution": bool(r["needs_resolution"]),
          "acked_by_me": bool(r["acked_by_me"])}
         for r in msg_rows
     ]
-
-    t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
-    task_agg = db.execute(
-        f"SELECT COUNT(*) AS open_n, "
-        f"COALESCE(SUM(CASE WHEN t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END), 0) AS overdue_n, "
-        f"COALESCE(SUM(CASE WHEN t.due_date=? THEN 1 ELSE 0 END), 0) AS today_n "
-        f"FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') AND {t_scope_sql}",
-        (today, today, *t_scope_args),
-    ).fetchone()
-    open_tasks_total = int(task_agg["open_n"] or 0)
-    overdue_count = int(task_agg["overdue_n"] or 0)
-    due_today_count = int(task_agg["today_n"] or 0)
 
     task_rows = db.execute(
         f"SELECT t.task_id, t.title, t.detail, t.status, t.priority, t.assignee_staff_id, t.created_by, "
@@ -1429,11 +1445,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
         "hours": max(1, min(int(hours or 24), 168)),
         "duty_staff": duty_staff,
         "counts": {
-            "unacked_messages": unacked_messages_total,
-            "unresolved_messages": unresolved_messages_total,
-            "overdue_tasks": overdue_count,
-            "due_today_tasks": due_today_count,
-            "open_tasks": open_tasks_total,
+            **counts,
             "mcs_recent": mcs_recent_total,
             "mcs_unread": mcs_unread_total,
         },

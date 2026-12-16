@@ -333,6 +333,34 @@ def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient
     assert [m["message_id"] for m in brief["messages"]] == [src_msg["message_id"]]
 
 
+def test_board_overview_counts_visible_threads_without_sending_patient_or_post_details(db):
+    author, viewer, other, patient_id = _setup_tenant(db)
+    homecare_links.link(db, patient_id, 101, actor=author)
+    old = homecare_messages.create(db, {"channel": "general", "body": "前のシフト"}, actor=author)
+    db.execute("UPDATE tenant_messages SET created_at=1 WHERE message_id=?", (old["message_id"],))
+    homecare_messages.create(db, {"parent_id": old["message_id"], "body": "補足"}, actor=other)
+    homecare_messages.create(db, {"channel": "direct", "body": "個別連絡", "mentions": [other]}, actor=author)
+    homecare_messages.create(db, {"channel": "general", "body": "自分の連絡"}, actor=viewer)
+    homecare_messages.create(db, {"channel": "patient", "patient_id": patient_id,
+                                  "body": "患者連絡", "needs_resolution": True}, actor=author)
+    homecare_tasks.create(db, {"title": "患者タスク", "patient_id": patient_id}, actor=author)
+    query = f"actor={viewer}&overview=1"
+    params = hc._read_params("handover", query)
+    for scope, visible in [(frozenset(), 0), (frozenset({101}), 1)]:
+        result = homecare_api.read(db, "handover", params, registry=REGISTRY, allowed=scope, mcs_patients=lambda: [])
+        assert result == {"counts": {"unacked_messages": 1 + visible, "unresolved_messages": visible,
+                                     "overdue_tasks": 0, "due_today_tasks": 0, "open_tasks": visible}}
+        assert hc.mcs_subject("GET", "handover", query, None, result) is None
+        feed = homecare_messages.listing(db, actor=viewer, unacked_only=True, allowed_projects=scope)
+        assert len(feed["items"]) == result["counts"]["unacked_messages"]
+        shift = homecare_notifications.handover_summary(db, actor=viewer, allowed_projects=scope)
+        assert shift["counts"]["unacked_messages"] == visible
+        assert hc.mcs_subject("GET", "handover", "", None, shift) == ((None, [101]) if visible else None)
+    homecare_messages.ack(db, old["message_id"], actor=viewer)
+    updated = homecare_notifications.handover_summary(db, actor=viewer, allowed_projects=set(), overview=True)
+    assert updated["counts"]["unacked_messages"] == 0
+
+
 def test_homecare_api_routes_and_audit_subject(db):
     s1, s2, _s3, p1 = _setup_tenant(db)
 
