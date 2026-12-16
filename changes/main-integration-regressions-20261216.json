@@ -1,8 +1,9 @@
 {
   "category": "fixed",
+  "meaning_contract": "unchanged",
   "title": "統合時のマージで失われた在宅協力・通知取り下げ・個人用HTTPSの処理と、初期設定・薬剤照会の不具合を修正",
   "summary": "12月16日の統合マージで落ちた在宅の協力薬局連携API、ローカル画面の通知取り下げ、MCS参加状況の閲覧、個人用HTTPS（書込み可）の常駐引数と登録画面を元の動作に戻しました。初期設定の保存確認が送信期間を省略した設定で止まる問題を直し、省略時は「（期限なし）」と表示します。mcs drug の --limit 範囲外は指定範囲を案内し、extract.fewshot_select の真偽値以外は設定の誤りとして報告します。モデル・取得範囲・通知・既読化・承認条件・費用上限・送信条件と既定値は変わりません。",
-  "upgrade": "追加の操作は不要です。反映には gateway（独立実行環境では常駐プロセス）とローカル画面の常駐プロセスの再起動が必要です。extract.fewshot_select に真偽値以外を書いている環境は、mcs setup check で設定の誤りとして表示されるので true か false に直してください。",
+  "upgrade": "追加の操作は不要です。反映には gateway（独立実行環境では常駐プロセス）とローカル画面の常駐プロセスの再起動が必要です。extract.fewshot_select に真偽値以外を書いている環境は、mcs setup check で設定の誤りとして表示されるので true か false に直してください。 mcs/semantic/semantic_candidate.py の _MODULES に入る mcs/core/mcs_config.py（設定の検査）を変えたため、意味解析の候補指紋が変わります。事実の解釈は変わりませんが、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
   "details": [
     "pharmacy_api.read が mcs_patients を受け取り、協力の13の読取り経路と9の書込み操作を戻した。",
     "local_chat_homecare に mcs_activity（投稿本文は読まず件数と職種だけ）と、参加状況・未リンク協力投稿の閲覧記録を戻した。",
