@@ -329,7 +329,13 @@ def prune_withdrawn(db, root, *, days=None, now=None):
     live = {row["sha256"] for row in db.execute(
         "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NULL").fetchall()}
     removed = 0
-    dir_fd = os.open(root, os.O_RDONLY)
+    try:
+        dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        # The first upload creates the store. A missing store with live references is still a fault.
+        if live:
+            raise
+        return 0
     try:
         for row in rows:
             digest = row["sha256"]
