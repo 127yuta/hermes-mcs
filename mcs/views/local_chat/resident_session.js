@@ -211,32 +211,38 @@ function watchSharedPC(sent) {
   let recent = 0, lastInput = 0, inFlight = false;
   async function renew() {
     renewTimer = null;
-    if (document.hidden || switchingStaff || closingSession || inFlight) return;
-    if (Date.now() >= idleUntil) return verifySharedScreen();
+    if (document.hidden || document.documentElement.hidden || switchingStaff || closingSession || lastInput <= recent) return;
+    const now = Date.now();
+    if (now >= idleUntil) return verifySharedScreen();
+    // Coalesce input for ten seconds unless the current session would expire first.
+    const wait = recent + 10000 - now;
+    if (wait > 0 && idleUntil - now > 10000) {
+      renewTimer = setTimeout(renew, wait);
+      return;
+    }
     inFlight = true;
-    recent = Date.now();
+    recent = now;
     try {
       const delay = Math.max(0, recent - lastInput);
       const reply = await csrfPost("api/hc/session.activity", {delay_ms: delay}, hc.csrf);
       if (!reply.ok || reply.unknown) return verifySharedScreen();
-      armSharedClock(reply.data.idle_seconds, recent);
+      if (!armSharedClock(reply.data.idle_seconds, recent)) return;
     } finally {inFlight = false;}
+    // Only a newer trusted input can request another renewal. Keep its original timestamp.
+    if (lastInput > recent) renew();
   }
   function activity(event) {
     if (!event.isTrusted || document.hidden || document.documentElement.hidden || switchingStaff || closingSession) return;
     if (Date.now() >= idleUntil) return verifySharedScreen();
     lastInput = Date.now();
-    if (renewTimer) return;
-    // A burst of input generates at most one confirmation every ten seconds. Timers alone never renew.
-    const wait = idleUntil - lastInput <= 10000 ? 0 : recent + 10000 - lastInput;
-    if (wait > 0) renewTimer = setTimeout(renew, wait);
-    else renew();
+    if (!inFlight && !renewTimer) renew();
   }
   for (const name of ["pointerdown", "keydown", "wheel", "input", "click"]) {
     document.addEventListener(name, activity, {capture: true, passive: true});
   }
   const hide = () => {
     document.documentElement.hidden = true;
+    lastInput = 0;
     clearTimeout(renewTimer);
     renewTimer = null;
   };

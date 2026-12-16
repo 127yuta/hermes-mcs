@@ -2751,6 +2751,32 @@ async function checkSharedWorkstation() {
   await verification;
   assert.match(stalled.doc.cookie, /Max-Age=0/);
   assert.equal(stalled.doc.body.children.length, 0);
+
+  // Slow replies may span several input bursts. Send only the last real input, with its age.
+  for (const outcome of ["active", "hidden", "idle"]) {
+    const slow = tab(), ages = [];
+    let finish;
+    slow.context.csrfPost = async (_route, body) => {
+      ages.push(body.delay_ms);
+      if (ages.length === 1) await new Promise(resolve => {finish = resolve;});
+      return {ok: true, data: {idle_seconds: 300 - body.delay_ms / 1000}};
+    };
+    slow.events.pointerdown({isTrusted: true});
+    time += 230000;
+    if (outcome !== "idle") slow.events.keydown({isTrusted: true});
+    time += 9000;
+    if (outcome !== "idle") slow.events.click({isTrusted: true});
+    if (outcome === "hidden") {
+      slow.doc.hidden = true;
+      slow.events.visibilitychange();
+    }
+    assert.deepEqual(ages, [0], "activity requests must not overlap");
+    time += 6000;
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(ages, outcome === "active" ? [0, 6000] : [0], outcome);
+    assert.equal(delays.get(slow.context.verifySharedScreen), outcome === "active" ? 294000 : 55000);
+  }
 }
 async function checkSignOutRecovery() {
   residentSession();
