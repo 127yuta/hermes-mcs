@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "meaning_contract": "unchanged",
+  "title": "Macの初回設定で固定URLとテナント管理者の登録まで進めます",
+  "summary": "新規のMacではMCS単独のローカル画面を標準にし、Tailscaleを導入します。管理者本人が接続範囲と証明書台帳への名前の記録に同意すると、Tailscale内の固定URLを有効にし、個人端末とパスキーを登録できます。Slack・Discord・LINE WORKSへの通知は任意です。",
+  "upgrade": "既存の通知先、固定URL、職員登録と閲覧専用の設定を引き継ぎます。新規導入で固定URLを使わない場合は --without-tailscale を指定します。途中で中断した場合や --yes で設定だけ保存した場合は、配信元のMacで mcs setup accounts を実行してください。",
+  "details": [
+    "固定URLはTailscale専用IPのHTTPS（8443番）を使います。証明書を発行すると、端末名とtailnetのDNS名が公開の証明書台帳に載ります。",
+    "標準構成では、職員台帳で有効なテナント管理者と個人端末、パスキーを確認してから登録を完了します。既存の職員を自動で管理者にはしません。",
+    "外部AIのキーは mcs setup api-keys で別に設定できます。保存済みのキーの利用条件、MCSの取得範囲、既読やスタンプ送信の承認条件は変わりません。"
+  ],
+  "refs": [
+    "install.sh",
+    "mcs/ops/setup/account_setup.py",
+    "docs/guides/EASY_SETUP.md"
+  ]
+}

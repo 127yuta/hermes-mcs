@@ -139,7 +139,8 @@ def morning_delivery(cfg) -> str:
     """The chat form the next morning delivery takes, in one short operator-facing phrase."""
     import notify_digest
     import summary_schedule
-    digest_on = notify_digest.settings(cfg) is not None
+    from chat_destination import patient_delivery_off
+    digest_on = notify_digest.settings(cfg) is not None and not patient_delivery_off(cfg)
     summary = summary_schedule.settings(cfg)
     brief = bool(summary and summary.get("morning_brief") is True and summary_schedule.target(cfg) is not None)
     if brief and digest_on:
@@ -307,6 +308,8 @@ def _print_screen(cfg, local):
         _tell("  利用設定: なし")
     selected = local["tailscale_capability"] == "selected"
     _tell(f"  導入時のTailscaleの選択: {'あり' if selected else 'なし'}")
+    if selected and not cfg.get("remote_access"):
+        _tell("  固定URLとテナント管理者の初回設定: mcs setup accounts")
 
 
 def _print_list(cfg, as_json):
@@ -324,10 +327,11 @@ def _print_list(cfg, as_json):
     system_target = notify_sender.target(cfg, "run_failed")
     _tell("通知")
     _tell(f"  カード通知: {terminal_value(ntf['card'])}")
-    _tell(f"  患者通知の送信先: {terminal_value(ntf['patient_target'] or 'なし')}")
+    _tell(f"  患者通知の送信先: {terminal_value(notify_sender.target(cfg, 'new_messages') or 'なし')}")
     _tell(f"  運用通知の送信先: {terminal_value(system_target or 'なし')}")
-    _tell("  通知プレビュー: " + choice_label("notify.preview_privacy", preview_privacy(cfg)))
-    _tell("  カードの本文は変わりません。")
+    if ntf["card"] != "off":
+        _tell("  通知プレビュー: " + choice_label("notify.preview_privacy", preview_privacy(cfg)))
+        _tell("  カードの本文は変わりません。")
     scopes = [name for name, status in ntf["scopes"].items() if status == "configured"]
     _tell("  接続設定があるサービス: " + ("・".join(scopes) or "なし"))
     _tell(f"  朝の配信: {current['morning_delivery']}")

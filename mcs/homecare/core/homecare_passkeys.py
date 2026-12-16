@@ -9,6 +9,29 @@ import homecare_sessions as sessions
 from homecare_store import audit, transaction
 
 
+def administrator_state(db, rp, *, login=None):
+    """Check onboarding evidence without reading names, credential material or session tokens.
+
+    An invitation, expired browser session or a key for another hostname is not a substitute for
+    an approved personal device and a verified passkey registration. This grants no permissions.
+    """
+    row = db.execute("""
+        SELECT EXISTS(SELECT 1 FROM staff),
+               EXISTS(SELECT 1 FROM staff s WHERE s.active=1 AND s.admin=1
+                      AND s.tailscale_login IS NOT NULL AND (? IS NULL OR s.tailscale_login=?)),
+               EXISTS(SELECT 1 FROM staff s
+                      JOIN staff_passkeys k ON k.staff_id=s.staff_id AND k.rp_id=? AND k.revoked_at IS NULL
+                      JOIN staff_devices d ON d.staff_id=s.staff_id AND d.mode='personal'
+                      WHERE s.active=1 AND s.admin=1 AND s.tailscale_login IS NOT NULL
+                      AND (? IS NULL OR s.tailscale_login=?))
+        """, (login, login, rp, login, login)).fetchone()
+    if not row[0]:
+        return "empty"
+    if not row[1]:
+        return "unavailable"
+    return "ready" if row[2] else "needs_passkey"
+
+
 def for_member(db, staff_id, rp):
     """Use one opaque identifier for this member's passkeys on this relying party."""
     row = db.execute("SELECT user_handle FROM staff_passkeys WHERE staff_id=? AND rp_id=? LIMIT 1",

@@ -449,6 +449,9 @@ def command(args, *, services) -> int:
     cli = tailscale_cli()
     show_url = getattr(args, "url", False)
     request_https = getattr(args, "tailnet_https", False)
+    if getattr(args, "guided", False) and request_https and current:
+        print("固定URLの設定が変更されました。設定を保持しています。mcs setup accounts で再開してください。")
+        return 1
     personal = getattr(args, "my_devices", False) or request_https
     read_only = getattr(args, "read_only", False)
     if (args.off or show_url) and (args.port is not None or args.route_settings or personal or read_only):
@@ -541,7 +544,8 @@ def command(args, *, services) -> int:
     print(f"固定URL　{_bookmark(host, local.identity if direct else None)}")
     print("URLの再表示は mcs setup remote --url で行えます。")
     if viewer == "personal":
-        account_setup.personal_devices(print, editable=bool(direct))
+        if not getattr(args, "guided", False):
+            account_setup.personal_devices(print, editable=bool(direct))
         return 0
     if viewer:
         print("職員認証後も閲覧専用です。")
@@ -660,6 +664,10 @@ def enroll_command(args) -> int:
     if not context:
         return 1
     ledger, modules, remote = context
+    administrator = getattr(args, "administrator", None)
+    if administrator and remote != administrator[0]:
+        print("固定URLの設定が変わったため、登録リンクは発行していません。")
+        return 1
     host = remote.get("tailnet_host")
     personal = remote.get("viewer") == "personal"
     if getattr(args, "me", False) and not personal:
@@ -708,6 +716,12 @@ def enroll_command(args) -> int:
                 peer = local.named_peer(target)
                 token = homecare_sessions.issue_enrollment(db, staff_id=args.staff_id, peer=peer)
             elif personal:
+                if administrator:
+                    import homecare_passkeys
+                    if login != administrator[1] or homecare_passkeys.administrator_state(db, host, login=login) != (
+                            "empty" if args.first_admin else "needs_passkey"):
+                        print("管理者の登録状況か接続情報が変わりました。mcs setup accounts で再確認してください。")
+                        return 1
                 token = _viewer_enrollment(db, login, first_admin=args.first_admin, staff_id=args.staff_id)
             elif args.first_admin:
                 token = homecare_sessions.issue_enrollment(db, first_admin=True)

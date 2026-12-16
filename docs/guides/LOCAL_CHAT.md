@@ -4,6 +4,7 @@
 
 | やりたいこと | 最初の操作 |
 | --- | --- |
+| 新しいMacで最初の管理者を登録する | [初回設定で固定URLを有効にし、個人端末でパスキーを作る](EASY_SETUP.md#アカウント初期設定の分岐) |
 | このMacでMCSの記録を読む | [公開済みのスナップショットを指定して起動する](#起動) |
 | iPhoneや別のMacで読む | [配信元のMacで固定URLを確認し、使う端末を登録する](#スマホから使う常駐モード) |
 | 同じ職員で2台目を使う | [個人端末を追加する](#同じ職員で端末を追加する) |
@@ -456,13 +457,15 @@ APIキーはopenrouteserviceのアカウントで発行します。無料枠に�
 
 1台のMacで1つの事業所を扱います。配信元のMacと使う端末を同じTailscaleのネットワーク（tailnet）に入れてください。閲覧や編集のたびに接続元と、ログイン中の職員の権限を確認します。
 
+新規のMacでは初期設定から直接接続と管理者の登録へ進みます。途中から再開するには `mcs setup accounts` を実行してください。登録済みなら `mcs setup remote --url` で固定URLを確認できます。
+
 ### 自分のiPhoneや別のMacから閲覧する
 
 このMacでTailscaleにサインインし、MagicDNSとHTTPS証明書を有効にします。証明書の発行時には端末名とtailnetのDNS名が[公開の証明書台帳に記録されます](https://tailscale.com/docs/how-to/set-up-https-certificates)。端末名に患者名や秘密情報を入れないでください。
 
-1. このMacで `mcs setup remote --tailnet-https` を実行します。標準のmacOSアプリでUnixソケットへの転送が使えない場合も、この方式で個人用の画面を開けます。初回は証明書の発行に時間がかかります。
+1. 初期設定で固定URLを有効にした場合は、そのまま次へ進みます。手動で直接接続を設定するときは、配信元のMacで `mcs setup remote --tailnet-https` を実行します。初回は証明書の発行に時間がかかります。
 2. `mcs setup remote --url` が表示する `https://<このMacの名前>.<tailnet名>.ts.net:8443/` をブックマークします。末尾の `:8443` も含めて保存してください。固定URLに登録コードは含まれません。
-3. 配信元のMacで、追加する端末に合うコマンドを実行します。台帳に職員がいない場合だけ、登録画面で最初の管理者の氏名を入力して「登録して開く」を押します。職員がすでにいる場合は、配信元のTailscaleログイン名と一致する在籍中の職員が1人だけ必要です。
+3. 登録済みの端末はそのまま使えます。別の端末を登録するときは、配信元のMacで、追加する端末に合うコマンドを実行します。台帳に職員がいない場合だけ、登録画面で最初の管理者の氏名を入力して「登録して開く」を押します。職員がすでにいる場合は、配信元のTailscaleログイン名と一致する在籍中の職員が1人だけ必要です。
 
 | 使う端末 | このMacで実行するコマンド | 使う端末での操作 |
 | --- | --- | --- |
@@ -551,7 +554,7 @@ iPhoneと別のMacで同時に使えます。配信元のMacと同じTailscale�
 
 次はUnixソケットへの転送を使う構成です。Tailscaleアプリが転送に対応しない場合、管理者権限で再試行しても解決しません。その場合は、個人端末や承認済みの共用PCで使える[Tailscale専用HTTPS](#自分のiphoneや別のmacから閲覧する)を選んでください。
 
-1. 導入時に `install.sh --with-tailscale`（または `mcs install --with-tailscale`）を実行します。段階1で Tailscale アプリ（Homebrew の `tailscale-app`）を入れます。この選択は保存され、後の更新・再導入でも引き継ぎます。`--with-tailscale` を付けない Mac には入れません。
+1. MacにTailscaleがなければ `install.sh --with-tailscale`（または `mcs install --with-tailscale`）で準備します。新規のMacにMCS単独で導入する場合は標準で対象になります。この選択は更新・再導入でも引き継ぎます。
 2. Tailscale アプリを開き、事業所の Tailscale アカウントでサインインします。管理画面で MagicDNS と HTTPS 証明書を有効にします。
 3. `mcs setup remote` を実行します。この Mac の Tailscale の名前を確かめて設定に保存し、所有者だけが使える Unix socket（`data/local-chat.sock`）で待ち受ける患者画面を常駐サービス（`ai.mcs.local-chat`）として登録し、`tailscale serve --bg unix:<data>/local-chat.sock` で tailnet に公開します。公開するのは、その socket でこの常駐サーバーが応答することを確かめてからです。確かめられないときは公開せずに止まるので、`mcs setup check` で状態を確かめてから再実行します。Unix socket の公開には Tailscale を root 権限のデーモンとして動かし、公開のコマンドにも管理者権限が必要です。`mcs setup remote` は管理者権限でコマンドを実行しないので、公開が権限不足で止まったときは、表示された `sudo <tailscale の場所> serve --bg unix:<data>/local-chat.sock` を自分で実行してから `mcs setup remote` をもう一度実行します。このコマンドが表示されるのは、見つけた tailscale とその上のフォルダがすべて root の所有で、ほかの利用者が書き換えられない場合だけです。`/Applications` のアプリや Homebrew のコマンドのように管理者以外の操作でも置き換えられる場所にあるときは、コマンドの代わりに注意を表示します。そのときは Tailscale が公式の配布物であることを確かめてから、下の「手で起動する」の公開コマンドを使います。患者は公開スナップショットの全員、台帳は `data/homecare.db` です。訪問ルートの設定ファイルは `--route-settings` で指定できます。v1.3.2までの `--port` と TCP 待ち受けは、同じ Mac の別プロセスが Tailscale のログイン名を偽って直接接続できるため使えません。公開スナップショットがまだ作られていない間も職員登録はできますが、MCSの閲覧APIはsnapshotができるまで503を返します。
 4. `mcs setup accounts --local-staff` を実行し、専用Chromeで薬局共有のMCSアカウントを確認します。固定URLの確認でEnterを押すと、設定を変えずに画面の応答を確かめられます。職員がいない場合は、最初の管理者用の登録リンクを発行するか選んでください。2人目以降は、管理者が「職員」で氏名とTailscaleログイン名を登録します。本人の職員IDを入力するか、後から `mcs setup remote-enroll --staff-id STAFF_ID` の `STAFF_ID` を職員IDに置き換えて実行すると、その職員の端末用のリンクを発行できます。発行から30分以内に1回だけ使えます。
@@ -631,7 +634,7 @@ sudo tailscale serve --bg unix:/path/to/mcs/data/local-chat.sock
 
 在宅ケアの患者台帳が受け持ちの正本です。MCS の患者名や投稿は参照情報で、台帳の患者と人が確認して対応付けます。氏名が一致しても自動では結びません。
 
-1. 台帳を編集できる常駐画面を用意します。個人端末や共用PCでパスキーを使うには `mcs setup remote --tailnet-https` を使います。Unixソケット転送に対応した環境で職員ごとにTailscaleログイン名を使う場合は `mcs setup remote` を実行します。閲覧専用の転送設定で `mcs setup remote` を再実行しても、閲覧専用のままです。このMacだけで使う場合は、上記の `--homecare-db` を指定した起動方法もあります。台帳がまだない場合は、使い始めるときに `data/homecare.db` を所有者だけが読み書きできる形で作ります。
+1. 台帳を編集できる常駐画面を用意します。初期設定済みの固定URLで編集できれば、そのまま使えます。個人端末や共用PCでパスキーを使うために手動で設定する場合は `mcs setup remote --tailnet-https` を使います。Unixソケット転送に対応した環境で職員ごとにTailscaleログイン名を使う場合は `mcs setup remote` を実行します。閲覧専用の転送設定で `mcs setup remote` を再実行しても、閲覧専用のままです。このMacだけで使う場合は、上記の `--homecare-db` を指定した起動方法もあります。台帳がまだない場合は、使い始めるときに `data/homecare.db` を所有者だけが読み書きできる形で作ります。
 2. 直接接続では[自分の端末を登録](#自分のiphoneや別のmacから閲覧する)してから、必要に応じて[共用PCを承認](#共用pcで職員を切り替える)します。転送方式で台帳にまだ職員がいない場合は `mcs setup remote-enroll --first-admin` で発行したリンクから最初の管理者を登録します。転送方式の2人目以降は管理者が「事業所」→「職員」で職員とTailscaleログイン名を登録し、`mcs setup remote-enroll --staff-id STAFF_ID` の `STAFF_ID` を本人の職員IDに置き換えてリンクを発行してください。職員の行を開くと、管理者はSlack・Discord・LINE WORKS・MCSの利用者IDとの対応を登録・終了できます。MCS名簿や通知の操作で見つかったIDが候補に出ます。氏名だけでは自動で結びません。管理者がIDを確認して登録してください。
 3. 「患者」→「患者台帳」で患者を登録します。氏名・フリガナ・連絡先・住所など、訪問に必要な台帳情報を入力します。
 4. 患者を開き、「台帳」→「ケアチーム（この事業所の担当）」で担当職員を割り当てます。薬局の担当薬剤師など、職種モジュールで使う役割もここで決めます。主治医や訪問看護などの連携先は「関係機関」に登録します。

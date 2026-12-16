@@ -1,5 +1,7 @@
 # インストールガイド
 
+初めてのMacでは[Path B（MCS単独）](#b-1-導入設定)を使います。専用ChromeでMCSにログインしたら、Tailscale内の固定URLを有効にし、テナント管理者のパスキーを登録します。Slackなどの外部通知は任意です。
+
 Hermes経由の導入・更新にはuvが必要です。Hermesのディレクトリで依存を解決し、安全性のための依存設定を適用します。uvがない場合は変更前に停止し、pipへ切り替えません。`--no-brew`を使う場合はuvを事前に導入してください。
 
 Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-agent/releases/tag/v0.22.2)をベースにしたMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b0c9d0` を使います。既存のHermes環境を移行する場合は[更新手順](UPGRADE_AGENT.md)に従ってください。
@@ -8,7 +10,7 @@ Hermes連携では、[Hermes v0.22.2](https://github.com/NousResearch/hermes-age
 
 | 目的 | 手順 |
 | --- | --- |
-| macOS・Apple siliconで新たに導入し、Slackで通知を受ける | [独立実行ガイド](STANDALONE.md)を推奨します。Hermesは不要です。 |
+| macOSで新たに導入し、事業所のローカル画面を開く | [独立実行ガイド](STANDALONE.md)と[テナント管理者の初回登録](EASY_SETUP.md#アカウント初期設定の分岐)に進みます。Hermesは不要です。 |
 | 導入済みのHermesと連携する | [Path Aの最短手順](#最短手順path-a初めての方向け)に進みます。 |
 | 通知先やロック画面の表示を確認する | [設定ウィザード](#setup-wizard)で保存前の確認まで進みます。 |
 | iPhoneやほかのMacで患者画面を使う | [常駐画面と固定URL](LOCAL_CHAT.md#スマホから使う常駐モード)で接続方法を選びます。同じ職員でも[端末ごとに登録](LOCAL_CHAT.md#同じ職員で端末を追加する)します。 |
@@ -102,12 +104,12 @@ LLM・復旧設定のファイル配置や一時ファイルの削除に失敗�
 
 **初期設定の結果を確認する**
 
-1. `初期設定と動作条件の確認が完了しました。` と出たら、続いて専用のChromeでMCSにログインしてください。後で行う場合は `~/.local/bin/mcs setup browser` で開きます。収集には、MCSにログインしたプロファイルとCDPポート `:9333` が必要です（§A-5）。
+1. `設定を保存し、動作条件を確認しました。` と出たら、続いて専用のChromeでMCSにログインしてください。後で行う場合は `~/.local/bin/mcs setup browser` で開きます。収集には、MCSにログインしたプロファイルとCDPポート `:9333` が必要です（§A-5）。
 2. `設定は保存しましたが、利用開始に必要な確認が残っています。` と出たら、画面の指摘を読んでください。`mcs doctor` で残っている項目を調べ、`mcs setup` で設定を再開します。更新を中断したときだけ `mcs recover` を使います。
 3. `--no-services` で導入した場合や、更新後に常駐処理の配置が設定と一致しない場合は、§A-4の `services`、`check` の順に実行してください。
 4. LINE WORKSを使う場合は、[接続ガイド](LINEWORKS.md)で接続を確認します。カードや操作を使う場合はCallbackと独立した常駐処理を設定してから、もう一度診断します。
 
-`check` の結果だけでは、ログイン、収集、通知の到着は確認できません。§A-5でそれぞれ確かめてください。
+`check` の結果だけでは、ログインや収集、選んだ通知先への到着は確認できません。§A-5でそれぞれ確かめてください。
 **成功の目安**:
 
 - `--preflight` の最終行が `事前確認: 導入を妨げる問題 0件、注意 N件`（exit 0）
@@ -126,11 +128,8 @@ LLM・復旧設定のファイル配置や一時ファイルの削除に失敗�
 
 hermes-mcs の新規導入手順。導入形態は次の2つ:
 
-- **Path A — hermes-agent アドオン**（Hermes連携を明示した場合）: 収集→SQLite→
-  Discord/Slack 通知＋対話カード。`./install.sh` が依存一式を導入する
-- **Path B — スタンドアローン**（Hermesなし）: 収集・保存・閲覧・
-  抽出・Slack/Discord/LINE WORKS通知と操作・定期実行・監視・更新を独立して実行する。
-  `./install.sh --mode standalone`で導入する。[専用手順](STANDALONE.md)を参照
+- **Path B — スタンドアローン**（新規のMacの標準）は `./install.sh --mode standalone` で導入します。収集・保存・閲覧・抽出・定期実行・監視・更新をMCS単独で行います。Slack・Discord・LINE WORKSへの通知は任意です。[専用手順](STANDALONE.md)を参照してください。
+- **Path A — hermes-agent アドオン** は、Hermesと連携する場合に `./install.sh --mode hermes` で導入します。
 
 ## 0. 導入形態の選択
 
@@ -141,13 +140,14 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 
 ### 機能ごとの利用条件
 
-外部利用は個別に書面契約した顧客が対象です。運用する端末で通知の到着と各機能の動作を確認してください。
+外部利用は個別に書面契約した顧客が対象です。運用する端末で各機能の動作を確認してください。外部通知を追加した場合は、指定した通知先に届くことも確認します。
 
 | 機能 | 利用条件 |
 |---|---|
 | OS・CPU・メモリ | 新規導入の推奨はmacOS・Apple silicon。資源条件は次節 |
 | 実行方式と定期実行 | 新規導入の推奨・既定はstandalone。既存設定の方式は保持し、Hermes連携は明示選択 |
-| Slack・Discord・LINE WORKS | 通知先・許可範囲・資格情報が必要。新規導入の推奨はSlack |
+| ローカル画面 | 新規のMacではTailscaleの固定URLと職員認証を設定。外部通知は不要 |
+| Slack・Discord・LINE WORKS | 任意。利用する場合に通知先・許可範囲・資格情報を設定。外部通知の推奨はSlack |
 | 収集・保存・全履歴・検索 | 定期収集は10分間隔。Chrome/CDPとMCSセッションが必要。既読化は取得完了とsnapshot timestampの条件を維持 |
 | 通知・カード・タスク・シグナル | Slackは設定にかかわらず元投稿のスレッドに返信カードを配送。Discordは`card_thread=true`かつ`reply_cards`省略または`true`で有効（`card_thread`はinit既定ON、`reply_cards`は省略時ON、LINE WORKS対象外）。Discordの旧カードは形式を保持。シグナル通知は`signals.notify`既定OFF |
 | MCSスタンプ | MCS本人ID・1人の操作者・対話通知が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
@@ -289,7 +289,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 
 ### A-2. 通知先（Slack / Discord）側の準備
 
-通知先は **Slack を推奨**します（カード操作がコンパクトで、導入も
+外部チャットで通知を受け取る場合は **Slack を推奨**します（カード操作がコンパクトで、導入も
 `hermes slack` コマンド一発。Discord も同じカード形式で使えます）。
 
 収集する値:
@@ -326,7 +326,7 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
 **コースを選ぶ**
 
-- 「必要な項目だけ設定する」では、必須情報、通知先、閲覧・操作できる範囲、通常使う機能を選びます。通知先に応じて、スレッドや返信のまとめ方も設定します。
+- 「必要な項目だけ設定する」では、MCSのログインと通常使う機能を確認します。新規導入の既定は「ローカル画面だけで使う」です。外部チャットの通知を選ぶと、送り先や操作できる範囲、スレッドや返信のまとめ方も設定できます。
 - 「すべての設定を一つずつ確認する」では、通知プレビューなどの詳細も設定します。ロック画面に患者名や本文を出したくない場合はこちらを選び、カードを使う設定で `notify.preview_privacy` を確認してください。未設定時は `full` です。
 
 どちらのコースでも、使わない機能の質問は省かれます。質問されない項目は既存の値を保ち、未設定ならそのバージョンの既定値を使います。進み具合を示す数字には、この後の任意機能の選択、保存前の確認、辞書・接続の設定や診断を含みません。
@@ -341,7 +341,7 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
 **保存する前に**
 
-1. 実行方法と通知先を確認します。患者情報を受け取る人、ボタンを押せる人、操作できる患者の範囲と通知プレビューを確かめます。
+1. 実行方法を確認します。外部通知を使う場合は、患者情報を受け取る人、ボタンを押せる人、操作できる患者の範囲と通知プレビューを確かめます。
 2. 機能ごとの設定と推奨値を読みます。
 3. このMacでの処理、外部に送る情報、費用を確認します。
 4. MCSに対する操作と、このMacに保存する設定・認証情報を確認します。
@@ -364,7 +364,15 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
     `~/.mcs/data/discord-credentials.json` の私有JSONへ保存し、許可ユーザー・プロジェクトなどの範囲は
     `config.json` の `notify.slack` / `notify.discord` に保持する
 
-非対話でも実行できる（CI・再現用）。standaloneのSlackの例:
+対話なしで基本設定を保存する場合も、通知先の指定は任意です。標準構成では `MCS_SETUP_PASSWORD` を安全な端末で設定し、次のように進めます。`--yes` では証明書を発行せず、職員も登録しません。
+
+```bash
+~/.local/bin/mcs setup init --yes --login-id you@example.com
+unset MCS_SETUP_PASSWORD
+~/.local/bin/mcs setup accounts
+```
+
+以下はstandaloneでSlack通知も追加する場合の例です。
 
 ```bash
 # MCS_SETUP_PASSWORD と通知先トークンは対話入力か安全な端末で環境変数に準備し、履歴に平文を残さない
@@ -387,7 +395,7 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
 トークンは `DISCORD_BOT_TOKEN`。Hermes連携のDiscordでは `--plugin-chat-ids` も指定する。
 standaloneでは必要に応じて `allowed_chat_ids` も `notify.discord` へ入れる（省略時はカード投稿先）。
-例は `init --help` の末尾にも表示される。
+基本設定の例は `init --help` の末尾にも表示されます。
 
 Slack・Discordとも、指定profileの所有者を確認できる接続だけが配送workerを起動します。Discordは設定したapplication_idと実bot IDも照合します。更新後は使用中の全profileのgatewayを再起動し、指定profileの`worker_started`を確認してください。所有者不明・不一致・起動失敗はdoctorで区別し、gatewayのPIDが生存していることだけを配送成功の根拠にしません。
 
@@ -576,14 +584,15 @@ Hermesが導入済みでも`runtime_mode=standalone`を明示すれば独立モ�
 ./install.sh --mode standalone --preflight
 ./install.sh --mode standalone
 PY="$HOME/.mcs/venv/bin/python3"
-"$PY" mcs/ops/mcs_setup.py init --runtime-mode standalone
-"$PY" mcs/ops/mcs_setup.py check
+# 基本設定を後回しにした場合だけ ~/.local/bin/mcs setup を実行
+# 固定URL・管理者登録だけを再開するときは ~/.local/bin/mcs setup accounts
+"$PY" mcs/ops/mcs_setup.py check --require-accounts
 "$PY" -m mcs_standalone status
 ```
 
-installerは独立venvと公式接続SDK、ローカルLLM、常駐プロセスと復旧watchdogを
-用意します。ウィザードがMCS設定・配信先・許可ユーザー・プロジェクト範囲と
-認証情報を設定します。初回設定中は接続が起動できず再試行する場合があります。
+新規のMacには、独立したPython環境、接続SDK、ローカルLLM、常駐処理、復旧用の監視処理とTailscaleを用意します。固定URLを使わないときは、事前確認と導入の両方に `--without-tailscale` を付けます。
+
+[初回登録](EASY_SETUP.md#アカウント初期設定の分岐)では、テナント管理者本人が証明書に記録される名前と権限を確認し、個人端末で職員認証を済ませます。`--yes` で基本設定を保存しても、固定URLの有効化や本人確認は行いません。外部通知を追加するときだけ、宛先や許可範囲、接続情報を設定します。
 設定後の`check`はHermes未導入をエラー扱いせず、実際の必須条件を検証します。
 `設定確認: 要修正`を想定内として無視しないでください。
 
@@ -604,16 +613,14 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 
 ## 4. config.json 設定リファレンス
 
-`~/.mcs/config.json`（0600）。`init` の詳細コースが全項目を案内する
-（`--set KEY=JSON` で非対話設定も可）。必須は `mcs_login_id` と
-`notify_target` の2つのみ。
+`~/.mcs/config.json`（0600）に保存します。`init` の詳細コースでは、選んだ機能に応じた項目を順に確認できます。`--set KEY=JSON` で指定することもできます。新規にローカル画面だけを使う場合、MCSのログインIDを入力すると、通知先には `off` が入ります。
 
 | キー | 型 | 既定 | 説明 |
 |---|---|---|---|
-| `runtime_mode` | choice | `hermes` | `hermes` / `standalone`。未指定は既存Hermes連携を維持 |
+| `runtime_mode` | choice | 新規は `standalone` | `hermes` / `standalone`。既存の設定で省略されていればHermes連携を維持 |
 | `mcs_login_id` | str | — （必須） | MCS のログインID |
-| `notify_target` | str | — （必須） | 患者情報の送り先。`discord:<チャンネルID>`・`slack:#ch` 等 `hermes send --to` 形式、又は独自接続の `lineworks:<トークルームID>`。通知を送らない運用では便宜値 |
-| `notify.interactive` | choice | `off` | `discord`/`slack`/`lineworks`=対話カード / `off`=テキストのみ |
+| `notify_target` | str | 新規のローカル設定では `off` | 患者情報の送り先。カードも無効なら `off` で患者ごとの外部通知を停止。通知を送る場合は `discord:<チャンネルID>`・`slack:<チャンネルID>`・`lineworks:<トークルームID>` など |
+| `notify.interactive` | choice | `off` | `discord`/`slack`/`lineworks` は対話カード。`off` でも送り先があれば文字で通知 |
 | `notify.discord.profile` | str | — | 配送に使う hermes プロファイル（interactive=discord 時必須） |
 | `notify.discord.application_id` | str | — | Discord アプリケーションID（同上） |
 | `notify.discord.guild_id` | str | — | Discord サーバーID（同上） |
@@ -784,7 +791,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | 実行用 Python が見つからないか、実行できません | 定期ジョブが起動できない — `./install.sh` を再実行（stage 2 が venv を作り直す）→ `~/.local/bin/mcs setup services`。`services` もこの状態では何も描画せず止まる（独立モードでは専用venvを診断する） |
 | 定期実行から Hermes を呼び出せません | 手元の shell では見えるが定期ジョブから見えない — 表示の `ln -s <hermes> ~/.local/bin/hermes`、または `init --set hermes_bin='"<パス>"'` |
 | 設定ファイルを読み取れないか、形式が不正です | `~/.mcs/config.json` を確認して直す。本人所有で内容を確認できる1 MiB以下の通常ファイルまたはシンボリックリンクは、対応環境で `~/.local/bin/mcs setup init --yes` により `config.json.corrupt-<日時>` へ退避できる。通常ファイルに複数のハードリンクがある場合や、親フォルダーの権限が退避に適さない場合は停止する。退避を完了できない場合は停止し、表示に従って現在の設定と退避先を確認する |
-| 必須設定（mcs_login_id、notify_target）が不足しています | `init` で再登録（両方とも必須） |
+| 必須設定（mcs_login_id、notify_target）が不足しています | `mcs setup` で不足分を設定。外部通知が不要なら「ローカル画面だけで使う」を選択 |
 | Keychain に MCS のパスワードが登録されていません | パスワード未登録 — `init` で登録（`.env` `MCS_PASSWORD` があれば警告に格下げ） |
 | Keychain の登録内容を読み取れません | login keychain がロック中 — `security unlock-keychain` か GUI ログイン。再起動後も収集が必要な場合は `init` の `.env` フォールバック設定を確認 |
 | Google Chrome が見つかりません | Chrome が `/Applications` に無い — `brew install --cask google-chrome` |

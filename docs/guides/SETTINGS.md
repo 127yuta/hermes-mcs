@@ -119,10 +119,12 @@ mcs settings plan --set periodic_summary.first_window_h=3 --set periodic_summary
 
 ## installerが担当するもの
 
+新規のMacにMCS単独で導入すると、インストーラーがTailscaleも準備します。固定URLの有効化と管理者の本人確認は、[初期設定](EASY_SETUP.md#アカウント初期設定の分岐)で行います。中断した場合は `mcs setup accounts` で続けます。
+
 Tailscale、Yomitoku、llama-server、Hermes pluginの導入はインストーラーが行います。`mcs settings doctor` は導入時に選んだ項目と現在の設定を照合します。自動でソフトを追加したり削除したりすることはありません。
 
 - Tailscaleを今後も導入対象にする: `./install.sh --with-tailscale`
-- Tailscale導入の引継ぎをやめる: `./install.sh --without-tailscale`
+- Tailscaleを導入対象から外す、または引き継ぎをやめる場合は `./install.sh --without-tailscale`
 - Yomitokuを導入対象にする: `./install.sh --with-yomitoku`
 - Yomitoku導入の引継ぎをやめる: `./install.sh --without-yomitoku`
 

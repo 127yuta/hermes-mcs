@@ -1,0 +1,303 @@
+"""Exercise the local installer with synthetic accounts and an isolated, migrated home-care ledger."""
+import argparse
+from contextlib import ExitStack, redirect_stdout
+from copy import deepcopy
+import io
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import account_setup
+import homecare_catalog
+import homecare_devices as devices
+import homecare_passkeys as passkeys
+import homecare_sessions as sessions
+import homecare_store as store
+import mcs_setup
+import mcs_util
+import remote_access_setup as remote
+import remote_registration
+import setup_wizard
+import slack_channel_setup
+
+
+HOST = "workspace.example-tailnet.ts.net"
+LOGIN = "owner@example.invalid"
+DIRECT = {"tailnet_host": HOST, "viewer": "personal", "https_identity": "a" * 64}
+OWNER = SimpleNamespace(login=LOGIN, personal_owner=True, key="b" * 64, owner="c" * 64, label="test")
+FRESH = {"runtime_mode": "standalone", "install_args": ["--with-tailscale"]}
+
+
+class WorkspaceWizardTests(unittest.TestCase):
+    def wizard(self, cfg, answers=None):
+        prompts = []
+        def respond(prompt):
+            key = prompt.split("設定項目: ", 1)[1].split()[0].rstrip(":")
+            prompts.append(key)
+            self.assertLess(len(prompts), 80, prompts)
+            value = (answers or {}).get(key, "")
+            return value.pop(0) if isinstance(value, list) else value
+
+        output = io.StringIO()
+        with redirect_stdout(output), patch("builtins.input", respond):
+            setup_wizard.wizard(cfg)
+        return prompts, output.getvalue()
+
+    def test_new_setup_and_reentry_need_no_external_credentials(self):
+        cfg = deepcopy(FRESH)
+        for _ in range(2):
+            prompts, text = self.wizard(cfg, {"mcs_login_id": "synthetic-login"})
+            self.assertNotIn("notify_target", prompts)
+            self.assertNotIn("notify_system_target", prompts)
+            self.assertFalse(any(p.startswith(("notify.slack.", "notify.discord.", "notify.lineworks.")) for p in prompts))
+            self.assertIn("ローカル画面だけで使う", text)
+            self.assertEqual(cfg["notify_target"], "off")
+            self.assertEqual(cfg["notify"], {"interactive": "off"})
+            self.assertNotIn("notify_system_target", cfg)
+            self.assertFalse(mcs_setup.validate_config(cfg)[0])
+
+    def test_back_then_optional_slack_never_treats_off_as_a_channel(self):
+        cfg = {**deepcopy(FRESH), "mcs_login_id": "synthetic-login", "notify_target": "off",
+               "notify": {"interactive": "off"}}
+        fields = {"notify.interactive": ["", "2"], "self_posts": ["b", ""],
+                  "notify_target": "slack:C1234567890", "notify_system_target": "slack:C1234567891",
+                  "notify.slack.profile": "default", "notify.slack.application_id": "A1234567890",
+                  "notify.slack.team_id": "T1234567890", "notify.slack.allowed_user_ids": "U1234567890",
+                  "notify.slack.project_ids": "101"}
+        prompts, _ = self.wizard(cfg, fields)
+        self.assertEqual(prompts.count("notify.interactive"), 2)
+        self.assertEqual(cfg["notify_target"], "slack:C1234567890")
+        self.assertEqual(cfg["notify"]["interactive"], "slack")
+        # The channel is copied into the card binding only after the installer verifies both routes.
+        self.assertFalse(slack_channel_setup.preflight_errors(cfg)[0])
+        plan = slack_channel_setup.plan(cfg)
+        self.assertEqual(plan["roles"]["patient"]["id"], "C1234567890")
+        self.assertEqual(plan["roles"]["system"]["id"], "C1234567891")
+        verified = {"state": "verified", "plan": plan, "roles": plan["roles"]}
+        with tempfile.TemporaryDirectory() as root, patch.object(slack_channel_setup, "read", return_value=verified):
+            cfg = slack_channel_setup.candidate(root, cfg)
+        self.assertEqual(cfg["notify"]["slack"]["channel_id"], "C1234567890")
+        self.assertFalse(mcs_setup.validate_config(cfg)[0])
+        prior = deepcopy(cfg)
+        self.wizard(cfg)
+        self.assertEqual(cfg, prior)
+
+    def test_explicit_system_or_summary_routes_are_preserved(self):
+        for settings in ({"notify_system_target": "discord:123456789"},
+                         {"periodic_summary": {"enabled": True, "target": "slack:C1234567890"}},
+                         {"notify": {"interactive": "slack"}}, {"notify_target": "local"}):
+            self.assertFalse(setup_wizard.workspace_default(settings))
+
+
+class LocalSetupCommandTests(unittest.TestCase):
+    def setUp(self):
+        stack = self.stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = stack.enter_context(tempfile.TemporaryDirectory())
+        self.output = stack.enter_context(redirect_stdout(io.StringIO()))
+        self.output.isatty = lambda: True
+        stack.enter_context(patch.object(sys, "stdin", Mock(isatty=lambda: True)))
+        stack.enter_context(patch.object(mcs_util, "HOME", root))
+        stack.enter_context(patch.object(mcs_setup, "HOME", root))
+        stack.enter_context(patch.object(mcs_setup, "CONF_PATH", str(Path(root) / "config.json")))
+        stack.enter_context(patch("subprocess.Popen", side_effect=AssertionError("unexpected subprocess")))
+        stack.enter_context(patch("socket.socket.connect", side_effect=AssertionError("unexpected connection")))
+
+    def configure(self, *, interactive, account_result):
+        self.stack.enter_context(patch.object(mcs_setup, "_init_config_snapshot",
+                                              return_value=(deepcopy(FRESH), ("existing", None))))
+        for method in ("_init_store_secrets", "_init_store_api_keys", "_init_reselect_provider", "cmd_check"):
+            self.stack.enter_context(patch.object(mcs_setup, method, return_value=0))
+        for method in ("wizard_optional_features", "wizard_drug_map", "offer_sdc_enrollment"):
+            self.stack.enter_context(patch.object(setup_wizard, method))
+        self.stack.enter_context(patch("api_key_setup.run", side_effect=AssertionError("unexpected credential setup")))
+        self.stack.enter_context(patch("cloud_cli.pending_key_presence", return_value={}))
+        def respond(prompt):
+            self.assertTrue(interactive, "non-interactive setup should not ask for consent")
+            return "はい" if "設定項目: setup.save" in prompt else ""
+        self.stack.enter_context(patch("builtins.input", side_effect=respond))
+        self.stack.enter_context(patch.object(slack_channel_setup, "run_setup",
+                                              side_effect=AssertionError("unexpected Slack setup")))
+        save = self.stack.enter_context(patch.object(mcs_setup, "_init_save_config"))
+        def accounts(args):
+            self.assertEqual(save.call_count, 1)
+            self.assertFalse(args.skip_mcs)
+            self.assertEqual(args.account_mode, "local-staff")
+            return account_result
+        call = self.stack.enter_context(patch.object(mcs_setup, "cmd_accounts", side_effect=accounts))
+        result = mcs_setup.main(["init", "--login-id", "synthetic", *([] if interactive else ["--yes"])])
+        cfg = save.call_args.args[0]
+        self.assertEqual(cfg["notify_target"], "off")
+        self.assertNotIn("notify_system_target", cfg)
+        self.assertEqual(cfg["install_args"], ["--with-tailscale"])
+        self.assertEqual(call.call_count, int(interactive))
+        return result
+
+    def test_interactive_setup_enters_staff_registration_after_saving(self):
+        self.assertEqual(self.configure(interactive=True, account_result=0), 0)
+        self.assertIn("公開の証明書台帳", self.output.getvalue())
+        self.assertNotIn("独立接続: Slack", self.output.getvalue())
+        self.assertIn("初期設定が完了しました", self.output.getvalue())
+
+    def test_incomplete_interactive_setup_keeps_a_resume_command(self):
+        self.assertEqual(self.configure(interactive=True, account_result=1), 1)
+        self.assertIn("mcs setup accounts", self.output.getvalue())
+        self.assertNotIn("初期設定が完了しました", self.output.getvalue())
+
+    def test_yes_is_not_consent_to_issue_a_certificate_or_enroll(self):
+        self.assertEqual(self.configure(interactive=False, account_result=1), 0)
+        self.assertIn("mcs setup accounts", self.output.getvalue())
+        self.assertNotIn("初期設定が完了しました", self.output.getvalue())
+
+    def test_postinstall_requires_the_administrator_even_when_all_other_probes_succeed(self):
+        cfg = {**deepcopy(FRESH), "notify_target": "off", "mcs_login_id": "synthetic", "mcs_account_user_id": 77}
+        self.stack.enter_context(patch.object(mcs_setup, "_diagnostic_config", return_value=cfg))
+        for target in ("service_runtime_gate.check_runtime", "mcs_setup.check_environment", "service_management.script_drift"):
+            self.stack.enter_context(patch(target, return_value=([], [])))
+        for target in ("mcs_setup._root_permission_errors", "setup_check_warnings._queue_warnings",
+                       "setup_check_warnings._journal_warnings", "setup_check_warnings._slack_channel_warnings"):
+            self.stack.enter_context(patch(target, return_value=[]))
+        for target in ("setup_check_warnings._install_progress_warning", "jev_model_updates.cached_notice",
+                       "environment_diagnostics.jev_notice"):
+            self.stack.enter_context(patch(target, return_value=None))
+        self.assertEqual(mcs_setup.main(["check", "--offline"]), 0)
+        self.assertIn("初期設定が残っ", self.output.getvalue())
+        self.assertIn("mcs setup accounts", self.output.getvalue())
+        self.assertEqual(mcs_setup.main(["check", "--offline", "--require-accounts"]), 1)
+        cfg["install_args"] = []
+        self.assertEqual(mcs_setup.main(["check", "--offline", "--require-accounts"]), 0)
+
+
+class AdministratorTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.path = store.default_path(self.home)
+        self.registry = homecare_catalog.registry(["pharmacy"])
+        self.db = store.connect(self.path, self.registry.modules)
+        self.addCleanup(self.db.close)
+        self.cfg = {**deepcopy(FRESH), "mcs_account_user_id": 77, "mcs_login_id": "synthetic",
+                    "notify_target": "off"}
+        self.calls = []
+
+    def enroll_browser(self, address, *, qr):
+        """Represent the on-device user after the real registration window takes the private link."""
+        self.assertTrue(address.startswith("https://" + HOST + ":8443/enroll#t="))
+        self.calls.append("qr" if qr else "open")
+        self.token = address.split("#t=", 1)[1]
+        cookie, staff = sessions.redeem(self.db, self.token, LOGIN, registry=self.registry,
+                                        peer=OWNER, name="合成管理者")
+        self.assertTrue(staff["admin"])
+        self.assertEqual(staff["staff_id"], 1)
+        if self.register_key:
+            policy = devices.policy(self.db, OWNER)
+            key = SimpleNamespace(digest="e" * 64, point=b"\x04" + bytes(64), count=0,
+                                  backup_eligible=True, credential_id="AQ")
+            passkeys.register(self.db, OWNER, policy, cookie, None, 1, HOST, passkeys.for_member(self.db, 1, HOST), key)
+        return True
+
+    def setup_accounts(self, *answers, register_key=True, login=LOGIN, on_present=None):
+        self.register_key = register_key
+        def run_remote(args, *, services):
+            self.calls.append("show" if args.url else "publish")
+            self.assertEqual(args.tailnet_https, not args.url)
+            if not args.url:
+                self.assertNotIn("remote_access", self.cfg)
+                self.cfg["remote_access"] = deepcopy(DIRECT)
+            return 0
+        output = io.StringIO()
+        with (redirect_stdout(output), patch("builtins.input", side_effect=answers),
+              patch.object(mcs_setup, "HOME", str(self.home)), patch.object(mcs_util, "HOME", str(self.home)),
+              patch.object(mcs_util, "load_config_checked", side_effect=lambda **kw: deepcopy(self.cfg)),
+              patch.object(remote, "command", run_remote),
+              patch.object(remote, "device_login", return_value=login),
+              patch.object(remote, "tailscale_cli", return_value="stub"),
+              patch.object(remote, "workspace_socket", return_value=self.home / "stub.sock"),
+              patch.object(remote, "_direct_ready", return_value=OWNER),
+              patch.object(remote.tailnet_https, "answers", return_value=True),
+              patch.object(remote_registration, "available", return_value=True),
+              patch.object(remote_registration, "present", on_present or self.enroll_browser),
+              patch.object(mcs_setup, "cmd_browser", side_effect=AssertionError("unexpected MCS login"))):
+            result = mcs_setup.cmd_accounts(argparse.Namespace(account_mode=None, skip_mcs=False, staff_id=None))
+        text = output.getvalue()
+        for private in (LOGIN, "合成管理者", "#t=", "トークン:", getattr(self, "token", "never-a-real-token")):
+            self.assertNotIn(private, text)
+        return result, text
+
+    def test_blank_or_missing_mcs_login_never_turns_on_the_url(self):
+        code, text = self.setup_accounts("")
+        self.assertEqual(code, 1)
+        self.assertIn("公開の証明書台帳", text)
+        del self.cfg["mcs_account_user_id"]
+        self.assertEqual(self.setup_accounts("n")[0], 1)
+        self.assertEqual(self.calls, [])
+        self.assertNotIn("remote_access", self.cfg)
+
+    def test_qr_admin_and_repeat_use_the_existing_registration(self):
+        self.assertIn("固定URL", account_setup.setup_warning(self.cfg, self.home))
+        code, text = self.setup_accounts("はい", "2", "")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.calls, ["publish", "qr"])
+        self.assertIn("ブックマーク", text)
+        self.assertIn("remote-device --help", text)
+        self.assertIsNone(account_setup.setup_warning(self.cfg, self.home))
+        self.assertEqual(self.setup_accounts("")[0], 0)
+        self.assertEqual(self.calls, ["publish", "qr", "show"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM staff_enrollments").fetchone()[0], 1)
+        self.assertEqual(self.setup_accounts("", login="other@example.invalid")[0], 1)
+        self.assertEqual(passkeys.administrator_state(self.db, "other.example-tailnet.ts.net"), "needs_passkey")
+        devices.revoke(self.db, OWNER.key)
+        self.assertIsNotNone(account_setup.setup_warning(self.cfg, self.home))
+        self.assertEqual(self.setup_accounts("", "0")[0], 1)
+
+    def test_paused_registration_and_missing_key_resume_without_another_administrator(self):
+        self.assertEqual(self.setup_accounts("y", "0")[0], 1)
+        self.assertEqual(self.calls, ["publish"])
+        self.assertIn("未登録", account_setup.setup_warning(self.cfg, self.home))
+        self.assertEqual(self.setup_accounts("", "1", "", register_key=False)[0], 1)
+        self.assertIn("パスキー", account_setup.setup_warning(self.cfg, self.home))
+        self.assertEqual(self.setup_accounts("", "3", "")[0], 1)
+        self.assertEqual(self.setup_accounts("", "2", "")[0], 0)
+        self.assertEqual(self.calls, ["publish", "show", "open", "show", "show", "qr"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM staff").fetchone()[0], 1)
+        self.db.execute("UPDATE staff_passkeys SET revoked_at=1")
+        self.assertIsNotNone(account_setup.setup_warning(self.cfg, self.home))
+
+    def test_inactive_or_ordinary_staff_are_never_promoted(self):
+        self.cfg["remote_access"] = deepcopy(DIRECT)
+        self.db.execute("INSERT INTO staff(name,active,admin,tailscale_login,version,created_at,updated_at)"
+                        " VALUES('合成職員',1,0,?,1,1,1)", (LOGIN,))
+        for active, admin in ((1, 0), (0, 1)):
+            self.db.execute("UPDATE staff SET active=?,admin=?", (active, admin))
+            self.assertEqual(self.setup_accounts("")[0], 1)
+            self.assertEqual(tuple(self.db.execute("SELECT active,admin FROM staff").fetchone()), (active, admin))
+        self.assertEqual(self.calls, ["show", "show"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM staff_enrollments").fetchone())
+
+    def test_changed_origin_during_registration_never_reports_success(self):
+        def change_host(url, *, qr):
+            done = self.enroll_browser(url, qr=qr)
+            self.cfg["remote_access"]["tailnet_host"] = "other.example-tailnet.ts.net"
+            return done
+        result, text = self.setup_accounts("はい", "2", "", on_present=change_host)
+        self.assertEqual(result, 1)
+        self.assertIn("再確認", text)
+        self.assertNotIn("ブックマーク", text)
+
+    def test_missing_database_is_not_initialized_by_a_probe(self):
+        self.cfg["remote_access"] = deepcopy(DIRECT)
+        other = self.home / "missing"
+        self.assertIn("台帳", account_setup.setup_warning(self.cfg, other))
+        self.assertFalse(other.exists())
+
+    def test_presentation_failure_never_falls_back_to_secrets_in_the_console(self):
+        present = Mock(return_value=False)
+        code, text = self.setup_accounts("y", "1", on_present=present)
+        self.assertEqual(code, 1)
+        self.assertEqual(present.call_count, 1)
+        self.assertNotIn(present.call_args.args[0], text)
+        self.assertEqual(passkeys.administrator_state(self.db, HOST), "empty")

@@ -1231,7 +1231,10 @@ INREPO="cd $(shell_quote "$REPO") &&"
 # `mcs_setup.py check` still performs the full configuration validation.
 _configured="$CONFIG_CONFIGURED"
 printf '\n============================================================\n'
-if [ "$_configured" -eq 1 ]; then
+if [ "$_configured" -eq 1 ] && [ "$WITH_TAILSCALE" -eq 1 ]; then
+    printf 'ソフトの準備が完了しました。保存済みの設定を引き継ぎました。\n'
+    printf '固定URLとテナント管理者の設定を確認・再開するには %s setup accounts を実行してください。\n' "$(shell_quote "$MCS_SHIM")"
+elif [ "$_configured" -eq 1 ]; then
     printf 'ソフトの準備が完了しました。必須の設定項目がそろっているため、初期設定の開始は不要です。\n'
 else
     printf 'ソフトの準備が完了しました。まだ利用開始前の初期設定が必要です。\n'
@@ -1242,10 +1245,13 @@ if [ "$_configured" -eq 1 ]; then
     printf '\n設定と接続の状態は次のコマンドで確認できます:\n    %s %s check\n' "$PYQ" "$SETUPQ"
     printf '設定を見直す場合:\n    %s setup\n' "$(shell_quote "$MCS_SHIM")"
 else
-printf '\n次は MCS のログイン情報と通知先を設定します。\n'
+printf '\n次は MCS のログイン情報を設定します。Slack・Discord・LINE WORKSへの通知は任意です。\n'
+if [ "$WITH_TAILSCALE" -eq 1 ]; then
+    printf '専用Chromeでのログインと、Tailscale内の固定URL・テナント管理者の初回登録へ進みます。\n'
+fi
 printf 'アカウント情報は、ご自身の端末で入力してください。\n'
 printf '準備ができていない項目は初期設定の案内に従って後で設定できます。\n'
-printf '初期設定だけでは MCS に接続できません。専用 Chrome の起動・MCS へのログイン、通知先の接続確認まで行ってください。\n'
+printf 'MCSの投稿を取り込むには、専用 Chrome の起動・MCS へのログインが必要です。\n'
 printf '手順書: docs/guides/EASY_SETUP.md\n'
 printf 'AIエージェントに導入させる場合は、リポジトリURL（https://github.com/yusuketakuma/hermes-mcs）を読み込ませ、正常動作を確認するまで同じセッションを維持してください。\n'
 printf '初期設定後の継続確認:\n    %s setup postinstall\n' "$(shell_quote "$MCS_SHIM")"
@@ -1265,13 +1271,13 @@ elif [ -t 0 ] && [ -t 1 ]; then
         "$MCS_PY" "$SETUP" init || SETUP_STATUS=$?
         if [ "$SETUP_STATUS" -ne 0 ]; then
             printf '\nソフトの準備は完了していますが、初期設定は完了していません。\n'
-            printf '入力内容や表示された問題を確認し、次のコマンドで再開してください:\n    %s setup\n' "$(shell_quote "$MCS_SHIM")"
+            printf '基本設定のやり直しは %s setup、保存済みのアカウント設定の続きは %s setup accounts です。\n' "$(shell_quote "$MCS_SHIM")" "$(shell_quote "$MCS_SHIM")"
         fi
     fi
 fi
 fi
 # Explicit installer lifecycle only; ordinary runtime startup never creates an intent.
-if [ "$SETUP_STATUS" -eq 0 ]; then
+if [ "$SETUP_STATUS" -eq 0 ] && [ "$_configured" -eq 1 ]; then
     if [ "$SKIP_SERVICES" -eq 1 ]; then
         skip "Slack専用チャンネルの自動準備は --no-services のため省略します。後で mcs setup で再開できます"
     else
@@ -1282,16 +1288,18 @@ fi
 printf '\n次にすること（上から順に）:\n'
 printf '    1. 専用ChromeでMCSへログイン（初期設定の最後に済ませた場合は不要）: %s setup browser\n' "$(shell_quote "$MCS_SHIM")"
 printf '    2. 10分ほど待って状態を確認: %s doctor\n' "$(shell_quote "$MCS_SHIM")"
-printf '    3. 通知先の画面で、通知が届いたことを確認\n'
+if [ "$WITH_TAILSCALE" -eq 1 ]; then
+    printf '    3. 固定URLを確認してブックマーク: %s setup remote --url\n' "$(shell_quote "$MCS_SHIM")"
+fi
+printf '    外部チャットへの通知を選んだ場合だけ、指定した通知先で受信を確認してください。\n'
 if [ "$SKIP_SERVICES" -eq 1 ]; then
     printf '\n自動実行の登録を省略したため、初期設定後に次を実行してください。\n'
     printf '    %s %s services\n' "$PYQ" "$SETUPQ"
 fi
 if [ "$WITH_TAILSCALE" -eq 1 ]; then
-    printf '\nMac mini 以外の端末（スマホなど）から使う準備（詳しい説明: docs/guides/LOCAL_CHAT.md）:\n'
-    printf '    1. Tailscale アプリを開き、事業所の Tailscale アカウントでサインイン\n'
-    printf '    2. tailnet への公開と常駐サーバーを設定: %s setup remote\n' "$(shell_quote "$MCS_SHIM")"
-    printf '    3. スマホにも Tailscale を入れて同じアカウントでサインインし、表示された https://…ts.net/ を開く\n'
+    printf '\n固定URLと職員認証の設定が残っている場合（docs/guides/LOCAL_CHAT.md）\n'
+    printf '    このMacでTailscaleにサインインし、%s setup accounts を実行します。\n' "$(shell_quote "$MCS_SHIM")"
+    printf '    管理者本人の端末で氏名とパスキーを登録します。共用PCは後から管理者が承認します。\n'
 fi
 if [ "$RUNTIME_MODE" = standalone ]; then
     printf '\n動作状況の確認: %s %s -m mcs_standalone status\n' "$INREPO" "$PYQ"
