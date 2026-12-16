@@ -784,7 +784,7 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
     monkeypatch.setattr(extract_llm_provider, "_probe_format", worker._probe_format)
     monkeypatch.setattr(extract_llm_runner, "_probe_format", worker._probe_format)
 
-    body = ("完全合成の第1区間の記録です。\n" * 240) + ("完全合成の第2区間の記録です。\n" * 240)
+    body = ("完全合成の第1区間の記録です。\n" * 187) + ("完全合成の第2区間の記録です。\n" * 120)
     assert len(worker.plan_chunks(body, worker._CHUNK_SIZE)) == 2
     ledger.save_messages([_message(1, body, project_id=1)])
     h = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
