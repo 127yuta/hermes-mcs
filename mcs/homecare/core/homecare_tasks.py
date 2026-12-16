@@ -302,7 +302,9 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     prefix = f"【{row['patient_name']}】" if row["patient_name"] else ""
     due_note = f"期限: {due_date}{' ' + due_time if due_time else ''} / " if due_date else ""
     severity = "urgent" if priority == "urgent" else ("important" if priority == "high" else "normal")
+    assigned_recipients = set()
     if assignee is not None and assignee != actor:
+        assigned_recipients.add(assignee)
         notifications.emit_tx(
             db,
             recipients=[assignee],
@@ -322,6 +324,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     elif assignee is None and priority in ("urgent", "high"):
         others = [sid for sid in notifications.active_staff_ids(db) if sid != actor]
         if others:
+            assigned_recipients.update(others)
             notifications.emit_tx(
                 db,
                 recipients=others,
@@ -336,6 +339,28 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 mcs_message_id=mcs_message_id,
                 actor_staff_id=actor,
                 dedupe_key=f"task_unassigned:{task_id}:v1",
+                created_at=now,
+            )
+    if detail:
+        detail_mentions = [
+            sid for sid in notifications.resolve_text_mentions(db, detail, now=now)
+            if sid != actor and sid not in assigned_recipients
+        ]
+        if detail_mentions:
+            notifications.emit_tx(
+                db,
+                recipients=detail_mentions,
+                category="mention",
+                severity="urgent" if priority == "urgent" else "important",
+                title=f"タスクでメンション: {prefix}{title}",
+                summary=f"{row['creator_name']}: {detail}",
+                entity_type="tenant_task",
+                entity_id=task_id,
+                patient_id=patient_id,
+                project_id=project_id,
+                mcs_message_id=mcs_message_id,
+                actor_staff_id=actor,
+                dedupe_key=f"task_detail:{task_id}:v1:mention",
                 created_at=now,
             )
     return _hydrate(
@@ -456,6 +481,33 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
             created_at=now,
         )
 
+    added_mentions_set = set()
+    if detail and detail != (before["detail"] or ""):
+        old_mentions = set(notifications.resolve_text_mentions(db, before["detail"] or "", now=now))
+        added_mentions = [
+            sid for sid in notifications.resolve_text_mentions(db, detail, now=now)
+            if sid != actor and sid not in old_mentions
+            and not (sid == assignee and assignee != before["assignee_staff_id"])
+        ]
+        if added_mentions:
+            added_mentions_set.update(added_mentions)
+            notifications.emit_tx(
+                db,
+                recipients=added_mentions,
+                category="mention",
+                severity="urgent" if priority == "urgent" else "important",
+                title=f"タスクでメンション: {prefix}{title}",
+                summary=f"{actor_name}: {detail}",
+                entity_type="tenant_task",
+                entity_id=task_id,
+                patient_id=row["patient_id"],
+                project_id=row["project_id"],
+                mcs_message_id=row["mcs_message_id"],
+                actor_staff_id=actor,
+                dedupe_key=f"task_detail:{task_id}:v{next_version}:mention",
+                created_at=now,
+            )
+
     if status == "done" and before["status"] != "done" and row["created_by"] != actor:
         note_part = f" / メモ: {completion_note}" if completion_note else ""
         notifications.emit_tx(
@@ -478,7 +530,7 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
           or due_date != before["due_date"] or due_time != before["due_time"]):
         stakeholders = [
             sid for sid in (assignee, row["created_by"])
-            if sid is not None and sid != actor
+            if sid is not None and sid != actor and sid not in added_mentions_set
             and not (sid == assignee and assignee != before["assignee_staff_id"])
         ]
         if stakeholders:
@@ -736,8 +788,8 @@ def listing(
             anchor = db.execute(
                 f"SELECT t.task_id, ({rank_expr}) AS sort_rank, "
                 f"COALESCE(t.due_date, '9999-12-31') AS sort_due, t.updated_at "
-                f"FROM tenant_tasks t WHERE t.task_id=?",
-                (today, today, btid),
+                f"FROM tenant_tasks t WHERE t.task_id=? AND {scope_sql}",
+                (today, today, btid, *scope_args),
             ).fetchone()
             if anchor is not None:
                 cursor_tuple = (

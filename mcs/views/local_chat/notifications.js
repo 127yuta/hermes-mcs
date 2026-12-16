@@ -39,6 +39,7 @@ const notifState = {
   actor: null,
   initialized: false,
   latestId: 0,
+  listLatestId: 0,
   pollEtag: "",
   unreadTotal: 0,
   unreadUrgent: 0,
@@ -594,6 +595,7 @@ function applyPollSummary(actor, data) {
   notifState.actor = actor;
   notifState.initialized = true;
   notifState.latestId = Number(data.latest_id || 0);
+  notifState.listLatestId = Math.max(notifState.listLatestId, notifState.latestId);
   notifState.unreadTotal = Number(data.unread_total || 0);
   notifState.unreadUrgent = Number(data.unread_urgent || 0);
   notifState.snoozedTotal = Number(data.snoozed_total || 0);
@@ -717,6 +719,7 @@ function startNotificationCenter() {
     notifState.actor = null;
     notifState.initialized = false;
     notifState.latestId = 0;
+    notifState.listLatestId = 0;
     notifState.pollEtag = "";
     notifState.consecutiveErrors = 0;
     notifState.unreadTotal = 0;
@@ -733,6 +736,7 @@ function startNotificationCenter() {
     notifState.actor = hc.actor;
     notifState.initialized = false;
     notifState.latestId = 0;
+    notifState.listLatestId = 0;
     notifState.pollEtag = "";
     notifState.consecutiveErrors = 0;
     notifState.lastSyncedAt = 0;
@@ -797,7 +801,8 @@ async function markNotificationRead(notificationId) {
 async function markAllNotificationsRead(category = "") {
   const payload = {};
   if (category) payload.category = category;
-  if (notifState.latestId > 0) payload.up_to_id = notifState.latestId;
+  const upTo = Math.max(notifState.latestId, notifState.listLatestId || 0);
+  if (upTo > 0) payload.up_to_id = upTo;
   await hcPost("notification.read-all", payload, {quiet: true});
   notifState.pollEtag = "";
   broadcastNotifSync();
@@ -1164,9 +1169,16 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     if (!notifState.open || req !== notifState.drawerRequest) return;
     progressBar?.remove();
     const fetched = data.items || [];
+    const newlyAdded = [];
     if (append) {
       const seen = new Set(notifState.items.map(i => i.notification_id));
-      for (const item of fetched) if (!seen.has(item.notification_id)) notifState.items.push(item);
+      for (const item of fetched) {
+        if (!seen.has(item.notification_id)) {
+          seen.add(item.notification_id);
+          notifState.items.push(item);
+          newlyAdded.push(item);
+        }
+      }
     } else {
       notifState.items = fetched;
     }
@@ -1175,7 +1187,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
     notifState.unreadUrgent = Number(data.unread_urgent || 0);
     notifState.snoozedTotal = Number(data.snoozed_total || 0);
     notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-    notifState.latestId = Math.max(notifState.latestId, Number(data.latest_id || 0));
+    notifState.listLatestId = Math.max(notifState.listLatestId || 0, Number(data.latest_id || 0));
     notifState.pollEtag = "";
     updateBellBadge();
     syncDrawerHeaderChips();
@@ -1193,7 +1205,7 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
       }
     };
     const leavesFilter = notifState.drawerFilter === "unread" || notifState.drawerFilter === "snoozed";
-    const cards = notifState.items.map(item => buildNotificationCard(item, {
+    const makeDrawerCard = item => buildNotificationCard(item, {
       compact: true,
       onRemovedFromFilter: leavesFilter ? handleRemovedFromFilter : null,
       onChanged: info => {
@@ -1208,17 +1220,26 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
         }
         loadNotifDrawer();
       },
-    }));
+    });
+    let nextBtn = null;
     if (notifState.nextBefore) {
-      const nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
+      nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
         type: "button",
         onclick: () => {
           setButtonBusy(nextBtn, true, "読み込み中…");
           loadNotifDrawer({append: true, moreBtn: nextBtn});
         },
       });
-      cards.push(nextBtn);
     }
+    if (append && list.querySelector(".notif-item")) {
+      const newCards = newlyAdded.map(makeDrawerCard);
+      if (moreBtn && moreBtn.parentNode === list) moreBtn.remove();
+      else list.querySelector(".load-more")?.remove();
+      list.append(...newCards, ...(nextBtn ? [nextBtn] : []));
+      return;
+    }
+    const cards = notifState.items.map(makeDrawerCard);
+    if (nextBtn) cards.push(nextBtn);
     list.replaceChildren(...cards);
   } catch {
     progressBar?.remove();

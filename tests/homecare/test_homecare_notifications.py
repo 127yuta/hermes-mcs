@@ -705,12 +705,18 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     root_msg = homecare_messages.create(
         db, {"channel": "general", "title": "親スレッド", "body": "全体への情報共有です"}, actor=s1)
     assert homecare_messages.listing(db, actor=s3, only_mentions=True)["items"] == []
-    homecare_messages.create(
+    rep_msg = homecare_messages.create(
         db, {"parent_id": root_msg["message_id"], "body": "@合成職員C 確認をお願いします"}, actor=s2)
     mentioned_threads = homecare_messages.listing(db, actor=s3, only_mentions=True)["items"]
     assert [m["message_id"] for m in mentioned_threads] == [root_msg["message_id"]]
     assert mentioned_threads[0]["mentioned_me"] is True
     assert homecare_messages.detail(db, root_msg["message_id"], actor=s3)["mentioned_me"] is True
+
+    # Editing the reply to remove @合成職員C clears it from only_mentions and detail().mentioned_me
+    homecare_messages.update(
+        db, rep_msg["message_id"], {"body": "確認済みです", "version": rep_msg["version"]}, actor=s2)
+    assert homecare_messages.listing(db, actor=s3, only_mentions=True)["items"] == []
+    assert homecare_messages.detail(db, root_msg["message_id"], actor=s3)["mentioned_me"] is False
 
     # 2. Keyset pagination on homecare_tasks.listing traverses mixed sort ranks without duplicates or drops
     today_str = "2026-12-16"
@@ -744,6 +750,42 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     assert set(paged_ids) == set(created_task_ids)
     with pytest.raises(ValueError, match="bad_request"):
         homecare_tasks.listing(db, actor=s2, before="0:2026-12-16:nan:1", today=today_str)
+
+    # Numeric `before` pointing to an out-of-scope task must NOT leak out-of-scope sort_rank into scoped paging
+    in_scope_urgent = homecare_tasks.create(
+        db, {"title": "範囲内101の緊急タスク", "priority": "urgent", "project_id": 101, "assignee_staff_id": s2},
+        actor=s1,
+    )
+    out_of_scope_done = homecare_tasks.create(
+        db, {"title": "範囲外202の完了タスク", "priority": "low", "project_id": 202, "assignee_staff_id": s2},
+        actor=s1,
+    )
+    homecare_tasks.update(
+        db, out_of_scope_done["task_id"], {"status": "done", "version": out_of_scope_done["version"]}, actor=s1)
+    scoped_page = homecare_tasks.listing(
+        db, actor=s2, view="all", status="all", before=out_of_scope_done["task_id"],
+        today=today_str, allowed_projects=frozenset({101}),
+    )
+    assert in_scope_urgent["task_id"] in [t["task_id"] for t in scoped_page["items"]]
+
+    # Mentions in task `detail` on create and update notify the mentioned colleague without duplicating assignee alerts
+    s3_before_ids = {n["notification_id"] for n in homecare_notifications.listing(db, actor=s3)["items"]}
+    detail_task = homecare_tasks.create(
+        db,
+        {
+            "title": "詳細メンション付きタスク",
+            "detail": "@合成職員C @合成職員B 書類の確認をお願いします",
+            "assignee_staff_id": s2,
+        },
+        actor=s1,
+    )
+    s3_new = [
+        n for n in homecare_notifications.listing(db, actor=s3)["items"]
+        if n["notification_id"] not in s3_before_ids
+    ]
+    assert len(s3_new) == 1
+    assert s3_new[0]["category"] == "mention"
+    assert s3_new[0]["entity_id"] == detail_task["task_id"]
 
     # 3. Multi-page local_chat_homecare.sync_notifications does not stall on historical posts in an untracked room
     ledger_path = tmp_path / "mcs_sync_ledger.db"

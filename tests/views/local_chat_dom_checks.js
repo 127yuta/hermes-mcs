@@ -5462,6 +5462,11 @@ async function checkTenantCollabAndNotifications() {
     await run('setScreen("collab", {section: "tasks"})');
     await new Promise(r => setImmediate(r));
     await new Promise(r => setImmediate(r));
+    const page1Card = panelView.querySelector(".collab-task-card");
+    const page1Details = page1Card.querySelector("details");
+    if (page1Details) page1Details.open = true;
+    const page1MemoBox = page1Card.querySelector(".collab-reply-form").querySelector("textarea");
+    page1MemoBox.value = "訪問先に再確認する";
     const moreTasksBtn = findBtn(panelView, "残りのタスクをさらに表示");
     assert.ok(moreTasksBtn, "task list renders load-more button when next_before is returned");
     await moreTasksBtn.onclick();
@@ -5469,6 +5474,9 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(taskListCursorSeen, "4:9999-12-31:1800000000.0:888");
     assert.match(content(panelView), /自分担当の進行中合成タスク/);
     assert.match(content(panelView), /2ページ目の追加合成タスク/);
+    assert.equal(panelView.querySelector(".collab-task-card"), page1Card, "existing page-1 task card node is preserved on append");
+    if (page1Details) assert.equal(page1Details.open, true, "existing task card open state is preserved on append");
+    assert.equal(page1Card.querySelector(".collab-reply-form").querySelector("textarea").value, "訪問先に再確認する", "unsent progress memo is preserved on append");
     assert.equal(findBtn(panelView, "残りのタスクをさらに表示"), undefined);
 
     const prevBC = sandbox.BroadcastChannel;
@@ -5482,11 +5490,44 @@ async function checkTenantCollabAndNotifications() {
       const loadsBeforeBroadcast = taskListLoads;
       run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, hasNewAlerts: false, summary: {latest_id: 11, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
       await new Promise(r => setImmediate(r));
+      assert.equal(taskListLoads, loadsBeforeBroadcast, "background cross-tab refresh defers while unsent memo draft is non-empty");
+      page1MemoBox.value = "";
+      run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, hasNewAlerts: false, summary: {latest_id: 12, unread_total: 2, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
+      await new Promise(r => setImmediate(r));
       assert.equal(taskListLoads, loadsBeforeBroadcast + 1, "visible collab tab refreshes automatically when sibling tab advances latest_id");
     } finally {
       sandbox.BroadcastChannel = prevBC;
       run("notifState.channel = null;");
     }
+
+    // Refreshing a filtered notifications tab must NOT advance the poll delivery cursor (`notifState.latestId`),
+    // so an unread alert excluded from that filter is still delivered on the next poll.
+    let pollAfterIdSeen = null;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/notifications") {
+        return {
+          items: [], next_before: null,
+          unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0, latest_id: 55,
+        };
+      }
+      if (kind === "hc/notifications.poll") {
+        pollAfterIdSeen = Number(params.after_id);
+        return {
+          latest_id: 55, unread_total: 1, unread_urgent: 1, snoozed_total: 0, bookmarked_total: 0,
+          new_items: [{notification_id: 55, category: "mention", severity: "urgent", title: "未配信だった緊急メンション"}],
+        };
+      }
+      return {items: []};
+    };
+    run("notifState.initialized = true; notifState.latestId = 10; notifState.listLatestId = 10; collabState.notifCategory = 'task_assigned';");
+    await run('setScreen("collab", {section: "notifications"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(run("notifState.latestId"), 10, "filtered notification list refresh preserves poll delivery cursor");
+    assert.equal(run("notifState.listLatestId"), 55, "listLatestId tracks list snapshot separately for bulk read-all");
+    await run("pollNotifications({force: true})");
+    assert.equal(pollAfterIdSeen, 10, "next poll still requests from the last delivered poll cursor");
+    assert.equal(run("notifState.latestId"), 55);
 
     // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
     await run('setScreen("collab", {section: "messages"})');

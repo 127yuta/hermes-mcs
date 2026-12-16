@@ -508,12 +508,15 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
         new_parsed_list = [sid for sid in new_parsed_list if sid in allowed_participants]
     new_parsed = set(new_parsed_list)
 
-    removed_mentions = set()
+    desired = explicit_kept | new_parsed
+    removed_direct = set()
+    stale_body_mentions = set()
     if before["channel"] == "direct" and before["parent_id"] is None:
-        desired = explicit_kept | new_parsed
         if not [sid for sid in desired if sid != actor]:
             raise records.InvalidFields(["mentions"])
-        removed_mentions = existing_mentions - desired
+        removed_direct = existing_mentions - desired
+    else:
+        stale_body_mentions = existing_mentions - desired
 
     db.execute(
         "UPDATE tenant_messages SET title=?, body=?, priority=?, needs_resolution=?, "
@@ -527,8 +530,8 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
          "title_changed": title != before["title"], "body_changed": body != before["body"]},
     )
 
-    if removed_mentions:
-        for sid in removed_mentions:
+    if removed_direct:
+        for sid in removed_direct:
             db.execute(
                 "DELETE FROM tenant_message_mentions WHERE staff_id=? AND message_id IN ("
                 "SELECT message_id FROM tenant_messages WHERE message_id=? OR parent_id=?)",
@@ -539,8 +542,15 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
                 "WHERE recipient_staff_id=? AND entity_type='tenant_message' AND entity_id=?",
                 (now, sid, message_id),
             )
+    elif stale_body_mentions:
+        for sid in stale_body_mentions:
+            db.execute(
+                "DELETE FROM tenant_message_mentions WHERE message_id=? AND explicit=0 AND staff_id=?",
+                (message_id, sid),
+            )
 
-    newly_parsed = [sid for sid in new_parsed_list if sid not in (existing_mentions - removed_mentions)]
+    kept_mentions = existing_mentions - removed_direct - stale_body_mentions
+    newly_parsed = [sid for sid in new_parsed_list if sid not in kept_mentions]
     for sid in newly_parsed:
         db.execute("INSERT OR IGNORE INTO tenant_message_mentions(message_id, staff_id, explicit) VALUES(?,?,0)",
                    (message_id, sid))
@@ -874,9 +884,12 @@ def listing(
             if type(before) is bool or bid <= 0:
                 raise ValueError("bad_request")
             anchor = db.execute(
-                "SELECT message_id, pinned, (needs_resolution=1 AND resolved_at IS NULL) AS unres, updated_at "
-                "FROM tenant_messages WHERE message_id=?",
-                (bid,),
+                f"SELECT m.message_id, m.pinned, (m.needs_resolution=1 AND m.resolved_at IS NULL) AS unres, m.updated_at "
+                f"FROM tenant_messages m "
+                f"WHERE m.message_id=? AND m.archived_at IS NULL AND m.parent_id IS NULL AND {scope_sql} "
+                f"AND (m.channel != 'direct' OR m.author_staff_id=? "
+                f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))",
+                (bid, *scope_args, actor, actor),
             ).fetchone()
             if anchor is not None:
                 cursor_tuple = (

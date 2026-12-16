@@ -461,15 +461,22 @@ function mountNotificationsTab(container) {
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
       notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-      notifState.latestId = Math.max(notifState.latestId, Number(data.latest_id || 0));
+      notifState.listLatestId = Math.max(notifState.listLatestId || 0, Number(data.latest_id || 0));
       notifState.pollEtag = "";
       updateBellBadge();
       syncToolbarState();
 
       const fetched = data.items || [];
+      const newlyAdded = [];
       if (append) {
         const seen = new Set(collabState.notifItems.map(i => i.notification_id));
-        for (const item of fetched) if (!seen.has(item.notification_id)) collabState.notifItems.push(item);
+        for (const item of fetched) {
+          if (!seen.has(item.notification_id)) {
+            seen.add(item.notification_id);
+            collabState.notifItems.push(item);
+            newlyAdded.push(item);
+          }
+        }
       } else {
         collabState.notifItems = fetched;
       }
@@ -511,7 +518,7 @@ function mountNotificationsTab(container) {
           listBox.replaceChildren(el("p", emptyMessage(), "empty"));
         }
       };
-      const nodes = collabState.notifItems.map(item => buildNotificationCard(item, {
+      const makeNotifNode = item => buildNotificationCard(item, {
         onRemovedFromFilter: leavesFilter ? handleRemoved : null,
         onChanged: info => {
           if (info?.removed) {
@@ -524,17 +531,26 @@ function mountNotificationsTab(container) {
           }
           loadList();
         },
-      }));
+      });
+      let nextBtn = null;
       if (collabState.notifNextBefore) {
-        const nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
+        nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
           type: "button",
           onclick: () => {
             setButtonBusy(nextBtn, true, "読み込み中…");
             loadList({append: true, moreBtn: nextBtn});
           },
         });
-        nodes.push(nextBtn);
       }
+      if (append && listBox.querySelector(".notif-item")) {
+        const newNodes = newlyAdded.map(makeNotifNode);
+        if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
+        else listBox.querySelector(".load-more")?.remove();
+        listBox.append(...newNodes, ...(nextBtn ? [nextBtn] : []));
+        return;
+      }
+      const nodes = collabState.notifItems.map(makeNotifNode);
+      if (nextBtn) nodes.push(nextBtn);
       listBox.replaceChildren(...nodes);
     } catch (err) {
       progressBar?.remove();
@@ -1287,9 +1303,16 @@ function mountMessagesTab(container) {
 
       collabState.activeStaffCount = Number(data.active_staff_count || 0);
       const fetched = data.items || [];
+      const newlyAdded = [];
       if (append) {
         const seen = new Set(collabState.msgItems.map(m => m.message_id));
-        for (const m of fetched) if (!seen.has(m.message_id)) collabState.msgItems.push(m);
+        for (const m of fetched) {
+          if (!seen.has(m.message_id)) {
+            seen.add(m.message_id);
+            collabState.msgItems.push(m);
+            newlyAdded.push(m);
+          }
+        }
       } else {
         collabState.msgItems = fetched;
       }
@@ -1346,22 +1369,30 @@ function mountMessagesTab(container) {
         listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
         return;
       }
-      const cards = collabState.msgItems.map((msg, i) => {
-        const c = buildMessageCard(msg, collabState.activeStaffCount, cardHandlers);
-        if (highlightFirst && i === 0) c.classList.add("is-entering");
-        return c;
-      });
-      if (missingFocusNotice) cards.unshift(missingFocusNotice);
+      let nextBtn = null;
       if (collabState.msgNextBefore) {
-        const nextBtn = el("button", null, "load-more", el("span", "過去の連絡をさらに表示"), {
+        nextBtn = el("button", null, "load-more", el("span", "過去の連絡をさらに表示"), {
           type: "button",
           onclick: () => {
             setButtonBusy(nextBtn, true, "読み込み中…");
             loadList({append: true, moreBtn: nextBtn});
           },
         });
-        cards.push(nextBtn);
       }
+      if (append && listBox.querySelector(".collab-msg-card")) {
+        const newCards = newlyAdded.map(msg => buildMessageCard(msg, collabState.activeStaffCount, cardHandlers));
+        if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
+        else listBox.querySelector(".load-more")?.remove();
+        listBox.append(...newCards, ...(nextBtn ? [nextBtn] : []));
+        return;
+      }
+      const cards = collabState.msgItems.map((msg, i) => {
+        const c = buildMessageCard(msg, collabState.activeStaffCount, cardHandlers);
+        if (highlightFirst && i === 0) c.classList.add("is-entering");
+        return c;
+      });
+      if (missingFocusNotice) cards.unshift(missingFocusNotice);
+      if (nextBtn) cards.push(nextBtn);
       listBox.replaceChildren(...cards);
       if (!append) listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
     } catch (err) {
@@ -1883,9 +1914,16 @@ function mountTasksTab(container) {
       progressBar?.remove();
       renderCounts(data.counts || {});
       const fetched = data.items || [];
+      const newlyAdded = [];
       if (append) {
         const seen = new Set(collabState.taskItems.map(t => t.task_id));
-        for (const t of fetched) if (!seen.has(t.task_id)) collabState.taskItems.push(t);
+        for (const t of fetched) {
+          if (!seen.has(t.task_id)) {
+            seen.add(t.task_id);
+            collabState.taskItems.push(t);
+            newlyAdded.push(t);
+          }
+        }
       } else {
         collabState.taskItems = fetched;
       }
@@ -1943,22 +1981,30 @@ function mountTasksTab(container) {
         listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
         return;
       }
-      const cards = items.map((task, idx) => {
-        const c = buildTaskCard(task, taskHandlers);
-        if (highlightFirst && idx === 0) c.classList.add("is-entering");
-        return c;
-      });
-      if (missingFocusNotice) cards.unshift(missingFocusNotice);
+      let nextBtn = null;
       if (collabState.taskNextBefore) {
-        const nextBtn = el("button", null, "load-more", el("span", "残りのタスクをさらに表示"), {
+        nextBtn = el("button", null, "load-more", el("span", "残りのタスクをさらに表示"), {
           type: "button",
           onclick: () => {
             setButtonBusy(nextBtn, true, "読み込み中…");
             loadList({append: true, moreBtn: nextBtn});
           },
         });
-        cards.push(nextBtn);
       }
+      if (append && listBox.querySelector(".collab-task-card")) {
+        const newCards = newlyAdded.map(task => buildTaskCard(task, taskHandlers));
+        if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
+        else listBox.querySelector(".load-more")?.remove();
+        listBox.append(...newCards, ...(nextBtn ? [nextBtn] : []));
+        return;
+      }
+      const cards = items.map((task, idx) => {
+        const c = buildTaskCard(task, taskHandlers);
+        if (highlightFirst && idx === 0) c.classList.add("is-entering");
+        return c;
+      });
+      if (missingFocusNotice) cards.unshift(missingFocusNotice);
+      if (nextBtn) cards.push(nextBtn);
       listBox.replaceChildren(...cards);
       if (!append) listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
     } catch (err) {
