@@ -1687,12 +1687,53 @@ async function showLinkReview() {
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
+function unlinkedPatientsCard() {
+  const body = el("div");
+  const box = card("MCSへの参加を確かめる患者", [body]);
+  body.append(el("p", "読込中…", "empty"));
+  const addRows = (rows, sectionTitle, emptyText, rowFor) => {
+    const section = el("section", null, "hc-participation-section");
+    section.append(el("h3", sectionTitle));
+    if (!rows.length) {
+      section.append(el("p", emptyText, "empty"));
+      return section;
+    }
+    const list = el("div", null, "hc-card-list");
+    for (const patient of rows.slice(0, 10)) list.append(rowFor(patient));
+    section.append(list);
+    if (rows.length > 10) section.append(el("p", `ほか ${rows.length - 10} 件は患者一覧で確認してください。`, "hc-quiet"));
+    return section;
+  };
+  api("hc/participation", {}).then(data => {
+    body.replaceChildren();
+    body.append(addRows(scopedRows(data.unlinked || [], "patient"), "MCS 未参加", "MCS と対応付いていない患者はいません。", patient => {
+      const visit = patient.next_visit;
+      return itemRow({...patient, patient_name: patient.name}, {
+        badges: [chip("MCS なし", "warn")],
+        reason: "MCS のグループとの紐づけがありません",
+        meta: [patient.kana || "", visit ? `次の訪問 ${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}` : ""].filter(Boolean).join(" · "),
+        onOpen: () => openPatient(patient.patient_id)
+      });
+    }));
+    body.append(addRows(scopedRows(data.narrow || [], "patient"), "投稿が偏っている", "投稿が1職種だけの患者はいません。", patient => itemRow({...patient, patient_name: patient.name}, {
+      badges: [chip("要確認", "warn")],
+      reason: `直近${data.window_days || 30}日の投稿の記録は${patient.profession}のみです`,
+      meta: `${patient.kana || ""}${patient.kana ? " · " : ""}${patient.posts}件`,
+      onOpen: () => openPatient(patient.patient_id)
+    })));
+    const counts = data.unmeasured || {};
+    const parts = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"], [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
+      .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
+    if (parts.length) body.append(el("p", `判定できない患者: ${parts.join("・")}。投稿が偏っているとは表示しません。`, "hc-quiet"));
+  }).catch(() => body.replaceChildren(el("p", "MCSへの参加状況を読み込めませんでした。", "state-note")));
+  return box;
+}
 function showDirectory() {
   const host = el("section", null, "directory");
   host.setAttribute("aria-label", "患者一覧");
   $("directory-actions").replaceChildren(...directoryActions());
   shell.heading(hc.patientView === "unified" ? "患者" : "患者台帳", "氏名とIDを確かめて選択してください");
-  hcMain(host);
+  hcMain(unlinkedPatientsCard(), host);
   shell.placePatients(host);
 }
 // Only the mark the reader selected may open a post. Some marks represent a
