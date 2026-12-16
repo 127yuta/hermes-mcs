@@ -2103,13 +2103,15 @@ function sameResident(session) {
     session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled;
 }
 let checkingSession = null;
-async function checkResidentSession() {
+async function checkResidentSession({fresh = false} = {}) {
   if (!hc.resident || !hc.user || closingSession) return false;
-  if (checkingSession) return checkingSession;
-  checkingSession = (async () => {
+  // A sign-out or registration can happen after an earlier check left this tab.
+  // Share ordinary reads, but only the latest check can update or close this screen.
+  if (checkingSession && !fresh) return checkingSession;
+  const current = (async () => {
     try {
       const session = await api("session");
-      if (closingSession) return false;
+      if (closingSession || checkingSession !== current) return false;
       if (session.authenticated === false) {closeResidentScreen(); return false;}
       if (session.resident !== true || !Number.isSafeInteger(session.user?.staff_id) || !session.login ||
           typeof session.csrf !== "string" || !session.csrf ||
@@ -2122,17 +2124,21 @@ async function checkResidentSession() {
       return true;
     } catch {return false;} // A temporary failure cannot establish that a session ended.
   })();
-  try {return await checkingSession;} finally {checkingSession = null;}
+  checkingSession = current;
+  try {return await current;} finally {
+    if (checkingSession === current) checkingSession = null;
+  }
 }
 function watchResidentSession() {
   // A message from another tab is only a hint. Verify the cookie with the server.
+  const recheck = () => checkResidentSession({fresh: true});
   if (globalThis.BroadcastChannel) {
     try {
       sessionChannel = new BroadcastChannel("mcs-resident");
-      sessionChannel.onmessage = checkResidentSession;
+      sessionChannel.onmessage = recheck;
     } catch { /* The regular server check also works without cross-tab messaging. */ }
   }
-  window.addEventListener("pageshow", event => {if (event.persisted) checkResidentSession();});
+  window.addEventListener("pageshow", event => {if (event.persisted) recheck();});
 }
 // The outcome belongs next to the decision, including when the page header is out of view.
 // Only an explicit “サインアウト” submits a write. A lost response offers a session check first.
@@ -2155,7 +2161,7 @@ async function signOut(event) {
     button.disabled = true;
     try {
       if (step === "check") {
-        if (await checkResidentSession()) step = "retry";
+        if (await checkResidentSession({fresh: true})) step = "retry";
         continue;
       }
       await hcPost("session.signout", {}, {quiet: true, verify: data => data.revoked === true});

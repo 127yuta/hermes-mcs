@@ -2182,7 +2182,7 @@ async function checkWriteDestinations() {
 
 async function checkResidentRenewal() {
   const run = code => vm.runInContext(code, sandbox);
-  const {fetch, history, location, window} = sandbox, {title, documentElement} = document;
+  const {fetch, history, location, window, BroadcastChannel} = sandbox, {title, documentElement} = document;
   residentSession();
   const member = run("hc"), before = {...member};
   const profile = {resident: true, login: "staff@example.invalid", user: member.user,
@@ -2216,6 +2216,37 @@ async function checkResidentRenewal() {
     assert.equal(requests.length, 5);
     assert.equal(requests.filter(([url]) => url === "api/session?").length, 1);
     assert.equal(requests.filter(([, method, token]) => method === "GET" && token === "replacement").length, 2);
+    // Another tab's message and a restored page must use the cookie after that event.
+    const pending = [], previous = sandbox.fetch;
+    let show;
+    sandbox.fetch = path => {
+      assert.equal(path, "api/session?");
+      return new Promise(resolve => pending.push(value => resolve(reply(200, value))));
+    };
+    sandbox.window.addEventListener = (event, fn) => {if (event === "pageshow") show = fn;};
+    sandbox.BroadcastChannel = class {};
+    run("watchResidentSession()");
+    const old = run("checkResidentSession()");
+    const recent = run('sessionChannel.onmessage({data: "registered"})');
+    assert.equal(pending.length, 2);
+    pending[1]({...profile, csrf: "current"});
+    assert.equal(await recent, true, "a hint alone never ends a valid session");
+    pending[0]({authenticated: false});
+    assert.equal(await old, false);
+    assert.equal(member.csrf, "current");
+    assert.equal(document.documentElement.hidden, false);
+    const earlier = run("checkResidentSession()");
+    show({persisted: false});
+    assert.equal(pending.length, 3);
+    show({persisted: true});
+    pending[2](profile);
+    assert.equal(await earlier, false);
+    const latest = run("checkResidentSession()");
+    assert.equal(pending.length, 4, "the old check must not clear the one after restore");
+    pending[3]({...profile, csrf: "restored"});
+    assert.equal(await latest, true);
+    assert.equal(member.csrf, "restored");
+    sandbox.fetch = previous;
     member.csrf = "still-old";
     info = {resident: true, user: profile.user, csrf: "incomplete"};
     assert.equal(await run("checkResidentSession()"), false);
@@ -2233,9 +2264,9 @@ async function checkResidentRenewal() {
       assert.equal(member.csrf, "still-old");
     }
   } finally {
-    Object.assign(sandbox, {fetch, history, location, window});
+    Object.assign(sandbox, {fetch, history, location, window, BroadcastChannel});
     Object.assign(document, {title, documentElement});
-    run("closingSession = false");
+    run("closingSession = false; sessionChannel = null");
     for (const key of Object.keys(member)) if (!(key in before)) delete member[key];
     Object.assign(member, before);
   }
