@@ -3577,13 +3577,32 @@ async function checkModulePatientTab() {
   sandbox.api = async kind => kind === "hc/patient"
     ? {patient: {patient_id: 1, name: "合成 花子", status: "active"}, mcs: {project_id: null}, team: []}
     : {items: []};
-  await run('showHcPatient(1, "modulex")'); await settle();
+  const patientApi = sandbox.api;
   const actions = document.getElementById("heading-actions");
+  sandbox.api = async () => {throw Error("非表示の内部情報");};
+  await run('showHcPatient(1, "modulex")');
+  assert.doesNotMatch(content(main), /非表示の内部情報|合成 花子/);
+  const retry = main.querySelector(".read-problem").querySelector("button");
+  assert.equal(retry.textContent, "もう一度読み込む");
+  sandbox.api = async (kind, values) => {
+    if (kind === "hc/patient") assert.equal(values.patient, 1);
+    return patientApi(kind);
+  };
+  await retry.onclick(); await settle();
   assert.ok(actions && content(actions).includes("職種の記録"), "an enabled module can add a patient tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
   const mode = run("hc.mode");
   run('hc.mode = "modulex"');
+  sandbox.api = async () => ({patient: {patient_id: 2, name: "別の合成患者", status: "active"}});
+  await run("showHcPatient(1)");
+  assert.doesNotMatch(content(main), /別の合成患者|合成 花子/);
+  assert.equal(run("hc.patientIdentity"), null);
+  assert.ok(main.querySelector(".read-problem"));
+  sandbox.api = patientApi;
   await run("showHcPatient(1)"); await settle();
+  const view = run("hc.view");
+  await retry.onclick();
+  assert.equal(run("hc.view"), view, "a previous error cannot reopen a tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
   assert.equal(actions.querySelector(".tab").textContent, "職種の記録");
   sandbox.hcModeForTest = mode;

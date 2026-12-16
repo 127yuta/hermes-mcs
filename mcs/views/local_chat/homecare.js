@@ -588,8 +588,10 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
   shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
   return drawPatient(patientId, tab, current, section).catch(() => {
     if (!current()) return;
-    shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
-    hcMain(el("p", tab === "sheet" ? "患者シートを読み込めませんでした。「更新」で読み直してください。" : "患者の情報を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
+    if (!hc.patientIdentity) shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
+    const subject = tab === "sheet" ? "患者シート" : tab === "timeline" ? "タイムライン" : "患者の情報";
+    hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
+      () => current() && openPatientTab(patientId, tab, section)));
   });
 }
 function modulePatientTabs() {
@@ -599,19 +601,22 @@ function modulePatientTabs() {
     .map(([, view]) => [view.patientTab.key, view.patientTab.label, view.patientTab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 }
+async function openPatientTab(patientId, tab, section = "") {
+  await showHcPatient(patientId, tab, section);
+  if (hc.patient !== patientId || document.activeElement !== document.body) return;
+  const target = hc.page?.querySelector(":scope > .read-problem > button") ||
+    $("heading-actions").querySelector(".tab[aria-selected=true]");
+  target?.focus({preventScroll: true});
+}
 function patientTabs(patientId, tab, projectId = null) {
   const modules = modulePatientTabs().map(([key, label]) => [key, label]);
   return tabs([
     ...modules.filter(([key]) => key === hc.mode),
-    ...(projectId ? [["timeline", "タイムライン"]] : []),
+    ...(projectId || tab === "timeline" ? [["timeline", "タイムライン"]] : []),
     ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
     ...modules.filter(([key]) => key !== hc.mode),
-  ], tab, async key => {
-    if (key === tab) return;
-    await showHcPatient(patientId, key);
-    if (hc.patient === patientId && document.activeElement === document.body) {
-      $("heading-actions").querySelector(".tab[aria-selected=true]")?.focus({preventScroll: true});
-    }
+  ], tab, key => {
+    if (key !== tab) return openPatientTab(patientId, key);
   }, {label: "患者情報の切り替え"});
 }
 function patientHeading(patient, tab, projectId = null) {
@@ -628,13 +633,9 @@ async function timelineTabView(link, current) {
     return box;
   }
   box.append(el("p", "タイムラインを読み込んでいます。", "empty"));
-  const data = await api("timeline", {project: link.project_id}).catch(() => null);
+  const data = await api("timeline", {project: link.project_id});
   if (!current()) return box;
   box.replaceChildren();
-  if (!data) {
-    box.append(el("p", "タイムラインを読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
-    return box;
-  }
   const list = el("div", null, "timeline-embed");
   for (const row of data.items || []) list.append(post(row, false, link));
   box.append(list);
