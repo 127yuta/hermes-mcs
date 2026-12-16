@@ -202,7 +202,7 @@ sh scripts/mcs install --mode standalone
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.4.3**。[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
+対象版 **v1.5.0**。[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
 
 <!-- END GENERATED:release -->
 

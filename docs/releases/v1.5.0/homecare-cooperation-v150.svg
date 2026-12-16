@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="780" viewBox="0 0 760 780">
+  <rect width="760" height="780" fill="#f8fafc"/>
+  <text x="380" y="46" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="27" font-weight="700" fill="#172033">v1.5.0 在宅協力薬局の連携の流れ</text>
+  <text x="380" y="78" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="17" fill="#526071">合成の説明図です。実画面・実患者・実投稿ではありません。</text>
+
+  <rect x="60" y="104" width="640" height="122" rx="16" fill="#ffffff" stroke="#38bdf8" stroke-width="3"/>
+  <text x="90" y="142" font-family="Hiragino Sans, Arial" font-size="22" font-weight="700" fill="#075985">1  MCSの定型の投稿</text>
+  <text x="90" y="178" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">患者登録・代行依頼・可否回答・訪問報告</text>
+  <text x="90" y="208" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">直接連絡の受付・連携終了のお知らせ</text>
+
+  <path d="M380 230 V250" stroke="#475569" stroke-width="4" fill="none"/>
+  <polygon points="368,248 392,248 380,264" fill="#475569"/>
+
+  <rect x="60" y="276" width="640" height="122" rx="16" fill="#ffffff" stroke="#a78bfa" stroke-width="3"/>
+  <text x="90" y="314" font-family="Hiragino Sans, Arial" font-size="22" font-weight="700" fill="#5b21b6">2  人が対応付けた患者の部屋だけ取り込む</text>
+  <text x="90" y="350" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">本文が一部だけの投稿は、完全な本文まで待つ</text>
+  <text x="90" y="380" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">判別できない投稿は自動反映せず確認待ちへ</text>
+
+  <path d="M380 402 V422" stroke="#475569" stroke-width="4" fill="none"/>
+  <polygon points="368,420 392,420 380,436" fill="#475569"/>
+
+  <rect x="60" y="448" width="640" height="122" rx="16" fill="#ffffff" stroke="#0284c7" stroke-width="3"/>
+  <text x="90" y="486" font-family="Hiragino Sans, Arial" font-size="22" font-weight="700" fill="#0c4a6e">3  薬局の在宅台帳へ反映</text>
+  <text x="90" y="522" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">患者プロフィール・案件の状態</text>
+  <text x="90" y="552" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">直接連絡・連携終了</text>
+
+  <path d="M380 574 V594" stroke="#475569" stroke-width="4" fill="none"/>
+  <polygon points="368,592 392,592 380,608" fill="#475569"/>
+
+  <rect x="60" y="620" width="640" height="122" rx="16" fill="#ecfdf5" stroke="#059669" stroke-width="3"/>
+  <text x="90" y="658" font-family="Hiragino Sans, Arial" font-size="22" font-weight="700" fill="#065f46">4  精算と実績報告</text>
+  <text x="90" y="694" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">月次精算は管理番号だけで照合</text>
+  <text x="90" y="724" font-family="Hiragino Sans, Arial" font-size="19" fill="#334155">実績報告は患者を特定しない件数で下書き</text>
+
+  <text x="380" y="768" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="16" fill="#526071">コピーした文面はMCSへ自動投稿しません。内容と投稿先は人が確認します。</text>
+</svg>
