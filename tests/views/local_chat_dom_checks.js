@@ -2353,16 +2353,33 @@ function checkPostSummaryFrame() {
   assert.equal(contentBox.children[1], summary);
   assert.equal(summary.tagName, "div");
   assert.deepEqual(summary.children.map(child => [child.tagName, child.textContent]), [["div", "記録の要約"], ["p", "合成要約A"], ["p", "合成要約B"]]);
-  const original = contentBox.children[2];
+  assert.equal(contentBox.children[2], footer);
+  const original = footer.children[0];
   assert.equal(original.tagName, "details");
   assert.equal(original.open, false);
   assert.equal(original.children[0].textContent, "原文（4字）");
   assert.equal(content(original.children[1]), "合成本文");
-  assert.ok(contentBox.children.indexOf(original) < contentBox.children.indexOf(footer));
+  assert.equal(footer.children[1].className, "reply-link");
+  // A direct activation can happen right above the mobile toolbar. Wait for
+  // the browser to open the text, and do not scroll a post that has gone away.
+  original.firstElementChild.onclick();
+  assert.equal(original.scrollOptions, undefined);
+  original.open = true;
+  original.listeners.toggle();
+  assert.equal(original.scrollOptions.block, "nearest");
+  original.open = false;
+  original.scrollOptions = null;
+  original.firstElementChild.onclick();
+  original.open = true;
+  original.isConnected = false;
+  original.listeners.toggle();
+  assert.equal(original.scrollOptions, null);
   const render = vm.runInContext("post", sandbox);
   assert.equal(render(row, false, {project_id: 1}).querySelector(".post-original").open, false);
   assert.equal(render(row, false, null, {expandOriginal: true}).querySelector(".post-original").open, true);
-  assert.equal(render(row, true).querySelector(".post-original").open, true);
+  const detail = render(row, true).querySelector(".post-content");
+  assert.equal(detail.children[2].className, "post-original");
+  assert.equal(detail.children[2].open, true);
   assert.match(content(render({...row, body_text: "🙂合成"})), /原文（3字）/);
   for (const status of ["pending", "failed", "attention", "unknown"]) {
     const pending = render({...row, summary_state: status, summary_lines: []});

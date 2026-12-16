@@ -782,12 +782,24 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed} = 
   // Never hide an unsummarized post or the reasons its text is missing.
   const original = summarized && row.body_text ?
     el("details", null, "post-original", el("summary", `原文（${Array.from(row.body_text).length}字）`), body) : null;
-  if (original) original.open = expandOriginal;
+  if (original) {
+    original.open = expandOriginal;
+    // Wait for the native disclosure to open. Only a direct activation should
+    // scroll here, since search and quoted items reveal a specific passage.
+    const reveal = () => {
+      if (original.isConnected && original.open) original.scrollIntoView({block: "nearest", inline: "nearest"});
+    };
+    original.firstElementChild.onclick = () => {
+      if (!original.open) original.addEventListener("toggle", reveal, {once: true});
+    };
+  }
   if (summarized) content.append(postSummary(row, body, original));
-  content.append(original || body);
-  if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
-  // One footer row: the actions on the post, then its record states as chips (shown in the detail too).
+  // The closed original and reply actions can share a line. In a detail,
+  // keep the original above the urgency reasons and status chips.
   const footer = el("div", null, "post-footer");
+  if (original && !detailed) footer.append(original);
+  else content.append(original || body);
+  if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
   if (!detailed) {
     const button = el("button", `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`, "reply-link");
     button.type = "button";

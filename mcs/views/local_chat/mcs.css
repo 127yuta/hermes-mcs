@@ -106,17 +106,17 @@ body[data-view="mcs"] main { background: var(--bg); }
 .post-body-missing { color: var(--muted); }
 .snapshot-note { max-width: 920px; margin: 12px 0 0; font-size: var(--fs-xs); color: var(--muted); }
 .snapshot-note:empty { display: none; }
-.post-summary { margin: 6px 0 0; overflow-wrap: anywhere; }
+.post-summary { margin: 4px 0 0; overflow-wrap: anywhere; }
 .post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
-.post-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 4px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
-.post-original { margin: 2px 0; }
+.post-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
+.post-original[open] { margin: 2px 0; }
 .post-original > summary { padding-block: 7px; font-size: var(--fs-sm); color: var(--accent); font-weight: 600; min-height: 36px; width: fit-content; }
 .post-original > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 .post-original .post-body { margin: 0 0 8px; padding: 10px 12px; background: var(--bg-soft); border-radius: var(--radius-sm); }
 .post-original .source-mark { scroll-margin-block: 18px; }
 @media (pointer: coarse) {
   .post-original > summary { min-height: 44px; padding-block: 11px; }
-  .zone .zone-source { min-height: 44px; }
+  .zone .zone-source { min-height: 44px; min-width: min(44px, 100%); }
 }
 /* A quoted item reveals and highlights only the original text of its own post. */
 .zone-legend { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
@@ -137,7 +137,14 @@ body[data-view="mcs"] main { background: var(--bg); }
 .zone-aside .zone-label { font-weight: 400; }
 .zone-more { color: var(--muted); }
 .summary-rule { width: 100%; border: 0; border-top: 1px dashed var(--muted-line); margin: 3px 0; }
-@container post (max-width: 30rem) { .zone { flex-direction: column; gap: 0; } .zone-label { flex: none; } }
+/* Short labels fit beside their value. A longer entry gets the full next line. */
+@container post (max-width: 30rem) {
+  .zone { flex-wrap: wrap; gap: 0 8px; }
+  .zone-label { flex: none; min-width: min(4.5em, 100%); max-width: 100%; }
+  .zone-items { max-width: 100%; }
+}
+.post-footer .post-original { max-width: 100%; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.post-footer .post-original[open] { flex: 0 0 100%; }
 .post-footer { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
 .post-footer .chip { white-space: normal; overflow-wrap: anywhere; }
 .reply-link { padding: 0; color: var(--accent); font-size: var(--fs-sm); font-weight: 550; }
@@ -393,6 +400,8 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   .post { gap: 8px; margin: 0 -6px; padding: 8px 6px; }
   #timeline-tools { gap: 4px; }
   #timeline-tools .button { padding-inline: 8px; }
+}
+@media (max-width: 699px), (pointer: coarse) {
   .reply-link { min-height: 44px; }
 }
 @container patient-bar (max-width: 11.5rem) {
