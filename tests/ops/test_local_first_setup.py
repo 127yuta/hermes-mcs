@@ -19,6 +19,7 @@ import homecare_sessions as sessions
 import homecare_store as store
 import mcs_setup
 import mcs_util
+import notify_sender
 import remote_access_setup as remote
 import remote_registration
 import setup_wizard
@@ -36,6 +37,7 @@ class WorkspaceWizardTests(unittest.TestCase):
     def wizard(self, cfg, answers=None):
         prompts = []
         def respond(prompt):
+            output.write(prompt + "\n")
             key = prompt.split("設定項目: ", 1)[1].split()[0].rstrip(":")
             prompts.append(key)
             self.assertLess(len(prompts), 80, prompts)
@@ -85,6 +87,44 @@ class WorkspaceWizardTests(unittest.TestCase):
         prior = deepcopy(cfg)
         self.wizard(cfg)
         self.assertEqual(cfg, prior)
+
+    def test_text_only_can_send_system_alerts_without_patient_messages(self):
+        for target, fields in (
+            ("slack:C1234567891", {"notify.slack.profile": "test", "notify.slack.application_id": "A1234567890",
+                                   "notify.slack.team_id": "T1234567890", "notify.slack.allowed_user_ids": "U1234567890",
+                                   "notify.slack.project_ids": "101"}),
+            ("discord:1234567890", {"notify.discord.profile": "test", "notify.discord.application_id": "1234567891",
+                                    "notify.discord.guild_id": "1234567892", "notify.discord.allowed_user_ids": "1234567893",
+                                    "notify.discord.project_ids": "101"}),
+        ):
+            with self.subTest(target=target):
+                cfg = {**deepcopy(FRESH), "mcs_login_id": "synthetic-login"}
+                prompts, text = self.wizard(cfg, {**fields, "notify.interactive": "off", "notify_target": ["off", "off"],
+                                                  "notify_system_target": ["b", target]})
+                self.assertEqual(prompts.count("notify_system_target"), 2)
+                self.assertIn("エラーや動作状況を送るチャンネルID", text)
+                self.assertFalse(slack_channel_setup.preflight_errors(cfg)[0])
+                self.assertFalse(slack_channel_setup.required(cfg))
+                self.assertEqual(cfg["notify_target"], "off")
+                self.assertEqual(cfg["notify"]["interactive"], "off")
+                transport, channel = target.split(":")
+                self.assertEqual(cfg["notify"][transport]["channel_id"], channel)
+                self.assertFalse(setup_wizard.workspace_only(cfg))
+                self.assertEqual(notify_sender.target(cfg, "run_failed"), target)
+                self.assertIsNone(notify_sender.target(cfg, "message"))
+                prior = deepcopy(cfg)
+                self.wizard(cfg)
+                self.assertEqual(cfg, prior)
+
+    def test_back_from_system_route_can_reselect_board_only(self):
+        cfg = {**deepcopy(FRESH), "mcs_login_id": "synthetic-login", "notify_target": "off",
+               "notify": {"interactive": "off"}}
+        prompts, _ = self.wizard(cfg, {"notify.interactive": ["off", "local"], "notify_target": ["off", "b"],
+                                      "notify_system_target": ["b"]})
+        self.assertEqual(prompts.count("notify.interactive"), 2)
+        self.assertEqual(prompts.count("notify_system_target"), 1)
+        self.assertTrue(setup_wizard.workspace_only(cfg))
+        self.assertNotIn("notify_system_target", cfg)
 
     def test_explicit_system_or_summary_routes_are_preserved(self):
         for settings in ({"notify_system_target": "discord:123456789"},
@@ -199,6 +239,18 @@ class LocalSetupCommandTests(unittest.TestCase):
                 self.assertEqual(account_setup.branch(cfg), "mcs-only")
                 self.assertEqual(account_setup.branch(cfg, "local-staff"), "local-staff")
                 self.assertEqual(mcs_setup.main(["check", "--offline", "--require-accounts"]), 0)
+
+    def test_save_distinguishes_system_alerts_from_an_independent_summary(self):
+        cfg = {**deepcopy(FRESH), "notify_target": "off", "notify_system_target": "discord:1234567890",
+               "notify": {"interactive": "off"},
+               "periodic_summary": {"enabled": True, "target": "discord:1234567891"}}
+        with patch("builtins.input", return_value=""):
+            self.assertFalse(setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={}))
+        preview = " ".join(self.output.getvalue().split())
+        self.assertIn("動作状況・エラー通知先: discord:1234567890", preview)
+        self.assertIn("患者ごとの通知はオフ", preview)
+        self.assertNotIn("通知する情報: 患者名", preview)
+        self.assertIn("まとめ配信: 有効（患者名と要約を含みます） / 専用の送り先: discord:1234567891", preview)
 
 
 class AdministratorTests(unittest.TestCase):

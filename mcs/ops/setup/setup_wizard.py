@@ -37,6 +37,17 @@ def _slack_connect_on(cfg):
     return _slack_on(cfg) or any(isinstance(t, str) and t.startswith("slack:") for t in targets)
 
 
+def _system_channel_target(cfg, transport):
+    """A secondary connection can use its system channel, never as a patient or card channel."""
+    patient = cfg.get("notify_target")
+    system = cfg.get("notify_system_target")
+    if (get_key(cfg, "notify.interactive") != transport and patient not in (None, "", "slack:new")
+            and not str(patient).startswith(transport + ":")
+            and isinstance(system, str) and system.startswith(transport + ":")):
+        return system
+    return None
+
+
 def _lineworks_on(cfg):
     # LINE WORKS text delivery uses the independent adapter in both runtimes,
     # so a text-only target needs the same connection scope as cards.
@@ -138,10 +149,10 @@ WIZARD = [
     ]),
     ("通知の送り先", [
         ("notify_target", "opt", None,
-         "患者情報の送り先（Slack新規作成は slack:new。カード利用時の新規作成は空欄。"
-         "例: slack:<チャンネルID>、discord:<チャンネルID>、lineworks:<トークルームID>）", _ask_destination),
+         "患者情報の送り先（患者ごとの文字通知を止めるには off。Slack新規作成は slack:new。カード利用時の新規作成は空欄。"
+         "例: slack:<チャンネルID>、discord:<チャンネルID>、lineworks:<トークルームID>）", None),
         ("notify_system_target", "opt", None,
-         "エラーや動作状況の通知先（Slackカード利用時は空欄で専用チャンネルを作成）", _ask_destination),
+         "エラーや動作状況の通知先（Slackカード利用時は空欄で専用チャンネルを作成）", None),
     ]),
     ("まとめ配信（決めた時刻ごとの新着まとめ）", [
         ("periodic_summary.enabled", "bool", False,
@@ -763,7 +774,8 @@ def wizard(cfg: dict):
           "\nこの後にも追加機能の選択、保存前の確認、必要に応じた辞書・接続設定、診断があります。")
     detailed = ask("setup_detail", "choice:recommended,detailed", "recommended",
                     "設定の進め方", None) == "detailed"
-    basic = {"mcs_login_id", "notify_target", "notify_system_target",
+    destinations = ("notify_target", "notify_system_target")
+    basic = {"mcs_login_id", *destinations,
              "notify.interactive", "self_posts", "deep_history",
              "notify.card_thread", "signals.digest"} | RECOMMENDED_FEATURES
     # A standalone secondary transport also needs a channel for system notices.
@@ -784,23 +796,32 @@ def wizard(cfg: dict):
               "\n  変更する場合は、導入コマンドを --mode を付けて実行し直します。")
     else:
         basic.add("runtime_mode")
-    sections = [(title, [item for item in items if detailed or item[0] in basic
-                        or item[1].startswith("req")
-                        or item[0].endswith(("project_ids", "project_ids_auto", "allowed_role_ids"))])
-                for title, items in WIZARD]
-    entries = [(title, item) for title, items in sections for item in items]
+    entries = [(title, item) for title, items in WIZARD for item in items]
+
+    # A patient target of "off" can still be followed by a system-only route.
+    # Only the explicit workspace choice skips both destination questions.
+    board_only = workspace_only(cfg)
 
     def visible(item):
-        return item[4] is None or item[4](cfg)
+        key, kind, _, _, when = item
+        if key in destinations and board_only:
+            return False
+        # A system-only Slack connection has no patient setup to supply the ID.
+        recommended = (key in basic or kind.startswith("req")
+                       or key.endswith(("project_ids", "project_ids_auto", "allowed_role_ids"))
+                       or key == "notify.slack.channel_id" and cfg.get("runtime_mode") == "standalone"
+                       and _system_channel_target(cfg, "slack") is not None)
+        return (detailed or recommended) and (when is None or when(cfg))
 
     last_title = None
     history = []
     index = 0
     while index < len(entries):
-        title, (key, kind, default, desc, when) = entries[index]
-        if when is not None and not when(cfg):
+        title, item = entries[index]
+        if not visible(item):
             index += 1
             continue
+        key, kind, default, desc, _when = item
         if title != last_title:
             visited = {entries[pos][0] for pos, *_ in history}
             step = len(visited | {title})
@@ -822,20 +843,18 @@ def wizard(cfg: dict):
             current = "local" if workspace_only(cfg) else None
         if key == previous_system_key and key == f"notify.{get_key(cfg, 'notify.interactive')}.channel_id":
             current, present = None, False
-        if key in ("notify.slack.channel_id", "notify.discord.channel_id") and current is None:
+        if key in ("notify.slack.channel_id", "notify.discord.channel_id"):
             transport = key.split(".")[1]
-            patient_target = cfg.get("notify_target")
-            targets = [patient_target]
-            if get_key(cfg, "notify.interactive") != transport and patient_target not in (None, "", "slack:new"):
-                targets.append(cfg.get("notify_system_target"))
-            for target in targets:
-                if isinstance(target, str) and target.startswith(transport + ":"):
-                    channel = target.partition(":")[2]
-                    if ((transport == "slack" and re.fullmatch(r"[CGD][A-Z0-9]+", channel))
-                            or (transport == "discord" and channel.isdecimal()
-                                and any(c != "0" for c in channel))):
-                        default = channel
-                        break
+            system = _system_channel_target(cfg, transport)
+            if system:
+                desc = "エラーや動作状況を送るチャンネルID"
+            target = system or cfg.get("notify_target")
+            if current is None and isinstance(target, str) and target.startswith(transport + ":"):
+                channel = target.partition(":")[2]
+                if ((transport == "slack" and re.fullmatch(r"[CGD][A-Z0-9]+", channel))
+                        or (transport == "discord" and channel.isdecimal()
+                            and any(c != "0" for c in channel))):
+                    default = channel
         if key in FEATURES:
             _tell(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
         while True:
@@ -847,7 +866,7 @@ def wizard(cfg: dict):
                 # Restore the whole earlier structure in place: undoing only the
                 # answered key would also drop a block that was already empty
                 # before it, which changes which block the runtime reads.
-                index, before = history.pop()
+                index, before, board_only = history.pop()
                 cfg.clear()
                 cfg.update(before)
                 break
@@ -863,7 +882,9 @@ def wizard(cfg: dict):
             if problem:
                 _tell(f"    {problem}")
                 continue
-            history.append((index, copy.deepcopy(cfg)))
+            history.append((index, copy.deepcopy(cfg), board_only))
+            if key == "notify.interactive":
+                board_only = local
             if local:
                 cfg["notify_target"] = "off"
                 answer = "off"
@@ -1042,6 +1063,7 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     mode = cfg.get("runtime_mode", "hermes")
     interactive = ntf.get("interactive", "off")
     local_only = workspace_only(cfg)
+    patient_off = cfg.get("notify_target") == "off" and not _cards_on(cfg) and not ntf.get("routes")
     scope = ntf.get(interactive) or {}
     digest = cfg.get("daily_digest") or {}
     def transfer_status():
@@ -1076,12 +1098,12 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         _tell("  ケアボードで確認します。患者情報や動作状況を外部チャットへ通知しません。"
               "\n  Slack・Discord・LINE WORKSは後から mcs setup で追加できます。")
     else:
-        _tell(f"  通常通知先: {shown(cfg.get('notify_target'))}"
-              f"\n  動作状況・エラー通知先: {shown(system_target) if system_target else 'なし'}")
+        _tell("  患者ごとの通知はオフです。" if patient_off else f"  通常通知先: {shown(cfg.get('notify_target'))}")
+        _tell(f"  動作状況・エラー通知先: {shown(system_target) if system_target else 'なし'}")
     if mode == "hermes" and not local_only:
         _tell("  通知送信に使うHermes設定名: "
               + shown(cfg.get("notify_bot_profile") or "未指定（実行環境の既定を使用）"))
-    if not local_only:
+    if not local_only and not patient_off:
         _tell("  通知する情報: 患者名・施設、投稿者・日時、要約・投稿本文・送信対象の添付。"
               "\n  通知先の参加者が閲覧できます。送り先を確認してください。")
     if interactive in ("slack", "discord", "lineworks"):
