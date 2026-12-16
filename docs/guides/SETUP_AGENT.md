@@ -86,7 +86,7 @@ TYPESAFE_API_KEY・LINE WORKS の Client Secret / Bot Secret / Private Key**。
 ## 質問画面の案内
 
 `install.sh` の導入方法の選択、進捗、エラーと次の操作は日本語で表示します。
-導入後は表示された `mcs setup` を実行して、アカウント・通知形式・通知先・接続先ごとの権限から順に設定します。推奨コースでは必要な質問だけを表示し、詳細コースでは通知のまとめ方・朝のまとめ・収集範囲・AI・追加解析も確認します。質問がない段階は見出しも省き、段階数は現在の選択に応じて更新します。表示する総数はこの設定項目の質問部分だけです。続いて追加機能の選択、保存前の確認、必要な辞書・接続設定と診断へ進みます。
+導入後は `mcs setup` を開きます。標準は「ケアボードだけで使う」です。通知先や操作権限を尋ねるのは、外部チャットを選んだときです。詳細コースでは通知のまとめ方、収集範囲、AIや追加解析も確認します。
 
 - 質問の日本語を先に読み、必要なら下の「設定項目」で設定キーを確認できます。
 - Enter は既存の値を保持します。既存値がなければ表示された既定値を使います。
@@ -160,20 +160,29 @@ github.com / huggingface.co への疎通・既存 hermes-agent checkout・
 
 ## Phase 2 — 導入形態の選択【ユーザー確認】
 
-新規導入の推奨はmacOS・Apple silicon・SlackのPath Bです。この方式が指定済みなら確認を繰り返さず、`--mode standalone`を明示してPhase 6へ進みます。既存設定と指定がある場合はそれを維持します。installerの新規導入の推奨とEnter既定はstandaloneです。既存環境の方式は維持し、この既定変更を正式対応・実機受入済みとは扱いません。
+新規のMacではMCS単独のPath Bを標準とします。Apple siliconを推奨します。外部通知は任意です。指定済みの選択は聞き直さず、既存の方式を変えません。未決の項目があれば、次の違いを説明します。
 
-導入形態がまだ決まっていなければ、ユーザーに次を尋ねる:
+- **B** は、事業所のTailscale内で固定URLを使う標準構成です。最初のテナント管理者が個人端末でパスキーを登録します。Slack・Discord・LINE WORKSは後から追加できます。
+- **A** は、Hermes Agentと連携する構成です。通知の有無と、固定URLを使うかどうかは別に選べます。
 
-> 導入形態を選んでください:
-> **A**: hermes-agent アドオン（Hermesと連携して使う — Discord/Slack通知・
-> 対話カード・`/mcs`コマンドあり）
-> **B**: スタンドアローン（全MCS機能。Slack/Discord/LINE WORKSの
-> 通知・操作をHermesなしで使う）
+新規導入で固定URLを使うかどうかは事前確認の前に決めます。Path Aで使う場合は `--with-tailscale`、Path Bで使わない場合は `--without-tailscale` を付けます。事前確認、変更予定の確認、導入のすべてで同じ指定を使います。
 
 - A → `./install.sh --mode hermes --preflight` が exit 0 であることを確認してPhase 3
 - B → `./install.sh --mode standalone --preflight` が exit 0 であることを確認してPhase 6
 
 mode付きのpreflightは読取り専用です。mode未指定の予備確認が通っても、選んだ方式の前提確認を省略しません。
+
+### 既存環境で外部通知を止める場合（両方式共通）
+
+常駐処理を導入・再起動する前に、次の順で確認します。新規導入で既存の通知経路がなければこの確認は不要です。
+
+1. 患者通知、運用通知、専用の送り先があるまとめ配信、LINE WORKSの訪問前の個別通知を分けて確認します。通常の患者通知を止めても、承認済みの個別通知は続くことがあります。
+2. 停止対象の送信元を調べます。Hermesの定期ジョブ、MCS単独の常駐処理、別に起動したアダプター、手動実行やcrontabも対象です。承認された範囲で停止するか、外部配信しない設定に切り替えます。保留中の通知は削除しません。
+3. 設定と稼働状態の両方で停止を確認します。停止や設定変更の承認がない場合や停止を確認できない場合は、未確認の経路を明示し、配信を再開し得る導入・起動や実データの収集を保留します。読取り専用の確認は続けられます。
+
+`init --yes` で通知先を省いても既存の `notify_target` は残ります。`notify.interactive=off` だけでは文字の通知を止められません。
+
+`run_check.py --no-notify` が省くのは、その回の通知の一括送信です。カードの保守処理や別のジョブは止まりません。送信待ちの通知が後で届くこともあります。
 
 ## Phase 3 — Path A: 依存の自動導入
 
@@ -221,18 +230,14 @@ install を止めないが、表示されたコマンドをユーザーに案内
 
 【ユーザー確認】未決の場合のみ確認。既に指定されていればその経路へ進む。
 
-> 通知先を選んでください:
-> **slack**（推奨）/ **discord** / **lineworks** / **off**（通知なし —
-> テキスト通知も含め配送しない）
+> 既定では外部チャットに通知しません。希望する場合に限り、Slack（推奨）、Discord、LINE WORKSのいずれかを選びます。
 
 - `slack` → 4-2
 - `discord` → 4-3
 - `lineworks` → [専用導入手順](LINEWORKS.md)。Phase 5のMCS設定では
   `notify.lineworks`の許可範囲を指定し、専用CLIで秘密値を入力・診断する。
   Slack/Discord用plugin設定・gateway同期は行わない
-- `off` → 通知先の接続準備を省き、Phase 5の設定へ進む。方式は切り替えない。`interactive=off` は
-  テキスト配送を止めないため、全 runner に `--no-notify` が必要。
-  既存の Hermes 定期ジョブがある場合は、承認範囲内で停止・置換を確認する
+- `off` を選んだ場合、新規導入では `notify_target=off` を保存し、カードも使わない。既存環境ではPhase 2の手順で対象の配信が止まったことを確認してからPhase 5に進む。
 
 ### 4-2. Slack の場合（推奨）
 
@@ -299,7 +304,7 @@ installer 内で初期設定を完了した場合は `init` を繰り返さず�
   を実行してもらう（`mcs_setup` は Python ≥3.14 必須 — install.sh が
   用意した venv インタプリタ）。全項目が
   説明付きで順に出る。
-- **非対話:** エージェントが収集した値で実行（secrets は §0-1 経由）:
+- **非対話**では §0-1 の方法で本人が認証情報を用意する。新規導入で外部通知が不要なら、ログインIDを指定し、通知先は指定しない。既存環境で配信を止める場合はPhase 2に従う。次の例はSlackを明示的に選んだ場合のみ使う。
 
   ```bash
   # secrets は §0-1 に従って同じ端末の環境変数に準備済み
@@ -433,21 +438,22 @@ blocker 一覧と launchd agent の状態は `check` で確認する:
 ### 5-5. 動作確認
 
 [専用Chromeとセッション確認](INSTALLATION.md#初回の専用chromeとセッション確認両モード共通)に従い、ユーザー端末の`mcs setup browser`で専用profile準備・本人ログイン・MCSセッションを確認し、初回収集は別状態で確認する。CDP応答だけで認証成功とせず、CDPもtoken cacheもない初回の`bootstrap_error`を自動再ログイン待ちだけで解消すると仮定しない。`manual_required:multi_user_host`は停止を保持し、専用OSユーザー追加だけで解決扱いしない。
-実データの取得・通知・既読化が既存の承認範囲に含まれることを確認し、
-範囲外ならその操作の承認だけを得てから実行する。
+実データの取得が承認済みの場合だけ、次の収集を実行する。外部通知を止める場合は、常駐処理の設定後にもPhase 2の停止状態を確認する。確認できなければ `--no-notify` を付けても収集しない。
 
-アカウント初期設定は構成で分岐する。Slack・Discord・LINE WORKSだけの構成では、薬局共有のMCSアカウントの確認だけで足り、管理者・スタッフのローカルアカウントは作らない。`--with-tailscale` を選んだローカル常駐画面の構成では、MCSアカウントとは別に、最初の管理者を登録リンクで登録し、管理者が薬局スタッフを登録して職員ごとにログインリンクを発行する。案内とリンク発行は `mcs setup accounts --local-staff` で行う。
+固定URLを使わない構成ではMCSのログイン確認まででよい。固定URLを使う場合は `mcs setup accounts` を開き、Phase 6の手順2と3に従う。既存のTailscale Serveの設定、管理者、職員権限は維持する。
+
+添付の取得は `--download-files`、既読化は `--mark-read` をそれぞれ承認済みの場合に限り追加する。外部配信のテストは送信先と範囲を確認し、承認された場合だけ `--no-notify` を外して実行する。
 
 【実行】
 
 ```bash
 PY=~/.hermes/hermes-agent/venv/bin/python
-"$PY" mcs/ingest/run_check.py --json --download-files --mark-read
+"$PY" mcs/ingest/run_check.py --json --no-notify
 "$PY" mcs/views/mcs_view.py status
 ```
 
 【検証】`run_check` が exit 0 で終了し、`status` に患者・メッセージ
-数が出る。新着投稿があれば通知が届くことをユーザーに確認してもらう。
+数が出る。外部配信をテストした場合は、新着投稿が通知先に届くことも本人に確認してもらう。
 
 【失敗時】`data/mcs.log` の必要部分をローカルで確認し、状態・件数・
 エラー分類だけを報告する。`session_expired`
@@ -459,24 +465,33 @@ Hermesなしで全MCS機能を使用する経路です。[STANDALONE.md](STANDAL
 INSTALLATION.md §B-1に従い、同じcheckoutから次を実行します。
 Slack・Discordを新しく接続する場合は、先に[アプリと許可範囲の準備](STANDALONE.md#slackとdiscordの接続準備)を確認します。Path AのHermes用manifest・profile・gateway設定は使いません。
 
+新規のMacで固定URLを使う場合は「1」（推奨）を選んでください。TailscaleがなければHomebrewがインストールし、導入済みならそのまま使います。固定URLの有効化には管理者本人の同意が必要です。
+
+固定URLを使わない場合は、次の両方の行に `--without-tailscale` を付けてください。Phase 2で同じ条件の事前確認を済ませていれば、2行目から実行します。
+
 ```bash
 ./install.sh --mode standalone --preflight
 ./install.sh --mode standalone
 ```
 
-installer内で初期設定を完了した場合は、次の`mcs setup`を繰り返しません。後回し・中断した場合だけ`~/.local/bin/mcs setup`で再開します。既存の直接入口は`$HOME/.mcs/venv/bin/python3 mcs/ops/mcs_setup.py init --runtime-mode standalone`です。
-設定後の診断と独立hostの状態は、同じcheckoutから確認します。
+基本設定を始めるコマンドは `~/.local/bin/mcs setup` です。インストーラー内で済ませた手順は繰り返しません。既存の外部通知を止める場合は、実データの収集前にPhase 2の停止状態をもう一度確認します。
+
+1. 新規導入でケアボードだけを使う場合は、通知先やBotの認証情報は不要です。`mcs setup --yes --login-id <ID>` などで基本設定を保存済みなら `~/.local/bin/mcs setup accounts` で再開します。専用Chromeで薬局共有のMCSアカウントを確認します。**固定URLを使わない構成では手順2と3を省き、診断に進みます。**
+2. **固定URLを初めて使う場合**は、配信元のMacで管理者本人がTailscaleにサインインします。MagicDNSとHTTPS証明書の設定、端末名とtailnetのDNS名が公開の証明書台帳に載ること、職員の閲覧・編集範囲を確認します。本人が有効化を見送った場合は手順3を省き、初期設定は未完了と伝えます。後で `mcs setup accounts` から再開できます。
+3. **固定URLを有効にした場合だけ**、最初の管理者がこのMacまたは同じTailscaleアカウントのiPhoneで氏名を登録し、パスキーを作成します。登録リンクやQRコードを会話へ転記しません。登録後に `mcs setup remote --url` で応答を確認し、本人に固定URLをブックマークしてもらいます。管理者の権限変更や共用PCの承認はこの手順には含みません。
+
+同じcheckoutから診断と常駐処理の状態を確認します。
 
 ```bash
 PY="$HOME/.mcs/venv/bin/python3"
-"$PY" mcs/ops/mcs_setup.py check
+"$PY" mcs/ops/mcs_setup.py check --require-accounts
 "$PY" -m mcs_standalone status
 ```
 
 Chromeは[両モード共通の初回準備](INSTALLATION.md#初回の専用chromeとセッション確認両モード共通)に従います。専用profile準備・本人ログイン・CDP稼働・MCSセッション・初回収集は別々に確認し、同節のPath A用Pythonではなく上の`$PY`を使います。収集・通知・既読化は承認した範囲でだけ確認します。
 
 導入・外部配信・既読化の承認は§0の実行契約に従います。既に承認された範囲は
-聞き直さず、未知のMCSログイン・通知先・操作ユーザー・プロジェクト範囲だけ確認します。
+聞き直さず、MCSのログイン情報は本人に端末で入力してもらいます。通知先、操作できる人、対象プロジェクトは外部通知を使う場合に確認します。
 Bot token等は端末の非表示入力に委ね、チャットやargvへ含めません。既存の秘密値は保持します。
 `init --yes`も、§0-1で本人が準備した指定名の環境変数を認証情報登録の入力として使います。既存の保存値を優先し、必要な値が足りなければ新しい資格情報を保存せず停止します。実行時の`run`・`send`はroot配下の私有JSONを優先し、私有`.env`を互換経路として読むだけで、環境変数からトークンを推測しません。
 
@@ -503,7 +518,7 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 ~/.local/bin/mcs setup postinstall
 ```
 
-このコマンドは `check` と `doctor --probe services --probe data` を最長10分、60秒間隔で繰り返し、連続2回正常なら exit 0 で終わる。失敗時は `~/.mcs/data/postinstall-watch/agent-repair-brief.md` に、秘密値を貼らずに修正へ戻るためのAIエージェント向け依頼を保存する。失敗が出た場合はセッションを閉じず、briefの失敗内容と `mcs setup check` の対処行に従って修正し、`mcs setup postinstall` を再実行する。修正が実データ・稼働サービス・外部送信へ及ぶ場合は、既存の明示承認の範囲だけで行う。
+このコマンドは `check --require-accounts --offline` と `doctor --probe services --probe data --share` を最長10分、60秒間隔で繰り返し、連続2回正常なら exit 0 で終わる。失敗時は `~/.mcs/data/postinstall-watch/agent-repair-brief.md` に、秘密値を貼らずに修正へ戻るためのAIエージェント向け依頼を保存する。失敗が出た場合はセッションを閉じず、briefの失敗内容と `mcs setup check` の対処行に従って修正し、`mcs setup postinstall` を再実行する。修正が実データ・稼働サービス・外部送信へ及ぶ場合は、既存の明示承認の範囲だけで行う。
 
 短く確認するときは `--once`、待つ時間や間隔は `--duration`・`--interval`・`--stable` で変えられる。exit 0 になるまでセットアップ完了とは報告しない。
 
@@ -552,7 +567,8 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 - 導入後の継続確認: mcs setup postinstall = exit 0（連続正常N回）/ 未完了（原因: …）
 - 外部AI送信の施設確認: 記録済み（対象サービス: …）/ 外部AIを使わないため不要 / 未実施（責任者の回答待ち。確認までJev・Anthropic・OpenAIへは送信されない）
 - 初回 run: 成功（messages=N, patients=N）/ 失敗（原因: …）
-- 通知先: discord:… / slack:… / lineworks:… / なし
+- 固定URLとテナント管理者の職員認証は確認済み／未完了／対象外
+- 外部通知は使用しない／指定したサービスで受信確認済み／未確認
 - 次の注意: Slack/Discord plugin更新はgateway、LINE WORKS更新は独立プロセスへ反映
 ```
 

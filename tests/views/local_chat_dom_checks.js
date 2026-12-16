@@ -661,7 +661,7 @@ async function checkDisplayGaps() {
   // F3: browser errors are worded for the reader.
   sandbox.api = realApi;
   sandbox.fetch = async () => {throw new TypeError("Failed to fetch");};
-  await assert.rejects(run("api")("timeline"), /ローカルのサーバーに接続できませんでした/);
+  await assert.rejects(run("api")("timeline"), /ケアボードに接続できませんでした/);
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
   // F3: snapshot age and warnings.
@@ -2657,6 +2657,127 @@ async function checkResidentRenewal() {
     Object.assign(member, before);
   }
 }
+async function checkSharedWorkstation() {
+  // Each tab owns a separate document. A failed sign-out must still close both patient views.
+  const code = fs.readFileSync(process.argv.slice(2).find(path => path.endsWith("resident_session.js")), "utf8");
+  const delays = new Map(), writes = [], visited = [];
+  let time = 100000, notify;
+  function tab() {
+    const body = new Element("body"), events = {};
+    body.append("合成 投稿");
+    const doc = {body, documentElement: {}, cookie: "__Host-mcs_unlocked=one.proof",
+      addEventListener: (name, fn) => {events[name] = fn;}};
+    const state = {resident: true, user: {staff_id: 1}, csrf: "synthetic", device: {mode: "shared", session: "one", idle_seconds: 300}};
+    const context = vm.createContext({document: doc, hc: state, Date: {now: () => time}, AbortController,
+      location: {replace: path => visited.push(path)}, history: {replaceState() {}},
+      setTimeout: (fn, ms) => {delays.set(fn, ms); return fn;}, clearTimeout: id => delays.delete(id),
+      window: {removeEventListener() {}, addEventListener() {}}, guardPageLeave() {},
+      BroadcastChannel: class {postMessage(data) {notify?.(data);}},
+      leaveEditors: (_root, proceed) => proceed(),
+      csrfPost: async (route, body, token) => {
+        writes.push([route, body.delay_ms, token]);
+        return {ok: true, data: {idle_seconds: 300 - body.delay_ms / 1000}};
+      },
+      csrfPostRaw: async (route, body, token, options) => {
+        assert.equal(doc.documentElement.hidden, true);
+        assert.match(doc.cookie, /Max-Age=0/);
+        writes.push([route, options.keepalive, token]);
+        return {ok: false, unknown: true};
+      }});
+    vm.runInContext(code, context);
+    context.installDeviceButton = () => {};
+    context.watchResidentSession();
+    return {doc, events, context, channel: vm.runInContext("sessionChannel", context)};
+  }
+  const other = tab(), active = tab();
+  notify = data => other.channel.onmessage({data});
+  assert.equal(delays.get(active.context.verifySharedScreen), 300000);
+  active.events.click({isTrusted: false});
+  assert.deepEqual(writes, [], "a synthetic event cannot extend the login");
+  active.events.pointerdown({isTrusted: true});
+  await new Promise(resolve => setImmediate(resolve));
+  time += 1000;
+  active.events.keydown({isTrusted: true});
+  const delayed = [...delays].find(([_fn, delay]) => delay === 9000);
+  assert.ok(delayed, "a burst should produce one delayed confirmation");
+  time += 9000;
+  await delayed[0]();
+  assert.deepEqual(writes, [["api/hc/session.activity", 0, "synthetic"], ["api/hc/session.activity", 9000, "synthetic"]]);
+  assert.equal(delays.get(active.context.verifySharedScreen), 291000);
+  active.doc.hidden = true;
+  active.events.visibilitychange();
+  assert.equal(active.doc.documentElement.hidden, true);
+  active.events.click({isTrusted: true});
+  assert.equal(writes.length, 2);
+  active.doc.hidden = false;
+  active.context.api = async () => ({...active.context.hc, login: "shared", read_only: false,
+    staff_admin: false, personal_viewer: false, homecare: true, csrf: "renewed"});
+  Object.assign(active.context.hc, {login: "shared", readOnly: false, staffAdmin: false, personalViewer: false, enabled: true});
+  await active.events.visibilitychange();
+  assert.equal(active.doc.documentElement.hidden, false);
+  const fresh = active.context.api;
+  let stale;
+  active.context.api = () => new Promise(resolve => {stale = resolve;});
+  const oldVerification = active.context.verifySharedScreen();
+  active.context.api = fresh;
+  await active.context.verifySharedScreen();
+  stale({authenticated: false});
+  await oldVerification;
+  assert.equal(active.doc.documentElement.hidden, false, "a stale failure must not hide the verified session");
+  assert.equal(active.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  assert.deepEqual(visited, []);
+  await active.context.switchStaff();
+  assert.deepEqual(writes.at(-1), ["api/hc/session.signout", true, "renewed"]);
+  assert.deepEqual(visited, ["./enroll#expired", "./enroll#signed-out"]);
+  for (const view of [active, other]) {
+    assert.equal(view.doc.documentElement.hidden, true);
+    assert.equal(view.doc.body.children.length, 0);
+  }
+  const restored = tab();
+  restored.doc.cookie = "__Host-mcs_unlocked=two.other";
+  restored.context.api = async () => {throw Error("offline");};
+  await restored.context.verifySharedScreen();
+  assert.equal(restored.doc.body.children.length, 0);
+  assert.equal(restored.doc.cookie, "__Host-mcs_unlocked=two.other", "a stale page cannot lock the next user");
+  const stalled = tab();
+  stalled.context.api = (_kind, _args, {signal}) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(Error("session timeout")));
+  });
+  const verification = stalled.context.verifySharedScreen();
+  assert.equal(stalled.doc.documentElement.hidden, true);
+  const timeout = [...delays].find(([_fn, delay]) => delay === 10000);
+  assert.ok(timeout, "a stalled shared screen check must have a deadline");
+  timeout[0]();
+  await verification;
+  assert.match(stalled.doc.cookie, /Max-Age=0/);
+  assert.equal(stalled.doc.body.children.length, 0);
+
+  // Slow replies may span several input bursts. Send only the last real input, with its age.
+  for (const outcome of ["active", "hidden", "idle"]) {
+    const slow = tab(), ages = [];
+    let finish;
+    slow.context.csrfPost = async (_route, body) => {
+      ages.push(body.delay_ms);
+      if (ages.length === 1) await new Promise(resolve => {finish = resolve;});
+      return {ok: true, data: {idle_seconds: 300 - body.delay_ms / 1000}};
+    };
+    slow.events.pointerdown({isTrusted: true});
+    time += 230000;
+    if (outcome !== "idle") slow.events.keydown({isTrusted: true});
+    time += 9000;
+    if (outcome !== "idle") slow.events.click({isTrusted: true});
+    if (outcome === "hidden") {
+      slow.doc.hidden = true;
+      slow.events.visibilitychange();
+    }
+    assert.deepEqual(ages, [0], "activity requests must not overlap");
+    time += 6000;
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(ages, outcome === "active" ? [0, 6000] : [0], outcome);
+    assert.equal(delays.get(slow.context.verifySharedScreen), outcome === "active" ? 294000 : 55000);
+  }
+}
 async function checkSignOutRecovery() {
   residentSession();
   const saved = {fetch: sandbox.fetch, reviewAction: sandbox.reviewAction,
@@ -4216,7 +4337,7 @@ async function checkKeypersonContacts() {
 
 function checkPatientFiles() {
   const run = code => vm.runInContext(code, sandbox), site = run("hc");
-  const prior = {resident: site.resident, user: site.user, enabled: site.enabled};
+  const prior = {resident: site.resident, user: site.user, enabled: site.enabled, device: site.device};
   const patient = {patient_id: 78, name: "合成 一郎"}, rules = {limit: 20, kinds: {document: "書類", other: "その他"},
     types: {jpeg: "image/jpeg", pdf: "application/pdf"}, max_bytes: 10485760};
   const rows = [{file_id: 2, title: "合成の写真", kind: "other", format: "jpeg", size: 700, orientation: 6},
@@ -4225,7 +4346,7 @@ function checkPatientFiles() {
   try {
     Object.assign(site, {enabled: true, resident: false, user: null});
     let sheet = draw();
-    assert.match(content(sheet), /職員認証付きの常駐画面/);
+    assert.match(content(sheet), /職員認証付きのケアボード/);
     assert.equal(button(sheet, "写真・書類を登録"), null);
     assert.equal(button(sheet, "写真を見る"), null);
     assert.equal(sheet.querySelector("a"), null);
@@ -4239,6 +4360,10 @@ function checkPatientFiles() {
     const pdf = sheet.querySelector("a");
     assert.equal(pdf.href, "api/hc/file?id=3");
     assert.equal(pdf.rel, "noopener noreferrer");
+    assert.doesNotMatch(content(sheet), /交代前にPDF/);
+    site.device = {mode: "shared"};
+    assert.match(content(draw()), /交代前にPDFのタブを閉じてください/);
+    site.device = prior.device;
     button(sheet, "写真・書類を登録").click();
     const form = sheet.querySelector("form");
     const issues = file => run("fileProblems")(file, form, rules).map(row => row.input.name).join(",");
@@ -4961,7 +5086,7 @@ async function checkDeviceGuide() {
   assert.doesNotMatch(content(sandbox.deviceSteps({staff_id: "invalid"}, {manage: true})), /remote-enroll/);
 
   const workspace = vm.runInContext("hc", sandbox);
-  const previous = {user: workspace.user, personalViewer: workspace.personalViewer};
+  const previous = {user: workspace.user, personalViewer: workspace.personalViewer, device: workspace.device};
   const guide = sandbox.showDeviceGuide;
   try {
     Object.assign(workspace, {user: person, personalViewer: true});
@@ -4977,6 +5102,12 @@ async function checkDeviceGuide() {
     workspace.personalViewer = false;
     button(sandbox.staffSessions(other, () => {}), "この職員の端末を追加").click();
     assert.match(steps, /--staff-id 18/);
+    workspace.device = {mode: "personal", can_register: true, has_passkey: true};
+    assert.match(guidance({manage: true}), /remote-device --shared 端末名.*remote-device --personal 端末名.*--staff-id 17 --device 端末名/);
+    assert.doesNotMatch(guidance({}), /remote-enroll|--shared|--personal/);
+    assert.match(sandbox.loginSettings(() => {})[0].textContent, /登録済み/);
+    workspace.device.can_register = false;
+    assert.equal(sandbox.loginSettings(() => {})[1].children[0].hidden, true);
   } finally {
     sandbox.showDeviceGuide = guide;
     Object.assign(workspace, previous);
@@ -5002,6 +5133,64 @@ async function checkDeviceGuide() {
     sandbox.location = location;
     if (saved) sandbox.navigator = saved;
     else delete sandbox.navigator;
+  }
+}
+
+async function checkPasskeyLogin(source, item) {
+  for (const device of ["personal", "shared"]) {
+    const fields = {}, calls = [], visits = [], shared = device === "shared";
+    const document = {documentElement: {dataset: {device}}, getElementById: id => fields[id] ||= new Element("input")};
+    const history = {replaceState(_state, _title, path) {visits.push(path);}};
+    const location = {hash: item, search: "", pathname: "/", reload() {visits.push("reload");}};
+    let cancel = true;
+    const answer = {type: "public-key", id: "test", authenticatorAttachment: "cross-platform",
+      response: {clientDataJSON: [1], signature: [2], authenticatorData: [3], userHandle: [4], attestationObject: [5]}};
+    const navigator = {credentials: {create: async ({publicKey}) => {
+      assert.deepEqual([...publicKey.excludeCredentials[0].id], [3]);
+      return answer;
+    }, get: async () => {
+      if (cancel) throw Object.assign(Error("cancelled"), {name: "NotAllowedError"});
+      return answer;
+    }}};
+    const fetch = async (path, options) => {
+      const body = options.body && JSON.parse(options.body);
+      calls.push({path, body, options});
+      if (path === "api/session") return {ok: true, json: async () => ({resident: true, user: {staff_id: 5}})};
+      if (path.endsWith(".begin")) return {ok: true, json: async () => ({publicKey: {challenge: "AQ", user: {id: "Ag"},
+        excludeCredentials: [{type: "public-key", id: "Aw"}]}})};
+      return {ok: true, json: async () => body.credential.attestationObject
+        ? {ok: true, registered: true} : {ok: true, user: {staff_id: 5}}};
+    };
+    vm.runInNewContext(source, {document, location, history, fetch, navigator, PublicKeyCredential: class {},
+      URLSearchParams, atob: value => Buffer.from(value, "base64").toString("binary"),
+      btoa: value => Buffer.from(value, "binary").toString("base64")});
+    assert.equal(fields["remember-row"].hidden, shared);
+    assert.equal(fields.f.hidden, true);
+    assert.equal(fields.passkey.textContent, "パスキーでログイン");
+    document.getElementById("remember").checked = true;
+    if (shared) {
+      fields.alternate.onclick();
+      fields.t.value = "fixture";
+      await fields.f.onsubmit({preventDefault() {}});
+      assert.deepEqual(visits, [], "registration alone cannot open a shared PC");
+      assert.match(fields.notice.textContent, /続けてログイン/);
+      assert.equal(fields.t.value, "");
+      assert.equal(calls[0].body.code, "fixture");
+      assert.equal(calls[1].body.remember, false);
+      calls.length = 0;
+    }
+    await fields.passkey.onclick();
+    assert.match(fields.m.textContent, /本人確認が完了しませんでした/);
+    assert.equal(fields.passkey.disabled, false);
+    assert.deepEqual(visits, []);
+    cancel = false;
+    await fields.passkey.onclick();
+    assert.deepEqual(calls.map(req => req.path), ["api/hc/passkey.begin", "api/hc/passkey.begin", "api/hc/passkey.finish", "api/session"]);
+    assert.equal(calls[2].body.remember, !shared);
+    assert.equal(calls[2].body.credential.userHandle, "BA");
+    assert.equal(calls[2].options.credentials, "same-origin");
+    assert.equal(calls[2].options.redirect, "error");
+    assert.deepEqual(visits, ["./" + item, "reload"]);
   }
 }
 
@@ -5120,6 +5309,7 @@ async function checkEnrollmentFromNotification() {
   const item = "#item=" + "d".repeat(32);
   await checkEnrollmentRecovery(source, item);
   await checkEnrollmentSession(source);
+  await checkPasskeyLogin(source, item);
   {
     const fields = {}, listeners = {};
     const document = {getElementById: id => fields[id] ||= new Element("input")};
@@ -5900,7 +6090,7 @@ async function checkTenantCollabAndNotifications() {
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
-  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSignOutRecovery();
+  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();

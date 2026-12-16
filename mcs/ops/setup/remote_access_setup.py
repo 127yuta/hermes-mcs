@@ -321,7 +321,7 @@ def _turn_off(args, services, current, cli, socket_path):
 def _direct_device(cli, host, current):
     """Refuse all Serve/Funnel configurations and any change of the pinned account or Mac."""
     if not cli or not tailnet_https.dedicated(cli):
-        print("このMacの端末名を個人用のHTTPSだけで使えるか確認できません。")
+        print("このMacの端末名をMCSのHTTPS接続だけに使えるか確認できません。")
         print("Tailscale ServeとFunnelの設定を確認してください。")
         return None
     local = tailnet_client.device(cli, host)
@@ -361,14 +361,14 @@ def _bookmark(host, identity):
 def _stop_direct(args, services, current):
     import config_edit
     if not _save(config_edit, {f"remote_access.{key}": None for key in current}):
-        print("停止の設定を保存できません。常駐画面が動いている可能性があります。")
+        print("停止の設定を保存できません。ケアボードが動いている可能性があります。")
         print("  mcs setup check で確認してください。")
         return 1
     status = services(args)
     if status:
-        print("個人用のHTTPS画面の停止を確認できません。mcs setup check で確認してください。")
+        print("Tailscale専用のHTTPS画面の停止を確認できません。mcs setup check で確認してください。")
     else:
-        print("個人用のHTTPS画面を停止しました。端末登録の記録は残ります。")
+        print("Tailscale専用のHTTPS画面を停止しました。端末登録の記録は残ります。")
     return status
 
 
@@ -392,7 +392,7 @@ def _show_url(cli, host, socket_path, current):
     if status != "ready":
         return _publication_problem(status)
     if not workspace_answers(socket_path, host, viewer=viewer):
-        print("常駐画面から応答がありません。起動が終わってからもう一度確認してください。")
+        print("ケアボードから応答がありません。起動が終わってからもう一度確認してください。")
         return 1
     print(f"https://{host}/")
     return 0
@@ -412,8 +412,8 @@ def _publish(cli, host, target, legacy):
     published = _serve(cli, target) if state == "free" else True
     if published is None:
         print("このMacのTailscaleアプリはUnix socketへの転送に対応していません。")
-        print("職員で共有する場合は、転送に対応するTailscaleが必要です。")
-        print("自分の端末だけで使う場合は、個人用のHTTPSを使えます。")
+        print("閲覧専用で使うには、転送に対応するTailscaleが必要です。")
+        print("台帳も編集する場合は、個人端末や承認済みの共用PCからTailscale専用のHTTPSで開けます。")
         print("証明書の発行時に、端末名とtailnetのDNS名が公開されます。")
         print("  mcs setup remote --tailnet-https")
         return 1
@@ -449,6 +449,9 @@ def command(args, *, services) -> int:
     cli = tailscale_cli()
     show_url = getattr(args, "url", False)
     request_https = getattr(args, "tailnet_https", False)
+    if getattr(args, "guided", False) and request_https and current:
+        print("固定URLの設定が変更されました。設定を保持しています。mcs setup accounts で再開してください。")
+        return 1
     personal = getattr(args, "my_devices", False) or request_https
     read_only = getattr(args, "read_only", False)
     if (args.off or show_url) and (args.port is not None or args.route_settings or personal or read_only):
@@ -460,7 +463,7 @@ def command(args, *, services) -> int:
         return _turn_off(args, services, current, cli, socket_path)
     if args.port is not None:
         print("--port は使えません。転送先は所有者専用のUnix socketです。")
-        print("個人用のHTTPSは固定ポートを使います。")
+        print("Tailscale専用のHTTPSは固定ポートを使います。")
         return 1
     if cli is None:
         print("Tailscaleが見つかりません。導入後にもう一度実行してください。")
@@ -483,14 +486,14 @@ def command(args, *, services) -> int:
     if direct and (read_only or my_devices_only):
         # The direct personal workspace always writes; a read-only request (--read-only, or --my-devices
         # without --tailnet-https) must not be dropped silently.
-        print("個人用のHTTPS画面は閲覧専用にできません。閲覧専用で使う場合は mcs setup remote --off で止めてから、"
+        print("Tailscale専用のHTTPS画面は閲覧専用にできません。閲覧専用で使う場合は mcs setup remote --off で止めてから、"
               "mcs setup remote --my-devices で設定し直してください。現在の設定は変更していません。")
         return 1
     if viewer == "personal" and not direct and device_login(host) is None:
         print("このMacのTailscaleアカウントを確認できません。個人用の設定は変更していません。")
         return 1
     if viewer and (args.route_settings or current.get("route_settings")):
-        print("閲覧専用の画面と個人用の画面では訪問ルートを使えません。現在の設定は変更していません。")
+        print("閲覧専用の画面とTailscale専用HTTPSの画面では訪問ルートを使えません。現在の設定は変更していません。")
         return 1
     local = None
     if direct:
@@ -538,12 +541,11 @@ def command(args, *, services) -> int:
             return 1
         if _publish(cli, host, target, legacy):
             return 1
-    print(f"固定URL　{_bookmark(host, local.identity if direct else None)}")
+    print(f"ケアボードの固定URL　{_bookmark(host, local.identity if direct else None)}")
     print("URLの再表示は mcs setup remote --url で行えます。")
     if viewer == "personal":
-        if direct:
-            print("このMacと同じTailscaleアカウントの端末で、登録済みの職員だけが閲覧と訪問台帳の編集を行えます。")
-        account_setup.personal_devices(print, editable=bool(direct))
+        if not getattr(args, "guided", False):
+            account_setup.personal_devices(print, editable=bool(direct))
         return 0
     if viewer:
         print("職員認証後も閲覧専用です。")
@@ -565,29 +567,107 @@ def _viewer_enrollment(db, login, *, first_admin=False, staff_id=None):
     return homecare_sessions.issue_enrollment(db, staff_id=staff[0][0])
 
 
-def enroll_command(args) -> int:
-    """Issue a single-use enrollment link for the resident screen's staff sessions."""
+def _registration_context():
+    """Read the same installed workspace and module set for enrollment and device administration."""
     import homecare_catalog
-    import homecare_sessions
     import homecare_store
     import mcs_util
 
     ledger = homecare_store.default_path(mcs_util.HOME)
     if not ledger.exists():
-        print("職員台帳が見つかりません。固定URLの設定と常駐画面の状態を確認してください。")
+        print("職員台帳が見つかりません。固定URLの設定とケアボードの状態を確認してください。")
         print("  mcs setup remote --help")
         print("  mcs setup check")
-        return 1
+        return None
     cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
         print("config.json を読み取れません。mcs setup check で確認してください。")
-        return 1
+        return None
     try:
         modules = homecare_catalog.configured(cfg)
     except ValueError:
         print(homecare_catalog.refusal(cfg))
-        return 1
+        return None
     remote = remote_access(cfg) or {}
+    return ledger, modules, remote
+
+
+def device_command(args):
+    """Pair only an exactly named node of this tailnet, or revoke it even when offline."""
+    import homecare_catalog
+    import homecare_devices
+    import homecare_store
+
+    context = _registration_context()
+    if not context:
+        return 1
+    ledger, modules, remote = context
+    peer = None
+    if args.shared or args.personal:
+        if not remote.get("https_identity") or remote.get("viewer") != "personal":
+            print("端末の承認にはTailscale専用のHTTPSが必要です。mcs setup remote --help で確認してください。")
+            return 1
+        local = _direct_ready(tailscale_cli(), remote["tailnet_host"], workspace_socket(), remote)
+        if not local:
+            return 1
+        try:
+            peer = local.named_peer(args.shared or args.personal)
+        except ValueError:
+            print("同じTailscale内の端末名を確認してください。外部共有やタグ付きの端末は指定できません。")
+            return 1
+    db = None
+    try:
+        db = homecare_store.connect(ledger, homecare_catalog.registry(modules).modules)
+        if peer:
+            homecare_devices.approve(db, peer, shared=bool(args.shared))
+            if args.shared:
+                print("共用PCとして承認しました。職員のパスキーが必要です。5分間操作がないとロックします。")
+            else:
+                print("職員の個人端末として承認しました。")
+            print("初回登録は mcs setup remote-enroll --staff-id 職員ID --device 端末名 を使います。")
+        else:
+            rows = homecare_devices.list_devices(db)
+            if args.revoke:
+                matches = [r for r in rows if args.revoke in (r["label"], r["device_key"][:16])]
+                if len(matches) != 1:
+                    print("端末を特定できません。--list にある端末IDを指定してください。")
+                    return 1
+                homecare_devices.revoke(db, matches[0]["device_key"])
+                print("承認を解除しました。この端末では再承認までログインできません。")
+            elif args.list:
+                print("端末ID            種別     端末名")
+                for row in rows:
+                    mode = "共用PC" if row["mode"] == "shared" else "個人用"
+                    print(row["device_key"][:16], mode, terminal_value(row["label"]))
+            else:
+                print("端末名を指定してください。")
+                return 1
+    except ValueError:
+        print("端末の利用者に一致する在籍中の職員とTailscaleログイン名を確認してください。")
+        return 1
+    except (sqlite3.Error, OSError, RuntimeError):
+        print("端末情報を確認できません。mcs setup check で台帳を確認してください。")
+        return 1
+    finally:
+        if db is not None:
+            db.close()
+    return 0
+
+
+def enroll_command(args) -> int:
+    """Issue a single-use enrollment link for the resident screen's staff sessions."""
+    import homecare_catalog
+    import homecare_sessions
+    import homecare_store
+
+    context = _registration_context()
+    if not context:
+        return 1
+    ledger, modules, remote = context
+    administrator = getattr(args, "administrator", None)
+    if administrator and remote != administrator[0]:
+        print("固定URLの設定が変わったため、登録リンクは発行していません。")
+        return 1
     host = remote.get("tailnet_host")
     personal = remote.get("viewer") == "personal"
     if getattr(args, "me", False) and not personal:
@@ -597,6 +677,10 @@ def enroll_command(args) -> int:
     qr = getattr(args, "qr", False)
     interactive = qr or getattr(args, "open_here", False)
     direct = remote.get("https_identity")
+    target = getattr(args, "device", None)
+    if target is not None and (not target.strip() or not personal or not direct or not args.staff_id or interactive):
+        print("--device はTailscale専用HTTPSで --staff-id と一緒に使います。--qr と --open は指定できません。")
+        return 1
     if interactive:
         import remote_registration
         if not (personal and getattr(args, "me", False) and remote_registration.available()):
@@ -628,14 +712,25 @@ def enroll_command(args) -> int:
     try:
         db = homecare_store.connect(ledger, homecare_catalog.registry(modules).modules)
         try:
-            if personal:
+            if target:
+                peer = local.named_peer(target)
+                token = homecare_sessions.issue_enrollment(db, staff_id=args.staff_id, peer=peer)
+            elif personal:
+                if administrator:
+                    import homecare_passkeys
+                    if login != administrator[1] or homecare_passkeys.administrator_state(db, host, login=login) != (
+                            "empty" if args.first_admin else "needs_passkey"):
+                        print("管理者の登録状況か接続情報が変わりました。mcs setup accounts で再確認してください。")
+                        return 1
                 token = _viewer_enrollment(db, login, first_admin=args.first_admin, staff_id=args.staff_id)
             elif args.first_admin:
                 token = homecare_sessions.issue_enrollment(db, first_admin=True)
             else:
                 token = homecare_sessions.issue_enrollment(db, staff_id=args.staff_id)
         except ValueError as exc:
-            problem = {"enrollment_login_mismatch": "このMacのTailscaleアカウントに一致する有効な職員を確認してください。",
+            problem = {"unknown_device": "同じTailscale内にある対象の端末名を確認してください。",
+                       "device_not_approved": "端末の承認を確認してください。mcs setup remote-device --list",
+                       "enrollment_login_mismatch": "このMacのTailscaleアカウントに一致する有効な職員を確認してください。",
                        "enrollment_not_first": "職員がすでに登録されているため、初回管理者の登録リンクは発行できません。",
                        "enrollment_staff_invalid": "その職員IDは登録されている有効な職員ではありません。",
                        "enrollment_login_unset": "職員のTailscaleログイン名を登録してから発行してください。"}
@@ -648,6 +743,12 @@ def enroll_command(args) -> int:
     finally:
         if db is not None:
             db.close()
+    if target:
+        print("登録コードは指定した端末で30分以内に1回だけ使えます。本人以外に渡さないでください。")
+        print("指定した端末の固定URLから、対象の職員本人がコードを入力してください。")
+        print("共用PCでは本人のスマホかセキュリティキーにパスキーを登録してからログインします。")
+        print(f"登録コード: {token}")
+        return 0
     print("登録リンクは30分以内に1回だけ使えます。本人以外に渡さないでください。", flush=True)
     if personal or args.first_admin:
         print("氏名を入力するのは最初の管理者だけです。")
@@ -671,30 +772,42 @@ def enroll_command(args) -> int:
 
 
 def add_parser(sub, services) -> None:
-    description = "同じ tailnet の端末から、MCSの閲覧画面やMCS 訪問薬剤管理を職員認証で開けるようにします。"
+    description = "同じ tailnet の端末から、職員認証でケアボードを開けるようにします。"
     p = sub.add_parser("remote", help=description, description=description)
     p.add_argument("--port", type=int, help="旧版のTCP待受番号。v1.3.3以降は指定できません")
     p.add_argument("--route-settings", help="訪問ルートの設定ファイル（所有者だけが読めるJSON）")
     p.add_argument("--read-only", action="store_true", help="職員認証でMCSの保存済み情報だけを閲覧できます")
     p.add_argument("--my-devices", action="store_true",
-                   help="このMacと同じTailscaleアカウントの端末に絞ります。--tailnet-https を使わない場合は閲覧専用です")
+                   help="このMacと同じTailscaleアカウントの端末用。--tailnet-https を使わない場合は閲覧専用です")
     p.add_argument("--tailnet-https", action="store_true",
-                   help=f"このMacのTailscale専用IPでHTTPS（{TAILNET_HTTPS_PORT}番）を有効にします。自分の端末から閲覧と訪問台帳の編集ができます。"
+                   help=f"このMacのTailscale専用IPでHTTPS（{TAILNET_HTTPS_PORT}番）を有効にします。自分の端末と明示的に承認した端末で利用できます。"
                         "証明書の発行時に端末名とtailnetのDNS名が公開されます")
     action = p.add_mutually_exclusive_group()
-    action.add_argument("--url", action="store_true", help="公開範囲と常駐画面を確認し、固定URLを表示します")
+    action.add_argument("--url", action="store_true", help="公開範囲とケアボードを確認し、固定URLを表示します")
     action.add_argument("--off", action="store_true", help="遠隔接続をやめ、常駐サーバーを止めます")
     p.set_defaults(fn=lambda args: command(args, services=services))
+    d = sub.add_parser("remote-device", help="Tailscale内の個人端末・共用PCの承認と解除",
+                       description="配信元のMacでTailscaleの端末名を指定します。種別を変更すると、その端末のログインが終了します。")
+    mode = d.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--shared", metavar="端末名", help="共用PCとして承認。利用には各職員のパスキーが必要")
+    mode.add_argument("--personal", metavar="端末名", help="Tailscaleログイン名が一致する職員の個人端末として承認")
+    mode.add_argument("--list", action="store_true", help="承認済みの端末一覧を表示")
+    mode.add_argument("--revoke", metavar="端末ID", help="一覧にある端末IDまたは端末名で承認を解除")
+    d.set_defaults(fn=device_command)
     e = sub.add_parser(
-        "remote-enroll", help="職員の初回登録や端末の追加に使うリンクを発行します",
-        description="同じ職員で複数の端末を使うときは、端末のブラウザごとに発行します。\n"
-                    "登録リンクは30分以内に1回だけ使えます。リンクやコードの共有は避けてください。\n\n"
+        "remote-enroll", help="職員の初回登録や端末の追加に使うリンクやコードを発行します",
+        description="初めて使う端末やブラウザに登録リンクを発行します。\n"
+                    "リンクとコードは30分以内に1回だけ使えます。本人以外には渡さないでください。\n\n"
                     "個人用の画面に端末を追加する例\n"
                     "  mcs setup remote-enroll --me --qr\n"
                     "    iPhoneでQRコードを読み取ります。\n"
                     "  mcs setup remote-enroll --me\n"
                     "    ほかのMacでリンクを開きます。\n"
                     "    2台目から氏名欄は空欄で進めます。\n\n"
+                    "承認済みの共用PCでパスキーを初めて登録する例\n"
+                    "  mcs setup remote-enroll --staff-id 職員ID --device 端末名\n"
+                    "    共用PCでは本人のスマホかセキュリティキーを使います。\n"
+                    "    パスキーを登録済みの職員にはコードの再発行は不要です。\n\n"
                     "職員ごとに管理する画面では、同じ職員のIDを --staff-id に指定します。")
     group = e.add_mutually_exclusive_group(required=True)
     group.add_argument("--me", action="store_true",
@@ -702,6 +815,7 @@ def add_parser(sub, services) -> None:
     group.add_argument("--first-admin", action="store_true",
                        help="職員がいない台帳で最初の管理者を登録")
     group.add_argument("--staff-id", type=account_setup.staff_number, help="職員ID（数字）を指定して本人の端末用の登録リンクを発行")
+    e.add_argument("--device", metavar="端末名", help="--staff-id と併用し、承認済みの指定端末だけで使えるコードを発行")
     display = e.add_mutually_exclusive_group()
     display.add_argument("--open", dest="open_here", action="store_true",
                          help="--me のリンクを表示せず、このMacで開く")

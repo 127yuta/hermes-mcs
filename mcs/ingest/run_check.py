@@ -77,6 +77,7 @@ from ledger import Ledger, message_write_failure_diagnostic
 from mcs_util import CACHE, CONF_PATH, DB, HOME, load_config
 from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME, RunLockLost, acquire_run_lock
 import job_ops
+import chat_destination
 import collection_diagnostics
 import collection_stages
 import health_heartbeat
@@ -1344,6 +1345,7 @@ def _main() -> int:
         result["run_id"] = run_id
         _bind_evidence(ledger, evidence, run_id, interrupt)
         cfg = _config()
+        ledger.suppress_arrival_notifications = chat_destination.patient_delivery_off(cfg)
         _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                          lock_fd, db_baseline)
     except RunLockLost as e:

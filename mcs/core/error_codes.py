@@ -174,6 +174,9 @@ KNOWN_ERROR_CODES = frozenset({
     "prompt_examples_split", "prompt_example_ids", "invalid_address", "not_tailnet",
     "certificate_unavailable", "unavailable_personal_https", "invalid_tunnel", "tunnel_unavailable",
     "staff_id", "worker_start_unverified",
+    "activity_invalid", "device_not_approved", "unknown_device",
+    "passkey_busy", "passkey_expired", "passkey_external", "passkey_invalid", "passkey_limit", "passkey_recent_login",
+    "passkey_required",
 })
 
 

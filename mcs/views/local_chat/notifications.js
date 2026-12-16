@@ -78,7 +78,7 @@ function getBaseDocTitle() {
 }
 
 function notifEnabled() {
-  return Boolean(hc.enabled && hc.actor && !hc.readOnly);
+  return Boolean(hc.enabled && hc.actor && !hc.readOnly && (typeof closingSession === "undefined" || !closingSession));
 }
 
 function notifTime(ts) {

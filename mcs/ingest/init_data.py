@@ -36,6 +36,7 @@ from job_ops import merge_full_replies
 from mcs_config import positive_number_problem
 from mcs_util import CACHE, CHROME_BIN, CHROME_PROFILE, CONF_PATH, DB, config_read_state
 import notify_spool
+import chat_destination
 from writer_lock import (RUN_LOCK, UPDATE_MARKER_NAME, acquire_run_lock,
                          code_stamp)
 
@@ -225,6 +226,7 @@ def main() -> int:
         if config_state == "unreadable":
             print(json.dumps({"ok": False, "error": "config_unreadable"}))
             return 2
+        ledger.suppress_arrival_notifications = chat_destination.patient_delivery_off(cfg)
         notify_max_age_s = None
         if "notify_max_age_h" in cfg:
             notify_hours = cfg.get("notify_max_age_h")

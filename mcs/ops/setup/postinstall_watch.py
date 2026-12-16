@@ -88,7 +88,7 @@ def _doctor_result(raw: bytes) -> dict:
 def _probe_commands(repo: Path) -> list[tuple[str, list[str]]]:
     setup = str(repo / "mcs" / "ops" / "mcs_setup.py")
     return [
-        ("check", [sys.executable, setup, "check", "--offline"]),
+        ("check", [sys.executable, setup, "check", "--require-accounts", "--offline"]),
         ("doctor", [sys.executable, setup, "doctor", "--probe", "services", "--probe", "data", "--share"]),
     ]
 

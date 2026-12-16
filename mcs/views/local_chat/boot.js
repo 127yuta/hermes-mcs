@@ -160,12 +160,14 @@ if (globalThis.ResizeObserver) {
   const remember = () => {
     clearTimeout(capture);
     capture = null;
-    if (!resizing) anchor = readingAnchor();
+    if (!resizing && blocks[0].isConnected) anchor = readingAnchor();
   };
   const scheduleFit = () => {
     if (pendingFit !== null) return;
     pendingFit = setTimeout(() => {
       pendingFit = null;
+      // A shared-PC lock discards the entire old document before navigation finishes.
+      if (!blocks[0].isConnected) return;
       fitReadingArea();
       if (resizing) restoreReadingAnchor(anchor);
       resizing = false;

@@ -16,7 +16,7 @@ function installStaff(rows) {
   for (const person of hc.staff.filter(s => s.active)) {const option = el("option", staffOptionLabel(person)); option.value = String(person.staff_id); select.append(option);}
   if (hc.actor && hc.staff.some(s => s.staff_id === hc.actor && s.active)) select.value = String(hc.actor); else hc.actor = null;
   if (hc.resident) {
-    // On the tailnet the server knows who is writing from the Tailscale login; the choice is shown, not made.
+    // On the tailnet the signed-in staff member is verified by the server; the choice is shown, not made.
     hc.actor = hc.user?.staff_id ?? null; select.value = hc.actor == null ? "" : String(hc.actor); select.disabled = true;
   }
 }
@@ -51,7 +51,7 @@ function staffForm(person, refresh, first = false) {
     if (before && previous !== login) fields.push(["変更前のログイン名", previous || "未登録"]);
     if (before && before.active && !values.active) changes.push("退職扱いになり、操作者の一覧から外れます。");
     if (before && !before.active && values.active) changes.push("在籍に戻り、この職員に結び付いた外部IDと当番が再び有効になります。");
-    if (before && (!values.active || previous !== login)) changes.push("この職員の登録済みの端末は、すべてサインアウトされます。");
+    if (before && (!values.active || previous !== login)) changes.push("この職員の全端末がサインアウトされ、パスキーと未使用の登録コードも無効になります。");
     return reviewAction({title: first ? "最初の管理者を確認" : before ? "職員情報の変更を確認" : "登録する職員を確認",
       fields, description: changes.join(""), accept: first ? "管理者として登録" : before ? "職員情報を保存" : "職員を登録"});
   };
@@ -70,7 +70,7 @@ function staffForm(person, refresh, first = false) {
     login.readOnly = Boolean(person.tailscale_login);
   }
   if (fixed.tailscale_login) {login.value = fixed.tailscale_login; login.readOnly = true;}
-  if (!login.readOnly) login.closest(".hc-field").append(el("small", "常駐画面で職員を識別するログイン名です。後から登録できます。"));
+  if (!login.readOnly) login.closest(".hc-field").append(el("small", "ケアボードで職員を識別するログイン名です。後から登録できます。"));
   box.append(form);
   return box;
 }
@@ -171,7 +171,7 @@ function staffEntry(person, manage, refresh, initial) {
       ["accounts", ["外部ID", reload => staffAssignments(person, manage, "identity", reload)]],
       ["duties", ["当番", reload => staffAssignments(person, manage, "duty", reload)]],
     ]);
-    if (hc.resident && hc.user && manage && person.active && person.tailscale_login) {
+    if (hc.resident && hc.user && manage && person.active && (person.tailscale_login || hc.device)) {
       panels.set("sessions", ["端末", reload => staffSessions(person, reload)]);
     }
     recordTasks(inner, staffRef(person)[1], "staff", panels, initial, key => refresh(person.staff_id, key));
@@ -196,7 +196,7 @@ function staffProfile(person, manage, reload) {
 function deviceGuideButton(person, manage) {
   const label = person.staff_id === hc.user.staff_id ? "自分の端末を追加" : "この職員の端末を追加";
   return el("button", label, "button", {type: "button", "aria-haspopup": "dialog",
-    onclick: () => showDeviceGuide(person, {manage, personal: hc.personalViewer === true})});
+    onclick: () => showDeviceGuide(person, {manage, personal: hc.personalViewer === true && person.staff_id === hc.user.staff_id})});
 }
 
 // The bookmark has no patient fragment or enrollment token. Credentials are only issued on the host Mac.
@@ -225,10 +225,25 @@ function deviceCommand(command) {
 
 function deviceSteps(person, {personal = false, manage = false}) {
   const steps = el("ol");
+  if (hc.device && !personal) {
+    steps.append(el("li", "同じ事業所のTailscaleに接続します。管理者が配信元のMacで端末を承認します。"));
+    if (manage && Number.isSafeInteger(person.staff_id) && person.staff_id > 0) {
+      steps.append(el("li", "「端末名」をTailscaleの端末名に置き換え、用途に合う方だけを実行します。", "",
+        el("strong", "共用PC"), deviceCommand("mcs setup remote-device --shared 端末名"),
+        el("strong", "職員の個人端末（本人のTailscaleログイン名が必要）"), deviceCommand("mcs setup remote-device --personal 端末名")));
+      steps.append(el("li", "本人がパスキーを初めて登録する場合は、指定端末の登録コードを発行し、本人だけに渡します。", "",
+        deviceCommand(`mcs setup remote-enroll --staff-id ${person.staff_id} --device 端末名`)));
+    } else {
+      steps.append(el("li", "管理者に職員IDと端末名を伝え、必要に応じて初回登録コードを受け取ります。"));
+    }
+    steps.append(el("li", "固定URLを開きます。共用PCではご自身のスマホかセキュリティキーで本人確認をしてください。"));
+    return steps;
+  }
   steps.append(el("li", personal ? "追加する端末で、配信元のMacと同じTailscaleアカウントに接続します。"
     : "追加する端末で、本人のTailscaleアカウントに接続します。"));
   if (personal) {
-    steps.append(el("li", "配信元のMacのターミナルで、ブラウザごとにコードを発行します。", "",
+    steps.append(el("li", hc.device ? "初めて使う端末には、配信元のMacで登録コードを発行します。"
+      : "配信元のMacのターミナルで、ブラウザごとにコードを発行します。", "",
       el("strong", "iPhoneでQRコードを読み取る"), deviceCommand("mcs setup remote-enroll --me --qr"),
       el("strong", "別のMacで登録リンクを開く"), deviceCommand("mcs setup remote-enroll --me")));
   } else if (manage && Number.isSafeInteger(person.staff_id) && person.staff_id > 0) {
@@ -241,16 +256,45 @@ function deviceSteps(person, {personal = false, manage = false}) {
   return steps;
 }
 
+function loginSettings(close) {
+  const registered = hc.device.has_passkey;
+  const passkey = el("button", registered ? "パスキーを追加" : "パスキーを登録", "button primary", {type: "button"});
+  const exit = el("button", "サインアウト", "button", {type: "button", "aria-haspopup": "dialog"});
+  passkey.onclick = () => {
+    close();
+    leaveEditors(document.body, () => location.assign("./enroll#passkey"));
+  };
+  exit.onclick = () => {
+    close();
+    signOut({currentTarget: $("staff-session")});
+  };
+  passkey.hidden = !hc.device.can_register;
+  const advice = registered
+    ? "パスキーは登録済みです。" + (hc.device.can_register ? "別の端末やセキュリティキーにも追加できます。" : "追加するには再ログインしてください。")
+    : hc.device.can_register ? "パスキーを登録すると、次回から顔認証や指紋認証などでログインできます。"
+    : "パスキーの初回登録には新しい登録コードが必要です。ログイン後30分以内にこの画面を開いてください。";
+  return [el("p", advice), el("div", null, "session-actions", passkey, exit)];
+}
+
 function showDeviceGuide(person, options) {
   if (!hc.resident || !hc.user || !person) return;
-  const title = el("h2", "端末を追加する手順", "", {id: "device-guide-title", tabIndex: -1, autofocus: true});
+  const settings = options.settings && hc.device?.mode === "personal" && person.staff_id === hc.user.staff_id;
+  const title = el("h2", settings ? "ログイン設定" : "端末を追加する手順", "", {id: "device-guide-title", tabIndex: -1, autofocus: true});
   const close = el("button", "閉じる", "button", {type: "button"});
   const identity = el("p", staffRef(person)[1], "device-owner");
   const steps = deviceSteps(person, options);
   const head = el("div", null, "review-header device-head", title, close);
-  const instructions = el("div", null, "device-body", identity, steps,
-    el("p", "登録コードは30分以内に1回だけ使えます。今の端末でも引き続き使えます。", "hc-quiet"),
-    deviceBookmark());
+  const help = [steps, el("p", "登録コードは30分以内に1回だけ使えます。本人以外に渡さないでください。", "hc-quiet")];
+  const instructions = el("div", null, "device-body", identity,
+    settings ? loginSettings(() => dialog.close()) : null,
+    settings ? el("details", null, "", el("summary", "別の端末を追加"), help) : help, deviceBookmark());
+  if (hc.device && options.manage) {
+    const admin = el("details", null, "", el("summary", "管理者向けの端末操作"));
+    if (options.personal) admin.append(deviceSteps(person, {manage: true}));
+    admin.append(el("p", "承認を解除するには、配信元のMacで端末IDを確認し、そのIDを指定します。", "",
+      deviceCommand("mcs setup remote-device --list"), deviceCommand("mcs setup remote-device --revoke 端末ID")));
+    instructions.append(admin);
+  }
   const details = el("div", null, "review-details", {role: "region", "aria-label": "登録方法と固定URL"}, head, instructions);
   const dialog = el("dialog", null, "action-review device-guide", {"aria-labelledby": title.id}, details);
   close.onclick = () => dialog.close();
@@ -265,16 +309,16 @@ function staffSessions(person, reload) {
   const end = recordActions("端末の管理", reload);
   const self = person.staff_id === hc.user.staff_id;
   const revoke = el("button", "全端末のサインアウトを確認", "button", {type: "button"});
-  if (self || !hc.personalViewer) end.controls.append(deviceGuideButton(person, true));
+  if (self || !hc.personalViewer || hc.device) end.controls.append(deviceGuideButton(person, true));
   end.controls.append(
-    el("p", "紛失などでこの職員の全端末をサインアウトします。再度開くには端末ごとに新しい登録コードかリンクが必要です。"), revoke);
+    el("p", "この職員の全端末をサインアウトし、パスキーと未使用の登録コードを無効にします。端末を紛失したときなどに使います。"), revoke);
   revoke.onclick = () => end.submit({op: "session.revoke_staff", body: {staff_id: person.staff_id, expected_version: person.version},
     progress: "この職員のログインを終了しています…",
     verify: data => Number.isSafeInteger(data.revoked) && data.revoked >= 0,
     failure: error => error.code === "outcome_unknown" ? "全端末のサインアウトを確認できませんでした。最新の状態を確認してください。" : error.message,
-    review: {title: "この職員の全端末をサインアウトしますか", fields: [staffRef(person), ["Tailscale", person.tailscale_login],
+    review: {title: "この職員の全端末をサインアウトしますか", fields: [staffRef(person), ["Tailscale", person.tailscale_login || "個人のログイン名なし"],
       ["対象", self ? "このブラウザを含む全端末" : "この職員の全端末"]],
-      description: "各端末での再登録が必要です。", accept: "全端末をサインアウト"},
+      description: "パスキーと未使用の登録コードも無効になります。再登録には新しいコードが必要です。", accept: "全端末をサインアウト"},
     onResult: data => {
       end.controls.disabled = true;
       if (self) {closeResidentScreen("signed-out"); return;}

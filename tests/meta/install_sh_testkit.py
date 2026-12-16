@@ -2,9 +2,12 @@
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -310,7 +313,7 @@ def _pin():
     return m.group(1)
 
 
-def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=False):
+def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=False, tailscale=True):
     home = tmp_path / "home"
     hermes_home = home / ".hermes"
     stub_root = tmp_path / "stub"
@@ -325,6 +328,8 @@ def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=
         config.write_text('{"runtime_mode":"hermes"}')
         config.chmod(0o600)
     stubs = dict(STUBS)
+    if tailscale:
+        stubs["tailscale"] = '#!/bin/sh\necho "tailscale $*" >> "$STUB_LOG"\nexit 1\n'
     if not brew:
         del stubs["brew"]
     if path_hermes:        # a Hermes コマンド that is not our venv
@@ -521,6 +526,28 @@ def _run(env, hermes_home, *flags, script=INSTALL, cwd=None, pass_fds=()):
     return subprocess.run(
         ["sh", str(script), *args], cwd=cwd,
         env=env, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
+
+
+@pytest.fixture(scope="module")
+def _installed_world_snapshot(tmp_path_factory):
+    base = tmp_path_factory.mktemp("installed-world")
+    active = base / "active"
+    home, hermes_home, stub, env = _world(active)
+    result = _run(env, hermes_home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    snapshot = active.rename(base / "snapshot")
+    return active, snapshot, (home, hermes_home, stub, env)
+
+
+@pytest.fixture
+def installed_world(_installed_world_snapshot):
+    """Restore the prepared install at the absolute paths recorded by install.sh."""
+    active, snapshot, (home, hermes_home, stub, env) = _installed_world_snapshot
+    shutil.copytree(snapshot, active, symlinks=True)
+    try:
+        yield home, hermes_home, stub, env.copy()
+    finally:
+        shutil.rmtree(active)
 
 
 def _run_reinstall(env, hermes_home, *flags):

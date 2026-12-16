@@ -19,7 +19,7 @@ import service_launchd
 import service_management
 import summary_schedule
 from lifecycle_io import KEYCHAIN_SERVICE
-from mcs_config import remote_access
+from mcs_config import remote_access, transport_enabled
 from mcs_util import env_value
 from safe_io import read_regular_nofollow
 
@@ -467,7 +467,9 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
         if r.returncode:
             errors.append("独立動作の診断に失敗しました。次の手順を確認してください: "
                           "docs/guides/STANDALONE.md")
-        if paths.platform == "darwin" and service_launchd.agent_loaded('ai.hermes.gateway', paths=paths, **probe_args):
+        if (paths.platform == "darwin" and isinstance(ntf, dict)
+                and any(transport_enabled(cfg, name) for name in ("slack", "discord"))
+                and service_launchd.agent_loaded('ai.hermes.gateway', paths=paths, **probe_args)):
             warnings.append("MCSが独立して接続していますが、Hermesの接続サービスも稼働しています。"
                             "Slack/Discordの二重接続を避けるため、Hermes側の接続設定を外すか、"
                             "Hermesの接続サービスを停止してください（docs/guides/STANDALONE.md）")

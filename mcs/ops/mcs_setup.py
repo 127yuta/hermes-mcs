@@ -151,6 +151,8 @@ def cmd_init(args) -> int:
         mode_before = mcs_runtime.mode(cfg)
     except ValueError:
         mode_before = None  # an explicit --runtime-mode may repair it
+    if initial_config[0] == "missing" and not args.notify_target and not getattr(args, "runtime_mode", None):
+        cfg["runtime_mode"] = "standalone"
     if getattr(args, "runtime_mode", None):
         cfg["runtime_mode"] = args.runtime_mode
     if getattr(args, "recovery_python", None) is not None:
@@ -197,6 +199,11 @@ def cmd_init(args) -> int:
 
     if mcs_runtime.standalone(cfg):
         _init_standalone_grants(cfg, args, standalone_projects)
+
+    # Do not mask a malformed destination or a Slack request that still needs provisioning.
+    if (args.yes and args.notify_target is None and "notify_target" not in cfg
+            and not initial_config[0].startswith("invalid") and setup_wizard.workspace_default(cfg)):
+        cfg["notify_target"] = "off"
 
     wizard_step = 1
     if not args.yes:
@@ -281,7 +288,8 @@ def cmd_init(args) -> int:
 
     pre_channel_cfg = cfg
     try:
-        cfg = slack_channel_setup.run_setup(HOME, cfg, args)
+        if not setup_wizard.workspace_only(cfg):
+            cfg = slack_channel_setup.run_setup(HOME, cfg, args)
     except (OSError, ValueError, TimeoutError) as error:
         return slack_channel_setup.report_problem(error)
     summary_first = slack_summary_channel.completes_connection(cfg)
@@ -335,7 +343,7 @@ def cmd_init(args) -> int:
         api_key_result = 1
         print('初期設定: 設定は保存済みですが、APIキーの保存を確認できていません。'
               '上の表示を確認し、mcs setup api-keys で続けてください。')
-    elif not args.yes:
+    elif not args.yes and not setup_wizard.workspace_only(cfg):
         import api_key_setup
         if api_key_setup.is_terminal():
             api_key_result = api_key_setup.run(HOME)
@@ -343,7 +351,7 @@ def cmd_init(args) -> int:
                 print('初期設定: 設定は保存済みですが、APIキーの確認は完了していません。mcs setup api-keys で続けられます。')
                 if api_key_result == 130:
                     return 130
-    if not args.yes:
+    if not args.yes and not setup_wizard.workspace_only(cfg):
         print("続いて通知サービスへの接続を設定します。"
               "\nアプリの認証情報と操作を許可する人・場所のIDを用意してください。"
               "\n入力中のパスワードは表示されません。Ctrl+C で中止すると、保存済みの設定は残ります。")
@@ -406,11 +414,26 @@ def cmd_init(args) -> int:
               "\nmcs doctor で残っている確認項目を調べ、mcs setup で初期設定を再開してください。"
               "更新が中断した場合に限り、mcs recover で復旧を確認してください。")
     else:
-        print("初期設定と動作条件の確認が完了しました。"
-              "\n次は専用ChromeでMCSへログインします。ログインを確認できるまで、定期収集はMCSへ接続できません。")
-        if not args.yes:
+        import account_setup
+        print("設定を保存し、動作条件を確認しました。")
+        if setup_wizard.workspace_only(cfg):
+            print("新着はケアボードで確認します。外部通知の追加は mcs setup、任意のAPIキーは mcs setup api-keys です。")
+        if account_setup.direct_setup(cfg) and not account_setup.setup_warning(cfg, HOME):
+            print("テナント管理者は登録済みです。固定URLの確認は mcs setup remote --url です。")
+        elif account_setup.direct_setup(cfg):
+            if args.yes or not sys.stdin.isatty() or not sys.stdout.isatty():
+                print("この操作では固定URLの有効化や職員登録を行いません。"
+                      "\nMCSのログインとテナント管理者の初回登録は、配信元のMacで mcs setup accounts を実行してください。")
+                return result
+            result = cmd_accounts(argparse.Namespace(account_mode="local-staff", staff_id=None, skip_mcs=False))
+            if result:
+                print("初期設定は完了していません。保存済みの設定を使って mcs setup accounts で再開できます。")
+                return result
+            print("初期設定が完了しました。MCSの記録は初回の収集後に表示されます。")
+        elif not args.yes:
             _offer_browser_sign_in()
             _offer_account_flow(cfg)
+        if not args.yes:
             from mcs_config import feature_enabled
             # the CSDC guidance is optional; its registration stays a separate consent
             if feature_enabled(cfg, "csdc"):
@@ -450,16 +473,18 @@ def cmd_accounts(args) -> int:
 
     def remote(*, url):
         return remote_access_setup.command(
-            argparse.Namespace(port=None, route_settings=None, off=False, url=url), services=cmd_services)
+            argparse.Namespace(port=None, route_settings=None, off=False, url=url,
+                               tailnet_https=not url, guided=True), services=cmd_services)
 
-    def enroll(*, first_admin, staff_id):
+    def enroll(*, first_admin, staff_id, **presentation):
         return remote_access_setup.enroll_command(
-            argparse.Namespace(first_admin=first_admin, staff_id=staff_id))
+            argparse.Namespace(first_admin=first_admin, staff_id=staff_id, **presentation))
 
     import account_setup
     args.reload_config = lambda: mcs_util.load_config_checked(missing_ok=True) or {}
     return account_setup.run(args, cfg=cfg, home=HOME,
-                             browser=lambda: cmd_browser(None), remote=remote, enroll=enroll)
+                             browser=lambda: cmd_browser(None), remote=remote, enroll=enroll,
+                             owner=remote_access_setup.device_login, ask=input)
 
 
 def _offer_account_flow(cfg: dict) -> None:
@@ -607,6 +632,13 @@ def cmd_check(args) -> int:
     progress_warning = setup_check_warnings._install_progress_warning(home=HOME)
     if progress_warning is not None:
         warnings.append(progress_warning)
+    import account_setup
+    workspace_warning = account_setup.setup_warning(cfg, HOME)
+    if workspace_warning:
+        if getattr(args, "require_accounts", False):
+            errors.append(workspace_warning)
+        else:
+            warnings.append(workspace_warning)
     import jev_model_updates
     jev_update_notice = (jev_model_updates.cached_notice(cfg, HOME)
                          if getattr(args, "offline", False) else jev_model_updates.check(cfg, HOME))
@@ -626,7 +658,7 @@ def cmd_check(args) -> int:
             fix = m.group(1) if m else (
                 "mcs_setup.py init" if e in e1 else "上記の問題の説明を確認してください")
             print(f"  {i}. {e.split(' — ')[0]}\n     対処: {fix}")
-    print("設定確認: " + ("要修正" if errors else "正常")
+    print("設定確認: " + ("要修正" if errors else "初期設定が残っています" if workspace_warning else "正常")
           + f" （問題{len(errors)}件、注意{len(warnings)}件）")
     return 1 if errors else 0
 
@@ -813,16 +845,16 @@ class _SetupParser(JapaneseArgumentParser):
 
 _INIT_GUIDE = r"""対話なしで設定する場合（bash / zsh）
 パスワードをコマンドへ直接書かず、下の read で非表示入力してEnterを押します。
-ログインIDと通知先は自分の環境に合わせてください。
+ログインIDを自分の環境に合わせてください。新規設定では外部チャットには通知しません。
 
   read -r -s MCS_SETUP_PASSWORD
   export MCS_SETUP_PASSWORD
   mcs setup init --yes \
-    --login-id you@example.com \
-    --notify-target slack:C0CHANNELID \
-    --set self_posts=true
+    --login-id you@example.com
   unset MCS_SETUP_PASSWORD
+  mcs setup accounts
 
+--yes は固定URLの有効化や職員登録を行いません。続きは管理者本人が操作します。
 --set の値はJSONです。実行後は unset でパスワードを環境変数から削除します。
 
 設定ファイルが壊れているとき
@@ -855,7 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--recovery-python",
                    help='復旧専用Pythonの絶対パス（更新対象フォルダの外にあるもの）')
     p.add_argument("--notify-target",
-                   help='通知先（例: slack:C0CHANNELID、discord:1234）')
+                   help='外部通知先（新規は off。例: slack:C0CHANNELID、discord:1234）')
     p.add_argument("--set", action="append", metavar="KEY=JSON",
                    help='設定キーとJSON値を指定します（繰り返し可能）。例: --set self_posts=true。文字列値には引用符が必要です')
     p.add_argument("--semantic-mode", choices=["auto", "off", "shadow", "assist", "enforce"],
@@ -949,16 +981,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("browser", help='専用Chromeを開き、本人がMCSへログインしたことを確認します')
     p.set_defaults(fn=cmd_browser, yes=True)
     import account_setup
-    p = sub.add_parser("accounts", help='MCSアカウントの確認と固定URLでの端末登録を案内します')
+    p = sub.add_parser("accounts", help='MCSのログイン、固定URL、テナント管理者の職員認証を設定・再開します')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--mcs-only", dest="account_mode", action="store_const", const="mcs-only",
-                      help='Slackなどの通知だけの構成として、MCSアカウントだけを設定します')
+                      help='固定URLや職員登録に進まず、MCSアカウントだけを確認します')
     mode.add_argument("--local-staff", dest="account_mode", action="store_const", const="local-staff",
-                      help='固定URLの確認と端末の登録へ進みます。未設定なら職員用の設定を選べます')
+                      help='固定URLと職員の設定へ進みます。未設定なら同意後にTailscale専用HTTPSを使います')
     p.add_argument("--staff-id", type=account_setup.staff_number, help="職員用の画面で登録リンクを発行する職員のID（数字）")
     p.add_argument("--skip-mcs", action="store_true", help='MCSアカウントの確認を省略します')
     p.set_defaults(fn=cmd_accounts, yes=False)
     p = sub.add_parser("check", help='必要な設定と動作条件を確認し、問題と対処方法を表示します')
+    p.add_argument("--require-accounts", action="store_true",
+                   help='Tailscale専用HTTPSの導入時に、MCS・固定URL・管理者の登録が残っていればエラーにします')
     p.add_argument("--offline", action="store_true", help='外部サービスへ新しく問い合わせず、保存済みの結果だけで確認します')
     p.set_defaults(fn=cmd_check, yes=True)
     p = sub.add_parser("postinstall", help='初期設定後の動作確認を繰り返し、問題時はAIエージェント向け修正依頼を作ります')

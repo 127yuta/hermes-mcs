@@ -378,7 +378,7 @@ def test_tailscale_is_installed_only_for_a_mac_other_devices_reach(tmp_path):
     assert not [c for c in _calls(stub_root) if re.search(r"(^|\s)tailscale(-app)?(\s|$)", c)]
     assert "setup remote" not in plain.stdout
 
-    home, hermes_home, stub_root, env = _world(tmp_path / "remote")
+    home, hermes_home, stub_root, env = _world(tmp_path / "remote", tailscale=False)
     pre = _run(env, hermes_home, "--preflight", "--with-tailscale")
     assert "Tailscale は未導入です。段階1で導入します" in pre.stdout
     remote = _run(env, hermes_home, "--with-tailscale")
@@ -390,6 +390,21 @@ def test_tailscale_is_installed_only_for_a_mac_other_devices_reach(tmp_path):
     again = _run(env, hermes_home)
     assert again.returncode == 0, again.stderr
     assert "setup remote" in again.stdout
+
+
+def test_failed_tailscale_install_explains_how_to_retry_or_defer(tmp_path):
+    home, _, stub, env = _world(tmp_path, tailscale=False)
+    brew = stub / "bin/brew"
+    brew.rename(stub / "original-brew")
+    brew.write_text('#!/bin/sh\n[ "$*" != "install --cask tailscale-app" ] || exit 1\n'
+                    'exec "$STUB_ROOT/original-brew" "$@"\n')
+    brew.chmod(0o755)
+    result = _run(env, None, "--mode", "standalone", "--no-llm", "--no-plugin", "--no-recovery", "--no-services")
+    assert result.returncode == 1
+    assert "Tailscaleをインストールできませんでした" in result.stderr
+    assert "--without-tailscale" in result.stderr
+    assert not (home / ".mcs/config.json").exists()
+    assert not any("mcs_setup.py init" in call for call in _calls(stub))
 
 
 def test_an_installed_tailscale_is_kept_and_no_brew_needs_one(tmp_path):
@@ -404,7 +419,7 @@ def test_an_installed_tailscale_is_kept_and_no_brew_needs_one(tmp_path):
     assert not any(c.startswith("tailscale ") for c in _calls(stub_root))  # serve waits for `mcs setup remote`
     tailscale.unlink()
     # The app bundle counts by itself, wherever MCS_TAILSCALE_APP points (tests never see the host's own app).
-    home, hermes_home, stub_root, env = _world(tmp_path / "app")
+    home, hermes_home, stub_root, env = _world(tmp_path / "app", tailscale=False)
     app = Path(env["MCS_TAILSCALE_APP"]) / "Contents" / "MacOS" / "Tailscale"
     app.parent.mkdir(parents=True)
     app.write_text("#!/bin/sh\n")
@@ -413,6 +428,6 @@ def test_an_installed_tailscale_is_kept_and_no_brew_needs_one(tmp_path):
     assert bundled.returncode == 0, bundled.stderr
     assert "Tailscale は導入済みです" in bundled.stdout
     assert not any(c.startswith("brew install --cask tailscale") for c in _calls(stub_root))
-    home, hermes_home, stub_root, env = _world(tmp_path / "nobrew")
+    home, hermes_home, stub_root, env = _world(tmp_path / "nobrew", tailscale=False)
     missing = _run(env, hermes_home, "--no-brew", "--with-tailscale")
     assert missing.returncode == 1 and "Tailscale" in missing.stderr

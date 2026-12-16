@@ -8,7 +8,7 @@ import select
 import subprocess
 import time
 import pytest
-from install_sh_testkit import INSTALL as INSTALL, _bootstraps as _bootstraps, _calls as _calls, _run as _run, _world as _world
+from install_sh_testkit import INSTALL as INSTALL, _bootstraps as _bootstraps, _calls as _calls, _installed_world_snapshot as _installed_world_snapshot, _run as _run, _world as _world, installed_world as installed_world
 
 
 def test_llama_stage_when_models_endpoint_unanswered(tmp_path):
@@ -77,9 +77,8 @@ def test_rerun_with_a_mismatched_live_model_keeps_the_saved_name_and_warns(tmp_p
     assert json.loads(config.read_text())["local_llm"] == {"model": "synthetic-drifting-name"}
 
 
-def test_restart_dies_when_the_reloaded_model_does_not_match(tmp_path):
-    home, hermes_home, stub_root, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+def test_restart_dies_when_the_reloaded_model_does_not_match(installed_world):
+    home, hermes_home, stub_root, env = installed_world
     plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
     plist.write_text(plist.read_text().replace("49152", "4096"))
     (stub_root / "state" / "llm-serving").unlink()
@@ -334,11 +333,10 @@ def test_model_name_bound_to_semantic_evaluation_is_kept(tmp_path, semantic):
     assert "評価をやり直して承認を受けてください" in r.stderr
 
 
-def test_llama_plist_change_reloads_only_when_not_serving(tmp_path):
+def test_llama_plist_change_reloads_only_when_not_serving(installed_world):
     """F9/F13: a changed plist is applied when the agent is loaded but
     not serving; a serving one is kept with an exact reload hint."""
-    home, hermes_home, stub_root, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+    home, hermes_home, stub_root, env = installed_world
     plist = home / "Library" / "LaunchAgents" / "ai.mcs.llamaserver.plist"
     plist.write_text(plist.read_text().replace("49152", "4096"))
     # A successful first bootstrap leaves the fixture serving; clear only that
@@ -619,11 +617,10 @@ def test_model_checksum_env_needs_the_explicit_override_flag(tmp_path):
     assert not (hermes_home / "models" / "Qwen3.5-9B-Q4_K_M.gguf").exists()
 
 
-def test_reload_pending_never_truncates_existing_or_linked_files(tmp_path):
+def test_reload_pending_never_truncates_existing_or_linked_files(installed_world, tmp_path):
     import os
 
-    home, hermes_home, stub_root, env = _world(tmp_path)
-    assert _run(env, hermes_home).returncode == 0
+    home, hermes_home, _stub_root, env = installed_world
     plist = home / "Library/LaunchAgents/ai.mcs.llamaserver.plist"
     pending = home / ".mcs/data/.llama-reload-pending"
 

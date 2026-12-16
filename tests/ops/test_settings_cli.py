@@ -152,14 +152,16 @@ def test_invalid_set_value_is_not_echoed(conf, capsys, command):
     assert conf.read_bytes() == before
 
 
-@pytest.mark.parametrize(("mode", "meaning"), [
-    ("personal", "個人用・閲覧専用"), ("staff", "職員用・閲覧専用"), (None, "職員の権限に応じて編集可能"),
+@pytest.mark.parametrize(("mode", "direct", "meaning"), [
+    ("personal", True, "個人端末・承認済みの共用PC（職員の権限に応じて編集可能）"),
+    ("personal", False, "個人用・閲覧専用"), ("staff", False, "職員用・閲覧専用"),
+    (None, False, "職員の権限に応じて編集可能"),
 ])
-def test_edit_describes_saved_mode_without_publishing_or_prompting(conf, capsys, monkeypatch, mode, meaning):
+def test_edit_describes_saved_mode_without_publishing_or_prompting(conf, capsys, monkeypatch, mode, direct, meaning):
     remote = {"tailnet_host": "demo.example-tailnet.ts.net"}
     if mode:
         remote["viewer"] = mode
-    if mode == "personal":
+    if direct:
         remote["https_identity"] = "a" * 64
     cfg = json.loads(conf.read_text())
     cfg["remote_access"] = remote
@@ -170,7 +172,8 @@ def test_edit_describes_saved_mode_without_publishing_or_prompting(conf, capsys,
     assert settings_cli.main(["edit"]) == 0
     out = capsys.readouterr().out
     assert meaning in out and "mcs setup remote --url" in out
-    assert ("Tailscale専用IPのHTTPS" in out) == (mode == "personal")
+    assert ("Tailscale専用IPのHTTPS" in out) == direct
+    assert ("閲覧専用" in out) == (bool(mode) and not direct)
     assert remote["tailnet_host"] not in out and "a" * 64 not in out
     assert "本文中の氏名は伏せません" in out and "mcs settings plan --preview-privacy minimal" in out
     assert "対話式" not in out and "slack:<" not in out

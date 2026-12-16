@@ -2184,103 +2184,9 @@ async function showLinkedPharmacyPatient(projectId) {
     }
   } catch (error) {if (request === hc.linkRequest) fail(error);}
 }
-let sessionChannel = null, closingSession = false;
-function closeResidentScreen(reason = "expired") {
-  if (!hc.resident || closingSession) return;
-  closingSession = true;
-  // Even with an unsaved editor, a revoked screen must not stay visible behind
-  // a leave-page prompt or be printable while the registration page loads.
-  document.documentElement.hidden = true;
-  document.title = "職員認証 | Hermes MCS";
-  window.removeEventListener("beforeunload", guardPageLeave);
-  if (reason === "changed") {
-    // A fragment-only navigation can leave this document in place. Discard the old patient route.
-    history.replaceState(null, "", "./");
-    location.reload();
-    return;
-  }
-  if (reason === "signed-out") sessionChannel?.postMessage("signout");
-  location.replace(reason === "signed-out" ? "./enroll#signed-out" : "./enroll#expired");
-}
-function sameResident(session) {
-  return session.user.staff_id === hc.user.staff_id && session.login === hc.login &&
-    session.read_only === hc.readOnly && session.staff_admin === hc.staffAdmin &&
-    session.personal_viewer === hc.personalViewer && session.homecare === hc.enabled;
-}
-let checkingSession = null;
-async function checkResidentSession({fresh = false} = {}) {
-  if (!hc.resident || !hc.user || closingSession) return false;
-  // A sign-out or registration can happen after an earlier check left this tab.
-  // Share ordinary reads, but only the latest check can update or close this screen.
-  if (checkingSession && !fresh) return checkingSession;
-  const current = (async () => {
-    try {
-      const session = await api("session");
-      if (closingSession || checkingSession !== current) return false;
-      if (session.authenticated === false) {closeResidentScreen(); return false;}
-      if (session.resident !== true || !Number.isSafeInteger(session.user?.staff_id) || !session.login ||
-          typeof session.csrf !== "string" || !session.csrf ||
-          ![session.read_only, session.staff_admin, session.personal_viewer, session.homecare].every(v => typeof v === "boolean")) return false;
-      if (!sameResident(session)) {
-        closeResidentScreen("changed");
-        return false;
-      }
-      hc.csrf = session.csrf;
-      return true;
-    } catch {return false;} // A temporary failure cannot establish that a session ended.
-  })();
-  checkingSession = current;
-  try {return await current;} finally {
-    if (checkingSession === current) checkingSession = null;
-  }
-}
-function watchResidentSession() {
-  // A message from another tab is only a hint. Verify the cookie with the server.
-  const recheck = () => checkResidentSession({fresh: true});
-  if (globalThis.BroadcastChannel) {
-    try {
-      sessionChannel = new BroadcastChannel("mcs-resident");
-      sessionChannel.onmessage = recheck;
-    } catch { /* The regular server check also works without cross-tab messaging. */ }
-  }
-  window.addEventListener("pageshow", event => {if (event.persisted) recheck();});
-}
-// The outcome belongs next to the decision, including when the page header is out of view.
-// Only an explicit “サインアウト” submits a write. A lost response offers a session check first.
-function reviewSignOut(step) {
-  const check = step === "check";
-  const title = check ? "サインアウトの結果が不明です" : step === "retry" ? "サインアウトしていません" : "このブラウザからサインアウトしますか";
-  const description = check ? "接続を確かめてから、ログイン状態を確認してください。確認だけではサインアウトしません。" :
-    (hasEditors(document.body) ? "保存していない入力は失われます。" : "") +
-    "このブラウザのほかのタブもサインアウトします。ほかの端末では引き続き使えます。再登録には新しいコードが必要です。";
-  return reviewAction({title, fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
-    description, accept: check ? "状態を確認" : "サインアウト"});
-}
-async function signOut(event) {
-  const button = event.currentTarget || event.target;
-  if (button.disabled || !hc.user) return;
-  let step = "confirm";
-  while (!closingSession) {
-    button.focus({preventScroll: true});
-    if (!await reviewSignOut(step) || button.disabled || closingSession) return;
-    button.disabled = true;
-    try {
-      if (step === "check") {
-        if (await checkResidentSession({fresh: true})) step = "retry";
-        continue;
-      }
-      await hcPost("session.signout", {}, {quiet: true, verify: data => data.revoked === true});
-      closeResidentScreen("signed-out");
-      return;
-    } catch (error) {
-      step = error.code === "screen_changed" ? "retry" : "check";
-    } finally {
-      if (!closingSession) button.disabled = false;
-    }
-  }
-}
 async function initHomecare() {
   try {
+    const sent = Date.now();
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
@@ -2289,7 +2195,8 @@ async function initHomecare() {
     if (hc.resident && hc.user) {
       hc.staffAdmin = session.staff_admin;
       hc.personalViewer = session.personal_viewer;
-      watchResidentSession();
+      hc.device = session.device || null;
+      watchResidentSession(sent);
     }
     const tools = $("viewer-tools");
     tools.hidden = !(hc.readOnly && hc.resident && hc.user);

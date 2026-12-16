@@ -445,10 +445,11 @@ async function workspaceFetch(route, options = {}) {
 }
 
 // Keep the same origin, CSRF and failure policy for file transfer, JSON forms and downloads.
-async function csrfPostRaw(route, body, csrf, {binary = false} = {}) {
+async function csrfPostRaw(route, body, csrf, {binary = false, keepalive = false} = {}) {
   let reply;
   try {
     reply = await workspaceFetch(route, {method: "POST", redirect: "error",
+      ...(keepalive ? {keepalive: true, signal: globalThis.AbortSignal?.timeout?.(5000)} : {}),
       headers: {"Content-Type": binary ? "application/octet-stream" : "application/json", "X-MCS-CSRF": csrf},
       body: binary ? body : JSON.stringify(body)});
   } catch {

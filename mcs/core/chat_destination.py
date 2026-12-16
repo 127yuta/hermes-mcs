@@ -17,6 +17,15 @@ _DIGITS = re.compile(r"[0-9]+")
 _SLACK_CHANNEL_ID = re.compile(r"^[CGD][A-Z0-9_]+$")
 
 
+def patient_delivery_off(cfg) -> bool:
+    """Only an explicit opt-out disables arrivals. Missing or broken settings are not consent to discard."""
+    if not isinstance(cfg, dict):
+        return False
+    notify = cfg.get("notify", {})
+    target = cfg.get("notify_target")
+    return isinstance(notify, dict) and notify.get("interactive", "off") == "off" and target == "off"
+
+
 def is_slack_channel_id(channel) -> bool:
     """Whether ``channel`` is an opaque Slack channel ID (not a channel name like ``#ch``)."""
     return isinstance(channel, str) and _SLACK_CHANNEL_ID.fullmatch(channel) is not None

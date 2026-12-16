@@ -13,10 +13,10 @@ class LedgerOutboxMixin:
         return insert_intent_tx(self.db, kind, project_id, payload, next_try, route)
 
     def _outbox_insert_once(self, kind, project_id, payload, dedupe_key,
-                            next_try=None, route=None):
+                            next_try=None, route=None, *, suppressed=False):
         """In-transaction idempotent insert; returns the new or original event id."""
         return insert_intent_once_tx(self.db, kind, project_id, payload, dedupe_key,
-                                     next_try, route)
+                                     next_try, route, suppressed=suppressed)
 
     def pending_notify_message_ids(self) -> list[int]:
         """message_ids referenced by unsent notify events — their
@@ -153,6 +153,19 @@ class LedgerOutboxMixin:
             "WHERE event_id=?", (now + delay, now, event_id))
         if commit:
             self.db.commit()
+
+    def outbox_suppress_unsealed(self, ev) -> bool:
+        """Retire a never-started notice only while its due row and lack of a card batch still match."""
+        with self.db:
+            changed = self.db.execute(
+                """UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=?
+                   WHERE event_id=? AND state IS ? AND next_try IS ? AND attempts IS ?
+                     AND payload IS ? AND progress IS ? AND route IS ?
+                     AND NOT EXISTS (SELECT 1 FROM notification_intent_batches b
+                                     WHERE b.event_id=notify_outbox.event_id)""",
+                (time.time(), ev["event_id"], ev["state"], ev["next_try"], ev["attempts"],
+                 ev["payload"], ev["progress"], ev["route"])).rowcount
+        return bool(changed)
 
     def outbox_suppress(self, event_id: int):
         """Terminal drop for events that must never reach Discord —

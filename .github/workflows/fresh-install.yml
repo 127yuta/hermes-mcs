@@ -70,7 +70,7 @@ jobs:
           done
           ls ~/Library/LaunchAgents 2>/dev/null || true
       - name: preflight
-        run: ./install.sh --mode "$MODE" --no-llm --preflight 2>&1 | tee "$LOG/preflight.txt"
+        run: ./install.sh --mode "$MODE" --no-llm --without-tailscale --preflight 2>&1 | tee "$LOG/preflight.txt"
       - name: existing registration blocks install before any config write
         run: |
           # 既存の MCS 登録がある環境では、初回導入は設定を作る前に止まらなければならない。
@@ -78,7 +78,7 @@ jobs:
           mkdir -p ~/Library/LaunchAgents
           touch ~/Library/LaunchAgents/ai.mcs.synthetic-conflict.plist
           set +e
-          ./install.sh --mode "$MODE" --no-llm </dev/null >"$LOG/conflict-install.txt" 2>&1
+          ./install.sh --mode "$MODE" --no-llm --without-tailscale </dev/null >"$LOG/conflict-install.txt" 2>&1
           rc=$?
           set -e
           cat "$LOG/conflict-install.txt"
@@ -89,14 +89,29 @@ jobs:
           rm -f ~/Library/LaunchAgents/ai.mcs.synthetic-conflict.plist
       - name: install
         run: |
-          # ローカル AI（約5.7 GBのモデル）は取得しない。それ以外は既定どおり。
-          ./install.sh --mode "$MODE" --no-llm </dev/null 2>&1 | tee "$LOG/install.txt"
+          # ローカルAIのモデル取得と、実際のTailscaleへの接続は省略する。
+          ./install.sh --mode "$MODE" --no-llm --without-tailscale </dev/null 2>&1 | tee "$LOG/install.txt"
           exit "${PIPESTATUS[0]}"
       - name: install again (idempotent)
         run: |
-          ./install.sh --mode "$MODE" --no-llm </dev/null 2>&1 | tee "$LOG/install-again.txt"
+          ./install.sh --mode "$MODE" --no-llm --without-tailscale </dev/null 2>&1 | tee "$LOG/install-again.txt"
           exit "${PIPESTATUS[0]}"
       # 使い捨てランナーのログインキーチェーンへ合成のパスワードを登録する（所有者判断 2026-11-23、AGENTS.md のテスト規約の例外）
+      # 実際のTailscaleへの接続と証明書発行は行わない。標準の導入分岐はスタブで別途検証する。
+      - name: local workspace without a notification service
+        if: matrix.mode == 'standalone'
+        env:
+          MCS_SETUP_PASSWORD: synthetic-password
+        run: |
+          set -o pipefail
+          ~/.local/bin/mcs setup --yes --login-id synthetic-user </dev/null 2>&1 | tee "$LOG/setup-local.txt"
+          python3 -I - <<'PY'
+          import json, pathlib
+          cfg = json.loads((pathlib.Path.home() / ".mcs/config.json").read_text())
+          assert cfg["notify_target"] == "off"
+          assert cfg.get("notify", {}).get("interactive", "off") == "off"
+          assert not cfg.get("notify_system_target") and not cfg.get("remote_access")
+          PY
       - name: initial setup (synthetic, non-interactive)
         env:
           MCS_SETUP_PASSWORD: synthetic-password
@@ -107,7 +122,7 @@ jobs:
             # 秘密値スキャン用の連続した接頭辞を repo に残さず、実行時だけ合成する。
             export SLACK_BOT_TOKEN='xox''b-synthetic-token'
             export SLACK_APP_TOKEN='xap''p-synthetic-token'
-            # 初回受入候補のSlack直接接続を、外部へ出ない確定済みチャンネル設定で確認する。
+            # 後から追加するSlack直接接続を、外部へ出ない確定済みチャンネル設定で確認する。
             ~/.local/bin/mcs setup --yes --runtime-mode "$MODE" \
               --login-id synthetic-user \
               --notify-target slack:C000000001 \

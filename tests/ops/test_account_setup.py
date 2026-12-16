@@ -29,7 +29,7 @@ def _run(args, cfg, home, events, answers=()):
                               browser=lambda: events.append("browser") or 0,
                               remote=lambda *, url: events.append("remote-url" if url else "remote") or 0,
                               enroll=lambda **kw: events.append(kw) or 0,
-                              ask=ask, out=lines.append), lines)
+                              owner=lambda _: "owner@example.invalid", ask=ask, out=lines.append), lines)
 
 
 def _actions(events):
@@ -51,7 +51,7 @@ def test_branch_defaults_to_mcs_only_for_legacy_chat_and_to_staff_for_tailscale(
 
 def test_personal_setup_guides_only_the_owners_own_devices(tmp_path):
     events = []
-    cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": "f" * 64}}
+    cfg = {"remote_access": {"tailnet_host": HOST, "viewer": "personal"}}
     result, lines = _run(_args(), cfg, tmp_path, events)
     assert result == 0 and _actions(events) == ["remote-url"]
     assert "--me --open" in "".join(lines) and "--me --qr" in "".join(lines)
@@ -134,11 +134,14 @@ def test_unconfigured_remote_setup_requires_an_explicit_choice(tmp_path):
     result, lines = _run(_args(), cfg, tmp_path, events)
     assert result == 1 and _actions(events) == []
     assert "台帳を編集" in "".join(lines)
-    cfg_after = {"remote_access": {"tailnet_host": HOST}}
+    assert "公開の証明書台帳" in "".join(lines)
+    cfg_after = {"remote_access": {"tailnet_host": HOST, "viewer": "personal", "https_identity": "f" * 64}}
     _ledger(tmp_path)
-    result, _ = _run(_args(reload_config=lambda: cfg_after), cfg, tmp_path, events, ["はい"])
-    assert result == 0
-    assert _actions(events) == ["remote", {"first_admin": True, "staff_id": None}]
+    result, lines = _run(_args(reload_config=lambda: cfg_after), cfg, tmp_path, events, ["はい", "2", ""])
+    assert result == 1 and "登録を確認できません" in "".join(lines)
+    assert _actions(events) == ["remote", {"first_admin": True, "staff_id": None, "me": True, "qr": True,
+                                            "open_here": False, "administrator": (cfg_after["remote_access"],
+                                                                                  "owner@example.invalid")}]
 
 
 def test_unavailable_fixed_url_does_not_publish_or_enroll(tmp_path):

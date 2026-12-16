@@ -152,6 +152,11 @@ def remote_access(cfg):
     return value if isinstance(value, dict) and value and remote_access_problem(value) is None else None
 
 
+def remote_access_stopped(cfg) -> bool:
+    """Stopping the workspace saves an empty block. A first installation has no block yet."""
+    return isinstance(cfg, dict) and cfg.get("remote_access") == {}
+
+
 def remote_access_problem(v):
     """An empty object disables the resident workspace. Only a pinned personal viewer may use direct TLS."""
     if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings", "viewer", "https_identity"}:
@@ -167,7 +172,7 @@ def remote_access_problem(v):
     if "https_identity" in v and (v.get("viewer") != "personal" or "port" in v
                                   or not isinstance(v["https_identity"], str)
                                   or not re.fullmatch(r"[0-9a-f]{64}", v["https_identity"])):
-        return "HTTPSで直接接続できるのは、このMacとアカウントを確認した個人用の画面（viewer=personal）だけです"
+        return "Tailscale専用HTTPSを使うには、配信元のMacとアカウントを確認した設定（viewer=personal）が必要です"
     if "route_settings" in v and not (isinstance(v["route_settings"], str) and os.path.isabs(v["route_settings"])):
         return "route_settings: 訪問ルートの設定ファイルの絶対パスを指定してください"
     return None

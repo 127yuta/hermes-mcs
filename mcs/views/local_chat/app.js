@@ -79,7 +79,7 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
   catch (err) {
     if (err?.name === "AbortError") throw err;
-    throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");
+    throw new Error("ケアボードに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");
   }
   if (reply.status === 304) return null;
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
