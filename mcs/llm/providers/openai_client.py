@@ -15,16 +15,16 @@ SOL_MODEL = "gpt-6.1-sol"
 SOL62_MODEL = "gpt-6.2-sol"
 ENDPOINT = "https://api.openai.com/v1/responses"
 KEY_ENV = "MCS_OPENAI_API_KEY"
-PRICE_VERSION = "openai-gpt-6-luna-2026-12-05"
-PRICE_CHECKED_ON = "2026-12-05"
-PRICE_VALID_UNTIL = "2027-01-04"
+PRICE_VERSION = "openai-gpt-6-luna-2026-12-16"
+PRICE_CHECKED_ON = "2026-12-16"
+PRICE_VALID_UNTIL = "2027-01-15"
 PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6-luna",)
 LONG_INPUT_THRESHOLD = 272000
 PRICES_20261029 = MappingProxyType({"input": "0.1", "output": "0.5", "cached_input": "0.01",
     "cache_write_30m": "0.125", "long_input_multiplier": "2", "long_output": "0.75",
     "reservation_input": "0.25", "reservation_output": "0.75"})
 PRICES = PRICES_20261029
-SOL_PRICE_VERSION = "openai-gpt-6.1-sol-2026-12-05"
+SOL_PRICE_VERSION = "openai-gpt-6.1-sol-2026-12-16"
 SOL_PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6.1-sol",
                      "https://developers.openai.com/api/docs/pricing")
 SOL_PRICES_20261031 = MappingProxyType({"input": "2", "output": "10", "cached_input": "0.10",
@@ -166,6 +166,8 @@ PRICE_SNAPSHOTS = MappingProxyType({
         MODEL, "openai-gpt-6-luna-2026-11-15", "2026-11-15", "2026-12-15", PRICE_SOURCES, PRICES_20261029),
     (MODEL, "openai-gpt-6-luna-2026-11-24"): _snapshot(
         MODEL, "openai-gpt-6-luna-2026-11-24", "2026-11-24", "2026-12-24", PRICE_SOURCES, PRICES_20261029),
+    (MODEL, "openai-gpt-6-luna-2026-12-05"): _snapshot(
+        MODEL, "openai-gpt-6-luna-2026-12-05", "2026-12-05", "2027-01-04", PRICE_SOURCES, PRICES_20261029),
     (MODEL, PRICE_VERSION): _snapshot(
         MODEL, PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL, PRICE_SOURCES, PRICES_20261029),
     (SOL_MODEL, "openai-gpt-6.1-sol-2026-10-31"): _snapshot(
@@ -174,6 +176,8 @@ PRICE_SNAPSHOTS = MappingProxyType({
         SOL_MODEL, "openai-gpt-6.1-sol-2026-11-15", "2026-11-15", "2026-12-15", SOL_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL_MODEL, "openai-gpt-6.1-sol-2026-11-24"): _snapshot(
         SOL_MODEL, "openai-gpt-6.1-sol-2026-11-24", "2026-11-24", "2026-12-24", SOL_PRICE_SOURCES, SOL_PRICES_20261031),
+    (SOL_MODEL, "openai-gpt-6.1-sol-2026-12-05"): _snapshot(
+        SOL_MODEL, "openai-gpt-6.1-sol-2026-12-05", "2026-12-05", "2027-01-04", SOL_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL_MODEL, SOL_PRICE_VERSION): _snapshot(
         SOL_MODEL, SOL_PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL, SOL_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL62_MODEL, SOL62_PRICE_VERSION): _snapshot(
