@@ -547,6 +547,8 @@ def test_headers_forbid_cache_external_resources_and_embedding():
     assert headers["X-Frame-Options"] == "DENY"
     assert "default-src 'none'" in headers["Content-Security-Policy"]
     assert "frame-ancestors 'none'" in headers["Content-Security-Policy"]
+    policies = {item.strip() for item in headers["Content-Security-Policy"].split(";")}
+    assert {"base-uri 'none'", "connect-src 'self'"} <= policies
     assert not any("Access-Control" in key for key in headers)
 
 

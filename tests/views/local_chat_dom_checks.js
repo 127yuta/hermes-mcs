@@ -2097,6 +2097,37 @@ async function checkResidentExpiry() {
     run("state").generation = saved;
   }
 }
+async function checkWriteDestinations() {
+  const run = code => vm.runInContext(code, sandbox);
+  const {fetch} = sandbox;
+  const sent = [];
+  try {
+    sandbox.fetch = async (path, init) => {
+      sent.push(path);
+      assert.equal(init.mode, init.method === "POST" ? "cors" : "same-origin");
+      assert.equal(init.referrerPolicy, "no-referrer");
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.redirect, "error");
+      assert.equal(init.cache, "no-store");
+      return {ok: true, status: 200};
+    };
+    const reader = run("workspaceFetch");
+    for (const path of ["https://other.invalid/api/hc/file.upload", "//other.invalid/", "/api/hc/output",
+      "../api/hc/output", "api/hc/../output", "api/ops/%2e%2e/output", "api/hc/patient.update?target=1",
+      "api/hc/a\\b", "api/other/action", "api/session", ["api/hc/output"]]) {
+      await assert.rejects(reader(path, {method: "POST"}), /操作先/);
+    }
+    await assert.rejects(reader("api/hc/output", {method: "PUT"}), /操作先/);
+    assert.equal(sent.length, 0);
+    const paths = ["api/hc/file.upload", "api/hc/pharmacy/usage.preview", "api/hc/patient-organization.link", "api/ops/request.preview"];
+    for (const path of paths) await reader(path, {method: "POST", redirect: "follow", credentials: "include"});
+    await reader("api/generation");
+    assert.deepEqual(sent, [...paths, "api/generation"]);
+  } finally {
+    sandbox.fetch = fetch;
+  }
+}
+
 async function checkResidentRenewal() {
   const run = code => vm.runInContext(code, sandbox);
   const {fetch, history, location, window} = sandbox, {title, documentElement} = document;
@@ -4154,7 +4185,12 @@ async function checkEnrollmentSession(source) {
       location.hash = "";
     }};
     const fetch = async (url, options) => {
-      assert.equal(options.mode, "same-origin");
+      if (options.method === "POST") {
+        assert.equal(url, "api/hc/enroll");
+        assert.equal(options.mode, "cors");
+        assert.equal(options.referrerPolicy, "no-referrer");
+        assert.equal(options.credentials, "same-origin");
+      } else assert.equal(options.mode, "same-origin");
       assert.equal(options.redirect, "error");
       calls.push([url, options.method]);
       const reply = data => ({ok: true, json: async () => data});
@@ -4273,7 +4309,7 @@ async function checkEnrollmentFromNotification() {
 }
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
-  await checkResidentExpiry(); await checkResidentRenewal(); await checkSignOutRecovery();
+  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();

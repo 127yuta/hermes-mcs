@@ -329,8 +329,11 @@ def test_enrollment_page_posts_only_to_the_local_enrollment_api():
     html = (ROOT / "mcs/views/local_chat/enroll.html").read_text(encoding="utf-8")
     # The only read confirms the active browser session without resending the single-use code.
     assert BROWSER_NETWORK.findall(html) == ["fetch(", "fetch("]
-    assert sorted(re.findall(r'\bfetch\("([^"]+)", \{method: "([A-Z]+)", mode: "same-origin", redirect: "error"', html)) == [
-        ("api/hc/enroll", "POST"), ("api/session", "GET")]
+    # A POST needs its Origin even in WebKit under no-referrer. Pin the path, credentials and redirect policy.
+    assert sorted(re.findall(r'\bfetch\("([^"]+)", \{method: "([A-Z]+)", mode: "([^"]+)", redirect: "error"', html)) == [
+        ("api/hc/enroll", "POST", "cors"), ("api/session", "GET", "same-origin")]
+    assert 'credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store"' in html
+    assert "<base" not in html.lower()
     assert all(term not in html for term in ("http://", "https://", "localStorage", "sessionStorage"))
 
 

@@ -355,10 +355,16 @@ function restorePrintAddress() {
 const screenChanged = "画面の接続情報が変わり、操作は反映されませんでした。内容を確認し、もう一度操作してください。";
 async function workspaceFetch(route, options = {}) {
   const read = !options.method || options.method === "GET";
+  // WebKit reports Origin: null for a same-origin mode POST under no-referrer.
+  // Permit only relative API names. The page also forbids base URLs and off-site connections.
+  if (!read && (options.method !== "POST" || typeof route !== "string" ||
+      !/^api\/(?:hc|ops)\/[a-z][a-z0-9_-]*(?:[./][a-z][a-z0-9_-]*)*$/.test(route))) {
+    throw new TypeError("操作先を確認できません。");
+  }
   const scoped = typeof hc !== "undefined" && hc.resident && hc.user && route.startsWith("api/") && !/^api\/session(?:\?|$)/.test(route);
   const send = () => fetch(workspaceRequest(route), {
-    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", ...options,
-    mode: "same-origin", redirect: "error",
+    ...options, cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+    mode: read ? "same-origin" : "cors", redirect: "error",
     headers: scoped && read ? {...options.headers, "X-MCS-CSRF": hc.csrf} : options.headers
   });
   const signal = reply => reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;

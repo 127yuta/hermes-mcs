@@ -639,7 +639,7 @@ def without(name, replacement=None, length=None):
 
 
 @pytest.mark.parametrize("headers, status", [
-    (without("Origin"), 403), (without("Origin", "http://evil.invalid"), 403),
+    (without("Origin"), 403), (without("Origin", "null"), 403), (without("Origin", "http://evil.invalid"), 403),
     (without("Sec-Fetch-Site", "same-site"), 403), (without("Sec-Fetch-Site", "none"), 403),
     (without("X-MCS-CSRF"), 403), (without("X-MCS-CSRF", "guess"), 403),
     (without("Content-Type", "text/plain"), 403), (without("Content-Length"), 411)])

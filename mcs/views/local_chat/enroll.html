@@ -14,7 +14,7 @@ header svg { width: 1.625rem; height: 1.625rem; }
 main { width: min(29rem,100% - 1.5rem); margin: clamp(.75rem,4vh,2.5rem) auto; padding: clamp(.875rem,4vw,1.5rem); border: 1px solid #cadcdf; background: #fff; border-radius: 14px; }
 h1 { margin: 0 0 .375rem; font-size: 1.25rem; line-height: 1.4; }
 p { margin: 0; color: #415c6c; font-size: .875rem; }
-label { display: block; margin-top: 1rem; font-weight: 650; }
+label { display: block; min-height: 24px; margin-top: 1rem; font-weight: 650; }
 input,button { font: inherit; width: 100%; min-height: 44px; border-radius: 8px; padding: .5rem .75rem; }
 input { color: #112d3a; font-size: 1rem; margin-top: .25rem; border: 1px solid #687f8b; }
 button { background: #00685f; color: white; border: 0; margin-top: 1rem; font-weight: 650; cursor: pointer; }
@@ -147,7 +147,9 @@ async function registeredStaff() {
   return staffId(session);
 }
 async function register(code) {
-  const response = await fetch("api/hc/enroll", {method: "POST", mode: "same-origin", redirect: "error",
+  // This fixed relative endpoint keeps Origin available in WebKit without a Referer.
+  const response = await fetch("api/hc/enroll", {method: "POST", mode: "cors", redirect: "error",
+    credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store",
     headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: code, name: nameField.value.trim()}),
     signal: globalThis.AbortSignal?.timeout?.(30000)});
   const data = await response.json();
