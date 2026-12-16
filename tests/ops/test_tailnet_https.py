@@ -85,7 +85,8 @@ def test_device_requires_its_certificate_domain_owner_and_both_addresses(monkeyp
                                           ("fd7a:115c:a1e0::9", "[fd7a:115c:a1e0::9]:9911")])
 def test_peer_is_a_real_node_of_the_pinned_owner_and_address(monkeypatch, peer, endpoint):
     calls = []
-    local = replace(LOCAL, peers=frozenset({(peer, "node-b", "synthetic-key")}))
+    member = client.Node("phone.example-tailnet.ts.net", LOGIN, 17, "node-b", "synthetic-key", (peer,))
+    local = replace(LOCAL, peers=frozenset({member}))
     node = {"Name": "phone.example-tailnet.ts.net.", "User": 17, "StableID": "node-b", "Key": "synthetic-key",
             "Addresses": [peer + ("/128" if ":" in peer else "/32")]}
     result = {"Node": node, "UserProfile": {"ID": 17, "LoginName": LOGIN.upper()}}
@@ -109,16 +110,24 @@ def test_peer_is_a_real_node_of_the_pinned_owner_and_address(monkeypatch, peer, 
     assert client.peer_login("stub", local, (peer, 9911)) is None
 
 
+def _peer(login):
+    return replace(LOCAL.identify(LOCAL.self_node), login=login) if login else None
+
+
+def _no_session(*args, **kwargs):
+    return chat.hc.homecare_devices.Policy("new", None, 0), None
+
+
 def test_direct_authentication_refuses_headers_wrong_origin_or_unverified_socket(monkeypatch):
     server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity,
-                             viewer_login=LOGIN, read_only=True, access_log_dir=None)
-    monkeypatch.setattr(chat.hc, "session_user", lambda *a: None)
+                             viewer_login=LOGIN, read_only=False, access_log_dir=None)
+    monkeypatch.setattr(chat.hc, "direct_session", _no_session)
     authority = f"{HOST}:8443"
 
     def status(extra=(), login=LOGIN, host=authority, path="/api/session"):
         req = chat.ChatHandler.__new__(chat.ChatHandler)
         req.server, req.path, req.headers = server, path, Message()
-        req.verified_login, req.serve_peer = login, False
+        req.verified_peer, req.serve_peer = _peer(login), False
         req.headers["Host"] = host
         for name, value in extra:
             req.headers[name] = value
@@ -138,6 +147,8 @@ def test_direct_authentication_refuses_headers_wrong_origin_or_unverified_socket
     assert status(login=None, host=HOST)[0] == 403
     assert status(path="/api/patients")[0] == 403
     assert status(login=None, host=HOST, path="/mcs-setup-probe/personal-https") == (403, chat.UNREGISTERED)
+    server.read_only = True  # direct TLS cannot be combined with the Serve read-only configuration
+    assert status()[0] == 403
 
 
 AUTHORITY = f"{HOST}:8443"
@@ -148,7 +159,7 @@ def _direct_post(server, path, body, *, login=LOGIN, host=AUTHORITY, origin="htt
     """One POST as the direct TLS gateway hands it over; the first status sent."""
     req = chat.ChatHandler.__new__(chat.ChatHandler)
     req.server, req.path, req.headers = server, path, Message()
-    req.verified_login, req.serve_peer = login, False
+    req.verified_peer, req.serve_peer = _peer(login), False
     req.rfile = io.BytesIO(body)
     if csrf is ...:
         csrf = server.browser_csrf
@@ -172,13 +183,15 @@ def writable(monkeypatch, tmp_path):
                              read_only=False, access_log_dir=None, csrf="synthetic-csrf", allowed=None,
                              command_inbox=tmp_path / "cmd", cmd_int=tmp_path / "cmd_int")
     sessions = {"synthetic-session": {"staff_id": 7, "name": "合成 職員"}}
-    monkeypatch.setattr(chat.hc, "session_user", lambda _server, token, _login: sessions.get(token))
+    policy = chat.hc.homecare_devices.Policy("personal", 7, 1)
+    monkeypatch.setattr(chat.hc, "direct_session", lambda _server, header, _peer, **kw:
+                        (policy, sessions.get(chat.hc.session_cookie(header))))
     monkeypatch.setattr(chat.local_chat_stamps, "available", lambda _handler: False)
     monkeypatch.setattr(chat.periodic_summary_view, "enabled", lambda: False)
     server.homecare, server.route_settings = tmp_path / "homecare.db", None
     req = chat.ChatHandler.__new__(chat.ChatHandler)
     req.server, req.path, req.headers = server, "/api/session", Message()
-    req.verified_login, req.serve_peer = LOGIN, False
+    req.verified_peer, req.serve_peer = _peer(LOGIN), False
     req.headers["Host"] = AUTHORITY
     req.headers["Cookie"] = f"{chat.hc.SESSION_COOKIE}=synthetic-session"
     sent = []
@@ -234,12 +247,12 @@ def test_direct_stamp_upload_and_confirm_refuse_a_missing_or_wrong_csrf(writable
 def test_writable_personal_https_keeps_the_setup_probe_and_the_code_entry(monkeypatch):
     server = SimpleNamespace(tailnet_host=HOST, server_port=0, https_identity=LOCAL.identity, viewer_login=LOGIN,
                              read_only=False, access_log_dir=None)
-    monkeypatch.setattr(chat.hc, "session_user", lambda *a: None)
+    monkeypatch.setattr(chat.hc, "direct_session", _no_session)
 
     def get(path, login=LOGIN, host=f"{HOST}:8443"):
         req = chat.ChatHandler.__new__(chat.ChatHandler)
         req.server, req.path, req.headers = server, path, Message()
-        req.verified_login, req.serve_peer = login, False
+        req.verified_peer, req.serve_peer = _peer(login), False
         req.headers["Host"] = host
         sent = []
         req._send = lambda *args: sent.append(args)
@@ -248,7 +261,7 @@ def test_writable_personal_https_keeps_the_setup_probe_and_the_code_entry(monkey
 
     assert get("/mcs-setup-probe/personal-https", login=None, host=HOST) == (403, chat.UNREGISTERED)
     assert get("/mcs-setup-probe/personal", login=None, host=HOST) == (403, b"")
-    assert get("/") == (403, chat.ENROLL_PAGE)
+    assert get("/") == (403, chat.DEVICE_PAGES["new"])
     assert get("/api/patients") == (403, chat.UNREGISTERED)
 
 

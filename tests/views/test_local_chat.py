@@ -596,14 +596,23 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
         chat.main(["--help"])
     assert result.value.code == 0
     help_text = "".join(capsys.readouterr().out.split())
-    assert "MCS訪問薬剤管理" in help_text and "--project" in help_text and "--all-patients" in help_text
+    assert "ケアボード" in help_text and "--project" in help_text and "--all-patients" in help_text
+    assert "全患者の閲覧を許可" in help_text and "共用PC" in help_text and "職員認証" in help_text
     assert "利用を推奨" not in help_text
-    page = (Path(chat.__file__).resolve().parents[1] / "views" / "local_chat" / "index.html").read_text()
-    assert "<title>MCS 訪問薬剤管理</title>" in page and "利用を推奨" not in page
+    site = Path(chat.__file__).resolve().parents[1] / "views" / "local_chat"
+    page = (site / "index.html").read_text()
+    login = (site / "enroll.html").read_text()
+    assert "<title>ケアボード</title>" in page and "利用を推奨" not in page
+    assert "<title>職員認証 | ケアボード</title>" in login
+    assert 'document.title = "職員認証 | ケアボード"' in (site / "resident_session.js").read_text()
+    for document in (page, login):
+        assert '<meta name="application-name" content="ケアボード">' in document
+        assert '<meta name="apple-mobile-web-app-title" content="ケアボード">' in document
+        assert '<span>ケアボード</span>' in document
 
 
 _SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js")
+                 "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "schedule.js", "resident_session.js", "homecare.js", "operations.js", "pharmacy_lines.js", "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():

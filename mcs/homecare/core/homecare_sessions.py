@@ -3,6 +3,7 @@ import hashlib
 import secrets
 import time
 
+import homecare_devices as devices
 from homecare_store import audit, transaction
 
 SESSION_TTL = 14 * 86400          # fixed, documented in LOCAL_CHAT.md
@@ -18,13 +19,24 @@ def _now(now):
     return time.time() if now is None else now
 
 
-def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, now=None) -> str:
+def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, peer=None, now=None) -> str:
     """A single-use enrollment link token.  Only its hash is stored.
 
     Only an empty ledger accepts a first administrator. A personal workspace binds
     that invitation to the device owner's login before it can be redeemed.
-    A staff enrollment requires the staff member to already have a tailscale_login."""
+    Personal enrollments require the staff member's Tailscale login. A shared
+    invitation names both the intended staff member and the already approved PC."""
     now = _now(now)
+    if peer is not None:
+        # A device-specific invitation is issued by the local operator. On a shared PC
+        # it authorizes credential creation only, never a patient session.
+        with transaction(db):
+            policy = devices.policy(db, peer)
+            if (first_admin or type(staff_id) is not int or policy.mode == "new"
+                    or not policy.shared and staff_id != policy.staff_id
+                    or not db.execute("SELECT 1 FROM staff WHERE active=1 AND staff_id=?", (staff_id,)).fetchone()):
+                raise ValueError("enrollment_staff_invalid")
+            return _issue(db, staff_id, peer.login, False, now, peer.key)
     if first_admin:
         if db.execute("SELECT 1 FROM staff").fetchone() is not None:
             raise ValueError("enrollment_not_first")
@@ -36,57 +48,112 @@ def issue_enrollment(db, *, staff_id=None, login=None, first_admin=False, now=No
         login = row["tailscale_login"]
         if not login:
             raise ValueError("enrollment_login_unset")
-    raw = secrets.token_urlsafe(TOKEN_BYTES)
     with transaction(db):
-        db.execute("INSERT INTO staff_enrollments(token_hash,staff_id,tailscale_login,first_admin,"
-                   "created_at,expires_at) VALUES(?,?,?,?,?,?)",
-                   (_digest(raw), staff_id, (login or "").strip().lower() or None,
-                    1 if first_admin else 0, now, now + ENROLLMENT_TTL))
+        return _issue(db, staff_id, login, first_admin, now, None)
+
+
+def _issue(db, staff_id, login, first_admin, now, device_key):
+    raw = secrets.token_urlsafe(TOKEN_BYTES)
+    db.execute("INSERT INTO staff_enrollments(token_hash,staff_id,tailscale_login,first_admin,"
+               "created_at,expires_at,device_key) VALUES(?,?,?,?,?,?,?)",
+               (_digest(raw), staff_id, (login or "").strip().lower() or None,
+                int(first_admin), now, now + ENROLLMENT_TTL, device_key))
     return raw
 
 
-def create_session(db, staff_id: int, login: str, now=None) -> str:
-    """A new session token for one staff member; only its hash is stored. The caller owns the transaction."""
+def create_session(db, staff_id: int, login: str, now=None, *, peer=None, passkey_hash=None) -> str:
+    """A new session for one member. The caller owns the transaction."""
     now = _now(now)
     raw = secrets.token_urlsafe(TOKEN_BYTES)
-    db.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at)"
-               " VALUES(?,?,?,?,?)",
-               (_digest(raw), staff_id, login.strip().lower(), now, now + SESSION_TTL))
+    deadline, ttl = None, SESSION_TTL
+    if peer is not None:
+        policy = devices.policy(db, peer)
+        if peer.login != login or not policy.shared and policy.staff_id != staff_id:
+            raise ValueError("device_not_approved")
+        if policy.shared:
+            if not passkey_hash:
+                raise ValueError("passkey_required")
+            # No two browsers or profiles on the same shared PC can retain different active users.
+            db.execute("UPDATE staff_sessions SET revoked_at=? WHERE device_key=? AND revoked_at IS NULL",
+                       (now, peer.key))
+            deadline, ttl = now + devices.SHARED_IDLE, devices.SHARED_LIMIT
+    db.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at,"
+               "device_key,passkey_hash,idle_deadline) VALUES(?,?,?,?,?,?,?,?)",
+               (_digest(raw), staff_id, login.strip().lower(), now, now + ttl,
+                peer.key if peer else None, passkey_hash, deadline))
     return raw
 
 
-def resolve(db, raw, login, now=None):
-    """The active staff member this session token authenticates, or None.
-
-    Valid means: the hash exists, the session is neither expired nor revoked, the
-    request's Tailscale login is the session's registered login, and the staff
-    member is still active with that same login.  Anything else — including a
-    well-formed token of another login — is simply not authenticated."""
+def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
+    """Verify both the transport and the member. Polls never extend the shared PC idle deadline."""
     if not isinstance(raw, str) or not raw or not isinstance(login, str) or not login.strip():
         return None
     now = _now(now)
-    row = db.execute("SELECT staff_id, tailscale_login, expires_at, revoked_at FROM staff_sessions"
-                     " WHERE session_hash=?", (_digest(raw),)).fetchone()
-    if row is None or row["revoked_at"] is not None or row["expires_at"] <= now:
-        return None
     login = login.strip().lower()
-    if row["tailscale_login"] != login:
-        return None
-    staff = db.execute("SELECT staff_id, name, admin, tailscale_login FROM staff"
-                       " WHERE staff_id=? AND active=1", (row["staff_id"],)).fetchone()
-    if staff is None or (staff["tailscale_login"] or "") != login:
-        return None
-    db.execute("UPDATE staff_sessions SET last_used_at=? WHERE session_hash=?",
-               (now, _digest(raw)))
-    return {"staff_id": staff["staff_id"], "name": staff["name"], "admin": bool(staff["admin"])}
+    digest = _digest(raw)
+    with transaction(db):
+        row = db.execute(
+            "SELECT x.*, s.name, s.admin, s.tailscale_login AS staff_login FROM staff_sessions x "
+            "JOIN staff s USING(staff_id) WHERE session_hash=? AND s.active=1 AND x.tailscale_login=? "
+            "AND x.revoked_at IS NULL AND x.expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?) "
+            "AND (passkey_hash IS NULL OR EXISTS(SELECT 1 FROM staff_passkeys p WHERE "
+            "p.credential_hash=x.passkey_hash AND p.staff_id=x.staff_id AND p.revoked_at IS NULL))",
+            (digest, login, now, now)).fetchone()
+        if row is None:
+            return None
+        shared = row["idle_deadline"] is not None
+        if not shared and row["staff_login"] != login:
+            return None
+        if peer is None:
+            if shared or row["device_key"] is not None:
+                return None
+        else:
+            if peer.login != login:
+                return None
+            if row["device_key"] is None:
+                # Preserve live sessions across the migration without extending their lifetime.
+                if shared or not peer.personal_owner:
+                    return None
+                try:
+                    devices.bind_personal(db, peer, row["staff_id"], now, legacy=True)
+                except ValueError:
+                    return None
+                db.execute("UPDATE staff_sessions SET device_key=? WHERE session_hash=?", (peer.key, digest))
+            elif row["device_key"] != peer.key:
+                return None
+            policy = devices.policy(db, peer)
+            if (policy.shared != shared or shared and not row["passkey_hash"]
+                    or not shared and policy.staff_id != row["staff_id"]):
+                return None
+        result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"])}
+        if shared:
+            deadline = row["idle_deadline"]
+            if activity:
+                # Batched browser input may report an earlier interaction, never one in the future.
+                if type(delay_ms) is not int or not 0 <= delay_ms <= 1000 * devices.SHARED_IDLE:
+                    raise ValueError("activity_invalid")
+                deadline = min(row["expires_at"], max(deadline, now + devices.SHARED_IDLE - delay_ms / 1000))
+                db.execute("UPDATE staff_sessions SET idle_deadline=?, last_used_at=? WHERE session_hash=?",
+                           (deadline, now, digest))
+            result["idle_seconds"] = min(row["expires_at"], deadline) - now
+        else:
+            db.execute("UPDATE staff_sessions SET last_used_at=? WHERE session_hash=?", (now, digest))
+            if peer:
+                result["can_register"] = now - row["created_at"] < ENROLLMENT_TTL
+        return result
 
 
 def revoke_staff(db, staff_id: int, now=None) -> int:
     """Revoke every live session of one staff member (disable, login change, explicit sign-out-all)."""
     now = _now(now)
-    cur = db.execute("UPDATE staff_sessions SET revoked_at=? WHERE staff_id=? AND revoked_at IS NULL",
-                     (now, staff_id))
-    return cur.rowcount
+    with transaction(db):
+        # A lost authenticator and outstanding invitations must not re-create the sessions just ended.
+        db.execute("UPDATE staff_passkeys SET revoked_at=? WHERE staff_id=? AND revoked_at IS NULL", (now, staff_id))
+        db.execute("UPDATE staff_enrollments SET revoked_at=? WHERE staff_id=? AND revoked_at IS NULL AND used_at IS NULL",
+                   (now, staff_id))
+        cur = db.execute("UPDATE staff_sessions SET revoked_at=? WHERE staff_id=? AND revoked_at IS NULL",
+                         (now, staff_id))
+        return cur.rowcount
 
 
 def revoke_session(db, raw, *, staff_id=None, now=None) -> bool:
@@ -101,7 +168,35 @@ def revoke_session(db, raw, *, staff_id=None, now=None) -> bool:
     return cur.rowcount > 0
 
 
-def redeem(db, raw, login, *, registry, name=None, now=None):
+def _invitation(db, digest, login, now, peer):
+    row = db.execute("SELECT * FROM staff_enrollments WHERE token_hash=?", (digest,)).fetchone()
+    if row is None or row["used_at"] is not None or row["revoked_at"] is not None:
+        raise ValueError("enrollment_invalid")
+    if row["expires_at"] <= now:
+        raise ValueError("enrollment_expired")
+    if row["tailscale_login"] is not None and row["tailscale_login"] != login:
+        raise ValueError("enrollment_login_mismatch")
+    if row["device_key"] is not None:
+        if not peer or peer.key != row["device_key"]:
+            raise ValueError("enrollment_login_mismatch")
+    elif peer and not peer.personal_owner:
+        raise ValueError("enrollment_login_mismatch")
+    return row
+
+
+def shared_invitation(db, digest, peer, *, use=False, now=None):
+    """Only a device-bound invitation may start a shared passkey registration."""
+    now = _now(now)
+    row = _invitation(db, digest, peer.login, now, peer)
+    if (not devices.policy(db, peer).shared or row["device_key"] != peer.key or row["first_admin"]
+            or not db.execute("SELECT 1 FROM staff WHERE staff_id=? AND active=1", (row["staff_id"],)).fetchone()):
+        raise ValueError("enrollment_invalid")
+    if use:
+        db.execute("UPDATE staff_enrollments SET used_at=? WHERE token_hash=?", (now, digest))
+    return row["staff_id"]
+
+
+def redeem(db, raw, login, *, registry, name=None, now=None, peer=None):
     """Redeem a single-use enrollment token for a session, atomically.
 
     Returns ``(session_token, staff_row)``.  A first-admin enrollment creates the
@@ -115,13 +210,9 @@ def redeem(db, raw, login, *, registry, name=None, now=None):
         raise ValueError("enrollment_invalid")
     digest = _digest(raw)
     with transaction(db):
-        row = db.execute("SELECT * FROM staff_enrollments WHERE token_hash=?", (digest,)).fetchone()
-        if row is None or row["used_at"] is not None or row["revoked_at"] is not None:
-            raise ValueError("enrollment_invalid")
-        if row["expires_at"] <= now:
-            raise ValueError("enrollment_expired")
-        if row["tailscale_login"] is not None and row["tailscale_login"] != login:
-            raise ValueError("enrollment_login_mismatch")
+        row = _invitation(db, digest, login, now, peer)
+        if peer and devices.policy(db, peer).shared:
+            raise ValueError("passkey_required")
         db.execute("UPDATE staff_enrollments SET used_at=? WHERE token_hash=?", (now, digest))
         if row["first_admin"]:
             if db.execute("SELECT 1 FROM staff").fetchone() is not None:
@@ -139,7 +230,9 @@ def redeem(db, raw, login, *, registry, name=None, now=None):
                                (staff_id, login)).fetchone()
             if staff is None:
                 raise ValueError("enrollment_staff_invalid")
-        raw_session = create_session(db, staff_id, login, now)
+        if peer:
+            devices.bind_personal(db, peer, staff_id, now)
+        raw_session = create_session(db, staff_id, login, now, peer=peer)
         audit(db, staff_id, "session.enroll", staff_id, None, {"login": login})
     staff = db.execute("SELECT staff_id, name, admin FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
     return raw_session, {"staff_id": staff["staff_id"], "name": staff["name"], "admin": bool(staff["admin"])}

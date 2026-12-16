@@ -139,7 +139,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15), ("core", 16), ("core", 17), ("core", 18), ("core", 19), ("core", 20), ("core", 21), ("core", 22), ("core", 23), ("core", 24), ("core", 25), ("core", 26), ("core", 27), ("core", 28), ("core", 29), ("core", 30), ("core", 31), ("core", 32), ("core", 33), ("core", 34), ("core", 35),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15), ("core", 16), ("core", 17), ("core", 18), ("core", 19), ("core", 20), ("core", 21), ("core", 22), ("core", 23), ("core", 24), ("core", 25), ("core", 26), ("core", 27), ("core", 28), ("core", 29), ("core", 30), ("core", 31), ("core", 32), ("core", 33), ("core", 34), ("core", 35), ("core", 36), ("core", 37),
         ("pharmacy", 1), ("pharmacy", 2), ("pharmacy", 3), ("pharmacy", 4), ("pharmacy", 5), ("pharmacy", 6), ("pharmacy", 7), ("pharmacy", 8), ("pharmacy", 9), ("pharmacy", 10), ("pharmacy", 11), ("pharmacy", 12), ("pharmacy", 13), ("pharmacy", 14), ("pharmacy", 15), ("pharmacy", 16), ("pharmacy", 17)]
     again.close()
 
@@ -1157,7 +1157,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()

@@ -38,7 +38,7 @@ receipt条件が揃わない場合は、復元せずに構造化JSONの `expired
 
 | 保存物 | 内容と用途 | 限界 |
 |---|---|---|
-| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を PRAGMA quick_check と schema の検査を経て保存。検証が1回の保守時間に収まらないときは、完成した写しを検証待ち（staged）として残し、後の時間に検証して公開。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存し、台帳が指す患者ファイルの実体を `backups/homecare_files/` へ写す（写したあと内容を確かめ、どの写しの台帳にも載らない実体は消す）。現行 `BACKUP_KEEP=3`。最新の世代以外はlzma圧縮（`ledger-YYYYMMDD.db.xz`、伸長バイト列のSHA-256をサイドカーで照合）で保存し、占有を縮小する。`mcs_local_backup.py restore` は圧縮済みの名前をそのまま指定でき、伸長は自動。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local)。復元は足りない実体があっても止まらず件数を報告する | 同じ端末の平文 DB。端末喪失の対策ではない |
+| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を PRAGMA quick_check と schema の検査を経て保存。検証が1回の保守時間に収まらないときは、完成した写しを検証待ち（staged）として残し、後の時間に検証して公開。ケアボードの台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存し、台帳が指す患者ファイルの実体を `backups/homecare_files/` へ写す（写したあと内容を確かめ、どの写しの台帳にも載らない実体は消す）。現行 `BACKUP_KEEP=3`。最新の世代以外はlzma圧縮（`ledger-YYYYMMDD.db.xz`、伸長バイト列のSHA-256をサイドカーで照合）で保存し、占有を縮小する。`mcs_local_backup.py restore` は圧縮済みの名前をそのまま指定でき、伸長は自動。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local)。復元は足りない実体があっても止まらず件数を報告する | 同じ端末の平文 DB。端末喪失の対策ではない |
 | 暗号化 offsite | 静的な ledger DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。新規作成は v3。homecare 利用がある場合は同じ日付の `homecare-YYYYMMDD.db` を ledger と同じ grouped payload に入れ、現行保存形式の添付本体も入れる。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
 | SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v3 の stdout receipt では format、世代（あれば）、ledger/homecare/添付各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
 | 鍵 escrow | `keygen` が人の明示操作で表示する 64 桁の小文字 hex（32 バイト） | Keychain は端末と共に失われる。外部保管者・回復手段が必要 |
@@ -80,13 +80,13 @@ v3 でも本体は含めない。manifest と復元証拠には `homecare_files_
 `patient-context-reset-*.db`（自動では削除しません）は `data/backups` にあります。
 OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`・`op-notification_cancel-*.db` も同じ場所にあります。
 操作を記録した実行のコピーは、作成から7日を過ぎると日次の保守が自動で削除します。`restore` では指定できません。
-鍵・policy・外部媒体は使いません。MCS 訪問薬剤管理の台帳（[ローカルのチャット表示](LOCAL_CHAT.md)の
+鍵・policy・外部媒体は使いません。在宅台帳（[ケアボードの使い方](LOCAL_CHAT.md)の
 `--homecare-db`）が `data/homecare.db` にあるときは、その日次の `homecare-YYYYMMDD.db`（3世代）と
 更新前の `homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db`（適用が成功したときに新しい3つへ整理。`mcs recover` で完了した更新や強制終了で残ったコピーは、次に成功した適用で整理）も同じ場所にあります。この形でない名前の手作りのコピーは自動では削除せず、`restore` でも指定できません。台帳がほかの場所にあるときや
 まだ作っていないときは、台帳のバックアップは作りません。
 
-日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。MCS 訪問薬剤管理の台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
-残された日次コピーのうち最新の世代以外は、検証済みのバイト列であることを伸長と SHA-256 で確かめたうえで、lzma 圧縮の `ledger-YYYYMMDD.db.xz`（MCS 訪問薬剤管理の台帳では `homecare-YYYYMMDD.db.xz`）に置き換わります。横の `.sha256` は伸長したバイト列の SHA-256 で、これが無い・壊れている世代は検証済みとして扱いません。最新の世代は圧縮されません。どちらの形も `list` と `restore` でそのまま指定できます。
+日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。ケアボードの台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
+残された日次コピーのうち最新の世代以外は、検証済みのバイト列であることを伸長と SHA-256 で確かめたうえで、lzma 圧縮の `ledger-YYYYMMDD.db.xz`（ケアボードの台帳では `homecare-YYYYMMDD.db.xz`）に置き換わります。横の `.sha256` は伸長したバイト列の SHA-256 で、これが無い・壊れている世代は検証済みとして扱いません。最新の世代は圧縮されません。どちらの形も `list` と `restore` でそのまま指定できます。
 
 原本 DB の日次 backup では、64 MiB 以上の台帳について、写しと検査に掛かった時間を `data/ledger-backup-performance.json` に記録し、次の開始可否の見積りに使います。検証待ちの写しは `.staged.db.tmp` で終わる一時ファイルとして同時1本だけ残り、`list` や `restore` の対象ではなく、公開済み backup としても数えません。検証が終わるまで台帳1本分の容量を使い、作成から1日を過ぎた写しは破棄します。
 
@@ -123,10 +123,10 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 承認は配置先の絶対パスに束縛され、承認後に移したディレクトリは再び保留になります。
 稼働中のデータディレクトリと入れ替える場合は、**承認の前に**最終の場所へ移します。
 
-1. 常駐サービスを人が止める。MCS 訪問薬剤管理の台帳を使っているときは、`--homecare-db` 付きのチャット表示も止める。
+1. 常駐サービスを人が止める。ケアボードの台帳を使っているときは、`--homecare-db` 付きのチャット表示も止める。
 2. `$MCS_ROOT/data` を別名（例 `data.before-restore`）へ移す。手元の `backups/` もそこに残る。
 3. `NEW_DATA_DIR` を `$MCS_ROOT/data` へ移す（同じファイルシステム内の改名にするため、
-   `NEW_DATA_DIR` は `$MCS_ROOT` の直下に作る）。MCS 訪問薬剤管理の台帳を使っているときは、
+   `NEW_DATA_DIR` は `$MCS_ROOT` の直下に作る）。ケアボードの台帳を使っているときは、
    `data.before-restore/homecare.db` と、あれば `homecare.db-wal`・`homecare.db-shm` も一緒に新しい `data/` へ移す
    （台帳は原本 DB と別のファイルで、原本 DB を戻しても台帳は戻りません。`-wal` には確定済みの入力が残っていることがあります）。
 4. 結果の `sha256` を `BUNDLE_SHA`、`$MCS_ROOT/data` を `DEST` として、
@@ -135,7 +135,7 @@ sidecar 付き・壊れたファイルは拒否します。復元先のボリュ
 再開するのは収集だけで、配送は `hold_all` のままです。
 
 <a id="homecare-restore"></a>
-### MCS 訪問薬剤管理の台帳を戻す
+### ケアボードの台帳を戻す
 
 台帳は手入力の記録で MCS から取り直せません。壊れた・誤って変えたときは、台帳の1世代を
 新しい私有ディレクトリへ戻します。条件は原本 DB と同じです。

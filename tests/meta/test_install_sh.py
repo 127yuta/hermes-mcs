@@ -1077,8 +1077,10 @@ def test_hermes_install_routes_lineworks_without_plugin_or_gateway(tmp_path):
     interactive transport needs the plugin, and the final guidance names
     the lineworks_adapter steps (no secret values are printed)."""
     home, hermes_home, stub_root, env = _world(tmp_path, configured=True)
-    (home / ".mcs/config.json").write_text(
-        '{"runtime_mode":"hermes","notify_target":"lineworks:synthetic-room"}')
+    (home / ".mcs/config.json").write_text(json.dumps({
+        "runtime_mode": "hermes", "notify": {"interactive": "lineworks"},
+        "notify_target": "lineworks:synthetic-room",
+    }))
     plan = _run(env, None, "--mode", "hermes", "--dry-run", "--no-plugin", "--no-llm")
     assert "省略（--no-plugin。LINE WORKS では不要）" in plan.stdout
     r = _run(env, hermes_home, "--no-llm", "--no-plugin", "--no-recovery")
@@ -1087,6 +1089,11 @@ def test_hermes_install_routes_lineworks_without_plugin_or_gateway(tmp_path):
     assert "操作カードにはこのプラグインが必要" not in r.stdout
     for sub in ("init", "check", "service"):
         assert f"cd '{ROOT}' && " in r.stdout.split(f"-m lineworks_adapter {sub}")[0].splitlines()[-1]
+    assert r.stdout.index("lineworks_adapter init") < r.stdout.index("lineworks_adapter check")
+    assert r.stdout.index("lineworks_adapter check") < r.stdout.index("lineworks_adapter service")
+    assert r.stdout.index("lineworks_adapter service") < r.stdout.index("setup postinstall")
+    assert "synthetic-room" not in r.stdout + r.stderr
+    assert not any("-m lineworks_adapter" in call for call in _calls(stub_root))
     assert "docs/guides/LINEWORKS.md" in r.stdout
 
 
@@ -1096,7 +1103,10 @@ def test_japanese_help_is_read_only(tmp_path):
     assert result.returncode == 0
     assert '使い方:' in result.stdout
     assert '次の6段階' in result.stdout
-    assert '新規導入の推奨' in result.stdout
+    assert 'ケアボードを使う（新規導入の標準）' in result.stdout
+    assert '固定URLとテナント管理者' in result.stdout
+    assert 'TailscaleがなければHomebrewで導入します' in result.stdout
+    assert '外部チャットへの通知は任意' in result.stdout
     assert 'MCS 単独接続では使用しません' in result.stdout
     assert 'パスワード・トークンは画面に表示しません' in result.stdout
     assert list(home.iterdir()) == []
@@ -1121,4 +1131,4 @@ def test_standalone_records_implicit_plugin_skip(tmp_path):
     result = _run(env, None, '--mode', 'standalone', '--no-brew', '--no-llm', '--no-services', '--no-recovery')
     assert result.returncode == 0, result.stderr
     assert json.loads((home / '.mcs' / 'config.json').read_text())['install_args'] == [
-        '--no-brew', '--no-llm', '--no-plugin', '--no-recovery']
+        '--no-brew', '--no-llm', '--no-plugin', '--no-recovery', '--with-tailscale']

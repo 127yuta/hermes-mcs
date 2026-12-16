@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MCS 訪問薬剤管理</title>
+  <meta name="application-name" content="ケアボード">
+  <meta name="apple-mobile-web-app-title" content="ケアボード">
+  <title>ケアボード</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="mcs.css">
   <link rel="stylesheet" href="homecare.css">
@@ -36,6 +38,7 @@
   <script src="statistics.js" defer></script>
   <script src="meetings.js" defer></script>
   <script src="schedule.js" defer></script>
+  <script src="resident_session.js" defer></script>
   <script src="homecare.js" defer></script>
   <script src="operations.js" defer></script>
   <script src="pharmacy_lines.js" defer></script>
@@ -73,18 +76,19 @@
   <header id="site-header">
     <button type="button" id="skip-main" class="skip">本文へ移動</button>
     <div class="app-bar">
-      <a class="brand" href="./" aria-label="Hermes MCS の最初の画面へ">
+      <a class="brand" href="./" aria-label="ケアボードの最初の画面へ">
         <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
           <path fill="currentColor" d="M3 4h7v9h5v6h-5v9H3zM29 4h-7v9h-5v6h5v9h7z"/>
           <path fill="#65e3be" d="M13 8h6v5h5v6h-5v5h-6v-5H8v-6h5z"/>
         </svg>
-        <span>Hermes <b>MCS</b></span>
+        <span>ケアボード</span>
       </a>
       <div id="hc-tools" class="hc-tools" hidden>
         <nav id="hc-modes" class="hc-modes" aria-label="主な画面"></nav>
         <label class="hc-actor"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span class="sr-only">操作者</span><select id="hc-actor"></select></label>
       </div>
-      <span id="local-badge" class="local-badge" hidden>ローカル</span>
+      <button id="staff-session" type="button" hidden></button>
+      <span id="local-badge" class="local-badge" hidden>この端末のみ</span>
       <div id="viewer-tools" hidden>
         <span id="viewer-name"></span>
         <button id="viewer-devices" type="button" aria-haspopup="dialog">端末を追加</button>
@@ -135,7 +139,7 @@
     <header id="page-head" class="page-head">
       <button id="patients-toggle" class="patients-toggle button" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>患者</span></button>
       <div class="page-title">
-        <h1 id="patient-name" tabindex="-1">MCS 訪問薬剤管理</h1>
+        <h1 id="patient-name" tabindex="-1">ケアボード</h1>
         <span id="patient-id" class="patient-id"></span>
       </div>
       <span id="patient-meta" class="page-meta"></span>

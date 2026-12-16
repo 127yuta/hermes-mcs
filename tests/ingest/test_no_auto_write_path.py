@@ -327,16 +327,19 @@ BROWSER_NETWORK = re.compile(
 
 def test_enrollment_page_posts_only_to_the_local_enrollment_api():
     html = (ROOT / "mcs/views/local_chat/enroll.html").read_text(encoding="utf-8")
-    # The one write is the enrollment exchange; a lost answer is checked by reading the local session
-    # (a GET), never by sending the single-use code again.
-    assert BROWSER_NETWORK.findall(html) == ["fetch(", "fetch("]
+    # Enrollment and the two WebAuthn steps have fixed local routes. A lost enrollment
+    # answer is checked with a GET, never by sending the single-use code again.
+    assert BROWSER_NETWORK.findall(html) == ["fetch("] * 4
     # A POST needs its Origin even in WebKit under no-referrer. Pin the path, credentials and redirect policy.
     assert sorted(re.findall(r'\bfetch\("([^"]+)", \{method: "([A-Z]+)", mode: "([^"]+)", redirect: "error"', html)) == [
         ("api/hc/enroll", "POST", "cors"), ("api/session", "GET", "same-origin")]
-    assert html.count('method: "POST"') == 1
-    assert html.count("method:") == 2
-    assert html.count('cache: "no-store"') == 2
-    assert 'credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store"' in html
+    assert re.findall(r'\bfetch\("([^"]+)", options\)', html) == [
+        "api/hc/passkey.begin", "api/hc/passkey.finish"]
+    assert 'const options = {method: "POST", mode: "cors", redirect: "error",' in html
+    assert html.count('method: "POST"') == 2
+    assert html.count("method:") == 3
+    assert html.count('cache: "no-store"') == 3
+    assert html.count('credentials: "same-origin", referrerPolicy: "no-referrer", cache: "no-store"') == 2
     assert "<base" not in html.lower()
     assert all(term not in html for term in ("http://", "https://", "localStorage", "sessionStorage"))
 

@@ -83,6 +83,27 @@ def tunnel(ips):
 
 
 @dataclass(frozen=True, repr=False)
+class Node:
+    """An untagged node in this specific tailnet, from the local network map."""
+    name: str
+    login: str
+    user_id: int
+    node_id: str
+    public_key: str
+    ips: tuple[str, ...]
+
+
+@dataclass(frozen=True, repr=False)
+class Peer:
+    """A verified node, independent of a staff identity. Never sourced from HTTP."""
+    key: str
+    owner: str
+    label: str
+    login: str
+    personal_owner: bool
+
+
+@dataclass(frozen=True, repr=False)
 class Device:
     host: str
     login: str
@@ -90,7 +111,7 @@ class Device:
     node_id: str
     ips: tuple[str, ...]
     interface: int
-    peers: frozenset[tuple[str, str, str]] = field(default_factory=frozenset, compare=False)
+    peers: frozenset[Node] = field(default_factory=frozenset, compare=False)
 
     @property
     def identity(self):
@@ -98,16 +119,49 @@ class Device:
         data = json.dumps([self.host, self.login, self.user_id, self.node_id], separators=(",", ":"))
         return hashlib.sha256(data.encode()).hexdigest()
 
+    @property
+    def self_node(self):
+        return Node(self.host, self.login, self.user_id, self.node_id, "", self.ips)
 
-def _owned_peers(status, uid):
-    """Only same-account untagged nodes in the current network map; never a shared node or a subnet route."""
+    def identify(self, node):
+        # A new IP or rotated node key must not force re-enrollment. Changing
+        # the node owner must neither inherit an approval nor evade a block.
+        key = hashlib.sha256(json.dumps([self.identity, node.node_id]).encode()).hexdigest()
+        owner = hashlib.sha256(json.dumps([node.user_id, node.login]).encode()).hexdigest()
+        return Peer(key, owner, node.name.partition(".")[0], node.login,
+                    node.user_id == self.user_id and node.login == self.login)
+
+    def named_peer(self, name):
+        """A local administrator selects an exact MagicDNS name, never an IP or a substring."""
+        name = name.strip().lower().rstrip(".")
+        matches = [node for node in (self.self_node, *self.peers) if name in (node.name, node.name.partition(".")[0])]
+        if len(matches) != 1:
+            raise ValueError("unknown_device")
+        return self.identify(matches[0])
+
+
+def _members(status, suffix):
+    """Candidates only. Non-owner nodes also need an explicit, current local approval."""
     peers = set()
     for row in (status.get("Peer") or {}).values():
-        if (row.get("UserID") != uid or row.get("Tags") or row.get("ShareeNode") or row.get("Expired")
-                or not row.get("PublicKey") or not row.get("ID")):
+        try:
+            if (row.get("Tags") or row.get("ShareeNode") or row.get("Sharer") or row.get("Expired")
+                    or row.get("IsWireGuardOnly") or row.get("UnsignedPeerAPIOnly")
+                    or row.get("MachineAuthorized") is False):
+                continue
+            uid, stable, key = row["UserID"], row["ID"], row["PublicKey"]
+            profile = status["User"][str(uid)]
+            name = row["DNSName"].rstrip(".").lower()
+            login = profile["LoginName"].strip().lower()
+            if (type(uid) is not int or uid <= 0 or profile["ID"] != uid or not login
+                    or not isinstance(key, str) or not key or not isinstance(stable, str) or not stable
+                    or not TAILNET_HOST.fullmatch(name) or name.partition(".")[2] != suffix):
+                continue
+            ips = tuple(str(address(ip)) for ip in row["TailscaleIPs"])
+            if ips:
+                peers.add(Node(name, login, uid, stable, key, ips))
+        except (KeyError, AttributeError, TypeError, ValueError):
             continue
-        for ip in row.get("TailscaleIPs") or ():
-            peers.add((ip, row["ID"], row["PublicKey"]))
     return frozenset(peers)
 
 
@@ -130,14 +184,14 @@ def device(cli, host):
             return None
         index = tunnel(ips)
         if index:
-            return Device(host, login, uid, stable, ips, index, _owned_peers(status, uid))
+            return Device(host, login, uid, stable, ips, index, _members(status, host.partition(".")[2]))
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         pass
     return None
 
 
-def peer_login(cli, local, peer):
-    """Look up the TCP source given by getpeername(), never a request header or a forwarded address."""
+def verified_peer(cli, local, peer):
+    """Match the kernel TCP peer to both WhoIs and the live network map, including its node key."""
     try:
         ip, port = address(peer[0]), peer[1]
         if type(port) is not int or not 0 < port < 65536:
@@ -145,20 +199,28 @@ def peer_login(cli, local, peer):
         endpoint = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
         data = response(run(cli, "whois", "--json", "--proto=tcp", endpoint, timeout=4))
         node, profile = data["Node"], data["UserProfile"]
-        if (node.get("Expired") or node.get("Tags") or node.get("Sharer")
-                or node.get("IsWireGuardOnly") or node.get("UnsignedPeerAPIOnly") or not node["StableID"]
-                or node["User"] != local.user_id or profile["ID"] != local.user_id
-                or profile["LoginName"].strip().lower() != local.login
-                or node["Name"].rstrip(".").lower().partition(".")[2] != local.host.partition(".")[2]
+        matches = [n for n in (local.self_node, *local.peers) if str(ip) in n.ips]
+        if len(matches) != 1:
+            return None
+        member = matches[0]
+        if (node.get("Expired") or node.get("Tags") or node.get("Sharer") or node.get("ShareeNode")
+                or node.get("IsWireGuardOnly") or node.get("UnsignedPeerAPIOnly")
+                or node["StableID"] != member.node_id or node["User"] != member.user_id
+                or profile["ID"] != member.user_id or profile["LoginName"].strip().lower() != member.login
+                or node["Name"].rstrip(".").lower() != member.name
                 or not isinstance(node["Addresses"], list) or f"{ip}/{ip.max_prefixlen}" not in node["Addresses"]):
             return None
         if str(ip) in local.ips:
-            return local.login if node["StableID"] == local.node_id and node.get("MachineAuthorized") is True else None
-        # Tailscale reports MachineAuthorized for the local node. For a remote node require independent,
-        # exact agreement between WhoIs and status on its address, stable ID and current node key.
-        if (node["StableID"] == local.node_id or ("MachineAuthorized" in node and node["MachineAuthorized"] is not True)
-                or (str(ip), node["StableID"], node["Key"]) not in local.peers):
+            return local.identify(member) if node.get("MachineAuthorized") is True else None
+        if (member.node_id == local.node_id or node["Key"] != member.public_key
+                or ("MachineAuthorized" in node and node["MachineAuthorized"] is not True)):
             return None
-        return local.login
+        return local.identify(member)
     except (KeyError, IndexError, AttributeError, TypeError, ValueError):
         return None
+
+
+def peer_login(cli, local, peer):
+    """The setup probe is strictly owner-only, even when a shared PC is authorized."""
+    member = verified_peer(cli, local, peer)
+    return member.login if member and member.personal_owner else None

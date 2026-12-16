@@ -1,8 +1,10 @@
-"""ローカルチャットの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
+"""ケアボードの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
 import functools
+import hashlib
 import hmac
 import json
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs
 
@@ -11,6 +13,7 @@ from access_log import AccessLogError
 import homecare_api
 import homecare_links
 import homecare_outputs
+import homecare_devices
 import homecare_sessions
 import homecare_store
 from homecare_visits import SITE_TIME
@@ -20,6 +23,7 @@ import local_chat_view
 # The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
 # same-site), so a sibling device cannot plant a value that shadows the real session.
 SESSION_COOKIE = "__Host-mcs_staff_session"
+UNLOCK_COOKIE = "__Host-mcs_unlocked"
 # Sessions issued before the prefix stay valid until they expire; the prefixed name always wins.
 LEGACY_SESSION_COOKIE = "mcs_staff_session"
 
@@ -339,6 +343,52 @@ def session_user(server, raw_cookie, login):
         db.close()
 
 
+def screen_id(cookie):
+    """Non-secret identifier for tab coordination, stable across server restarts."""
+    return hashlib.sha256(("ui/" + cookie).encode()).hexdigest()[:32]
+
+
+def _unlock_value(cookie):
+    # A separate, erasable value, useless without the HttpOnly credential. Deleting it immediately
+    # locks a shared browser even if a sign-out POST cannot reach the server.
+    return screen_id(cookie) + "." + hmac.digest(cookie.encode(), b"mcs/shared/open/v1", "sha256").hex()
+
+
+def shared_unlock_header(session):
+    return f"{UNLOCK_COOKIE}={_unlock_value(session)}; Secure; SameSite=Strict; Path=/"
+
+
+def direct_session(server, header, peer, *, signing_out=False, describe=False):
+    """Resolve approval, local lock and session in one consistent view of the device."""
+    cookie = session_cookie(header)
+    with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules)) as db:
+        if not cookie:
+            return homecare_devices.policy(db, peer), None
+        with homecare_store.transaction(db):
+            policy = homecare_devices.policy(db, peer)
+            if policy.shared and not signing_out and not _shared_unlocked(header, cookie):
+                return policy, None
+            user = homecare_sessions.resolve(db, cookie, peer.login, peer=peer)
+            if user and policy.mode == "new":
+                policy = homecare_devices.policy(db, peer)
+            if describe and user and not policy.shared:
+                user["has_passkey"] = db.execute(
+                    "SELECT 1 FROM staff_passkeys WHERE staff_id=? AND rp_id=? AND revoked_at IS NULL LIMIT 1",
+                    (user["staff_id"], server.tailnet_host)).fetchone() is not None
+            return policy, user
+
+
+def _shared_unlocked(header, cookie):
+    unlock = [p.strip().partition("=")[2] for p in header.split(";")
+              if p.strip().partition("=")[0] == UNLOCK_COOKIE]
+    return len(unlock) == 1 and hmac.compare_digest(unlock[0].encode(), _unlock_value(cookie).encode())
+
+
+def session_header(session, *, remember=False):
+    cookie = f"{SESSION_COOKIE}={session}; HttpOnly; Secure; SameSite=Strict; Path=/"
+    return cookie + (f"; Max-Age={homecare_sessions.SESSION_TTL}" if remember else "")
+
+
 def browser_csrf(launch_secret, session, user):
     """A page belongs to one server launch, authenticated browser and staff role."""
     if not session or not user:
@@ -369,7 +419,8 @@ def enroll(handler, body):
     try:
         try:
             session, staff = homecare_sessions.redeem(
-                db, body["token"], handler.login, registry=server.homecare_registry, name=body.get("name"))
+                db, body["token"], handler.login, registry=server.homecare_registry, name=body.get("name"),
+                peer=getattr(handler, "verified_peer", None))
         except ValueError as exc:
             handler._denied(handler.login, "enrollment_failed")
             handler._error(403, str(exc))
@@ -379,8 +430,9 @@ def enroll(handler, body):
         return
     finally:
         db.close()
-    cookie = f"{SESSION_COOKIE}={session}; HttpOnly; Secure; SameSite=Strict; Path=/"
-    # Through the shared sender: the one answer that sets the session carries no-store and the page policy too.
+    keep = bool(getattr(handler, "verified_peer", None)) and body.get("remember") is True
+    cookie = session_header(session, remember=keep)
+    # Every answer that sets cookies carries no-store and the same page policy.
     payload = json.dumps({"ok": True, "user": {"staff_id": staff["staff_id"], "name": staff["name"]}},
                          ensure_ascii=False).encode()
     handler._send(200, payload, "application/json", (("Set-Cookie", cookie),))

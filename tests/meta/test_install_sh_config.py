@@ -18,21 +18,50 @@ def _fresh_config(runtime, *, saved=True):
         },
     }
     if saved:
-        config['install_args'] = SAVED_FLAGS
+        config['install_args'] = SAVED_FLAGS + (['--with-tailscale'] if runtime == 'standalone' else [])
     return config
 
 
-@pytest.mark.parametrize('no_services', [True, False])
-def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_path, no_services):
+@pytest.mark.parametrize("decline", [True, False])
+def test_new_standalone_prepares_tailnet_without_publishing_or_changing_the_saved_choice(tmp_path, decline):
+    home, _, stub, env = _world(tmp_path, tailscale=False)
+    _real_config_writer(env)
+    for attempt in range(2):
+        extra = ["--without-tailscale"] if decline and not attempt else []
+        result = _run(env, None, "--no-llm", "--no-plugin", "--no-recovery", "--no-services", *extra)
+        assert result.returncode == 0, result.stdout + result.stderr
+        cfg = json.loads((home / ".mcs/config.json").read_text())
+        assert cfg["runtime_mode"] == "standalone"
+        assert ("--with-tailscale" in cfg["install_args"]) is not decline
+        assert ("brew install --cask tailscale-app" in _calls(stub)) is not decline
+        assert "remote_access" not in cfg
+        assert not any(c.startswith("tailscale ") or "mcs_setup.py slack-channels" in c for c in _calls(stub))
+        assert ("setup accounts" in result.stdout) is not decline
+
+
+@pytest.mark.parametrize("selected", [False, True])
+def test_configured_standalone_reuses_saved_tailnet_choice(tmp_path, selected):
+    home, _, stub, env = _world(tmp_path, configured=True, tailscale=False)
+    _real_config_writer(env)
+    config = home / ".mcs/config.json"
+    flags = ["--no-llm", "--no-plugin", "--no-recovery"]
+    saved = flags + (["--with-tailscale"] if selected else [])
+    config.write_text(json.dumps({
+        "runtime_mode": "standalone", "mcs_login_id": "synthetic-login",
+        "notify_target": "off", "install_args": saved,
+    }))
+    result = _run(env, None, *flags, "--no-services")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(config.read_text())["install_args"] == saved
+    assert ("brew install --cask tailscale-app" in _calls(stub)) is selected
+
+
+def _interactive_install(env, flags, answers, expected=0):
     import errno
     import pty
     import select
     import time
 
-    _, _, stub, env = _world(tmp_path)
-    flags = ['--mode', 'hermes', '--no-brew', '--no-llm', '--no-plugin', '--no-recovery']
-    if no_services:
-        flags.append('--no-services')
     master, slave = pty.openpty()
     process = subprocess.Popen(['sh', str(INSTALL), *flags],
                                stdin=slave, stdout=slave, stderr=slave, env=env)
@@ -40,8 +69,7 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
     output = b''
     deadline = time.monotonic() + 60
     try:
-        # Accept installation and, if offered, the recommended immediate setup.
-        os.write(master, b'1\n1\n')
+        os.write(master, answers)
         while True:
             remaining = deadline - time.monotonic()
             assert remaining > 0 and select.select([master], [], [], remaining)[0], output
@@ -55,15 +83,60 @@ def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_p
                 break
             output += chunk
             assert len(output) < 100000
-        assert process.wait(timeout=max(0.1, deadline - time.monotonic())) == 0, output
+        assert process.wait(timeout=max(0.1, deadline - time.monotonic())) == expected, output
     finally:
         if process.poll() is None:
             process.kill()
             process.wait()
         os.close(master)
+    return output
+
+
+@pytest.mark.parametrize(("installed", "answer", "selected"), [
+    (False, b"\n", True), (True, b"1\n", True), (False, b"2\n", False),
+])
+def test_first_mac_explains_the_tailnet_choice_before_installing(tmp_path, installed, answer, selected):
+    home, _, stub, env = _world(tmp_path, tailscale=installed)
+    flags = ["--mode", "standalone", "--no-llm", "--no-plugin", "--no-recovery", "--no-services"]
+    output = _interactive_install(env, flags, answer + b"1\n").decode()
+    question = "iPhoneや別のMacからもケアボードを開きますか？"
+    assert output.index(question) < output.index("この内容で導入する") < output.index("【1/6】")
+    assert "固定URLを使う（推奨）" in output
+    assert ("Homebrewで自動インストール" in output) is not installed
+    assert ("Tailscaleは導入済み" in output) is installed
+    assert "本人が同意してから" in output
+    assert _calls(stub).count("brew install --cask tailscale-app") == int(selected and not installed)
+    assert ("setup remote --url" in output) is selected
+    assert ("--with-tailscale" in json.loads((home / ".mcs/config.json").read_text())["install_args"]) is selected
+    if selected:
+        assert output.index("setup browser") < output.index("setup accounts") < output.index("setup remote --url")
+        assert output.index("setup remote --url") < output.index("setup postinstall")
+    assert not any(call.startswith("tailscale ") for call in _calls(stub))
+    rerun = _interactive_install(env, flags, b"1\n").decode()
+    assert question not in rerun
+    assert ("setup remote --url" in rerun) is selected
+
+
+def test_first_mac_can_cancel_the_tailnet_choice_before_writing(tmp_path):
+    home, _, stub, env = _world(tmp_path, tailscale=False)
+    output = _interactive_install(env, ["--mode", "standalone"], b"bad\n0\n", expected=130)
+    assert "1 または 2 を入力してください".encode() in output
+    assert not (home / ".mcs").exists()
+    assert not any(call.startswith(("brew install", "tailscale ", "uv ")) for call in _calls(stub))
+
+
+@pytest.mark.parametrize('no_services', [True, False])
+def test_interactive_no_services_defers_setup_and_preserves_normal_install(tmp_path, no_services):
+    _, _, stub, env = _world(tmp_path)
+    flags = ['--mode', 'hermes', '--no-brew', '--no-llm', '--no-plugin', '--no-recovery']
+    if no_services:
+        flags.append('--no-services')
+    output = _interactive_install(env, flags, b'1\n1\n')
+    assert '固定URLの選択'.encode() not in output
     calls = _calls(stub)
-    for action in ('init', 'services', 'slack-channels'):
+    for action in ('init', 'services'):
         assert sum(f'mcs_setup.py {action}' in call for call in calls) == int(not no_services), calls
+    assert not any('mcs_setup.py slack-channels' in call for call in calls)
     assert not any('gateway' in call or 'conversations.' in call for call in calls)
     if no_services:
         assert '初期設定を始める'.encode() not in output
@@ -155,6 +228,28 @@ def test_reinstall_over_complete_settings_does_not_ask_for_initial_setup(tmp_pat
     assert ('まだ利用開始前の初期設定が必要' in result.stdout) is not configured
     assert '設定は変更していません' not in result.stdout
     assert ('LINE WORKS の接続設定も必要です' in result.stdout) is lineworks
+    if lineworks:
+        assert result.stdout.index("lineworks_adapter init") < result.stdout.index("lineworks_adapter check")
+        assert result.stdout.index("lineworks_adapter check") < result.stdout.index("setup postinstall")
+        assert "常駐サービスは不要" in result.stdout
+    assert "lineworks_adapter service" not in result.stdout
+
+
+@pytest.mark.parametrize(("mode", "settings", "hint"), [
+    ("hermes", {"notify_system_target": "lineworks:synthetic-room"}, "常駐サービスは不要"),
+    ("standalone", {"notify": {"interactive": "lineworks"}}, "専用サービスを別に起動しない"),
+])
+def test_lineworks_connection_check_precedes_postinstall_without_extra_service(tmp_path, mode, settings, hint):
+    home, _, stub, env = _world(tmp_path, configured=True)
+    cfg = {"runtime_mode": mode, "mcs_login_id": "synthetic-login", "notify_target": "off", **settings}
+    (home / ".mcs/config.json").write_text(json.dumps(cfg, indent=2))
+    result = _run(env, None, "--no-brew", "--no-llm", "--no-plugin", "--no-recovery")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.index("lineworks_adapter init") < result.stdout.index("lineworks_adapter check")
+    assert result.stdout.index("lineworks_adapter check") < result.stdout.index("setup postinstall")
+    assert hint in result.stdout and "lineworks_adapter service" not in result.stdout
+    assert "synthetic-room" not in result.stdout + result.stderr
+    assert not any("-m lineworks_adapter" in call for call in _calls(stub))
 
 
 @pytest.mark.parametrize('raw,expected_configured', [

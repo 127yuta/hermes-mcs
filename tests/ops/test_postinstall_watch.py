@@ -242,6 +242,7 @@ def test_deadline_before_required_streak_publishes_failed_status_and_brief(tmp_p
 def test_probe_check_uses_offline_mode():
     commands = dict(postinstall_watch._probe_commands(Path("/synthetic/repo")))
     assert commands["check"][-1] == "--offline"
+    assert "--require-accounts" in commands["check"]
 
 
 def test_writable_resolved_root_is_rejected_before_data_is_created(tmp_path):

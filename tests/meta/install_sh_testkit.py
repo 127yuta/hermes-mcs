@@ -313,7 +313,7 @@ def _pin():
     return m.group(1)
 
 
-def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=False):
+def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=False, tailscale=True):
     home = tmp_path / "home"
     hermes_home = home / ".hermes"
     stub_root = tmp_path / "stub"
@@ -328,6 +328,8 @@ def _world(tmp_path, *, brew=True, git_head=None, path_hermes=False, configured=
         config.write_text('{"runtime_mode":"hermes"}')
         config.chmod(0o600)
     stubs = dict(STUBS)
+    if tailscale:
+        stubs["tailscale"] = '#!/bin/sh\necho "tailscale $*" >> "$STUB_LOG"\nexit 1\n'
     if not brew:
         del stubs["brew"]
     if path_hermes:        # a Hermes コマンド that is not our venv
