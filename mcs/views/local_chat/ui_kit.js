@@ -33,6 +33,25 @@ function icon(name) {
   return svg;
 }
 
+// A tap, Enter or Space opens the same short note. Keep warnings and required fields outside it.
+let helpSequence = 0;
+function actionHelp(label, explanation) {
+  const note = el("span", explanation, "help-bubble", {role: "note"});
+  const attrs = {"aria-label": label + "の説明"};
+  if (typeof note.showPopover !== "function") {
+    return el("details", null, "inline-help", el("summary", null, "help-trigger", attrs, icon("help")), note);
+  }
+  note.id = "help-" + ++helpSequence;
+  note.popover = "auto";
+  const button = el("button", null, "help-trigger", {
+    type: "button", popovertarget: note.id, "aria-describedby": note.id, ...attrs,
+  }, icon("help"));
+  button.onblur = event => {
+    if (event.relatedTarget && note.matches(":popover-open")) note.hidePopover();
+  };
+  return el("span", null, "inline-help", button, note);
+}
+
 // A drawer may become a normal column on resize. Restore only the siblings we made inert.
 const activeDialogs = new Map();
 function setModal(panel, open) {

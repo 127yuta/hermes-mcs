@@ -2,6 +2,7 @@
    Built on the shared kit in style.css (chips, cards, kv, tabs, .rows tables). Phones are below 700px. */
 
 .hc-page { max-width: 1320px; }
+.hc-page:has(> .hc-today, > .collab-body), .hc-page.hc-today { max-width: none; }
 .check-period, .check-presets, .check-period-form, .check-filter, .check-nav {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
 }
@@ -307,7 +308,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 
 /* Patient follow-ups and ledger reminders have independent counts and filters. */
-.hc-today { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
+.hc-today { display: grid; gap: 12px 16px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
 .today-queue, .hc-notices { min-width: 0; }
 .today-toolbar, .notice-toolbar, .notice-title, .today-controls, .today-filter, .work-item-head {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
@@ -340,6 +341,10 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .review-batch-check { display: flex; align-items: start; gap: 10px; min-height: 44px; padding: 10px 0; font-weight: 600; }
 .review-batch-check input { margin: 2px 0; }
 .hc-today .today-items > .empty { text-align: left; background: var(--bg); padding: 20px; border: 1px solid var(--line); border-radius: var(--radius); }
+.hc-today .today-uncounted { gap: 0; padding: 8px 12px; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
+.today-uncounted h3 { padding: 2px 0 8px; font-size: var(--fs); }
+.uncounted-patient { display: flex; align-items: center; flex-wrap: wrap; gap: 0 10px; border-top: 1px solid var(--line); padding-block: 3px; }
+.uncounted-patient .text-button { padding-block: 4px; }
 .work-item-line { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; }
 .work-item-line p { margin: 0; }
 .work-item-line > :nth-child(-n + 3) { grid-column: 1 / -1; }
@@ -367,7 +372,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 @media (max-width: 699px) {
   .hc-today { gap: 12px; }
-  .today-filter { flex: 1 1 12rem; }
+  .today-filter { order: 1; flex: 1 1 100%; }
   .hc-today .today-items > .empty { margin: 0; padding: 12px; }
   .notice-row { padding-block: 5px 10px; }
   .hc-acked-notices .notice-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
@@ -2037,10 +2042,35 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-check-add input { flex: 1 1 auto; min-height: 34px; font-size: var(--fs-sm); }
 .sheet-collab-body { display: grid; gap: 8px; }
 .sheet-collab-body h4 { margin: 6px 0 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.today-collab-slot { grid-column: 1 / -1; min-width: 0; }
 .today-collab-slot:empty { display: none; }
-.today-collab-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; margin-bottom: 10px; }
+.today-collab-banner {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 12px;
+}
+.today-collab-banner > .text-button { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+.today-collab-banner .icon { width: 16px; transform: rotate(-90deg); }
+.today-metrics { display: flex; flex: 1 1 auto; min-width: 0; flex-wrap: wrap; gap: 4px; }
+.today-metric {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-height: var(--control); padding: 4px 6px; font-size: var(--fs-sm); color: var(--ink-2);
+  border-radius: var(--radius-sm); text-align: left;
+}
+.today-metric:hover { background: var(--bg-soft); text-decoration: underline; }
+.today-metric strong { white-space: nowrap; padding: 1px 6px; border-radius: 4px; }
+.today-warn strong { color: var(--warn-ink); background: var(--warn-bg); }
+.today-planned strong { color: var(--planned-ink); background: var(--planned-bg); }
+.today-info strong { color: var(--info-ink); background: var(--info-bg); }
+@media (max-width: 1120px) {
+  .today-collab-banner { gap: 0 8px; padding-block: 2px 6px; }
+  .today-metrics { order: 1; flex: 1 1 100%; }
+  .today-metric { flex: 1 1 9rem; padding-inline: 4px; }
+}
 
 @media (max-width: 699px) {
+  .today-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; }
+  .today-metric { min-height: 40px; padding-inline: 0; gap: 2px; }
+  .today-metrics .state-note { grid-column: 1 / -1; }
   .notif-drawer {
     top: 52px; right: 0; left: 0; width: auto;
     max-height: calc(100dvh - 52px - var(--mobile-nav-height));

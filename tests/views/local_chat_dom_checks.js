@@ -3696,7 +3696,8 @@ async function checkTodayScreen() {
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
     && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
-  assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  assert.match(content(page), /確認項目を集計できていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  assert.equal(page.querySelector(".help-trigger").getAttribute("aria-label"), "MCSの確認項目の説明");
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
   const extra = more.onclick();
   assert.equal(more.getAttribute("aria-busy"), "true");
@@ -3708,7 +3709,7 @@ async function checkTodayScreen() {
   assert.equal(document.activeElement, reading, "do not take focus back from the filter while appending work items");
   assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
   assert.match(content(page), /合成 次郎/);
-  assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
+  assert.equal((content(page).match(/確認項目を集計できていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
   reading.value = "urgent";
   reading.onchange();
   await tick();
@@ -3718,7 +3719,7 @@ async function checkTodayScreen() {
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
   assert.match(content(byId("panel-view")), /この条件に合う確認項目は見つかりませんでした。/);
-  assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
+  assert.doesNotMatch(content(byId("panel-view")), /確認項目を集計できていない患者|ありません/);
   // A snapshot from before the follow-up table existed says the follow-ups are not computed yet, not "none".
   sandbox.api = async () => ({items: [], next_cursor: null, computed: false, not_counted: []});
   await run("showToday()");
@@ -5419,6 +5420,39 @@ async function checkTenantCollabAndNotifications() {
         {staff_id: 2, name: "合成花子", kana: "ゴウセイハナコ", active: true}
       ];
       collabState.patientsCache = [{patient_id: 10, name: "合成患者"}];`);
+
+    // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
+    const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");
+    let finish;
+    sandbox.api = (route, params) => {
+      assert.equal(route, "hc/handover");
+      assert.equal(params.overview, 1);
+      return new Promise(resolve => {finish = resolve;});
+    };
+    const slot = run(`hc.page = el("div"); notifState.actor = 1; notifState.unreadTotal = 0;
+      attachTodayCollabStrip(hc.page); hc.page.querySelector(".today-collab-slot")`);
+    assert.equal(slot.hidden, true);
+    run("notifState.unreadTotal = 12; updateBellBadge()");
+    assert.equal(slot.hidden, false);
+    assert.match(content(slot), /未読通知\s*12件/);
+    assert.equal(run('navBadge("collab").dataset.count'), "12");
+    finish({counts: {open_tasks: 4, overdue_tasks: 1, unacked_messages: 2}});
+    await new Promise(setImmediate);
+    assert.match(content(slot), /期限超過タスク\s*1件[\s\S]*未完了タスク\s*4件[\s\S]*未確認の連絡\s*2件/);
+    run("notifState.unreadTotal = 0; updateBellBadge()");
+    assert.equal(slot.querySelector(".today-metric").hidden, true);
+    assert.equal(slot.hidden, false);
+    run("notifState.unreadTotal = 15; hc.actor = 2");
+    const stale = slot.refreshActor();
+    const late = finish;
+    assert.equal(run('navBadge("collab")'), null);
+    run("hc.actor = null");
+    await slot.refreshActor();
+    late({counts: {open_tasks: 99}});
+    await stale;
+    assert.equal(slot.children.length, 0);
+    Object.assign(run("notifState"), {actor: saves.actor, unreadTotal: saves.unread});
+    Object.assign(run("hc"), {page: saves.page, actor: 1});
 
     // 1. Skeleton & rich message body (zero innerHTML, quote block + @mention pills)
     const skel = run('buildLoadingSkeleton(2, {compact: true})');

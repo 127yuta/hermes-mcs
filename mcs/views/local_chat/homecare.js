@@ -1414,12 +1414,13 @@ function hashScreenRequest(params = hashParams()) {
 }
 // A badge states what the number counts and never shows one that was not read: today = open follow-ups in the caller's scope.
 function navBadge(key) {
-  const count = hc.navCounts[key];
+  const count = key === "collab" ? typeof notifEnabled === "function" && notifEnabled()
+    && notifState.actor === hc.actor && notifState.unreadTotal : hc.navCounts[key];
   if (!count) return null;
-  const label = key === "today" ? `確認項目 ${count}件` : `本日 ${count}件`;
+  const label = key === "collab" ? `未読 ${count}件` : key === "today" ? `確認項目 ${count}件` : `本日 ${count}件`;
   const badge = el("span", ` ${label}`, "nav-badge");
-  badge.dataset.count = String(count);
-  badge.title = key === "today" ? label : `本日の訪問予定と実施の合計 ${count}件（中止を除く）`;
+  badge.dataset.count = key === "collab" && count > 99 ? "99+" : String(count);
+  badge.title = key === "visits" ? `本日の訪問予定と実施の合計 ${count}件（中止を除く）` : label;
   badge.setAttribute("aria-label", badge.title);
   return badge;
 }
@@ -1485,7 +1486,11 @@ async function refreshNavBadges() {
   if (request !== hc.navRequest) return;
   hc.navLoaded = true;
   Object.assign(hc.navCounts, updates);
+  renderNavBadges();
+}
+function renderNavBadges(key = null) {
   for (const button of ($("hc-modes")?.querySelectorAll("button") || [])) {
+    if (key && button.screenKey !== key) continue;
     button.querySelectorAll(".nav-badge").forEach(node => node.remove());
     const badge = navBadge(button.screenKey);
     if (badge) button.append(badge);

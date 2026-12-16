@@ -9,6 +9,7 @@ function closeOtherMenu(restore = false) {
 }
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+  if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
   if (closeOtherMenu(true)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) shell.openList(false);
@@ -61,6 +62,25 @@ function placeRecordTools() {
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
+// Keep a single scope picker and tab strip across changes of screen and width.
+const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
+function placeBoardControls() {
+  const mode = document.body.dataset.mode;
+  const head = $("page-head"), scope = $("hc-scope-bar"), actions = $("heading-actions");
+  const dock = wideBoard?.matches && ["today", "collab"].includes(mode);
+  const active = document.activeElement;
+  if (dock) {
+    if (scope.parentNode !== head) $("refresh").before(scope);
+  } else if (scope.parentNode === head) $("site-header").append(scope);
+  if (dock && mode === "collab") {
+    if (actions.parentNode !== head) scope.before(actions);
+  } else if (actions.parentNode === head) $("read-only").before(actions);
+  if (document.activeElement !== active && (scope.contains(active) || actions.contains(active))) {
+    active.focus({preventScroll: true});
+  }
+}
+shell.placeBoardControls = placeBoardControls;
+wideBoard?.addEventListener?.("change", placeBoardControls);
 function showHeading(title, identity, display) {
   const dialog = el("dialog", null, "action-review", {"aria-labelledby": "full-heading", "aria-describedby": "full-identity"});
   const name = el("h2", title.textContent, null, {id: "full-heading"});

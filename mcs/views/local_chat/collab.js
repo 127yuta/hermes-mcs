@@ -6,7 +6,7 @@
 // - Skeleton loading on first fetch, top progress bar on revalidation, and keyset cursor pagination.
 const COLLAB_TABS = [
   ["notifications", "通知"],
-  ["messages", "テナント内連絡"],
+  ["messages", "メッセージ"],
   ["tasks", "タスク"],
   ["handover", "引き継ぎ"],
 ];
@@ -76,16 +76,8 @@ function beginCollabListFetch() {
 }
 
 function updateCollabNavBadge() {
-  for (const btn of ($("hc-modes")?.querySelectorAll("button") || [])) {
-    if (btn.screenKey !== "collab") continue;
-    btn.querySelectorAll(".nav-badge").forEach(node => node.remove());
-    const n = notifState.unreadTotal;
-    if (n > 0) {
-      const badge = el("span", ` 未読 ${n > 99 ? "99+" : n}`, "nav-badge");
-      badge.title = `未読の通知 ${n}件`;
-      btn.append(badge);
-    }
-  }
+  renderNavBadges("collab");
+  hc.page?.querySelector(".today-collab-slot")?.syncUnread?.();
 }
 
 function getActorMessageDraft(actor = hc.actor) {
@@ -286,42 +278,24 @@ function showCollab(options = {}) {
   collabState.reloadList = null;
   getActorMessageDraft();
   shell.setMode("collab");
-  shell.heading("連絡・タスク", "事業所内の通知・メッセージ・タスク・引き継ぎ");
+  const strip = tabs(COLLAB_TABS, validTab, key => {
+    if (key !== collabState.tab) showCollab({section: key, focusTab: true});
+  }, {label: "連絡・タスクの表示", controls: "panel-view"});
+  const symbols = {notifications: "bell", messages: "chat", tasks: "task", handover: "handover"};
+  COLLAB_TABS.forEach(([key], i) => strip.children[i].prepend(icon(symbols[key])));
+  shell.heading("連絡・タスク", "", [], [strip]);
   if (typeof writeScreenHash === "function") writeScreenHash();
-  const tabs = el("div", null, "tabs", {role: "tablist", "aria-label": "連絡・タスクの表示"});
-  let activeTabBtn = null;
-  for (const [key, label] of COLLAB_TABS) {
-    const selected = collabState.tab === key;
-    const btn = el("button", label, "tab", {
-      type: "button", role: "tab", "aria-selected": String(selected), tabIndex: selected ? 0 : -1,
-    });
-    if (selected) activeTabBtn = btn;
-    btn.onclick = () => {
-      collabState.tab = key;
-      collabState.focusId = null;
-      showCollab({section: key, focusTab: true});
-    };
-    tabs.append(btn);
-  }
-  tabs.onkeydown = event => {
-    const buttons = [...tabs.querySelectorAll('[role="tab"]')];
-    const idx = buttons.indexOf(document.activeElement);
-    if (idx < 0) return;
-    let next = -1;
-    if (event.key === "ArrowRight") next = (idx + 1) % buttons.length;
-    else if (event.key === "ArrowLeft") next = (idx - 1 + buttons.length) % buttons.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = buttons.length - 1;
-    if (next >= 0) {event.preventDefault(); buttons[next].focus();}
-  };
-  $("heading-actions").replaceChildren(tabs);
-  if (options.focusTab && activeTabBtn) activeTabBtn.focus({preventScroll: true});
+  if (options.focusTab) [...strip.children].find(button => button.tabIndex === 0)?.focus({preventScroll: true});
 
   if (!hc.actor) {
-    hcMain(el("section", null, "card",
-      el("h2", "操作者を選択してください"),
-      el("p", "画面上部で操作者を選ぶと、通知・テナント内連絡・タスク割り当て・引き継ぎサマリーを利用できます。"),
-    ));
+    const actor = $("hc-actor");
+    const choose = el("button", null, "button", {type: "button"}, icon("user"), el("span", "操作者を選ぶ"));
+    choose.onclick = () => {
+      actor.focus();
+      try {actor.showPicker?.();} catch {} // A browser may require opening the focused select directly.
+    };
+    hcMain(el("section", null, "card", actor.disabled || actor.closest("label")?.hidden
+      ? el("p", "連絡・タスクを利用できる職員を確認できませんでした。", "state-note") : choose));
     return;
   }
 
@@ -1380,13 +1354,7 @@ function mountMessagesTab(container) {
           el("button", "絞り込みを解除", "text-button", {
             type: "button",
             onclick: () => {
-              collabState.msgChannel = "";
-              collabState.msgMentionsOnly = false;
-              collabState.msgUnackedOnly = false;
-              collabState.msgUnresolvedOnly = false;
-              collabState.msgBookmarkedOnly = false;
-              collabState.msgQuery = "";
-              collabState.msgNextBefore = null;
+              resetMessageFilters();
               searchInput.value = "";
               syncToolbarChips();
               loadList();
@@ -2426,86 +2394,85 @@ function patientCollabCard(patient, mcsLink, current) {
   return widget;
 }
 
+function openTaskView(view) {
+  collabState.taskView = view;
+  collabState.taskStatus = "active";
+  collabState.taskBookmarkedOnly = false;
+  collabState.taskQuery = "";
+  return setScreen("collab", {section: "tasks"});
+}
+
+function resetMessageFilters({unacked = false, unresolved = false} = {}) {
+  collabState.msgChannel = "";
+  collabState.msgMentionsOnly = false;
+  collabState.msgUnackedOnly = unacked;
+  collabState.msgUnresolvedOnly = unresolved;
+  collabState.msgBookmarkedOnly = false;
+  collabState.msgQuery = "";
+  collabState.msgNextBefore = null;
+}
+
 function attachTodayCollabStrip(host) {
   if (!hc.enabled || hc.readOnly || !host) return;
   const slot = el("div", null, "today-collab-slot actor-restricted");
   host.prepend(slot);
   let stripSeq = 0;
-  const loadStrip = () => {
+  const loadStrip = async () => {
     const seq = ++stripSeq;
     slot.replaceChildren();
+    slot.hidden = true;
+    slot.syncUnread = null;
     if (!notifEnabled()) return;
-    const reqActor = hc.actor;
-    api("hc/handover", {actor: reqActor, hours: 24}).then(data => {
-      if (seq !== stripSeq || hc.actor !== reqActor || !slot.isConnected || !data?.counts) return;
+    const actor = hc.actor;
+    const current = () => seq === stripSeq && hc.actor === actor && slot.isConnected;
+    const metric = (label, tone, onclick) => el("button", null, `today-metric today-${tone}`,
+      {type: "button", onclick}, el("span", label), el("strong"));
+    const unread = metric("未読通知", "info", () => {
+      collabState.notifFilter = "unread";
+      collabState.notifCategory = "";
+      setScreen("collab", {section: "notifications"});
+    });
+    const items = el("div", null, "today-metrics", unread);
+    const more = el("button", "引き継ぎ", "text-button", icon("chevron"), {
+      type: "button", onclick: () => setScreen("collab", {section: "handover"}),
+    });
+    const banner = el("section", null, "today-collab-banner", el("strong", "事業所内"), items, more);
+    // The first notification poll and the board totals can arrive in either order.
+    slot.syncUnread = () => {
+      if (!current()) return;
+      const n = notifState.actor === actor ? notifState.unreadTotal : 0;
+      unread.hidden = !n;
+      unread.querySelector("strong").textContent = `${n}件`;
+      slot.hidden = unread.hidden && items.children.length === 1;
+    };
+    slot.append(banner);
+    slot.syncUnread();
+    try {
+      const data = await api("hc/handover", {actor, overview: 1});
+      if (!current()) return;
+      if (!data?.counts) throw new Error("missing_counts");
       const c = data.counts;
-      const items = [];
-      if (notifState.unreadTotal > 0) {
-        items.push(el("button", `未読通知 ${notifState.unreadTotal}件`, "chip chip-info", {
-          type: "button", onclick: () => {
-            collabState.notifFilter = "unread";
-            collabState.notifCategory = "";
-            setScreen("collab", {section: "notifications"});
-          },
-        }));
-      }
-      if (c.overdue_tasks > 0) {
-        items.push(el("button", `期限超過タスク ${c.overdue_tasks}件`, "chip chip-warn", {
-          type: "button", onclick: () => {
-            collabState.taskView = "overdue";
-            collabState.taskStatus = "active";
-            collabState.taskBookmarkedOnly = false;
-            collabState.taskQuery = "";
-            setScreen("collab", {section: "tasks"});
-          },
-        }));
-      }
-      if (c.due_today_tasks > 0) {
-        items.push(el("button", `本日締切タスク ${c.due_today_tasks}件`, "chip chip-planned", {
-          type: "button", onclick: () => {
-            collabState.taskView = "due_today";
-            collabState.taskStatus = "active";
-            collabState.taskBookmarkedOnly = false;
-            collabState.taskQuery = "";
-            setScreen("collab", {section: "tasks"});
-          },
-        }));
-      }
-      if (c.unresolved_messages > 0) {
-        items.push(el("button", `未解決の相談 ${c.unresolved_messages}件`, "chip chip-warn", {
-          type: "button", onclick: () => {
-            collabState.msgChannel = "";
-            collabState.msgMentionsOnly = false;
-            collabState.msgUnackedOnly = false;
-            collabState.msgUnresolvedOnly = true;
-            collabState.msgBookmarkedOnly = false;
-            collabState.msgQuery = "";
-            setScreen("collab", {section: "messages"});
-          },
-        }));
-      }
-      if (c.unacked_messages > 0) {
-        items.push(el("button", `未確認の重要連絡 ${c.unacked_messages}件`, "chip chip-info", {
-          type: "button", onclick: () => {
-            collabState.msgChannel = "";
-            collabState.msgMentionsOnly = false;
-            collabState.msgUnackedOnly = true;
-            collabState.msgUnresolvedOnly = false;
-            collabState.msgBookmarkedOnly = false;
-            collabState.msgQuery = "";
-            setScreen("collab", {section: "messages"});
-          },
-        }));
-      }
-      if (!items.length) return;
-      slot.replaceChildren(el("section", null, "card today-collab-banner",
-        el("strong", "事業所内の動き"),
-        el("div", null, "chips", ...items),
-        el("button", "引き継ぎを開く", "text-button", {
-          type: "button", onclick: () => setScreen("collab", {section: "handover"}),
-        }),
-      ));
-    }).catch(() => {});
+      const add = (label, count, tone, onclick) => {
+        if (!count) return;
+        const button = metric(label, tone, onclick);
+        button.querySelector("strong").textContent = `${count}件`;
+        items.append(button);
+      };
+      const messages = filters => {
+        resetMessageFilters(filters);
+        return setScreen("collab", {section: "messages"});
+      };
+      add("期限超過タスク", c.overdue_tasks, "warn", () => openTaskView("overdue"));
+      add("本日締切タスク", c.due_today_tasks, "planned", () => openTaskView("due_today"));
+      add("未完了タスク", c.open_tasks, "info", () => openTaskView("all"));
+      add("未解決の相談", c.unresolved_messages, "warn", () => messages({unresolved: true}));
+      add("未確認の連絡", c.unacked_messages, "info", () => messages({unacked: true}));
+    } catch {
+      if (!current()) return;
+      items.append(el("span", "連絡とタスクの件数を取得できませんでした。", "state-note", {role: "status"}),
+        el("button", "再試行", "text-button", {type: "button", onclick: loadStrip}));
+    }
+    slot.syncUnread();
   };
   slot.refreshActor = loadStrip;
   loadStrip();

@@ -128,6 +128,28 @@ select:where(:not([size], [multiple])) { height: max(var(--control), 2.625em); }
 .read-problem button { margin-top: 6px; }
 .read-problem button[aria-busy="true"] { cursor: progress; }
 .error { padding: 10px var(--gutter); background: var(--danger-soft); border-left: 4px solid var(--danger); color: var(--danger); font-size: var(--fs-sm); }
+.with-help { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.inline-help { display: inline-flex; align-items: center; min-width: 0; vertical-align: middle; }
+.help-trigger {
+  display: inline-grid; place-items: center; min-width: var(--control); min-height: var(--control);
+  border-radius: var(--radius-sm); background: transparent; color: var(--accent-ink); list-style: none;
+}
+.help-trigger::-webkit-details-marker { display: none; }
+.help-trigger:hover, .inline-help:has(:popover-open) .help-trigger { background: var(--accent-soft); }
+.help-bubble {
+  white-space: normal; text-align: left; font-size: var(--fs-sm); font-weight: 450; line-height: 1.65;
+  background: var(--ink); color: var(--bg); border: 0; padding: 10px 14px; border-radius: 8px;
+  max-width: min(22rem, 100vw - 24px); overflow-wrap: anywhere;
+}
+.help-bubble[popover] { max-height: 45dvh; box-shadow: 0 4px 14px #0f2e3c26; }
+@supports (position-area: bottom) {
+  .help-bubble[popover] {
+    inset: auto; position-area: bottom; position-try-fallbacks: flip-block; margin: 5px 12px;
+    width: max-content; justify-self: anchor-center;
+  }
+}
+details.inline-help { display: inline-block; }
+details.inline-help[open] .help-bubble { display: block; }
 
 /* ---------- Chips ---------- */
 .chips { display: inline-flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
@@ -366,6 +388,16 @@ body[data-list-kind="mcs"] .sidebar .directory-count:not(:empty) {
 .page-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 0 var(--gutter) 6px; background: var(--bg); border-bottom: 1px solid var(--line); }
 body:not([data-view="mcs"]) .page-sub:not(:has(#patient-chips:not(:empty), .heading-actions:not(:empty))) { padding-bottom: 0; }
 .heading-actions { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.page-head .hc-scope-bar { margin-left: auto; border: 0; padding: 0; background: transparent; }
+.page-head .hc-scope-bar:not([hidden]) + #refresh { margin-left: 0; }
+.page-head .heading-actions { margin-block: -4px; }
+body[data-mode="collab"] .tab { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+body[data-mode="collab"] .tab .icon { width: 17px; height: 17px; }
+@media (max-width: 470px) {
+  body[data-mode="collab"] :is(.heading-actions, .tabs) { width: 100%; }
+  body[data-mode="collab"] .tab { flex: 1 0 auto; padding-inline: 5px; min-height: 44px; }
+  body[data-mode="collab"] .tab .icon { display: none; }
+}
 .patient-tabs { position: relative; }
 .patient-tabs .tab { min-width: 44px; }
 .page-sub.pinned { position: sticky; top: calc(var(--name-height) - var(--patient-tabs-prefix)); z-index: 9; }
@@ -389,9 +421,22 @@ main:focus-visible { outline-offset: -3px; }
 .detail.open { display: block; }
 body:has([aria-modal="true"]) { overflow: hidden; }
 [aria-modal="true"] { overscroll-behavior: contain; }
-@media (max-width: 1349px) {
+@media (min-width: 700px) {
+  .hc-modes { flex: 1 1 0; container: main-navigation / inline-size; }
+}
+@container main-navigation (max-width: 70rem) {
   .hc-modes > button, .nav-other > summary { gap: 5px; padding: 5px 9px; }
-  .app-bar { gap: 16px; }
+  .hc-modes > button .nav-badge { font-size: 0; }
+  .hc-modes > button .nav-badge::after { content: attr(data-count); font-size: .75rem; }
+}
+@container main-navigation (max-width: 52rem) {
+  .hc-modes > .nav-extra { display: none; }
+  .nav-other { display: block; }
+}
+@media (max-width: 1519px) {
+  .app-bar { gap: 12px; }
+}
+@media (max-width: 1349px) {
   .hc-tools:not([hidden]):has(.hc-actor:not([hidden])) ~ .local-badge { display: none; }
 }
 @media (max-width: 1199px) {

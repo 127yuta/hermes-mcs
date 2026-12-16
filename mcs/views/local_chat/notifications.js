@@ -442,6 +442,7 @@ function updateBellBadge() {
   const baseTitle = getBaseDocTitle();
   const active = notifEnabled();
   bell.hidden = !active;
+  if (typeof updateCollabNavBadge === "function") updateCollabNavBadge();
   if (!active) {
     if (typeof document.title === "string" && document.title.startsWith("(")) document.title = baseTitle;
     return;
@@ -457,7 +458,6 @@ function updateBellBadge() {
   if (!closingSession && typeof document.title === "string") {
     document.title = n > 0 ? `(${n > 99 ? "99+" : n}) ${baseTitle}` : baseTitle;
   }
-  if (typeof updateCollabNavBadge === "function") updateCollabNavBadge();
 }
 
 function showBrowserNotification(item) {

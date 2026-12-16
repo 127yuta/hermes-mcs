@@ -21,6 +21,7 @@ const shell = {
   setMode(mode, view = "") {
     shell.placePatients();
     document.body.dataset.mode = mode; document.body.dataset.view = view;
+    shell.placeBoardControls?.();
     $("view-bar").hidden = true;
     $("view-content").removeAttribute("role");
     $("view-content").removeAttribute("aria-label");
