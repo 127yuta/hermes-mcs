@@ -516,6 +516,7 @@ def test_every_slice_together_is_verified_as_one_exact_run(tmp_path):
 
 
 def test_cpu_sized_slices_on_different_runners_prove_one_exact_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("MCS_CI_TEST_SCOPE", raising=False)
     repo = tmp_path / "repo"
     _synthetic_repo(tmp_path)
     _synthetic_tests(repo, 16)
