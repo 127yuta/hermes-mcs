@@ -853,6 +853,54 @@ async function checkMcsData() {
   await senderMore.onclick();
   assert.match(content(senders), /合成の送信者の投稿[\s\S]*合成の送信者の古い投稿/); assert.equal(senderMore.hidden, true);
   assert.equal(senderCalls.join("|"), "|s1", "senders pages on its own cursor, not on 続きを検索");
+  // A source page may land while the sender list is loading. Keep each
+  // cursor independent and the focused sender row under the same screen point.
+  {
+    const deferred = {}, reads = [], area = run("scroller()");
+    const style = sandbox.getComputedStyle, bounds = area.getBoundingClientRect;
+    sandbox.getComputedStyle = () => ({overflowY: "auto", scrollPaddingTop: "0px"});
+    area.getBoundingClientRect = () => ({top: 0});
+    sandbox.api = async (kind, {cursor}) => {
+      if (!cursor) return kind === "senders" ? {items: [row], next_cursor: "authors"}
+        : {state: "searched", items: [{text: "合成の初回"}], next_cursor: "hits"};
+      reads.push(cursor);
+      return new Promise((resolve, reject) => {deferred[kind] = {resolve, reject};});
+    };
+    await run("loadSearch()");
+    const {more, list, senders, feedback} = run("state.search");
+    const sender = find(senders, node => node.textContent === "続きを表示");
+    senders.getBoundingClientRect = sender.getBoundingClientRect = () => ({top: 85 * list.children.length - area.scrollTop});
+    const hitPage = more.onclick();
+    await more.onclick();
+    assert.equal(more.getAttribute("aria-disabled"), "true");
+    const authorPage = sender.onclick();
+    assert.deepEqual(reads, ["hits", "authors"]);
+    const position = sender.getBoundingClientRect().top;
+    deferred.sources.resolve({state: "searched", items: [{text: "合成の次の結果"}], next_cursor: "last"});
+    await hitPage;
+    assert.equal(document.activeElement, sender);
+    assert.equal(sender.getBoundingClientRect().top, position);
+    deferred.senders.resolve({items: [{...row, message_id: 12}], next_cursor: null});
+    await authorPage;
+    assert.equal(sender.hidden, true);
+    assert.equal(document.activeElement, senders.children[1].lastElementChild);
+    const fail = more.onclick();
+    deferred.sources.reject(new Error("合成の切断"));
+    await fail;
+    assert.equal(document.activeElement, more);
+    assert.equal(more.getAttribute("aria-disabled"), null);
+    assert.match(content(feedback), /続きを検索できませんでした/);
+    const another = more.onclick();
+    list.firstElementChild.focus();
+    deferred.sources.resolve({state: "searched", items: [{text: "合成の末尾"}], next_cursor: null});
+    await another;
+    assert.equal(document.activeElement, list.firstElementChild);
+    assert.equal(list.children.length, 3);
+    assert.deepEqual(reads.slice(-2), ["last", "last"]);
+    assert.equal(feedback.children.length, 0);
+    area.getBoundingClientRect = bounds;
+    sandbox.getComputedStyle = style;
+  }
   // Notes of every range searched so far: a running skipped total, the latest notes, earlier notes kept.
   const ranged = [{state: "searched", items: [], notes: ["まだ調べていない範囲があります。「続きを検索」で進めます。", "合成の前の範囲の注記"], skipped: {ocr_pending: 2, body_unavailable: 1, unclassified: 0}, next_cursor: "r1", range_complete: false},
     {state: "searched", items: [], notes: ["まだ調べていない範囲があります。「続きを検索」で進めます。"], skipped: {ocr_pending: 1, body_unavailable: null, unclassified: 3}, next_cursor: "r2", range_complete: false},
