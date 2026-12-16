@@ -285,6 +285,7 @@ def test_complete_quote_is_not_a_fact_completeness_proof():
     assert items == [value]
 
 
+@pytest.mark.usefixtures('memoized_source_scope')
 def test_more_than_128_facts_resume_as_bounded_chunks_without_cumulative_loss(runtime,monkeypatch):
     led,clock,calls = runtime
     lines = [f'合成記録{i:03d}では別々の生活環境を確認しました。\n' for i in range(129)]

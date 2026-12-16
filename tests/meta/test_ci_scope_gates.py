@@ -391,7 +391,7 @@ def _ci_local_body(job):
     return RUNNER.read_text().split(f"job_{job.replace('-', '_')}() {{\n", 1)[1].split("\n}\n", 1)[0]
 
 
-@pytest.mark.parametrize("lane,slices,per_slice", [("linux", 9, 2), ("macos", 2, 4)])
+@pytest.mark.parametrize("lane,slices,per_slice", [("linux", 9, 4), ("macos", 2, 4)])
 def test_matrix_slices_and_shards_agree_everywhere(lane, slices, per_slice):
     jobs = _jobs()
     job, gate_job = f"pytest-{lane}", {"linux": "lint-test", "macos": "macos"}[lane]
@@ -415,7 +415,7 @@ def test_matrix_slices_and_shards_agree_everywhere(lane, slices, per_slice):
     covered = [i for number in range(1, slices + 1) for i in groups.slice_indexes(number, per_slice)]
     assert covered == list(range(1, slices * per_slice + 1))
     # and the conftest partition for that total is a disjoint cover of the tests
-    nodeids = [f"tests/f{i % 23}.py::t{i}" for i in range(200)]
+    nodeids = [f"tests/f{i % (slices * per_slice + 5)}.py::t{i}" for i in range(200)]
     assignment, _ = shards.plan(nodeids, slices * per_slice)
     assert sorted(assignment) == sorted(nodeids)
     assert set(assignment.values()) == set(range(slices * per_slice))

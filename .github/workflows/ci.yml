@@ -114,8 +114,8 @@ jobs:
   pytest-linux:
     # tests/ and integration/ as slices x shards. The partition is fixed here
     # (never sized by a runner's CPUs) so every slice computes the same plan:
-    # full runs 9 slices x 2 shards = 18 shards (2 vCPU private runners), docs
-    # mode 1 slice x 2 shards over the document-related tests only. The
+    # full runs 9 slices x 4 shards = 36 shards (4 vCPU runners), docs
+    # mode 1 slice x 4 shards over the document-related tests only. The
     # lint-test gate checks the union of the slices' shard reports.
     needs: scope
     if: needs.scope.outputs.mode == 'full' || needs.scope.outputs.mode == 'docs'
@@ -130,7 +130,7 @@ jobs:
     env:
       MCS_CI_SLICE: ${{ matrix.slice }}
       MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '9' || '1' }}
-      MCS_CI_PER_SLICE: "2"
+      MCS_CI_PER_SLICE: "4"
       MCS_CI_TEST_SCOPE: ${{ needs.scope.outputs.mode }}
       # wall-time budgets are meaningless next to competing test processes:
       # the shards always deselect perf tests, and slice 1 runs them
@@ -226,7 +226,7 @@ jobs:
         env:
           MCS_CI_REPORTS: ${{ runner.temp }}/ci-gate/reports
           MCS_CI_SLICES: ${{ needs.scope.outputs.mode == 'full' && '9' || '1' }}
-          MCS_CI_PER_SLICE: "2"
+          MCS_CI_PER_SLICE: "4"
         run: python3 ci/run_pytest_groups.py linux --verify-reports "$MCS_CI_REPORTS" --slices "$MCS_CI_SLICES" --per-slice "$MCS_CI_PER_SLICE"
       # one artifact per lane for the release acceptance: verdict + verified reports
       - name: gate evidence
