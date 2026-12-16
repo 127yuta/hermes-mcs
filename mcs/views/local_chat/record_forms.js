@@ -451,7 +451,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       }
       save.textContent = "保存中…";
       const write = request ? request(current, values, extra) : recordWrite(kind, current, values, extra, idField);
-      const owner = current?.patient_id ?? fixed.patient_id ?? fixed.patient ?? write.body.patient;
+      const owner = current?.patient_id ?? fixed.patient_id ?? fixed.patient ?? write.body.patient ?? write.body.values?.patient_id;
       data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (error) {
       lock(false); save.textContent = creating ? createLabel : "保存";
