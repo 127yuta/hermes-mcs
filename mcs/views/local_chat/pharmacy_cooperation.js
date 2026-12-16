@@ -104,7 +104,7 @@ function coopCaseForm(patientId, record, onSaved) {
     base_amount: record.base_amount ?? "", transport_amount: record.transport_amount ?? 0, rate_percent: record.rate_percent ?? 150} : null;
   const form = recordForm("cooperation-case", COOP_CASE_FORM, shaped, onSaved, {
     fixed: {patient_id: patientId}, createLabel: "代行案件を登録",
-    request: coopWrite("case", "case_id", coopCaseValues),
+    idField: "case_id", request: coopWrite("case", "case_id", coopCaseValues),
     groups: coopGroups(COOP_CASE_FORM, [
       ["依頼", ["status", "requested_at", "needed_by", "urgency", "reason", "request_details"]],
       ["訪問・報告", ["visitor_name", "planned_visit_at", "reported_at", "report_summary"]],
@@ -139,7 +139,7 @@ function coopCaseForm(patientId, record, onSaved) {
 function coopEnrollmentForm(patientId, record, onSaved) {
   return recordForm("cooperation-enrollment", COOP_ENROLLMENT_FORM, record, onSaved, {
     createLabel: "制度利用を登録", defaults: {backup_pharmacy_name: "八幡薬剤師会薬局"},
-    request: coopSave("enrollment", patientId)});
+    idField: "enrollment_id", request: coopSave("enrollment", patientId)});
 }
 function coopTriStateShape(record) {
   if (!record) return null;
@@ -153,7 +153,7 @@ function coopProfileValues(values) {
 }
 function coopProfileForm(patientId, record, onSaved) {
   return recordForm("cooperation-profile", COOP_PROFILE_FORM, coopTriStateShape(record), onSaved, {
-    createLabel: "患者情報を登録", request: coopSave("profile", patientId, coopProfileValues),
+    createLabel: "患者情報を登録", idField: "profile_id", request: coopSave("profile", patientId, coopProfileValues),
     groups: coopGroups(COOP_PROFILE_FORM, [
       ["識別・連絡", ["management_no", "shared_address", "shared_contact", "emergency_contact", "nursing_contact", "caremanager_contact", "other_professions_contact"]],
       ["医療・保険", ["insurance_type", "care_level", "primary_doctor_name", "primary_doctor_institution", "primary_doctor_after_hours", "visit_frequency"]],
@@ -163,11 +163,11 @@ function coopProfileForm(patientId, record, onSaved) {
 }
 function coopContactForm(patientId, record, onSaved) {
   return recordForm("cooperation-contact", COOP_CONTACT_FORM, record, onSaved,
-    {fixed: {patient_id: patientId}, createLabel: "直接連絡を記録", request: coopWrite("contact", "contact_id")});
+    {fixed: {patient_id: patientId}, createLabel: "直接連絡を記録", idField: "contact_id", request: coopWrite("contact", "contact_id")});
 }
 function coopIncidentForm(patientId, record, onSaved) {
   return recordForm("cooperation-incident", COOP_INCIDENT_FORM, record, onSaved,
-    {fixed: {patient_id: patientId}, createLabel: "記録する", request: coopWrite("incident", "incident_id")});
+    {fixed: {patient_id: patientId}, createLabel: "記録する", idField: "incident_id", request: coopWrite("incident", "incident_id")});
 }
 
 // The text is read first, so a browser may refuse the clipboard write as no longer tied to the click (Safari).

@@ -23,7 +23,7 @@ const PATIENT_GROUPS = [
     ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]],
   ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
-const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
+const HC_ERRORS = {version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
@@ -63,10 +63,13 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
-async function hcPost(op, body, {quiet = false} = {}) {
+async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   const upload = op === "file.upload";
   const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, {binary: upload});
-  if (unknown || (upload && ok && (!data.ok || !data.record?.file_id))) throw Object.assign(new Error("サーバーの応答を確かめられず、結果を確認できませんでした。画面を読み直して確かめてください。"), {code: "outcome_unknown", fields: []});
+  if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
+    throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
+      {code: "outcome_unknown", fields: []});
+  }
   if (!ok) {
     if (upload && status === 413) data.error = "file_too_large";
     const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");
@@ -1040,6 +1043,70 @@ function registerIndex(groups) {
   toggle.append(el("span", `${size}項目`, "ledger-size"), icon("chevron"));
   return page;
 }
+// Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
+function patientFields(row) {
+  if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
+  const values = {};
+  for (const [key, , type, options] of PATIENT_FORM) {
+    const value = row[key] === null && key === "birth_date" ? "" : row[key];
+    if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
+    values[key] = value.replace(/\r\n?/g, "\n");
+  }
+  return values;
+}
+
+function patientDifferences(before, saved, draft) {
+  const node = el("div", null, "patient-differences"), values = {...saved}, choices = [];
+  for (const [key, label, type, options] of PATIENT_FORM) {
+    if (draft[key] === saved[key]) continue;
+    const show = value => !value ? "（空欄）" : type === "select" ? options[value] : value;
+    const local = draft[key] !== before[key], remote = saved[key] !== before[key];
+    const item = el("fieldset", null, "patient-difference", el("legend", label.replace(/（必須）$/, "")));
+    if (local && remote) {
+      item.firstChild.textContent += "（選択必須）";
+      // A change on both devices has no default. Selecting a label chooses the whole value, including a deletion.
+      const group = el("div", null, "difference-choices");
+      for (const [source, title, value] of [["saved", "保存済み", saved[key]], ["draft", "この画面の入力", draft[key]]]) {
+        const radio = el("input", null, "", {type: "radio", name: `compare-${key}`, value: source, required: true});
+        choices.push({key, radio, value});
+        group.append(el("label", null, "", radio, el("span", null, "", el("strong", title), el("span", show(value)))));
+      }
+      item.append(group);
+    } else {
+      if (local) values[key] = draft[key];
+      item.append(el("strong", local ? "入力を残す" : "保存済みの内容に更新"), el("span", show(values[key])));
+    }
+    node.append(item);
+  }
+  return {node, values, choices};
+}
+
+async function compareBasicInfo(record, draft, active) {
+  const id = record.patient_id, before = patientFields(record);
+  if (!active() || !scopeAllowsPatient(id)) return null;
+  const {patient} = await api("hc/patient", {patient: id});
+  if (!active() || !scopeAllowsPatient(id)) return null;
+  const saved = patient && patientFields(patient);
+  if (!before || !saved || patient.patient_id !== id || !Number.isSafeInteger(patient.version)
+      || patient.version < record.version || (patient.version === record.version && JSON.stringify(before) !== JSON.stringify(saved))) {
+    throw new Error("invalid patient version");
+  }
+  const {node, values, choices} = patientDifferences(before, saved, draft);
+  const changed = node.children.length > 0;
+  const description = changed ? (choices.length ? `両方で変更した${choices.length / 2}項目は、使う内容を選んでください。` : "") +
+    "入力欄に反映したあと、「保存」を押すまで記録は変わりません。" :
+    "基本情報は最新の記録と同じです。もう一度保存する必要はありません。";
+  const accepted = await reviewAction({title: changed ? "基本情報の違いを確認" : "保存済みの内容と一致しました",
+    fields: [patientRef(record)], description, controls: changed ? [node] : [], accept: changed ? "入力欄に反映" : "確認しました",
+    collect: () => {
+      if (choices.some(({radio}) => !radio.validity.valid)) return null;
+      for (const {key, radio, value} of choices) if (radio.checked) values[key] = value;
+      return true;
+    }});
+  if (!accepted || !active() || !scopeAllowsPatient(id)) return null;
+  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
+}
+
 function registerView(patientId, data, current) {
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
@@ -1051,7 +1118,8 @@ function registerView(patientId, data, current) {
       if (first) requiredField(first, saved.preferred_contact === "keyperson");
       patientHeading(saved, "edit", data.mcs.project_id);
     }
-  }, {groups: PATIENT_GROUPS})], {wide: true});
+  }, {groups: PATIENT_GROUPS, compare: (record, draft, active) =>
+    compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
   const organizations = organizationSection(data.patient, current);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});

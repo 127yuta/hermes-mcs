@@ -92,6 +92,7 @@ function guardForm(form, label, onChange = null) {
     }
   };
   // Newly fetched choices start with their displayed defaults. Preserve earlier edits in the rest of this form.
+  reset.compare = compare;
   reset.captureAdded = () => {
     for (const input of inputs()) if (!initial.has(input)) initial.set(input, value(input));
     compare();
@@ -196,11 +197,13 @@ function setFormRequirements(form, kind, keypersons) {
       keypersons?.prefer(contact.value === "keyperson");
     };
     contact.addEventListener("change", sync); sync();
+    return sync;
   } else if (kind === "visit") {
     const status = input("status");
     if (!status) return;
     const sync = () => requiredField(input("staff_id"), status.value === "done");
     status.addEventListener("change", sync); sync();
+    return sync;
   }
 }
 
@@ -370,13 +373,26 @@ function formValues(form, spec, prefix = "") {
   }
   return values;
 }
+// Only a matching, versioned record can become the basis of the next edit. The series
+// creation response instead describes the generated batch; it is never an editable version.
+function saveRecord(op, body, key, current, patientId = null) {
+  return hcPost(op, body, {verify: ({record, warnings}) => {
+    if (warnings != null && (!Array.isArray(warnings) || warnings.some(item => !item || typeof item !== "object"))) return false;
+    const id = record?.[key];
+    if (!Number.isSafeInteger(id) || id < 1 || (current && current[key] !== id)) return false;
+    if (op === "series.create") return Number.isSafeInteger(record.created) && record.created >= 0;
+    if ((op === "patient.create" || op === "patient.update") && !patientFields(record)) return false;
+    if (!Number.isSafeInteger(record.version) || record.version <= (current?.version ?? 0)) return false;
+    return patientId == null || record.patient_id === patientId;
+  }});
+}
 function recordWrite(kind, record, values, extra = {}, idField = null) {
   if (!record) return {op: `${kind}.create`, body: {values, ...extra}};
   return {op: `${kind}.update`, body: {id: record[idField || `${kind}_id`], values, expected_version: record.version}};
 }
 
 function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null,
-  prepare = null, review = null, onConflict = null, createLabel = "登録", defaults = {}, request = null} = {}) {
+  prepare = null, review = null, onConflict = null, compare = null, createLabel = "登録", defaults = {}, request = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const initial = record || defaults;
@@ -395,11 +411,13 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   }
   else for (const item of spec) form.append(field(item, initial[item[0]], kind));
   if (keypersons) form.append(keypersons.node);
-  setFormRequirements(form, kind, keypersons);
+  const syncRequirements = setFormRequirements(form, kind, keypersons);
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   form.append(save, message);
-  let current = record;
+  // The form's own baseline: other sections may refresh the shared record (a keyperson save
+  // updates preferred_contact), but the comparison must keep what this form displayed.
+  let current = record ? {...record} : record;
   form.addEventListener("change", event => {
     if (event.target === keypersons?.node) problems.clear();
     if (message.dataset.tone === "done") message.textContent = "";
@@ -433,11 +451,15 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       }
       save.textContent = "保存中…";
       const write = request ? request(current, values, extra) : recordWrite(kind, current, values, extra, idField);
-      data = await hcPost(write.op, write.body);
+      const owner = current?.patient_id ?? fixed.patient_id ?? fixed.patient ?? write.body.patient ?? write.body.values?.patient_id;
+      data = await saveRecord(write.op, write.body, idField || `${kind}_id`, current, owner);
     } catch (error) {
       lock(false); save.textContent = creating ? createLabel : "保存";
       saveFailed(error, save, message, creating);
-      if (onConflict && error.code === "version_conflict") {
+      if (compare && !creating && ["version_conflict", "outcome_unknown"].includes(error.code)) {
+        compareBeforeSaving({form, spec, record: current, save, message, compare, lock, resetDraft, onSaved,
+          uncertain: error.code === "outcome_unknown", apply: saved => {current = saved; syncRequirements?.();}});
+      } else if (onConflict && error.code === "version_conflict") {
         save.disabled = true;
         try {await onConflict();} finally {save.disabled = false;}
       }
@@ -456,6 +478,52 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   };
   return form;
 }
+// Offer a read-only comparison after a failed optimistic update. A comparison never submits
+// the draft. Only an explicit save after review can write against the newly read version.
+function compareBeforeSaving({form, spec, record, save, message, compare, lock, resetDraft, apply, onSaved, uncertain}) {
+  const check = el("button", "最新の記録と比べる", "button button-primary", {type: "button"});
+  const notice = uncertain ? "保存できたか確認できませんでした。" : "この記録はすでに更新されています。";
+  message.textContent = notice + "入力した内容は残しています。";
+  message.dataset.tone = "warn";
+  save.disabled = true; save.hidden = true;
+  form.append(check);
+  check.onclick = async () => {
+    if (check.disabled) return;
+    const actor = hc.actor, draft = formValues(form, spec);
+    const active = () => form.isConnected && actor === hc.actor && JSON.stringify(formValues(form, spec)) === JSON.stringify(draft);
+    check.disabled = true; lock(true);
+    message.textContent = "最新の記録を読み込んでいます…";
+    try {
+      const result = await compare(record, draft, active);
+      if (!result || !active()) {
+        message.textContent = "比較を中止しました。入力内容は変わっていません。";
+        return;
+      }
+      const fill = values => {
+        for (const [key] of spec) form.querySelector(`[name="${key}"]`).value = values[key];
+      };
+      fill(result.saved);
+      resetDraft();
+      fill(result.values);
+      apply(result.record);
+      resetDraft.compare();
+      check.remove(); save.hidden = false;
+      const dirty = Boolean(form.dataset.unsaved);
+      message.dataset.tone = dirty ? "draft" : "done";
+      message.textContent = dirty ? "入力欄に反映しました。変更を記録するには「保存」を押してください。" :
+        "最新の記録を表示しています。未保存の変更はありません。";
+      await onSaved(result.record);
+    } catch {
+      message.dataset.tone = "warn";
+      message.textContent = save.hidden ? "最新の記録を確認できませんでした。入力は残っています。もう一度比べてください。" :
+        "入力欄に反映しました。患者一覧を更新できませんでした。";
+    } finally {
+      lock(false); check.disabled = false; save.disabled = save.hidden;
+      if (form.isConnected) message.focus();
+    }
+  };
+}
+
 // A create whose answer was lost may be stored: saving again could register it twice, so 登録 waits for a re-read.
 // An update carries its version, so a second try is refused rather than applied twice.
 function saveFailed(error, save, message, creating) {

@@ -28,7 +28,7 @@ function preferenceForm(prefs, saved) {
     ["preferred_weekdays", "希望する曜日（複数可）", "weekdays"],
     ["preferred_start", "この時刻以降に開始", "time"], ["preferred_end", "この時刻より前に開始", "time"],
     ["avoid_note", "避けたいこと・補足（200字まで）", "textarea"],
-  ], prefs, saved, {request: (row, values) => ({op: "patient-preferences.update",
+  ], prefs, saved, {idField: "patient_id", request: (row, values) => ({op: "patient-preferences.update",
     body: {patient: row.patient_id, expected_version: row.version, values}})});
   form.classList.add("coordination-prefs");
   form.prepend(el("p", "希望の曜日や時間帯から外れる予定には注意が出ます。指定しない項目は空欄のまま保存できます。", "hc-quiet coordination-help"));
@@ -148,7 +148,7 @@ function accompanyForm(patient, row, org, op, saved) {
   };
   const form = recordForm("external-visit.accompany", [
     ["date", "同行する往診日（必須）", "date"], ["staff_id", "同行する職員（必須）", "staff"],
-  ], null, saved, {prepare, createLabel: "同行内容を確認", request: (_, values, extra) => ({op, body: {...extra, ...values}})});
+  ], null, saved, {idField: "visit_id", prepare, createLabel: "同行内容を確認", request: (_, values, extra) => ({op, body: {...extra, ...values}})});
   const date = form.querySelector("input"), person = form.querySelector("select");
   date.required = true; person.required = true;
   person.firstChild.textContent = "職員を選択";
