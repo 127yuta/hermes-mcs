@@ -1269,7 +1269,12 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
       }
       syncDrawerHeaderChips();
       if (!list.querySelectorAll(".notif-item").length) {
-        list.replaceChildren(el("p", emptyDrawerMessage(), "empty"));
+        if (notifState.nextBefore) {
+          notifState.nextBefore = null;
+          loadNotifDrawer();
+        } else {
+          list.replaceChildren(el("p", emptyDrawerMessage(), "empty"));
+        }
       }
     };
     const leavesFilter = notifState.drawerFilter === "unread" || notifState.drawerFilter === "snoozed";

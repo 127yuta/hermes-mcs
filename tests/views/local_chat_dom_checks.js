@@ -5709,6 +5709,96 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(forcedAfterId, 70, "initialized tab keeps cursor 70 and delivers unseen notification 75");
       assert.equal(run("notifState.latestId"), 75);
 
+      // 1) Newer composer text typed while message.create POST is pending is preserved,
+      // 2) Pinning/reordering messages preserves unsent reply drafts across list rebuilds,
+      // 3) Clearing the last visible unread notification card while `next_before` exists reloads the remaining unread page.
+      let resolveMsgCreate = null;
+      let pinnedFlag = false;
+      sandbox.hcPost = (op) => {
+        if (op === "message.create") {
+          return new Promise(resolve => {
+            resolveMsgCreate = () => resolve({record: {message_id: 702, channel: "general", title: "送信済み", body: "1通目"}});
+          });
+        }
+        if (op === "message.pin") {
+          pinnedFlag = true;
+          return Promise.resolve({message_id: 701, pinned: true});
+        }
+        if (op === "notification.read") {
+          return Promise.resolve({ok: true});
+        }
+        return Promise.resolve({ok: true});
+      };
+      let unreadPageCalls = 0;
+      sandbox.api = async (kind) => {
+        if (kind === "hc/messages") {
+          return {
+            items: [{
+              ...baseMsg, message_id: 701, pinned: pinnedFlag,
+              title: "ピン留め並び替え対象連絡", body: "本文",
+            }],
+            next_before: null, active_staff_count: 2,
+          };
+        }
+        if (kind === "hc/notifications") {
+          unreadPageCalls += 1;
+          if (unreadPageCalls === 1) {
+            return {
+              items: [{notification_id: 81, category: "message", severity: "normal", title: "1ページ目最後の未読", read: false}],
+              next_before: 80, unread_total: 2, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
+            };
+          }
+          return {
+            items: [{notification_id: 79, category: "message", severity: "normal", title: "次ページから補充された未読", read: false}],
+            next_before: null, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
+          };
+        }
+        if (kind === "hc/notifications.poll") {
+          return {latest_id: 81, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+        }
+        return {items: []};
+      };
+      await run('setScreen("collab", {section: "messages"})');
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      const msgComp = panelView.querySelector(".collab-composer");
+      msgComp.open = true;
+      const msgCompForm = msgComp.querySelector("form");
+      const msgCompBody = msgComp.querySelector("textarea");
+      msgCompBody.value = "送信中の1通目";
+      msgCompBody.listeners.input({});
+      const pendingMsgSend = msgCompForm.onsubmit({preventDefault() {}});
+      msgCompBody.value = "送信待ち中に書き始めた次の連絡";
+      msgCompBody.listeners.input({});
+      resolveMsgCreate();
+      await pendingMsgSend;
+      await new Promise(r => setImmediate(r));
+      assert.equal(msgCompBody.value, "送信待ち中に書き始めた次の連絡", "newer composer draft typed during pending POST is preserved");
+      assert.equal(collabState_draftBody(run), "送信待ち中に書き始めた次の連絡");
+
+      const msgCardForPin = panelView.querySelector(".collab-msg-card");
+      msgCardForPin.querySelector(".collab-reply-textarea").value = "ピン留め前後で保持される返信下書き";
+      const pinBtn = findBtn(msgCardForPin, "ピン留め");
+      await pinBtn.onclick();
+      await new Promise(r => setImmediate(r));
+      assert.equal(
+        panelView.querySelector(".collab-msg-card").querySelector(".collab-reply-textarea").value,
+        "ピン留め前後で保持される返信下書き",
+        "pin reorder reload preserves unsent reply draft",
+      );
+
+      run("collabState.notifFilter = 'unread'; collabState.notifCategory = '';");
+      await run('setScreen("collab", {section: "notifications"})');
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      assert.match(content(panelView), /1ページ目最後の未読/);
+      const markReadBtn = findBtn(panelView.querySelector(".notif-item"), "既読");
+      await markReadBtn.onclick();
+      timers.pop()?.();
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      assert.match(content(panelView), /次ページから補充された未読/, "clearing page 1 loads remaining unread page instead of empty state");
+
       // Same-ID initial sync that released a due snooze (`hasNewAlerts: true`, `latest_id === 75`) while this tab is hidden
       // marks `pendingViewRefresh` so returning to this tab refreshes the open collaboration list.
       let snoozeRefreshLoads = 0;

@@ -515,7 +515,12 @@ function mountNotificationsTab(container) {
         }
         syncToolbarState();
         if (!listBox.querySelectorAll(".notif-item").length) {
-          listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+          if (collabState.notifNextBefore) {
+            collabState.notifNextBefore = null;
+            loadList();
+          } else {
+            listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+          }
         }
       };
       const makeNotifNode = item => buildNotificationCard(item, {
@@ -760,29 +765,53 @@ function buildMessageComposer(onCreated) {
     setButtonBusy(submit, true, "送信中…");
     status.textContent = "";
     try {
+      const sentChannel = channel.value;
+      const sentPriority = priority.value;
+      const sentPatient = patientSelect.value;
+      const sentTitleRaw = titleInput.value;
+      const sentBodyRaw = bodyInput.value;
+      const sentNeedsRes = needsResInput.checked;
+      const sentPinned = pinnedInput.checked;
+      const sentMentionsKey = mentions.slice().sort((a, b) => a - b).join(",");
       const values = {
-        channel: channel.value,
-        priority: priority.value,
-        title: titleInput.value.trim(),
-        body: bodyInput.value.trim(),
-        needs_resolution: needsResInput.checked,
-        pinned: pinnedInput.checked,
+        channel: sentChannel,
+        priority: sentPriority,
+        title: sentTitleRaw.trim(),
+        body: sentBodyRaw.trim(),
+        needs_resolution: sentNeedsRes,
+        pinned: sentPinned,
         mentions,
       };
-      if (patientSelect.value) values.patient_id = Number(patientSelect.value);
+      if (sentPatient) values.patient_id = Number(sentPatient);
       const res = await hcPost("message.create", {values}, {quiet: true});
-      Object.assign(draft, freshMessageDraft());
-      collabState.msgDraft = draft;
-      channel.value = "general";
-      priority.value = "normal";
-      patientSelect.value = "";
-      titleInput.value = "";
-      bodyInput.value = "";
-      needsResInput.checked = false;
-      pinnedInput.checked = false;
-      for (const cb of mentionChecks) cb.checked = false;
+      const curMentionsKey = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value)).sort((a, b) => a - b).join(",");
+      const editedDuringSend = (
+        titleInput.value !== sentTitleRaw
+        || bodyInput.value !== sentBodyRaw
+        || channel.value !== sentChannel
+        || priority.value !== sentPriority
+        || patientSelect.value !== sentPatient
+        || needsResInput.checked !== sentNeedsRes
+        || pinnedInput.checked !== sentPinned
+        || curMentionsKey !== sentMentionsKey
+      );
+      if (!editedDuringSend) {
+        Object.assign(draft, freshMessageDraft());
+        collabState.msgDraft = draft;
+        channel.value = "general";
+        priority.value = "normal";
+        patientSelect.value = "";
+        titleInput.value = "";
+        bodyInput.value = "";
+        needsResInput.checked = false;
+        pinnedInput.checked = false;
+        for (const cb of mentionChecks) cb.checked = false;
+        details.open = false;
+      } else {
+        if (titleInput.value === sentTitleRaw) titleInput.value = "";
+        if (bodyInput.value === sentBodyRaw) bodyInput.value = "";
+      }
       counter.update();
-      details.open = false;
       syncDraftAndHints();
       notifState.pollEtag = "";
       broadcastNotifSync();
@@ -1221,7 +1250,12 @@ function mountMessagesTab(container) {
 
   const checkEmptyList = () => {
     if (!listBox.querySelectorAll(".collab-msg-card").length) {
-      listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+      if (collabState.msgNextBefore) {
+        collabState.msgNextBefore = null;
+        loadList();
+      } else {
+        listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+      }
     }
   };
 
@@ -1386,8 +1420,23 @@ function mountMessagesTab(container) {
         listBox.append(...newCards, ...(nextBtn ? [nextBtn] : []));
         return;
       }
+      const preservedMsgDrafts = new Map();
+      for (const node of listBox.querySelectorAll(".collab-msg-card")) {
+        const mid = Number(node.dataset?.messageId);
+        if (!mid) continue;
+        const th = node.querySelector(".collab-thread");
+        const draftVal = th?.querySelector(".collab-reply-form")?.querySelector("textarea")?.value || "";
+        if (th?.open || draftVal) {
+          preservedMsgDrafts.set(mid, {open: Boolean(th?.open) || Boolean(draftVal), draft: draftVal});
+        }
+      }
       const cards = collabState.msgItems.map((msg, i) => {
-        const c = buildMessageCard(msg, collabState.activeStaffCount, cardHandlers);
+        const saved = preservedMsgDrafts.get(msg.message_id);
+        const c = buildMessageCard(msg, collabState.activeStaffCount, saved ? {
+          ...cardHandlers,
+          preserveThreadOpen: saved.open,
+          preserveReplyDraft: saved.draft,
+        } : cardHandlers);
         if (highlightFirst && i === 0) c.classList.add("is-entering");
         return c;
       });
@@ -1475,10 +1524,13 @@ function buildTaskComposer(onCreated) {
     setButtonBusy(submit, true, "作成中…");
     status.textContent = "";
     try {
-      const checklist = checklistInput.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const sentTitleRaw = titleInput.value;
+      const sentChecklistRaw = checklistInput.value;
+      const sentDetailRaw = detailInput.value;
+      const checklist = sentChecklistRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       const values = {
-        title: titleInput.value.trim(),
-        detail: detailInput.value.trim(),
+        title: sentTitleRaw.trim(),
+        detail: sentDetailRaw.trim(),
         priority: priority.value,
         assignee_staff_id: assignee.value ? Number(assignee.value) : null,
         checklist,
@@ -1487,10 +1539,15 @@ function buildTaskComposer(onCreated) {
       };
       if (patientSelect.value) values.patient_id = Number(patientSelect.value);
       const res = await hcPost("task.create", {values}, {quiet: true});
-      titleInput.value = "";
-      checklistInput.value = "";
-      detailInput.value = "";
-      details.open = false;
+      const taskEditedDuringSend = (
+        titleInput.value !== sentTitleRaw
+        || checklistInput.value !== sentChecklistRaw
+        || detailInput.value !== sentDetailRaw
+      );
+      if (titleInput.value === sentTitleRaw) titleInput.value = "";
+      if (checklistInput.value === sentChecklistRaw) checklistInput.value = "";
+      if (detailInput.value === sentDetailRaw) detailInput.value = "";
+      if (!taskEditedDuringSend) details.open = false;
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
@@ -1849,7 +1906,12 @@ function mountTasksTab(container) {
     [...listBox.querySelectorAll(".collab-task-card")].find(n => n.dataset?.taskId === String(taskId));
   const checkEmptyList = () => {
     if (!listBox.querySelectorAll(".collab-task-card").length) {
-      listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+      if (collabState.taskNextBefore) {
+        collabState.taskNextBefore = null;
+        loadList();
+      } else {
+        listBox.replaceChildren(el("p", emptyMessage(), "empty"));
+      }
     }
   };
 
@@ -2012,8 +2074,23 @@ function mountTasksTab(container) {
         listBox.append(...newCards, ...(nextBtn ? [nextBtn] : []));
         return;
       }
+      const preservedTaskDrafts = new Map();
+      for (const node of listBox.querySelectorAll(".collab-task-card")) {
+        const tid = Number(node.dataset?.taskId);
+        if (!tid) continue;
+        const th = node.querySelector(".collab-thread");
+        const draftVal = th?.querySelector(".collab-reply-form")?.querySelector("textarea")?.value || "";
+        if (th?.open || draftVal) {
+          preservedTaskDrafts.set(tid, {open: Boolean(th?.open) || Boolean(draftVal), draft: draftVal});
+        }
+      }
       const cards = items.map((task, idx) => {
-        const c = buildTaskCard(task, taskHandlers);
+        const saved = preservedTaskDrafts.get(task.task_id);
+        const c = buildTaskCard(task, saved ? {
+          ...taskHandlers,
+          preserveCommentsOpen: saved.open,
+          preserveCommentDraft: saved.draft,
+        } : taskHandlers);
         if (highlightFirst && idx === 0) c.classList.add("is-entering");
         return c;
       });
