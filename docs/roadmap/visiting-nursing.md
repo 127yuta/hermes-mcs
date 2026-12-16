@@ -142,7 +142,7 @@ PT/OT/STの訪問は「看護業務の一環としてのリハビリテーショ
 
 - **訪問（`visits`, 0002）**: patient_id・staff_id・kind・日付・開始時刻・状態。kind は `<module>.<name>` の GLOB で、訪問看護の種類を `nursing.*` として宣言できる。
 - **訪問シリーズ（`visit_series`, 0023）**: weekly/biweekly/monthly＋weekday＋exceptions。週2回の定期訪問の予定は表現できる。
-- **職員・資格（`staff`, `staff_qualifications`）**: 資格は `<module>.<name>` のコード式で、`nursing.nurse`（看護師）・`nursing.assistant_nurse`（准看護師）・`nursing.pt` 等を追加できる。done_requires で「計画書を作れるのは准看護師を除く看護職員」の制約を表現できる。
+- **職員・資格（`staff`, `staff_qualifications`）**: 資格は `<module>.<name>` のコード式で、`nursing.nurse`（看護師）・`nursing.assistant_nurse`（准看護師）・`nursing.pt` 等を追加できる。done_requires は**訪問を実施済みにできる資格**の制約で、計画書の作成には効かない（`homecare_visits` が完了書込みにだけ適用する）。計画書を作れるのは准看護師を除く看護職員、という制約は、薬局が `pharmacy_care_plans.py` の作成経路で `require_pharmacist` を別途呼んでいるのと同じように、モジュール側の作成経路で資格を検査する必要がある。
 - **勤務時間帯（`staff_duties`, 0014）**: start_min/end_min の毎日繰り返し・跨日可。オンコール待機の型として使える可能性がある（ただしオンコールは勤務時間と別概念で、当番の性質が違う——不足の章）。
 - **他事業所の訪問（`external_visits`, 0031）**: kind に nursing があり、他ステーションやリハ事業所の訪問予定を重ねて見られる。
 - **会議（`patient_meetings`, 0033+0034）**: サービス担当者会議・退院前カンファレンスは core の meeting_kinds に既にある。
