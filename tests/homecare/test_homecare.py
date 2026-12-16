@@ -705,7 +705,11 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
     data = b"" if body is None else json.dumps(body).encode()
     rows = headers if headers is not None else [
         ("Host", TAILNET), ("Origin", "https://" + TAILNET), ("Sec-Fetch-Site", "same-origin"),
-        ("Content-Type", "application/json"), ("Content-Length", str(len(data))), ("X-MCS-CSRF", "synthetic-csrf")]
+        ("Content-Type", "application/json"), ("Content-Length", str(len(data)))]
+    if headers is None and cookie and method == "POST":
+        code, raw = resident_request(server, "GET", "/api/session", login=login, cookie=cookie, serve_peer=serve_peer)
+        if code == 200 and (csrf := json.loads(raw).get("csrf")):
+            rows.append(("X-MCS-CSRF", csrf))
     if cookie is not None:
         rows = rows + [("Cookie", f"{hc.SESSION_COOKIE}={cookie}")]
     for name, value in rows + ([(chat.IDENTITY, login)] if login else []):
@@ -723,6 +727,46 @@ def resident_request(server, method, path, body=None, login="nurse@example.inval
     if results and len(results[0]) == 1:
         return results[0][0], obj.wfile.getvalue()
     return results[0][0], (results[0][1:] or (b"",))[0]
+
+
+def test_resident_pages_are_bound_to_one_browser_and_server_launch(server):
+    server.tailnet_host = TAILNET
+    first, me = enroll_session(server)
+    second, other = enroll_session(server)
+    assert first != second and me["staff_id"] == other["staff_id"]
+
+    def page(cookie):
+        status, raw = resident_request(server, "GET", "/api/session", cookie=cookie)
+        assert status == 200 and cookie.encode() not in raw
+        info = json.loads(raw)
+        assert info["staff_admin"] is True
+        return info["csrf"]
+
+    old = page(first)
+    assert old == page(first) and old != page(second) and old != server.csrf
+    common = [("Host", TAILNET), ("Origin", "https://" + TAILNET),
+              ("Content-Type", "application/json"), ("Content-Length", "2")]
+
+    def refused(method, path, cookie, *tokens):
+        headers = common + [("X-MCS-CSRF", value) for value in tokens]
+        response = {}
+        status, raw = resident_request(server, method, path, {}, headers=headers, cookie=cookie, response_headers=response)
+        assert status == 403 and json.loads(raw) == {"error": "screen_changed"}
+        assert response["X-MCS-Session"] == "refresh"
+
+    signout = "/api/hc/session.signout"
+    refused("GET", "/api/generation", second, old)
+    refused("POST", signout, second, old)
+    refused("POST", signout, first, old, old)
+    refused("POST", signout, first, server.csrf)
+    assert resident_request(server, "POST", signout, {}, headers=common, cookie=first)[0] == 403
+    server.csrf = "new-synthetic-launch"
+    refused("POST", signout, first, old)
+    assert page(first) != old
+    assert resident_request(server, "POST", signout, {}, cookie=first)[0] == 200
+    assert resident_request(server, "GET", "/", cookie=first)[0] == 403
+    assert page(second) and json.loads(resident_request(server, "GET", "/api/session", cookie=first)[1]) == {
+        "resident": True, "authenticated": False}
 
 
 def test_enrollment_sets_a_host_bound_session_cookie_and_older_cookies_still_sign_in(server):

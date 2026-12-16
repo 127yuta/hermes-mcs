@@ -1,5 +1,6 @@
 """ローカルチャットの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
 import functools
+import hmac
 import json
 import sqlite3
 from datetime import datetime, timedelta
@@ -283,6 +284,14 @@ def session_user(server, raw_cookie, login):
         return homecare_sessions.resolve(db, raw_cookie, login)
     finally:
         db.close()
+
+
+def browser_csrf(launch_secret, session, user):
+    """A page belongs to one server launch, authenticated browser and staff role."""
+    if not session or not user:
+        return None
+    scope = f"hermes-mcs/reader/v1/{user['staff_id']}/{int(bool(user.get('admin')))}/"
+    return hmac.digest(launch_secret.encode(), (scope + session).encode(), "sha256").hex()
 
 
 def session_cookie(header):

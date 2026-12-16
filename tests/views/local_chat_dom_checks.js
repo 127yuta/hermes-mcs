@@ -2061,6 +2061,95 @@ async function checkResidentExpiry() {
     run("state").generation = saved;
   }
 }
+async function checkResidentRenewal() {
+  const run = code => vm.runInContext(code, sandbox);
+  const {fetch, history, location, window} = sandbox, {title, documentElement} = document;
+  residentSession();
+  const member = run("hc"), before = {...member};
+  const profile = {resident: true, login: "staff@example.invalid", user: member.user,
+    read_only: false, personal_viewer: false, staff_admin: true, homecare: true, csrf: "replacement"};
+  const paths = [], requests = [];
+  let info = profile;
+  try {
+    document.documentElement = {hidden: false};
+    sandbox.window = {removeEventListener: () => {}};
+    sandbox.history = {replaceState: (_state, _title, path) => paths.push(path)};
+    sandbox.location = {reload: () => paths.push("reloaded")};
+    Object.assign(member, {login: profile.login, readOnly: false, personalViewer: false, staffAdmin: true, enabled: true});
+    const reply = (status, payload, signal = null) => ({status, ok: status === 200,
+      headers: {get: key => key === "X-MCS-Session" ? signal : null}, json: async () => payload});
+    sandbox.fetch = async (path, init) => {
+      const token = init.headers?.["X-MCS-CSRF"];
+      requests.push([path, init.method || "GET", token]);
+      if (path.startsWith("api/session?")) return reply(200, info);
+      if (token === "replacement") return reply(200, {ok: true});
+      return reply(403, {error: "screen_changed"}, "refresh");
+    };
+    const result = await run('csrfPost("api/hc/patient.update", {}, hc.csrf)');
+    assert.equal(result.unknown, false);
+    assert.equal(result.data.error, "screen_changed");
+    assert.deepEqual(requests, [["api/hc/patient.update", "POST", "synthetic"], ["api/session?", "GET", undefined]]);
+    assert.equal(member.csrf, profile.csrf);
+    assert.equal((await run('csrfPost("api/hc/patient.update", {}, hc.csrf)')).ok, true);
+    requests.length = 0;
+    member.csrf = "old";
+    await Promise.all([run('workspaceFetch("api/hc/staff")'), run('workspaceFetch("api/generation")')]);
+    assert.equal(requests.length, 5);
+    assert.equal(requests.filter(([url]) => url === "api/session?").length, 1);
+    assert.equal(requests.filter(([, method, token]) => method === "GET" && token === "replacement").length, 2);
+    member.csrf = "still-old";
+    info = {resident: true, user: profile.user, csrf: "incomplete"};
+    assert.equal(await run("checkResidentSession()"), false);
+    assert.equal(member.csrf, "still-old");
+    assert.deepEqual(paths, []);
+    for (const change of [{staff_admin: false}, {personal_viewer: true}, {read_only: true}, {homecare: false},
+                          {login: "other@example.invalid"}, {user: {staff_id: 2}}]) {
+      info = {...profile, ...change};
+      run("closingSession = false");
+      paths.length = 0;
+      document.documentElement.hidden = false;
+      assert.equal(await run("checkResidentSession()"), false);
+      assert.equal(document.documentElement.hidden, true);
+      assert.deepEqual(paths, ["./", "reloaded"]);
+      assert.equal(member.csrf, "still-old");
+    }
+  } finally {
+    Object.assign(sandbox, {fetch, history, location, window});
+    Object.assign(document, {title, documentElement});
+    run("closingSession = false");
+    for (const key of Object.keys(member)) if (!(key in before)) delete member[key];
+    Object.assign(member, before);
+  }
+}
+async function checkSignOutRecovery() {
+  residentSession();
+  const saved = {fetch: sandbox.fetch, reviewAction: sandbox.reviewAction,
+    checkResidentSession: sandbox.checkResidentSession, closeResidentScreen: sandbox.closeResidentScreen};
+  const button = document.createElement("button"), visits = [];
+  let allow = 2;
+  try {
+    sandbox.reviewAction = async review => {visits.push(review.accept); return allow-- > 0;};
+    sandbox.checkResidentSession = async () => {visits.push("checked"); return true;};
+    sandbox.closeResidentScreen = reason => visits.push(reason);
+    const signOut = () => sandbox.signOut({currentTarget: button});
+    // A success-shaped reply alone must not lock or repeat an operation on a shared device.
+    for (const data of [{ok: true}, {revoked: false}, null]) {
+      visits.length = 0; allow = 2;
+      sandbox.fetch = async () => {
+        visits.push("sent");
+        if (!data) throw new Error("offline");
+        return {ok: true, status: 200, json: async () => data};
+      };
+      await signOut();
+      assert.deepEqual(visits, ["サインアウト", "sent", "ログイン状態を確認", "checked", "サインアウト"]);
+      assert.equal(button.disabled, false);
+    }
+    visits.length = 0; allow = 1;
+    sandbox.fetch = async () => {visits.push("sent"); return {ok: true, status: 200, json: async () => ({revoked: true})};};
+    await signOut();
+    assert.deepEqual(visits, ["サインアウト", "sent", "signed-out"]);
+  } finally {Object.assign(sandbox, saved);}
+}
 async function checkLocalStampControls() {
   const run = code => vm.runInContext(code, sandbox);
   residentSession();
@@ -3976,7 +4065,8 @@ async function checkEnrollmentFromNotification() {
 }
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
-  await checkResidentExpiry(); await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
+  await checkResidentExpiry(); await checkResidentRenewal(); await checkSignOutRecovery();
+  await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();

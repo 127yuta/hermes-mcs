@@ -348,13 +348,24 @@ function restorePrintAddress() {
   printReturn = null;
 }
 
-// Only this explicit response means that a previously open screen must close.
-// A refusal for one record or action must not discard the reader's other work.
+// An obsolete page may be open after a restart or a change of browser registration.
+// A read can be repeated once after a verified refresh. Never replay a write, including sign-out.
+const screenChanged = "画面の接続情報が変わり、操作は反映されませんでした。内容を確認し、もう一度操作してください。";
 async function workspaceFetch(route, options = {}) {
-  const reply = await fetch(workspaceRequest(route), {
-    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", ...options
+  const read = !options.method || options.method === "GET";
+  const scoped = typeof hc !== "undefined" && hc.resident && hc.user && route.startsWith("api/") && !/^api\/session(?:\?|$)/.test(route);
+  const send = () => fetch(workspaceRequest(route), {
+    cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", ...options,
+    mode: "same-origin", redirect: "error",
+    headers: scoped && read ? {...options.headers, "X-MCS-CSRF": hc.csrf} : options.headers
   });
-  if (reply.status === 403 && reply.headers?.get?.("X-MCS-Session") === "required") closeResidentScreen();
+  const signal = reply => reply.status === 403 ? reply.headers?.get?.("X-MCS-Session") : null;
+  let reply = await send();
+  if (scoped && signal(reply) === "refresh") {
+    if (await checkResidentSession() && read) reply = await send();
+  }
+  // A refusal for a single record or action must not discard the reader's other work.
+  if (signal(reply) === "required") closeResidentScreen();
   return reply;
 }
 

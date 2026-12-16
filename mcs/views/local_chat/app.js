@@ -85,6 +85,7 @@ async function api(kind, values = {}) {
   return data;
 }
 const errorTexts = {
+  screen_changed: "画面の接続情報を確認できませんでした。接続を確かめて「更新」を押してください。",
   cursor_scope_or_generation_changed: "スナップショットが更新されました。「更新」で読み直してください。",
   bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",

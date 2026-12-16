@@ -6,7 +6,7 @@
 // Kind → [label, emoji], as mcs/stamps/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {confirmed: "送信確認済み", unknown: "結果不明", rejected: "拒否", queued: "受理（送信待ち）"};
-const stampErrors = {stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
+const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
   stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
   stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
   stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
@@ -148,6 +148,7 @@ const requestOutcomes = {
   queued: "受理（送信待ち）",
 };
 const requestErrors = {
+  screen_changed: screenChanged,
   no_changes: "変更がありません。",
   bad_title: "件名を1,000文字以内で入力してください。",
   bad_assignee: "担当を120文字以内で入力してください。",

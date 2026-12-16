@@ -100,6 +100,10 @@ function registrationCode(value) {
 }
 function openWorkspace() {
   token.value = "";
+  try {
+    const channel = new BroadcastChannel("mcs-resident");
+    channel.postMessage("registered"); channel.close();
+  } catch { /* Other tabs also verify the session with their next request. */ }
   // A fragment change alone would leave the enrollment form open at /.
   history.replaceState(null, "", "./" + item);
   location.reload();
