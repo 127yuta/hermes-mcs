@@ -72,8 +72,8 @@ function shiftTabs(strip, direction) {
   };
   return button;
 }
-function revealTab(strip, tab) {
-  const start = tab.offsetLeft - tabFadeWidth, end = tab.offsetLeft + tab.offsetWidth + tabFadeWidth - strip.clientWidth;
+function revealTab(strip, tab, margin = tabFadeWidth) {
+  const start = tab.offsetLeft - margin, end = tab.offsetLeft + tab.offsetWidth + margin - strip.clientWidth;
   if (strip.scrollLeft > start) strip.scrollLeft = Math.max(0, start);
   else if (strip.scrollLeft < end) strip.scrollLeft = end;
 }

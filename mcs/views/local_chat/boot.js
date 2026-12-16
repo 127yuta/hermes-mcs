@@ -108,26 +108,38 @@ if (globalThis.ResizeObserver) {
   function fitReadingArea() {
     fitPage();
     fitDetail();
-    const body = document.body, bar = $("view-bar"), navHeight = $("hc-modes").offsetHeight;
+    const body = document.body, bar = $("view-bar"), sub = $("page-sub");
+    const navHeight = $("hc-modes").offsetHeight, heading = $("page-head").offsetHeight;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
-    const heading = $("page-head").offsetHeight, font = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    // Keep the identity visible. Let the controls scroll away if pinning them
-    // would leave only a few lines between the heading and bottom navigation.
-    const pinned = Boolean(reading && compact && bar.offsetHeight &&
-      innerHeight - navHeight - heading - bar.offsetHeight >= Math.max(144, 6 * font));
+    const tabs = sub.querySelector(".patient-tabs");
+    if (tabs && tabs.scrollWidth > tabs.clientWidth) {
+      const selected = tabs.querySelector(":focus") || tabs.querySelector("[aria-selected=true]");
+      if (selected) revealTab(tabs, selected, 8);
+    }
+    // Keep just the patient tabs below the name. The demographics above them
+    // can scroll away, and short windows need space to read more than a few lines.
+    const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
+      sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
+    const controls = reading && compact ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
+    const height = controls ? controls.offsetHeight - prefix : 0;
+    const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const pinned = height && innerHeight - navHeight - heading - height >= Math.max(144, 6 * font) ? controls : null;
     const rootStyle = document.documentElement.style;
     const setHeight = (name, value) => {
       if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
     };
     setHeight("--mobile-nav-height", navHeight);
     setHeight("--name-height", heading);
-    setHeight("--patient-heading", heading + (pinned ? bar.offsetHeight : 0));
+    setHeight("--patient-heading", heading + (pinned ? height : 0));
+    setHeight("--patient-tabs-prefix", prefix);
     const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
     const flow = reading && (compact || innerHeight <= 600 || room < 16 * font);
-    if (bar.classList.contains("pinned") !== pinned) {
-      keepReadingPosition(() => bar.classList.toggle("pinned", pinned));
-      const focused = document.activeElement;
-      if (!pinned && bar.contains(focused)) focused.scrollIntoView({block: "nearest"});
+    for (const row of [bar, sub]) {
+      if (row.classList.contains("pinned") === (pinned === row)) continue;
+      keepReadingPosition(() => row.classList.toggle("pinned", pinned === row));
+      if (row === bar && pinned !== row && bar.contains(document.activeElement)) {
+        document.activeElement.scrollIntoView({block: "nearest"});
+      }
     }
     if (body.classList.contains("read-page") === flow) return;
     // Opening background evidence is intentional. Follow the selected evidence
@@ -140,6 +152,8 @@ if (globalThis.ResizeObserver) {
     }
     keepReadingPosition(() => body.classList.toggle("read-page", flow));
   }
+  // A chart may jump straight to a specific section before the observer runs.
+  shell.fitReadingArea = fitReadingArea;
   // Changing the scroll area can resize the background itself. Coalesce
   // changes outside observer delivery, including while a tab is in the background.
   let pendingFit = null;
@@ -148,7 +162,7 @@ if (globalThis.ResizeObserver) {
     pendingFit = setTimeout(() => {pendingFit = null; fitReadingArea();}, 0);
   };
   const readingArea = new ResizeObserver(scheduleFit);
-  for (const block of [...blocks, $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
+  for (const block of [...blocks, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
   const headingText = new MutationObserver(scheduleFit);
   for (const id of ["patient-name", "patient-id", "detail-title", "detail-position"]) {
     headingText.observe($(id), {childList: true});

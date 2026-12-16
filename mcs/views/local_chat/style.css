@@ -338,6 +338,9 @@ body[data-list-kind="mcs"] .sidebar .directory-count:not(:empty) {
 .page-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 0 var(--gutter) 6px; background: var(--bg); border-bottom: 1px solid var(--line); }
 body:not([data-view="mcs"]) .page-sub:not(:has(#patient-chips:not(:empty), .heading-actions:not(:empty))) { padding-bottom: 0; }
 .heading-actions { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.patient-tabs { position: relative; }
+.patient-tabs .tab { min-width: 44px; }
+.page-sub.pinned { position: sticky; top: calc(var(--name-height) - var(--patient-tabs-prefix)); z-index: 9; }
 .snapshot-time { font-size: var(--fs-xs); color: var(--muted); }
 .snapshot-time { margin-left: auto; }
 #patient-chips:not(:empty) { display: contents; }

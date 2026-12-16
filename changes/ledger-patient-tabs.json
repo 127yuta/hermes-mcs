@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "スマートフォンで台帳のタブをすぐに切り替えられます",
+  "summary": "患者シートや過去の投稿を下まで読んでも、患者名の下にタブが残ります。本文を読むスペースが足りないときは、タブが本文と一緒にスクロールします。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "文字を拡大しても、選んだタブを横に移動して表示します。固定されたタブの間を矢印キーで移動しても、本文の位置は変わりません。",
+    "患者シートから台帳の項目を開くと、見出しがタブの下に見えるようにします。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

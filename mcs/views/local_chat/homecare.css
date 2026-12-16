@@ -778,13 +778,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .visit-records .memo-key > span:first-child { font-variant-numeric: tabular-nums; }
 .visit-records .memo-key > * { max-width: 100%; overflow-wrap: anywhere; }
 @media (max-width: 359px) {
-  #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: 4px; min-width: 44px; }
+  #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: 4px; }
 }
 @media (max-width: 459px) {
   #heading-actions:has(.tab:nth-child(5)) { flex: 1 0 100%; }
   #heading-actions .tabs:has(.tab:nth-child(5)) { width: 100%; }
   #heading-actions .tabs:has(.tab:nth-child(5)) .tab {
-    flex: 1 1 0; min-width: 44px; padding: 5px 2px; white-space: normal; text-wrap: balance; line-height: 1.4;
+    flex: 1 1 0; padding: 5px 2px; white-space: normal; text-wrap: balance; line-height: 1.4;
   }
 }
 .visit-history-filter, .visit-history-date { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

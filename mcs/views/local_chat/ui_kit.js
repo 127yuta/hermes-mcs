@@ -273,7 +273,9 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
     event.preventDefault();
     setStop(buttons[next]);
     buttons[next].focus({preventScroll: true});
-    buttons[next].scrollIntoView({block: "nearest", inline: "nearest"});
+    // Pinned strips reveal the tab horizontally on focus. Scrolling the page
+    // as well would shift the post being read on each arrow key.
+    if (!strip.closest(".pinned")) buttons[next].scrollIntoView({block: "nearest", inline: "nearest"});
   };
   return strip;
 }

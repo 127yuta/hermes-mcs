@@ -478,8 +478,13 @@ function checkTabRow() {
     assert.ok(handled);
     return strip.children.indexOf(document.activeElement);
   };
+  const rowClass = box.className;
+  box.className = "pinned";
   assert.equal(key(0, "ArrowLeft"), 3);
+  assert.equal(strip.children[3].scrollOptions, undefined, "a pinned tab must not move the page");
+  box.className = rowClass;
   assert.equal(key(3, "ArrowRight"), 0);
+  assert.equal(strip.children[0].scrollOptions.inline, "nearest");
   assert.equal(key(0, "End"), 3);
   assert.equal(key(3, "Home"), 0);
   assert.equal(key(0, "ArrowRight"), 1);

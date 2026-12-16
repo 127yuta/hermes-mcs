@@ -604,13 +604,20 @@ function modulePatientTabs() {
 async function openPatientTab(patientId, tab, section = "") {
   await showHcPatient(patientId, tab, section);
   if (hc.patient !== patientId || document.activeElement !== document.body) return;
-  const target = hc.page?.querySelector(":scope > .read-problem > button") ||
-    $("heading-actions").querySelector(".tab[aria-selected=true]");
-  target?.focus({preventScroll: true});
+  const retry = hc.page?.querySelector(":scope > .read-problem > button");
+  const target = retry || $("heading-actions").querySelector(".tab[aria-selected=true]");
+  if (!target) return;
+  // On a short screen the tabs can scroll away when the latest post opens.
+  const last = tab === "timeline" && $("timeline").lastElementChild;
+  if (last && target.getBoundingClientRect?.().bottom <= 0) return focusPostStart(last);
+  target.focus({preventScroll: true});
+  if (retry || !$("page-sub").classList.contains("pinned")) {
+    target.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
 }
 function patientTabs(patientId, tab, projectId = null) {
   const modules = modulePatientTabs().map(([key, label]) => [key, label]);
-  return tabs([
+  const strip = tabs([
     ...modules.filter(([key]) => key === hc.mode),
     ...(projectId || tab === "timeline" ? [["timeline", "タイムライン"]] : []),
     ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
@@ -618,6 +625,9 @@ function patientTabs(patientId, tab, projectId = null) {
   ], tab, key => {
     if (key !== tab) return openPatientTab(patientId, key);
   }, {label: "患者情報の切り替え"});
+  strip.classList.add("patient-tabs");
+  strip.addEventListener("focusin", event => revealTab(strip, event.target, 8));
+  return strip;
 }
 function patientHeading(patient, tab, projectId = null) {
   hc.patientIdentity = {patient_id: patient.patient_id, name: patient.name};
@@ -625,6 +635,7 @@ function patientHeading(patient, tab, projectId = null) {
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
+  shell.fitReadingArea?.();
 }
 function showPatientTimeline(patientId, room, current) {
   hcMain();

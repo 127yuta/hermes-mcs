@@ -538,7 +538,8 @@ const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "
 // On a short screen the page scrolls under the patient heading. In a tall
 // window the timeline has its own scroll area below the patient background.
 function patientHeadingHeight() {
-  const bar = $("view-bar");
+  const bar = $("view-bar"), sub = $("page-sub");
+  if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
   return $("page-head").getBoundingClientRect().height + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
 }
 function postStart(panel, article) {
@@ -558,7 +559,7 @@ function showLatestPost() {
 // position even when the page and the timeline exchange scrolling duties.
 function keepReadingPosition(change) {
   const timeline = $("timeline");
-  const last = !state.panel && !state.query && !timeline.hidden && timeline.lastElementChild;
+  const last = !timeline.hidden && timeline.lastElementChild;
   if (!last?.getBoundingClientRect) return change();
   const panel = scroller(), start = postStart(panel, last);
   const latest = Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
