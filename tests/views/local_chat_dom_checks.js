@@ -57,7 +57,7 @@ const document = {body: Object.assign(new Element("body"), {dataset: {}}), activ
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
-const sandbox = {document, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step),
+const sandbox = {document, Node: Element, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step),
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));
@@ -1820,6 +1820,33 @@ async function checkRouteStaffRace() {
 }
 
 // ---------- Day screen: staff events, failed rounds, saved warnings and the print list (schedule.js and homecare.js) ----------
+async function checkHistoryPages() {
+  const run = code => vm.runInContext(code, sandbox);
+  const body = new Element("tbody"), previous = document.activeElement, offsets = [];
+  const render = id => run("expandRow")([String(id)], () => new Element("form"), 1);
+  const fetch = async offset => {
+    offsets.push(offset);
+    if (offsets.length === 1) throw new Error("合成の失敗");
+    return {items: [offset + 1], more: offset < 3};
+  };
+  const footer = run("historyPages")(body, {items: [1, 2], more: true}, render, fetch, "以前の訪問を表示", () => true);
+  const more = button(footer, "以前の訪問を表示");
+  await more.onclick();
+  assert.match(content(footer), /以前の記録を読み込めませんでした/);
+  assert.equal(document.activeElement, more);
+  await more.onclick();
+  assert.equal(body.children.length, 6, "each visit has a row and an editor");
+  assert.ok(body.children[4].contains(document.activeElement), "the first new row receives focus after its fragment is consumed");
+  assert.doesNotMatch(content(footer), /以前の記録を読み込めませんでした/);
+  const older = more.onclick();
+  body.children[0].querySelector("button").focus();
+  await older;
+  assert.ok(body.children[0].contains(document.activeElement));
+  assert.equal(body.children.length, 8);
+  assert.deepEqual(offsets, [2, 2, 3], "the offset counts records, not table rows");
+  assert.equal(button(footer, "以前の訪問を表示"), null);
+  document.activeElement = previous;
+}
 async function checkPatientVisitReview() {
   const run = code => vm.runInContext(code, sandbox);
   const previous = {reviewAction: sandbox.reviewAction, api: sandbox.api};
@@ -3414,10 +3441,23 @@ async function checkTodayScreen() {
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
+  const extra = more.onclick();
+  assert.equal(more.getAttribute("aria-busy"), "true");
+  assert.equal(more.textContent, "読み込み中…");
   await more.onclick();
+  const reading = byId("followup-filter");
+  reading.focus();
+  await extra;
+  assert.equal(document.activeElement, reading, "do not take focus back from the filter while appending work items");
   assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
   assert.match(content(page), /合成 次郎/);
   assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
+  reading.value = "urgent";
+  reading.onchange();
+  await tick();
+  assert.equal(document.activeElement, byId("followup-filter"));
+  assert.equal(byId("followup-filter").value, "urgent");
+  run('hc.todayKind = ""');
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
   assert.match(content(byId("panel-view")), /この条件に合う確認項目は見つかりませんでした。/);
@@ -4852,7 +4892,7 @@ async function checkEnrollmentFromNotification() {
   }
 }
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen();

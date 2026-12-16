@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "確認項目や履歴の続きを読みながら、前の記録に戻れます",
+  "summary": "「今日」の確認項目、訪問・処方・予定変更の履歴で、読み込み中に戻った行を保ちます。待っている場合は追加分の先頭へ移ります。失敗したときは一覧を残して同じ位置から再試行できます。",
+  "upgrade": "更新後にローカル画面を読み直してください。追加の設定は不要です。",
+  "details": [
+    "「今日」で種類を変えた後も絞り込み欄を操作できます。確認記録を読み取れない場合は取得失敗を示します。巡回対象の算出条件や、確認済みの記録の扱いは変わりません。",
+    "投稿・投稿者名の検索、依頼一覧、確認項目、履歴で続きを読み込む間はボタンに「読み込み中…」と表示します。連打による重複取得を防ぎ、権限や記録の取得範囲、通知、既読化は変更しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/local_chat/ops.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/today.js",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}

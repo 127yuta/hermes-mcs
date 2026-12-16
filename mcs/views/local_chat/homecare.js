@@ -308,35 +308,24 @@ function registerSection(title, fill, add = null) {
   return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
 }
 function historyPages(list, first, render, fetchPage, label, current) {
-  // Older entries load a page at a time below the ones shown; the place they go is kept apart from the form below.
-  const more = el("div", null, "hc-more"); let shown = 0;
-  const append = page => {
-    const firstAdded = list.childElementCount;
-    for (const item of page.items) list.append(render(item));
-    if (firstAdded && page.items.length && (more.contains(document.activeElement) || document.activeElement === document.body)) {
-      const target = list.children[firstAdded];
-      const next = target.querySelector("summary, button:not(:disabled)") || target;
-      if (next === target) next.tabIndex = -1;
-      next.focus({preventScroll: true});
-      next.scrollIntoView({block: "nearest"});
-    }
-    shown += page.items.length; more.replaceChildren();
-    if (!page.more) return;
-    const button = el("button", label, "load-more"); button.type = "button";
-    button.onclick = async () => {
-      button.disabled = true;
-      let failed = null;
-      const next = await fetchPage(shown).catch(error => {failed = error; return null;});
-      if (!current() || !more.isConnected) return;
-      if (next) {append(next); return;}
-      // A repeated failure replaces the note rather than stacking another one.
-      button.disabled = false; more.querySelector(".state-note")?.remove();
-      more.append(el("p", "以前の記録を読み込めませんでした。", "state-note", {role: "alert"})); fail(failed);
-    };
-    more.append(button);
-  };
-  append(first);
-  return more;
+  const box = el("div", null, "hc-more");
+  const feedback = el("div"), more = el("button", label, "load-more");
+  list.append(...first.items.map(item => render(item)));
+  if (!first.more) return box;
+  let shown = first.items.length;
+  box.append(feedback, more);
+  listContinuation({more, feedback, valid: current}, () => fetchPage(shown), page => {
+    // A visit expands into two table rows. Count records for the API, but
+    // locate the first new row in the list after its fragment has been inserted.
+    const offset = list.children.length;
+    list.append(...page.items.map(item => render(item)));
+    shown += page.items.length;
+    if (!page.more) more.remove();
+    const entry = list.children[offset];
+    if (entry) return entry.querySelector("summary, button:not(:disabled)") || entry;
+    return page.more ? more : listEnd(feedback, "表示できる履歴はここまでです。");
+  }, "以前の記録を読み込めませんでした。");
+  return box;
 }
 
 // ---------- Screens ----------

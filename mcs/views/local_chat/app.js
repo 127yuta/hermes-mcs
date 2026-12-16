@@ -1033,6 +1033,61 @@ function readerMoved(button) {
   return (document.activeElement !== button && document.activeElement !== document.body) ||
     globalThis.getSelection?.()?.isCollapsed === false;
 }
+// Additional pages in the same view have independent cursors. Follow the
+// newly appended rows only while the reader is still waiting at this button.
+function listContinuation({more, feedback, valid}, read, append, failure, following = null) {
+  const request = state.mainRequest, project = state.project;
+  const current = () => more.isConnected && (valid ? valid() : request === state.mainRequest && project === state.project);
+  more.type = "button";
+  more.onclick = async () => {
+    if (!current() || more.hidden || more.getAttribute("aria-disabled") === "true") return;
+    const label = more.textContent;
+    more.setAttribute("aria-disabled", "true");
+    more.setAttribute("aria-busy", "true");
+    more.textContent = "読み込み中…";
+    feedback.replaceChildren();
+    more.focus({preventScroll: true});
+    more.scrollIntoView({block: "nearest", inline: "nearest"});
+    // A result above the sender list can move the scrollbar even when the
+    // button hasn't moved on screen. Follow the button only while it stays put.
+    const area = scroller(), position = () => more.getBoundingClientRect?.().top ?? area.scrollTop;
+    const start = position();
+    const update = render => {
+      if (!current()) {more.textContent = label; return;}
+      const waiting = area === scroller() && Math.abs(position() - start) < 2 && !readerMoved(more);
+      // WebKit may leave a visible sender post below the viewport when a
+      // slower source page inserts rows above it. Measure any remaining shift.
+      const top = !waiting ? following?.getBoundingClientRect?.().top : null;
+      const hold = top != null && (following.contains(document.activeElement) || top <= readingEdge(area));
+      more.textContent = label;
+      const target = render();
+      if (hold) area.scrollTop += following.getBoundingClientRect().top - top;
+      if (!waiting) return;
+      const stay = target === more || feedback.contains(target);
+      if ((target.tabIndex ?? -1) < 0) target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: stay ? "nearest" : "start", inline: "nearest"});
+    };
+    try {
+      const data = await read();
+      update(() => append(data));
+    } catch (error) {
+      update(() => {
+        feedback.replaceChildren(readProblem(failure, error));
+        return more;
+      });
+    } finally {
+      more.removeAttribute("aria-disabled");
+      more.removeAttribute("aria-busy");
+    }
+  };
+}
+function listEnd(feedback, message) {
+  const end = el("p", message, "panel-head");
+  end.setAttribute("role", "status");
+  feedback.append(end);
+  return end;
+}
 // Measure twice. Remember where the request started, then anchor the reader
 // just before prepending a page or displaying an error.
 function trackEarlierPage(panel, button, first) {

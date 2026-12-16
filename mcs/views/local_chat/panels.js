@@ -276,51 +276,6 @@ function searchResults(query, data, senders) {
   $("panel-view").replaceChildren(box);
   return {list, empty, notes, scope, scopeLabel, total, feedback, more: next, ranges: [], senders};
 }
-// Additional pages in the same view have independent cursors. Follow the
-// newly appended rows only while the reader is still waiting at this button.
-function listContinuation({more, feedback}, read, append, failure, following = null) {
-  const request = state.mainRequest, project = state.project;
-  const current = () => request === state.mainRequest && project === state.project;
-  more.type = "button";
-  more.onclick = async () => {
-    if (!current() || more.hidden || more.getAttribute("aria-disabled") === "true") return;
-    more.setAttribute("aria-disabled", "true");
-    more.setAttribute("aria-busy", "true");
-    feedback.replaceChildren();
-    more.focus({preventScroll: true});
-    more.scrollIntoView({block: "nearest", inline: "nearest"});
-    // A result above the sender list can move the scrollbar even when the
-    // button hasn't moved on screen. Follow the button only while it stays put.
-    const area = scroller(), position = () => more.getBoundingClientRect?.().top ?? area.scrollTop;
-    const start = position();
-    const update = render => {
-      if (!current()) return;
-      const waiting = area === scroller() && Math.abs(position() - start) < 2 && !readerMoved(more);
-      // WebKit may leave a visible sender post below the viewport when a
-      // slower source page inserts rows above it. Measure any remaining shift.
-      const top = !waiting ? following?.getBoundingClientRect?.().top : null;
-      const hold = top != null && (following.contains(document.activeElement) || top <= readingEdge(area));
-      const target = render();
-      if (hold) area.scrollTop += following.getBoundingClientRect().top - top;
-      if (!waiting) return;
-      if (target !== more) target.tabIndex = -1;
-      target.focus({preventScroll: true});
-      target.scrollIntoView({block: target === more ? "nearest" : "start", inline: "nearest"});
-    };
-    try {
-      const data = await read();
-      update(() => append(data));
-    } catch (error) {
-      update(() => {
-        feedback.replaceChildren(readProblem(failure, error));
-        return more;
-      });
-    } finally {
-      more.removeAttribute("aria-disabled");
-      more.removeAttribute("aria-busy");
-    }
-  };
-}
 // A hit count describes only the displayed results. The scope explains anything we could not search.
 function addSourceResults(search, data) {
   const {list, empty, notes, scope, scopeLabel, total, more: next, ranges} = search;

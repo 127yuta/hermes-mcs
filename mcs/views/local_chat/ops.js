@@ -267,10 +267,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
     if (!cursor) more.remove();
     if (added.length) return added[0];
     if (cursor) return more;
-    const end = el("p", "表示できる依頼はここまでです。", "panel-head");
-    end.setAttribute("role", "status");
-    feedback.append(end);
-    return end;
+    return listEnd(feedback, "表示できる依頼はここまでです。");
   }, "続きの依頼を読み込めませんでした。");
 }
 

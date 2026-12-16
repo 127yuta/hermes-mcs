@@ -621,7 +621,7 @@ function noticesCard() {
   return card;
 }
 
-async function showToday({focusRound = false} = {}) {
+async function showToday({focusRound = false, focusFilter = false} = {}) {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
@@ -637,10 +637,11 @@ async function showToday({focusRound = false} = {}) {
   filter.append(new Option("すべて", ""));
   for (const [kind, label] of Object.entries(labels)) filter.append(new Option(label, kind));
   filter.value = hc.todayKind || "";
-  filter.onchange = () => {hc.todayKind = filter.value; showToday();};
+  filter.onchange = () => {hc.todayKind = filter.value; showToday({focusFilter: true});};
   filter.id = "followup-filter";
   filter.setAttribute("aria-label", "確認項目の種類");
   toolbar.append(el("label", null, "today-filter", el("span", "種類"), filter));
+  if (focusFilter) filter.focus({preventScroll: true});
   const carry = el("section", null, "hc-card-list");
   queue.append(carry);
   if (opsAvailable()) {
@@ -693,7 +694,8 @@ async function showToday({focusRound = false} = {}) {
   }
   const list = el("div", null, "hc-card-list today-items");
   const loading = el("p", "確認項目を読み込んでいます…", "hc-quiet", {role: "status"});
-  queue.append(loading, list);
+  const paging = el("div", null, "hc-more");
+  queue.append(loading, list, paging);
   const missingRecords = new Set();
   function missing(key, text) {
     if (missingRecords.has(key)) return;
@@ -701,18 +703,25 @@ async function showToday({focusRound = false} = {}) {
     list.append(el("p", text, "hc-quiet state-note", {role: "alert"}));
   }
 
-  async function appendItems(data) {
+  let cursor = null;
+  async function readItems() {
+    const params = {};
+    if (hc.todayKind) params.kinds = hc.todayKind;
+    if (cursor) params.cursor = cursor;
+    const data = await api("followups", scopeParams(params));
+    if (!host.isConnected) return;
+    const warnings = [];
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
     const messageIds = data.items.map(item => item.message_id).filter(Boolean);
     // Marks that could not be read are said so: an unmarked button must not look like "nobody handled this".
-    let marks = {items: []}, rounds = {items: []}, incomplete = false;
+    let marks = {items: []}, rounds = {items: []};
     if (hc.enabled && itemIds.length) {
       try {marks = await api("hc/followup-marks", {items: itemIds.join(",")});}
-      catch {incomplete = true; missing("staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。");}
+      catch {warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);}
     }
-    if (opsAvailable() && messageIds.length) {
+    if (host.isConnected && opsAvailable() && messageIds.length) {
       try {rounds = await api("ops/round.marks", {message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0});}
-      catch {incomplete = true; missing("round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。");}
+      catch {warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);}
     }
     const marksByItem = {};
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
@@ -728,6 +737,13 @@ async function showToday({focusRound = false} = {}) {
         }
       }
     }
+    return {data, marksByItem, roundsByMessage, warnings};
+  }
+
+  function appendPage({data, marksByItem, roundsByMessage, warnings}) {
+    const incomplete = warnings.length > 0;
+    for (const [key, text] of warnings) missing(key, text);
+    let first = null;
     for (const item of data.items) {
       const card = el("article", null, "card");
       const opened = item.opened_at ?? item.last_seen_at ?? item.first_seen_at ?? 0;
@@ -782,58 +798,49 @@ async function showToday({focusRound = false} = {}) {
         card.append(actions, status);
       }
       list.append(card);
+      first ||= title.firstElementChild;
     }
+    roundItems.push(...data.items);
+    cursor = data.next_cursor;
+    updateRound();
+    return first;
   }
 
   // The round walks the open items; those whose 確認 is already on record are not offered again.
   const roundItems = [], confirmedItems = new Set();
   const pendingRound = () => roundItems.filter(item => item.item_id && item.message_id && !confirmedItems.has(item));
-  let paged = false;
   function updateRound() {
     const count = pendingRound().length;
     roundStart.disabled = !count;
-    remaining.textContent = paged ? `表示中のうち ${count}件` : `巡回対象 ${count}件`;
+    remaining.textContent = cursor ? `表示中のうち ${count}件` : `巡回対象 ${count}件`;
   }
   roundStart.onclick = () => showRoundScreen(pendingRound(), labels, actionLabels);
 
-  async function load(cursor=null) {
-    const params = {};
-    if (hc.todayKind) params.kinds = hc.todayKind;
-    if (cursor) params.cursor = cursor;
-    const data = await api("followups", scopeParams(params));
-    if (!cursor && data.counts) {
+  async function load() {
+    const page = await readItems();
+    if (!host.isConnected) return;
+    const {data} = page;
+    if (data.counts) {
       const total = Object.values(data.counts).reduce((sum, count) => sum + count, 0);
       filter.options[0].textContent = `すべて（${total}件）`;
       for (const option of filter.options) {
         if (option.value) option.textContent = `${labels[option.value]}（${data.counts[option.value] || 0}件）`;
       }
     }
-    await appendItems(data);
-    roundItems.push(...data.items);
-    paged = Boolean(data.next_cursor);
-    updateRound();
+    appendPage(page);
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
-    if (!cursor && data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
-    else if (!cursor && !data.items.length) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
-    if (data.next_cursor) {
-      const more = el("button", "さらに表示", "button");
-      more.onclick = async () => {
-        if (more.disabled) return;
-        more.disabled = true;
-        more.textContent = "読み込んでいます…";
-        try {
-          await load(data.next_cursor);
-          const next = more.nextElementSibling?.querySelector("button");
-          more.remove();
-          next?.focus();
-        } catch {
-          more.disabled = false;
-          more.textContent = "続きをもう一度読み込む";
-        }
-      };
-      list.append(more);
-    }
-    if (!cursor) showUncounted(data.not_counted || []);
+    if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
+    else if (!data.items.length && !data.next_cursor) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
+    showUncounted(data.not_counted || []);
+    if (!cursor) return;
+    const more = el("button", "さらに表示", "load-more"), feedback = el("div");
+    more.setAttribute("aria-label", "確認項目をさらに表示");
+    paging.append(feedback, more);
+    listContinuation({more, feedback, valid: () => host.isConnected}, readItems, next => {
+      const first = appendPage(next);
+      if (!cursor) more.remove();
+      return first || (cursor ? more : listEnd(feedback, "表示できる確認項目はここまでです。"));
+    }, "続きの確認項目を読み込めませんでした。");
   }
 
   // Patients whose fetch is not complete: their follow-ups may be missing, so they are listed apart, never as none.
