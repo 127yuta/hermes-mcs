@@ -28,34 +28,33 @@ class Conflict(ValueError):
 
 
 def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
-    """Cached ``(number, name, sql, sha256)`` tuples keyed by directory file stat signature."""
+    """``(number, name, sql, sha256)`` tuples verified from live file bytes and cached by SHA-256 digest."""
     if folder is None or not folder.is_dir():
         return ()
     entries = []
     for path in sorted(folder.iterdir()):
         match = _NAME.match(path.name)
         if match:
-            st = path.stat()
-            entries.append((int(match.group(1)), path, st.st_mtime_ns, st.st_size))
-    numbers = [num for num, _p, _m, _s in entries]
+            raw = path.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            entries.append((int(match.group(1)), path, raw, digest))
+    numbers = [num for num, _p, _r, _d in entries]
     if numbers != list(range(1, len(numbers) + 1)):
         raise RuntimeError(f"homecare migrations must be numbered 0001.. without gaps: {folder}")
-    cache_key = (str(folder.resolve()), tuple((p.name, m, s) for _n, p, m, s in entries))
+    cache_key = (str(folder.resolve()), tuple((p.name, d) for _n, p, _r, d in entries))
     with _CACHE_LOCK:
         cached = _MIGRATIONS_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    compiled = []
-    for number, path, _m, _s in entries:
-        sql = path.read_text(encoding="utf-8")
-        digest = hashlib.sha256(sql.encode()).hexdigest()
-        compiled.append((number, path.name, sql, digest))
-    result = tuple(compiled)
+    compiled = tuple(
+        (number, path.name, raw.decode("utf-8"), digest)
+        for number, path, raw, digest in entries
+    )
     with _CACHE_LOCK:
         if len(_MIGRATIONS_CACHE) >= 64:
             _MIGRATIONS_CACHE.clear()
-        _MIGRATIONS_CACHE[cache_key] = result
-    return result
+        _MIGRATIONS_CACHE[cache_key] = compiled
+    return compiled
 
 
 def migrations(folder) -> list[tuple[int, str, str]]:

@@ -85,10 +85,20 @@ def project_scope_sql(column, allowed_projects):
 
 
 def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=None):
-    """Cross-fill 1:1 linked patient_id <-> project_id so MCS timeline and patient sheet stay unified."""
+    """Cross-fill and verify linked patient_id <-> project_id so MCS timeline and patient sheet stay unified."""
     if project_id is not None and allowed_projects is not None and project_id not in allowed_projects:
         raise ValueError("project_not_allowed")
-    if project_id is not None and patient_id is None:
+    if patient_id is not None and project_id is not None:
+        linked_pid = homecare_links.patient_of(db, project_id)
+        if linked_pid is not None and linked_pid != patient_id:
+            raise records.InvalidFields(["project_id"])
+        link = homecare_links.link_of(db, patient_id)
+        if link is not None and link["project_id"] != project_id:
+            raise records.InvalidFields(["project_id"])
+        residents = homecare_links.residents_of(db, project_id)
+        if residents and patient_id not in residents:
+            raise records.InvalidFields(["project_id"])
+    elif project_id is not None and patient_id is None:
         linked_pid = homecare_links.patient_of(db, project_id)
         if linked_pid is not None:
             patient_id = linked_pid
@@ -271,10 +281,10 @@ def update_prefs_tx(db, values, *, actor):
                 bad.append(field)
         else:
             next_vals[field] = current[field]
-    if bool(next_vals["quiet_start"]) != bool(next_vals["quiet_end"]):
-        bad.extend(["quiet_start", "quiet_end"])
     if bad:
         raise records.InvalidFields(bad)
+    if bool(next_vals["quiet_start"]) != bool(next_vals["quiet_end"]):
+        raise records.InvalidFields(["quiet_start", "quiet_end"])
     now = time.time()
     db.execute(
         "INSERT INTO staff_notification_prefs("
@@ -376,7 +386,7 @@ def bookmarked_ids(db, staff_id, item_type, ids):
     )}
 
 
-def toggle_bookmark_tx(db, item_type, item_id, *, actor, note=""):
+def toggle_bookmark_tx(db, item_type, item_id, *, actor, note="", allowed_projects=None):
     """Toggle a staff member's personal bookmark on a notification, message, or task."""
     if not db.in_transaction:
         raise RuntimeError("bookmark write outside transaction")
@@ -389,19 +399,35 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note=""):
     clean_note = records.text_field({"note": note}, bad, "note", 200)
     if bad:
         raise records.InvalidFields(bad)
-    # Verify target exists and belongs to / is visible to actor
+    # Verify target exists, is within allowed_projects, and belongs to / is visible to actor
     if item_type == "notification":
+        scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
         exists = db.execute(
-            "SELECT 1 FROM staff_notifications WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL",
-            (item_id, actor)).fetchone()
+            f"SELECT 1 FROM staff_notifications "
+            f"WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
+            (item_id, actor, *scope_args),
+        ).fetchone()
     elif item_type == "message":
+        m_scope_sql, m_scope_args = project_scope_sql("m.project_id", allowed_projects)
         exists = db.execute(
-            "SELECT 1 FROM tenant_messages m WHERE m.message_id=? AND m.archived_at IS NULL "
-            "AND (m.channel != 'direct' OR m.author_staff_id=? "
-            "     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?))",
-            (item_id, actor, actor)).fetchone()
+            f"SELECT 1 FROM tenant_messages m "
+            f"LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
+            f"WHERE m.message_id=? AND m.archived_at IS NULL "
+            f"AND (m.parent_id IS NULL OR pm.archived_at IS NULL) "
+            f"AND {m_scope_sql} "
+            f"AND (m.channel != 'direct' "
+            f"     OR (m.parent_id IS NULL AND m.author_staff_id=?) "
+            f"     OR (m.parent_id IS NOT NULL AND pm.author_staff_id=?) "
+            f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
+            f"               WHERE mm.message_id=COALESCE(m.parent_id, m.message_id) AND mm.staff_id=?))",
+            (item_id, *m_scope_args, actor, actor, actor),
+        ).fetchone()
     else:
-        exists = db.execute("SELECT 1 FROM tenant_tasks WHERE task_id=?", (item_id,)).fetchone()
+        t_scope_sql, t_scope_args = project_scope_sql("project_id", allowed_projects)
+        exists = db.execute(
+            f"SELECT 1 FROM tenant_tasks WHERE task_id=? AND {t_scope_sql}",
+            (item_id, *t_scope_args),
+        ).fetchone()
     if exists is None:
         raise ValueError("not_found")
 
@@ -425,13 +451,14 @@ def toggle_bookmark_tx(db, item_type, item_id, *, actor, note=""):
     return {"item_type": item_type, "item_id": item_id, "bookmarked": True, "created_at": now}
 
 
-def toggle_bookmark(db, item_type, item_id, *, actor, note=""):
+def toggle_bookmark(db, item_type, item_id, *, actor, note="", allowed_projects=None):
     """Toggle a staff bookmark inside a transaction."""
     with transaction(db):
-        return toggle_bookmark_tx(db, item_type, item_id, actor=actor, note=note)
+        return toggle_bookmark_tx(
+            db, item_type, item_id, actor=actor, note=note, allowed_projects=allowed_projects)
 
 
-def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, now=None):
+def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, allowed_projects=None, now=None):
     """Snooze a notification until ``until_ts`` (or ``now + minutes*60``), clearing snooze when ``until_ts`` is 0/None and ``minutes`` is 0/None."""
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
@@ -439,15 +466,18 @@ def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, now=No
     if type(notification_id) is not int or notification_id <= 0:
         raise records.InvalidFields(["notification_id"])
     current_ts = time.time() if now is None else float(now)
+    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     row = db.execute(
-        "SELECT notification_id FROM staff_notifications "
-        "WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL",
-        (notification_id, actor),
+        f"SELECT notification_id FROM staff_notifications "
+        f"WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
+        (notification_id, actor, *scope_args),
     ).fetchone()
     if row is None:
         raise ValueError("not_found")
 
-    if not until_ts and not minutes:
+    clear_until = until_ts is None or (type(until_ts) in (int, float) and until_ts == 0)
+    clear_min = minutes is None or (type(minutes) is int and minutes == 0)
+    if clear_until and clear_min:
         db.execute(
             "UPDATE staff_notifications SET snoozed_until=NULL, snooze_alerted_at=NULL WHERE notification_id=?",
             (notification_id,),
@@ -459,7 +489,7 @@ def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, now=No
             raise records.InvalidFields(["minutes"])
         target = current_ts + minutes * 60
     else:
-        if not isinstance(until_ts, (int, float)) or until_ts <= current_ts or until_ts - current_ts > MAX_SNOOZE_SECONDS:
+        if type(until_ts) not in (int, float) or until_ts <= current_ts or until_ts - current_ts > MAX_SNOOZE_SECONDS:
             raise records.InvalidFields(["until_ts"])
         target = float(until_ts)
 
@@ -472,10 +502,12 @@ def snooze_tx(db, notification_id, *, actor, until_ts=None, minutes=None, now=No
     return {"notification_id": notification_id, "snoozed_until": target}
 
 
-def snooze(db, notification_id, *, actor, until_ts=None, minutes=None, now=None):
+def snooze(db, notification_id, *, actor, until_ts=None, minutes=None, allowed_projects=None, now=None):
     """Snooze or unsnooze a notification."""
     with transaction(db):
-        return snooze_tx(db, notification_id, actor=actor, until_ts=until_ts, minutes=minutes, now=now)
+        return snooze_tx(
+            db, notification_id, actor=actor, until_ts=until_ts, minutes=minutes,
+            allowed_projects=allowed_projects, now=now)
 
 
 def _hydrate_notifications(db, rows, *, actor=None, now=None):
@@ -595,8 +627,13 @@ def unread_counts(db, *, actor, allowed_projects=None, now=None):
         f"AND snoozed_until>? AND {scope_sql}",
         (actor, now, *scope_args),
     ).fetchone()[0]
+    n_scope_sql, n_scope_args = project_scope_sql("n.project_id", allowed_projects)
     bookmarked = db.execute(
-        "SELECT COUNT(*) FROM staff_bookmarks WHERE staff_id=?", (actor,),
+        f"SELECT COUNT(*) FROM staff_notifications n "
+        f"JOIN staff_bookmarks bm ON bm.staff_id=n.recipient_staff_id "
+        f"AND bm.item_type='notification' AND bm.item_id=n.notification_id "
+        f"WHERE n.recipient_staff_id=? AND n.dismissed_at IS NULL AND {n_scope_sql}",
+        (actor, *n_scope_args),
     ).fetchone()[0]
     latest = db.execute(
         f"SELECT COALESCE(MAX(notification_id), 0) FROM staff_notifications "
@@ -614,26 +651,37 @@ def unread_counts(db, *, actor, allowed_projects=None, now=None):
 
 
 def release_due_snoozes(db, *, actor, allowed_projects=None, now=None):
-    """Return due snoozed notifications that have not yet re-alerted ``actor`` and mark them alerted."""
+    """Return due snoozed notifications that have not yet re-alerted ``actor`` and mark them alerted atomically."""
     now = time.time() if now is None else float(now)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
-    rows = db.execute(
-        f"SELECT * FROM staff_notifications "
+    probe = db.execute(
+        f"SELECT 1 FROM staff_notifications "
         f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND read_at IS NULL "
         f"AND snoozed_until IS NOT NULL AND snoozed_until<=? AND snooze_alerted_at IS NULL "
-        f"AND {scope_sql} ORDER BY snoozed_until ASC, notification_id ASC LIMIT 10",
+        f"AND {scope_sql} LIMIT 1",
         (actor, now, *scope_args),
-    ).fetchall()
-    if not rows:
+    ).fetchone()
+    if probe is None:
         return []
-    ids = [r["notification_id"] for r in rows]
-    marks = ",".join("?" for _ in ids)
+    claimed = []
     with transaction(db):
-        db.execute(
-            f"UPDATE staff_notifications SET snooze_alerted_at=? WHERE notification_id IN ({marks})",
-            (now, *ids),
-        )
-    return _hydrate_notifications(db, rows, actor=actor, now=now)
+        rows = db.execute(
+            f"SELECT * FROM staff_notifications "
+            f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND read_at IS NULL "
+            f"AND snoozed_until IS NOT NULL AND snoozed_until<=? AND snooze_alerted_at IS NULL "
+            f"AND {scope_sql} ORDER BY snoozed_until ASC, notification_id ASC LIMIT 10",
+            (actor, now, *scope_args),
+        ).fetchall()
+        for r in rows:
+            cur = db.execute(
+                "UPDATE staff_notifications SET snooze_alerted_at=? "
+                "WHERE notification_id=? AND snoozed_until=? AND snooze_alerted_at IS NULL "
+                "AND read_at IS NULL AND dismissed_at IS NULL",
+                (now, r["notification_id"], r["snoozed_until"]),
+            )
+            if cur.rowcount:
+                claimed.append(r)
+    return _hydrate_notifications(db, claimed, actor=actor, now=now)
 
 
 def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_snoozes=None, now=None):
@@ -645,22 +693,29 @@ def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_sno
     counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
     scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     new_rows = []
+    cursor_id = counts["latest_id"]
+    has_more_new = False
     if not initial and counts["latest_id"] > after:
         rows = db.execute(
             f"SELECT * FROM staff_notifications "
             f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND read_at IS NULL "
             f"AND (snoozed_until IS NULL OR snoozed_until<=?) "
-            f"AND notification_id>? AND {scope_sql} ORDER BY notification_id ASC LIMIT 20",
+            f"AND notification_id>? AND {scope_sql} ORDER BY notification_id ASC LIMIT 21",
             (actor, now, after, *scope_args),
         ).fetchall()
-        new_rows = _hydrate_notifications(db, rows, actor=actor, now=now)
+        has_more_new = len(rows) > 20
+        delivered = rows[:20]
+        new_rows = _hydrate_notifications(db, delivered, actor=actor, now=now)
+        if has_more_new and delivered:
+            cursor_id = int(delivered[-1]["notification_id"])
     if due_snoozes:
         existing_ids = {item["notification_id"] for item in new_rows}
         for item in due_snoozes:
             if item["notification_id"] not in existing_ids:
                 new_rows.append(item)
     return {
-        "latest_id": counts["latest_id"],
+        "latest_id": cursor_id,
+        "has_more_new": has_more_new,
         "unread_total": counts["total"],
         "unread_urgent": counts["urgent"],
         "snoozed_total": counts["snoozed"],
@@ -673,8 +728,8 @@ def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_sno
     }
 
 
-def mark_read_tx(db, notification_ids, *, actor):
-    """Mark one or more notifications owned by ``actor`` as read and clear any snooze."""
+def mark_read_tx(db, notification_ids, *, actor, allowed_projects=None):
+    """Mark one or more notifications owned by ``actor`` inside ``allowed_projects`` as read and clear any snooze."""
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
     records.require_actor(db, actor)
@@ -687,18 +742,19 @@ def mark_read_tx(db, notification_ids, *, actor):
         ids.append(nid)
     now = time.time()
     marks = ",".join("?" for _ in ids)
+    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     cursor = db.execute(
         f"UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
-        f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND notification_id IN ({marks})",
-        (now, actor, *ids),
+        f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND notification_id IN ({marks}) AND {scope_sql}",
+        (now, actor, *ids, *scope_args),
     )
     return {"updated": cursor.rowcount, "read_at": now}
 
 
-def mark_read(db, notification_ids, *, actor):
+def mark_read(db, notification_ids, *, actor, allowed_projects=None):
     """Mark specified notifications as read."""
     with transaction(db):
-        return mark_read_tx(db, notification_ids, actor=actor)
+        return mark_read_tx(db, notification_ids, actor=actor, allowed_projects=allowed_projects)
 
 
 def mark_all_read_tx(db, *, actor, category=None, up_to_id=None, allowed_projects=None, now=None):
@@ -740,7 +796,7 @@ def mark_all_read(db, *, actor, category=None, up_to_id=None, allowed_projects=N
             db, actor=actor, category=category, up_to_id=up_to_id, allowed_projects=allowed_projects)
 
 
-def dismiss_tx(db, notification_id, *, actor):
+def dismiss_tx(db, notification_id, *, actor, allowed_projects=None):
     """Hide one notification from ``actor``'s inbox without deleting the record."""
     if not db.in_transaction:
         raise RuntimeError("notification write outside transaction")
@@ -748,37 +804,43 @@ def dismiss_tx(db, notification_id, *, actor):
     if type(notification_id) is not int or notification_id <= 0:
         raise records.InvalidFields(["notification_id"])
     now = time.time()
+    scope_sql, scope_args = project_scope_sql("project_id", allowed_projects)
     cursor = db.execute(
-        "UPDATE staff_notifications SET dismissed_at=?, read_at=COALESCE(read_at, ?), snoozed_until=NULL "
-        "WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL",
-        (now, now, notification_id, actor),
+        f"UPDATE staff_notifications SET dismissed_at=?, read_at=COALESCE(read_at, ?), snoozed_until=NULL "
+        f"WHERE notification_id=? AND recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
+        (now, now, notification_id, actor, *scope_args),
     )
     if not cursor.rowcount:
         raise ValueError("not_found")
     return {"notification_id": notification_id, "dismissed_at": now}
 
 
-def dismiss(db, notification_id, *, actor):
+def dismiss(db, notification_id, *, actor, allowed_projects=None):
     """Hide one notification from ``actor``'s inbox."""
     with transaction(db):
-        return dismiss_tx(db, notification_id, actor=actor)
+        return dismiss_tx(db, notification_id, actor=actor, allowed_projects=allowed_projects)
 
 
 def sync_overdue_tasks(db, *, today=None):
     """Emit at-most-once-per-day overdue notifications for open/in-progress tasks past their due date."""
     today = today or site_today()
-    rows = db.execute(
-        "SELECT t.task_id, t.title, t.due_date, t.due_time, t.priority, "
-        "t.assignee_staff_id, t.created_by, t.patient_id, t.project_id, t.mcs_message_id, "
-        "p.name AS patient_name "
-        "FROM tenant_tasks t LEFT JOIN patients p ON p.patient_id=t.patient_id "
-        "WHERE t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND t.due_date<?",
+    probe = db.execute(
+        "SELECT 1 FROM tenant_tasks "
+        "WHERE status IN ('open', 'in_progress') AND due_date IS NOT NULL AND due_date<? LIMIT 1",
         (today,),
-    ).fetchall()
-    if not rows:
+    ).fetchone()
+    if probe is None:
         return 0
     total = 0
     with transaction(db):
+        rows = db.execute(
+            "SELECT t.task_id, t.title, t.due_date, t.due_time, t.priority, "
+            "t.assignee_staff_id, t.created_by, t.patient_id, t.project_id, t.mcs_message_id, "
+            "p.name AS patient_name "
+            "FROM tenant_tasks t LEFT JOIN patients p ON p.patient_id=t.patient_id "
+            "WHERE t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND t.due_date<?",
+            (today,),
+        ).fetchall()
         for row in rows:
             targets = [sid for sid in (row["assignee_staff_id"], row["created_by"]) if sid is not None]
             if not targets:
@@ -927,6 +989,10 @@ def sync_mcs_posts(
     urgent_baseline = float(_sync_state(db, "mcs_urgent_baseline_ts") or 0.0)
     cur_urgent = urgent_sync_cursor(db, scope_tag) or (urgent_baseline, "")
 
+    baseline_map = {
+        int(k): (float(v[0] or 0.0), int(v[1] or 0))
+        for k, v in (project_baselines or {}).items()
+    }
     fresh = []
     for ev in (mcs_events or ()):
         pid = int(ev.get("project_id") or 0)
@@ -937,10 +1003,13 @@ def sync_mcs_posts(
             fs = float(ev["first_seen"])
             cur = existing_proj_cursors.get(pid)
             if cur is None:
-                # Project had no prior cursor yet; treat as new relative to global legacy baseline only if >0
-                if (fs, mid) > (0.0, 0):
+                base_cur = baseline_map.get(pid)
+                if base_cur is not None:
+                    if (mid > base_cur[1] if base_cur[0] == 0.0 else (fs, mid) > base_cur):
+                        fresh.append(ev)
+                elif mid > last_id or (fs, mid) > (0.0, 0):
                     fresh.append(ev)
-            elif (fs, mid) > cur:
+            elif (mid > cur[1] if cur[0] == 0.0 else (fs, mid) > cur):
                 fresh.append(ev)
         elif mid > last_id:
             fresh.append(ev)
@@ -1123,7 +1192,7 @@ def sync_mcs_posts(
                 db, f"mcs_urgent_cursor:{scope_tag}",
                 json.dumps({"ts": max_urgent_seen[0], "item_id": max_urgent_seen[1]}), now,
             )
-        if scope_tag == "all" and new_max > last_id:
+        if scope_tag == "all" and not more_pending and new_max > last_id:
             _set_sync_state_tx(db, "mcs_last_message_id", new_max, now)
         if generation_id and not more_pending:
             _set_sync_state_tx(db, gen_key, generation_id, now)
@@ -1210,6 +1279,17 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
     ]
 
     t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
+    task_agg = db.execute(
+        f"SELECT COUNT(*) AS open_n, "
+        f"COALESCE(SUM(CASE WHEN t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END), 0) AS overdue_n, "
+        f"COALESCE(SUM(CASE WHEN t.due_date=? THEN 1 ELSE 0 END), 0) AS today_n "
+        f"FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') AND {t_scope_sql}",
+        (today, today, *t_scope_args),
+    ).fetchone()
+    open_tasks_total = int(task_agg["open_n"] or 0)
+    overdue_count = int(task_agg["overdue_n"] or 0)
+    due_today_count = int(task_agg["today_n"] or 0)
+
     task_rows = db.execute(
         f"SELECT t.task_id, t.title, t.detail, t.status, t.priority, t.assignee_staff_id, t.created_by, "
         f"t.patient_id, t.project_id, t.mcs_message_id, t.due_date, t.due_time, t.version, t.updated_at, "
@@ -1227,18 +1307,10 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
         (*t_scope_args, today, today),
     ).fetchall()
     tasks = []
-    overdue_count = 0
-    due_today_count = 0
     for r in task_rows:
         item = dict(r)
-        is_overdue = bool(r["due_date"] and r["due_date"] < today)
-        is_today = bool(r["due_date"] and r["due_date"] == today)
-        item["overdue"] = is_overdue
-        item["due_today"] = is_today
-        if is_overdue:
-            overdue_count += 1
-        elif is_today:
-            due_today_count += 1
+        item["overdue"] = bool(r["due_date"] and r["due_date"] < today)
+        item["due_today"] = bool(r["due_date"] and r["due_date"] == today)
         tasks.append(item)
 
     n_scope_sql, n_scope_args = project_scope_sql("project_id", allowed_projects)
@@ -1267,7 +1339,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
             "unresolved_messages": sum(1 for m in messages if m["needs_resolution"] and not m["resolved_at"]),
             "overdue_tasks": overdue_count,
             "due_today_tasks": due_today_count,
-            "open_tasks": len(tasks),
+            "open_tasks": open_tasks_total,
             "mcs_recent": len(mcs_recent),
             "mcs_unread": sum(1 for n in mcs_recent if not n["read"]),
         },

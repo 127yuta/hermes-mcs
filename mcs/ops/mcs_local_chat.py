@@ -497,12 +497,15 @@ class ChatHandler(BaseHTTPRequestHandler):
         return any(part.strip().lower() == "gzip" for value in encodings for part in value.split(","))
 
     def _json(self, status, data, headers=(), *, compress=True):
-        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+        body = json.dumps(data, ensure_ascii=False).encode()
         extra = tuple(headers) if headers else ()
         if compress and len(body) >= 1024 and self._accepts_gzip():
             body = gzip.compress(body, compresslevel=4, mtime=0)
             extra = extra + (("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding"))
-        self._send(status, body, "application/json", extra)
+        if extra:
+            self._send(status, body, "application/json", extra)
+        else:
+            self._send(status, body, "application/json")
 
     def _error(self, status, code):
         """A JSON error carrying one fixed code."""

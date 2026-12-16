@@ -55,6 +55,7 @@ const collabState = {
   msgItems: [],
   activeStaffCount: 0,
   msgDraft: freshMessageDraft(),
+  msgDraftsByActor: new Map(),
   taskView: "mine",
   taskStatus: "active",
   taskBookmarkedOnly: false,
@@ -85,15 +86,27 @@ function updateCollabNavBadge() {
   }
 }
 
+function getActorMessageDraft(actor = hc.actor) {
+  const key = actor || 0;
+  let draft = collabState.msgDraftsByActor.get(key);
+  if (!draft) {
+    draft = freshMessageDraft();
+    collabState.msgDraftsByActor.set(key, draft);
+  }
+  collabState.msgDraft = draft;
+  return draft;
+}
+
 async function ensureCollabPatients() {
   if (Array.isArray(collabState.patientsCache)) return collabState.patientsCache;
   try {
     const data = await api("hc/patients");
-    collabState.patientsCache = data.items || [];
+    collabState.patientsCache = Array.isArray(data?.items) ? data.items : [];
+    return collabState.patientsCache;
   } catch {
-    collabState.patientsCache = [];
+    collabState.patientsCache = null;
+    return [];
   }
-  return collabState.patientsCache;
 }
 
 function patientSelectControl(selectedId = null) {
@@ -112,6 +125,12 @@ function isUserEditingInsideList(container) {
   const listHost = container?.querySelector?.(".collab-list");
   if (!listHost) return false;
   if (listHost.querySelector(".collab-edit-form")) return true;
+  for (const box of listHost.querySelectorAll?.("textarea") || []) {
+    if (box.value?.trim()) return true;
+  }
+  for (const inp of listHost.querySelectorAll?.("input") || []) {
+    if (inp.type === "text" && inp.value?.trim()) return true;
+  }
   const active = document.activeElement;
   if (active && listHost.contains(active) && (active.tagName === "TEXTAREA" || active.tagName === "INPUT")) {
     return Boolean(active.value?.trim());
@@ -125,7 +144,7 @@ function refreshActiveCollabTab({background = false} = {}) {
   if (!container) return;
   if (background && isUserEditingInsideList(container)) return;
   if (typeof collabState.reloadList === "function") {
-    collabState.reloadList({preserveComposer: true});
+    collabState.reloadList({preserveComposer: true, background});
     return;
   }
   renderCollabBody(container);
@@ -263,18 +282,22 @@ function showCollab(options = {}) {
   collabState.tab = validTab;
   collabState.focusId = options.id || null;
   collabState.reloadList = null;
+  getActorMessageDraft();
   shell.setMode("collab");
   shell.heading("連絡・タスク", "事業所内の通知・メッセージ・タスク・引き継ぎ");
+  if (typeof writeScreenHash === "function") writeScreenHash();
   const tabs = el("div", null, "tabs", {role: "tablist", "aria-label": "連絡・タスクの表示"});
+  let activeTabBtn = null;
   for (const [key, label] of COLLAB_TABS) {
     const selected = collabState.tab === key;
     const btn = el("button", label, "tab", {
       type: "button", role: "tab", "aria-selected": String(selected), tabIndex: selected ? 0 : -1,
     });
+    if (selected) activeTabBtn = btn;
     btn.onclick = () => {
       collabState.tab = key;
       collabState.focusId = null;
-      showCollab({section: key});
+      showCollab({section: key, focusTab: true});
     };
     tabs.append(btn);
   }
@@ -290,6 +313,7 @@ function showCollab(options = {}) {
     if (next >= 0) {event.preventDefault(); buttons[next].focus();}
   };
   $("heading-actions").replaceChildren(tabs);
+  if (options.focusTab && activeTabBtn) activeTabBtn.focus({preventScroll: true});
 
   if (!hc.actor) {
     hcMain(el("section", null, "card",
@@ -367,10 +391,17 @@ function mountNotificationsTab(container) {
     type: "button",
     disabled: notifState.unreadTotal <= 0,
     onclick: async () => {
+      if (readAllBtn.disabled) return;
       setButtonBusy(readAllBtn, true, "既読化中…");
-      await markAllNotificationsRead(collabState.notifCategory);
-      setButtonBusy(readAllBtn, false);
-      loadList();
+      try {
+        await markAllNotificationsRead(collabState.notifCategory);
+        loadList();
+      } catch (err) {
+        if (typeof showNotice === "function") showNotice(err?.message || "既読にできませんでした。", "warn");
+      } finally {
+        setButtonBusy(readAllBtn, false);
+        syncToolbarState();
+      }
     },
   });
 
@@ -401,7 +432,7 @@ function mountNotificationsTab(container) {
     all: "通知はまだありません。MCSの新着や院内連絡・タスク割り当てがあるとここに届きます。",
   }[collabState.notifFilter]);
 
-  async function loadList({append = false} = {}) {
+  async function loadList({append = false, moreBtn = null} = {}) {
     if (!listBox.isConnected) return;
     const {req, signal} = beginCollabListFetch();
     let progressBar = null;
@@ -428,7 +459,8 @@ function mountNotificationsTab(container) {
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
       notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-      notifState.latestId = Number(data.latest_id || 0);
+      notifState.latestId = Math.max(notifState.latestId, Number(data.latest_id || 0));
+      notifState.pollEtag = "";
       updateBellBadge();
       syncToolbarState();
 
@@ -468,18 +500,20 @@ function mountNotificationsTab(container) {
         return;
       }
       const leavesFilter = collabState.notifFilter === "unread" || collabState.notifFilter === "snoozed";
-      const checkEmpty = () => {
+      const handleRemoved = removedItem => {
+        if (removedItem?.notification_id != null) {
+          collabState.notifItems = collabState.notifItems.filter(n => n.notification_id !== removedItem.notification_id);
+        }
         syncToolbarState();
         if (!listBox.querySelectorAll(".notif-item").length) {
           listBox.replaceChildren(el("p", emptyMessage(), "empty"));
         }
       };
       const nodes = collabState.notifItems.map(item => buildNotificationCard(item, {
-        onRemovedFromFilter: leavesFilter ? checkEmpty : null,
+        onRemovedFromFilter: leavesFilter ? handleRemoved : null,
         onChanged: info => {
           if (info?.removed) {
-            collabState.notifItems = collabState.notifItems.filter(n => n.notification_id !== item.notification_id);
-            checkEmpty();
+            handleRemoved(item);
             return;
           }
           if (info?.inPlaceBookmark) {
@@ -490,21 +524,26 @@ function mountNotificationsTab(container) {
         },
       }));
       if (collabState.notifNextBefore) {
-        const moreBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
+        const nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
           type: "button",
           onclick: () => {
-            setButtonBusy(moreBtn, true, "読み込み中…");
-            loadList({append: true});
+            setButtonBusy(nextBtn, true, "読み込み中…");
+            loadList({append: true, moreBtn: nextBtn});
           },
         });
-        nodes.push(moreBtn);
+        nodes.push(nextBtn);
       }
       listBox.replaceChildren(...nodes);
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
       if (req !== collabState.request || !listBox.isConnected) return;
-      if (!append) listBox.replaceChildren(el("div", null, "read-problem", el("p", "通知を読み込めませんでした。")));
+      if (append) {
+        setButtonBusy(moreBtn, false);
+        if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
+      } else {
+        listBox.replaceChildren(el("div", null, "read-problem", el("p", "通知を読み込めませんでした。")));
+      }
     }
   }
 
@@ -548,7 +587,7 @@ function buildReactionBar(messageId, reactions, onFallbackReload) {
 }
 
 function buildMessageComposer(onCreated) {
-  const draft = collabState.msgDraft;
+  const draft = getActorMessageDraft();
   const details = el("details", null, "card collab-composer", {open: Boolean(draft.open)});
   const draftBadge = chip("", "info");
   draftBadge.hidden = true;
@@ -689,6 +728,7 @@ function buildMessageComposer(onCreated) {
 
   form.onsubmit = async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     const mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
     const hasTextMention = /[@＠]\S+/.test(bodyInput.value);
     if (channel.value === "direct" && !mentions.length && !hasTextMention) {
@@ -713,7 +753,11 @@ function buildMessageComposer(onCreated) {
       };
       if (patientSelect.value) values.patient_id = Number(patientSelect.value);
       const res = await hcPost("message.create", {values}, {quiet: true});
-      collabState.msgDraft = freshMessageDraft();
+      Object.assign(draft, freshMessageDraft());
+      collabState.msgDraft = draft;
+      channel.value = "general";
+      priority.value = "normal";
+      patientSelect.value = "";
       titleInput.value = "";
       bodyInput.value = "";
       needsResInput.checked = false;
@@ -954,6 +998,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
         bindCtrlEnterSubmit(bIn, editForm);
         editForm.onsubmit = async ev => {
           ev.preventDefault();
+          if (saveBtn.disabled) return;
           setButtonBusy(saveBtn, true, "保存中…");
           try {
             await hcPost("message.update", {
@@ -1017,6 +1062,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
           bindCtrlEnterSubmit(rb, rf);
           rf.onsubmit = async ev => {
             ev.preventDefault();
+            if (rs.disabled) return;
             setButtonBusy(rs, true, "保存中…");
             try {
               await hcPost("message.update", {
@@ -1057,15 +1103,17 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   bindCtrlEnterSubmit(replyInput, replyForm);
   replyForm.onsubmit = async event => {
     event.preventDefault();
-    if (!replyInput.value.trim()) return;
+    if (replySubmit.disabled) return;
+    const sentBody = replyInput.value.trim();
+    if (!sentBody) return;
     setButtonBusy(replySubmit, true, "送信中…");
     try {
-      await hcPost("message.create", {values: {parent_id: msg.message_id, body: replyInput.value.trim()}}, {quiet: true});
-      replyInput.value = "";
+      await hcPost("message.create", {values: {parent_id: msg.message_id, body: sentBody}}, {quiet: true});
+      if (replyInput.value.trim() === sentBody) replyInput.value = "";
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
-      await reloadCard({forceThreadOpen: true, clearReplyDraft: true});
+      await reloadCard({forceThreadOpen: true, sentReplyText: sentBody});
     } catch (err) {
       status.textContent = err.message || "返信できませんでした";
       setButtonBusy(replySubmit, false);
@@ -1165,25 +1213,29 @@ function mountMessagesTab(container) {
       collabState.msgItems = collabState.msgItems.filter(m => m.message_id !== messageId);
       checkEmptyList();
     },
-    onRefreshSingle: async (messageId, {forceThreadOpen = false, clearReplyDraft = false} = {}) => {
+    onRefreshSingle: async (messageId, {forceThreadOpen = false, clearReplyDraft = false, sentReplyText = null} = {}) => {
       const existing = findCardNode(messageId);
       if (!existing) {
         loadList();
         return;
       }
-      const prevThread = existing.querySelector(".collab-thread");
-      const prevReplyBox = existing.querySelector(".collab-reply-textarea");
-      const keepOpen = forceThreadOpen ? true : Boolean(prevThread?.open);
-      const keepDraft = clearReplyDraft ? "" : (prevReplyBox?.value || "");
       try {
         const res = await api("hc/message", {actor: hc.actor, id: messageId});
         const fresh = res?.record;
-        if (!fresh || !existing.parentNode) return;
+        const liveNode = findCardNode(messageId);
+        if (!fresh || !liveNode?.parentNode) return;
+        const prevThread = liveNode.querySelector(".collab-thread");
+        const prevReplyBox = liveNode.querySelector(".collab-reply-textarea");
+        const keepOpen = forceThreadOpen ? true : Boolean(prevThread?.open);
+        const curReplyVal = prevReplyBox?.value || "";
+        const keepDraft = clearReplyDraft || (sentReplyText != null && curReplyVal.trim() === sentReplyText)
+          ? ""
+          : curReplyVal;
         const idx = collabState.msgItems.findIndex(m => m.message_id === messageId);
         if (idx >= 0) collabState.msgItems[idx] = fresh;
         if (!messageMatchesActiveFilters(fresh)) {
           collabState.msgItems = collabState.msgItems.filter(m => m.message_id !== messageId);
-          animateRemoveNode(existing, checkEmptyList);
+          animateRemoveNode(liveNode, checkEmptyList);
           return;
         }
         const nextCard = buildMessageCard(fresh, collabState.activeStaffCount, {
@@ -1192,7 +1244,7 @@ function mountMessagesTab(container) {
           preserveReplyDraft: keepDraft,
         });
         nextCard.classList.add("is-updated");
-        replaceNodeInPlace(existing, nextCard);
+        replaceNodeInPlace(liveNode, nextCard);
       } catch {
         loadList();
       }
@@ -1205,8 +1257,9 @@ function mountMessagesTab(container) {
   });
   container.replaceChildren(composer, toolbar, filterMeta, listBox);
 
-  async function loadList({append = false, highlightFirst = false} = {}) {
+  async function loadList({append = false, highlightFirst = false, background = false, moreBtn = null} = {}) {
     if (!listBox.isConnected) return;
+    if (background && isUserEditingInsideList(container)) return;
     const {req, signal} = beginCollabListFetch();
     let progressBar = null;
     if (!append) {
@@ -1286,6 +1339,7 @@ function mountMessagesTab(container) {
         filterMeta.replaceChildren();
       }
 
+      if (background && isUserEditingInsideList(container)) return;
       if (!collabState.msgItems.length) {
         listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
         return;
@@ -1297,14 +1351,14 @@ function mountMessagesTab(container) {
       });
       if (missingFocusNotice) cards.unshift(missingFocusNotice);
       if (collabState.msgNextBefore) {
-        const moreBtn = el("button", null, "load-more", el("span", "過去の連絡をさらに表示"), {
+        const nextBtn = el("button", null, "load-more", el("span", "過去の連絡をさらに表示"), {
           type: "button",
           onclick: () => {
-            setButtonBusy(moreBtn, true, "読み込み中…");
-            loadList({append: true});
+            setButtonBusy(nextBtn, true, "読み込み中…");
+            loadList({append: true, moreBtn: nextBtn});
           },
         });
-        cards.push(moreBtn);
+        cards.push(nextBtn);
       }
       listBox.replaceChildren(...cards);
       if (!append) listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
@@ -1312,11 +1366,16 @@ function mountMessagesTab(container) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
       if (req !== collabState.request || !listBox.isConnected) return;
-      if (!append) listBox.replaceChildren(el("div", null, "read-problem", el("p", "院内連絡を読み込めませんでした。")));
+      if (append) {
+        setButtonBusy(moreBtn, false);
+        if (typeof showNotice === "function") showNotice("過去の連絡を読み込めませんでした。もう一度お試しください。", "warn");
+      } else {
+        listBox.replaceChildren(el("div", null, "read-problem", el("p", "院内連絡を読み込めませんでした。")));
+      }
     }
   }
 
-  collabState.reloadList = () => loadList();
+  collabState.reloadList = (opts = {}) => loadList(opts);
   loadList();
 }
 
@@ -1379,6 +1438,7 @@ function buildTaskComposer(onCreated) {
   bindCtrlEnterSubmit(checklistInput, form);
   form.onsubmit = async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     setButtonBusy(submit, true, "作成中…");
     status.textContent = "";
     try {
@@ -1447,6 +1507,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     addForm.append(addInput, addBtn);
     addForm.onsubmit = async ev => {
       ev.preventDefault();
+      if (addBtn.disabled) return;
       const text = addInput.value.trim();
       if (!text) return;
       setButtonBusy(addBtn, true);
@@ -1474,6 +1535,7 @@ function taskMatchesActiveFilters(task) {
   if (collabState.taskView === "created" && task.created_by !== hc.actor) return false;
   if (collabState.taskView === "unassigned" && task.assignee_staff_id != null) return false;
   if (collabState.taskView === "overdue" && !task.overdue) return false;
+  if (collabState.taskView === "due_today" && !task.due_today) return false;
   if (collabState.taskBookmarkedOnly && !task.bookmarked) return false;
   if (collabState.taskQuery) {
     const q = collabState.taskQuery.toLowerCase();
@@ -1641,15 +1703,16 @@ function buildTaskCard(task, handlers = {}) {
   bindCtrlEnterSubmit(commentInput, commentForm);
   commentForm.onsubmit = async event => {
     event.preventDefault();
+    if (commentBtn.disabled) return;
     if (!commentInput.value.trim()) return;
     setButtonBusy(commentBtn, true, "追加中…");
     try {
-      const res = await hcPost("task.comment", {task_id: task.task_id, body: commentInput.value.trim()}, {quiet: true});
+      await hcPost("task.comment", {task_id: task.task_id, body: commentInput.value.trim()}, {quiet: true});
       commentInput.value = "";
       notifState.pollEtag = "";
       broadcastNotifSync();
       pollNotifications({force: true});
-      await patchCard(res?.record || null, {forceCommentsOpen: true});
+      await patchCard(null, {forceCommentsOpen: true});
     } catch (err) {
       statusLine.textContent = err.message || "追記できませんでした";
       setButtonBusy(commentBtn, false);
@@ -1677,7 +1740,7 @@ function mountTasksTab(container) {
     bmToggle.setAttribute("aria-pressed", String(collabState.taskBookmarkedOnly));
   };
 
-  for (const [key, label] of [["mine", "自分の担当"], ["created", "自分が依頼"], ["unassigned", "未割当"], ["overdue", "期限超過"], ["all", "すべて"]]) {
+  for (const [key, label] of [["mine", "自分の担当"], ["created", "自分が依頼"], ["unassigned", "未割当"], ["overdue", "期限超過"], ["due_today", "本日締切"], ["all", "すべて"]]) {
     const btn = el("button", label, collabState.taskView === key ? "chip chip-info" : "chip chip-muted", {
       type: "button", "aria-pressed": String(collabState.taskView === key),
       onclick: () => {
@@ -1748,18 +1811,20 @@ function mountTasksTab(container) {
         loadList();
         return;
       }
-      const prevThread = existing.querySelector(".collab-thread");
-      const keepOpen = forceCommentsOpen ? true : Boolean(prevThread?.open);
       try {
-        const fresh = directRecord || (await api("hc/task", {actor: hc.actor, id: taskId}))?.record;
-        if (!fresh || !existing.parentNode) return;
+        const isHydratedTask = directRecord && typeof directRecord.status === "string" && Array.isArray(directRecord.checklist);
+        const fresh = isHydratedTask ? directRecord : (await api("hc/task", {actor: hc.actor, id: taskId}))?.record;
+        const liveNode = findTaskNode(taskId);
+        if (!fresh || !liveNode?.parentNode) return;
+        const prevThread = liveNode.querySelector(".collab-thread");
+        const keepOpen = forceCommentsOpen ? true : Boolean(prevThread?.open);
         if (refreshCounts) {
           api("hc/tasks", {actor: hc.actor, view: "mine", status: "active", limit: 1})
             .then(d => {if (summaryBar.isConnected && d?.counts) renderCounts(d.counts);})
             .catch(() => {});
         }
         if (!taskMatchesActiveFilters(fresh)) {
-          animateRemoveNode(existing, checkEmptyList);
+          animateRemoveNode(liveNode, checkEmptyList);
           return;
         }
         const nextCard = buildTaskCard(fresh, {
@@ -1767,7 +1832,7 @@ function mountTasksTab(container) {
           preserveCommentsOpen: keepOpen,
         });
         nextCard.classList.add("is-updated");
-        replaceNodeInPlace(existing, nextCard);
+        replaceNodeInPlace(liveNode, nextCard);
       } catch {
         loadList();
       }
@@ -1777,8 +1842,9 @@ function mountTasksTab(container) {
   const composer = buildTaskComposer(() => loadList({highlightFirst: true}));
   container.replaceChildren(composer, summaryBar, toolbar, filterMeta, listBox);
 
-  async function loadList({highlightFirst = false} = {}) {
+  async function loadList({highlightFirst = false, background = false} = {}) {
     if (!listBox.isConnected) return;
+    if (background && isUserEditingInsideList(container)) return;
     const {req, signal} = beginCollabListFetch();
     let progressBar = null;
     if (listBox.querySelectorAll(".collab-task-card").length > 0) {
@@ -1842,6 +1908,7 @@ function mountTasksTab(container) {
         filterMeta.replaceChildren();
       }
 
+      if (background && isUserEditingInsideList(container)) return;
       if (!items.length) {
         listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
         return;
@@ -1862,7 +1929,7 @@ function mountTasksTab(container) {
     }
   }
 
-  collabState.reloadList = () => loadList();
+  collabState.reloadList = (opts = {}) => loadList(opts);
   loadList();
 }
 
@@ -2048,10 +2115,12 @@ function patientCollabCard(patient, mcsLink, current) {
   if (!notifEnabled() || !patient?.patient_id) return null;
   const body = el("div", null, "sheet-collab-body", buildLoadingSkeleton(2, {compact: true, label: "院内連絡とタスクを確認しています…"}));
   const projectId = mcsLink?.project_id || null;
+  let loadSeq = 0;
   const load = async () => {
+    const seq = ++loadSeq;
     try {
       const data = await api("hc/patient-collab", {actor: hc.actor, patient: patient.patient_id});
-      if (!current() || !body.isConnected) return;
+      if (seq !== loadSeq || !current() || !body.isConnected) return;
       const tasks = data.tasks || [], msgs = data.messages || [];
       if (!tasks.length && !msgs.length) {
         body.replaceChildren(el("p", "この患者に紐づく未完了のタスクや院内連絡はありません。", "hc-quiet"));
@@ -2143,7 +2212,9 @@ function patientCollabCard(patient, mcsLink, current) {
       }
       body.replaceChildren(...nodes);
     } catch {
-      if (current() && body.isConnected) body.replaceChildren(el("p", "院内連絡・タスクを読み込めませんでした。", "hc-quiet"));
+      if (seq === loadSeq && current() && body.isConnected) {
+        body.replaceChildren(el("p", "院内連絡・タスクを読み込めませんでした。", "hc-quiet"));
+      }
     }
   };
   load();
@@ -2161,47 +2232,88 @@ function patientCollabCard(patient, mcsLink, current) {
 }
 
 function attachTodayCollabStrip(host) {
-  if (!notifEnabled() || !host) return;
-  const slot = el("div", null, "today-collab-slot");
+  if (!hc.enabled || hc.readOnly || !host) return;
+  const slot = el("div", null, "today-collab-slot actor-restricted");
   host.prepend(slot);
-  api("hc/handover", {actor: hc.actor, hours: 24}).then(data => {
-    if (!slot.isConnected || !data?.counts) return;
-    const c = data.counts;
-    const items = [];
-    if (notifState.unreadTotal > 0) {
-      items.push(el("button", `未読通知 ${notifState.unreadTotal}件`, "chip chip-info", {
-        type: "button", onclick: () => setScreen("collab", {section: "notifications"}),
-      }));
-    }
-    if (c.overdue_tasks > 0) {
-      items.push(el("button", `期限超過タスク ${c.overdue_tasks}件`, "chip chip-warn", {
-        type: "button", onclick: () => {collabState.taskView = "overdue"; setScreen("collab", {section: "tasks"});},
-      }));
-    }
-    if (c.due_today_tasks > 0) {
-      items.push(el("button", `本日締切タスク ${c.due_today_tasks}件`, "chip chip-planned", {
-        type: "button", onclick: () => setScreen("collab", {section: "tasks"}),
-      }));
-    }
-    if (c.unresolved_messages > 0) {
-      items.push(el("button", `未解決の相談 ${c.unresolved_messages}件`, "chip chip-warn", {
-        type: "button", onclick: () => {collabState.msgUnresolvedOnly = true; setScreen("collab", {section: "messages"});},
-      }));
-    }
-    if (c.unacked_messages > 0) {
-      items.push(el("button", `未確認の重要連絡 ${c.unacked_messages}件`, "chip chip-info", {
-        type: "button", onclick: () => {collabState.msgUnackedOnly = true; setScreen("collab", {section: "messages"});},
-      }));
-    }
-    if (!items.length) return;
-    slot.replaceChildren(el("section", null, "card today-collab-banner",
-      el("strong", "事業所内の動き"),
-      el("div", null, "chips", ...items),
-      el("button", "引き継ぎを開く", "text-button", {
-        type: "button", onclick: () => setScreen("collab", {section: "handover"}),
-      }),
-    ));
-  }).catch(() => {});
+  let stripSeq = 0;
+  const loadStrip = () => {
+    const seq = ++stripSeq;
+    slot.replaceChildren();
+    if (!notifEnabled()) return;
+    const reqActor = hc.actor;
+    api("hc/handover", {actor: reqActor, hours: 24}).then(data => {
+      if (seq !== stripSeq || hc.actor !== reqActor || !slot.isConnected || !data?.counts) return;
+      const c = data.counts;
+      const items = [];
+      if (notifState.unreadTotal > 0) {
+        items.push(el("button", `未読通知 ${notifState.unreadTotal}件`, "chip chip-info", {
+          type: "button", onclick: () => {
+            collabState.notifFilter = "unread";
+            collabState.notifCategory = "";
+            setScreen("collab", {section: "notifications"});
+          },
+        }));
+      }
+      if (c.overdue_tasks > 0) {
+        items.push(el("button", `期限超過タスク ${c.overdue_tasks}件`, "chip chip-warn", {
+          type: "button", onclick: () => {
+            collabState.taskView = "overdue";
+            collabState.taskStatus = "active";
+            collabState.taskBookmarkedOnly = false;
+            collabState.taskQuery = "";
+            setScreen("collab", {section: "tasks"});
+          },
+        }));
+      }
+      if (c.due_today_tasks > 0) {
+        items.push(el("button", `本日締切タスク ${c.due_today_tasks}件`, "chip chip-planned", {
+          type: "button", onclick: () => {
+            collabState.taskView = "due_today";
+            collabState.taskStatus = "active";
+            collabState.taskBookmarkedOnly = false;
+            collabState.taskQuery = "";
+            setScreen("collab", {section: "tasks"});
+          },
+        }));
+      }
+      if (c.unresolved_messages > 0) {
+        items.push(el("button", `未解決の相談 ${c.unresolved_messages}件`, "chip chip-warn", {
+          type: "button", onclick: () => {
+            collabState.msgChannel = "";
+            collabState.msgMentionsOnly = false;
+            collabState.msgUnackedOnly = false;
+            collabState.msgUnresolvedOnly = true;
+            collabState.msgBookmarkedOnly = false;
+            collabState.msgQuery = "";
+            setScreen("collab", {section: "messages"});
+          },
+        }));
+      }
+      if (c.unacked_messages > 0) {
+        items.push(el("button", `未確認の重要連絡 ${c.unacked_messages}件`, "chip chip-info", {
+          type: "button", onclick: () => {
+            collabState.msgChannel = "";
+            collabState.msgMentionsOnly = false;
+            collabState.msgUnackedOnly = true;
+            collabState.msgUnresolvedOnly = false;
+            collabState.msgBookmarkedOnly = false;
+            collabState.msgQuery = "";
+            setScreen("collab", {section: "messages"});
+          },
+        }));
+      }
+      if (!items.length) return;
+      slot.replaceChildren(el("section", null, "card today-collab-banner",
+        el("strong", "事業所内の動き"),
+        el("div", null, "chips", ...items),
+        el("button", "引き継ぎを開く", "text-button", {
+          type: "button", onclick: () => setScreen("collab", {section: "handover"}),
+        }),
+      ));
+    }).catch(() => {});
+  };
+  slot.refreshActor = loadStrip;
+  loadStrip();
 }
 
 hcScreens.register("collab", {

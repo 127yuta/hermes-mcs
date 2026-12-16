@@ -636,7 +636,7 @@ def _read_messages(db, params, ctx):
         only_mentions=params.get("mentions") == "1", unacked_only=params.get("unacked") == "1",
         unresolved_only=params.get("unresolved") == "1", bookmarked_only=params.get("bookmarked") == "1",
         query=params.get("q", ""), limit=_opt_int(params, "limit") or 40,
-        before=_opt_int(params, "before"), allowed_projects=ctx.allowed)
+        before=params.get("before") or None, allowed_projects=ctx.allowed)
 
 
 def _read_message(db, params, ctx):
@@ -1509,7 +1509,8 @@ def _write_link_bulk(db, body, op, ctx):
 
 def _write_notification_read(db, body, op, ctx):
     with transaction(db):
-        return homecare_notifications.mark_read_tx(db, body.get("notification_ids"), actor=body.get("actor"))
+        return homecare_notifications.mark_read_tx(
+            db, body.get("notification_ids"), actor=body.get("actor"), allowed_projects=ctx.allowed)
 
 
 def _write_notification_read_all(db, body, op, ctx):
@@ -1521,21 +1522,24 @@ def _write_notification_read_all(db, body, op, ctx):
 
 def _write_notification_dismiss(db, body, op, ctx):
     with transaction(db):
-        return homecare_notifications.dismiss_tx(db, body.get("notification_id"), actor=body.get("actor"))
+        return homecare_notifications.dismiss_tx(
+            db, body.get("notification_id"), actor=body.get("actor"), allowed_projects=ctx.allowed)
 
 
 def _write_notification_snooze(db, body, op, ctx):
     with transaction(db):
         return homecare_notifications.snooze_tx(
             db, body.get("notification_id"), actor=body.get("actor"),
-            until_ts=body.get("until_ts"), minutes=body.get("minutes"))
+            until_ts=body.get("until_ts"), minutes=body.get("minutes"),
+            allowed_projects=ctx.allowed)
 
 
 def _write_bookmark_toggle(db, body, op, ctx):
     with transaction(db):
         return homecare_notifications.toggle_bookmark_tx(
             db, body.get("item_type"), body.get("item_id"),
-            actor=body.get("actor"), note=body.get("note", ""))
+            actor=body.get("actor"), note=body.get("note", ""),
+            allowed_projects=ctx.allowed)
 
 
 def _write_notification_prefs_update(db, body, op, ctx):

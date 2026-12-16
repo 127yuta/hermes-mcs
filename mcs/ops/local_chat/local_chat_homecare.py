@@ -481,6 +481,7 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                             (float(b_row["fs"] or 0.0), int(b_row["message_id"] or 0)) if b_row else (0.0, 0)
                         )
                     else:
+                        new_project_baselines[pid] = (0.0, global_last_id)
                         pending_rows.extend(rows)
                 else:
                     cur_fs, cur_mid = cur
@@ -819,9 +820,11 @@ def handle(handler, method, route, query=None, body=None):
                 handler._send(200, result.data, result.mime, result.headers)
             elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
                 raw_tag = json.dumps([
-                    result.get("latest_id"), result.get("unread_total"), result.get("unread_urgent"),
-                    result.get("snoozed_total"), result.get("bookmarked_total"), result.get("on_duty"),
-                    result.get("quiet_active"), result.get("browser_notify"),
+                    result.get("latest_id"), result.get("has_more_new"),
+                    result.get("unread_total"), result.get("unread_urgent"),
+                    result.get("snoozed_total"), result.get("bookmarked_total"),
+                    sorted((result.get("unread_by_category") or {}).items()),
+                    result.get("on_duty"), result.get("quiet_active"), result.get("browser_notify"),
                 ], separators=(",", ":")).encode()
                 etag = '"hcnp-' + hashlib.sha256(raw_tag).hexdigest()[:24] + '"'
                 inm = handler.headers.get("If-None-Match") or ""

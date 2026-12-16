@@ -568,3 +568,128 @@ def test_mcs_sync_catchup_older_id_and_scope_widening(db):
     )
     seen_mcs_ids = sorted(i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s2)["items"])
     assert seen_mcs_ids == [40, 101, 102]
+
+
+def test_revoked_direct_participant_excluded_from_reply_alerts_and_duty_rotation_edits(db):
+    import homecare_records as records
+
+    s1, s2, s3, _p1 = _setup_tenant(db)
+    s4 = staff(db, s1, name="合成職員D")["staff_id"]
+
+    # 1. Direct thread A -> (B, C); C replies, then A edits root to remove C -> B's next reply must NOT notify C.
+    dm = homecare_messages.create(
+        db, {"channel": "direct", "body": "@合成職員B @合成職員C 初期相談"}, actor=s1)
+    rep_c = homecare_messages.create(
+        db, {"parent_id": dm["message_id"], "body": "Cからの返信"}, actor=s3)
+    edited = homecare_messages.update(
+        db, dm["message_id"], {"body": "@合成職員B 宛先変更後の相談", "version": dm["version"]}, actor=s1)
+    assert [m["staff_id"] for m in edited["mentions"]] == [s2]
+
+    # C cannot view, react, or ack on either the root or C's earlier reply once revoked
+    assert homecare_messages.listing(db, actor=s3)["items"] == []
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.react(db, rep_c["message_id"], "understood", actor=s3)
+
+    # Clear existing notifications for C, then B posts a new private reply
+    c_before = [n["notification_id"] for n in homecare_notifications.listing(db, actor=s3)["items"]]
+    assert c_before == []  # dismissed when C was removed from dm
+    homecare_messages.create(
+        db, {"parent_id": dm["message_id"], "body": "C除外後の秘密の返信"}, actor=s2)
+    assert homecare_notifications.listing(db, actor=s3)["items"] == []
+
+    # 2. Explicit picker recipient (`mentions=[s2]`) who was ALSO typed in body (`@合成職員B`) stays authorized
+    #    when `@合成職員B` is removed from body text during an edit.
+    dm_exp = homecare_messages.create(
+        db, {"channel": "direct", "mentions": [s2], "body": "@合成職員B 本文メンション付き"}, actor=s1)
+    dm_exp_edited = homecare_messages.update(
+        db, dm_exp["message_id"], {"body": "本文からメンションを消した編集", "version": dm_exp["version"]}, actor=s1)
+    assert [m["staff_id"] for m in dm_exp_edited["mentions"]] == [s2]
+
+    # 3. @当番 direct message -> duty rotates from s3 to s4 + reply updates updated_at -> author deletes @当番
+    #    -> original duty staff s3 loses visibility.
+    d_s3 = homecare_duties.create(db, s3, 0, 720, actor=s1)
+    d_s3_pm = homecare_duties.create(db, s3, 720, 0, actor=s1)
+    dm_duty = homecare_messages.create(
+        db, {"channel": "direct", "body": "@当番 当番宛ての個別連絡"}, actor=s1)
+    assert [m["staff_id"] for m in dm_duty["mentions"]] == [s3]
+    homecare_duties.end(db, d_s3["duty_id"], actor=s1)
+    homecare_duties.end(db, d_s3_pm["duty_id"], actor=s1)
+    homecare_duties.create(db, s4, 0, 720, actor=s1)
+    homecare_duties.create(db, s4, 720, 0, actor=s1)
+    homecare_messages.create(db, {"parent_id": dm_duty["message_id"], "body": "交代後の返信"}, actor=s1)
+    dm_duty_edited = homecare_messages.update(
+        db, dm_duty["message_id"], {"body": "@合成職員B 個別指名へ変更", "version": dm_duty["version"]}, actor=s1)
+    assert [m["staff_id"] for m in dm_duty_edited["mentions"]] == [s2]
+    assert homecare_messages.listing(db, actor=s3)["items"] == []
+
+    # 4. Archiving a parent closes reply mutations consistently with detail()
+    gen = homecare_messages.create(db, {"channel": "general", "body": "親連絡"}, actor=s1)
+    gen_rep = homecare_messages.create(db, {"parent_id": gen["message_id"], "body": "子返信"}, actor=s2)
+    gen_fresh = homecare_messages.detail(db, gen["message_id"], actor=s1)
+    homecare_messages.archive(db, gen["message_id"], actor=s1, version=gen_fresh["version"])
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.react(db, gen_rep["message_id"], "checked", actor=s2)
+
+    # 5. Validation edge cases: invalid quiet_start raises InvalidFields (not KeyError); empty string snooze minutes rejected
+    with pytest.raises(records.InvalidFields) as exc_prefs:
+        homecare_notifications.update_prefs(db, {"quiet_start": "25:00"}, actor=s2)
+    assert "quiet_start" in exc_prefs.value.fields
+
+    s2_notif = homecare_notifications.listing(db, actor=s2)["items"][0]["notification_id"]
+    with pytest.raises(records.InvalidFields) as exc_snooze:
+        homecare_notifications.snooze(db, s2_notif, actor=s2, minutes="")
+    assert "minutes" in exc_snooze.value.fields
+
+
+def test_poll_cursor_pages_batches_over_twenty_and_multipage_mcs_sync_keeps_untracked_room(db):
+    _s1, s2, _s3, _p1 = _setup_tenant(db)
+    base_now = 1_800_400_000.0
+    created_ids = []
+    with homecare_store.transaction(db):
+        for idx in range(25):
+            nids = homecare_notifications.emit_tx(
+                db, recipients=[s2], category="message", severity="urgent" if idx == 24 else "normal",
+                title=f"一括通知 {idx + 1}", entity_type="tenant_message", entity_id=1000 + idx,
+                dedupe_key=f"batch25:{idx}", created_at=base_now + idx,
+            )
+            created_ids.extend(nids)
+    assert len(created_ids) == 25
+
+    first_poll = homecare_notifications.poll(db, actor=s2, after_id=0, initial=False, now=base_now + 30)
+    assert len(first_poll["new_items"]) == 20
+    assert first_poll["has_more_new"] is True
+    assert first_poll["latest_id"] == created_ids[19]
+
+    second_poll = homecare_notifications.poll(
+        db, actor=s2, after_id=first_poll["latest_id"], initial=False, now=base_now + 31)
+    assert [n["notification_id"] for n in second_poll["new_items"]] == created_ids[20:]
+    assert second_poll["has_more_new"] is False
+    assert second_poll["latest_id"] == created_ids[24]
+
+    # Multi-page MCS sync with more_pending=True must not advance global mcs_last_message_id past untracked rooms
+    with homecare_store.transaction(db):
+        db.execute("DELETE FROM notification_sync_state")
+        db.execute("INSERT INTO notification_sync_state(key, value, updated_at) VALUES('mcs_last_message_id', '100', ?)",
+                   (base_now,))
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [{"message_id": 250, "project_id": 101, "sender_id": "8101", "sender_name": "外部A",
+          "patient_name": "部屋101", "first_seen": base_now + 5, "body_preview": "1ページ目",
+          "body_missing": False, "urgent": False}],
+        generation_id="mp-1", max_message_id=250, more_pending=True,
+        project_baselines={101: (0.0, 100), 202: (0.0, 100)}, scope_tag="all", now=base_now + 10,
+    )
+    homecare_notifications.sync_mcs_posts(
+        db,
+        [{"message_id": 150, "project_id": 202, "sender_id": "8102", "sender_name": "外部B",
+          "patient_name": "部屋202", "first_seen": base_now + 8, "body_preview": "2ページ目低ID",
+          "body_missing": False, "urgent": False}],
+        generation_id="mp-1", max_message_id=250, more_pending=False,
+        scope_tag="all", now=base_now + 12,
+    )
+    mcs_ids = sorted(
+        i["mcs_message_id"]
+        for i in homecare_notifications.listing(db, actor=s2)["items"]
+        if i["mcs_message_id"] is not None
+    )
+    assert mcs_ids == [150, 250]

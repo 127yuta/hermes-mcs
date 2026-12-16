@@ -5339,12 +5339,34 @@ async function checkTenantCollabAndNotifications() {
     assert.match(patchedCard.querySelector(".collab-reply-textarea").value, /^> 合成花子:/);
     assert.equal(collabState_draftBody(run), "書きかけの下書き");
 
-    // 4. Navigating to a targeted task excluded from active/mine filter still fetches and renders it via hc/task
+    // 4. Navigating to a targeted task excluded from active/mine filter still fetches and renders it via hc/task,
+    //    and adding a comment (which returns a comment record, not a task) re-fetches hc/task instead of dropping the card.
     let targetedTaskFetched = false;
+    let taskComments = [];
+    sandbox.hcPost = async (op, body) => {
+      if (op === "task.comment") {
+        const rec = {comment_id: 77, task_id: body.task_id, author_staff_id: 1, author_name: "合成太郎", body: body.body, created_at: 1800000500};
+        taskComments = [rec];
+        return {record: rec};
+      }
+      if (op === "message.create") {
+        return {record: {message_id: 601, channel: "general", title: body.values.title, body: body.values.body}};
+      }
+      return {ok: true};
+    };
     sandbox.api = async (kind, params) => {
-      if (kind === "hc/tasks") return {items: [], counts: {mine_open: 0, unassigned_open: 0, overdue: 0, due_today: 0}};
+      if (kind === "hc/tasks") return {items: [], counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0}};
       if (kind === "hc/task") {
         targetedTaskFetched = true;
+        if (Number(params.id) === 888) {
+          return {
+            record: {
+              task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+              assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+              checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+            },
+          };
+        }
         assert.equal(params.id, 999);
         return {
           record: {
@@ -5354,6 +5376,12 @@ async function checkTenantCollabAndNotifications() {
           },
         };
       }
+      if (kind === "hc/notifications.poll") {
+        return {latest_id: 1, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+      }
+      if (kind === "hc/messages") {
+        return {items: [], active_staff_count: 2};
+      }
       return {items: []};
     };
     await run('setScreen("collab", {section: "tasks", id: 999})');
@@ -5362,9 +5390,68 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(targetedTaskFetched, true);
     assert.match(content(panelView), /他職員が完了した合成タスク/);
 
-    // 5. Background polling respects browserNotify (active for OS alerts, paused when off to save mobile battery)
-    let bgPolls = 0;
+    // Commenting on an active mine task keeps the card mounted and renders the newly added comment
     sandbox.api = async (kind, params) => {
+      if (kind === "hc/tasks") {
+        return {
+          items: [{
+            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+          }],
+          counts: {mine_open: 1, unassigned_open: 0, overdue: 0, due_today: 0},
+        };
+      }
+      if (kind === "hc/task") {
+        return {
+          record: {
+            task_id: 888, title: "自分担当の進行中合成タスク", status: "in_progress", priority: "normal",
+            assignee_staff_id: 1, assignee_name: "合成太郎", created_by: 2, creator_name: "合成花子",
+            checklist: [], checklist_done: 0, checklist_total: 0, comments: taskComments, version: 1,
+          },
+        };
+      }
+      return {items: []};
+    };
+    await run('setScreen("collab", {section: "tasks"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const activeTaskCard = panelView.querySelector(".collab-task-card");
+    assert.ok(activeTaskCard, "active task card is rendered");
+    const commentForm = activeTaskCard.querySelector(".collab-reply-form");
+    const commentTextarea = commentForm.querySelector("textarea");
+    commentTextarea.value = "合成の経過メモ追記";
+    await commentForm.onsubmit({preventDefault() {}});
+    const updatedTaskCard = panelView.querySelector(".collab-task-card");
+    assert.ok(updatedTaskCard, "task card remains mounted after adding a comment");
+    assert.match(content(updatedTaskCard), /合成の経過メモ追記/);
+
+    // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    const comp2 = panelView.querySelector(".collab-composer");
+    comp2.open = true;
+    const compForm = comp2.querySelector("form");
+    const compBody = comp2.querySelector("textarea");
+    compBody.value = "1通目の連絡";
+    compBody.listeners.input({});
+    await compForm.onsubmit({preventDefault() {}});
+    comp2.open = true;
+    compBody.value = "2通目の下書き";
+    compBody.listeners.input({});
+    assert.equal(collabState_draftBody(run), "2通目の下書き", "second draft after send stays bound to collabState.msgDraft");
+    run("hc.actor = 2");
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    assert.equal(collabState_draftBody(run), "", "switching operator does not leak previous operator's draft");
+    run("hc.actor = 1");
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    assert.equal(collabState_draftBody(run), "2通目の下書き", "returning to original operator restores their draft");
+
+    // 5. Background polling respects browserNotify + Notification.permission, and loopback mode still polls when navigator.onLine === false
+    let bgPolls = 0;
+    sandbox.api = async (kind) => {
       if (kind === "hc/notifications.poll") {
         bgPolls += 1;
         return {latest_id: 1, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0,
@@ -5373,16 +5460,29 @@ async function checkTenantCollabAndNotifications() {
       return {items: []};
     };
     const prevHidden = document.hidden;
+    const prevNotif = sandbox.Notification;
+    const prevNav = sandbox.navigator;
     try {
       document.hidden = true;
+      sandbox.Notification = {permission: "denied"};
       run("notifState.initialized = true; notifState.actor = 1; notifState.lastSyncedAt = 0; notifState.browserNotify = false;");
       await run("pollNotifications()");
       assert.equal(bgPolls, 0, "hidden tab without OS notifications skips polling to save battery");
       run("notifState.browserNotify = true; notifState.lastSyncedAt = 0;");
       await run("pollNotifications()");
-      assert.equal(bgPolls, 1, "hidden tab with OS notifications enabled keeps polling");
+      assert.equal(bgPolls, 0, "hidden tab with OS permission denied does not swallow due snoozes");
+      sandbox.Notification = {permission: "granted"};
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 1, "hidden tab with OS notifications granted keeps polling");
+      document.hidden = false;
+      sandbox.navigator = {onLine: false};
+      run("hc.resident = false; notifState.lastSyncedAt = 0;");
+      await run("pollNotifications()");
+      assert.equal(bgPolls, 2, "local loopback mode continues polling even when browser reports offline");
     } finally {
       document.hidden = prevHidden;
+      sandbox.Notification = prevNotif;
+      sandbox.navigator = prevNav;
     }
   } finally {
     sandbox.api = prevApi;

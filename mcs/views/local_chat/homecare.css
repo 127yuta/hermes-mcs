@@ -1911,8 +1911,6 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-search-form input { flex: 1 1 auto; }
 .collab-list { display: grid; gap: 10px; }
 .collab-msg-card, .collab-task-card {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 190px;
   transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .collab-composer summary.collab-composer-summary {

@@ -186,7 +186,7 @@ function usePendingSnapshot() {
   snapshotNote();
 }
 async function checkSnapshotGeneration() {
-  if (generationCheckBusy || document.hidden || globalThis.navigator?.onLine === false || (!state.generation && !hc.resident)) return;
+  if (generationCheckBusy || document.hidden || (hc.resident && globalThis.navigator?.onLine === false) || (!state.generation && !hc.resident)) return;
   generationCheckBusy = true;
   const initial = state.generation, screen = hc.view;
   try {

@@ -117,7 +117,7 @@ def _parse_checklist(raw_json):
         return []
 
 
-def _hydrate(db, rows, *, actor, today, include_comments=False):
+def _hydrate(db, rows, *, actor, today, include_comments=False, allowed_projects=None):
     if not rows:
         return []
     task_ids = [r["task_id"] for r in rows]
@@ -142,16 +142,21 @@ def _hydrate(db, rows, *, actor, today, include_comments=False):
     visible_source_ids = set()
     if source_msg_ids:
         smarks = ",".join("?" for _ in source_msg_ids)
+        m_scope_sql, m_scope_args = notifications.project_scope_sql("m.project_id", allowed_projects)
         for row in db.execute(
             f"SELECT m.message_id, m.channel, m.author_staff_id, m.parent_id, m.title, m.body "
-            f"FROM tenant_messages m WHERE m.message_id IN ({smarks}) AND m.archived_at IS NULL "
-            f"AND (m.channel != 'direct' OR m.author_staff_id=? "
+            f"FROM tenant_messages m "
+            f"LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
+            f"WHERE m.message_id IN ({smarks}) AND m.archived_at IS NULL "
+            f"AND (m.parent_id IS NULL OR pm.archived_at IS NULL) "
+            f"AND {m_scope_sql} "
+            f"AND (m.channel != 'direct' "
+            f"     OR (m.parent_id IS NULL AND m.author_staff_id=?) "
+            f"     OR (m.parent_id IS NOT NULL AND pm.author_staff_id=?) "
             f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm "
-            f"               WHERE mm.message_id IN (m.message_id, COALESCE(m.parent_id, m.message_id)) "
-            f"               AND mm.staff_id=?) "
-            f"     OR (m.parent_id IS NOT NULL AND EXISTS("
-            f"         SELECT 1 FROM tenant_messages pm WHERE pm.message_id=m.parent_id AND pm.author_staff_id=?)))",
-            (*source_msg_ids, actor, actor, actor),
+            f"               WHERE mm.message_id=COALESCE(m.parent_id, m.message_id) "
+            f"               AND mm.staff_id=?))",
+            (*source_msg_ids, *m_scope_args, actor, actor, actor),
         ):
             visible_source_ids.add(row["message_id"])
             label = (row["title"] or row["body"] or "").strip()
@@ -230,33 +235,46 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     if patient_id is not None and db.execute(
             "SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         bad.append("patient_id")
-    if visit_id is not None and db.execute(
-            "SELECT 1 FROM visits WHERE visit_id=?", (visit_id,)).fetchone() is None:
-        bad.append("visit_id")
+    visit_row = None
+    if visit_id is not None:
+        visit_row = db.execute("SELECT patient_id FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
+        if visit_row is None:
+            bad.append("visit_id")
     if source_message_id is not None:
+        m_scope_sql, m_scope_args = notifications.project_scope_sql("m.project_id", allowed_projects)
         src = db.execute(
-            "SELECT message_id, channel, author_staff_id, patient_id, project_id, mcs_message_id "
-            "FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
-            (source_message_id,),
+            f"SELECT m.message_id, m.channel, m.author_staff_id, m.parent_id, "
+            f"m.patient_id, m.project_id, m.mcs_message_id, pm.author_staff_id AS root_author "
+            f"FROM tenant_messages m "
+            f"LEFT JOIN tenant_messages pm ON pm.message_id=m.parent_id "
+            f"WHERE m.message_id=? AND m.archived_at IS NULL "
+            f"AND (m.parent_id IS NULL OR pm.archived_at IS NULL) AND {m_scope_sql}",
+            (source_message_id, *m_scope_args),
         ).fetchone()
         if src is None:
             bad.append("source_message_id")
         else:
-            if src["channel"] == "direct" and src["author_staff_id"] != actor and db.execute(
+            root_id = src["parent_id"] or src["message_id"]
+            root_author = src["root_author"] if src["parent_id"] is not None else src["author_staff_id"]
+            if src["channel"] == "direct" and root_author != actor and db.execute(
                 "SELECT 1 FROM tenant_message_mentions WHERE message_id=? AND staff_id=?",
-                (source_message_id, actor),
+                (root_id, actor),
             ).fetchone() is None:
                 bad.append("source_message_id")
-            if patient_id is None and src["patient_id"] is not None:
-                patient_id = src["patient_id"]
-            if project_id is None and src["project_id"] is not None:
-                project_id = src["project_id"]
-            if mcs_message_id is None and src["mcs_message_id"] is not None:
-                mcs_message_id = src["mcs_message_id"]
+            if "source_message_id" not in bad:
+                if patient_id is None and src["patient_id"] is not None:
+                    patient_id = src["patient_id"]
+                if project_id is None and src["project_id"] is not None:
+                    project_id = src["project_id"]
+                if mcs_message_id is None and src["mcs_message_id"] is not None:
+                    mcs_message_id = src["mcs_message_id"]
 
     if "patient_id" not in bad and "project_id" not in bad:
         patient_id, project_id = notifications.resolve_patient_and_project(
             db, patient_id, project_id, allowed_projects=allowed_projects)
+    if visit_row is not None and "visit_id" not in bad and patient_id is not None:
+        if visit_row["patient_id"] != patient_id:
+            bad.append("visit_id")
     if bad:
         raise records.InvalidFields(bad)
 
@@ -319,7 +337,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 dedupe_key=f"task_unassigned:{task_id}:v1",
                 created_at=now,
             )
-    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
+    return _hydrate(
+        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
 
 
 def create(db, values, *, actor, allowed_projects=None):
@@ -454,7 +473,8 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
             dedupe_key=f"task_done:{task_id}:v{next_version}",
             created_at=now,
         )
-    elif (status != before["status"] or priority != before["priority"] or due_date != before["due_date"]):
+    elif (status != before["status"] or priority != before["priority"]
+          or due_date != before["due_date"] or due_time != before["due_time"]):
         stakeholders = [
             sid for sid in (assignee, row["created_by"])
             if sid is not None and sid != actor
@@ -478,7 +498,8 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
                 created_at=now,
             )
 
-    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
+    return _hydrate(
+        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
 
 
 def update(db, task_id, values, *, actor, allowed_projects=None):
@@ -517,7 +538,8 @@ def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_proje
     )
     audit(db, actor, "tenant_task.checklist", task_id, None, {"item_id": item_id, "done": done})
     row = _fetch_row(db, task_id)
-    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
+    return _hydrate(
+        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
 
 
 def toggle_check(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
@@ -610,7 +632,8 @@ def detail(db, task_id, *, actor, allowed_projects=None):
     if row is None or (row["project_id"] is not None and allowed_projects is not None
                        and row["project_id"] not in allowed_projects):
         raise ValueError("not_found")
-    return _hydrate(db, [row], actor=actor, today=site_today(), include_comments=True)[0]
+    return _hydrate(
+        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
 
 
 def listing(
@@ -631,7 +654,7 @@ def listing(
     records.require_actor(db, actor)
     today = today or site_today()
     limit = max(1, min(int(limit or 60), 100))
-    if view not in ("mine", "created", "unassigned", "overdue", "all"):
+    if view not in ("mine", "created", "unassigned", "overdue", "due_today", "all"):
         raise ValueError("bad_request")
     if status not in ("active", "open", "in_progress", "done", "cancelled", "all"):
         raise ValueError("bad_request")
@@ -655,6 +678,9 @@ def listing(
         clauses.append("t.assignee_staff_id IS NULL")
     elif view == "overdue":
         clauses.append("t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND t.due_date<?")
+        args.append(today)
+    elif view == "due_today":
+        clauses.append("t.status IN ('open', 'in_progress') AND t.due_date=?")
         args.append(today)
 
     if patient_id is not None:
@@ -716,5 +742,6 @@ def listing(
     return {
         "today": today,
         "counts": counts,
-        "items": _hydrate(db, rows, actor=actor, today=today, include_comments=True),
+        "items": _hydrate(
+            db, rows, actor=actor, today=today, include_comments=True, allowed_projects=allowed_projects),
     }

@@ -60,26 +60,38 @@ def _clean_mentions(db, raw, bad):
 
 
 def _can_see_message(db, row, actor, allowed_projects=None):
+    if "archived_at" in row.keys() and row["archived_at"] is not None:
+        return False
     if row["project_id"] is not None and allowed_projects is not None and row["project_id"] not in allowed_projects:
         return False
-    if row["channel"] != "direct":
-        return True
-    if row["author_staff_id"] == actor:
-        return True
-    target_id = row["parent_id"] or row["message_id"]
+    parent_row = None
     if row["parent_id"] is not None:
         parent_row = db.execute(
-            "SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (row["parent_id"],),
+            "SELECT author_staff_id, archived_at, project_id FROM tenant_messages WHERE message_id=?",
+            (row["parent_id"],),
         ).fetchone()
+        if parent_row is None or parent_row["archived_at"] is not None:
+            return False
+        if (parent_row["project_id"] is not None and allowed_projects is not None
+                and parent_row["project_id"] not in allowed_projects):
+            return False
+    if row["channel"] != "direct":
+        return True
+    if row["parent_id"] is None:
+        if row["author_staff_id"] == actor:
+            return True
+        target_id = row["message_id"]
+    else:
         if parent_row is not None and parent_row["author_staff_id"] == actor:
             return True
+        target_id = row["parent_id"]
     return db.execute(
-        "SELECT 1 FROM tenant_message_mentions WHERE message_id IN (?, ?) AND staff_id=?",
-        (row["message_id"], target_id, actor),
+        "SELECT 1 FROM tenant_message_mentions WHERE message_id=? AND staff_id=?",
+        (target_id, actor),
     ).fetchone() is not None
 
 
-def _hydrate(db, rows, *, actor, include_replies=False):
+def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
     if not rows:
         return []
     msg_ids = [r["message_id"] for r in rows]
@@ -114,13 +126,14 @@ def _hydrate(db, rows, *, actor, include_replies=False):
         raw_reactions.setdefault(row["message_id"], {}).setdefault(row["reaction"], []).append(
             (row["staff_id"], row["name"]))
 
-    # Tasks linked from these messages
+    # Tasks linked from these messages (filtered by project scope)
     linked_tasks_map = {}
+    t_scope_sql, t_scope_args = notifications.project_scope_sql("t.project_id", allowed_projects)
     for row in db.execute(
         f"SELECT t.task_id, t.source_message_id, t.title, t.status, a.name AS assignee_name "
         f"FROM tenant_tasks t LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
-        f"WHERE t.source_message_id IN ({marks}) ORDER BY t.task_id ASC",
-        tuple(msg_ids),
+        f"WHERE t.source_message_id IN ({marks}) AND {t_scope_sql} ORDER BY t.task_id ASC",
+        (*msg_ids, *t_scope_args),
     ):
         linked_tasks_map.setdefault(row["source_message_id"], []).append({
             "task_id": row["task_id"],
@@ -155,7 +168,8 @@ def _hydrate(db, rows, *, actor, include_replies=False):
             f"ORDER BY m.created_at ASC, m.message_id ASC",
             tuple(msg_ids),
         ).fetchall()
-        hydrated_replies = _hydrate(db, reply_rows, actor=actor, include_replies=False)
+        hydrated_replies = _hydrate(
+            db, reply_rows, actor=actor, include_replies=False, allowed_projects=allowed_projects)
         for rep in hydrated_replies:
             replies_map.setdefault(rep["parent_id"], []).append(rep)
 
@@ -261,6 +275,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
 
     body = records.text_field(values, bad, "body", 2000, required=True)
     explicit_mentions = _clean_mentions(db, values.get("mentions"), bad)
+    explicit_set = set(explicit_mentions)
     now = time.time()
     parsed_mentions = notifications.resolve_text_mentions(db, body, now=now) if body else []
     mentions = list(dict.fromkeys([*explicit_mentions, *parsed_mentions]))
@@ -271,6 +286,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (parent_id,))
         }
         mentions = [sid for sid in mentions if sid in allowed_participants]
+        explicit_set &= allowed_participants
 
     if parent is None and channel == "direct":
         other_mentions = [sid for sid in mentions if sid != actor]
@@ -290,8 +306,8 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     message_id = cursor.lastrowid
     for sid in mentions:
         db.execute(
-            "INSERT OR IGNORE INTO tenant_message_mentions(message_id, staff_id) VALUES(?,?)",
-            (message_id, sid),
+            "INSERT OR IGNORE INTO tenant_message_mentions(message_id, staff_id, explicit) VALUES(?,?,?)",
+            (message_id, sid, 1 if sid in explicit_set else 0),
         )
     if parent_id is not None:
         db.execute("UPDATE tenant_messages SET updated_at=? WHERE message_id=?", (now, parent_id))
@@ -323,9 +339,16 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         thread_authors = [r["author_staff_id"] for r in db.execute(
             "SELECT DISTINCT author_staff_id FROM tenant_messages WHERE parent_id=? AND archived_at IS NULL",
             (parent_id,))]
-        direct_targets = [sid for sid in mentions if sid != actor]
-        thread_targets = [sid for sid in [parent["author_staff_id"], *parent_mentions, *thread_authors]
-                          if sid != actor and sid not in direct_targets]
+        allowed_direct = {parent["author_staff_id"], *parent_mentions} if channel == "direct" else None
+        direct_targets = [
+            sid for sid in mentions
+            if sid != actor and (allowed_direct is None or sid in allowed_direct)
+        ]
+        thread_targets = [
+            sid for sid in dict.fromkeys([parent["author_staff_id"], *parent_mentions, *thread_authors])
+            if sid != actor and sid not in direct_targets
+            and (allowed_direct is None or sid in allowed_direct)
+        ]
         if direct_targets:
             notifications.emit_tx(
                 db,
@@ -406,7 +429,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
         "LEFT JOIN patients p ON p.patient_id=m.patient_id WHERE m.message_id=?",
         (message_id,),
     ).fetchone()
-    return _hydrate(db, [row], actor=actor, include_replies=False)[0]
+    return _hydrate(db, [row], actor=actor, include_replies=False, allowed_projects=allowed_projects)[0]
 
 
 def create(db, values, *, actor, allowed_projects=None):
@@ -458,38 +481,49 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
 
     now = time.time()
     next_version = version + 1
-    db.execute(
-        "UPDATE tenant_messages SET title=?, body=?, priority=?, needs_resolution=?, "
-        "edited_at=?, version=?, updated_at=? WHERE message_id=?",
-        (title, body, priority, int(needs_resolution), now, next_version, now, message_id),
-    )
-    audit(db, actor, "tenant_message.update", message_id,
-          {"title": before["title"], "body": before["body"], "priority": before["priority"]},
-          {"title": title, "body": body, "priority": priority})
-
-    existing_mentions = {r["staff_id"] for r in db.execute(
-        "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (message_id,))}
-    old_parsed = set(notifications.resolve_text_mentions(db, before["body"], now=before["updated_at"] or before["created_at"]))
+    existing_rows = {
+        r["staff_id"]: bool(r["explicit"])
+        for r in db.execute(
+            "SELECT staff_id, explicit FROM tenant_message_mentions WHERE message_id=?", (message_id,))
+    }
+    existing_mentions = set(existing_rows)
+    explicit_kept = {sid for sid, is_exp in existing_rows.items() if is_exp}
     new_parsed_list = notifications.resolve_text_mentions(db, body, now=now)
-    new_parsed = set(new_parsed_list)
     if before["parent_id"] is not None and before["channel"] == "direct":
-        parent_row = db.execute("SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (before["parent_id"],)).fetchone()
+        parent_row = db.execute(
+            "SELECT author_staff_id FROM tenant_messages WHERE message_id=?", (before["parent_id"],)).fetchone()
         allowed_participants = ({parent_row["author_staff_id"]} if parent_row else set()) | {
             r["staff_id"] for r in db.execute(
                 "SELECT staff_id FROM tenant_message_mentions WHERE message_id=?", (before["parent_id"],))
         }
         new_parsed_list = [sid for sid in new_parsed_list if sid in allowed_participants]
-        new_parsed = set(new_parsed_list)
+    new_parsed = set(new_parsed_list)
 
-    removed_mentions = (old_parsed - new_parsed) & existing_mentions if before["channel"] == "direct" else set()
-    if removed_mentions and before["parent_id"] is None:
-        remaining = (existing_mentions - removed_mentions) | new_parsed
-        if not [sid for sid in remaining if sid != actor]:
+    removed_mentions = set()
+    if before["channel"] == "direct" and before["parent_id"] is None:
+        desired = explicit_kept | new_parsed
+        if not [sid for sid in desired if sid != actor]:
             raise records.InvalidFields(["mentions"])
+        removed_mentions = existing_mentions - desired
+
+    db.execute(
+        "UPDATE tenant_messages SET title=?, body=?, priority=?, needs_resolution=?, "
+        "edited_at=?, version=?, updated_at=? WHERE message_id=?",
+        (title, body, priority, int(needs_resolution), now, next_version, now, message_id),
+    )
+    audit(
+        db, actor, "tenant_message.update", message_id,
+        {"priority": before["priority"], "needs_resolution": bool(before["needs_resolution"]), "version": version},
+        {"priority": priority, "needs_resolution": bool(needs_resolution), "version": next_version,
+         "title_changed": title != before["title"], "body_changed": body != before["body"]},
+    )
+
+    if removed_mentions:
         for sid in removed_mentions:
             db.execute(
-                "DELETE FROM tenant_message_mentions WHERE message_id=? AND staff_id=?",
-                (message_id, sid),
+                "DELETE FROM tenant_message_mentions WHERE staff_id=? AND message_id IN ("
+                "SELECT message_id FROM tenant_messages WHERE message_id=? OR parent_id=?)",
+                (sid, message_id, message_id),
             )
             db.execute(
                 "UPDATE staff_notifications SET dismissed_at=COALESCE(dismissed_at, ?) "
@@ -499,7 +533,7 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
 
     newly_parsed = [sid for sid in new_parsed_list if sid not in (existing_mentions - removed_mentions)]
     for sid in newly_parsed:
-        db.execute("INSERT OR IGNORE INTO tenant_message_mentions(message_id, staff_id) VALUES(?,?)",
+        db.execute("INSERT OR IGNORE INTO tenant_message_mentions(message_id, staff_id, explicit) VALUES(?,?,0)",
                    (message_id, sid))
     notify_new = [sid for sid in newly_parsed if sid != actor]
     if notify_new:
@@ -527,7 +561,8 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
         "LEFT JOIN patients p ON p.patient_id=m.patient_id WHERE m.message_id=?",
         (message_id,),
     ).fetchone()
-    return _hydrate(db, [row], actor=actor, include_replies=before["parent_id"] is None)[0]
+    return _hydrate(
+        db, [row], actor=actor, include_replies=before["parent_id"] is None, allowed_projects=allowed_projects)[0]
 
 
 def update(db, message_id, values, *, actor, allowed_projects=None):
@@ -576,7 +611,7 @@ def react_tx(db, message_id, reaction, *, actor, allowed_projects=None):
         "LEFT JOIN patients p ON p.patient_id=m.patient_id WHERE m.message_id=?",
         (message_id,),
     ).fetchone()
-    hydrated = _hydrate(db, [fresh], actor=actor, include_replies=False)[0]
+    hydrated = _hydrate(db, [fresh], actor=actor, include_replies=False, allowed_projects=allowed_projects)[0]
     return {"message_id": message_id, "reaction": reaction, "added": added, "reactions": hydrated["reactions"]}
 
 
@@ -739,7 +774,7 @@ def detail(db, message_id, *, actor, allowed_projects=None):
         raise ValueError("not_found")
     if row["parent_id"] is not None:
         return detail(db, row["parent_id"], actor=actor, allowed_projects=allowed_projects)
-    return _hydrate(db, [row], actor=actor, include_replies=True)[0]
+    return _hydrate(db, [row], actor=actor, include_replies=True, allowed_projects=allowed_projects)[0]
 
 
 def listing(
@@ -806,17 +841,42 @@ def listing(
         clauses.append("(m.title LIKE ? OR m.body LIKE ? OR COALESCE(p.name, '') LIKE ?)")
         args.extend([like, like, like])
     if before is not None:
-        bid = int(before)
-        anchor = db.execute(
-            "SELECT message_id, pinned, (needs_resolution=1 AND resolved_at IS NULL) AS unres, updated_at "
-            "FROM tenant_messages WHERE message_id=?",
-            (bid,),
-        ).fetchone()
-        if anchor is not None:
-            ap = int(bool(anchor["pinned"]))
-            au = int(bool(anchor["unres"]))
-            at = float(anchor["updated_at"])
-            am = int(anchor["message_id"])
+        cursor_tuple = None
+        if isinstance(before, str) and ":" in before:
+            parts = before.split(":")
+            if len(parts) != 4:
+                raise ValueError("bad_request")
+            try:
+                ap, au, at, am = int(parts[0]), int(parts[1]), float(parts[2]), int(parts[3])
+            except ValueError as exc:
+                raise ValueError("bad_request") from exc
+            if ap not in (0, 1) or au not in (0, 1) or am <= 0:
+                raise ValueError("bad_request")
+            cursor_tuple = (ap, au, at, am)
+        else:
+            try:
+                bid = int(before)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("bad_request") from exc
+            if type(before) is bool or bid <= 0:
+                raise ValueError("bad_request")
+            anchor = db.execute(
+                "SELECT message_id, pinned, (needs_resolution=1 AND resolved_at IS NULL) AS unres, updated_at "
+                "FROM tenant_messages WHERE message_id=?",
+                (bid,),
+            ).fetchone()
+            if anchor is not None:
+                cursor_tuple = (
+                    int(bool(anchor["pinned"])),
+                    int(bool(anchor["unres"])),
+                    float(anchor["updated_at"]),
+                    int(anchor["message_id"]),
+                )
+            else:
+                clauses.append("m.message_id<?")
+                args.append(bid)
+        if cursor_tuple is not None:
+            ap, au, at, am = cursor_tuple
             unres_expr = "(m.needs_resolution=1 AND m.resolved_at IS NULL)"
             clauses.append(
                 f"(m.pinned < ? "
@@ -825,9 +885,6 @@ def listing(
                 f"OR (m.pinned = ? AND {unres_expr} = ? AND m.updated_at = ? AND m.message_id < ?))"
             )
             args.extend([ap, ap, au, ap, au, at, ap, au, at, am])
-        else:
-            clauses.append("m.message_id<?")
-            args.append(bid)
     where = " AND ".join(clauses)
     rows = db.execute(
         f"SELECT m.*, s.name AS author_name, p.name AS patient_name "
@@ -840,11 +897,19 @@ def listing(
         (*args, limit + 1),
     ).fetchall()
     has_more = len(rows) > limit
-    items = _hydrate(db, rows[:limit], actor=actor, include_replies=True)
+    items = _hydrate(db, rows[:limit], actor=actor, include_replies=True, allowed_projects=allowed_projects)
     active_staff = len(notifications.active_staff_ids(db))
+    next_cursor = None
+    if has_more and items:
+        last = items[-1]
+        next_cursor = (
+            f"{int(bool(last['pinned']))}:"
+            f"{int(bool(last['needs_resolution'] and not last['resolved']))}:"
+            f"{repr(float(last['updated_at']))}:{int(last['message_id'])}"
+        )
     return {
         "items": items,
-        "next_before": items[-1]["message_id"] if has_more and items else None,
+        "next_before": next_cursor,
         "active_staff_count": active_staff,
         "reaction_catalog": [{"kind": k, "label": REACTION_LABELS[k]} for k in REACTIONS],
     }

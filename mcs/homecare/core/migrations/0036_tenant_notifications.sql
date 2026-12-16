@@ -36,6 +36,7 @@ CREATE INDEX tenant_messages_parent ON tenant_messages(parent_id, created_at ASC
 CREATE TABLE tenant_message_mentions (
   message_id INTEGER NOT NULL REFERENCES tenant_messages(message_id),
   staff_id INTEGER NOT NULL REFERENCES staff(staff_id),
+  explicit INTEGER NOT NULL DEFAULT 0 CHECK (explicit IN (0, 1)),
   PRIMARY KEY (message_id, staff_id)
 );
 CREATE INDEX tenant_message_mentions_staff ON tenant_message_mentions(staff_id, message_id);

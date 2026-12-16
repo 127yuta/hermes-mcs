@@ -198,6 +198,10 @@ function bindCtrlEnterSubmit(textarea, form) {
     if (event.isComposing || event.defaultPrevented) return;
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
+      const busy = [...(form.querySelectorAll?.("button") || [])].some(
+        b => b.getAttribute?.("aria-busy") === "true" || b.classList?.contains?.("is-loading"),
+      );
+      if (busy) return;
       if (typeof form.requestSubmit === "function") form.requestSubmit();
       else form.dispatchEvent(new Event("submit", {cancelable: true}));
     }
@@ -252,8 +256,13 @@ function attachMentionAutocomplete(textarea) {
 
   const applyChoice = idx => {
     const picked = items[idx];
-    if (!picked || matchStart < 0) return;
+    if (!picked || matchStart < 0) return false;
     const val = textarea.value || "";
+    const curPos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
+    if (curPos !== matchEnd) {
+      closePopup();
+      return false;
+    }
     const after = val.slice(matchEnd);
     const spacer = after.startsWith(" ") ? "" : " ";
     const nextVal = val.slice(0, matchStart) + picked.token + spacer + after;
@@ -263,6 +272,7 @@ function attachMentionAutocomplete(textarea) {
     textarea.focus();
     try {textarea.setSelectionRange(caret, caret);} catch {}
     textarea.dispatchEvent?.(new Event("input", {bubbles: true}));
+    return true;
   };
 
   const renderPopup = () => {
@@ -317,6 +327,8 @@ function attachMentionAutocomplete(textarea) {
     inspectCaret();
   });
   textarea.addEventListener("compositionend", inspectCaret);
+  textarea.addEventListener("click", inspectCaret);
+  textarea.addEventListener("select", inspectCaret);
   textarea.addEventListener("keydown", event => {
     if (popup.hidden || !items.length || event.isComposing) return;
     if (event.key === "ArrowDown") {
@@ -328,6 +340,12 @@ function attachMentionAutocomplete(textarea) {
       activeIndex = (activeIndex - 1 + items.length) % items.length;
       renderPopup();
     } else if ((event.key === "Enter" && !event.metaKey && !event.ctrlKey) || event.key === "Tab") {
+      const val = textarea.value || "";
+      const curPos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
+      if (curPos !== matchEnd) {
+        closePopup();
+        return;
+      }
       event.preventDefault();
       applyChoice(activeIndex);
     } else if (event.key === "Escape") {
@@ -369,20 +387,25 @@ function mentionQuickBar(textarea) {
   return bar;
 }
 
+function eveningSnoozeUtcSec() {
+  const jstNow = new Date(Date.now() + 9 * 3600e3);
+  const target = new Date(jstNow);
+  target.setUTCHours(17, 0, 0, 0);
+  return (target.getTime() - 9 * 3600e3) / 1000;
+}
+
 function computeSnoozeTarget(choice) {
   const nowSec = Date.now() / 1000;
   if (choice === "30m") return {minutes: 30};
   if (choice === "1h") return {minutes: 60};
+  if (choice === "2h") return {minutes: 120};
   if (choice === "3h") return {minutes: 180};
-  // Compute JST wall-clock target for "evening" (today 17:00 JST, or +2h if past) and "tomorrow_morning" (tomorrow 09:00 JST)
-  const jstNow = new Date(Date.now() + 9 * 3600e3);
   if (choice === "evening") {
-    const target = new Date(jstNow);
-    target.setUTCHours(17, 0, 0, 0);
-    const utcSec = (target.getTime() - 9 * 3600e3) / 1000;
+    const utcSec = eveningSnoozeUtcSec();
     return utcSec > nowSec + 600 ? {until_ts: utcSec} : {minutes: 120};
   }
   if (choice === "morning") {
+    const jstNow = new Date(Date.now() + 9 * 3600e3);
     const target = new Date(jstNow);
     target.setUTCDate(target.getUTCDate() + 1);
     target.setUTCHours(9, 0, 0, 0);
@@ -497,6 +520,14 @@ function isDataSaverActive() {
   return Boolean(conn?.saveData || conn?.effectiveType === "2g" || conn?.effectiveType === "slow-2g");
 }
 
+function isRemoteOffline() {
+  return Boolean(hc.resident && globalThis.navigator?.onLine === false);
+}
+
+function canDeliverBackgroundOsAlert() {
+  return Boolean(notifState.browserNotify && globalThis.Notification && Notification.permission === "granted");
+}
+
 function clearNotifPollTimer() {
   if (notifState.timer != null && globalThis.clearTimeout) {
     clearTimeout(notifState.timer);
@@ -510,8 +541,8 @@ function computeNotifPollDelayMs() {
   }
   const saveData = isDataSaverActive();
   if (document.hidden) {
-    // Pause completely when hidden and OS notifications are off; poll gently when OS alerts are enabled.
-    if (!notifState.browserNotify) return null;
+    // Pause completely when hidden unless this browser can actually emit OS notifications.
+    if (!canDeliverBackgroundOsAlert()) return null;
     return saveData ? Math.round(NOTIF_BG_OS_MS * 1.5) : NOTIF_BG_OS_MS;
   }
   const idleMs = Math.max(0, Date.now() - notifState.lastActivityAt);
@@ -524,7 +555,7 @@ function computeNotifPollDelayMs() {
 function scheduleNextNotifPoll() {
   clearNotifPollTimer();
   if (!notifEnabled() || !globalThis.setTimeout) return;
-  if (globalThis.navigator?.onLine === false) return;
+  if (isRemoteOffline()) return;
   const delay = computeNotifPollDelayMs();
   if (delay == null) return;
   notifState.timer = setTimeout(() => {
@@ -552,10 +583,10 @@ function bindActivityWatchers() {
   globalThis.addEventListener?.("online", () => {
     if (!notifEnabled()) return;
     notifState.consecutiveErrors = 0;
-    if (!document.hidden || notifState.browserNotify) pollNotifications({force: true});
+    if (!document.hidden || canDeliverBackgroundOsAlert()) pollNotifications({force: true});
   });
   globalThis.addEventListener?.("offline", () => {
-    clearNotifPollTimer();
+    if (hc.resident) clearNotifPollTimer();
   });
 }
 
@@ -577,16 +608,17 @@ function applyPollSummary(actor, data) {
 
 async function pollNotifications({force = false} = {}) {
   if (!notifEnabled()) return;
-  if (globalThis.navigator?.onLine === false) {
+  if (isRemoteOffline()) {
+    clearNotifPollTimer();
+    return;
+  }
+  // Never consume server-side due snoozes from a hidden tab that cannot emit OS alerts.
+  if (document.hidden && !canDeliverBackgroundOsAlert() && !(force && !notifState.initialized)) {
     clearNotifPollTimer();
     return;
   }
   if (notifState.busy) {
     if (force) notifState.queuedForce = true;
-    return;
-  }
-  if (!force && document.hidden && !notifState.browserNotify) {
-    clearNotifPollTimer();
     return;
   }
   // Skip redundant radio wake-up when a sibling tab synced the same actor just seconds ago.
@@ -652,6 +684,9 @@ async function pollNotifications({force = false} = {}) {
         if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
       }
     }
+    if (data.has_more_new && (!document.hidden || canDeliverBackgroundOsAlert())) {
+      notifState.queuedForce = true;
+    }
   } catch {
     // Exponential backoff prevents battery drain and retry storms while keeping last known badge.
     notifState.consecutiveErrors = Math.min(notifState.consecutiveErrors + 1, 6);
@@ -693,6 +728,7 @@ function startNotificationCenter() {
     return;
   }
   if (notifState.actor !== hc.actor) {
+    const hadPreviousActor = notifState.actor !== null;
     notifState.actor = hc.actor;
     notifState.initialized = false;
     notifState.latestId = 0;
@@ -704,6 +740,8 @@ function startNotificationCenter() {
     notifState.snoozedTotal = 0;
     notifState.bookmarkedTotal = 0;
     notifState.byCategory = {};
+    notifState.drawerRequest++;
+    if (hadPreviousActor && notifState.open) closeNotifDrawer(false);
   }
   updateBellBadge();
   pollNotifications({force: true});
@@ -819,7 +857,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
         notifState.pollEtag = "";
         broadcastNotifSync();
         await pollNotifications({force: true});
-        if (onRemovedFromFilter) animateRemoveNode(card, onRemovedFromFilter);
+        if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
         else onChanged?.();
       } catch (err) {
         status.textContent = err.message || "更新できませんでした";
@@ -868,7 +906,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
       setButtonBusy(readBtn, true);
       try {
         await markNotificationRead(item.notification_id);
-        if (onRemovedFromFilter) animateRemoveNode(card, onRemovedFromFilter);
+        if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
         else onChanged?.();
       } catch {
         setButtonBusy(readBtn, false);
@@ -888,7 +926,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
           notifState.pollEtag = "";
           broadcastNotifSync();
           await pollNotifications({force: true});
-          if (onRemovedFromFilter) animateRemoveNode(card, onRemovedFromFilter);
+          if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
           else onChanged?.();
         } catch {
           setButtonBusy(unsnoozeBtn, false);
@@ -897,14 +935,16 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
     });
     actions.append(unsnoozeBtn);
   } else {
-    const snoozeSelect = el("select", null, "notif-snooze-select",
+    const canSnoozeEvening = eveningSnoozeUtcSec() > Date.now() / 1000 + 600;
+    const snoozeOpts = [
       new Option("後で再通知…", ""),
       new Option("30分後", "30m"),
       new Option("1時間後", "1h"),
+      canSnoozeEvening ? new Option("今日の夕方（17:00）", "evening") : new Option("2時間後", "2h"),
       new Option("3時間後", "3h"),
-      new Option("今日の夕方（17:00）", "evening"),
       new Option("明日の朝（09:00）", "morning"),
-    );
+    ];
+    const snoozeSelect = el("select", null, "notif-snooze-select", ...snoozeOpts);
     snoozeSelect.setAttribute("aria-label", "この通知を後で再通知する");
     snoozeSelect.onchange = async () => {
       if (!snoozeSelect.value) return;
@@ -916,7 +956,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
         notifState.pollEtag = "";
         broadcastNotifSync();
         await pollNotifications({force: true});
-        if (onRemovedFromFilter) animateRemoveNode(card, onRemovedFromFilter);
+        if (onRemovedFromFilter) animateRemoveNode(card, () => onRemovedFromFilter(item));
         else onChanged?.();
       } catch (err) {
         status.textContent = err.message || "設定できませんでした";
@@ -988,7 +1028,9 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
     ["browser_notify", "ブラウザのOS通知を使う（患者名や本文は出さず固定件名のみ）"],
   ];
 
-  api("hc/notification-prefs", {actor: hc.actor}).then(pref => {
+  const formActor = hc.actor;
+  api("hc/notification-prefs", {actor: formActor}).then(pref => {
+    if (hc.actor !== formActor || !box.isConnected) return;
     skel.remove();
     status.textContent = pref.on_duty ? "現在あなたは当番時間帯に入っています。" : "";
     const checks = {};
@@ -1024,16 +1066,19 @@ function buildNotificationPrefsForm({onSaved = null} = {}) {
 
     form.onsubmit = async event => {
       event.preventDefault();
+      if (save.disabled || hc.actor !== formActor) return;
       setButtonBusy(save, true, "保存中…");
       status.textContent = "保存しています…";
       try {
         if (checks.browser_notify.checked && globalThis.Notification && Notification.permission === "default") {
           const granted = await Notification.requestPermission();
+          if (hc.actor !== formActor) return;
           if (granted !== "granted") {
             checks.browser_notify.checked = false;
             permNote.textContent = "ブラウザの通知が許可されなかったため、OS通知はオフのまま保存しました。";
           }
         }
+        if (hc.actor !== formActor) return;
         const values = {quiet_start: quietStart.value, quiet_end: quietEnd.value};
         for (const [key] of toggles) values[key] = checks[key].checked;
         await hcPost("notification-prefs.update", {values}, {quiet: true});
@@ -1082,7 +1127,7 @@ function syncDrawerHeaderChips() {
   }
 }
 
-async function loadNotifDrawer({append = false} = {}) {
+async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
   const drawer = $("notif-drawer");
   if (!drawer || !notifState.open || !notifEnabled()) return;
   const list = drawer.querySelector(".notif-drawer-list");
@@ -1120,14 +1165,18 @@ async function loadNotifDrawer({append = false} = {}) {
     notifState.unreadUrgent = Number(data.unread_urgent || 0);
     notifState.snoozedTotal = Number(data.snoozed_total || 0);
     notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-    notifState.latestId = Number(data.latest_id || 0);
+    notifState.latestId = Math.max(notifState.latestId, Number(data.latest_id || 0));
+    notifState.pollEtag = "";
     updateBellBadge();
     syncDrawerHeaderChips();
     if (!notifState.items.length) {
       list.replaceChildren(el("p", emptyDrawerMessage(), "empty"));
       return;
     }
-    const checkEmptyAfterRemove = () => {
+    const handleRemovedFromFilter = removedItem => {
+      if (removedItem?.notification_id != null) {
+        notifState.items = notifState.items.filter(i => i.notification_id !== removedItem.notification_id);
+      }
       syncDrawerHeaderChips();
       if (!list.querySelectorAll(".notif-item").length) {
         list.replaceChildren(el("p", emptyDrawerMessage(), "empty"));
@@ -1136,8 +1185,12 @@ async function loadNotifDrawer({append = false} = {}) {
     const leavesFilter = notifState.drawerFilter === "unread" || notifState.drawerFilter === "snoozed";
     const cards = notifState.items.map(item => buildNotificationCard(item, {
       compact: true,
-      onRemovedFromFilter: leavesFilter ? checkEmptyAfterRemove : null,
+      onRemovedFromFilter: leavesFilter ? handleRemovedFromFilter : null,
       onChanged: info => {
+        if (info?.removed) {
+          handleRemovedFromFilter(item);
+          return;
+        }
         if (info?.inPlaceBookmark) {
           if (notifState.drawerFilter === "bookmarked" && !info.item.bookmarked) loadNotifDrawer();
           else syncDrawerHeaderChips();
@@ -1147,19 +1200,24 @@ async function loadNotifDrawer({append = false} = {}) {
       },
     }));
     if (notifState.nextBefore) {
-      const moreBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
+      const nextBtn = el("button", null, "load-more", el("span", "過去の通知をさらに表示"), {
         type: "button",
         onclick: () => {
-          setButtonBusy(moreBtn, true, "読み込み中…");
-          loadNotifDrawer({append: true});
+          setButtonBusy(nextBtn, true, "読み込み中…");
+          loadNotifDrawer({append: true, moreBtn: nextBtn});
         },
       });
-      cards.push(moreBtn);
+      cards.push(nextBtn);
     }
     list.replaceChildren(...cards);
   } catch {
     progressBar?.remove();
-    if (!append) list.replaceChildren(el("p", "通知を読み込めませんでした。", "read-problem"));
+    if (append) {
+      setButtonBusy(moreBtn, false);
+      if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
+    } else {
+      list.replaceChildren(el("p", "通知を読み込めませんでした。", "read-problem"));
+    }
   }
 }
 
@@ -1218,10 +1276,17 @@ function renderNotifDrawer() {
     type: "button",
     disabled: notifState.unreadTotal <= 0,
     onclick: async () => {
+      if (readAllBtn.disabled) return;
       setButtonBusy(readAllBtn, true);
-      await markAllNotificationsRead(notifState.category);
-      setButtonBusy(readAllBtn, false);
-      loadNotifDrawer();
+      try {
+        await markAllNotificationsRead(notifState.category);
+        loadNotifDrawer();
+      } catch (err) {
+        if (typeof showNotice === "function") showNotice(err?.message || "既読にできませんでした。", "warn");
+      } finally {
+        setButtonBusy(readAllBtn, false);
+        syncDrawerHeaderChips();
+      }
     },
   });
   readAllBtn.dataset.action = "read-all";
@@ -1368,6 +1433,7 @@ function openQuickMessageDialog(preset = {}) {
   bindCtrlEnterSubmit(bodyInput, form);
   form.onsubmit = async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     const mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
     const hasTextMention = /[@＠]\S+/.test(bodyInput.value);
     if (channel.value === "direct" && !mentions.length && !hasTextMention) {
@@ -1477,6 +1543,7 @@ function openQuickTaskDialog(preset = {}) {
   bindCtrlEnterSubmit(checklistInput, form);
   form.onsubmit = async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     setButtonBusy(submit, true, "作成中…");
     errorNote.textContent = "";
     try {
