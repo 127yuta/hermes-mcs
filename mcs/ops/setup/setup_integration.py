@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import lifecycle_io
+from cli_args import print_guidance
 from lifecycle_io import KEYCHAIN_SERVICE
 import mcs_runtime
 import mcs_util
@@ -337,6 +338,13 @@ def _plugin_profile(args, transport):
         "空欄で既定の設定を使います: ").strip() or "default"
 
 
+def _hermes_unavailable() -> None:
+    print_guidance(
+        "\nHermesコマンドが見つかりません。通知の連携設定は完了していません。\n"
+        "Hermesの導入先と使用するプロファイルを確認し、mcs setup check で設定を確認してください。\n"
+        "トークンなどの秘密値はコマンドに含めないでください。")
+
+
 def _apply_plugin_integration(cfg: dict, args) -> bool:
     """Wire the mcs-discord-commands plugin into hermes through the
     public `hermes config` CLI — writes the serving profile's
@@ -364,9 +372,7 @@ def _apply_plugin_integration(cfg: dict, args) -> bool:
     transport = ntf["interactive"]
     exe = mcs_util.hermes_exe(cfg)
     if not runtime_inspection.executable_available(exe):
-        print("\nHermesコマンドが見つかりません。連携設定は後で "
-              "`hermes config set "
-              f"{PLUGIN_SETTINGS}.<key> <値>` で行ってください")
+        _hermes_unavailable()
         return False
     nd = ntf.get(transport) if isinstance(ntf.get(transport), dict) else {}
     label = {"discord": "Discord", "slack": "Slack"}[transport]
@@ -456,8 +462,7 @@ def _apply_slack_text_bootstrap(cfg: dict, args, binding: dict) -> bool:
     import hermes_credential_setup
     exe = mcs_util.hermes_exe(cfg)
     if not runtime_inspection.executable_available(exe):
-        print("\nHermesコマンドが見つかりません。連携設定は後で "
-              f"`hermes config set {PLUGIN_SETTINGS}.<key> <値>` で行ってください")
+        _hermes_unavailable()
         return False
     profile = binding['profile']
     data = os.path.join(HOME, "data")
@@ -500,9 +505,13 @@ def _init_apply_set_overrides(cfg: dict, set_args) -> int | None:
     selection = (setup_wizard.get_key(cfg, "semantic.fact_source"),
                  setup_wizard.get_key(cfg, "semantic.fact_source_gate"))
     if selection[0] == "canonical" and selection != fact_selection:
-        print("--setでは検証済み解析結果の採用（semantic.fact_source=canonical）と承認情報を変更できません。"
-              "専用の`mcs_setup.py fact-source canonical "
-              "--gate-evidence <report>`を使ってください。設定は保存していません")
+        print_guidance(
+            "--setでは検証済み解析結果の採用（semantic.fact_source=canonical）と承認情報を変更できません。"
+            "設定は保存していません。\n"
+            "mcs setup fact-source --help で必要な証拠を確認してください。\n"
+            "mcs setup fact-source canonical --gate-evidence には評価結果のJSONを指定します。\n"
+            "検証に使ったデータと合格の根拠を人が確認した場合だけ、"
+            "--confirm-human と --reason reviewed_sealed_holdout を指定します。")
         return 1
     return None
 

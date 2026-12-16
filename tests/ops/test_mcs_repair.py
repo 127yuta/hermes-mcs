@@ -687,7 +687,39 @@ def test_invalid_cli_arguments_never_echo_private_input(capsys):
         repair.main(["record", "--stage", "SYNTHETIC_PRIVATE_INVALID"])
     # Then.
     assert error.value.code == 2
-    assert "SYNTHETIC_PRIVATE" not in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "SYNTHETIC_PRIVATE" not in message
+    assert "repair_arguments_invalid" in message and "--stage" in message
+    assert "mcs_repair.py record --help" in message.replace("\n", "").replace("    ", "")
+
+
+def test_repair_guidance_distinguishes_recorded_stages_and_actual_repair(monkeypatch, capsys, independent):
+    plan_file = independent["private"] / "approved-plan.json"
+    args = ["plan", "--snapshot", str(independent["snapshot"]), "--nonce", NONCE]
+    assert repair.main(args) == 0
+    plain = capsys.readouterr()
+    assert plain.err == ""
+    monkeypatch.setattr(repair.sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr(repair.sys.stdout, "isatty", lambda: True)
+    assert repair.main([*args, "--out", str(plan_file)]) == 0
+    guided = capsys.readouterr()
+    assert json.loads(guided.out) == json.loads(plain.out) == json.loads(plan_file.read_text())
+    assert "コピーして実行しない" in guided.err.replace("\n", "")
+    before = plan_file.read_bytes()
+    assert repair.main([*args, "--out", str(plan_file)]) == 1
+    rejected = capsys.readouterr()
+    assert "すでにファイル" in rejected.err and str(plan_file) not in rejected.err
+    assert json.loads(rejected.out)["error"] == "repair_input_or_evidence_refused"
+    assert plan_file.read_bytes() == before
+    import repair_cli
+    assert "未確認" in repair_cli.refusal_hint(ValueError("stage_prerequisites_unverified"))
+    assert "中断" in repair_cli.result_hint("record", {"status": "blocked"}, None)
+    assert "次の開始位置" in repair_cli.result_hint("attachments", {"partial": True, "checked": 1}, None)
+    assert "--after-id" in repair_cli.result_hint("attachments", {"partial": True, "checked": 1}, "saved")
+    for complete in (False, True):
+        text = repair_cli.result_hint("finalize", {"record_sequence_complete": complete}, None)
+        assert "修復の完了は判定していません" in text
+        assert ("pending_stages" in text) == (not complete)
 
 
 def test_repair_inputs_use_own_size_bound_not_command_queue_cap(
