@@ -1298,25 +1298,42 @@ if [ "$WITH_TAILSCALE" -eq 1 ]; then
     printf '    2. このMacでTailscaleにサインインし、固定URLと職員登録を確認します。\n       %s setup accounts\n' "$(shell_quote "$MCS_SHIM")"
     printf '    3. 固定URLを有効にしたら、次のコマンドでURLを表示してブックマークします。\n       %s setup remote --url\n' "$(shell_quote "$MCS_SHIM")"
 fi
-printf '    最後に、初期設定と動作を確認します（最長10分）。\n       %s setup postinstall\n' "$(shell_quote "$MCS_SHIM")"
+# Read the choices saved by init, not the pre-install snapshot. Never print a destination.
+_lineworks_mode=$("$MCS_PY" -I - "$REPO/mcs" "$MCS_ROOT/config.json" 2>/dev/null <<'PYLINEWORKS'
+import sys
+sys.path.insert(0, sys.argv[1])
+import _mcs_path
+from mcs_util import load_config_checked
+from setup_wizard import lineworks_setup_mode
+cfg = load_config_checked(sys.argv[2], wait=False)
+if cfg is None:
+    raise SystemExit(1)
+print(lineworks_setup_mode(cfg))
+PYLINEWORKS
+) || _lineworks_mode=unknown
+if [ "$_lineworks_mode" = cards ] || [ "$_lineworks_mode" = text ]; then
+    printf '\n    LINE WORKS の接続設定も必要です（詳しい説明: docs/guides/LINEWORKS.md）\n'
+    printf '    初めて接続する場合は init で認証情報を登録します。登録済みなら check から進めてください。\n'
+    for sub in init check; do
+        printf '       %s %s -m lineworks_adapter %s\n' "$INREPO" "$PYQ" "$sub"
+    done
+    if [ "$_lineworks_mode" = text ]; then
+        printf '    文字だけの通知では、LINE WORKS専用の常駐サービスは不要です。\n'
+    elif [ "$RUNTIME_MODE" = standalone ]; then
+        printf '    MCS が LINE WORKS の接続を起動します。専用サービスを別に起動しないでください。\n'
+    else
+        printf '    check が通ったら、次のコマンドで常駐サービスの設定ファイルを作ります。\n'
+        printf '       %s %s -m lineworks_adapter service\n' "$INREPO" "$PYQ"
+        printf '    登録と起動は docs/guides/LINEWORKS.md の手順5に沿って行ってください。\n'
+    fi
+elif [ "$_lineworks_mode" != off ]; then
+    printf '    通知設定を読み取れませんでした。先に %s setup check で設定を確認してください。\n' "$(shell_quote "$MCS_SHIM")"
+fi
+printf '\n    最後に、初期設定と動作を確認します（最長10分）。\n       %s setup postinstall\n' "$(shell_quote "$MCS_SHIM")"
 printf '    外部チャットへの通知を選んだ場合だけ、指定した通知先で受信を確認してください。\n'
 if [ "$RUNTIME_MODE" = standalone ]; then
     printf '\n動作状況の確認: %s %s -m mcs_standalone status\n' "$INREPO" "$PYQ"
     printf '詳しい説明: docs/guides/STANDALONE.md\n'
-fi
-# LINE WORKS needs its own connection steps.
-# Display-only hint: a plain text match keeps this read free of interpreter runs.
-if grep -Eqs '"interactive"[[:space:]]*:[[:space:]]*"lineworks"|"notify_target"[[:space:]]*:[[:space:]]*"lineworks:' "$MCS_ROOT/config.json"; then
-    printf '\nLINE WORKS の接続設定も必要です（詳しい説明: docs/guides/LINEWORKS.md）\n'
-    for sub in init check; do
-        printf '    %s %s -m lineworks_adapter %s\n' "$INREPO" "$PYQ" "$sub"
-    done
-    if [ "$RUNTIME_MODE" = standalone ]; then
-        printf 'MCS が LINE WORKS の接続を起動します。専用サービスを別に起動しないでください。\n'
-    else
-        printf 'LINE WORKS の接続設定と確認を終えたら、自動起動を登録します:\n'
-        printf '    %s %s -m lineworks_adapter service\n' "$INREPO" "$PYQ"
-    fi
 fi
 printf '\n困ったとき: %s doctor で残っている項目と対処を確認できます（手順書: docs/guides/EASY_SETUP.md）\n' "$(shell_quote "$MCS_SHIM")"
 exit "$SETUP_STATUS"

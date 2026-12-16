@@ -228,6 +228,28 @@ def test_reinstall_over_complete_settings_does_not_ask_for_initial_setup(tmp_pat
     assert ('まだ利用開始前の初期設定が必要' in result.stdout) is not configured
     assert '設定は変更していません' not in result.stdout
     assert ('LINE WORKS の接続設定も必要です' in result.stdout) is lineworks
+    if lineworks:
+        assert result.stdout.index("lineworks_adapter init") < result.stdout.index("lineworks_adapter check")
+        assert result.stdout.index("lineworks_adapter check") < result.stdout.index("setup postinstall")
+        assert "常駐サービスは不要" in result.stdout
+    assert "lineworks_adapter service" not in result.stdout
+
+
+@pytest.mark.parametrize(("mode", "settings", "hint"), [
+    ("hermes", {"notify_system_target": "lineworks:synthetic-room"}, "常駐サービスは不要"),
+    ("standalone", {"notify": {"interactive": "lineworks"}}, "専用サービスを別に起動しない"),
+])
+def test_lineworks_connection_check_precedes_postinstall_without_extra_service(tmp_path, mode, settings, hint):
+    home, _, stub, env = _world(tmp_path, configured=True)
+    cfg = {"runtime_mode": mode, "mcs_login_id": "synthetic-login", "notify_target": "off", **settings}
+    (home / ".mcs/config.json").write_text(json.dumps(cfg, indent=2))
+    result = _run(env, None, "--no-brew", "--no-llm", "--no-plugin", "--no-recovery")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.index("lineworks_adapter init") < result.stdout.index("lineworks_adapter check")
+    assert result.stdout.index("lineworks_adapter check") < result.stdout.index("setup postinstall")
+    assert hint in result.stdout and "lineworks_adapter service" not in result.stdout
+    assert "synthetic-room" not in result.stdout + result.stderr
+    assert not any("-m lineworks_adapter" in call for call in _calls(stub))
 
 
 @pytest.mark.parametrize('raw,expected_configured', [

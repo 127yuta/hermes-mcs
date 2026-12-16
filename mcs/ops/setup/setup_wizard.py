@@ -57,6 +57,13 @@ def _lineworks_on(cfg):
         for t in (cfg.get("notify_target"), cfg.get("notify_system_target"), _summary_target(cfg)))
 
 
+def lineworks_setup_mode(cfg):
+    """Return only the kind of LINE WORKS guidance needed after the wizard saves."""
+    if not _lineworks_on(cfg):
+        return "off"
+    return "cards" if get_key(cfg, "notify.interactive") == "lineworks" else "text"
+
+
 def _cards_on(cfg):
     return (cfg.get("notify") or {}).get("interactive") \
         in ("discord", "slack", "lineworks")
