@@ -80,14 +80,16 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
   if (max) input.max = max;
   return {input, node: reviewField(`${label}（必須）`, input)};
 }
-// Reserve two touch targets and their gap for the form. On short screens let
-// the title scroll off first, keeping the patient in view whenever it fits.
+// Reserve at least two touch targets and their gap. With large text, let the title scroll
+// before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
-  const subject = header.querySelector(".review-subject");
+  const subject = header.querySelector(".review-subject"), reason = content.querySelector("textarea");
   const fit = () => {
-    const space = details.clientHeight - 96;
-    const keep = header.offsetHeight <= space ? header.offsetHeight
-      : subject && subject.offsetHeight <= space ? subject.offsetHeight : 0;
+    const height = details.clientHeight;
+    const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
+    const required = Math.max(96, (reason?.offsetHeight || 0) + 14);
+    const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
+    if (reason) reason.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
     details.style.scrollPaddingBlockStart = `${keep + 4}px`;
     details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;

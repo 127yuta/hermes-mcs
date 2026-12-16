@@ -2141,7 +2141,7 @@ async function checkSignOutRecovery() {
         return {ok: true, status: 200, json: async () => data};
       };
       await signOut();
-      assert.deepEqual(visits, ["サインアウト", "sent", "ログイン状態を確認", "checked", "サインアウト"]);
+      assert.deepEqual(visits, ["サインアウト", "sent", "状態を確認", "checked", "サインアウト"]);
       assert.equal(button.disabled, false);
     }
     visits.length = 0; allow = 1;
@@ -3527,6 +3527,14 @@ function checkReviewViewport() {
     details.clientHeight = 500; update();
     assert.equal(header.style.top, "0px");
     assert.equal(details.tabIndex, -1);
+    const reason = new Element("textarea");
+    reason.offsetHeight = 158; reason.style = {}; evidence.append(reason);
+    details.clientHeight = 260;
+    sandbox.fitReview(details, header, evidence);
+    assert.equal(header.style.top, "-86px", "the reason has room when only the patient stays visible");
+    assert.equal(reason.style.maxHeight, "188px");
+    details.clientHeight = 200; update();
+    assert.equal(reason.style.maxHeight, "128px", "the caret can reach both ends above the actions");
   } finally {
     document.activeElement = focused;
     if (saved) sandbox.ResizeObserver = saved; else delete sandbox.ResizeObserver;

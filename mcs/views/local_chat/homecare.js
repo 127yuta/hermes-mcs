@@ -2101,12 +2101,12 @@ function watchResidentSession() {
 // Only an explicit “サインアウト” submits a write. A lost response offers a session check first.
 function reviewSignOut(step) {
   const check = step === "check";
-  const title = check ? "結果を確認できません" : step === "retry" ? "サインアウトしていません" : "このブラウザからサインアウトしますか";
+  const title = check ? "サインアウトの結果が不明です" : step === "retry" ? "サインアウトしていません" : "このブラウザからサインアウトしますか";
   const description = check ? "接続を確かめてから、ログイン状態を確認してください。確認だけではサインアウトしません。" :
     (hasEditors(document.body) ? "保存していない入力は失われます。" : "") +
     "このブラウザのほかのタブもサインアウトします。ほかの端末では引き続き使えます。再登録には新しいコードが必要です。";
   return reviewAction({title, fields: [["利用中の職員", hc.user.name], ["対象", "このブラウザのみ"]],
-    description, accept: check ? "ログイン状態を確認" : "サインアウト"});
+    description, accept: check ? "状態を確認" : "サインアウト"});
 }
 async function signOut(event) {
   const button = event.currentTarget || event.target;
