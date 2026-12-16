@@ -1,6 +1,5 @@
 """Coordinate provider calls and format probes within shared admission budgets."""
 import contextlib
-import copy
 import json
 import sys
 import time
@@ -457,10 +456,11 @@ def _llm_call(prompt: str, deadline: float | None = None,
         response = provider(prompt, deadline=deadline, max_tokens=max_tokens,
                             need_s=need_s, kind=kind)
         answered_now = getattr(provider, "answered_reservations", ())
-        last_answered = (copy.deepcopy(answered_now[-1])
-                         if len(answered_now) > before_answered or (
+        last_answered = (dict(answered_now[-1])
+                         if (len(answered_now) > before_answered or (
                              answered_now and isinstance(response, dict)
-                             and response.get("reused_response") is True)
+                             and response.get("reused_response") is True))
+                         and isinstance(answered_now[-1], dict)
                          else None)
         _CALL_NOTES.last_answered_reservation = last_answered
         _integrity_note(response, kind)

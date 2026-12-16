@@ -289,7 +289,12 @@ def llm_extract(body: str, *, context: str | None = None,
         if meta_out is not None:
             meta_out.get("completeness", {}).pop(str(key), None)
         pending_quality.discard(key)
-        return children(key, piece, start, remaining)
+        result = children(key, piece, start, remaining)
+        if result is None and meta_out is not None and "_failed_reservations" not in meta_out:
+            meta_out["_failed_reservations"] = [
+                res for res in failed_reservations if isinstance(res, dict)
+            ]
+        return result
 
     def infer_piece(key, piece, start, remaining):
         if deadline is not None and time.monotonic() > deadline:

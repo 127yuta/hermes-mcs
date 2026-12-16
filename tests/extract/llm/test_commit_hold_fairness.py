@@ -650,13 +650,13 @@ def test_local_lane_holds_cloud_owned_partial_unit_without_charging_error_and_ad
     import cloud_usage_record
     ledger, _cfg, _calls, *_ = routed
     old(ledger, mid=1, pid=2)
-    old(ledger, mid=2, pid=2)
+    old(ledger, mid=2, pid=1)
     _local_backend(monkeypatch)
     now = worker.time.time()
     with ledger.db:
         ledger.db.execute(
             "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
-            "VALUES(?,2,2,'{}',?,?,?)",
+            "VALUES(?,1,2,'{}',?,?,?)",
             (cloud_usage_record.KINDS[0], worker.anthropic_client.MODEL,
              json.dumps({"route": "reextract", "reservation_id": "a" * 32}), now - 120))
 
@@ -724,27 +724,29 @@ def test_local_lane_falls_back_to_local_when_closed_cloud_attempt_left_partial_c
     on an unsent remaining chunk must fall back via reset_local and complete locally."""
     import cloud_usage_record
     ledger, _cfg, _calls, *_ = routed
-    old(ledger, mid=1, pid=2)
+    old(ledger, mid=1, pid=1)
     _local_backend(monkeypatch)
     h = ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=1").fetchone()[0]
     now = worker.time.time()
     with ledger.db:
         ledger.db.execute(
             "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
-            "VALUES(?,2,1,'{}',?,?,?)",
+            "VALUES(?,1,1,'{}',?,?,?)",
             (cloud_usage_record.KINDS[0], worker.anthropic_client.MODEL,
              json.dumps({"route": "reextract", "reservation_id": "b" * 32}), now - 120))
         ledger.db.execute(
             "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
-            "VALUES(?,2,1,?,'','{}',?)",
+            "VALUES(?,1,1,?,'','{}',?)",
             (worker.CLOUD_ATTEMPT_KIND,
              json.dumps({"hash": h, "purpose": "backlog", "state": "closed"}), now - 60))
 
+    cloud_calls = []
     local_calls = []
 
     def infer(body, **kwargs):
         provider = kwargs.get('provider')
         if provider is not None:
+            cloud_calls.append(True)
             provider.possibly_sent = True
             provider._unresolved = False
             kwargs['chunks_out'][0] = {'symptoms': []}
@@ -756,7 +758,7 @@ def test_local_lane_falls_back_to_local_when_closed_cloud_attempt_left_partial_c
     monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
     report = worker.run_pending(ledger, limit=1, budget_s=180, background=True)
     assert report['done'] == 1 and report['deferred'] == 0 and report['failed'] == 0
-    assert local_calls == [True]
+    assert cloud_calls == [True] and local_calls == [True]
     assert not claim_rows(ledger)
 
 
@@ -773,6 +775,7 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
     import cloud_policy
     import cloud_usage_record
     import extract_llm_provider
+    import inference_version
     from anthropic_runtime_testkit import _use_real_cloud_accounting
     from test_cloud_response_recovery import legacy_cloud_routes
 
@@ -796,8 +799,11 @@ def test_multi_chunk_cloud_failure_with_current_local_extract_marks_only_failed_
         ledger.db.execute(
             "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
             "VALUES(?,1,1,'{\"symptoms\":[]}','Qwen3.5-9B',?,?)",
-            (worker.KIND, json.dumps({"inference_engine_version": "1.0", "hash": h,
-                                      "extract_version": worker.EXTRACT_VERSION}), now - 300))
+            (worker.KIND, json.dumps({
+                inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+                "hash": h,
+                "extract_version": worker.EXTRACT_VERSION,
+            }), now - 300))
 
     seen_chunks = []
     second_calls = 0

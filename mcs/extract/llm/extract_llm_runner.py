@@ -763,12 +763,18 @@ class _ExtractPass:
                                   "cloud_incomplete_response", "cloud_repair_invalid"}:
                     explicit = getattr(error, "failed_reservations", None)
                     if isinstance(explicit, list):
-                        r["_cloud_failure_reservations"] = copy.deepcopy(explicit[-CLOUD_MAX_ATTEMPTS:])
+                        r["_cloud_failure_reservations"] = [
+                            dict(res) for res in explicit[-CLOUD_MAX_ATTEMPTS:]
+                            if isinstance(res, dict)
+                        ]
                     elif str(error) == "cloud_repair_invalid":
                         r["_cloud_failure_reservations"] = []
                     else:
                         answered = getattr(provider, "answered_reservations", [])
-                        r["_cloud_failure_reservations"] = copy.deepcopy(answered[-1:])
+                        r["_cloud_failure_reservations"] = [
+                            dict(res) for res in answered[-1:]
+                            if isinstance(res, dict)
+                        ]
                 r["_failure_observation"] = observation
                 if str(error) == "cloud_unit_changed":
                     provider.discard()
@@ -797,7 +803,7 @@ class _ExtractPass:
                         lambda: cloud_backlog_attempt_closed_for_row(self.ledger.db, r))
                 )
                 if (self.cloud_only or unresolved
-                        or (str(error) == "cloud_send_blocked" and not replaced
+                        or (str(error) == "cloud_send_blocked"
                             and not attempt_closed and (saved or chunks_out))):
                     _CALL_NOTES.defer_reason = "cloud_unit_unresolved" if unresolved else "cloud_fallback"
                     return _DEFERRED
