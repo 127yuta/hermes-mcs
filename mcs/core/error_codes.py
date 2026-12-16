@@ -176,6 +176,7 @@ KNOWN_ERROR_CODES = frozenset({
     "staff_id", "worker_start_unverified",
     "activity_invalid", "device_not_approved", "unknown_device",
     "passkey_busy", "passkey_expired", "passkey_external", "passkey_invalid", "passkey_limit", "passkey_recent_login",
+    "passkey_required",
 })
 
 
