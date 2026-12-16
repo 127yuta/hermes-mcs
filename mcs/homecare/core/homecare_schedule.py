@@ -236,6 +236,8 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             busy = [span for _, span in _meeting_windows(db, staff_id, day_text)]
             for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?",
                                     (staff_id, day_text)):
+                if event["kind"] not in registry.unavailable_events:
+                    continue
                 if event["all_day"]:
                     busy.append((0, 24 * 60))
                 elif event["start_time"] and event["end_time"]:
