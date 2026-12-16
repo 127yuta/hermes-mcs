@@ -433,7 +433,7 @@ def test_invalid_runtime_doctor_fails_without_service_probes(monkeypatch, capsys
     monkeypatch.setattr(mcs_util, 'hermes_exe', lambda cfg: pytest.fail("invalid mode must not probe Hermes"))
     monkeypatch.setattr(lifecycle_io, 'run_bounded', git_reads_or(lambda *args, **kwargs: pytest.fail("invalid mode must not probe services")))
     assert mcs_setup.cmd_doctor(SimpleNamespace()) == 1
-    assert "常駐処理の実行環境: 要修正" in capsys.readouterr().out
+    assert "要修正: 常駐処理の実行環境（問題1件）" in capsys.readouterr().out
 
 
 def test_check_warns_when_gateway_unsupervised(monkeypatch):

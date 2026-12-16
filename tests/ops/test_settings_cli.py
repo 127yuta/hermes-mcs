@@ -208,7 +208,6 @@ def test_terminal_shows_the_same_morning_labels_as_setup(conf, capsys, monkeypat
     assert settings_cli.main(["list", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["periodic_summary"]["morning_brief"]["value"] is True
 
-t/hermes-uiux-live-20261215
 
 def test_morning_delivery_flags_can_be_changed_and_listed(conf, capsys):
     args = _args(digest_compact="off", digest_skip_quiet="off",

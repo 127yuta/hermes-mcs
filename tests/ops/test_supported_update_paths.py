@@ -209,7 +209,7 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_gateway", lambda cfg: None)
+    monkeypatch.setattr(updater, "restart_gateway", lambda cfg, *, notice_handoff=False: None)
     monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
     monkeypatch.setattr(updater, "_services_reconcile", lambda: calls.append("services"))
     monkeypatch.setattr(update_recovery, '_services_reconcile', updater._services_reconcile)
@@ -345,7 +345,8 @@ def test_apply_reapply_and_bound_rollback_preserve_released_records(
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_gateway", lambda cfg: restarts.append(("gateway", None)))
+    monkeypatch.setattr(updater, "restart_gateway",
+                        lambda cfg, *, notice_handoff=False: restarts.append(("gateway", None)))
     monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
     assert updater.apply(objects.target, objects.after, None, reinstall=install,
                          install_args=("--no-llm",) if install else ()) == 0
@@ -548,7 +549,8 @@ def test_legacy_manual_reinstall_migration_and_restore(
     monkeypatch.setattr(update_apply, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', updater.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', updater.restart_agents)
-    monkeypatch.setattr(updater, "restart_gateway", lambda cfg: restarts.append(("gateway", None)))
+    monkeypatch.setattr(updater, "restart_gateway",
+                        lambda cfg, *, notice_handoff=False: restarts.append(("gateway", None)))
     monkeypatch.setattr(update_services, 'restart_gateway', updater.restart_gateway)
     backup = local_backup.preupdate_backup(updater.LEDGER)
     backup_hash = _sha(Path(backup))

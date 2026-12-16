@@ -15,7 +15,7 @@ _SCRIPTS = (
     "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js",
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
     "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js",
-    "statistics.js", "meetings.js", "schedule.js", "homecare.js", "pharmacy_lines.js",
+    "statistics.js", "meetings.js", "schedule.js", "homecare.js", "operations.js", "pharmacy_lines.js",
     "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
     "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
     "pharmacy_reports.js", "pharmacy.js", "summary.js",

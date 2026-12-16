@@ -88,8 +88,8 @@ function weekStrip(date, days, navigate) {
     const totals = [];
     for (const [key, label] of counts) {
       const value = day[key];
-      button.append(el("span", value ?? "未取得", value ? `week-${key}` : "week-zero"));
-      totals.push(label + (value == null ? "未取得" : `${value}件`));
+      button.append(el("span", value ?? acquisitionLabel("not_fetched"), value ? `week-${key}` : "week-zero"));
+      totals.push(label + (value == null ? acquisitionLabel("not_fetched") : `${value}件`));
     }
     button.setAttribute("aria-label", `${longDay(day.date)}${day.date === today ? "（今日）" : ""} ${totals.join(" ")}`);
     button.onclick = () => {if (!selected) return navigate(day.date, "week-day");};
@@ -605,7 +605,7 @@ function visitMoveWrap(visit, reload) {
 function timeGrid(date, visits, rounds, events) {
   const entries = [
     ...visits.map(v => ({...v, label: `${visitIdentity(v)}　${VISIT_STATUS[v.status] || v.status}`})),
-    ...rounds.map(r => ({...r, label: `巡回 ${r.facility_name || ""}（${VISIT_STATUS[r.status] || "未取得"}）`})),
+    ...rounds.map(r => ({...r, label: `巡回 ${r.facility_name || ""}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
     ...events.map(e => ({...e, label: e.title}))];
   if (!entries.length) return el("p", "この日の予定はありません。", "hc-quiet");
   const staff = new Map(entries.map(item => [item.staff_id ?? "none", item.staff_name || "担当未定"]));
