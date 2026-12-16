@@ -10,7 +10,7 @@ import time
 
 from mcs_contract import project_url
 from mcs_queries import UNKNOWN_TIME, register_search_fold
-from mcs_util import search_fold
+from mcs_util import patient_name_key
 from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
                            project_identity, summary_empty_state)
@@ -234,8 +234,8 @@ def _patient_filter(db, scope, query, params):
         import scope_temp
         sql = " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(db, scope) + ")"
     for term in query.split():
-        sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
-        folded = search_fold(term)
+        sql += " AND (instr(mcs_patient_name(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
+        folded = patient_name_key(term)
         params.extend((folded, folded))
     return sql
 
