@@ -220,7 +220,7 @@ def test_stale_changes_request_waits_for_rereview_and_a_running_fix_is_current()
 def test_merge_ready_is_its_own_stage():
     def status(state):
         return {"statuses": [{"context": "merge-gate", "state": "success", "description": "ok", "creator": {"login": st.BOT}},
-                             {"context": "merge-ready", "state": state, "description": f"{state} reason",
+                             {"context": "merge-ready/9", "state": state, "description": f"{state} reason",
                               "creator": {"login": "github-actions[bot]"},
                               "updated_at": "2026-11-17T02:40:00Z"}]}
     approved = [_review("APPROVED", user=DOTS)]
@@ -233,6 +233,12 @@ def test_merge_ready_is_its_own_stage():
     forged["statuses"][1]["creator"] = {"login": "someone"}
     row, _, _ = _current(_bundle(pr=_pr(), ci_runs=[_ci()], reviews=approved, status=forged))
     assert row[1] == "承認（dots）"
+    # The same SHA may be approved on a different PR, or carry a pre-migration success.
+    for context in ("merge-ready/19", "merge-ready"):
+        other = status("success")
+        other["statuses"][1]["context"] = context
+        row, _, _ = _current(_bundle(pr=_pr(), ci_runs=[_ci()], reviews=approved, status=other))
+        assert row[1] == "承認（dots）"
     # a waiting review stays current ahead of merge-ready
     assert _current(_bundle(pr=_pr(), ci_runs=[_ci()], status=status("pending")))[0][1] == "レビュー待ち"
 
@@ -317,7 +323,7 @@ def test_cli_renders_from_a_work_directory(tmp_path, capsys):
     (d / "ci_runs.json").write_text(json.dumps([_ci()]))
     (d / "pr_comments.json").write_text(json.dumps([[_mark("approved")]]))
     gate = {"context": "merge-gate", "state": "success", "creator": {"login": st.BOT}, "description": "gate-ok"}
-    (d / "status.json").write_text(json.dumps([[gate], [{**gate, "context": "merge-ready", "description": "ready-ok"}]]))
+    (d / "status.json").write_text(json.dumps([[gate], [{**gate, "context": "merge-ready/9", "description": "ready-ok"}]]))
     assert st.main(["render", "--work", str(tmp_path), "--issue", "5", "--owner", OWNER,
                     "--actors", f"{DOTS}, claude[bot]"]) == 0
     body = json.loads(capsys.readouterr().out)["body"]

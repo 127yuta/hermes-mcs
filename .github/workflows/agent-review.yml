@@ -83,7 +83,7 @@ jobs:
             local d="$work/$1"; mkdir -p "$d"
             printf '%s' "$2" > "$d/pr.json"
             gh api "repos/$GH_REPO/commits/$(jq -r .head.sha "$d/pr.json")/statuses?per_page=100" --paginate --slurp > "$d/status.json"
-            if [[ "$(python3 ci/agent_control.py ready-precheck --status "$d/status.json" | jq -r .gate)" != "success" ]]; then
+            if [[ "$(python3 ci/agent_control.py ready-precheck --number "$1" --status "$d/status.json" | jq -r .gate)" != "success" ]]; then
               echo "PR #$1: merge-gate が success ではない"; return 0
             fi
             gh api "repos/$GH_REPO/pulls/$1/reviews?per_page=100" --paginate --slurp > "$d/reviews.json"
