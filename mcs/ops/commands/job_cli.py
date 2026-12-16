@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import sys
 import time
 import uuid
 
-from cli_args import JapaneseArgumentParser, print_guidance, terminal_text
+from cli_args import JapaneseArgumentParser, operator_hint, print_guidance
 import cloud_cli
 import job_diagnostics
 import locked_command
@@ -21,12 +20,6 @@ def _config():
     if cfg is None or validate_config(cfg)[0]:
         raise ValueError("config_invalid")
     return cfg
-
-
-def _operator(text):
-    # Keep JSON on stdout and unattended output unchanged.
-    if sys.stderr.isatty() and sys.stdout.isatty():
-        print(terminal_text(text), file=sys.stderr, flush=True)
 
 
 def _show_failed(db, cfg, args):
@@ -50,7 +43,7 @@ def _show_failed(db, cfg, args):
     for job in report["jobs"]:
         job.pop("project_id", None)
     print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
-    _operator(hint)
+    operator_hint(hint)
 
 
 _INPUT_ERRORS = {
@@ -77,7 +70,7 @@ _READ_ERRORS = {
 
 def _save(req):
     command_id = req["command_id"]
-    _operator(f"今回の操作ID（--command-id）\n{command_id}")
+    operator_hint(f"今回の操作ID（--command-id）\n{command_id}")
     try:
         # Reload under the writer lock: a changed scope must invalidate the diagnosis.
         receipt = locked_command.apply_locked(req, under_lock=lambda: {"cfg": _config()})
@@ -96,15 +89,15 @@ def _save(req):
     print(json.dumps({key: receipt.get(key) for key in ("command_id", "outcome", "error", "control")},
                      ensure_ascii=False), flush=True)
     if receipt["outcome"] == "applied":
-        _operator("再試行を予約した記録を確認しました。処理結果は別途確認してください。"
+        operator_hint("再試行を予約した記録を確認しました。処理結果は別途確認してください。"
                   if req["cmd"] == "ops.retry" else "このジョブの退役記録を確認しました。")
         return 0
     if receipt.get("error") == "command_id_conflict":
-        _operator("この操作IDには別の内容が記録されています。初回と同じ引数か確認してください。")
+        operator_hint("この操作IDには別の内容が記録されています。初回と同じ引数か確認してください。")
     elif req["cmd"] == "ops.retry":
-        _operator(f"再試行の予約は拒否されました。現在の状態を確認してください。\n  mcs jobs failed --job-id {req['job_id']}")
+        operator_hint(f"再試行の予約は拒否されました。現在の状態を確認してください。\n  mcs jobs failed --job-id {req['job_id']}")
     else:
-        _operator("退役は拒否されました。mcs jobs retirable で対象と日数を確認してください。")
+        operator_hint("退役は拒否されました。mcs jobs retirable で対象と日数を確認してください。")
     return 1
 
 

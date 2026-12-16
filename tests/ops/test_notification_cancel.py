@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import sys
 import time
 from types import SimpleNamespace
 import uuid
@@ -513,6 +514,81 @@ def test_stale_plan_cannot_cancel_even_other_eligible_events(case):
         cancel.apply(case.root, request)
     assert _snapshot(case.led.db) == before
     assert not (case.data / "notification_cancellations").exists()
+
+
+@pytest.mark.parametrize("option", ["--event-id", "--action"])
+def test_cancel_cli_argument_errors_do_not_echo_input(capsys, tmp_path, option):
+    with pytest.raises(SystemExit) as stopped:
+        cancel.main(["--root", str(tmp_path), "plan", option, "SYNTHETIC_PRIVATE_INVALID"])
+    text = capsys.readouterr().err
+    assert stopped.value.code == 2 and "SYNTHETIC_PRIVATE" not in text
+    assert option in text and "--help" in text
+
+
+def _cli_args(case):
+    request = _request(case)
+    path = case.data / "private-plan.json"
+    path.write_text(json.dumps(request["plan"]))
+    return ["--root", str(case.root), "apply", "--plan", str(path),
+            "--command-id", request["command_id"], "--actor", request["actor"],
+            "--reason", request["reason"], "--confirm-human"]
+
+
+@pytest.mark.parametrize("fault, code", [(OSError("private backup name"), "notification_archive_pending"),
+                                         (ValueError("spec_archive_conflict"), "spec_archive_conflict")])
+def test_cancel_cli_reports_committed_withdrawal_and_resumes_same_receipt(case, capsys, monkeypatch, fault, code):
+    args = _cli_args(case)
+
+    def interrupted(data, receipt):
+        raise fault
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys.stdout, "isatty", lambda: True)
+        patch.setattr(sys.stderr, "isatty", lambda: True)
+        patch.setattr(cancel, "_withdraw", interrupted)
+        assert cancel.main(args) == 2
+    reply = capsys.readouterr()
+    value = json.loads(reply.out)
+    assert value["outcome"] == "applied" and value["receipt_state"] == "pending"
+    assert value["error"] == code and value["command_id"] == args[args.index("--command-id") + 1]
+    assert "記録済み" in reply.err.replace("\n", "") and "private backup" not in reply.out + reply.err
+    _assert_cancelled(case)
+    before = _snapshot(case.led.db)
+    assert cancel.main(args) == 0
+    resumed = json.loads(capsys.readouterr().out)
+    assert _snapshot(case.led.db) == before
+    path = case.data / "notification_cancellations" / value["command_id"] / "receipt.json"
+    assert json.loads(path.read_text()) == resumed
+
+
+def test_cancel_cli_does_not_confirm_a_contradictory_prior_receipt(case, capsys, monkeypatch):
+    args = _cli_args(case)
+    assert cancel.main(args) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    with case.led.db:
+        case.led.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
+                            (json.dumps({**receipt, "event_ids": []}), receipt["command_id"]))
+    monkeypatch.setattr(cancel, "_withdraw", lambda *_: pytest.fail("unverified record must not resume"))
+    assert cancel.main(args) == 2
+    assert json.loads(capsys.readouterr().out) == {"outcome": "unknown", "error": "notification_operation_unverified"}
+
+
+def test_cancel_cli_keeps_private_details_out_of_unknown_errors(case, capsys, monkeypatch):
+    args = _cli_args(case)
+    before = _snapshot(case.led.db)
+
+    def unavailable(*args, **kwargs):
+        raise sqlite3.DatabaseError("private database details")
+
+    monkeypatch.setattr(cancel, "apply", unavailable)
+    assert cancel.main(args) == 2
+    assert json.loads(capsys.readouterr().out) == {"outcome": "unknown", "error": "notification_operation_unverified"}
+    assert _snapshot(case.led.db) == before
+    path = Path(args[args.index("--plan") + 1])
+    for bad in ('{"version":1,"version":1,"events":[]}', '{"private":'):
+        path.write_text(bad)
+        assert cancel.main(args) == 2
+        assert json.loads(capsys.readouterr().out) == {"outcome": "rejected", "error": "bad_plan"}
 
 
 def test_cleanup_failure_resumes_same_receipt_without_reopening_notifications(case, monkeypatch):
