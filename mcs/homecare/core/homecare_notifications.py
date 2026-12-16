@@ -882,23 +882,33 @@ def dismiss(db, notification_id, *, actor, allowed_projects=None):
 def sync_overdue_tasks(db, *, today=None):
     """Emit at-most-once-per-day overdue notifications for open/in-progress tasks past their due date."""
     today = today or site_today()
-    probe = db.execute(
-        "SELECT 1 FROM tenant_tasks "
-        "WHERE status IN ('open', 'in_progress') AND due_date IS NOT NULL AND due_date<? LIMIT 1",
-        (today,),
-    ).fetchone()
-    if probe is None:
+    # Polls normally find nothing new. Check both current recipients (including a
+    # replacement assignee) before taking a writer lock, then recheck under it.
+    pending = """
+        WITH overdue AS (
+            SELECT task_id, title, due_date, due_time, priority, assignee_staff_id, created_by,
+                   patient_id, project_id, mcs_message_id, 'task_overdue:' || task_id || ':' || ? AS alert_key
+            FROM tenant_tasks
+            WHERE status IN ('open', 'in_progress') AND due_date IS NOT NULL AND due_date<?
+        )
+        SELECT t.*, p.name AS patient_name
+        FROM overdue t LEFT JOIN patients p ON p.patient_id=t.patient_id
+        WHERE EXISTS (
+            SELECT 1 FROM staff s LEFT JOIN staff_notification_prefs pref ON pref.staff_id=s.staff_id
+            WHERE s.staff_id IN (t.created_by, t.assignee_staff_id)
+              AND s.active=1 AND COALESCE(pref.task_overdue, ?)
+              AND NOT EXISTS (
+                  SELECT 1 FROM staff_notifications n
+                  WHERE n.recipient_staff_id=s.staff_id AND n.dedupe_key=t.alert_key
+              )
+        )
+    """
+    args = (today, today, DEFAULT_PREFS["task_overdue"])
+    if db.execute(pending + " LIMIT 1", args).fetchone() is None:
         return 0
     total = 0
     with transaction(db):
-        rows = db.execute(
-            "SELECT t.task_id, t.title, t.due_date, t.due_time, t.priority, "
-            "t.assignee_staff_id, t.created_by, t.patient_id, t.project_id, t.mcs_message_id, "
-            "p.name AS patient_name "
-            "FROM tenant_tasks t LEFT JOIN patients p ON p.patient_id=t.patient_id "
-            "WHERE t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND t.due_date<?",
-            (today,),
-        ).fetchall()
+        rows = db.execute(pending, args).fetchall()
         for row in rows:
             targets = [sid for sid in (row["assignee_staff_id"], row["created_by"]) if sid is not None]
             if not targets:
@@ -917,7 +927,7 @@ def sync_overdue_tasks(db, *, today=None):
                 patient_id=row["patient_id"],
                 project_id=row["project_id"],
                 mcs_message_id=row["mcs_message_id"],
-                dedupe_key=f"task_overdue:{row['task_id']}:{today}",
+                dedupe_key=row["alert_key"],
             )
             total += len(created)
     return total

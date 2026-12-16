@@ -155,6 +155,39 @@ def test_notification_prefs_quiet_hours_and_duty_override(db):
     assert sorted(i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s3)["items"]) == [11, 12]
 
 
+def test_overdue_poll_without_new_recipients_does_not_wait_for_writer(db, tmp_path):
+    creator, assignee, replacement, _ = _setup_tenant(db)
+    today = "2026-12-17"
+    task = homecare_tasks.create(db, {
+        "title": "合成の期限超過", "assignee_staff_id": assignee, "due_date": "2026-12-16",
+    }, actor=creator)
+    homecare_notifications.update_prefs(db, {"task_overdue": False}, actor=assignee)
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
+    nid = db.execute("SELECT notification_id FROM staff_notifications WHERE category='task_overdue'").fetchone()[0]
+    homecare_notifications.dismiss(db, nid, actor=creator)
+
+    writer = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    try:
+        db.execute("PRAGMA busy_timeout=0")
+        with homecare_store.transaction(writer):
+            assert homecare_notifications.sync_overdue_tasks(db, today=today) == 0
+    finally:
+        writer.close()
+
+    homecare_notifications.update_prefs(db, {"task_overdue": True}, actor=assignee)
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
+    homecare_tasks.update(db, task["task_id"], {
+        "assignee_staff_id": replacement, "version": task["version"],
+    }, actor=creator)
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 0
+    rows = db.execute("SELECT recipient_staff_id, dedupe_key FROM staff_notifications "
+                      "WHERE category='task_overdue' ORDER BY notification_id")
+    assert [tuple(r) for r in rows] == [
+        (sid, f"task_overdue:{task['task_id']}:{today}") for sid in (creator, assignee, replacement)]
+    assert homecare_notifications.sync_overdue_tasks(db, today="2026-12-18") == 2
+
+
 def test_mcs_sync_pagination_and_late_urgent_promotion(db):
     s1, s2, _s3, p1 = _setup_tenant(db)
     homecare_links.link(db, p1, 101, actor=s1)
