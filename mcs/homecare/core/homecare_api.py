@@ -479,7 +479,7 @@ def _read_absence_visits(db, params, ctx):
 def _read_visit_batch(db, params, ctx):
     batch_id = _id(params.get("id"))
     if params.get("plan"):
-        return homecare_visit_batches.revert_plan(db, batch_id)
+        return homecare_visit_batches.revert_plan(db, ctx.registry, batch_id)
     return {"record": homecare_visit_batches.batch(db, batch_id)}
 
 
