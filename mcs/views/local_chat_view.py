@@ -24,6 +24,7 @@ from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, tiered_sum
 from patient_context_view import SECTION_LABELS, observed_revisions
 from patient_context import extract_context
 import notify_views
+import original_source_keys
 
 # The patient views the chat cards open, minus the Slack-only measurement page.
 PANEL_LABELS = {"summary": "記録のまとめ", **{
@@ -940,6 +941,21 @@ QUERY_LIMIT = 500
 SKIPPED_KEYS = ("ocr_pending", "body_unavailable", "unclassified")
 
 
+def _search_hit(item):
+    """Keep the display range and the same OCR record id exposed by the scoped attachments view."""
+    hit = {key: item[key] for key in ("text", "message_id", "source", "page", "byline",
+                                      "original_available", "excerpt")}
+    if item.get("source_span"):
+        hit["source_span"] = item["source_span"]
+    # Different files on the same post often share a name and page number.
+    # Never forward the internal reference, source binding or document text here.
+    if item["source"] == "attachment_ocr":
+        kind, artifact, page = original_source_keys.parse(item["source_ref"]["key"])
+        if kind == "attachment_ocr" and page == item["page"]:
+            hit["artifact_id"] = artifact
+    return hit
+
+
 def source_search(view, allowed, project, query, *, cursor=None):
     """Search the patient's stored posts and attachment OCR text with the chat cards' 🔎 projection,
     saying what was not searched (unscanned range, pending OCR, unavailable bodies, OCR disabled)."""
@@ -971,9 +987,7 @@ def source_search(view, allowed, project, query, *, cursor=None):
     next_cursor = result["next_cursor"]
     return {"snapshot": view.meta, "state": "searched", "title": result["title"], "head": result["head"],
             "query_note": result["query_note"],
-            "items": [{key: item[key] for key in ("text", "message_id", "source", "page", "byline",
-                                                 "original_available", "excerpt")}
-                      for item in result["items"]],
+            "items": [_search_hit(item) for item in result["items"]],
             # this range's unsearched material by kind, for adding up across 「続きを検索」 ranges
             "skipped": {key: result["skipped"][key] for key in SKIPPED_KEYS},
             "notes": result["notes"], "empty": result["empty"], "range_complete": result["range_complete"],

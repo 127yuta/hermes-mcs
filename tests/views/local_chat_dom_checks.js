@@ -726,6 +726,25 @@ async function checkMcsData() {
   const hit = run("searchItem")({source: "ocr", page: 3, message_id: 22, byline: "合成 薬剤師", excerpt: ["合成の前", "<照合>", "合成の後"], original_available: false});
   assert.equal(hit.querySelector("mark").textContent, "<照合>");
   assert.match(content(hit), /合成 薬剤師[\s\S]*合成の前[\s\S]*合成の後[\s\S]*添付OCR 3ページ[\s\S]*原本ファイルはローカル未保存/);
+  const source = {source: "attachment_ocr", page: 2, artifact_id: 71, message_id: 22,
+    source_span: [2, 5], excerpt: ["🙂前", "Ａ Ｂ", "後"]};
+  const ocrHit = run("searchItem")(source);
+  assert.match(content(ocrHit), /添付OCR 2ページ[\s\S]*添付を開く/);
+  assert.doesNotMatch(content(ocrHit), /本文/);
+  const raw = "🙂前Ａ\nＢ後";
+  const target = new Element("p");
+  target.textContent = raw;
+  const mark = run("searchMark")(target, source);
+  assert.equal(mark.textContent, "Ａ\nＢ");
+  assert.equal(target.children.map(part => part.textContent).join(""), raw);
+  for (const source_span of [null, {}, [1, 3], [-1, 2], [0, 7], [2, 5, 6]]) {
+    const untouched = new Element("p");
+    untouched.textContent = raw;
+    assert.equal(run("searchMark")(untouched, {...source, source_span}), null);
+    assert.equal(untouched.children.length, 0);
+  }
+  target.textContent = "🙂前Ａ\nＣ後";
+  assert.equal(run("searchMark")(target, source), null);
   assert.match(view, /合成のOCR[\s\S]*合成の続き\n\n添付OCR\n/); assert.equal(run("state.search.more").hidden, true);
   // Sender matches come from api/senders, with their own 続きを表示.
   const senders = find(byId("panel-view"), node => node.className === "sender-matches");

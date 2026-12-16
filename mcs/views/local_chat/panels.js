@@ -150,21 +150,26 @@ function panelItem(item) {
   return row;
 }
 // A close, a different patient or a newer navigation drops a late answer.
-async function openPost(project, message) {
+async function openPost(project, message, hit = null) {
   if (!project || project !== state.project) return;
   const nav = ++state.navRequest, detail = state.detailRequest;
   const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
   try {
     const source = await readEvidence(project, message);
-    if (current()) return openDetail(source, {fromEvidence: true});
+    if (current()) return openDetail(source, {fromEvidence: true, hit});
   } catch (error) {if (current()) fail(error);}
 }
-function openPostButton(message) {
-  const open = el("button", "投稿を開く", "text-button"), project = state.project;
+function openPostButton(message, hit = null) {
+  const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
+  const open = el("button", label, "text-button"), project = state.project;
+  const page = isOcrHit(hit) && hit.page ? `、${hit.page}ページ` : "";
   open.type = "button";
-  open.setAttribute("aria-label", `投稿を開く（投稿 ${message}）`);
+  open.setAttribute("aria-label", `${label}（投稿 ${message}${page}）`);
   open.setAttribute("aria-controls", "detail");
-  open.onclick = () => openPost(project, message);
+  open.onclick = () => {
+    open.focus({preventScroll: true});
+    return openPost(project, message, hit);
+  };
   return open;
 }
 // いまの状況: open signals and reply checks beside the timeline, only while the wide right column shows.
@@ -361,10 +366,14 @@ async function senderMatches(project, query) {
   box.append(el("h3", "投稿者名が一致する投稿"), list, feedback, more);
   return box;
 }
+function isOcrHit(item) {
+  return item?.source === "attachment_ocr" || item?.source === "ocr";
+}
 function searchItem(item) {
   const row = el("div", null, "panel-item search-item"), meta = el("div", null, "panel-item-meta");
-  meta.append(chip(item.source === "ocr" ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", item.source === "ocr" ? "info" : "muted"));
-  if (item.message_id != null) meta.append(openPostButton(item.message_id));
+  const ocr = isOcrHit(item);
+  meta.append(chip(ocr ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", ocr ? "info" : "muted"));
+  if (item.message_id != null) meta.append(openPostButton(item.message_id, item));
   if (Array.isArray(item.excerpt)) {
     const [before, match, after] = item.excerpt;
     const body = el("p", before);

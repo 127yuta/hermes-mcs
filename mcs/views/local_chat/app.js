@@ -827,7 +827,7 @@ function postSummary(row, body, original) {
         if (picked) picked.setAttribute("aria-pressed", "false");
         picked = wasOpen && picked === button ? null : button;
         if (picked) picked.setAttribute("aria-pressed", "true");
-        markBody(body, row.body_text, picked ? item.spans : []);
+        markBody(body, row.body_text, picked ? item.spans : [])?.scrollIntoView({block: "nearest"});
       };
       items.append(button);
     }
@@ -844,7 +844,26 @@ function markBody(node, text, spans) {
   let at = 0;
   for (const [start, end] of spans) {parts.push(text.slice(at, start), el("mark", text.slice(start, end), "source-mark")); at = end;}
   node.replaceChildren(...parts, text.slice(at));
-  node.querySelector("mark")?.scrollIntoView({block: "nearest"});
+  return node.querySelector("mark");
+}
+// Search offsets count Unicode code points, unlike the UTF-16 offsets used by
+// summary citations. Check against the displayed excerpt before pointing anywhere.
+function searchMark(node, hit) {
+  if (!node || !Array.isArray(hit?.source_span) || hit.source_span.length !== 2) return null;
+  const [start, end] = hit.source_span;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= end) return null;
+  const text = node.textContent, letters = Array.from(text);
+  if (end > letters.length) return null;
+  const quote = letters.slice(start, end).join("");
+  const shown = quote.replace(/[\s\u001c-\u001f]+/gu, " ").replaceAll("<", "＜").replaceAll(">", "＞");
+  if (shown !== hit.excerpt?.[1]) return null;
+  const offset = letters.slice(0, start).join("").length;
+  return markBody(node, text, [[offset, offset + quote.length]]);
+}
+function focusSearchTarget(target) {
+  target.tabIndex = -1;
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: "center"});
 }
 function postBody(row) {
   // A complete post with no text (a file-only post) has no body; only an incomplete one is 未取得.
@@ -1052,7 +1071,7 @@ async function readEvidence(project, message) {
   }
   return row;
 }
-async function openDetail(row, {fromEvidence = false} = {}) {
+async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
   const project = state.project;
   if (row.project_id != null && row.project_id !== project) return;
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
@@ -1081,18 +1100,33 @@ async function openDetail(row, {fromEvidence = false} = {}) {
       target.focus({preventScroll: true});
       target.scrollIntoView({block: "start"});
     };
-    if (selected) selected.scrollIntoView({block: "nearest"});
-    await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request)]);
+    const match = hit?.message_id === row.message_id ? hit : null;
+    const target = selected || original;
+    if (match?.source === "chat") {
+      const mark = searchMark(target.querySelector(".post-body:not(.post-body-missing)"), match);
+      const position = mark || el("p", "検索した箇所を照合できませんでした。原文を確認してください。", "state-note");
+      if (!mark) target.prepend(position);
+      focusSearchTarget(position);
+    } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
+    await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null)]);
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row)));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row, {hit})));
   }
 }
-function detailPosition(row) {
+function detailPosition(row, source = "") {
   const id = state.project && `MCS ID ${state.project}`;
   const entry = row.parent_id ? `返信 ${row.message_id}` : `投稿 ${row.message_id}`;
-  $("detail-position").textContent = [id, entry].filter(Boolean).join(" · ");
+  $("detail-position").textContent = [id, entry, source].filter(Boolean).join(" · ");
 }
-async function showMessageInfo(row, request, withContext = true) {
+function attachmentSearchMark(entry, file, messageId, hit) {
+  if (!hit || file.message_id !== messageId || !Number.isSafeInteger(hit.artifact_id) ||
+      hit.artifact_id < 1 || file.ocr?.artifact_id !== hit.artifact_id ||
+      !Number.isSafeInteger(hit.page) || hit.page < 1) return null;
+  const mark = searchMark(entry.querySelector(`.ocr-text[data-page="${hit.page}"]`), hit);
+  if (mark) entry.open = true;
+  return mark;
+}
+async function showMessageInfo(row, request, withContext = true, hit = null) {
   const info = $("message-info"), project = state.project;
   if (!info || request !== state.detailRequest || (row.project_id != null && project != null && project !== row.project_id)) return;
   const token = info.infoToken = (info.infoToken || 0) + 1;
@@ -1102,7 +1136,7 @@ async function showMessageInfo(row, request, withContext = true) {
   const files = section(`添付 · ${label}`), flags = section(row.parent_id ? "この返信の状態" : "記録の状態");
   const list = el("div"), feedback = el("div"), more = el("button", "添付をさらに表示", "text-button");
   more.type = "button"; more.hidden = true;
-  files.append(list, more, feedback);
+  files.append(list, feedback, more);
   if (row.attachments_ocr === null) files.append(el("p", "設定を読み取れないため、この投稿の添付のOCR状態を読み取れません。", "state-note"));
   if (row.flags) flags.append(...flagLines(row.flags));
   else for (const text of row.metadata_flags || []) flags.append(el("p", text));
@@ -1110,20 +1144,58 @@ async function showMessageInfo(row, request, withContext = true) {
   if (flags.children.length > 1) info.append(flags);
   const readFiles = async (cursor = null) => {
     if (!current()) return;
+    // Keep focus on a stable node before disabling the load-more button
+    // or replacing the retry button. Some browsers blur a disabled button later.
+    if (hit && feedback.hasChildNodes()) {
+      feedback.tabIndex = -1;
+      feedback.focus({preventScroll: true});
+    }
     more.disabled = true;
-    feedback.replaceChildren(el("p", "添付を読み込んでいます…", "side-note"));
+    feedback.replaceChildren(el("p", hit ? "一致した添付を読み込んでいます…" : "添付を読み込んでいます…", "side-note"));
+    // A slow attachment must not pull the reader back after they have moved on.
+    const detail = $("detail");
+    const focus = document.activeElement, top = detail.scrollTop;
+    const follow = () => hit && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
     try {
       const page = await api("attachments", {project, message: row.message_id, cursor});
       if (!current()) return;
-      for (const file of page.items) list.append(attachmentEntry(file));
+      const move = follow();
       feedback.replaceChildren();
+      let mark;
+      for (const file of page.items) {
+        const entry = attachmentEntry(file);
+        list.append(entry);
+        mark ||= attachmentSearchMark(entry, file, row.message_id, hit);
+      }
       more.hidden = !page.next_cursor;
       more.onclick = () => readFiles(page.next_cursor);
-      if (!list.children.length && !page.next_cursor) feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+      if (hit && mark) {
+        detailPosition(row, `添付 ${hit.page}ページ`);
+        if (move) focusSearchTarget(mark);
+        else {
+          const jump = el("button", "添付の一致箇所へ", "text-button");
+          jump.type = "button";
+          jump.onclick = () => {
+            mark.closest("details").open = true;
+            focusSearchTarget(mark);
+          };
+          files.insertBefore(jump, list);
+        }
+        hit = null;
+      } else if (hit) {
+        const message = page.next_cursor ? "検索した添付を表示するには「添付をさらに表示」で続きを読み込んでください。"
+          : "検索した添付の箇所を照合できませんでした。添付の取得状況を確認してください。";
+        feedback.append(el("p", message, "state-note"));
+        if (move) focusSearchTarget(feedback);
+      } else if (!list.children.length && !page.next_cursor) {
+        feedback.append(el("p", row.body_state === "deleted" ? "削除された投稿の添付は表示できません。" : "保存済みの添付はありません。"));
+      }
     } catch (error) {
       if (!current()) return;
+      const move = follow();
       more.hidden = true;
       feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
+      if (move) focusSearchTarget(feedback);
     } finally {more.disabled = false;}
   };
   // The timeline, thread and evidence normally include the same scoped context.
@@ -1166,7 +1238,9 @@ function attachmentEntry(file) {
   if (ocr.tables_unrecovered) entry.append(el("p", `読み取れなかった表が ${ocr.tables_unrecovered}件あり、文字記録に含まれていません。原本を確認してください。`, "state-note"));
   for (const page of ocr.pages || []) {
     entry.append(el("h4", `${page.page}ページ`, "ocr-page"));
-    entry.append(el("p", page.text == null ? "このページの文字は記録されていません" : page.text || "（文字なし）", page.text ? "ocr-text" : page.text == null ? "state-note" : "ocr-empty"));
+    const line = el("p", page.text == null ? "このページの文字は記録されていません" : page.text || "（文字なし）", page.text ? "ocr-text" : page.text == null ? "state-note" : "ocr-empty");
+    line.dataset.page = String(page.page);
+    entry.append(line);
     if (page.tables_unrecovered) entry.append(el("p", `このページの表 ${page.tables_unrecovered}件は読み取れなかったため含まれていません`, "state-note"));
   }
   const medical = ocr.medical || {};

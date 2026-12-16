@@ -484,6 +484,8 @@ def test_source_search_says_what_was_not_searched_and_pages(snapshot, monkeypatc
     for item in data["items"]:
         assert item["text"].endswith("".join(item["excerpt"]))
         assert item["excerpt"][1] == "合成記録"
+        assert list(item["source_span"]) == [0, 4]
+        assert "artifact_id" not in item
         assert item["byline"].endswith(f"投稿 {item['message_id']}")
     question = chat.response(snapshot, {2}, "sources", "project=2&q=最後に合成記録について報告されたのはいつ？")
     assert "「合成記録」を含む原資料" in question["query_note"]
