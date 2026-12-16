@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -343,3 +345,101 @@ def test_homecare_api_routes_and_audit_subject(db):
     )
     assert hc.mcs_subject("GET", "patient-collab", "", None, pcollab) == (None, [101])
     assert time.time() > 0
+
+
+def test_message_keyset_pagination_and_reply_edit(db):
+    s1, s2, _s3, _p1 = _setup_tenant(db)
+
+    m1 = homecare_messages.create(db, {"channel": "general", "body": "合成メッセージ1"}, actor=s1)
+    m2 = homecare_messages.create(db, {"channel": "general", "body": "合成メッセージ2", "pinned": True}, actor=s1)
+    m3 = homecare_messages.create(
+        db, {"channel": "general", "body": "合成メッセージ3", "needs_resolution": True}, actor=s1)
+    m4 = homecare_messages.create(db, {"channel": "general", "body": "合成メッセージ4"}, actor=s1)
+
+    # Replying to m1 bumps its updated_at above m4 while keeping m2 (pinned) and m3 (unresolved) ahead.
+    rep = homecare_messages.create(db, {"parent_id": m1["message_id"], "body": "合成返信"}, actor=s2)
+    edited_rep = homecare_messages.update(
+        db, rep["message_id"], {"body": "合成返信（編集）", "version": rep["version"]}, actor=s2)
+    assert edited_rep["body"] == "合成返信（編集）"
+    assert edited_rep["edited_at"] is not None
+
+    # Page 2 items at a time across mixed pinned / unresolved / bumped-updated_at order: zero loss, zero duplicates.
+    seen_ids = []
+    cursor = None
+    for _ in range(5):
+        page = homecare_messages.listing(db, actor=s1, limit=2, before=cursor)
+        page_ids = [item["message_id"] for item in page["items"]]
+        assert not (set(page_ids) & set(seen_ids))
+        seen_ids.extend(page_ids)
+        cursor = page["next_before"]
+        if cursor is None:
+            break
+    assert seen_ids == [m2["message_id"], m3["message_id"], m1["message_id"], m4["message_id"]]
+
+
+def test_notifications_poll_etag_304_and_invalidation(tmp_path):
+    db_path = tmp_path / "poll_etag.db"
+    conn = homecare_store.connect(db_path, REGISTRY.modules)
+    try:
+        s1, s2, _s3, _p1 = _setup_tenant(conn)
+    finally:
+        conn.close()
+
+    server = SimpleNamespace(
+        homecare=db_path,
+        homecare_registry=REGISTRY,
+        snapshot=None,
+        allowed=None,
+        tailnet_host=None,
+        route_settings=None,
+    )
+
+    def call_poll(query, if_none_match=""):
+        sent = {}
+
+        class DummyHandler:
+            def __init__(self):
+                self.server = server
+                self.user = None
+                self.headers = {"If-None-Match": if_none_match} if if_none_match else {}
+
+            def _send(self, code, payload, mime, extra_headers=()):
+                sent["code"] = code
+                sent["payload"] = payload
+                sent["headers"] = dict(extra_headers)
+
+            def _json(self, code, body, headers=()):
+                sent["code"] = code
+                sent["body"] = body
+                sent["headers"] = dict(headers)
+
+            def _error(self, code, err):
+                sent["code"] = code
+                sent["error"] = err
+
+            def _audit(self, *args, **kwargs):
+                return True
+
+        hc.handle(DummyHandler(), "GET", "notifications.poll", query=query)
+        return sent
+
+    first = call_poll(f"actor={s2}&after_id=0")
+    assert first["code"] == 200
+    etag = first["headers"].get("ETag")
+    assert etag and etag.startswith('"hcnp-')
+
+    # Identical state returns 304 Not Modified with empty body
+    second = call_poll(f"actor={s2}&after_id=0", if_none_match=etag)
+    assert second["code"] == 304
+    assert second["payload"] == b""
+
+    # New message changes unread_total and latest_id -> 200 OK with updated ETag or new_items
+    conn = homecare_store.connect(db_path, REGISTRY.modules)
+    try:
+        homecare_messages.create(conn, {"channel": "general", "body": "新着テスト"}, actor=s1)
+    finally:
+        conn.close()
+
+    third = call_poll(f"actor={s2}&after_id=0", if_none_match=etag)
+    assert third["code"] == 200
+    assert json.loads(json.dumps(third["body"]))["unread_total"] == 1

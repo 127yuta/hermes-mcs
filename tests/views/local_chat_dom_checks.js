@@ -5219,6 +5219,132 @@ function checkNotificationOperationsScreen() {
   assert.match(content(unavailable), /取り下げ不可/);
 }
 
+async function checkTenantCollabAndNotifications() {
+  const run = code => vm.runInContext(code, sandbox);
+  const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
+  try {
+    run(`hc.enabled = true; hc.readOnly = false; hc.actor = 1;
+      hc.staff = [
+        {staff_id: 1, name: "合成太郎", kana: "ゴウセイタロウ", active: true},
+        {staff_id: 2, name: "合成花子", kana: "ゴウセイハナコ", active: true}
+      ];
+      collabState.patientsCache = [{patient_id: 10, name: "合成患者"}];`);
+
+    // 1. Skeleton & rich message body (zero innerHTML, quote block + @mention pills)
+    const skel = run('buildLoadingSkeleton(2, {compact: true})');
+    assert.equal(skel.getAttribute("role"), "status");
+    assert.equal(skel.getAttribute("aria-busy"), "true");
+    assert.equal(skel.querySelectorAll(".skel-card").length, 2);
+
+    const rich = run('renderRichMessageBody("> 合成の引用\\n@当番 @合成花子 ご確認ください")');
+    const quote = rich.querySelector(".collab-quote-block");
+    assert.equal(quote?.tagName, "blockquote");
+    assert.match(content(quote), /合成の引用/);
+    const pills = rich.querySelectorAll(".collab-mention-pill");
+    assert.equal(pills.length, 2);
+    assert.equal(pills[0].textContent, "@当番");
+    assert.equal(pills[1].textContent, "@合成花子");
+
+    // 2. @mention autocomplete popup on textarea
+    const ta = document.createElement("textarea");
+    const acWrap = run("attachMentionAutocomplete")(ta);
+    ta.value = "連絡 @当";
+    ta.selectionStart = ta.selectionEnd = ta.value.length;
+    ta.listeners.input({});
+    const popup = acWrap.querySelector(".mention-suggest");
+    assert.equal(popup.hidden, false);
+    assert.match(content(popup), /@当番/);
+    ta.listeners.keydown({key: "Enter", preventDefault() {}});
+    assert.equal(popup.hidden, true);
+    assert.match(ta.value, /@当番 /);
+
+    // 3. Messages tab: zero-GET reaction update, quote-reply, and single-card in-place ack refresh
+    let listCalls = 0, singleCalls = 0;
+    const baseMsg = {
+      message_id: 501, channel: "general", priority: "important", pinned: false,
+      needs_resolution: true, resolved: false, title: "合成の相談連絡",
+      body: "@合成花子 訪問時刻の調整をお願いします", author_staff_id: 2, author_name: "合成花子",
+      created_at: 1793491200, updated_at: 1793491200, version: 1,
+      mentions: [{staff_id: 2, name: "合成花子"}], acks: [], ack_count: 0,
+      acked_by_me: false, mentioned_me: false, bookmarked: false,
+      reactions: [], linked_tasks: [], replies: [],
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/messages") {
+        listCalls += 1;
+        return {items: [{...baseMsg}], next_before: 450, active_staff_count: 2};
+      }
+      if (kind === "hc/message") {
+        singleCalls += 1;
+        assert.equal(params.id, 501);
+        return {record: {...baseMsg, acked_by_me: true, ack_count: 1, acks: [{staff_id: 1, name: "合成太郎"}]}};
+      }
+      if (kind === "hc/notifications.poll") {
+        return {latest_id: 1, unread_total: 0, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, new_items: []};
+      }
+      return {items: []};
+    };
+    sandbox.hcPost = async (op, body) => {
+      if (op === "message.react") {
+        assert.equal(body.message_id, 501);
+        return {
+          message_id: 501, reaction: "understood", added: true,
+          reactions: [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}],
+        };
+      }
+      if (op === "message.ack") {
+        return {message_id: 501, staff_id: 1};
+      }
+      return {ok: true};
+    };
+
+    await run('setScreen("collab", {section: "messages"})');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    const panelView = document.getElementById("panel-view");
+    const findBtn = (root, label) => root.querySelectorAll("button").find(b => content(b).replace(/\s+/g, " ").trim() === label);
+    assert.equal(listCalls, 1);
+    assert.match(content(panelView), /合成の相談連絡/);
+    assert.ok(findBtn(panelView, "過去の連絡をさらに表示"));
+
+    // Preserve composer draft across single-card updates
+    const composerInputs = panelView.querySelector(".collab-composer").querySelectorAll("textarea");
+    composerInputs[0].value = "書きかけの下書き";
+    composerInputs[0].listeners.input({});
+
+    // Zero-GET reaction stamp update
+    const stampBtn = findBtn(panelView, "承知");
+    await stampBtn.onclick();
+    assert.equal(listCalls, 1, "reaction stamp must not refetch the full message list");
+    assert.equal(singleCalls, 0, "reaction stamp updates directly from POST receipt");
+    assert.ok(findBtn(panelView, "承知 1"));
+
+    // Quote reply populates thread reply box
+    const quoteReplyBtn = findBtn(panelView, "引用返信");
+    quoteReplyBtn.onclick();
+    const cardNode = panelView.querySelector(".collab-msg-card");
+    const replyBox = cardNode.querySelector(".collab-reply-textarea");
+    assert.equal(cardNode.querySelector(".collab-thread").open, true);
+    assert.match(replyBox.value, /^> 合成花子:/);
+
+    // Single-card in-place ack preserves open thread, reply draft, and composer draft without full list reload
+    const ackBtn = findBtn(cardNode, "確認しました");
+    await ackBtn.onclick();
+    assert.equal(listCalls, 1, "acknowledging a card must patch in place without reloading all cards");
+    assert.equal(singleCalls, 1);
+    const patchedCard = panelView.querySelector(".collab-msg-card");
+    assert.match(content(patchedCard), /確認済み 1名（合成太郎）/);
+    assert.equal(patchedCard.querySelector(".collab-thread").open, true);
+    assert.match(patchedCard.querySelector(".collab-reply-textarea").value, /^> 合成花子:/);
+    assert.equal(collabState_draftBody(run), "書きかけの下書き");
+  } finally {
+    sandbox.api = prevApi;
+    sandbox.hcPost = prevHcPost;
+  }
+}
+function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
+
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
@@ -5227,6 +5353,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   checkNotificationOperationsScreen();
+  await checkTenantCollabAndNotifications();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

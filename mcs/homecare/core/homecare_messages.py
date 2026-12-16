@@ -766,8 +766,28 @@ def listing(
         clauses.append("(m.title LIKE ? OR m.body LIKE ? OR COALESCE(p.name, '') LIKE ?)")
         args.extend([like, like, like])
     if before is not None:
-        clauses.append("m.message_id<?")
-        args.append(int(before))
+        bid = int(before)
+        anchor = db.execute(
+            "SELECT message_id, pinned, (needs_resolution=1 AND resolved_at IS NULL) AS unres, updated_at "
+            "FROM tenant_messages WHERE message_id=?",
+            (bid,),
+        ).fetchone()
+        if anchor is not None:
+            ap = int(bool(anchor["pinned"]))
+            au = int(bool(anchor["unres"]))
+            at = float(anchor["updated_at"])
+            am = int(anchor["message_id"])
+            unres_expr = "(m.needs_resolution=1 AND m.resolved_at IS NULL)"
+            clauses.append(
+                f"(m.pinned < ? "
+                f"OR (m.pinned = ? AND {unres_expr} < ?) "
+                f"OR (m.pinned = ? AND {unres_expr} = ? AND m.updated_at < ?) "
+                f"OR (m.pinned = ? AND {unres_expr} = ? AND m.updated_at = ? AND m.message_id < ?))"
+            )
+            args.extend([ap, ap, au, ap, au, at, ap, au, at, am])
+        else:
+            clauses.append("m.message_id<?")
+            args.append(bid)
     where = " AND ".join(clauses)
     rows = db.execute(
         f"SELECT m.*, s.name AS author_name, p.name AS patient_name "

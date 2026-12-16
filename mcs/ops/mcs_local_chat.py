@@ -462,7 +462,10 @@ class ChatHandler(BaseHTTPRequestHandler):
                          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
                          + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _json(self, status, data, headers=()):
         body = json.dumps(data, ensure_ascii=False).encode()

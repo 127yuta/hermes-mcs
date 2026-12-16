@@ -65,13 +65,16 @@ function scroller(panel = $("timeline-panel"), page = document.scrollingElement 
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
-async function api(kind, values = {}) {
+async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null} = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
   let reply, data;
-  try {reply = await workspaceFetch(`api/${kind}?${params}`);}
+  const fetchOpts = ifNoneMatch ? {headers: {"If-None-Match": ifNoneMatch}} : undefined;
+  try {reply = await workspaceFetch(`api/${kind}?${params}`, fetchOpts);}
   catch {throw new Error("ローカルのサーバーに接続できませんでした。サーバーが動いているか確かめて「更新」してください。");}
+  if (reply.status === 304) return null;
+  if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。"), {code: data.error});

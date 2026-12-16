@@ -27,6 +27,7 @@ CREATE TABLE tenant_messages (
   CHECK ((resolved_at IS NULL) = (resolved_by IS NULL))
 );
 CREATE INDEX tenant_messages_channel ON tenant_messages(channel, archived_at, pinned DESC, created_at DESC);
+CREATE INDEX tenant_messages_feed ON tenant_messages(archived_at, parent_id, pinned DESC, updated_at DESC, message_id DESC);
 CREATE INDEX tenant_messages_patient ON tenant_messages(patient_id, archived_at, created_at DESC)
   WHERE patient_id IS NOT NULL;
 CREATE INDEX tenant_messages_parent ON tenant_messages(parent_id, created_at ASC)
@@ -124,6 +125,8 @@ CREATE TABLE staff_notifications (
 CREATE INDEX staff_notifications_inbox ON staff_notifications(recipient_staff_id, dismissed_at, read_at, notification_id DESC);
 CREATE INDEX staff_notifications_unread ON staff_notifications(recipient_staff_id, notification_id DESC)
   WHERE read_at IS NULL AND dismissed_at IS NULL;
+CREATE INDEX staff_notifications_snooze ON staff_notifications(recipient_staff_id, snoozed_until)
+  WHERE dismissed_at IS NULL AND read_at IS NULL AND snoozed_until IS NOT NULL;
 
 CREATE TABLE staff_bookmarks (
   staff_id INTEGER NOT NULL REFERENCES staff(staff_id),

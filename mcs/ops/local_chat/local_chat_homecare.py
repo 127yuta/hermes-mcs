@@ -1,8 +1,12 @@
 """ローカルチャットの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
 import functools
+import hashlib
 import hmac
 import json
+from pathlib import Path
 import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs
 
@@ -266,92 +270,134 @@ def _open_urgent_followups(view, allowed):
     ]
 
 
-def sync_notifications(db, snapshot, allowed):
-    """Synchronize overdue task alerts, newly arrived MCS posts, and late urgent promotions idempotently."""
-    try:
-        homecare_notifications.sync_overdue_tasks(db)
-    except (OSError, sqlite3.Error, ValueError):
-        pass
-    if snapshot is None:
+_SYNC_LOCK = threading.Lock()
+_SYNC_MEMO: dict[str, dict] = {}
+
+
+def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
+    """Synchronize overdue task alerts, newly arrived MCS posts, and late urgent promotions idempotently.
+
+    Non-blocking across concurrent poll threads and short-circuits snapshot opens when the file stat is unchanged.
+    """
+    if not _SYNC_LOCK.acquire(blocking=False):
         return
     try:
-        view = View(snapshot)
-    except (OSError, sqlite3.Error, ValueError):
-        return
-    try:
-        generation_id = view.meta.get("generation_id") or ""
-        last_gen = db.execute(
-            "SELECT value FROM notification_sync_state WHERE key='mcs_last_generation'").fetchone()
-        last_id_row = db.execute(
-            "SELECT value FROM notification_sync_state WHERE key='mcs_last_message_id'").fetchone()
-        open_urgents = _open_urgent_followups(view, allowed)
-        if last_id_row is None:
-            max_id = view.db.execute("SELECT COALESCE(MAX(message_id), 0) FROM messages").fetchone()[0]
-            homecare_notifications.sync_mcs_posts(
-                db, [], generation_id=generation_id, max_message_id=int(max_id or 0),
-                urgent_followups=open_urgents)
-            return
-        if generation_id and last_gen is not None and last_gen["value"] == generation_id:
-            return
-        if allowed is not None and not allowed:
-            homecare_notifications.sync_mcs_posts(
-                db, [], generation_id=generation_id, max_message_id=int(last_id_row["value"]))
-            return
-
-        last_id = int(last_id_row["value"])
-        scope_clause = ""
-        scope_args = ()
-        if allowed is not None:
-            allowed_sorted = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
-            scope_clause = f"AND m.project_id IN ({','.join('?' for _ in allowed_sorted)}) "
-            scope_args = tuple(allowed_sorted)
-
-        batch_limit = 100
-        rows = view.db.execute(
-            "SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
-            "m.body_text, m.body_state, p.patient_name "
-            "FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
-            "WHERE m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
-            + scope_clause
-            + "ORDER BY m.message_id ASC LIMIT ?",
-            (last_id, *scope_args, batch_limit + 1),
-        ).fetchall()
-        more_pending = len(rows) > batch_limit
-        visible = rows[:batch_limit]
-        urgent_ids = {u["message_id"] for u in open_urgents}
-        if visible:
-            msg_ids = [row["message_id"] for row in visible]
-            marks = ",".join("?" for _ in msg_ids)
+        memo_key = str(Path(homecare_path).resolve()) if homecare_path is not None else ""
+        memo = _SYNC_MEMO.get(memo_key) if memo_key else None
+        now_mono = time.monotonic()
+        if memo is None or now_mono - memo.get("overdue_at", 0.0) >= 20.0:
             try:
-                urgent_ids |= {r[0] for r in view.db.execute(
-                    f"SELECT DISTINCT message_id FROM followup_items "
-                    f"WHERE kind='urgent' AND closed_at IS NULL AND message_id IN ({marks})",
-                    tuple(msg_ids),
-                )}
-            except sqlite3.Error:
+                homecare_notifications.sync_overdue_tasks(db)
+            except (OSError, sqlite3.Error, ValueError):
                 pass
-        events = []
-        for row in visible:
-            body_missing = row["body_state"] != "full"
-            events.append({
-                "message_id": row["message_id"],
-                "project_id": row["project_id"],
-                "sender_id": row["sender_id"],
-                "sender_name": row["sender_name"],
-                "patient_name": row["patient_name"],
-                "posted_at_ts": row["posted_at_ts"],
-                "body_preview": "" if body_missing else (row["body_text"] or "")[:240],
-                "body_missing": body_missing,
-                "urgent": row["message_id"] in urgent_ids,
-            })
-        max_seen = max([last_id, *(row["message_id"] for row in visible)]) if visible else last_id
-        homecare_notifications.sync_mcs_posts(
-            db, events, generation_id=generation_id, max_message_id=max_seen,
-            urgent_followups=open_urgents, more_pending=more_pending)
-    except (OSError, sqlite3.Error, ValueError):
-        return
+            if memo_key:
+                if len(_SYNC_MEMO) >= 32 and memo is None:
+                    _SYNC_MEMO.clear()
+                memo = _SYNC_MEMO.setdefault(memo_key, {})
+                memo["overdue_at"] = now_mono
+
+        if snapshot is None:
+            return
+        snap_sig = None
+        try:
+            st = Path(snapshot).stat()
+            snap_sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return
+        if memo is not None and memo.get("snap_sig") == snap_sig and not memo.get("more_pending"):
+            return
+        try:
+            view = View(snapshot)
+        except (OSError, sqlite3.Error, ValueError):
+            return
+        try:
+            generation_id = view.meta.get("generation_id") or ""
+            last_gen = db.execute(
+                "SELECT value FROM notification_sync_state WHERE key='mcs_last_generation'").fetchone()
+            last_id_row = db.execute(
+                "SELECT value FROM notification_sync_state WHERE key='mcs_last_message_id'").fetchone()
+            open_urgents = _open_urgent_followups(view, allowed)
+            if last_id_row is None:
+                max_id = view.db.execute("SELECT COALESCE(MAX(message_id), 0) FROM messages").fetchone()[0]
+                homecare_notifications.sync_mcs_posts(
+                    db, [], generation_id=generation_id, max_message_id=int(max_id or 0),
+                    urgent_followups=open_urgents)
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+            if generation_id and last_gen is not None and last_gen["value"] == generation_id:
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+            if allowed is not None and not allowed:
+                homecare_notifications.sync_mcs_posts(
+                    db, [], generation_id=generation_id, max_message_id=int(last_id_row["value"]))
+                if memo is not None:
+                    memo["snap_sig"] = snap_sig
+                    memo["more_pending"] = False
+                return
+
+            last_id = int(last_id_row["value"])
+            scope_clause = ""
+            scope_args = ()
+            if allowed is not None:
+                allowed_sorted = sorted(pid for pid in allowed if type(pid) is int and pid > 0)
+                scope_clause = f"AND m.project_id IN ({','.join('?' for _ in allowed_sorted)}) "
+                scope_args = tuple(allowed_sorted)
+
+            batch_limit = 100
+            rows = view.db.execute(
+                "SELECT m.message_id, m.project_id, m.sender_id, m.sender_name, m.posted_at_ts, "
+                "m.body_text, m.body_state, p.patient_name "
+                "FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+                "WHERE m.message_id>? AND COALESCE(m.body_state, '') != 'deleted' "
+                + scope_clause
+                + "ORDER BY m.message_id ASC LIMIT ?",
+                (last_id, *scope_args, batch_limit + 1),
+            ).fetchall()
+            more_pending = len(rows) > batch_limit
+            visible = rows[:batch_limit]
+            urgent_ids = {u["message_id"] for u in open_urgents}
+            if visible:
+                msg_ids = [row["message_id"] for row in visible]
+                marks = ",".join("?" for _ in msg_ids)
+                try:
+                    urgent_ids |= {r[0] for r in view.db.execute(
+                        f"SELECT DISTINCT message_id FROM followup_items "
+                        f"WHERE kind='urgent' AND closed_at IS NULL AND message_id IN ({marks})",
+                        tuple(msg_ids),
+                    )}
+                except sqlite3.Error:
+                    pass
+            events = []
+            for row in visible:
+                body_missing = row["body_state"] != "full"
+                events.append({
+                    "message_id": row["message_id"],
+                    "project_id": row["project_id"],
+                    "sender_id": row["sender_id"],
+                    "sender_name": row["sender_name"],
+                    "patient_name": row["patient_name"],
+                    "posted_at_ts": row["posted_at_ts"],
+                    "body_preview": "" if body_missing else (row["body_text"] or "")[:240],
+                    "body_missing": body_missing,
+                    "urgent": row["message_id"] in urgent_ids,
+                })
+            max_seen = max([last_id, *(row["message_id"] for row in visible)]) if visible else last_id
+            homecare_notifications.sync_mcs_posts(
+                db, events, generation_id=generation_id, max_message_id=max_seen,
+                urgent_followups=open_urgents, more_pending=more_pending)
+            if memo is not None:
+                memo["snap_sig"] = snap_sig
+                memo["more_pending"] = more_pending
+        except (OSError, sqlite3.Error, ValueError):
+            return
+        finally:
+            view.close()
     finally:
-        view.close()
+        _SYNC_LOCK.release()
 
 
 def mcs_subject(method, route, query, body, result):
@@ -469,7 +515,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
             if actor is not None:
                 params["actor"] = str(actor)
             if route in ("notifications", "notifications.poll", "handover", "tasks"):
-                sync_notifications(db, server.snapshot, server.allowed)
+                sync_notifications(db, server.snapshot, server.allowed, homecare_path=server.homecare)
             due_snoozes = None
             if route == "notifications.poll":
                 actor_id = _homecare_id(params.get("actor"))
@@ -623,6 +669,18 @@ def handle(handler, method, route, query=None, body=None):
         if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok"):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
+            elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
+                raw_tag = json.dumps([
+                    result.get("latest_id"), result.get("unread_total"), result.get("unread_urgent"),
+                    result.get("snoozed_total"), result.get("bookmarked_total"), result.get("on_duty"),
+                    result.get("quiet_active"), result.get("browser_notify"),
+                ], separators=(",", ":")).encode()
+                etag = '"hcnp-' + hashlib.sha256(raw_tag).hexdigest()[:24] + '"'
+                inm = handler.headers.get("If-None-Match") or ""
+                if any(part.strip() in ("*", etag, "W/" + etag) for part in inm.split(",")):
+                    handler._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
+                else:
+                    handler._json(200, result, headers=(("ETag", etag),))
             else:
                 handler._json(200, result)
         else:

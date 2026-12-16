@@ -7,11 +7,15 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
 _NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 FOUNDATION = "0001_foundation.sql"
+_CACHE_LOCK = threading.Lock()
+_MIGRATIONS_CACHE: dict[tuple, tuple[tuple[int, str, str, str], ...]] = {}
+_VERIFIED_FILES: set[tuple[str, int, int]] = set()
 
 
 def default_path(root) -> Path:
@@ -23,17 +27,40 @@ class Conflict(ValueError):
     """The record changed since the client read it; the client keeps its input and reloads."""
 
 
-def migrations(folder) -> list[tuple[int, str, str]]:
-    """A module's ``NNNN_name.sql`` files; a module without a folder has none yet."""
-    found = []
-    for path in sorted(folder.iterdir()) if folder is not None and folder.is_dir() else ():
+def _compiled_migrations(folder) -> tuple[tuple[int, str, str, str], ...]:
+    """Cached ``(number, name, sql, sha256)`` tuples keyed by directory file stat signature."""
+    if folder is None or not folder.is_dir():
+        return ()
+    entries = []
+    for path in sorted(folder.iterdir()):
         match = _NAME.match(path.name)
         if match:
-            found.append((int(match.group(1)), path.name, path.read_text(encoding="utf-8")))
-    numbers = [number for number, _name, _sql in found]
+            st = path.stat()
+            entries.append((int(match.group(1)), path, st.st_mtime_ns, st.st_size))
+    numbers = [num for num, _p, _m, _s in entries]
     if numbers != list(range(1, len(numbers) + 1)):
         raise RuntimeError(f"homecare migrations must be numbered 0001.. without gaps: {folder}")
-    return found
+    cache_key = (str(folder.resolve()), tuple((p.name, m, s) for _n, p, m, s in entries))
+    with _CACHE_LOCK:
+        cached = _MIGRATIONS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    compiled = []
+    for number, path, _m, _s in entries:
+        sql = path.read_text(encoding="utf-8")
+        digest = hashlib.sha256(sql.encode()).hexdigest()
+        compiled.append((number, path.name, sql, digest))
+    result = tuple(compiled)
+    with _CACHE_LOCK:
+        if len(_MIGRATIONS_CACHE) >= 64:
+            _MIGRATIONS_CACHE.clear()
+        _MIGRATIONS_CACHE[cache_key] = result
+    return result
+
+
+def migrations(folder) -> list[tuple[int, str, str]]:
+    """A module's ``NNNN_name.sql`` files; a module without a folder has none yet."""
+    return [(number, name, sql) for number, name, sql, _digest in _compiled_migrations(folder)]
 
 
 def connect(path, modules) -> sqlite3.Connection:
@@ -48,9 +75,12 @@ def connect(path, modules) -> sqlite3.Connection:
     try:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA temp_store=MEMORY")
+        db.execute("PRAGMA cache_size=-8000")
         _migrate(db, modules)
         # Only once the file has proved itself a home-care database by migrating cleanly.
         db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
     except BaseException:
         db.close()
         raise
@@ -61,12 +91,24 @@ def connect_readonly(path) -> sqlite3.Connection:
     """A read-only connection for a job outside the resident server: it never migrates or writes, and waits about 1 s at most."""
     db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=1)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA temp_store=MEMORY")
+    db.execute("PRAGMA cache_size=-8000")
     return db
 
 
 def _require_homecare_file(path):
     """Look before writing: any other SQLite file (a snapshot, the ledger) is left byte-for-byte as it was."""
-    probe = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    resolved = path.resolve()
+    try:
+        st = resolved.stat()
+    except OSError:
+        st = None
+    file_key = (str(resolved), st.st_dev, st.st_ino) if st is not None and st.st_size > 0 else None
+    if file_key is not None:
+        with _CACHE_LOCK:
+            if file_key in _VERIFIED_FILES:
+                return
+    probe = sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
     try:
         tables = {row[0] for row in probe.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         # A table merely named schema_migrations is not enough: the core's first migration must be recorded.
@@ -79,6 +121,11 @@ def _require_homecare_file(path):
         probe.close()
     if tables and not founded:
         raise RuntimeError(f"not a homecare database: {path}")
+    if founded and file_key is not None:
+        with _CACHE_LOCK:
+            if len(_VERIFIED_FILES) >= 128:
+                _VERIFIED_FILES.clear()
+            _VERIFIED_FILES.add(file_key)
 
 
 def _migrate(db, modules):
@@ -99,15 +146,16 @@ def _migrate(db, modules):
 
 def _apply(db, modules, *, write) -> int:
     """Check every applied migration is unchanged; apply the missing ones when ``write``. Returns how many were missing."""
+    all_applied: dict[str, dict[int, sqlite3.Row]] = {}
+    for row in db.execute("SELECT module, number, sha256 FROM schema_migrations"):
+        all_applied.setdefault(row["module"], {})[row["number"]] = row
     missing = 0
     for module in modules:
-        applied = {row["number"]: row for row in db.execute(
-            "SELECT * FROM schema_migrations WHERE module=?", (module.name,))}
-        known = migrations(module.migrations)
+        applied = all_applied.get(module.name, {})
+        known = _compiled_migrations(module.migrations)
         if applied and max(applied) > len(known):
             raise RuntimeError(f"homecare database is newer than this code: {module.name}")
-        for number, name, sql in known:
-            digest = hashlib.sha256(sql.encode()).hexdigest()
+        for number, name, sql, digest in known:
             if number in applied:
                 if applied[number]["sha256"] != digest:
                     raise RuntimeError(f"applied homecare migration changed: {module.name}/{name}")
