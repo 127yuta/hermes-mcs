@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack, redirect_stdout
 from copy import deepcopy
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -152,8 +153,7 @@ class LocalSetupCommandTests(unittest.TestCase):
         self.assertIn("mcs setup accounts", self.output.getvalue())
         self.assertNotIn("初期設定が完了しました", self.output.getvalue())
 
-    def test_postinstall_requires_the_administrator_even_when_all_other_probes_succeed(self):
-        cfg = {**deepcopy(FRESH), "notify_target": "off", "mcs_login_id": "synthetic", "mcs_account_user_id": 77}
+    def stub_diagnostics(self, cfg):
         self.stack.enter_context(patch.object(mcs_setup, "_diagnostic_config", return_value=cfg))
         for target in ("service_runtime_gate.check_runtime", "mcs_setup.check_environment", "service_management.script_drift"):
             self.stack.enter_context(patch(target, return_value=([], [])))
@@ -163,12 +163,42 @@ class LocalSetupCommandTests(unittest.TestCase):
         for target in ("setup_check_warnings._install_progress_warning", "jev_model_updates.cached_notice",
                        "environment_diagnostics.jev_notice"):
             self.stack.enter_context(patch(target, return_value=None))
+
+    def test_postinstall_requires_the_administrator_even_when_all_other_probes_succeed(self):
+        cfg = {**deepcopy(FRESH), "notify_target": "off", "mcs_login_id": "synthetic", "mcs_account_user_id": 77}
+        self.stub_diagnostics(cfg)
         self.assertEqual(mcs_setup.main(["check", "--offline"]), 0)
         self.assertIn("初期設定が残っ", self.output.getvalue())
         self.assertIn("mcs setup accounts", self.output.getvalue())
         self.assertEqual(mcs_setup.main(["check", "--offline", "--require-accounts"]), 1)
         cfg["install_args"] = []
         self.assertEqual(mcs_setup.main(["check", "--offline", "--require-accounts"]), 0)
+
+    def test_postinstall_accepts_an_explicit_stop_without_forgetting_tailscale(self):
+        cfg = {**deepcopy(FRESH), "notify_target": "off", "mcs_login_id": "synthetic", "mcs_account_user_id": 77}
+        self.stub_diagnostics(cfg)
+        path = Path(mcs_setup.CONF_PATH)
+        self.stack.enter_context(patch.object(mcs_util, "CONF_PATH", str(path)))
+        self.stack.enter_context(patch.object(mcs_util, "load_config_checked", return_value=cfg))
+        self.stack.enter_context(patch.object(remote, "tailscale_cli", return_value="/stub/tailscale"))
+        self.stack.enter_context(patch.object(remote, "workspace_socket", return_value=path.with_suffix(".sock")))
+        self.stack.enter_context(patch.object(remote, "has_publication", return_value=False))
+        for access in (DIRECT, {"tailnet_host": HOST, "viewer": "staff"}):
+            with self.subTest(viewer=access["viewer"]):
+                cfg["remote_access"] = deepcopy(access)
+                path.write_text(json.dumps(cfg))
+                path.chmod(0o600)
+                service = Mock(return_value=0)
+                args = SimpleNamespace(off=True, port=None, route_settings=None)
+                self.assertEqual(remote.command(args, services=service), 0)
+                service.assert_called_once_with(args)
+                cfg.clear()
+                cfg.update(json.loads(path.read_bytes()))
+                self.assertEqual(cfg["remote_access"], {})
+                self.assertEqual(cfg["install_args"], ["--with-tailscale"])
+                self.assertEqual(account_setup.branch(cfg), "mcs-only")
+                self.assertEqual(account_setup.branch(cfg, "local-staff"), "local-staff")
+                self.assertEqual(mcs_setup.main(["check", "--offline", "--require-accounts"]), 0)
 
 
 class AdministratorTests(unittest.TestCase):

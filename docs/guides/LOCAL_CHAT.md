@@ -573,6 +573,8 @@ iPhoneと別のMacで同時に使えます。配信元のMacと同じTailscale�
 
 `mcs setup remote --off` を実行します。Tailscale専用HTTPSでは、このMacでケアボードの常駐サービスを停止します。Tailscaleの設定は変更しません。
 
+固定URLを停止すると、導入後の確認で固定URLの設定や管理者の登録を求められなくなります。Tailscale専用HTTPSで再開するには、配信元のMacで `mcs setup accounts --local-staff` を実行し、接続範囲を確認してください。
+
 Unixソケット転送では、この機能が公開したUnixソケットと旧版のTCP転送だけを個別に止めます。Tailscaleコマンドが見つからない場合は停止を確認できないため、設定を保持します。Tailscaleを使える状態に戻してから再実行してください。無関係の公開も消える `tailscale serve reset` は使わないでください。
 
 ### 公開を手で止める

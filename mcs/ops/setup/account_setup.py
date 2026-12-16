@@ -12,7 +12,11 @@ from mcs_util import positive
 
 def local_staff_path(cfg: dict) -> bool:
     """Whether this installation chose the resident staff workspace path."""
-    args = cfg.get("install_args") if isinstance(cfg, dict) else None
+    # Removing the last remote setting leaves an explicit empty block. The
+    # installer flag records software availability, not a request to restart.
+    if not isinstance(cfg, dict) or cfg.get("remote_access") == {}:
+        return False
+    args = cfg.get("install_args")
     return remote_access(cfg) is not None or isinstance(args, list) and "--with-tailscale" in args
 
 
