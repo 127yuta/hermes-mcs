@@ -978,7 +978,25 @@ async function checkMcsData() {
   const values = run("registeredCard")({dataset: "observation_values", label: "観測値", state: "complete", state_label: "取得済み", item: {name: "合成値", unit: "mmHg"}, rows: [
     {issued_at: "2026-01-02", max: 102, min: 60, left: 0, right: null}, {issued_at: "2026-01-01", max: 100, min: 62, left: null, right: 35}]});
   assert.equal(values.querySelector("table")["aria-label"], "観測値　合成値 mmHg");
-  assert.ok(values.querySelectorAll("th").every(cell => cell.scope === "col"));
+  const headings = values.querySelector("thead").querySelectorAll("th");
+  assert.equal(headings.length, 5);
+  assert.ok(headings.every(cell => cell.scope === "col" && cell.getAttribute("role") === "columnheader"));
+  const instant = "2026-12-05T12:13:14.078+09:00";
+  const datesFor = times => run("registeredDates")(times.map(issued_at => ({issued_at})));
+  const shared = datesFor([instant, "2026-11-03T03:00:00+09:00"]);
+  assert.equal(shared.zone, "+09:00");
+  assert.equal(shared.dates[0].dateTime, instant);
+  assert.equal(shared.dates[0].textContent, "2026-12-05 12:13:14.078");
+  const mixed = datesFor([instant, "2026-12-05T01:02Z", "2026-12-05T08:00", "合成の日時", null]);
+  assert.equal(mixed.zone, "");
+  assert.equal(mixed.dates[0].textContent, "2026-12-05 12:13:14.078 +09:00");
+  assert.equal(mixed.dates[1].textContent, "2026-12-05 01:02 Z");
+  assert.equal(mixed.dates[2].textContent, "2026-12-05 08:00");
+  assert.equal(mixed.dates[3], "合成の日時");
+  assert.equal(mixed.dates[4], "日付未記録");
+  const dates = values.querySelector("tbody").querySelectorAll("th");
+  assert.equal(dates.length, 2);
+  assert.ok(dates.every(cell => cell.scope === "row" && cell.getAttribute("role") === "rowheader"));
   const first = values.querySelector("tbody").firstElementChild;
   assert.equal(first.children[3].textContent, "0");
   assert.equal(first.children[4].textContent, "—");

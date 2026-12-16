@@ -216,10 +216,13 @@ function rowTable(headers, {label = "", className = "hc-table"} = {}) {
   for (const group of [thead, body]) group.setAttribute("role", "rowgroup");
   return {table, body};
 }
-function plainRow(cells) {
+function plainRow(cells, {rowHeader = false} = {}) {
   const row = el("tr"); row.setAttribute("role", "row");
-  for (const value of cells) {
-    const cell = el("td"); cell.setAttribute("role", "cell");
+  for (const [index, value] of cells.entries()) {
+    const heading = rowHeader && index === 0;
+    const cell = el(heading ? "th" : "td");
+    cell.setAttribute("role", heading ? "rowheader" : "cell");
+    if (heading) cell.scope = "row";
     if (value?.nodeType || value?.tagName) cell.append(value);
     else if (value == null || value === "") {
       cell.textContent = "—";

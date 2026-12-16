@@ -486,16 +486,16 @@ const registeredReasons = {
   association_unverified: "MCS の医療記録との対応付けを確認できません", cached_session_required: "ログイン情報がないため取得していません",
   definition_mapping_changed: "検査項目の定義が変わりました", run_lock_busy: "別の取得処理が実行中でした", restore_in_progress: "復元処理の実行中でした",
 };
-function registeredTable(label, headers, rows, type, unit = "") {
+function registeredTable(label, headers, rows, type, dateHint = "") {
   const {table, body} = rowTable(headers, {label, className: type});
   const wide = type === "measurements" && headers.length > 3;
   if (wide) {table.classList.add("split-values"); table.dataset.values = String(headers.length - 1);}
   for (const cells of rows) {
-    const row = plainRow(cells);
+    const row = plainRow(cells, {rowHeader: true});
     // Visible labels on narrow screens supplement (never replace) the table's column headers.
     if (wide) for (const [index, cell] of [...row.children].entries()) {
-      if (!index && !unit) continue;
-      const hint = el("span", index ? headers[index] : unit, "measurement-label");
+      if (!index && !dateHint) continue;
+      const hint = el("span", index ? headers[index] : dateHint, "measurement-label");
       hint.setAttribute("aria-hidden", "true");
       if (index) cell.prepend(hint); else cell.append(hint);
     }
@@ -545,7 +545,23 @@ function registeredPeriod(row) {
   for (const name of names) medicines.append(el("li", name));
   return [dates, names.length ? medicines : "薬剤名未記録"];
 }
-const registeredDate = value => typeof value === "number" ? postTime(value) : value || "日付未記録";
+function registeredDates(rows) {
+  // Keep the recorded clock, precision and offset. Parsing through Date would
+  // reinterpret an observation without a zone in the device's local time.
+  const iso = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)(Z|[+-]\d{2}:\d{2})?$/;
+  const stamps = rows.map(row => typeof row.issued_at === "string" && iso.exec(row.issued_at));
+  const offset = stamps[0]?.[3];
+  const common = offset && stamps.every(stamp => stamp?.[3] === offset);
+  const zone = common ? (offset === "Z" ? "UTC" : offset) : "";
+  const dates = rows.map(({issued_at: value}, i) => {
+    if (typeof value === "number") return postTime(value);
+    const stamp = stamps[i];
+    if (!stamp) return value || "日付未記録";
+    const text = stamp[1] + " " + stamp[2] + (!zone && stamp[3] ? " " + stamp[3] : "");
+    return el("time", text, "measurement-time", {dateTime: value});
+  });
+  return {zone, dates};
+}
 function registeredCard(dataset) {
   const actions = [chip(dataset.state_label || "未確認", registeredTones[dataset.state] || "warn"), ...(dataset.historical ? [chip("過去の記録", "muted")] : [])];
   const title = dataset.item ? `${dataset.label}　${dataset.item.name || "項目名未記録"}` : dataset.label;
@@ -572,9 +588,12 @@ function registeredCard(dataset) {
     const keys = Object.keys(referenceParts).filter(key => rows.some(row => row[key] != null));
     if (!keys.length) keys.push("scalar");
     const label = [title, dataset.item?.unit].filter(Boolean).join(" ");
-    const headings = ["日時", ...keys.map(key => referenceParts[key] || "値")];
-    box.append(registeredTable(label, headings, rows.map(row =>
-      [registeredDate(row.issued_at), ...keys.map(key => row[key])]), "measurements", dataset.item?.unit));
+    const {dates, zone} = registeredDates(rows);
+    const headings = [zone ? `日時（${zone}）` : "日時", ...keys.map(key => referenceParts[key] || "値")];
+    // In narrow rows the column headers aren't visible. Repeat the offset beside the unit.
+    const hint = [zone, dataset.item?.unit].filter(Boolean).join(" · ");
+    box.append(registeredTable(label, headings, rows.map((row, i) =>
+      [dates[i], ...keys.map(key => row[key])]), "measurements", hint));
   }
   if (dataset.rows_total > rows.length) box.append(el("p", `他${dataset.rows_total - rows.length}件（先頭 ${rows.length} 件を表示）`, "panel-head"));
   return box;
