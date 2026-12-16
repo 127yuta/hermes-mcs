@@ -150,7 +150,8 @@ def _homes(db, day, patient_ids):
     ids = list(dict.fromkeys(patient_ids))
     if not ids:
         return {}
-    rows = db.execute("SELECT r.patient_id,r.facility_id,f.address FROM patient_residencies r "
+    rows = db.execute("SELECT r.patient_id,r.facility_id,f.address,f.name AS facility_name "
+                      "FROM patient_residencies r "
                       f"JOIN facilities f USING(facility_id) WHERE {RESIDENT_ON} AND r.patient_id IN "
                       f"({','.join('?' * len(ids))})", (day, day, *ids))
     return {row["patient_id"]: dict(row) for row in rows}
@@ -192,9 +193,21 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)
            and (patients is None or row["patient_id"] in patients)]
     # A round is one stop however many residents it visits, so the cap counts stops, not visits.
+    # Outside rounds, individual visits to residents of one facility share a stop when the same
+    # staff member is booked at the same time — or neither visit is booked at all.  Different
+    # times never share, and an unassigned visit is not a shared assignment.
+    homes = _homes(db, visit_date, [row["patient_id"] for row in day if not row.get("round_id")])
     grouped = {}
     for row in day:
-        grouped.setdefault(("round", row["round_id"]) if row.get("round_id") else ("visit", row["visit_id"]), []).append(row)
+        if row.get("round_id"):
+            key = ("round", row["round_id"])
+        else:
+            home = homes.get(row["patient_id"])
+            if home is not None and row.get("staff_id") is not None:
+                key = ("fvisit", home["facility_id"], row["staff_id"], row.get("start_time") or "")
+            else:
+                key = ("visit", row["visit_id"])
+        grouped.setdefault(key, []).append(row)
     if len(grouped) > MAX_STOPS:
         raise ValueError("too_many_stops")
     # The request is recorded before the first address leaves this Mac: who asked, for which day and how
@@ -206,7 +219,6 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
     origin = geocode(settings.origin, fetch=fetch)
     if origin is None:
         raise ValueError("route_failed")
-    homes = _homes(db, visit_date, [row["patient_id"] for row in day if not row.get("round_id")])
     jobs, unlocated, placed, cache = [], [], [], {}
     for rows in grouped.values():
         first = rows[0]
@@ -216,6 +228,7 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
             unlocated.extend(row["visit_id"] for row in rows)
             continue
         item = {"rows": rows, "round": round_row, "service": SERVICE_SECONDS * len(rows),
+                "home": None if round_row is not None else homes.get(first["patient_id"]),
                 "start_time": round_row["start_time"] if round_row is not None else first["start_time"]}
         placed.append(item)
         job = {"id": len(placed), "location": list(point), "service": item["service"]}
@@ -265,11 +278,15 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, patient_scope="all",
                 if not max(0, booked - WINDOW_SECONDS) <= start <= min(DAY_END, booked + WINDOW_SECONDS):
                     raise ValueError("route_failed")
             first = item["rows"][0]
-            name = item["round"]["facility_name"] if item["round"] is not None else first["patient_name"]
+            facility = item["round"] or item.get("home")
+            multi = len({row["patient_id"] for row in item["rows"]}) > 1
+            shared = facility is not None and (item["round"] is not None or multi)
+            name = facility["facility_name"] if shared else first["patient_name"]
             # Arriving early means waiting for the booked window, so the shown time is when the visit can start.
             stops.append({"visit_id": first["visit_id"], "visit_ids": [row["visit_id"] for row in item["rows"]],
                           "round_id": first.get("round_id"), "patient_name": name, "visits": len(item["rows"]),
-                          "patient_id": None if item["round"] is not None else first["patient_id"],
+                          "patient_id": None if shared else first["patient_id"],
+                          "facility_id": None if facility is None else facility["facility_id"],
                           "start_time": item["start_time"], "arrival": _clock(start),
                           "travel_seconds": step.get("duration")})
         routed = {visit for stop in stops for visit in stop["visit_ids"]}

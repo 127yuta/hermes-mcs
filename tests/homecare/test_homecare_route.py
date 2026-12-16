@@ -90,3 +90,143 @@ def test_route_transport_opens_https_to_the_fixed_hosts(monkeypatch, url):
     monkeypatch.setattr(route, "no_proxy_opener", lambda *handlers: Opener())
     assert route._fetch(urllib.request.Request(url)) == {"ok": True}
     assert opened == [(url, route._TIMEOUT)]
+
+
+# --- plan(): 巡回外の個別訪問の停車まとめと facility_id の返却（#565）。geocode/optimize は合成スタブ ---
+
+import homecare_api
+import homecare_catalog
+import homecare_records as records
+import homecare_store
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+DAY = "2026-06-15"
+
+
+@pytest.fixture
+def db(tmp_path):
+    connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    yield connection
+    connection.close()
+
+
+def _actor(db, name="合成 薬剤師", by=None):
+    return records.create(db, "staff", {"name": name, "qualifications": ["pharmacy.pharmacist"]},
+                          actor=by, registry=REGISTRY)["staff_id"]
+
+
+def _write(db, op, body):
+    return homecare_api.write(db, op, body, registry=REGISTRY, allowed=None, mcs_patients=list)
+
+
+def _patient(db, actor, name, address="合成市2-2"):
+    return records.create(db, "patient", {"name": name, "phone": "000-0000-0000", "address": address},
+                          actor=actor, registry=REGISTRY)["patient_id"]
+
+
+def _facility(db, actor, address="合成市3-3"):
+    return _write(db, "facility.create", {"values": {"name": "合成施設", "address": address},
+                                          "actor": actor})["record"]["facility_id"]
+
+
+def _resident(db, actor, patient, facility, started_on="2026-06-01"):
+    return _write(db, "residency.start", {"values": {"patient_id": patient, "facility_id": facility,
+                                                     "started_on": started_on}, "actor": actor})
+
+
+def _visit(db, actor, patient, start_time, staff=None):
+    values = {"patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": DAY}
+    if start_time is not None:
+        values["start_time"] = start_time
+    if staff is not None:
+        values["staff_id"] = staff
+    return _write(db, "visit.create", {"values": values, "actor": actor})["record"]
+
+
+def _fetch_stub(request):
+    """GSI は同じ座標、ORS は jobs を並べただけの合成応答。時間窓の中に収まる到着時刻を組み立てる。"""
+    url = request.full_url
+    if "msearch.gsi.go.jp" in url:
+        return [{"geometry": {"coordinates": [139.0, 35.0]}}]
+    body = json.loads(request.data.decode())
+    steps, at = [], 9 * 3600
+    for job in body["jobs"]:
+        start = at
+        windows = job.get("time_windows")
+        if windows:
+            start = max(at, windows[0][0])
+        steps.append({"type": "job", "id": job["id"], "arrival": start, "waiting_time": 0, "duration": 0})
+        at = start + job["service"] + 60
+    return {"routes": [{"steps": steps}]}
+
+
+def _settings(tmp_path):
+    class Settings:
+        key, origin, depart = "synthetic-key-0000", "合成市1-1", 9 * 3600
+    return Settings()
+
+
+def _plan(db, tmp_path, actor):
+    return route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=_fetch_stub)
+
+
+def _setup_facility_visits(db, actor, times):
+    """施設に2人の入居者を作り、それぞれ個別訪問を times の時刻で入れる。"""
+    facility = _facility(db, actor)
+    patients = [_patient(db, actor, "合成 一"), _patient(db, actor, "合成 二")]
+    for patient in patients:
+        _resident(db, actor, patient, facility)
+    visits = [_visit(db, actor, patient, time, staff=actor) for patient, time in zip(patients, times)]
+    return facility, patients, visits
+
+
+def test_individual_visits_share_a_stop_only_at_the_same_time(db, tmp_path):
+    actor = _actor(db)
+    facility, patients, visits = _setup_facility_visits(db, actor, ("10:00", "10:00"))
+    other = _patient(db, actor, "合成 三")
+    _resident(db, actor, other, facility)
+    later = _visit(db, actor, other, "11:00", staff=actor)
+    planned = _plan(db, tmp_path, actor)
+    assert len(planned["stops"]) == 2
+    shared = next(stop for stop in planned["stops"] if stop["visits"] == 2)
+    assert sorted(shared["visit_ids"]) == sorted(row["visit_id"] for row in visits)
+    assert shared["facility_id"] == facility and shared["round_id"] is None
+    assert shared["patient_id"] is None and shared["patient_name"] == "合成施設"
+    single = next(stop for stop in planned["stops"] if stop["visits"] == 1)
+    assert single["visit_ids"] == [later["visit_id"]] and single["facility_id"] == facility
+    assert single["patient_id"] == other and single["patient_name"] == "合成 三"
+
+
+def test_timeless_visits_share_a_stop_but_a_timed_and_a_timeless_do_not(db, tmp_path):
+    actor = _actor(db)
+    facility, patients, visits = _setup_facility_visits(db, actor, (None, None))
+    planned = _plan(db, tmp_path, actor)
+    assert len(planned["stops"]) == 1 and planned["stops"][0]["visits"] == 2
+    other = _patient(db, actor, "合成 三")
+    _resident(db, actor, other, facility)
+    _visit(db, actor, other, "10:00", staff=actor)
+    planned = _plan(db, tmp_path, actor)
+    assert len(planned["stops"]) == 2
+
+
+def test_different_staff_or_no_staff_do_not_share_a_stop(db, tmp_path):
+    actor = _actor(db)
+    second_staff = _actor(db, name="合成 薬剤師2", by=actor)
+    facility, patients, visits = _setup_facility_visits(db, actor, ("10:00", "10:00"))
+    # 片方を別の担当にするとまとまらない
+    db.execute("UPDATE visits SET staff_id=? WHERE visit_id=?", (second_staff, visits[1]["visit_id"]))
+    assert len(_plan(db, tmp_path, actor)["stops"]) == 2
+    # 担当なし同士もまとまらない
+    db.execute("UPDATE visits SET staff_id=NULL")
+    assert len(_plan(db, tmp_path, actor)["stops"]) == 2
+
+
+def test_a_home_patient_is_never_merged_and_round_stops_keep_their_shape(db, tmp_path):
+    actor = _actor(db)
+    facility, patients, visits = _setup_facility_visits(db, actor, ("10:00", "10:00"))
+    home_patient = _patient(db, actor, "合成 個人宅")
+    _visit(db, actor, home_patient, None, staff=actor)
+    planned = _plan(db, tmp_path, actor)
+    assert len(planned["stops"]) == 2
+    home_stop = next(stop for stop in planned["stops"] if stop["patient_name"] == "合成 個人宅")
+    assert home_stop["facility_id"] is None and home_stop["patient_id"] == home_patient
