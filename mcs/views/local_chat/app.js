@@ -557,19 +557,23 @@ async function loadPatientContext(project) {
     if (request !== state.contextRequest || project !== state.project) return;
     const groups = data.sections.filter(group => group.items.length);
     const preview = el("div", null, "context-preview"), details = el("details", null, "context-records"), sections = new Map();
-    if (!groups.length) preview.append(el("p", "表示できる患者コンテキストはまだ保存されていません。", "context-empty"));
     for (const group of groups.slice(0, 4)) {
       const entry = contextPreview(group);
       entry.onclick = () => openAt(sections.get(group), entry);
       preview.append(entry);
     }
     const total = groups.reduce((count, group) => count + group.items.length, 0);
-    const summary = el("summary", total ? `背景・根拠をすべて表示 · ${total}件` : "連携サマリーと取得状況を表示");
+    const status = (total ? "" : "分類別の記録はまだ保存されていません。 ") + contextState(data);
+    const label = total ? `背景・根拠をすべて表示 · ${total}件` : "取得状況を見る";
+    const summary = el("summary", null, null, el("span", status, "context-state"),
+      el("span", label, "context-more", icon("chevron")));
     details.append(summary);
     let opener = summary;
     function openAt(target, button) {
       details.open = true;
       opener = button;
+      // The pinned status can span several lines at larger text sizes.
+      details.style.setProperty("--context-summary-height", summary.offsetHeight + "px");
       target.scrollIntoView({block: "start"});
       target.focus({preventScroll: true});
     }
@@ -603,11 +607,8 @@ async function loadPatientContext(project) {
     const close = el("button", "背景を閉じる", "text-button");
     close.type = "button"; close.onclick = collapse;
     details.append(close);
-    const completeness = el("button", contextState(data), "context-completeness");
-    completeness.type = "button";
-    completeness.append(el("span", "取得状況を見る", "context-more"));
-    completeness.onclick = () => openAt(overview, completeness);
-    replacePatientInfo(panel, el("h2", "患者コンテキスト"), preview, details, completeness);
+    const content = groups.length ? [preview, details] : [details];
+    replacePatientInfo(panel, el("h2", "患者コンテキスト"), ...content);
   } catch (error) {
     if (request === state.contextRequest && project === state.project) replacePatientInfo(panel, el("h2", "患者コンテキスト"), readProblem("背景情報を取得できませんでした。", error, () => loadPatientContext(project)));
   }

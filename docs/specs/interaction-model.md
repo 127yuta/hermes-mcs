@@ -55,7 +55,8 @@
 ## 表示と操作の共通ルール
 
 - **視線の移動を少なくする。** 日常の作業場所、患者を探す一覧、選んだ患者の中での切替、詳細を分ける。狭い画面でも、横に隠れる機能を一覧から選べるようにする。日付や件数は桁をそろえる。緊急・警告の色は意味のある箇所に限る。
-- **文字を読める大きさにする。** 画面の本文は原則16px相当、行の高さは文字サイズの1.5倍以上を目安とする。通常の本文と背景のコントラストは4.5対1以上。操作に必要な枠・フォーカスは周囲と3対1以上を目指す。長い氏名、薬剤名、数値と単位、未取得の説明が互いを隠さないようにする。
+- **文字と余白を用途に合わせる。** ブラウザの標準が16pxのとき、患者画面の本文は15px、見出しは16〜18px、日時や補足は12〜13pxを目安とする。本文の行の高さは文字サイズの1.5倍以上とする。スマートフォンの入力欄と印刷物は別に調整する。通常の本文と背景のコントラストは4.5対1以上、操作に必要な枠・フォーカスと周囲は3対1以上を目指す。
+- **読み違いを防ぐ。** 薬剤名、数値と単位、未取得の説明を隠さない。患者名の見出しが高くなりすぎるときは、IDを全桁表示したまま名前を短く表示する。見出しを押すと名前と番号を省かずに読めるようにする。
 - **タッチとキーボードで試す。** スマートフォンの主要操作には44×44 CSS px以上を確保する。密な一覧でも、独立したボタンを24×24 CSS px未満に詰め込まない。横長の表は領域内でスクロールさせ、320 CSS px幅のページ全体を左右に移動させない。
 - **場所を見失わせない。** キーボードで主要領域に移り、タブを矢印キーで選び、Enterまたは空白キーで開く。通信を伴う画面を矢印だけで次々と読み込まない。画面を覆う詳細を開いたらフォーカスを中に保つ。閉じたら元の操作か、残っている近くの入口へ戻す。
 - **入力を助ける。** ラベルと必須条件は入力後にも残す。エラーは何を直すかを示し、該当欄と関連付ける。入力のたびにエラーを読み上げさせない。操作の結果だけを必要な範囲で知らせ、画面全体や患者情報を繰り返し読み上げさせない。
@@ -99,6 +100,7 @@
 - [NIST IR 7804-1（特に36〜39ページ）](https://nvlpubs.nist.gov/nistpubs/ir/2015/nist.ir.7804-1.pdf)の患者識別、記録の混在防止、入力と閲覧の区別を参考にした。表示できる識別情報は既存の権限に従う。[オーストラリアの医療記録閲覧指針](https://implementer.digitalhealth.gov.au/resources/usability-guidance-for-optimising-my-health-record-viewing-platforms-in-acute-care)も、情報の時点と現在地を示す判断に使った。
 - [臨床情報の表示に関するレビュー](https://pmc.ncbi.nlm.nih.gov/articles/PMC6696941/)と[アラートに関する研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC6938713/)を参考に、要点、時系列、詳細を分ける。表示順の工夫を理由に通知の判定や配信先は変えない。
 - [WCAG 2.2](https://www.w3.org/TR/WCAG22/)のリフロー、コントラスト、操作対象、フォーカス、状態通知を評価の目安にした。[デジタル庁のボタン](https://design.digital.go.jp/dads/components/button/accessibility/)と[文字組み](https://design.digital.go.jp/dads/foundations/typography/)を日本語画面の寸法の参考にした。44pxは主要操作の設計目標であり、あらゆる操作に一律に適用される適合要件ではない。
+- 行の高さは[デジタル庁のタイポグラフィ](https://design.digital.go.jp/dads/foundations/typography/)を参考にした。本文を15px相当とするのは、複数の投稿や予定を見渡しやすくするための、この画面の設計である。利用者が[行間や字間を広げたとき](https://www.w3.org/WAI/WCAG22/Understanding/text-spacing.html)の折り返しも確かめる。
 - 幅を狭めたときは[リフロー](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html)、文字を200%にしたときは[文字サイズの変更](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html)を基に、読み進められるかを確かめる。見出しや操作欄を固定した場合、[フォーカスした要素が隠れないか](https://www.w3.org/WAI/WCAG22/Understanding/focus-not-obscured-minimum.html)を確認する。項目への移動には[スクロールの位置指定](https://developer.mozilla.org/en-US/docs/Web/API/Element/scrollIntoView)と、表示後の見出しの高さを使う。
 - W3Cの[タブ](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/)、[開閉式ナビゲーション](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/)、[モーダルダイアログ](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)を参考に、各部品のキー操作とフォーカスの戻し先を決めた。
 - [入力欄の説明](https://design.digital.go.jp/dads/components/input-text/accessibility/)、[入力結果の通知](https://www.w3.org/WAI/tutorials/forms/notifications/)、[NHSのエラー要約](https://service-manual.nhs.uk/design-system/components/error-summary)、[GOV.UKのエラー一覧](https://design-system.service.gov.uk/components/error-summary/)と[入力確認](https://design-system.service.gov.uk/patterns/check-answers/)を修正・確定の導線に、[表の指針](https://design.digital.go.jp/dads/components/table/accessibility/)と[文書のアクセシビリティ](https://www.gov.uk/guidance/publishing-accessible-documents)を集計と帳票に用いた。

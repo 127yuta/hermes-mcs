@@ -210,7 +210,7 @@
   .month-person-head::after { grid-area: 1 / 3 / span 2; }
 }
 @media (max-width: 520px) {
-  .monthly-office .record-subnav { align-items: stretch; flex-wrap: nowrap; gap: 2px; margin-block: 10px; }
+  .monthly-office .record-subnav { align-items: stretch; gap: 2px; margin-block: 10px; }
   .monthly-office .record-subnav button { flex: 1 0 auto; font-size: var(--fs-sm); min-width: 0; padding: 4px; line-height: 1.3; }
   .output-period { flex-wrap: nowrap; gap: 4px; }
   .output-period input { padding-inline: 6px; flex: 1 1 140px; max-width: none; }
@@ -301,7 +301,10 @@
 .card h4:first-of-type { margin-top: 0; }
 .card .card-actions .button { padding: 4px 12px; }
 a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space: normal; overflow-wrap: anywhere; }
-.hc-contact { display: inline-flex; flex-wrap: wrap; gap: 0 10px; max-width: 100%; }
+.hc-contact { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0 10px; max-width: 100%; }
+@media screen {
+  a.tel { display: inline-flex; align-items: center; min-width: var(--control); min-height: var(--control); }
+}
 
 /* Patient follow-ups and ledger reminders have independent counts and filters. */
 .hc-today { display: grid; gap: 18px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-inline: auto; }
@@ -347,7 +350,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .hc-today .card-actions [role="status"]:not(:empty) { flex-basis: 100%; }
 .hc-notice-list { padding: 0; margin: 0; list-style: none; }
 .notice-toolbar { margin-bottom: 6px; }
-.notice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; padding-block: 9px; border-top: 1px solid var(--line); }
+.notice-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; padding-block: 6px; border-top: 1px solid var(--line); }
 .notice-row:last-child { padding-bottom: 0; }
 .notice-patient { font-weight: 700; min-height: var(--control); padding: 0; text-align: left; overflow-wrap: anywhere; }
 .notice-row p { margin: 0; font-size: var(--fs-sm); color: var(--ink-2); }
@@ -364,7 +367,7 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 }
 @media (max-width: 699px) {
   .hc-today { gap: 12px; }
-  .today-filter { flex: 1 1 14rem; }
+  .today-filter { flex: 1 1 12rem; }
   .hc-today .today-items > .empty { margin: 0; padding: 12px; }
   .notice-row { padding-block: 5px 10px; }
   .hc-acked-notices .notice-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
@@ -398,7 +401,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .directory-count { margin: 0; grid-column: 3; text-align: end; color: var(--ink-2); font-size: var(--fs-sm); }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }
-.directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 6px 18px; margin: 0; padding: 13px 22px; border: none; border-radius: 0; border-bottom: 1px solid var(--line); }
+.directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 4px 14px; margin: 0; padding: 9px 16px; border: none; border-radius: 0; border-bottom: 1px solid var(--line); }
 .directory .hc-patient:first-child { border-radius: var(--radius) var(--radius) 0 0; }
 .directory .hc-patient:nth-last-child(1 of .hc-patient:not([hidden])) { border-bottom: none; border-radius: 0 0 var(--radius) var(--radius); }
 .directory .hc-patient:focus-visible { outline-offset: -3px; }
@@ -416,7 +419,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   .directory-filter .directory-choice, .directory-actions .button > span:first-child { display: none; }
   .directory-actions .short-action { display: inline; }
   .directory-count { grid-column: 2; }
-  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 12px 16px; }
+  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(7em, .65fr) minmax(0, .85fr) auto; padding: 9px 12px; }
   .directory-filter:not(:empty) + .directory-count {
     position: absolute; clip-path: inset(50%); width: 1px; height: 1px; padding: 0; overflow: hidden;
   }
@@ -427,14 +430,19 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
   .directory-actions .button { padding-inline: 10px; }
   .directory .hc-patient-view button { min-height: 44px; }
   .directory-count { font-size: var(--fs-xs); }
-  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 12px; gap: 5px; }
+  .directory .hc-patient { grid-template-columns: minmax(0, 1fr) auto; padding: 10px; gap: 4px 8px; }
+  .directory .hc-patient .patient-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
   .directory .hc-patient .patient-numbers { display: flex; grid-column: 1 / -1; font-size: var(--fs-xs); }
   .directory .hc-patient .hc-side-chips { grid-column: 1 / -1; }
-  .directory .patient-go { grid-column: 2; grid-row: 1; gap: 2px; font-size: var(--fs-xs); }
+  .directory .patient-go { grid-column: 2; grid-row: 1; justify-self: end; gap: 2px; font-size: var(--fs-xs); }
 }
 @container patient-directory (max-width: 22.5rem) {
   .directory-actions .button { padding-inline: 7px; }
   .directory-filter select { padding-inline: 4px; }
+}
+@container patient-directory (min-width: 20rem) and (max-width: 42rem) {
+  .directory .hc-patient:has(.hc-side-chips > :only-child) .patient-numbers { grid-column: 1; }
+  .directory .hc-patient .hc-side-chips:has(> :only-child) { grid-column: 2; justify-self: end; }
 }
 @container patient-directory (max-width: 18.5rem) {
   .directory .patient-browser { grid-template-columns: minmax(0, 1fr); }
@@ -555,7 +563,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .period-fields .hc-field:has(textarea) { grid-column: 1 / -1; }
 
 .rx-summary + .rx-summary { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
-.rx-record { border-top: 1px solid var(--line); }
+.rx-record { border-top: 1px solid var(--line); container: prescription / inline-size; }
 .rx-headline, .rx-source-tasks > summary {
   cursor: pointer; display: grid; align-items: center; gap: 6px 12px; min-height: 48px;
   padding: 11px 6px; color: var(--ink); overflow-wrap: anywhere; list-style: none;
@@ -584,7 +592,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .rx-source-tasks .record-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; padding: 7px 0; }
 .rx-source-tasks .record-actions span { overflow-wrap: anywhere; }
 .rx-source-tasks .record-operations + .record-operations { border-top: 1px solid var(--line); }
-@media (max-width: 980px) {
+@container prescription (max-width: 38em) {
   .rx-headline { grid-template-columns: minmax(0, 1fr) auto 14px; gap: 4px 8px; }
   .rx-headline::after { grid-column: 3; grid-row: 1; }
   .rx-headline > .rx-main-date { grid-column: 1; grid-row: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
@@ -765,7 +773,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .visit-records .hc-toggle { min-height: 44px; }
 .visit-records .hc-key { white-space: normal; min-width: 9.5rem; }
 .visit-records .memo-key > span:first-child { font-variant-numeric: tabular-nums; }
-.visit-records .memo-key > * { white-space: nowrap; }
+.visit-records .memo-key > * { max-width: 100%; overflow-wrap: anywhere; }
 @media (max-width: 359px) {
   #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: 4px; min-width: 44px; }
 }
@@ -802,6 +810,20 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .hc-clip { display: block; max-width: 28em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .hc-form-row > td { padding: 4px 12px 16px 26px; background: var(--bg-soft); }
 .hc-form-row:hover { background: none; }
+.hc-section-body:has(> .visit-records) { container: visit-records / inline-size; }
+@container visit-records (max-width: 45rem) {
+  .hc-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
+  .hc-table, .hc-table tbody { display: block; }
+  .hc-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  .hc-table td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
+  .hc-table td.hc-none { display: none; }
+  .hc-table .hc-key { flex-basis: 100%; min-width: 0; }
+  .hc-toggle { font-size: var(--fs); }
+  .hc-clip { max-width: 100%; }
+  .hc-table tr.hc-form-row { display: block; padding: 0; }
+  .hc-table tr.hc-form-row[hidden] { display: none; }
+  .hc-form-row > td { padding: 8px 4px 16px; }
+}
 .rows tbody tr.hc-form-row:hover, .rows tbody tr.hc-empty:hover { background: none; }
 .hc-empty td { color: var(--muted); }
 
@@ -901,7 +923,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 
 /* Inline forms (care team, MCS link, route) */
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
-.hc-card-list { display: grid; gap: 8px; margin-top: 12px; }
+.hc-card-list { display: grid; gap: 6px; margin-top: 8px; }
 /* Facilities. Keep the list short, with the selected task next to its residents. */
 .facility-directory { max-width: 1080px; margin-inline: auto; overflow-wrap: anywhere; }
 .facility-directory .hc-card-list { grid-template-columns: minmax(0, 1fr); }
@@ -939,7 +961,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: 1180px; }
 .record-subnav {
   display: flex; gap: 3px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-block: 6px;
 }
-.record-subnav .button { padding: 6px 14px; font-size: var(--fs-sm); color: var(--ink-2); border: 0; background: none; border-radius: var(--radius-sm); }
+.record-subnav .button { max-width: 100%; padding: 6px 14px; font-size: var(--fs-sm); color: var(--ink-2); border: 0; background: none; border-radius: var(--radius-sm); }
 .record-subnav .button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); font-weight: 700; }
 .record-subnav .button:hover { box-shadow: inset 0 -2px var(--accent); }
 .facility-panel { padding-block: 10px; }
@@ -1251,18 +1273,6 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
   .cards { grid-template-columns: minmax(0, 1fr); }
 
   /* Record tables become stacked rows: the key on its own line, the other cells after it. */
-  .hc-table thead { display: none; }
-  .hc-table, .hc-table tbody { display: block; }
-  .hc-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
-  .hc-table td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
-  .hc-table td.hc-none { display: none; }
-  .hc-table .hc-key { flex-basis: 100%; }
-  .hc-toggle { min-height: 32px; font-size: var(--fs); }
-  .hc-clip { max-width: 100%; }
-  .hc-table tr.hc-form-row { display: block; padding: 0; }
-  .hc-table tr.hc-form-row[hidden] { display: none; }
-  .hc-form-row > td { padding: 8px 4px 16px; }
-
   .week-strip { gap: 3px; }
   .day-tools { grid-template-columns: minmax(0, 2fr) minmax(0, 5fr); }
   .day-nav { gap: 4px; }
@@ -1388,7 +1398,16 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .print-sheet:has(.output-table th:nth-child(9)) { page: visit-contacts; }
   body.printing { display: block; height: auto; padding: 0 !important; overflow: visible; }
   body.printing > :not(.print-sheet) { display: none !important; }
-  .print-sheet { position: static; overflow: visible; padding: 0; color: #111; }
+  /* Keep the document scale independent of the compact on-screen workspace. */
+  .print-sheet {
+    --fs-xs: .8125rem;
+    --fs-sm: .875rem;
+    --fs: 1rem;
+    --fs-lg: 1.125rem;
+    --fs-xl: 1.375rem;
+    --lh: 1.65;
+    position: static; overflow: visible; padding: 0; color: #111; font-size: var(--fs); line-height: var(--lh);
+  }
   .print-sheet .print-tools { display: none; }
   .print-sheet h1 { margin-top: 0; }
   .print-sheet .hc-quiet { color: #333; }
@@ -1631,7 +1650,7 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .hc-period-trend { max-height: 20rem; overflow: auto; }
 .hc-period-trend meter { flex: 1; min-width: 5rem; }
 @media screen and (max-width: 699px) {
-  .stats-office .stats-nav { align-items: stretch; flex-wrap: nowrap; gap: 2px; margin-block: 10px; }
+  .stats-office .stats-nav { align-items: stretch; gap: 2px; margin-block: 10px; }
   .stats-office .stats-nav .button { min-width: 0; flex: 1 0 auto; padding: 4px; font-size: var(--fs-sm); }
   .stats-office .rows :is(td, th) { font-size: var(--fs-sm); }
   .stats-office :is(.overview-table, .period-table, .hc-statistics table) :is(th, td) { padding: 8px 4px; }

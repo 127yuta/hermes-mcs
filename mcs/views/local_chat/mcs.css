@@ -8,38 +8,37 @@
 .patient.selected .count { color: var(--accent-ink); background: var(--bg); }
 
 /* ---------- Patient context (background summary under the heading) ---------- */
-.patient-context { background: var(--bg); overflow-y: auto; max-height: 36dvh; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 16px; padding: 6px 20px; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); line-height: 1.5; }
+.patient-context { background: var(--bg); overflow-y: auto; max-height: 36dvh; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 2px; padding: 4px var(--gutter); border-bottom: 1px solid var(--line); font-size: var(--fs-xs); line-height: 1.5; }
 .patient-context:empty { display: none; }
 .patient-context > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
 .patient-context > .context-empty { grid-column: 1 / -1; margin: 0; color: var(--muted); }
 .context-preview { grid-column: 1 / -1; display: grid; align-items: start; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; }
-.context-preview .context-empty { grid-column: 1 / -1; }
 .context-brief { display: block; min-width: 0; padding: 0; text-align: left; border-radius: var(--radius-sm); }
 .context-brief:hover .context-text { color: var(--accent-ink); text-decoration: underline; }
 .context-records section:focus { outline-offset: -3px; }
-.context-records > section { scroll-margin-top: 2.5rem; }
-.context-records[open] > summary { position: sticky; top: -6px; z-index: 1; padding-block: 6px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.context-records > section { scroll-margin-top: calc(var(--context-summary-height, 0px) + 6px); }
+.context-records[open] > summary { position: sticky; top: -4px; z-index: 1; padding-block: 4px; background: var(--bg); border-bottom: 1px solid var(--line); }
 .context-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
 .context-label b { font-weight: 600; color: var(--muted); }
 .context-label .context-date { flex-shrink: 0; color: var(--muted); }
 .context-brief .context-scope { display: block; color: var(--warn-ink); overflow-wrap: anywhere; }
 .context-text { display: block; overflow-wrap: anywhere; line-height: 1.55; color: var(--ink); font-size: var(--fs-sm); }
 .context-full, .context-more { font-weight: 600; color: var(--accent); }
-.context-more { display: inline-block; padding-inline-start: 10px; }
-.patient-context > .read-problem { grid-column: 1 / -1; }
-.context-records { grid-column: 2; grid-row: 2; min-width: 0; }
-.context-records[open] { grid-row: 3; }
-.context-records[open] + .context-completeness { grid-column: 1 / -1; }
-.context-completeness { grid-column: 1; grid-row: 2; min-width: 0; padding: 2px 0; text-align: left; font-size: var(--fs-xs); color: var(--muted); }
-.context-completeness:hover { color: var(--ink-2); text-decoration: underline; }
+.context-more { display: inline-flex; align-items: center; gap: 4px; }
+.context-more .icon { width: 16px; height: 16px; }
+.context-records[open] .context-more .icon { transform: rotate(180deg); }
+.context-records { min-width: 0; }
+.context-records > summary { display: flex; align-items: center; gap: 2px 12px; flex-wrap: wrap; min-height: 32px; padding: 2px 0; list-style: none; }
+.context-records > summary::-webkit-details-marker { display: none; }
+.context-records > summary:hover .context-more { text-decoration: underline; }
+.context-state { flex: 1 1 13rem; min-width: 0; color: var(--muted); font-weight: 400; }
 .context-overview { display: grid; gap: 8px; margin: 6px 0 10px; }
 .context-overview .card { padding: 8px 12px; }
 .context-overview h3 { font-size: var(--fs-xs); color: var(--muted); }
 .context-overview p { margin: 2px 0; font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
 .karte-comment { white-space: pre-wrap; }
 .karte-meta { color: var(--muted); }
-.context-records > summary { cursor: pointer; color: var(--accent); font-weight: 550; white-space: nowrap; padding: 1px 0; }
-.context-records[open] { grid-column: 1 / -1; padding-bottom: 6px; }
+.context-records[open] { padding-bottom: 4px; }
 .context-records h3 { font-size: var(--fs-sm); margin-top: 8px; }
 .patient-context .detail-section { margin: 6px 0; padding-bottom: 6px; }
 .patient-context .detail-section h3 { font-size: var(--fs-xs); margin-bottom: 4px; }
@@ -81,15 +80,15 @@ body[data-view="mcs"] main { background: var(--bg); }
 }
 /* ---------- Timeline ---------- */
 #timeline, #timeline-tools { max-width: 920px; }
-#timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 14px; }
+#timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 6px; }
 #timeline-status:has(.read-problem) { padding: 4px 0; text-align: left; }
 #jump-latest { margin-inline-start: auto; }
 #timeline .post:focus-visible { outline-offset: -2px; }
 
-.date-divider { display: flex; align-items: center; gap: 10px; margin: 10px 0 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 550; }
+.date-divider { display: flex; align-items: center; gap: 10px; margin: 4px 0 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 550; }
 .date-divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 #timeline > .date-divider:first-child { margin-top: 0; }
-.post { display: flex; gap: 10px; margin: 0 -8px; padding: 12px 8px; border-radius: 8px; }
+.post { display: flex; gap: 10px; margin: 0 -8px; padding: 9px 8px; border-radius: 8px; }
 #timeline .post + .post, .sender-matches .post + .post { border-top: 1px solid var(--line); border-radius: 0; }
 .post:has(.chip-urgent) { border-inline-start: 3px solid var(--danger); }
 .post:hover { background: var(--bg-soft); }
@@ -102,7 +101,7 @@ body[data-view="mcs"] main { background: var(--bg); }
 .post-note { margin: 2px 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .post-note.state-note { color: var(--warn-ink); }
 .post-role, .timestamp { font-size: var(--fs-xs); color: var(--muted); }
-.post-body { margin: 4px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); line-height: var(--lh); }
+.post-body { margin: 3px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); line-height: var(--lh); }
 .post-body-missing { color: var(--muted); }
 .snapshot-note { max-width: 920px; margin: 12px 0 0; font-size: var(--fs-xs); color: var(--muted); }
 .snapshot-note:empty { display: none; }
@@ -340,24 +339,20 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { width: 190px; }
   #message-form .button span { display: none; }
   .snapshot-time { line-height: 1.5; }
-  .patient-context { padding-inline: var(--gutter); }
 }
 @media (max-width: 899px) {
   #message-search { font-size: 1rem; }
-  .patient-context { gap: 4px 10px; }
   .context-preview { gap: 6px 12px; }
 }
 @media (max-width: 699px) {
-  .patient-context { grid-template-columns: minmax(0, 1fr); padding-block: 8px; max-height: none; overflow: visible; scroll-margin-top: 9rem; }
+  .patient-context { padding-block: 4px; max-height: none; overflow: visible; scroll-margin-top: 9rem; }
   .context-preview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .context-preview .context-brief, .context-completeness { min-height: 44px; }
+  .context-preview .context-brief, .context-records > summary { min-height: 44px; }
   button.chip-urgent { min-height: 40px; }
-  .context-records, .context-records[open] { grid-column: 1; grid-row: 3; }
-  .context-records > summary { white-space: normal; padding-block: 9px; min-height: 40px; }
   .page-head:has(+ .view-bar.pinned) { border-bottom-color: transparent; }
   .view-bar {
     container: patient-bar / inline-size; display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
-    gap: 4px 6px; padding-bottom: 6px;
+    gap: 4px 6px; padding-bottom: 4px;
   }
   .view-bar.pinned { position: sticky; top: var(--name-height); z-index: 9; }
   .view-bar.pinned :where(button, select, input) { scroll-margin-block-start: 6px; }
@@ -375,7 +370,7 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   #message-form .button .icon { display: none; }
   main#timeline-panel { padding-top: 8px; }
   body[data-view="mcs"]:has(.view-bar:not([hidden])) main:has(.panel-view:not([hidden])) { min-height: calc(100dvh - var(--bar-h) - 6rem); }
-  .post { gap: 8px; margin: 0 -6px; padding: 12px 6px; }
+  .post { gap: 8px; margin: 0 -6px; padding: 8px 6px; }
   #timeline-tools { gap: 4px; }
   #timeline-tools .button { padding-inline: 8px; }
   .reply-link { min-height: 44px; }
