@@ -12,6 +12,7 @@
     "応答の model が使用中のモデルと一致しない応答は従来どおり拒否する。jev-1.16.0 で応答の model がそのまま返ることは、支払い未了で実要求を送っていないため確認していない。判定のしきい値（MATCH 0.70・NOMATCH 0.30）は変えていない。公式資料は、しきい値を調整している場合は移行前に新しい版で評価するよう勧めているため、Jev が使えるようになった後で完全合成の検出プローブ（semantic_bench.py detect）で新旧を比べる。",
     "意味の解釈（質問・判定規則・しきい値）は変えないため、MEANING_CONTRACT_VERSION は上げない。使うモデルは方針の識別子（policy_fingerprint）・実行世代・候補の識別子に含まれるため、既定を使う環境の保存済み結果は旧世代になり、定期の再処理（semantic_reprocess）が少しずつ登録し直す。",
     "コードの既定は semantic_jev.default_model() に移し、semantic_jev.JEV_MODEL は jev-1.14.0 のまま固定した。入力の指紋（bundle_fingerprint）・患者資料の質問キー（形式1・形式2）・品質確認コード・候補の意味の証跡は以前からこの名前を入れていたため、値を固定して、既定の変更だけでは変わらないようにした。使うモデルの違いは policy_fingerprint と semantic.model が区別する。更新前に作った形式1・形式2の修復の証跡も、保存時の質問キーのまま照合できる。",
+    "既定を使う環境では、jev-1.14.0 で合格した患者コンテキストの品質確認は方針の識別子が変わるため現行の合格として数えられず、新しいモデルで確認し直すまで患者概況の公開判定（patient_context_refresh_readiness の current）を満たしません。この扱いは今回変えていません。",
     "Jev の 402 は既存の分類どおり resource（失敗した入力として数えない）として扱い、意味解析の回はその時点で打ち切り（semantic: jev_payment_required）、事実の監査と患者コンテキスト品質の確認は service_unavailable として Jev の確認を省略する。省略の記録は current_skipped として完了に数えられ、定期の再処理は current_skipped を再実行の対象にしない（semantic_reprocess の _REPAIR_REPLAY_STATES）。この扱いは今回変えていない。",
     "jev-1.14.0 は既定になった時点でモデル切替の機能があり、切替は既定のIDを保存しないため、保存された jev-1.14.0 は明示の選択として扱い、以前の版の読み替え（JEV_RETIRED_PINS）に加えない。"
   ],

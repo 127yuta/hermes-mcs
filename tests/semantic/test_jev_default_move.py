@@ -9,6 +9,7 @@ from semantic_policy import policy_fingerprint, semantic_config
 from test_patient_summary_audit import sample
 
 PINNED = {"semantic": {"model": "jev-1.14.0"}}
+CURRENT = jev.default_model()
 MOVED = "jev-1.17.0"
 MEMBERS = [{"message_id": 1}]
 
@@ -44,10 +45,16 @@ def _identities(cfg, monkeypatch):
 
 
 def test_a_pinned_installation_keeps_every_identity_when_the_default_moves(monkeypatch):
+    # The release before this one: jev-1.14.0 was the default, so a pin to it named the default.
+    monkeypatch.setattr(jev, "default_model", lambda: "jev-1.14.0")
+    on_old_default = _identities({}, monkeypatch)
     before = _identities(PINNED, monkeypatch)
-    monkeypatch.setattr(jev, "default_model", lambda: MOVED)
-    after = _identities(PINNED, monkeypatch)
-    assert after == before and after["model"] == "jev-1.14.0"
+    for moved in (CURRENT, MOVED):
+        monkeypatch.setattr(jev, "default_model", lambda moved=moved: moved)
+        assert _identities(PINNED, monkeypatch) == before, moved
+    # Pinning the old default after the move gives back exactly what the default produced,
+    # so `jev-model --to jev-1.14.0` keeps every stored result, approval and quality PASS.
+    assert before == on_old_default and before["model"] == "jev-1.14.0"
 
 
 def test_an_installation_on_the_default_is_re_keyed_through_the_model_in_use(monkeypatch):
