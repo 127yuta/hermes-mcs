@@ -1,4 +1,6 @@
 """Patient files: metadata stripping, format validation by leading bytes, withdrawal, view recording."""
+import sqlite3
+import threading
 import time
 
 import pytest
@@ -80,6 +82,68 @@ def test_jpeg_is_stripped_of_exif_comments_and_trailing_garbage(db):
     assert b"Exif" not in stored
     assert stored.startswith(b"\xff\xd8") and stored.endswith(b"\xff\xd9")
     assert b"JFIF" in stored  # APP0 stays
+
+
+def test_jpeg_concatenated_images_are_dropped_at_the_first_eoi(db):
+    actor, patient = _setup(db)
+    second = bytearray(b"\xff\xd8")
+    payload = b"Exif\x00\x00" + b"SECONDIMAGELOCATION"
+    second += b"\xff\xe1" + (len(payload) + 2).to_bytes(2, "big") + payload
+    sos_payload = b"\x01\x01\x00\x00\x3f\x00"
+    second += b"\xff\xda" + (len(sos_payload) + 2).to_bytes(2, "big") + sos_payload
+    second += b"\x99\x88\x77"
+    second += b"\xff\xd9"
+    paired = files.add(db, {"patient_id": patient, "kind": "directions", "title": "連結"},
+                       _jpeg(trailing=False) + bytes(second), actor=actor)
+    single = files.add(db, {"patient_id": patient, "kind": "directions", "title": "単独"},
+                       _jpeg(), actor=actor)
+    root = files.root_for(db)
+    stored = (root / paired["sha256"]).read_bytes()
+    assert b"SECONDIMAGELOCATION" not in stored
+    assert stored.endswith(b"\xff\xd9")
+    # the first image alone strips to the same bytes, so the digests agree
+    assert stored == (root / single["sha256"]).read_bytes()
+
+
+def test_jpeg_entropy_restart_markers_and_stuffed_bytes_are_kept(db):
+    actor, patient = _setup(db)
+    sos_payload = b"\x01\x01\x00\x00\x3f\x00"
+    out = bytearray(b"\xff\xd8")
+    out += b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    out += b"\xff\xda" + (len(sos_payload) + 2).to_bytes(2, "big") + sos_payload
+    entropy = b"\x11\xff\xd0\x22\xff\xd7\x33\xff\x00\x44"  # restart markers and a stuffed FF
+    out += entropy + b"\xff\xd9"
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "連写"}, bytes(out), actor=actor)
+    stored = (files.root_for(db) / written["sha256"]).read_bytes()
+    assert entropy in stored and stored.endswith(b"\xff\xd9")
+
+
+def test_jpeg_fill_bytes_before_eoi_and_restart_markers_are_accepted(db):
+    actor, patient = _setup(db)
+    sos_payload = b"\x01\x01\x00\x00\x3f\x00"
+    out = bytearray(b"\xff\xd8")
+    out += b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    out += b"\xff\xda" + (len(sos_payload) + 2).to_bytes(2, "big") + sos_payload
+    out += b"\x11\x22\xff\xff\xd0\x33"  # a padded restart marker inside the entropy data
+    out += b"\x44\xff\xff\xff\xd9"  # fill bytes before the EOI marker
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "充填"}, bytes(out), actor=actor)
+    stored = (files.root_for(db) / written["sha256"]).read_bytes()
+    assert stored.endswith(b"\xff\xff\xff\xd9") and b"\x11\x22" in stored
+
+
+def test_jpeg_a_second_scan_segment_of_the_same_image_is_kept(db):
+    actor, patient = _setup(db)
+    sos_payload = b"\x01\x01\x00\x00\x3f\x00"
+    out = bytearray(b"\xff\xd8")
+    out += b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    out += b"\xff\xda" + (len(sos_payload) + 2).to_bytes(2, "big") + sos_payload
+    out += b"\x11\x22"  # first scan's entropy ends at the next structural marker
+    out += b"\xff\xda" + (len(sos_payload) + 2).to_bytes(2, "big") + sos_payload
+    out += b"\x33\x44\xff\xd9"
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "段階"}, bytes(out), actor=actor)
+    stored = (files.root_for(db) / written["sha256"]).read_bytes()
+    assert b"\x11\x22" in stored and b"\x33\x44" in stored
+    assert stored.count(b"\xff\xda") == 2 and stored.endswith(b"\xff\xd9")
 
 
 def test_png_is_stripped_of_text_chunks_and_trailing_garbage(db):
@@ -216,6 +280,61 @@ def test_prune_withdrawn_removes_old_content_but_keeps_live_references(db):
     assert not (root / written["sha256"]).exists()
     # the rows themselves stay
     assert len(files.of_patient(db, patient, include_withdrawn=True)) == 2
+
+
+def test_prune_never_unlinks_content_while_the_same_content_is_registering(db, tmp_path):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    files.withdraw(db, written["file_id"], actor=actor)
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 31 * 86400, written["file_id"]))
+    db_path = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()["file"]
+    started = threading.Event()
+    release = threading.Event()
+    outcome = {}
+
+    def register():
+        try:
+            writer = homecare_store.connect(db_path, REGISTRY.modules)
+            try:
+                writer.execute("BEGIN IMMEDIATE")
+                files.add_tx(writer, {"patient_id": patient, "kind": "other", "title": "再登録"}, _jpeg(), actor=actor)
+                started.set()
+                release.wait(10)
+                writer.execute("COMMIT")
+            finally:
+                writer.close()
+        except BaseException as exc:  # surfaced in the main thread
+            outcome["register_error"] = exc
+
+    def prune():
+        try:
+            readonly = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            readonly.row_factory = sqlite3.Row
+            try:
+                outcome["removed"] = files.prune_withdrawn(readonly, root, days=30)
+            finally:
+                readonly.close()
+        except BaseException as exc:
+            outcome["prune_error"] = exc
+
+    try:
+        adding = threading.Thread(target=register)
+        adding.start()
+        assert started.wait(10)
+        pruning = threading.Thread(target=prune)
+        pruning.start()
+        time.sleep(0.5)  # pruning must be waiting for the registration's write lock, not deleting
+        release.set()
+        adding.join(10)
+        pruning.join(10)
+    finally:
+        release.set()
+    assert not outcome.get("register_error") and not outcome.get("prune_error")
+    assert outcome["removed"] == 0
+    assert (root / written["sha256"]).exists()
+    live = db.execute("SELECT count(*) AS n FROM patient_files WHERE withdrawn_at IS NULL").fetchone()["n"]
+    assert live == 1
 
 
 def test_prune_withdrawn_never_follows_a_planted_symlink(db, tmp_path):

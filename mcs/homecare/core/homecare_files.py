@@ -10,7 +10,9 @@ from pathlib import Path
 
 from homecare_content import MAX_SIZE, read_verified
 from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
-from homecare_store import audit, transaction
+from homecare_store import audit
+from homecare_store import connect as connect_store
+from homecare_store import transaction
 
 KINDS = {"directions": "行き方", "document": "書類", "other": "その他"}
 MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
@@ -29,6 +31,8 @@ def _jpeg_strip(data):
     """JPEG without APP1..APP15/COM segments and without trailing garbage; ``(cleaned, orientation)``.
 
     Orientation is read from the Exif APP1 before it is dropped, so the screen can turn the picture instead.
+    The image ends at its first EOI: concatenated pictures (phone MPF, gain maps) are dropped with the
+    trailing garbage, because their metadata segments cannot otherwise be stripped.
     """
     if len(data) < 4 or data[:2] != b"\xff\xd8":
         raise ValueError("bad_format")
@@ -36,19 +40,43 @@ def _jpeg_strip(data):
     pos = 2
     orientation = 1
     end = len(data)
-    eoi = data.rfind(b"\xff\xd9")
-    if eoi < 0:
-        raise ValueError("bad_format")
-    end = eoi + 2  # anything after the last EOI is trailing garbage and never stored
     scan = False
+    scanned = False
+    ended = False
     while pos < end:
         if scan:
-            out += data[pos:end]
-            pos = end
-            break
-        if data[pos] != 0xFF:
+            # Entropy-coded data copies verbatim up to the first real marker: a stuffed FF00 is a data
+            # byte, FFD0..FFD7 are restart markers, and a run of FF bytes is fill before the marker,
+            # so none of them ends the scan.
+            start = pos
+            while True:
+                ff = data.find(b"\xff", pos, end)
+                if ff < 0 or ff + 1 >= end:
+                    raise ValueError("bad_format")
+                following = data[ff + 1]
+                if following == 0xFF:
+                    pos = ff + 1
+                    continue
+                if following == 0x00 or 0xD0 <= following <= 0xD7:
+                    pos = ff + 2
+                    continue
+                out += data[start:ff]
+                pos = ff
+                scan = False
+                break
+            continue
+        if data[pos] != 0xFF or pos + 2 > end:
             raise ValueError("bad_format")
+        if data[pos + 1] == 0xFF:  # fill byte before the marker: kept, but never read as the marker
+            out += data[pos:pos + 1]
+            pos += 1
+            continue
         marker = data[pos + 1]
+        if marker == 0xD9:  # end of image: the first one closes the stored bytes
+            out += data[pos:pos + 2]
+            pos += 2
+            ended = True
+            break
         if marker in (0x01,) or 0xD0 <= marker <= 0xD7:
             out += data[pos:pos + 2]
             pos += 2
@@ -63,13 +91,14 @@ def _jpeg_strip(data):
             out += data[pos:pos + 2 + length]
             pos += 2 + length
             scan = True
+            scanned = True
             continue
         if marker == 0xE1 and payload.startswith(b"Exif\x00\x00"):
             orientation = _exif_orientation(payload[6:]) or orientation
         if not (0xE1 <= marker <= 0xEF or marker == 0xFE):
             out += data[pos:pos + 2 + length]
         pos += 2 + length
-    if not scan:
+    if not scanned or not ended:
         raise ValueError("bad_format")
     return bytes(out), orientation
 
@@ -315,33 +344,45 @@ def prune_withdrawn(db, root, *, days=None, now=None):
 
     The ledger rows stay; only the bytes go.  Links are never followed: a planted symlink in the store
     removes itself, not its target.  ``days`` defaults to the output-retention setting (30 unset).
+    The rows are read and the content unlinked inside the write lock, so a registration of the same
+    content in progress either commits first (and its row protects the file) or stores the bytes again
+    afterwards.  A read-only connection cannot take the write lock — SQLite never contends for one it
+    cannot use — so the lock and the re-read go through a short read-write connection that writes nothing.
     """
     if days is None:
         days = max(1, _setting_int(db, "core.security.output_retention_days", 30))
     now = time.time() if now is None else now
     cutoff = now - days * 86400
-    rows = db.execute(
-        "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NOT NULL AND withdrawn_at<?", (cutoff,)).fetchall()
-    live = {row["sha256"] for row in db.execute(
-        "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NULL").fetchall()}
+    row = db.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
+    if row is None or not row["file"]:
+        raise RuntimeError("homecare database without a file")
     removed = 0
+    lockdb = connect_store(row["file"], (), migrate=False)
     try:
-        dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        # The first upload creates the store. A missing store with live references is still a fault.
-        if live:
-            raise
-        return 0
-    try:
-        for row in rows:
-            digest = row["sha256"]
-            if digest in live or "/" in digest or digest in (".", ".."):
-                continue
+        with transaction(lockdb):
+            rows = lockdb.execute(
+                "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NOT NULL AND withdrawn_at<?", (cutoff,)).fetchall()
+            live = {found["sha256"] for found in lockdb.execute(
+                "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NULL").fetchall()}
             try:
-                os.unlink(digest, dir_fd=dir_fd)
-                removed += 1
+                dir_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             except FileNotFoundError:
-                pass
+                # The first upload creates the store. A missing store with live references is still a fault.
+                if live:
+                    raise
+                return 0
+            try:
+                for found in rows:
+                    digest = found["sha256"]
+                    if digest in live or "/" in digest or digest in (".", ".."):
+                        continue
+                    try:
+                        os.unlink(digest, dir_fd=dir_fd)
+                        removed += 1
+                    except FileNotFoundError:
+                        pass
+            finally:
+                os.close(dir_fd)
     finally:
-        os.close(dir_fd)
+        lockdb.close()
     return removed
