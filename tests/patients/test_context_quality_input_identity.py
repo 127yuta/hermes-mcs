@@ -132,7 +132,7 @@ def test_empty_summary_has_a_bound_input_while_nonempty_capacity_still_refuses(m
     assert payload['source_identity'] == {'signature': signature}
     other = selection.summary_input([], 'b' * 64)[0]
     assert other != payload
-    monkeypatch.setattr(context_plan, 'MAX_PROMPT_CHARS', 2000)
+    monkeypatch.setattr(selection, '_summary_report_chars', 0)
     fact = {'id': 'synthetic', 'project_id': 1, 'category': 'living', 'posted_at': None,
             'subject': 'unspecified', 'text': '完全合成の居住記録。'}
     with pytest.raises(ValueError, match='^patient_context_summary_capacity$'):

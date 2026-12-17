@@ -5,6 +5,7 @@ import extract_llm
 import extract_llm_prepare
 import cloud_inference
 import patient_context_refresh_state as state
+import scan_wire_testkit
 from anthropic_context_testkit import cloud, drain, runtime, step
 from test_patient_context_refresh import seed
 from common_testkit import follow_cloud_mode
@@ -35,7 +36,7 @@ def test_cloud_reads_full_original_after_local_checkpoint(runtime, cloud, monkey
         "SELECT * FROM artifacts WHERE kind=? ORDER BY artifact_id", (state.CHUNK,))]
     assert originals
     drain(runtime)
-    chunks = [prompt["source"] for prompt in cloud[0] if "source" in prompt]
+    chunks = [scan_wire_testkit.scan_text(prompt) for prompt in cloud[0] if scan_wire_testkit.is_scan(prompt)]
     if finish_local:
         assert chunks == [], "a complete local scan is reused under the cloud route"
     else:
@@ -63,10 +64,10 @@ def test_supplemental_summary_is_fully_chunked_and_separate_from_original(runtim
 
     def answer(payload):
         assert len(json.dumps(payload, ensure_ascii=False)) <= plan.MAX_PROMPT_CHARS
-        assert payload["source"] == source["body_text"]
+        assert scan_wire_testkit.scan_text(payload) == source["body_text"]
         assert payload["source_identity"]["signature"] == plan.source_signature(source)
         calls.append(payload)
-        return {"patient_context": []}
+        return {"new": []}
 
     result = scan.scan_source(source, {}, "synthetic", answer_for=answer, clock=lambda: clock.wall)
     assert result["complete"] and not result["facts"]
@@ -89,8 +90,9 @@ def test_supplemental_summary_cannot_supply_an_original_quote(runtime):
     derived = "原文にない合成の指示です。"
     source["derived_summaries"] = [{"kind": "extract_llm", "artifact_id": 123, "text": derived}]
     def answer(payload):
-        return {"patient_context": [{"category": "living", "text": derived,
-            "evidence": derived, "subject": "unspecified", "details": []}]}
+        # The only sentence is the original; the attribute value exists only in the summary.
+        return {"new": [{"u": [0], "category": "living", "subject": "unspecified",
+                         "details": [{"key": "value", "value": derived}]}]}
     result = scan.scan_source(source, {}, "synthetic", answer_for=answer, clock=lambda: clock.wall)
     assert result["complete"] and result["facts"] == []
     assert result["dropped"] == {"unsupported": 1, "invalid": 0}
@@ -118,7 +120,7 @@ def test_no_signal_scan_skips_model_call(runtime, monkeypatch):
     import json
     import patient_context_scan as scan
     sent = []
-    scan.scan_source(source, {}, "synthetic", answer_for=lambda payload: sent.append(payload) or {"patient_context": []},
+    scan.scan_source(source, {}, "synthetic", answer_for=lambda payload: sent.append(payload) or {"new": []},
                      clock=lambda: clock.wall)
     assert guarded == [json.dumps(sent[0], ensure_ascii=False)]
     assert result["complete"] and result["facts"] == [] and result["chunk_span"] == [0, len(source["body_text"])]
@@ -136,7 +138,7 @@ def test_no_signal_scan_still_uses_cloud_provider(runtime, monkeypatch):
 
     def answer(*args, **kwargs):
         calls.append((args, kwargs))
-        return {"patient_context": []}
+        return {"new": []}
 
     monkeypatch.setattr(controller, "_ask", answer)
     result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,
@@ -157,7 +159,7 @@ def test_no_signal_shadow_comparison_still_uses_local_model(runtime, monkeypatch
 
     def answer(*args, **kwargs):
         calls.append((args, kwargs))
-        return {"patient_context": []}
+        return {"new": []}
 
     monkeypatch.setattr(controller, "_ask", answer)
     result = controller._scan({}, source, {}, "synthetic", time.monotonic() + 30,

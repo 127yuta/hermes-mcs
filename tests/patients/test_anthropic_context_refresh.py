@@ -15,6 +15,7 @@ import patient_context_refresh_readiness
 import patient_context_refresh_sources
 import patient_context_refresh_state
 import patient_context_plan as context_plan
+import scan_wire_testkit
 import json
 import os
 import time
@@ -757,7 +758,7 @@ def test_cloud_completed_scan_is_reused_after_route_change(runtime, cloud, mode)
     seed(led, body="見出しのない完全合成の居住記録。")
     drain(runtime)
     assert not local_calls
-    scan_posts = len([payload for payload in cloud[0] if 'source' in payload])
+    scan_posts = len([payload for payload in cloud[0] if scan_wire_testkit.is_scan(payload)])
     cloud[1][0] = mode
     # The published context stays readable, and the completed cloud scan remains
     # input evidence even though the overview may be regenerated for the new route.
@@ -772,8 +773,8 @@ def test_cloud_completed_scan_is_reused_after_route_change(runtime, cloud, mode)
     current = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
     scans = patient_context_refresh_sources._current_scans(led.db, 1, current['sources'], current['route'])
     assert scans and all(scan.get('_provider_contract') for scan in scans.values())
-    assert len([payload for payload in cloud[0] if 'source' in payload]) == scan_posts
-    assert not [payload for payload in local_calls if 'source' in payload]
+    assert len([payload for payload in cloud[0] if scan_wire_testkit.is_scan(payload)]) == scan_posts
+    assert not [payload for payload in local_calls if scan_wire_testkit.is_scan(payload)]
     assert any(json.loads(row[0]).get('provider') for row in led.db.execute(
         "SELECT meta FROM artifacts WHERE kind=?", (patient_context_refresh_state.SCAN,)))
 
@@ -1063,7 +1064,7 @@ def test_shadow_scan_does_not_count_local_prefix_as_cloud_work(runtime, cloud, m
         patient_context_refresh_state._replace(led, patient_context_refresh_state.SCAN, 1, saved,
             binding, 1)
         patient_context_refresh_state._replace(led, patient_context_refresh_state.PROGRESS, 0, {"cursor": 6}, {})
-    answer = {"status": 200, "finish_reason": "stop", "text": '{"patient_context":[]}'}
+    answer = {"status": 200, "finish_reason": "stop", "text": '{"new":[]}'}
     monkeypatch.setattr(context_refresh.local_llm, "admitted_chat", lambda *args, **kwargs: answer)
     original = cloud_inference.CloudInferenceUnit
     class Empty(original):

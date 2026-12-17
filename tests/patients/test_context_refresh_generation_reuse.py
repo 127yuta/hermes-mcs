@@ -17,6 +17,7 @@ import extract_llm_resident
 import extract_llm_selection
 import extract_llm_store
 import patient_context_refresh as context_refresh
+import scan_wire_testkit
 from test_patient_context_refresh import CFG, _raw_proof, finish, runtime, seed, step
 
 # These tests follow one source through scan, audit and overview in that order.
@@ -65,7 +66,7 @@ def test_generation_change_keeps_scan_when_the_scan_input_is_reproduced(runtime,
         # (extract_llm.pending_pred and the material proof in
         # _eligible_source_keys): no degraded scan runs and no SCAN row is added.
         step(runtime)
-        assert not any("source" in call for call in calls)
+        assert not any(scan_wire_testkit.is_scan(call) for call in calls)
         assert _scan_rows(led) == scans
         # Re-extraction reproduces the same summary and context items.
         _raw_proof(led, 1, 1)
@@ -76,6 +77,6 @@ def test_generation_change_keeps_scan_when_the_scan_input_is_reproduced(runtime,
     clock.wall += 3 * 60 * 60
     clock.mono += 3 * 60 * 60
     finish(runtime)
-    assert not any("source" in call for call in calls)
+    assert not any(scan_wire_testkit.is_scan(call) for call in calls)
     assert _scan_rows(led) == scans
     assert context_refresh.context_view_input(led.db, 1, cfg=CFG) is not None

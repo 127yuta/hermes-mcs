@@ -15,6 +15,7 @@ import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
 import patient_context_refresh_unit as refresh_unit
+import scan_wire_testkit
 from anthropic_context_testkit import CFG, _REPAIR_BED, _REPAIR_HOME, cloud, runtime, source_repair, step
 
 __all__ = ['runtime', 'cloud', 'source_repair']
@@ -36,9 +37,9 @@ def _local_model(monkeypatch, runtime, texts):
         if 'reports' in payload:
             answer = {'fact_ids': [report['id'] for report in payload['reports'][:12]]}
         else:
-            answer = {'patient_context': [{'category': 'living', 'subject': 'patient', 'text': value,
-                                           'evidence': value, 'details': []}
-                                          for value in texts if value in payload['source']]}
+            answer = scan_wire_testkit.scan_answer(payload, [
+                {'category': 'living', 'subject': 'patient', 'evidence': value, 'details': []}
+                for value in texts if value in scan_wire_testkit.scan_text(payload)])
         return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer, ensure_ascii=False)}
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
 

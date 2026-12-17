@@ -8,6 +8,7 @@ import pytest
 import patient_context_refresh_sources
 import patient_context_refresh_state as state
 import patient_context_refresh_work
+import scan_wire_testkit
 from test_llm_research_p1_context_keep import TWO_CHUNKS, contended_lock
 from test_patient_context_refresh import document, runtime, seed, step
 
@@ -54,7 +55,7 @@ def _first_unit_stored_past_its_checkpoint(runtime):
 def test_local_unit_stored_past_its_checkpoint_is_scanned_again(runtime):
     led, _, calls = runtime
     stray_id, stray, _ = _first_unit_stored_past_its_checkpoint(runtime)
-    first = calls[0]['source']
+    first = scan_wire_testkit.scan_text(calls[0])
     # The stray unit first leaves every selection; nothing is asked and the source is not held.
     outcome = step(runtime)
     assert outcome['status'] == 'source_changed', outcome
@@ -64,12 +65,12 @@ def test_local_unit_stored_past_its_checkpoint_is_scanned_again(runtime):
     # The next pass asks the local model for that unit again and its save replaces the stray rows.
     outcome = step(runtime)
     assert (outcome['status'], outcome['lane']) == ('progressed', 'B'), outcome
-    assert len(calls) == 2 and calls[1]['source'] == first
+    assert len(calls) == 2 and scan_wire_testkit.scan_text(calls[1]) == first
     assert document(led, state.SCAN)['cursor'] == 1
     (unit_id, unit), = _chunks(led)
     assert unit_id != stray_id and unit['unit_key'] == stray['unit_key'] and not unit.get('invalidated')
     # The scan then continues with the second unit.
-    assert step(runtime)['lane'] == 'B' and len(calls) == 3 and calls[2]['source'] != first
+    assert step(runtime)['lane'] == 'B' and len(calls) == 3 and scan_wire_testkit.scan_text(calls[2]) != first
 
 
 def test_a_stray_local_unit_is_retired_only_under_the_run_lock(runtime, monkeypatch):
@@ -85,7 +86,7 @@ def test_a_stray_local_unit_is_retired_only_under_the_run_lock(runtime, monkeypa
 def test_a_checkpoint_that_moves_before_the_lock_keeps_its_unit(runtime, monkeypatch, other):
     led, clock, calls = runtime
     stray_id, stray, checkpoint = _first_unit_stored_past_its_checkpoint(runtime)
-    first = calls[0]['source']
+    first = scan_wire_testkit.scan_text(calls[0])
     # Another writer restores the checkpoint past the unit just before this pass takes the lock.
     contended_lock(monkeypatch, clock, grant_after=0,
                    on_try=lambda n: n == 1 and _store_checkpoint(led, other, checkpoint))
@@ -94,7 +95,7 @@ def test_a_checkpoint_that_moves_before_the_lock_keeps_its_unit(runtime, monkeyp
     assert len(calls) == 1 and _chunks(led) == [(stray_id, stray)]
     # The checkpoint now passes the unit: the next pass scans the second unit.
     monkeypatch.setattr(state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
-    assert step(runtime)['lane'] == 'B' and len(calls) == 2 and calls[1]['source'] != first
+    assert step(runtime)['lane'] == 'B' and len(calls) == 2 and scan_wire_testkit.scan_text(calls[1]) != first
     assert (stray_id, stray) in _chunks(led)
 
 

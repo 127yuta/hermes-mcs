@@ -53,9 +53,15 @@ def test_contracts_hold_code_and_versions_but_no_backend_name():
 BOUND = {'scan': (context_plan, patient_context_scan),
          'summary': (patient_context_selection, context_projection, dependency_loss)}
 REVIEWED = {
-    # Only readback of malformed facts changed. Scans still copy the original source IDs and spans.
-    'scan': {1: 'b5859f9b465931a410fc61febf45d1383b7acad6266b41f5a1673d546a8d14f4'},
-    'summary': {1: '9eb56a20e3b0125d7897dd481614cc585aad09249de609b570901bd42c26c127'},
+    # The input budget is a literal of the same value and the slot size comes from the transport's
+    # equal constant: chunk plans, prompts and quote checks are unchanged.
+    'scan': {1: 'f2fcb7d3925279952ea239d9a119116060f96e1eff869931e8c9eb8fb6cd92dd',
+             # Generation 2: the answer names numbered sentences and returns only new facts, the
+             # fixed part is a system message, schemas are bounded and a stopped chunk is halved
+             # by sentences down to one sentence, recorded as a gap. Stored scans change.
+             2: '6e1c9218f7ad61533d4baa95ced351cde330c2ad6b9e5bbfc656363b17330a1d'},
+    # Summary reports keep the same 12400-character budget as their own value.
+    'summary': {1: '23a15cfd8be65f738225e2856dbdebe4ec6eb6642389c796b1bda85661a47ffc'},
 }
 
 

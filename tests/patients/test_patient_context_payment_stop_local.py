@@ -11,9 +11,10 @@ import cloud_usage_accounting
 import mcs_requests
 import mcs_util
 import cloud_circuit
+import scan_wire_testkit
 from test_context_cloud_update_identity import cloud as cloud, real_cloud as real_cloud, runtime as runtime
 from test_patient_context_cloud_stop_paths import (BODY, _dispositions, _drain, _local_fallback_scans,
-                                                   _local_sources, _reservations, _scan_rows, _wire)
+                                                   _local_sources, _reservations, _scan_rows, _user_part, _wire)
 from test_patient_context_refresh import seed, step
 
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
@@ -61,7 +62,7 @@ def test_payment_stopped_unit_is_answered_locally(runtime, real_cloud, monkeypat
             break
     # The credit stop left nothing paid to wait for: the local model answers the source.
     assert _local_sources(local_calls), [(o['status'], o.get('reason'), o.get('cloud_refusal')) for o in outcomes]
-    assert _local_sources(local_calls)[0] == sent[0]
+    assert _local_sources(local_calls)[0] == _user_part(sent[0])
     # No new cloud send and no new reservation while the account is stopped.
     assert len(sent) == 1 and len(_reservations(ledger)) == 1
 
@@ -89,12 +90,12 @@ def test_resume_after_local_takeover_neither_resends_nor_adopts(runtime, real_cl
     sent = _payment_stopped_unit(runtime, cfg, monkeypatch)
     _drain(runtime, cfg, limit=6, until=lambda outcome: bool(_local_fallback_scans(ledger)))
     taken_over = _local_sources(local_calls)
-    assert taken_over == [sent[0]]
+    assert taken_over == [_user_part(sent[0])]
     _human_resume(ledger, monkeypatch, tmp_path)
     # Credit is back and the cloud answers again; the source was already answered locally.
     resumed = _wire(monkeypatch, lambda index, payload, limit: None)
     _drain(runtime, cfg)
-    assert not [payload for payload in resumed if 'source' in payload]
+    assert not [payload for payload in resumed if scan_wire_testkit.is_scan(payload)]
     assert len(_reservations(ledger, 'scan:1')) == 1
     live = [(content, meta) for content, meta in _scan_rows(ledger) if not meta.get('invalidated')]
     assert live and all(meta.get('local_fallback') is True and not meta.get('provider') for _, meta in live)

@@ -14,6 +14,7 @@ import patient_context_artifacts as artifacts
 import patient_context_quality_controller
 import patient_context_refresh_readiness
 import patient_context_refresh_state as state
+import scan_wire_testkit
 import semantic_audit
 from anthropic_context_testkit import (
     CFG, _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, cloud, drain, runtime, source_repair, step,
@@ -89,10 +90,11 @@ def paid_external(runtime, source_repair, request, monkeypatch):
         assert method == 'POST' and timeout > 0 and not ledger.db.in_transaction
         payload = json.loads(request_body['input'])
         posts.append(payload)
-        if 'source' in payload:
+        if scan_wire_testkit.is_scan(payload):
             texts = (_REPAIR_HOME, _REPAIR_BED) if 'source_quality_findings' in payload else (_REPAIR_HOME,)
-            answer = {'patient_context': [{'category': 'living', 'subject': 'patient',
-                'text': text, 'evidence': text, 'details': []} for text in texts if text in payload['source']]}
+            answer = scan_wire_testkit.scan_answer(payload, [{'category': 'living', 'subject': 'patient',
+                'text': text, 'evidence': text, 'details': []}
+                for text in texts if text in scan_wire_testkit.scan_text(payload)])
         else:
             answer = {'fact_ids': [report['id'] for report in payload['reports'][:12]]}
         value = {'status': 'completed', 'model': request_body['model'], 'service_tier': 'default',

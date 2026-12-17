@@ -19,6 +19,7 @@ import patient_context_refresh as refresh
 import patient_context_refresh_selection as refresh_selection
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
+import scan_wire_testkit
 from test_context_cloud_update_identity import cloud, real_cloud, runtime
 from test_patient_context_refresh import CFG, document, seed, step
 from test_patient_context_cloud_stop_paths import LONG, _local_sources, _partial_cloud_scan, _wire
@@ -31,7 +32,7 @@ OUT_OF_SCOPE = '本人は合成の自宅Bで生活しています。'
 
 
 def _bodies(calls):
-    return [payload['source'] for payload in calls if 'source' in payload]
+    return [scan_wire_testkit.scan_text(payload) for payload in calls if scan_wire_testkit.is_scan(payload)]
 
 
 def _until(run, done, limit=40):
