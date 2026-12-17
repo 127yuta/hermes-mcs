@@ -435,13 +435,50 @@ def _read_sheet(db, params, ctx):
     return sheet(db, _id(params.get("patient")), registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
 
 
+def _sheet_sources(db, params, ctx):
+    """Check the currently selected patient filter and look up the possible links on each page."""
+    patient_id = _id(params.get("patient"))
+    if ctx.sheet_reader is None:
+        raise ValueError("bad_request")
+    scope, actor = _ledger_scope(params)
+    visible = homecare_scope.visit_filter(db, scope, actor=actor)
+    if visible is not None and patient_id not in visible:
+        raise ValueError("bad_scope")
+    return patient_id, [row["project_id"] for row in links.reserved_rows(db, patient_id=patient_id)]
+
+
+def _read_sheet_timeline(db, params, ctx):
+    """Read exactly one page under the patient's current link. A changed target invalidates pagination."""
+    patient_id, projects = _sheet_sources(db, params, ctx)
+    cursor = params.get("cursor")
+    expected = _id(params["project"]) if "project" in params else None
+    if cursor is not None and (not cursor or expected is None):
+        raise ValueError("bad_request")
+    if cursor:
+        patient = {"patient_id": patient_id}
+    else:
+        row = records.get(db, "patient", patient_id)
+        patient = {key: row[key] for key in ("patient_id", "name", "kana", "status", "birth_date")}
+    missing = {"patient": patient, "mcs": {"project_id": None}}
+    if not projects or expected is not None and expected not in projects:
+        return missing
+    with ctx.sheet_reader(projects) as (rooms, render):
+        channel = _sheet_channel(db, patient_id, rooms, (), ctx.allowed)
+        project = channel.get("project_id")
+        if not project or expected is not None and project != expected:
+            return missing
+        timeline = render(channel, timeline=True, cursor=cursor)
+        # The browser checks the envelope's generation before it accepts any part of an MCS response.
+        return {"patient": patient, "mcs": channel, "timeline": timeline,
+                "snapshot": timeline["snapshot"], "warnings": timeline["warnings"]}
+
+
 def _read_sheet_brief(db, params, ctx):
     """Resolve the link and last visit again, independently of the basic sheet's response."""
-    patient_id, project = _id(params.get("patient")), _id(params.get("project"))
-    if ctx.sheet_reader is None or ("section" in params) != ("page" in params):
+    patient_id, projects = _sheet_sources(db, params, ctx)
+    project = _id(params.get("project"))
+    if ("section" in params) != ("page" in params):
         raise ValueError("bad_request")
-    rows = links.reserved_rows(db, patient_id=patient_id)
-    projects = [row["project_id"] for row in rows]
     if project not in projects or ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
     with ctx.sheet_reader(projects) as (rooms, render):
@@ -453,8 +490,8 @@ def _read_sheet_brief(db, params, ctx):
             if not page.isascii() or not page.isdigit() or len(page) > 6:
                 raise ValueError("bad_request")
             page = int(page)
-        return {"patient_id": patient_id, "mcs": channel,
-                "data": render(channel, params.get("section"), page)}
+        data = render(channel, section=params.get("section"), page=page)
+        return {"patient_id": patient_id, "mcs": channel, "data": data, "snapshot": data["snapshot"]}
 
 
 def _read_meta(db, params, ctx):
@@ -807,6 +844,7 @@ READS = {
     "days": homecare_registry.read(_read_days),
     "sheet": homecare_registry.read(_read_sheet),
     "sheet-brief": homecare_registry.read(_read_sheet_brief),
+    "sheet-timeline": homecare_registry.read(_read_sheet_timeline),
     "meta": homecare_registry.read(_read_meta),
     "staff": homecare_registry.read(_read_staff),
     "identity-candidates": homecare_registry.read(_read_identity_candidates),

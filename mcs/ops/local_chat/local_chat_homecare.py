@@ -226,7 +226,7 @@ def sheet_reader(snapshot, allowed):
     @contextmanager
     def read(projects):
         with closing(View(snapshot)) as view:
-            def render(link, section, page):
+            def render(link, *, timeline=False, cursor=None, section=None, page=None):
                 from patient_brief import VISIT_SECTIONS
                 project, since = link["project_id"], link["since"]
                 ids = tuple(link.get("project_ids", [project]))
@@ -236,6 +236,8 @@ def sheet_reader(snapshot, allowed):
                 scope = frozenset(ids)
                 if patient_channels.view_projects(view, scope, project) != ids:
                     raise ValueError("project_not_allowed")
+                if timeline:
+                    return local_chat_view.read(view, scope, "timeline", project, cursor=cursor)
                 if section is None:
                     return local_chat_view.brief(view, scope, project, since=since)
                 if section not in (*VISIT_SECTIONS, "signals"):
@@ -743,7 +745,7 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patient-organizations":
         ids = list(dict.fromkeys(_ids(result.get("professionals"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("patient", "sheet", "sheet-brief"):
+    if method == "GET" and route in ("patient", "sheet", "sheet-brief", "sheet-timeline"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
         channel = result.get("mcs") or {}
@@ -813,7 +815,8 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
-    "sheet-brief": frozenset({"patient", "project", "section", "page"}),
+    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
+    "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor"}),
     "professional-candidates": frozenset({"patient"}),
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),

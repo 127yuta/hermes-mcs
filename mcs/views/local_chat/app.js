@@ -1164,7 +1164,7 @@ function trackEarlierPage(panel, button, first) {
 }
 // Both patient views read the same page of parent posts. Keep the cursor on this
 // view, never on a different patient or on a newly selected tab.
-function loadTimeline({room = null, current = () => true, verifyRoom = null} = {}) {
+function loadTimeline({room = null, current = () => true, readPage = null} = {}) {
   const project = room ? room.project_id : state.project;
   if (!project) return;
   const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
@@ -1191,8 +1191,7 @@ function loadTimeline({room = null, current = () => true, verifyRoom = null} = {
     if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
     const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
     try {
-      if (more && verifyRoom && (!await verifyRoom() || !active())) return;
-      const data = await api("timeline", {project, cursor});
+      const data = room ? await readPage(cursor) : await api("timeline", {project, cursor});
       if (!active()) return;
       const channel = room || currentChannel();
       if (data.project_id !== project || !sameChannel(channel, data) ||

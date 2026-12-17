@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者のタイムラインを1回の通信で開けるように改善",
+  "summary": "患者情報からタイムラインを開くときと、以前の投稿を表示するときに、部屋の確認と投稿の取得を1回の通信で済ませます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "ページごとに、患者の絞り込み条件、部屋の対応付け、閲覧範囲を確かめます。途中で対応付けを解除した場合は、以前の投稿を追加しません。",
+    "最初のページでは見出しに必要な患者情報だけを取得し、以前の投稿を開く際は患者IDで照合します。患者シートのMCS欄でも、ほかの画面と同じようにデータの更新を確認します。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_api.py","mcs/ops/local_chat/local_chat_homecare.py","mcs/views/local_chat/app.js","mcs/views/local_chat/homecare.js","tests/views/test_patient_channels.py","tests/views/local_chat_dom_checks.js"]
+}

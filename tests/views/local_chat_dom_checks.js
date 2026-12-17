@@ -4400,18 +4400,17 @@ async function checkLedgerTimeline() {
   const item = (id, project = 101) => ({
     project_id: project, message_id: id, posted_at_ts: 1793491200 + id, body_state: "full", body_text: `合成投稿 ${id}`
   });
-  let problem = "", requests = 0, charts = 0;
+  let problem = "", requests = 0;
   sandbox.api = async (kind, args) => {
-    if (kind === "hc/patient") {
-      assert.equal(args.patient, 1);
-      charts++;
-      return {patient, mcs: {project_id: 101}};
-    }
-    assert.equal(kind, "timeline"); assert.equal(args.project, 101);
+    assert.equal(kind, "hc/sheet-timeline");
+    assert.equal(args.patient, 1, "every page goes through the patient's current link");
     requests++;
-    if (!args.cursor) return {project_id: 101, items: [item(4), item(3)], next_cursor: "earlier"};
+    const mcs = {project_id: 101};
+    if (!args.cursor) return {patient, mcs, timeline: {project_id: 101, items: [item(4), item(3)], next_cursor: "earlier"}};
+    assert.equal(args.project, 101);
     assert.equal(args.cursor, "earlier");
-    return {project_id: problem === "page" ? 102 : 101, items: [item(2), item(1, problem === "item" ? 102 : 101)], next_cursor: null};
+    return {patient, mcs, timeline: {project_id: problem === "page" ? 102 : 101,
+      items: [item(2), item(1, problem === "item" ? 102 : 101)], next_cursor: null}};
   };
   await run('showHcPatient(1, "timeline")');
   assert.equal(timeline.hidden, false);
@@ -4431,7 +4430,6 @@ async function checkLedgerTimeline() {
   problem = "";
   await older.onclick();
   assert.equal(requests, 4, "one page per action even on a repeated click");
-  assert.equal(charts, 4, "check the current patient link before every additional page");
   assert.equal(older.hidden, true);
   assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);

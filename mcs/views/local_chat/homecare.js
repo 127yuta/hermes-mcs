@@ -705,25 +705,26 @@ function patientHeading(patient, tab, projectId = null) {
   }
   shell.fitReadingArea?.();
 }
-function showPatientTimeline(patientId, room, current) {
+function showPatientTimeline(patientId, room, current, first) {
   hcMain();
-  // A room can be reassigned while earlier posts are being read.
-  async function verifyRoom() {
-    const data = await api("hc/patient", {patient: patientId});
-    if (!current()) return false;
+  async function readPage(cursor) {
+    if (!cursor) return first;
+    const data = await api("hc/sheet-timeline", scopeParams({patient: patientId, project: room.project_id, cursor}));
+    if (!current()) return null;
     if (data.patient?.patient_id === patientId && sameChannel(data.mcs, room) &&
-        channelIds(room).every(scopeAllowsProject)) return true;
+        channelIds(room).every(scopeAllowsProject)) return data.timeline;
     showNotice("MCSとの紐付けを確認できないため、患者シートに戻りました。");
     await openPatientTab(patientId, "sheet");
-    return false;
+    return null;
   }
-  return loadTimeline({room, current, verifyRoom});
+  return loadTimeline({room, current, readPage});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "", listed = null) {
   const params = {patient: patientId};
   if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
-  const primary = api(tab === "sheet" ? "hc/sheet" : "hc/patient", params);
+  const primary = tab === "timeline" ? api("hc/sheet-timeline", scopeParams(params))
+    : api(tab === "sheet" ? "hc/sheet" : "hc/patient", params);
   // Only the selected patient's known room. A long MCS history must never block the basic sheet.
   const pending = tab === "sheet" && listed?.project_id && scopeAllowsProject(listed.project_id)
     ? {project: listed.project_id, result: readSheetBrief(patientId, listed.project_id)} : null;
@@ -733,11 +734,12 @@ async function drawPatient(patientId, tab, current, section = "", listed = null)
   ]);
   if (!current()) return;
   if (data.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
-  const room = data.mcs?.project_id && scopeAllowsProject(data.mcs.project_id) ? data.mcs : null;
+  const ids = channelIds(data.mcs);
+  const room = ids.length && ids.every(scopeAllowsProject) ? data.mcs : null;
   if (tab === "profile" && !profileMatches(data.patient, schema)) throw new Error("患者情報を照合できませんでした。");
   if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
   patientHeading(data.patient, tab, room?.project_id);
-  if (tab === "timeline") return showPatientTimeline(patientId, room, current);
+  if (tab === "timeline") return showPatientTimeline(patientId, room, current, data.timeline);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "sheet" ? sheetView(data, current, pending)
        : tab === "profile" ? patientEditor(data.patient, schema, current, section)
@@ -1089,7 +1091,7 @@ function mcsCard(link, current, patientId, pending) {
   return card(`MCS のやりとり · ${link.patient_name}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
 }
 function readSheetBrief(patient, project, section, page) {
-  return api("hc/sheet-brief", {patient, project, section, page}).catch(() => null);
+  return api("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
 }
 async function sheetBrief(box, link, current, patientId, pending) {
   // The two requests may straddle a room reassignment or a completed visit.

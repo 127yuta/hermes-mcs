@@ -358,7 +358,7 @@ class PatientChannelsTest(unittest.TestCase):
                     self.assertEqual(care.call_count, 2)
         self.assertEqual(view.db.total_changes, before)
 
-    def test_parallel_sheet_cards_resolve_patient_last_visit_and_authorized_rooms_together(self):
+    def _sheet_app(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         registry = homecare_catalog.registry(["pharmacy"])
         app = SimpleNamespace(homecare=root / "care.db", homecare_registry=registry,
@@ -366,13 +366,63 @@ class PatientChannelsTest(unittest.TestCase):
         db = self.enterContext(closing(homecare_store.connect(app.homecare, registry.modules)))
         homecare_mcs_import.sync(db, patient_channels.rooms(self.view.db, None),
                                  registry=registry, generation="synthetic")
-        patient = homecare_links.patient_of(db, 11)
+        return app, db, homecare_links.patient_of(db, 11)
+
+    def test_patient_timeline_checks_the_live_link_scope_cursor_and_access_log_for_each_page(self):
+        app, db, patient = self._sheet_app()
+        # Compare the entire response including snapshot_age_s at a fixed moment.
+        clock = self.enterContext(patch.object(mcs_view, "time", wraps=mcs_view.time))
+        clock.time.return_value = self.view.meta["generated_at"] + 10
+
+        def get(**params):
+            query = urlencode({"patient": patient, **params})
+            return local_chat_homecare.answer(app, "GET", "sheet-timeline", query)
+
+        first = get(scope=f"person:{patient}")
+        self.assertEqual(set(first["patient"]), {"patient_id", "name", "kana", "birth_date", "status"})
+        self.assertEqual(first["mcs"]["project_ids"], [11, 22])
+        self.assertEqual(first["timeline"], chat.read(self.view, None, "timeline", 11))
+        cursor = first["timeline"]["next_cursor"]
+        self.assertTrue(cursor)
+        more = get(project=11, cursor=cursor)
+        self.assertEqual(more["patient"], {"patient_id": patient})
+        self.assertEqual(more["timeline"], chat.read(self.view, None, "timeline", 11, cursor=cursor))
+        for result in (first, more):
+            self.assertEqual(result["snapshot"], result["timeline"]["snapshot"])
+            self.assertEqual(result["warnings"], result["timeline"]["warnings"])
+            self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-timeline", "", None, result),
+                             (None, [11, 22]))
+        self.assertNotIn("timeline", get(project=33, cursor=cursor))
+        with self.assertRaisesRegex(ValueError, "bad_scope"):
+            get(scope=f"person:{homecare_links.patient_of(db, 33)}")
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            get(cursor=cursor)
+        app.allowed = {11}
+        self.assertEqual(get()["timeline"], chat.read(self.view, {11}, "timeline", 11))
+        with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
+            get(project=11, cursor=cursor)
+        app.allowed = {22}
+        self.assertNotIn("timeline", get(project=11, cursor=cursor))
+        self.assertEqual(get()["timeline"], chat.read(self.view, {22}, "timeline", 22))
+        app.allowed = None
+        actor = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=app.homecare_registry)
+        homecare_links.unlink(db, patient, 11, actor=actor["staff_id"])
+        detached = get(project=11, cursor=cursor)
+        self.assertIsNone(detached["mcs"]["project_id"])
+        self.assertNotIn("timeline", detached)
+        self.assertIsNone(local_chat_homecare.mcs_subject("GET", "sheet-timeline", "", None, detached))
+
+    def test_parallel_sheet_cards_resolve_patient_last_visit_and_authorized_rooms_together(self):
+        app, db, patient = self._sheet_app()
+        registry = app.homecare_registry
         query = f"patient={patient}&project=11"
 
         def cards(params=query):
             return local_chat_homecare.answer(app, "GET", "sheet-brief", params)
 
         self.assertIsNone(cards()["data"]["since"])
+        with self.assertRaisesRegex(ValueError, "bad_scope"):
+            cards(query + f"&scope=person:{homecare_links.patient_of(db, 33)}")
         staff = homecare_records.create(db, "staff", {"name": "合成 職員",
                                         "qualifications": ["pharmacy.pharmacist"]}, actor=None, registry=registry)
         homecare_visits.create(db, registry, {"patient_id": patient, "kind": "pharmacy.home_visit",
@@ -385,9 +435,11 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(result["mcs"], sheet["mcs"])
         self.assertEqual(result["patient_id"], patient)
         self.assertEqual(result["data"], chat.brief(self.view, None, 11, since=since))
+        self.assertEqual(result["snapshot"], result["data"]["snapshot"])
         self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-brief", query, None, result), (None, [11, 22]))
         for section in ("background", "signals"):
             follow = cards(query + f"&section={section}&page=0")
+            self.assertEqual(follow["snapshot"], follow["data"]["snapshot"])
             self.assertEqual(follow["data"], chat.panel(self.view, None, 11, section,
                                                        since=None if section == "signals" else since))
         for bad in (f"patient={patient}&project=33", f"patient={patient}&project=22", query + "&section=background",
