@@ -1253,6 +1253,32 @@ async function checkOpenMcsPatientSelection() {
   run("selectPatient(state.patients[1])");
   assert.deepEqual(counts, [11, null], "picking a saved row later needs fresh counts");
 
+  const list = byId("patients"), [firstButton, secondButton] = list.children;
+  firstButton.click();
+  assert.equal(list.firstElementChild, firstButton, "clicking a listed patient leaves the loaded pages mounted");
+  assert.equal(list.lastElementChild, secondButton);
+  assert.equal(firstButton.getAttribute("aria-current"), "page");
+  assert.equal(secondButton.getAttribute("aria-current"), "false");
+  assert.equal(run("state.project"), 33);
+  assert.equal(byId("more-patients").hidden, true);
+  secondButton.click();
+  assert.deepEqual(list.querySelectorAll(".selected"), [secondButton]);
+  assert.equal(firstButton.getAttribute("aria-current"), "false");
+  assert.equal(document.activeElement, byId("patient-name"));
+  await run("openMcs(22)");
+  const [pinned, ordinary] = list.children;
+  assert.equal(pinned.dataset.pinned, "1");
+  pinned.click();
+  assert.equal(list.firstElementChild, pinned);
+  ordinary.click();
+  assert.equal(list.children.length, 1, "leaving a pinned result removes only that extra row");
+  assert.equal(list.firstElementChild, ordinary);
+  assert.equal(byId("more-patients").hidden, false);
+  await byId("more-patients").onclick();
+  assert.equal(list.firstElementChild, ordinary);
+  assert.equal(list.lastElementChild.getAttribute("aria-current"), "false");
+  assert.equal(list.children.length, 2);
+
   for (const focused of [p33, null, {...p11, project_ids: [22, 11]}]) {
     let calls = 0;
     sandbox.api = async () => {calls++; return {items: [p11], focused, next_cursor: null};};
@@ -2153,6 +2179,25 @@ async function checkDayScheduleAndOutput() {
   // A disabled retry loses focus in browsers. Keep the day open, ignore a
   // second activation and restore the selected day only if the user waited.
   const scheduleApi = sandbox.api;
+  // The day is usable even while its week is pending. Keep keyboard focus on the week
+  // across this earlier paint unless the reader has already moved into the day.
+  for (const move of [false, true]) {
+    let release;
+    sandbox.api = async kind => {
+      if (kind === "hc/days") await new Promise(done => {release = done;});
+      return scheduleApi(kind);
+    };
+    const loading = run('showDay("2026-06-16", {focus: "week-day", weekOpen: true})');
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    const day = page().querySelector(".visit-card"), bar = page().querySelector(".day-week-content");
+    assert.ok(day, "the selected day is not blocked by the seven-day count");
+    assert.equal(document.activeElement, bar);
+    const prev = page().querySelector(".day-prev");
+    if (move) prev.focus();
+    release(); await loading;
+    assert.equal(page().querySelector(".visit-card"), day);
+    assert.equal(document.activeElement, move ? prev : bar.querySelector(".week-selected"));
+  }
   for (const move of ["stay", "focus", "scroll"]) {
     let attempts = 0, finish;
     sandbox.api = async kind => {
@@ -3615,6 +3660,21 @@ async function checkGroupLinkScreens() {
   sandbox.api = async () => ({kind: "patient_room", patient: null, patients: []});
   await run("showLinkedPharmacyPatient(13)");
   assert.equal(chips.querySelectorAll(".hc-linked").length, 0, "an unresolved room cannot retain its former patient's shortcut");
+  const error = document.getElementById("error");
+  error.hidden = true;
+  let rejectLink;
+  sandbox.api = () => new Promise((_, reject) => {rejectLink = reject;});
+  const reading = run("showLinkedPharmacyPatient(13)");
+  run("state.project = null");
+  rejectLink(Error("合成 取得失敗"));
+  await reading;
+  assert.equal(error.hidden, true, "a late link error must not follow the reader to another screen");
+  run("state.project = 13");
+  const currentLink = run("showLinkedPharmacyPatient(13)");
+  rejectLink(Error("合成 取得失敗"));
+  await currentLink;
+  assert.equal(error.hidden, false);
+  error.hidden = true;
   // A resident's sheet shows a shared room's brief under a notice that other residents' posts are in it.
   sandbox.api = async () => ({sections: []});
   const shared = content(run('mcsCard({project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}, () => true)'));
@@ -4464,6 +4524,41 @@ async function checkPatientBoard() {
   sandbox.api = async () => ({computed: true, items: []});
   await panel.querySelector(".read-problem").querySelector("button").onclick();
   assert.match(content(panel), /この範囲で表示できるMCSの患者はいません/);
+
+  let finish;
+  sandbox.api = () => new Promise(resolve => {finish = resolve;});
+  const late = run("showPatientBoard()");
+  run("clearTimeline()");
+  finish(data); await late;
+  assert.equal(panel.querySelector(".patient-board"), null, "a board cannot draw after a new view took over");
+  const deferred = [];
+  const originalIdle = sandbox.requestIdleCallback;
+  sandbox.requestIdleCallback = callback => deferred.push(callback);
+  const count = run("DIRECTORY_CHUNK") + 1;
+  sandbox.api = async () => ({...data, items: Array.from({length: count}, (_, i) =>
+    ({...(i === count - 1 ? person : data.items[1]), project_id: i + 1}))});
+  try {
+    await run("showPatientBoard()");
+    const tbody = panel.querySelector("tbody"), filter = panel.querySelector("select");
+    assert.equal(tbody.children.length, count - 1);
+    assert.equal(tbody.getAttribute("aria-busy"), "true");
+    assert.match(content(filter), /印あり　1人/);
+    filter.value = "marked"; filter.onchange();
+    assert.equal(panel.querySelector(".patient-board").hidden, false, "the last patient matches");
+    deferred.shift()();
+    assert.equal(tbody.children.length, count);
+    assert.equal(tbody.getAttribute("aria-busy"), null);
+    assert.equal(tbody.children.filter(node => !node.hidden).length, 1);
+    assert.equal(tbody.lastElementChild.hidden, false);
+    await run("showPatientBoard()");
+    const previous = panel.querySelector("tbody");
+    run("clearTimeline()");
+    deferred.shift()();
+    assert.equal(previous.children.length, count - 1);
+  } finally {
+    if (originalIdle) sandbox.requestIdleCallback = originalIdle;
+    else delete sandbox.requestIdleCallback;
+  }
 }
 async function checkLedgerTimeline() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -5465,6 +5560,36 @@ async function checkNavBadgesAndPatientView() {
   await run("refreshNavBadges()");
   assert.equal(run("hc.navCounts.today"), null);
   assert.doesNotMatch(content(today()), /確認項目|対応待ち/);
+  const navApi = sandbox.api, finishes = [], weekReads = [];
+  sandbox.api = async (kind, params) => {
+    if (kind === "followups") {
+      if (params.kinds) return {items: [], counts: {signal: 7}, not_counted: []};
+      return new Promise(resolve => finishes.push(n => resolve({items: [], counts: {signal: n}, not_counted: []})));
+    }
+    if (kind === "hc/days") {
+      weekReads.push(params.from);
+      return {days: [{date: params.from, planned: 2, done: 1}]};
+    }
+    return {items: []};
+  };
+  run('invalidateNavBadges(); hc.todayKind = ""');
+  const initial = run("refreshNavBadges()"), view = run("showToday()");
+  const week = run("showDay(siteToday())");
+  await week;
+  assert.equal(weekReads.length, 1, "today's visits join the pending week summary");
+  assert.equal(run("hc.navCounts.visits"), 3, "today's follow-ups are still pending");
+  run("renderScreenNav()");
+  assert.equal(finishes.length, 1, "the unfiltered landing screen shares the first page with its badge");
+  run('hc.todayKind = "signal"');
+  await run("showToday()");
+  assert.match(content(document.getElementById("panel-view")), /すべて（7件）/);
+  run('hc.todayKind = ""; navBadgesStale()');
+  assert.equal(finishes.length, 2, "a write cannot share a read started before the write");
+  finishes[1](9); await run("pendingBadges.done");
+  finishes[0](2); await Promise.all([initial, view]);
+  assert.equal(run("hc.navCounts.today"), 9, "late first load cannot overwrite a newer count");
+  assert.equal(run("pendingBadges"), null);
+  sandbox.api = navApi;
   // The unified list's selected patient survives a reload, and its ledger rows serve the heading and the picker.
   run('hc.mode = "patients"; hc.patientView = "unified"; hc.patient = 7; hc.scope = "all"; hc.patients = []; hc.people = [{patient_id: null, name: "合成 MCSのみ"}, {patient_id: 7, name: "合成 台帳あり"}]');
   assert.equal(run('currentScreenHash().get("patient")'), "7");

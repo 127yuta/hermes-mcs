@@ -469,6 +469,10 @@ function directoryActions(compact = false) {
 }
 const LEDGER_SEARCH_LIMIT = 100;
 const DIRECTORY_CHUNK = 48;
+function continuePatientRows(next) {
+  if (typeof requestIdleCallback === "function") requestIdleCallback(next, {timeout: 150});
+  else setTimeout(next, 16);
+}
 function patientDirectoryIndex(rows, unified) {
   // Only the names and complete ids already visible in this directory, never a hidden link.
   return rows.map(person => {
@@ -534,8 +538,7 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
       empty.before(...items);
       mounted.push(...items);
       if (mounted.length >= visible) return;
-      if (typeof requestIdleCallback === "function") requestIdleCallback(next, {timeout: 150});
-      else setTimeout(next, 16);
+      continuePatientRows(next);
     }
     next();
     const prefix = which === "all" ? "" : DIRECTORY_STATES[which] + "　";
@@ -1662,29 +1665,44 @@ function renderScreenNav() {
   if (!hc.navLoaded) refreshNavBadges();
 }
 // The counts are read once and again after a write, not on every redraw of the bar.
+let pendingBadges = null;
 function navBadgesStale() {
-  if (hc.navLoaded) refreshNavBadges();
+  // A write can finish before the initial counts. Supersede those reads too.
+  if (hc.navLoaded || pendingBadges) refreshNavBadges(true);
 }
-async function refreshNavBadges() {
-  const request = ++hc.navRequest;
-  const updates = {today: null, visits: null};  // a count that could not be read is no number, not the last one
-  try {
-    // data.counts: open follow-ups per kind, whatever the page of items holds.
-    const followups = await api("followups", scopeParams());
-    if (request !== hc.navRequest) return;
-    if (followups.computed !== false && followups.counts && typeof followups.counts === "object") updates.today = Object.values(followups.counts).reduce((sum, count) => sum + count, 0);
-  } catch {}
-  if (hc.enabled) {
+function refreshNavBadges(force = false) {
+  if (!force && pendingBadges?.current()) return pendingBadges.done;
+  const request = ++hc.navRequest, {user, scope, scopeResolved, actor} = hc;
+  const current = () => request === hc.navRequest && !closingSession && user === hc.user &&
+    scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
+  // The landing screen may join the matching request only while it is in flight.
+  const from = hc.enabled ? siteToday() : null;
+  const pending = {current, from};
+  pendingBadges = pending;
+  async function update(key, read, total) {
+    let count = null;
     try {
-      const days = await api("hc/days", scopeParams({from: siteToday()}));
-      const today = days.days?.[0];
-      if (Number.isInteger(today?.planned) && Number.isInteger(today.done)) updates.visits = today.planned + today.done;
-    } catch {}
+      pending[key] = read();
+      const data = await pending[key];
+      if (data) count = total(data);
+    } catch {}  // No honest number on a failed read.
+    pending[key] = null;
+    if (!current()) return;
+    hc.navCounts[key] = count;
+    renderNavBadges(key);
   }
-  if (request !== hc.navRequest) return;
-  hc.navLoaded = true;
-  Object.assign(hc.navCounts, updates);
-  renderNavBadges();
+  pending.done = Promise.all([
+    update("today", () => api("followups", scopeParams()), data => data.computed !== false && data.counts && typeof data.counts === "object"
+      ? Object.values(data.counts).reduce((sum, count) => sum + count, 0) : null),
+    update("visits", () => from && api("hc/days", scopeParams({from})), data => {
+      const today = data.days?.[0];
+      return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
+    }),
+  ]).finally(() => {
+    if (pendingBadges === pending) pendingBadges = null;
+    if (current()) hc.navLoaded = true;
+  });
+  return pending.done;
 }
 function renderNavBadges(key = null) {
   for (const button of ($("hc-modes")?.querySelectorAll("button") || [])) {
@@ -1722,6 +1740,7 @@ function scopeNote(text = "", quiet = false) {
 }
 function invalidateNavBadges() {
   ++hc.navRequest;
+  pendingBadges = null;
   hc.navLoaded = false;
   hc.navCounts = {today: null, visits: null};
 }
@@ -2185,7 +2204,13 @@ function boardDay(person, day) {
   }
   return cell;
 }
-function boardRow(person) {
+function boardStatus(person) {
+  const incomplete = person.days.some(day => day.state === "incomplete");
+  const missing = person.days.filter(day => day.state === "unverified").map(day => day.date);
+  const marked = person.days.some(day => day.marks.length);
+  return {person, marked, incomplete, missing, uncertain: incomplete || missing.length > 0};
+}
+function boardRow({person, marked, incomplete, missing}) {
   const row = el("tr"), name = el("th");
   row.setAttribute("role", "row"); name.scope = "row"; name.setAttribute("role", "rowheader");
   const patient = el("button", null, "board-person", el("b", person.patient_name || "氏名未取得"), el("span", `MCS ID ${person.project_id}`));
@@ -2194,9 +2219,6 @@ function boardRow(person) {
   name.append(patient);
   if (person.is_archived) name.append(chip("アーカイブ", "muted"));
   if (person.status) name.append(el("div", person.status, "board-status"));
-  const incomplete = person.days.some(day => day.state === "incomplete");
-  const missing = person.days.filter(day => day.state === "unverified").map(day => day.date);
-  const marked = person.days.some(day => day.marks.length);
   if (incomplete) name.append(chip(fetchStateLabel(person.fetch_state), "warn"));
   if (missing.length) {
     const start = dayLabel(missing[0]), end = dayLabel(missing[missing.length - 1]);
@@ -2205,17 +2227,23 @@ function boardRow(person) {
   }
   if (!incomplete && !missing.length && !marked) name.append(el("p", "この期間に表示する印はありません。", "hc-quiet board-compact"));
   row.append(name, ...person.days.map(day => boardDay(person, day)));
-  return {row, marked, uncertain: incomplete || missing.length > 0};
+  return row;
 }
 async function showPatientBoard() {
   state.panel = "";
   shell.heading("直近7日の変化", "MCSの患者");
   const host = el("div", null, "board-panel");
   hcMain(host);
+  const request = state.mainRequest;
+  const current = () => request === state.mainRequest && host.isConnected;
   host.append(el("p", "直近7日の変化を読み込んでいます。", "empty"));
   let data;
   try {data = await api("board", scopeParams());}
-  catch (error) {host.replaceChildren(readProblem("直近7日の変化を読み込めませんでした。", error, showPatientBoard)); return;}
+  catch (error) {
+    if (current()) host.replaceChildren(readProblem("直近7日の変化を読み込めませんでした。", error, showPatientBoard));
+    return;
+  }
+  if (!current()) return;
   if (data.computed === false) {
     host.replaceChildren(el("p", "日ごとの変化はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     return;
@@ -2241,21 +2269,37 @@ async function showPatientBoard() {
     column(`${day.getUTCMonth() + 1}/${day.getUTCDate()}`, `${WEEKDAYS[day.getUTCDay()]}曜`);
   }
   head.append(header); table.append(head, body);
-  const rows = people.map(boardRow);
-  body.append(...rows.map(item => item.row));
+  // Filter totals cover the whole response, even before later rows have been drawn.
+  const rows = people.map(boardStatus);
   const count = key => rows.filter(item => item[key]).length;
   const tools = el("div", null, "board-tools"), filter = pickList([["all", `全員　${rows.length}人`],
     ["marked", `印あり　${count("marked")}人`], ["uncertain", `取得の確認が必要　${count("uncertain")}人`]]);
   filter.setAttribute("aria-label", "表示する患者を絞り込み");
   const empty = el("p", "条件に合う患者はいません。", "empty");
   empty.setAttribute("role", "status"); empty.hidden = true;
+  let drawn = 0;
+  const hidden = item => Boolean(filter.value && filter.value !== "all" && !item[filter.value]);
   filter.onchange = () => {
-    for (const item of rows) item.row.hidden = filter.value !== "all" && !item[filter.value];
-    table.hidden = rows.every(item => item.row.hidden);
+    for (const item of rows) if (item.row) item.row.hidden = hidden(item);
+    table.hidden = rows.every(hidden);
     empty.hidden = !table.hidden;
   };
+  function next() {
+    if (!current()) return;
+    const batch = rows.slice(drawn, drawn + DIRECTORY_CHUNK);
+    for (const item of batch) {
+      item.row = boardRow(item);
+      item.row.hidden = hidden(item);
+    }
+    body.append(...batch.map(item => item.row));
+    drawn += batch.length;
+    if (drawn < rows.length) continuePatientRows(next);
+    else body.removeAttribute("aria-busy");
+  }
   tools.append(el("strong", `${dayLabel(data.days[0])} 〜 ${dayLabel(data.days[data.days.length - 1])}`), filter);
   host.replaceChildren(tools, el("p", "「取得不足」は一部または全部が未取得、「未確認」はその日の終わりまで取得できたか不明です。", "board-help"), table, empty);
+  body.setAttribute("aria-busy", "true");
+  next();
 }
 
 async function showPatientsScreen(options = {}) {
@@ -2410,11 +2454,12 @@ async function showLinkedPharmacyPatient(projectId) {
   if (!hc.enabled) return;
   // Only the latest selection draws its chip, even when the same patient is selected twice in a row.
   const request = ++hc.linkRequest;
-  if (state.project === projectId) $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
+  const current = () => request === hc.linkRequest && state.project === projectId;
+  if (current()) $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
   try {
     const data = await api("hc/linked", {project: projectId});
     const patients = data.patients || (data.patient ? [data.patient] : []);
-    if (request !== hc.linkRequest || !patients.length || state.project !== projectId) return;
+    if (!current() || !patients.length) return;
     if (data.kind === "facility_group") {
       // One chip for the whole group, however many residents share the room.
       const chip = el("span", groupLabel(patients.length), "chip chip-info hc-linked");
@@ -2427,7 +2472,7 @@ async function showLinkedPharmacyPatient(projectId) {
       link.title = "患者情報で開く"; link.onclick = () => openPatient(patient.patient_id);
       $("patient-chips").append(link);
     }
-  } catch (error) {if (request === hc.linkRequest) fail(error);}
+  } catch (error) {if (current()) fail(error);}
 }
 async function initHomecare() {
   try {

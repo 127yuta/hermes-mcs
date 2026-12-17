@@ -25,29 +25,37 @@ async function showDay(date, {from = date, focus = "", weekOpen = false} = {}) {
   nav.append(toggle);
   const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty", {role: "status"});
   body.append(loading);
+  week.append(el("p", "7日分の件数を読み込んでいます。", "hc-quiet", {role: "status"}));
   hcMain(nav, week, body);
   const target = focus ? nav.querySelector(`.${focus}`) : null;
   if (target && !target.disabled) target.focus();
-  if (focus === "week-day" || (target && target.disabled)) {loading.tabIndex = -1; loading.focus();}
+  if (focus === "week-day" || (target && target.disabled)) {
+    toggle.setAttribute("aria-expanded", "true");
+    week.tabIndex = -1; week.focus();
+  }
   const readWeek = async () => {
-    // On a retry, the visits below the seven-day strip are already readable.
+    // The visits below the strip may already be readable, even on the first request.
     const retry = week.querySelector("button");
-    const reader = retry && trackEarlierPage(scroller(), retry, body);
-    const result = await api("hc/days", scopeParams({from})).catch(() => null);
+    const reader = trackEarlierPage(scroller(), retry || week, body);
+    const shared = !retry && pendingBadges?.current() && from === pendingBadges.from && pendingBadges.visits;
+    const result = await (shared || api("hc/days", scopeParams({from}))).catch(() => null);
     if (!current()) return;
-    const reading = reader?.();
-    const restore = !reading && (document.activeElement === loading || week.contains?.(document.activeElement));
+    const reading = reader();
+    const restore = !reading && week.contains(document.activeElement);
     if (!result?.days?.length || restore) toggle.setAttribute("aria-expanded", "true");
     week.replaceChildren(result?.days?.length ? weekStrip(date, result.days, navigate) :
       readProblem("7日分の件数を読み込めませんでした。", null, readWeek));
     if (reading) reading();
     else if (restore) (week.querySelector(".week-selected") || week.querySelector("button"))?.focus();
   };
-  const [schedule, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null),
-    api("hc/rounds", {date}).catch(() => null), readWeek()]);
-  if (!current()) return;
-  const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
-  body.replaceChildren(dayBoard(date, data, rounds));
+  const readDay = async () => {
+    const [schedule, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null),
+      api("hc/rounds", {date}).catch(() => null)]);
+    if (!current()) return;
+    const data = schedule?.visits ? {items: schedule.visits, events: schedule.events} : null;
+    body.replaceChildren(dayBoard(date, data, rounds));
+  };
+  await Promise.all([readDay(), readWeek()]);
 }
 function dayNav(date, navigate = next => showDay(next)) {
   const bar = el("div", null, "day-nav", {role: "group", "aria-label": "訪問日を選択"});

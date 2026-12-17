@@ -292,6 +292,19 @@ function clearPatientSearch(reload) {
   };
   return reset;
 }
+function markPatientRow(button, selected) {
+  button.className = selected ? "patient selected" : "patient";
+  button.setAttribute("aria-current", selected ? "page" : "false");
+}
+function selectPatientRow(button) {
+  const previous = $("patients").querySelector(".selected");
+  if (previous && previous !== button) {
+    if (previous.dataset.pinned) previous.remove();
+    else markPatientRow(previous, false);
+  }
+  markPatientRow(button, true);
+  button.scrollIntoView({block: "nearest"});
+}
 function patientList(added = null, follow = false) {
   const list = $("patients");
   let first, selected;
@@ -304,8 +317,8 @@ function patientList(added = null, follow = false) {
   else if (!pin && list.firstElementChild?.dataset.pinned) list.firstElementChild.remove();
   const rows = added || (pin ? [open, ...state.patients] : state.patients);
   for (const patient of rows) {
-    const button = el("button", null, "patient" + (patient.project_id === state.project ? " selected" : ""));
-    button.setAttribute("aria-current", patient.project_id === state.project ? "page" : "false");
+    const button = el("button");
+    markPatientRow(button, patient.project_id === state.project);
     const label = el("span", null, "patient-label"), top = el("span", null, "patient-top");
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
@@ -318,7 +331,7 @@ function patientList(added = null, follow = false) {
     button.append(label, count);
     button.onclick = () => {
       if (pendingSnapshotGeneration) setScreen("patients", {view: "mcs", project: patient.project_id});
-      else selectPatient(patient);
+      else selectPatient(patient, {button});
       $("patient-name").focus({preventScroll: true});
     };
     if (pin && patient === open) button.dataset.pinned = "1";
@@ -537,7 +550,7 @@ function openItemPanel(node) {
   $("close-detail").focus({preventScroll: true});
   return ++state.detailRequest;
 }
-function selectPatient(patient, {fresh = false} = {}) {
+function selectPatient(patient, {fresh = false, button = null} = {}) {
   shell.openList(false);
   $("view-bar").hidden = false;
   state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
@@ -554,7 +567,10 @@ function selectPatient(patient, {fresh = false} = {}) {
   }
   shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, mcsIds(patient));
   writeScreenHash({project: patient.project_id});
-  state.panelPage = 0; closeDetail(); patientList(); loadMain();
+  state.panelPage = 0; closeDetail();
+  if (button) selectPatientRow(button);
+  else patientList();
+  loadMain();
   loadPatientContext(patient.project_id); loadSideStatus();
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   state.onSelect?.(patient.project_id);

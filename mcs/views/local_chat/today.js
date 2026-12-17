@@ -791,26 +791,26 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
-    const data = await api("followups", scopeParams(params));
+    const initial = !cursor && !hc.todayKind && pendingBadges?.current() && pendingBadges.today;
+    const data = await (initial || api("followups", scopeParams(params)));
     if (!host.isConnected) return;
     const warnings = [];
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
     const messageIds = data.items.map(item => item.message_id).filter(Boolean);
     // Marks that could not be read are said so: an unmarked button must not look like "nobody handled this".
-    let marks = {items: []}, rounds = {items: []};
-    if (hc.enabled && itemIds.length) {
-      try {marks = await api("hc/followup-marks", {items: itemIds.join(",")});}
-      catch {warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);}
-    }
-    if (host.isConnected && opsAvailable() && messageIds.length) {
-      try {rounds = await api("ops/round.marks", {message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0});}
-      catch {warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);}
-    }
+    const [marks, rounds] = await Promise.all([
+      hc.enabled && itemIds.length ? api("hc/followup-marks", {items: itemIds.join(",")}).catch(() => null) : {items: []},
+      opsAvailable() && messageIds.length ? api("ops/round.marks", {
+        message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0}).catch(() => null) : {items: []},
+    ]);
+    if (!host.isConnected) return;
+    if (!marks) warnings.push(["staff", "確認操作の記録を取得できませんでした。更新して状態を確かめてください。"]);
+    if (!rounds) warnings.push(["round", "巡回の記録を取得できませんでした。更新して状態を確かめてください。"]);
     const marksByItem = {};
-    for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
+    for (const mark of marks?.items || []) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     const roundsByMessage = {};
     const snapshotAt = data.snapshot?.generated_at ?? Number.POSITIVE_INFINITY;
-    for (const row of rounds.items || []) {
+    for (const row of rounds?.items || []) {
       for (const confirmation of row.confirmations || []) {
         if (confirmation.at <= snapshotAt) continue;
         const action = confirmation.state === "deferred_to_summary" ? "deferred" : confirmation.state;

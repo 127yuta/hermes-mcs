@@ -97,7 +97,10 @@ function loadMain() {
   viewTabs();
   if (!timeline) clearTimeline();
   $("panel-view").hidden = timeline;
-  if (timeline) loadTimeline();
+  if (timeline) {
+    $("panel-view").replaceChildren();
+    loadTimeline();
+  }
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
   else if (state.panel) loadPanel();
   else loadSearch();
