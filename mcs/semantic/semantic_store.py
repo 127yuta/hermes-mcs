@@ -63,9 +63,11 @@ def _fact_v2_fingerprint_prompts():
 
 def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
     """Content+context revision fingerprint: any body edit, context
-    change, Jev model/registry/schema bump invalidates prior results
-    (INV-15). Canonical JSON — never a lossy string concat. The local
-    model is not part of the input identity."""
+    change, registry/schema bump invalidates prior results (INV-15).
+    Canonical JSON — never a lossy string concat. Neither the local model
+    nor the Jev model in use is part of the input identity: the model slot
+    keeps the frozen semantic_jev.JEV_MODEL label, and the model in use
+    re-queues results through execution_generation (policy_fingerprint)."""
     from clinical_chunking import PLAN_VERSION
     return payload_hash({
         VERSION_KEY: CURRENT_VERSION,

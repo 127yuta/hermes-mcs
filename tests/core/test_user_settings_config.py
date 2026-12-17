@@ -171,7 +171,7 @@ def test_unknown_config_keys_are_preserved(conf, capsys):
 @pytest.mark.parametrize("semantic", [
     {}, {"mode": "off", "project_ids": [], "daily_request_budget": 0, "until": None},
     {"mode": "assist", "project_ids": None, "daily_request_budget": 0,
-     "model": semantic_jev.JEV_MODEL},
+     "model": semantic_jev.default_model()},
 ])
 def test_provider_split_preserves_user_settings_and_jev_defaults(semantic):
     raw = {"cloud_llm": {"provider": "openai", "mode": "off", "project_ids": [],
@@ -180,9 +180,9 @@ def test_provider_split_preserves_user_settings_and_jev_defaults(semantic):
            "semantic": semantic, "extract": {"prefilter": False},
            "local_llm": {"disk_guard_mb": 0, "admission": False}, "future_setting": {"synthetic": None}}
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    common, providers = provider_settings.split_legacy(raw, owners, jev_model=semantic_jev.JEV_MODEL)
+    common, providers = provider_settings.split_legacy(raw, owners, jev_model=semantic_jev.default_model())
     rebuilt = provider_settings.compose(common, providers, selected_provider="openai",
-                                        model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                                        model_owners=owners, jev_model=semantic_jev.default_model())
     assert rebuilt == raw
     assert semantic_policy.semantic_config(rebuilt, key_present=True) == semantic_policy.semantic_config(raw, key_present=True)
     assert cloud_policy.cloud_config(rebuilt, key_present=True) == cloud_policy.cloud_config(raw, key_present=True)
@@ -199,7 +199,7 @@ def _profile_split_case(selected):
                                              "quality_repair": "sonnet-high"}},
                  "jev": {"daily_request_budget": 0}}}
     cfg = provider_settings.execution_view(state["common"], state["providers"], selected_provider=selected,
-                                           model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                                           model_owners=owners, jev_model=semantic_jev.default_model())
     return state, cfg, owners
 
 
@@ -219,7 +219,7 @@ def test_profile_split_edits_merge_purposes_without_erasing_hidden_provider_valu
     assert providers["anthropic"] == before["providers"]["anthropic"]
     assert providers["jev"] == before["providers"]["jev"]
     rebuilt = provider_settings.execution_view(common, providers, selected_provider="openai", model_owners=owners,
-                                               jev_model=semantic_jev.JEV_MODEL)
+                                               jev_model=semantic_jev.default_model())
     assert rebuilt["cloud_llm"]["profiles"]["patient_context"] == "sol-high"
     assert "profiles" not in common["cloud_llm"] and "provider_profiles" not in common["cloud_llm"]
 
@@ -313,7 +313,7 @@ def test_public_split_profile_edit_is_atomic_and_preserves_other_provider_purpos
     saved, errors = config_edit.apply({"cloud_llm.provider_profiles": {
         "openai": {"patient_context": "sol-high"}}}, expected=before)
     assert not errors and saved["cloud_llm"]["profiles"]["patient_context"] == "sol-high"
-    current = provider_settings.read(conf.parent, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    current = provider_settings.read(conf.parent, model_owners=owners, jev_model=semantic_jev.default_model())
     assert current["common"] == common
     assert current["providers"]["openai"]["profiles"] == {
         **state["providers"]["openai"]["profiles"], "patient_context": "sol-high"}
@@ -336,7 +336,7 @@ def test_public_split_profile_edit_is_atomic_and_preserves_other_provider_purpos
         write_private(authority, committed)
         for read in (provider_settings.read, provider_settings.read_with_verified_common):
             with pytest.raises(ValueError, match="provider_config_ambiguous"):
-                read(conf.parent, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                read(conf.parent, model_owners=owners, jev_model=semantic_jev.default_model())
 
 
 def test_provider_failure_keeps_local_user_settings_for_existing_consumers(tmp_path, monkeypatch):

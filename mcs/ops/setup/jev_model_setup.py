@@ -17,7 +17,7 @@ def _target(text):
     """The model a ``--to`` value names, or None when it is not a choosable fixed version."""
     import provider_settings
     import semantic_jev as jev
-    model = jev.JEV_MODEL if text == DEFAULT_ALIAS else text
+    model = jev.default_model() if text == DEFAULT_ALIAS else text
     if model in provider_settings.JEV_RETIRED_PINS or jev.resolve_model(model) != model:
         return None
     return model
@@ -44,9 +44,9 @@ def validate_operation(req, base) -> str | None:
     if req["model"] == req["expected_model"]:
         return "jev_model_unchanged"
     # The code default needs no probe; any other version only after its synthetic probe passed.
-    if req["model"] != jev.JEV_MODEL and not _probe_ok(req.get("probe")):
+    if req["model"] != jev.default_model() and not _probe_ok(req.get("probe")):
         return "jev_model_probe_required"
-    if req["model"] == jev.JEV_MODEL and req.get("probe") is not None and not _probe_ok(req["probe"]):
+    if req["model"] == jev.default_model() and req.get("probe") is not None and not _probe_ok(req["probe"]):
         return "bad_probe"
     return None
 
@@ -64,7 +64,7 @@ def _current_model(cfg):
 
 def _stored(model):
     import semantic_jev as jev
-    return None if model == jev.JEV_MODEL else model
+    return None if model == jev.default_model() else model
 
 
 def _publish(before, after, command_id) -> None:
@@ -213,7 +213,7 @@ def _status(cfg) -> int:
     import semantic_jev as jev
     current = _current_model(cfg)
     state = jev_model_updates.read_state(mcs_util.HOME)
-    print(json.dumps({"model": current, "default": jev.JEV_MODEL,
+    print(json.dumps({"model": current, "default": jev.default_model(),
                       "newer": jev_model_updates.newer_models(state["models"], current) if state and current else [],
                       "checked_at": state["checked_at"] if state else None,
                       "check_error": state["error"] if state else None}, ensure_ascii=False))
@@ -231,7 +231,7 @@ def _submit(req) -> int:
     """Commit the receipt, then the config; report a committed receipt whose config is unconfirmed."""
     import mcs_requests
     import semantic_jev as jev
-    retry = f"`--to {req['model'] if req['model'] != jev.JEV_MODEL else DEFAULT_ALIAS} --command-id {req['command_id']}`"
+    retry = f"`--to {req['model'] if req['model'] != jev.default_model() else DEFAULT_ALIAS} --command-id {req['command_id']}`"
     try:
         receipt = mcs_requests.apply_local_operation(req)
     except (OSError, ValueError, sqlite3.Error) as exc:
@@ -259,7 +259,7 @@ def _submit(req) -> int:
         return 1
     print(f"Jevのモデルを {before} から {after} に切り替えました（承認記録 {receipt['command_id']}）。"
           "次の定期処理から新しいモデルを使い、完了済みの意味解析は新しいモデルで順にやり直されます。"
-          f"元に戻す場合は --to {before if before != jev.JEV_MODEL else DEFAULT_ALIAS} を指定します")
+          f"元に戻す場合は --to {before if before != jev.default_model() else DEFAULT_ALIAS} を指定します")
     return 0
 
 
@@ -307,7 +307,7 @@ def command(args) -> int:
               "合格した評価証拠で canonical を承認し直してください")
         return 1
     probe = None
-    if target != jev.JEV_MODEL:
+    if target != jev.default_model():
         result, error = _probe(target)
         if result is None:
             print(f"Jevのモデル: {target} の確認を実行できなかったため変更していません（{error}）")

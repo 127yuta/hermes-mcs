@@ -49,7 +49,7 @@ def split(tmp_path, monkeypatch):
 
 
 def _read(root, owners):
-    return provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    return provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
 
 
 def _set_split(root, common, providers):

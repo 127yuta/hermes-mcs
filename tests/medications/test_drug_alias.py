@@ -636,7 +636,7 @@ def split_alias(corpus, monkeypatch):
     zero = {"daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 0}
     providers = {"anthropic": {"model": cloud_policy.MODEL, "budget": zero},
                  "openai": {"model": cloud_policy.openai_client.MODEL, "budget": zero},
-                 "jev": {"model": semantic_jev.JEV_MODEL, "daily_request_budget": 0}}
+                 "jev": {"model": semantic_jev.default_model(), "daily_request_budget": 0}}
     files = {}
     for name, value in providers.items():
         path = directory / (name + ".json")
@@ -654,7 +654,7 @@ def split_alias(corpus, monkeypatch):
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda *args, **kwargs: True)
 
     def check(expected_pin):
-        read = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL,
+        read = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model(),
                                       config_limit=provider_settings.ALIAS_CONFIG_MAX_BYTES)
         assert read["mode"] == "split" and read["common"]["drug_map"] == expected_pin
         assert {k: v for k, v in read["common"].items() if k != "drug_map"} == {
@@ -662,7 +662,7 @@ def split_alias(corpus, monkeypatch):
         assert authority.read_bytes() == authority_raw
         assert all((directory / (name + ".json")).read_bytes() == raw for name, raw in files.items())
         effective = provider_settings.compose(read["common"], read["providers"], selected_provider="openai",
-                                              model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                                              model_owners=owners, jev_model=semantic_jev.default_model())
         assert cloud_policy.budget_block_reason(store, effective) == "provider_daily_cap"
         assert effective["semantic"]["daily_request_budget"] == 0
         assert not (root / "data" / ".provider-settings-pending.json").exists()

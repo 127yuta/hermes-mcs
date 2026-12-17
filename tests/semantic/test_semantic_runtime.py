@@ -110,7 +110,7 @@ def test_usage_reservation_survives_unknown_post_failure(tmp_path):
     client = jev.JevClient(api_key="synthetic", post_fn=post,
                            max_attempts=1)
     reserve = runtime.usage_reserver(
-        db, token, kind="semantic_usage", model=jev.JEV_MODEL,
+        db, token, kind="semantic_usage", model=jev.default_model(),
         project_id=1, message_id=1)
     guarded = runtime.bind_jev(client, lambda stage: None, reserve)
     with pytest.raises(jev.JevError) as error:
@@ -281,7 +281,7 @@ def test_real_client_usage_reaches_offline_report_through_worker(tmp_path):
                 answers[qid] = {"type": "choice", "choice": choice,
                                 "confidence": 1,
                                 "probabilities": {o: int(o == choice) for o in options}}
-        return 200, {}, json.dumps({"model": jev.JEV_MODEL, "answers": answers,
+        return 200, {}, json.dumps({"model": jev.default_model(), "answers": answers,
                                     "usage": {"input_tokens": 7, "output_tokens": 2}}).encode()
 
     try:

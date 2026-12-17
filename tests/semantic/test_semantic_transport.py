@@ -75,7 +75,7 @@ def test_real_transport_keeps_hooks_and_fixed_wire_contract(local_http,
     received = []
     auth_headers = []
     answer = {
-        "model": jev.JEV_MODEL,
+        "model": jev.default_model(),
         "answers": {"q": {"type": "noul", "noul": 0.9}},
         "usage": {"input_tokens": 2, "output_tokens": 1},
     }
@@ -114,7 +114,7 @@ def test_real_transport_keeps_hooks_and_fixed_wire_contract(local_http,
     assert result["usage"] == {"input_tokens": 2, "output_tokens": 1}
     assert events == ["before", "reserve", "before", "after"]
     assert auth_headers == ["Bearer synthetic"]
-    assert received[0]["model"] == jev.JEV_MODEL
+    assert received[0]["model"] == jev.default_model()
     assert "criteria" in received[0]["questions"]["q"]
     assert received[0]["questions"]["q"]["type"] == "noul"
 

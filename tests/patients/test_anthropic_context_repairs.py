@@ -521,7 +521,7 @@ def test_historical_karte_repair_retains_original_question_and_answer(runtime, c
             selected = choice if 'supports' in options else 'complete'
             answers[qid] = {'type': 'choice', 'choice': selected, 'confidence': 1.0,
                            'probabilities': {option: float(option == selected) for option in options}}
-        return 200, {}, json.dumps({'model': _source_repair_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': _source_repair_jev.default_model(), 'answers': answers,
                                    'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     monkeypatch.setattr(_source_repair_jev, 'JevClient',
                         lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=judge, **kwargs))
@@ -1007,7 +1007,7 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
             assert choice in options
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                             'probabilities': {option: float(option == choice) for option in options}}
-        return 200, {}, json.dumps({'model': _source_repair_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': _source_repair_jev.default_model(), 'answers': answers,
                                    'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
 
     monkeypatch.setattr(_source_repair_jev, 'JevClient', lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=judge, **kwargs))

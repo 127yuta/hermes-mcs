@@ -70,7 +70,7 @@ def test_negative_quality_reopens_completed_bookmark(runtime, cloud, monkeypatch
             choice = "not_supported" if "not_supported" in choices else "missing"
             answers[qid] = {"type": "choice", "choice": choice, "confidence": 1.0,
                             "probabilities": {key: float(key == choice) for key in choices}}
-        return 200, {}, json.dumps({"model": semantic_jev.JEV_MODEL, "answers": answers,
+        return 200, {}, json.dumps({"model": semantic_jev.default_model(), "answers": answers,
                                     "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 
     # The existing cloud fixture binds a stub client; replace its POST result only.

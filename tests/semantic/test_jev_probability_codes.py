@@ -13,9 +13,9 @@ OPTIONS = {"a": "A", "b": "B", "c": "C"}
 def _validate(answer):
     q = {"q1": jev.choice_question("i", OPTIONS)}
     return jev.validate_answers(
-        {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL,
+        {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(),
          "answers": {"q1": {"type": "choice", "confidence": 0.7, **answer}}},
-        q, jev.JEV_MODEL)
+        q, jev.default_model())
 
 
 @pytest.mark.parametrize("answer,code", [

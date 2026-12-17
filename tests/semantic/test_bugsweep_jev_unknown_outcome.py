@@ -10,7 +10,7 @@ QUESTIONS = {"q": jev.noul_question("synthetic", "yes", "no")}
 
 
 def _answer(body, timeout):
-    return 200, {}, json.dumps({"model": jev.JEV_MODEL,
+    return 200, {}, json.dumps({"model": jev.default_model(),
         "answers": {key: {"type": "noul", "noul": .9} for key in body["questions"]},
         "usage": {"input_tokens": 3, "output_tokens": 2}}).encode()
 

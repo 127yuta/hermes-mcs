@@ -88,11 +88,11 @@ def test_retry_cannot_exceed_hard_daily_10000_cap(tmp_path, monkeypatch):
     posts = []
     monkeypatch.setattr(jev.time, "sleep", lambda _: None)
     try:
-        db.artifact_add("semantic_usage", "{}", model=jev.JEV_MODEL,
+        db.artifact_add("semantic_usage", "{}", model=jev.default_model(),
                         meta={"jev_requests": jev.DAILY_REQUEST_LIMIT - 1})
         row = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
         reserve = runtime.usage_reserver(
-            db, runtime.JobToken.from_row(row), kind="semantic_usage", model=jev.JEV_MODEL,
+            db, runtime.JobToken.from_row(row), kind="semantic_usage", model=jev.default_model(),
             project_id=1, message_id=1, daily_request_budget=jev.DAILY_REQUEST_LIMIT + 1)
         def post(body, timeout):
             posts.append(body)

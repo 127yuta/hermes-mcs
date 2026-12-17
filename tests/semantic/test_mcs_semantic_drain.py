@@ -209,7 +209,7 @@ def test_daily_budget_binds_inside_job(tmp_path):
             else:
                 answers[qid] = {"type": "noul", "noul": 0.9}
         return 200, {}, json.dumps(
-            {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL, "answers": answers}).encode()
+            {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(), "answers": answers}).encode()
 
     db = _seeded(tmp_path)
     client = jev.JevClient(api_key="k", post_fn=post)

@@ -15,7 +15,7 @@ from semantic_testkit import _FakeJev, _cfg, _ledger, _llm, _message, _patient, 
 def _reserver(db, limit):
     row = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic' LIMIT 1").fetchone()
     return runtime.usage_reserver(db, runtime.JobToken.from_row(row), kind="semantic_usage",
-                                  model=jev.JEV_MODEL, project_id=row["project_id"],
+                                  model=jev.default_model(), project_id=row["project_id"],
                                   message_id=row["message_id"], daily_request_budget=limit)
 
 
@@ -32,7 +32,7 @@ def test_interleaved_clients_stop_at_the_durable_cap_without_charging_an_attempt
     monkeypatch.setattr(semantic_drain.v4, "reproject_stale", lambda *_: {})
 
     def response(body):
-        return 200, {}, json.dumps({"model": jev.JEV_MODEL,
+        return 200, {}, json.dumps({"model": jev.default_model(),
             "answers": {key: {"type": "noul", "noul": 0.9} for key in body["questions"]},
             "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 

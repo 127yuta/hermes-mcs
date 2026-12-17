@@ -135,7 +135,7 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
            "threshold_mode": "shadow_only", "calibration_version": None,
            "fact_source": "legacy", "fact_source_gate": None,
            "fact_source_evidence": None, "fact_source_approval": None,
-           "model": jev.JEV_MODEL,
+           "model": jev.default_model(),
            "daily_request_budget": jev.DAILY_REQUEST_LIMIT,
            "attempt_timeout_seconds": 20.0,
            "job_budget_seconds": 45.0,
@@ -218,10 +218,10 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
             and (threshold_mode != "calibrated" or not calibration)):
         errors.append("config: semantic_calibration_required")
     if "model" in block:
-        if not provider_settings.jev_model_pin_ok(block["model"], jev.JEV_MODEL):
+        if not provider_settings.jev_model_pin_ok(block["model"], jev.default_model()):
             errors.append("config: semantic_model_invalid")
             out["mode"] = "off"
-        out["model"] = jev.resolve_model(block["model"]) or jev.JEV_MODEL
+        out["model"] = jev.resolve_model(block["model"]) or jev.default_model()
     for key, lo, hi in (("daily_request_budget", 0, jev.DAILY_REQUEST_BUDGET_MAX),
                         ("reprocess_daily_job_limit", 0, 10000),
                         ("reprocess_patient_daily_limit", 0, 1000),

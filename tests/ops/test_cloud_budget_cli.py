@@ -198,7 +198,7 @@ def verified_split(conf, monkeypatch):
                      "daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 10}},
                  "openai": {"model": cloud_policy.PROVIDERS["openai"], "budget": {
                      "daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 0}},
-                 "jev": {"model": semantic_jev.JEV_MODEL, "daily_request_budget": 0, "until": None}}
+                 "jev": {"model": semantic_jev.default_model(), "daily_request_budget": 0, "until": None}}
     hashes = {}
     for name, value in providers.items():
         path = directory / (name + ".json")
@@ -219,7 +219,7 @@ def verified_split(conf, monkeypatch):
 
 def _verified_state(conf):
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    return provider_settings.read(conf.parent, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    return provider_settings.read(conf.parent, model_owners=owners, jev_model=semantic_jev.default_model())
 
 
 def test_valid_split_cli_edits_preserve_unedited_providers_jev_and_key(verified_split, capsys):
