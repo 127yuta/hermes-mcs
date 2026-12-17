@@ -71,8 +71,34 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station=""):
-    """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
+class ReadDeadline(Exception):
+    """A read stopped at its deadline; nothing it read so far is answered."""
+
+
+def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", deadline=None):
+    """The launch scope's patients, sorted before paging by activity, waiting work, or name.
+
+    With a monotonic ``deadline`` the read's statements are interrupted once it passes and the whole read
+    raises ReadDeadline: an interrupted row may have degraded to a failed state, so no part of it is answered.
+    Failed reads are never kept for the generation, so a later read starts again."""
+    if deadline is None:
+        return _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station)
+    import sql_deadline
+    sql_deadline.stop_at(view.db, deadline, clock=time.monotonic)
+    try:
+        result = _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station)
+    except sqlite3.OperationalError:
+        if time.monotonic() >= deadline:
+            raise ReadDeadline() from None
+        raise
+    finally:
+        sql_deadline.release(view.db)
+    if time.monotonic() >= deadline:
+        raise ReadDeadline()
+    return result
+
+
+def _patients(view, allowed, *, query, cursor, sort, filters, station):
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     if sort not in ("activity", "waiting", "name"):
