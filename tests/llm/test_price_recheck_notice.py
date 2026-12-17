@@ -50,6 +50,23 @@ def test_dated_rechecks_keep_each_models_original_billing_rules(model, prefix, o
         assert before[field] == previous_definition[field] == december_definition[field] == after[field]
 
 
+def test_sol62_recheck_aligns_its_deadline_and_keeps_the_older_table():
+    model = openai_client.SOL62_MODEL
+    first, current = "openai-gpt-6.2-sol-2026-12-14", "openai-gpt-6.2-sol-2026-12-17"
+    for day, version in ((14, first), (16, first), (17, current), (31, current)):
+        assert accounting.current_price_version(model, _at(2026, 12, day)) == version
+        assert accounting.pricing_valid(_at(2026, 12, day), model=model)
+    older, after = (accounting._price_definition(model, version) for version in (first, current))
+    assert (older["price_checked_on"], older["price_valid_until"]) == ("2026-12-14", "2027-01-13")
+    assert (after["price_checked_on"], after["price_valid_until"]) == ("2026-12-17", "2027-01-15")
+    luna = accounting._price_definition(openai_client.MODEL, openai_client.PRICE_VERSION)
+    assert after["price_valid_until"] == luna["price_valid_until"]
+    assert accounting.pricing_valid(_at(2027, 1, 14), model=model)
+    assert not accounting.pricing_valid(_at(2027, 1, 16), model=model)
+    for field in ("prices", "long_input_threshold", "max_tokens", "legacy_reservation"):
+        assert older[field] == after[field]
+
+
 def test_haiku_stored_usage_keeps_its_cost_across_rechecks():
     model = anthropic_client.MODEL
     usage = {"input_tokens": 1000, "output_tokens": 100}
