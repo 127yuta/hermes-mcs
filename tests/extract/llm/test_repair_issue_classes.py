@@ -6,6 +6,7 @@ import re
 import pytest
 
 import extract_llm
+import extract_llm_runner
 import extract_llm_prompts
 import extract_quality
 import extract_validation
@@ -125,6 +126,20 @@ def test_attribute_only_first_answer_is_saved_without_a_repair_call(db, monkeypa
     content = json.loads(db.db.execute("SELECT content FROM artifacts WHERE kind='extract_llm'").fetchone()[0])
     (symptom,) = content["symptoms"]
     assert symptom["evidence"] == "発熱の疑いがあります" and symptom["unverified"] is True
+
+
+def test_batch_keeps_attribute_only_items_and_leaves_quote_failures_to_the_single_lane(monkeypatch):
+    missing = {"symptoms": [{"text": "咳", "subject": "patient", "status": "new", "negated": False,
+                             "evidence": "咳が続いています"}], "summary": "咳"}
+    answer = {"items": [{"i": 0, **SUSPECTED_DOC}, {"i": 1, **missing}]}
+    monkeypatch.setattr(extract_llm_runner, "_llm_call", lambda *args, **kwargs: answer)
+    rows = [(index, {"body_text": body, "posted_at": "2032-06-01"}, None, {}, None, None, None)
+            for index, body in enumerate((SUSPECTED, "夕方に発熱あり。"))]
+    status, results, _meta = extract_llm_runner._run_batch_call(rows, ("local", "model"), 10**12, None)
+    assert status == "ok" and set(results) == {0}
+    (symptom,) = results[0]["symptoms"]
+    assert symptom["evidence"] == "発熱の疑いがあります" and symptom["unverified"] is True
+    assert results[0]["_evidence_dropped"] == 2
 
 
 @pytest.mark.parametrize("body,quote,span", [
