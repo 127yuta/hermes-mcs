@@ -3,8 +3,8 @@
 function openComposerPatients(host, currentId, choose) {
   const actor = hc.actor, scope = hc.scope;
   const dialog = el("dialog", null, "action-review patient-lookup", {"aria-label": "関連患者を選ぶ"});
-  const search = el("input", null, "", {type: "search", placeholder: "氏名・フリガナ・台帳ID",
-    maxLength: 100, autocomplete: "off", "aria-label": "氏名・フリガナ・台帳IDで検索"});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・フリガナ・患者ID",
+    maxLength: 100, autocomplete: "off", "aria-label": "氏名・フリガナ・患者IDで検索"});
   const close = el("button", null, "text-button", {type: "button", onclick: () => dialog.close(), "aria-label": "閉じる"}, icon("close"));
   const list = el("div", null, "lookup-list", {role: "group", "aria-label": "患者の候補"});
   const status = el("p", "", "state-note", {role: "status"});
@@ -37,7 +37,7 @@ function openComposerPatients(host, currentId, choose) {
         const item = el("button", null, "lookup-row", {type: "button", "aria-pressed": String(row.patient_id === currentId)},
           el("span", null, "", el("strong", row.name), row.kana && el("small", row.kana)),
           row.status !== "active" ? chip(PATIENT_STATUS[row.status], "muted") : null,
-          el("span", "台帳ID " + row.patient_id, "lookup-id"));
+          el("span", "患者ID " + row.patient_id, "lookup-id"));
         item.onclick = () => {
           if (!active() || lookup !== search.value.trim()) return;
           choose(row); dialog.close();
@@ -126,9 +126,9 @@ function composerPatient(value, changed) {
       if (validComposerPatient(row) && row.patient_id === id) {display(row); return;}
     } catch {if (!current()) return;}
     finally {restoring = false;}
-    text.textContent = "台帳ID " + id + " を確認できません。選び直す";
+    text.textContent = "患者ID " + id + " を確認できません。選び直す";
   }
-  if (id) text.textContent = "台帳ID " + id + " を確認中…";
+  if (id) text.textContent = "患者ID " + id + " を確認中…";
   else display(null);
   return {node, pick, restore, reset() {++request; display(null);},
     get value() {return id;}, get ready() {return verified && (!id || active());},

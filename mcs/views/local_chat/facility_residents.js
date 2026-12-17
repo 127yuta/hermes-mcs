@@ -20,7 +20,7 @@ function residencyForm(facility, patients, stay, reload) {
     select.required = true;
     for (const person of patients) {
       const status = person.status && person.status !== "active" ? `・利用${PATIENT_STATUS[person.status] || person.status}` : "";
-      select.append(el("option", `${person.name}（台帳ID ${person.patient_id}）${status}`, "", {value: String(person.patient_id)}));
+      select.append(el("option", `${person.name}（患者ID ${person.patient_id}）${status}`, "", {value: String(person.patient_id)}));
     }
   }
   const start = field(["started_on", "入居開始日（必須）", "date"], stay?.started_on || siteToday(), "placement");
@@ -88,7 +88,7 @@ function residentsPanel(facility, patients, reload) {
   add.button.disabled = !patients?.length;
   const list = el("ul", null, "facility-rows");
   const query = el("input", null, "", {type: "search", "aria-label": "入居者を絞り込む", autocomplete: "off",
-    placeholder: "氏名・居室・ユニット・台帳ID"});
+    placeholder: "氏名・居室・ユニット・患者ID"});
   const controls = el("div", null, "facility-tools", query, add.button);
   const summary = el("p", "", "hc-quiet", {role: "status"});
   body.append(controls, add.area);
@@ -97,8 +97,8 @@ function residentsPanel(facility, patients, reload) {
   body.append(summary, list);
   const rows = facility.residencies.map(stay => {
     const name = el("button", names(stay), "text-button resident-name", {type: "button",
-      "aria-label": `${names(stay)}（台帳ID ${stay.patient_id}）の患者シートを開く`, onclick: () => openPatient(stay.patient_id)});
-    const head = el("div", null, "resident-heading", name, el("span", `台帳ID ${stay.patient_id}`, "hc-quiet"));
+      "aria-label": `${names(stay)}（患者ID ${stay.patient_id}）の患者シートを開く`, onclick: () => openPatient(stay.patient_id)});
+    const head = el("div", null, "resident-heading", name, el("span", `患者ID ${stay.patient_id}`, "hc-quiet"));
     const future = stay.started_on > today;
     if (future) head.append(chip("入居予定"));
     if (!future && stay.absence_kind) head.append(chip(absentLabel(stay.absence_kind), "warn"));

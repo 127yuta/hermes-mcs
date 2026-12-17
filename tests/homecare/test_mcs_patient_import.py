@@ -83,8 +83,11 @@ class PatientImportTest(unittest.TestCase):
             return records.update(self.db, "patient", pid, fields, expected_version=version,
                                   actor=staff, registry=REGISTRY)
 
-        self.assertEqual(edit(1, name="合成 修正", status="suspended")["phone"], "")
-        edit(2, phone="000-0000")
+        self.assertTrue(records.get(self.db, "patient", pid)["awaiting_phone"])
+        changed = edit(1, name="合成 修正", status="suspended")
+        self.assertTrue(changed["awaiting_phone"])
+        self.assertEqual(changed["phone"], "")
+        self.assertNotIn("awaiting_phone", edit(2, phone="000-0000"))
         with self.assertRaises(records.InvalidFields):
             edit(3, phone="")
         with self.assertRaises(records.InvalidFields):

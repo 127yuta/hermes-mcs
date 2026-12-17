@@ -21,7 +21,7 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
     if (!current() || request !== turn || preserveEditors(box, reload, title)) return;
     if (fresh.patient.version !== data.patient.version) {
       const read = () => showHcPatient(patientId, "edit");
-      box.replaceChildren(readProblem("患者の基本情報が変わりました。台帳を読み直してから操作してください。", null, read));
+      box.replaceChildren(readProblem("患者の基本情報が変わりました。患者情報を読み直してから操作してください。", null, read));
       return;
     }
     if (linked) {
@@ -50,16 +50,19 @@ function mcsLink(box, data, reload) {
   box.replaceChildren();
   if (mcs.project_id) {
     const label = mcs.patient_name || "名称を確認できない部屋";
-    box.append(el("p", `${label}（MCS ID ${mcs.project_id}）${shared ? `を${groupLabel(mcs.residents)}として` : "と"}対応付けています。`));
+    const ids = channelIds(mcs);
+    box.append(el("p", `${label}（${mcsIds(mcs)}）${shared ? `を${groupLabel(mcs.residents)}として` : "と"}対応付けています。`));
+    if (ids.length === 2) box.append(el("p", `医療者側（${ids[0]}）と患者側（${ids[1]}）の投稿をまとめて表示します。`, "hc-quiet"));
     if (shared) box.append(el("p", "ほかの入居者の投稿も、この患者のタイムラインに含まれます。", "hc-quiet"));
     if (mcs.patient_name) actions.controls.append(el("button", "MCS のタイムラインを開く", "button",
       {type: "button", onclick: () => openMcs(mcs.project_id).catch(fail)}));
     const undo = el("button", "対応付けを解除", "text-button", {type: "button"});
     undo.onclick = () => actions.submit({
       op: "unlink", body: {...pins(), project: mcs.project_id},
-      review: {title: "MCS の対応付けを解除", fields: [patientRef(patient), ["MCS ID", String(mcs.project_id)],
+      review: {title: "MCS の対応付けを解除", fields: [patientRef(patient), ["MCS ID", ids.join(" / ")],
         ["部屋名", label], ["種類", shared ? groupLabel(mcs.residents) : "個人の部屋"]],
-        description: (shared ? "ほかの入居者の対応付けは残ります。" : "") + "台帳や投稿は消えません。この患者の台帳からこの部屋へのつながりを外します。",
+        description: (shared ? "ほかの入居者の対応付けは残ります。" :
+          ids.length === 2 ? "医療者側と患者側の両方の対応付けを解除します。" : "") + "患者情報や投稿は消えません。",
         accept: "対応付けを解除"},
       saved: "MCS の対応付けを解除しました。",
     });
@@ -84,7 +87,7 @@ function mcsLink(box, data, reload) {
       throw error;
     }
     const group = room.kind === "facility_group";
-    if (!group && room.in_use) return {notice: "この個人の部屋は、すでに別の台帳と対応付けられています。別のIDを確認してください。"};
+    if (!group && room.in_use) return {notice: "この個人の部屋は、すでに別の患者と対応付けられています。別のIDを確認してください。"};
     if (!room.revision || !room.kind) return {notice: "部屋の最新情報を確認できません。画面を更新してください。", stale: true};
     const matched = candidates.some(row => row.project_id === project && row.patient_name === room.patient_name);
     return {

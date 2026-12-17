@@ -133,7 +133,7 @@ function visitCard(visit) {
       box.scrollIntoView({block: "start", inline: "nearest"});
   };
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
-  top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `台帳ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
+  top.append(el("b", visit.patient_name || "氏名未取得", "visit-name"), el("span", `患者ID ${visit.patient_id}`, "visit-id"), visitChip(visit));
   body.append(top, el("span", null, "visit-top", el("span", kindLabel(visit.kind), "visit-kind"),
     el("span", `担当 ${visit.staff_name || "未定"}`, "visit-line")));
   const place = visit.current_residency?.label || [visit.address, visit.residence].filter(Boolean).join("　");
@@ -205,7 +205,7 @@ function dayOutputForm(date) {
       return false;
     });
     warning.hidden = !ambiguous;
-    warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに台帳IDは入りません。出力前に画面で台帳IDと訪問先を確かめてください。" : "";
+    warning.textContent = ambiguous ? "同じ氏名の患者がいます。印刷・CSVに患者IDは入りません。出力前に画面で患者IDと訪問先を確かめてください。" : "";
   };
   pick("all", "全員");
   box.append(el("h3", "訪問一覧の印刷・CSV"), target, warning, form, message,
@@ -265,7 +265,7 @@ function roundDecision(round, op, values, candidate) {
     const list = el("ol", null, "round-confirm");
     for (const visit of planned) {
       const entry = el("li", null, null, el("strong", visit.patient_name),
-        el("span", [visit.room_label, `台帳ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean).join("・")));
+        el("span", [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean).join("・")));
       if (visit.absence_kind) entry.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
       list.append(entry);
     }
@@ -286,7 +286,7 @@ function roundCard(round) {
   const rows = el("ol", null, "round-visits"), names = new Map(round.visits.map(visit => [visit.patient_id, visit.patient_name]));
   for (const visit of round.visits) {
     const item = el("li"), link = el("button", null, "round-patient", {type: "button"});
-    const where = [visit.room_label, `台帳ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean);
+    const where = [visit.room_label, `患者ID ${visit.patient_id}`, kindLabel(visit.kind)].filter(Boolean);
     link.append(el("span", null, "round-person", el("b", visit.patient_name), el("small", where.join("・"))));
     if (visit.absence_kind) link.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
     link.append(visitChip(visit));
@@ -358,7 +358,7 @@ function roundAdder(round, send) {
     const inRound = new Set(round.visits.filter(visit => visit.status !== "cancelled").map(visit => visit.patient_id));
     const left = scopedRows(data.items, "patient").filter(row => !inRound.has(row.patient_id)), name = residentNamer(left);
     for (const row of left) {
-      const label = [name(row), row.room_label, `台帳ID ${row.patient_id}`];
+      const label = [name(row), row.room_label, `患者ID ${row.patient_id}`];
       if (row.absence_kind) label.push(absentLabel(row.absence_kind));
       if (row.patient_status && row.patient_status !== "active") label.push(`利用${PATIENT_STATUS[row.patient_status] || row.patient_status}`);
       who.append(new Option(label.filter(Boolean).join("・"), String(row.patient_id)));

@@ -1,6 +1,7 @@
 """Project MCS source rooms into one patient list entry before filtering or paging."""
 import json
 
+from patient_channels import ROOM_TYPES
 from patient_name_search import patient_name_key
 
 
@@ -55,19 +56,29 @@ def combined_counts(signals, replies):
 ROOM_LABELS = ("医療者側", "患者側")
 
 
+def _source_notes(sources):
+    """Equal notices can share one line. Keep each differing status with its source."""
+    common = set(sources[0]).intersection(sources[1])
+    notes = []
+    for source, label in zip(sources, ROOM_LABELS, strict=True):
+        for line in source:
+            if line not in common:
+                notes.append(f"{label}　{line}")
+            elif label == ROOM_LABELS[0]:
+                notes.append(f"両室とも　{line}")
+    return notes
+
+
 def combined_context(projects, records):
     """Keep both original assessments and their provenance, with one strip for each category."""
-    from patient_channels import ROOM_TYPES
-
     groups = {}
-    summary, status = [], []
-    for project, kind, label, record in zip(projects, ROOM_TYPES, ROOM_LABELS, records, strict=True):
+    summary = []
+    for project, kind, record in zip(projects, ROOM_TYPES, records, strict=True):
         for section in record["sections"]:
             group = groups.setdefault(section["key"], {**section, "items": []})
             group["items"].extend({**item, "room_kind": kind, "project_id": project}
                                   for item in section["items"])
         summary.extend({**item, "room_kind": kind} for item in record["summary"])
-        status.extend(f"{label}　{line}" for line in record["status"])
     for group in groups.values():
         group["items"].sort(key=lambda row: (row["posted_at_ts"] is not None, row["posted_at_ts"],
                                              row["message_id"] or 0), reverse=True)
@@ -75,27 +86,27 @@ def combined_context(projects, records):
     # Registered clinical data and the chart's 連携サマリー belong to the medical room.
     return {**records[0], "project_ids": list(projects),
             "sections": sorted(groups.values(), key=lambda group: group["key"] != "allergies"),
-            "summary": summary, "status": status, "as_of": None if None in times else min(times),
+            "summary": summary, "status": _source_notes([record["status"] for record in records]),
+            "as_of": None if None in times else min(times),
             "analysis_incomplete": any(record["analysis_incomplete"] for record in records)}
 
 
 def combined_panel(projects, panels, title, page=0):
     """Join like-numbered pages. Omit a shorter source after its last page, even if it clamps the index."""
-    from patient_channels import ROOM_TYPES
-
     pages = max(panel.get("pages") or 1 for panel in panels)
     page = min(page, pages - 1)
-    head, notes, items, bodies, empty = [], [], [], [], []
+    head, items, bodies = [], [], []
+    notes = _source_notes([panel.get("notes") or () if page < (panel.get("pages") or 1) else ()
+                           for panel in panels])
+    empty = _source_notes([[panel["empty"]] if not panel.get("items") and panel.get("empty")
+                           and page < (panel.get("pages") or 1) else [] for panel in panels])
     more = 0
     for project, kind, label, panel in zip(projects, ROOM_TYPES, ROOM_LABELS, panels, strict=True):
         if page >= (panel.get("pages") or 1):
             continue
         head.extend(f"{label}　{line}" for line in panel.get("head") or ())
-        notes.extend(f"{label}　{line}" for line in panel.get("notes") or ())
         if panel.get("body"):
             bodies.append(f"■ {label}\n{panel['body']}")
-        if not panel.get("items") and panel.get("empty"):
-            empty.append(f"{label}　{panel['empty']}")
         for item in panel.get("items") or ():
             group = item.get("group")
             items.append({**item, "project_id": project, "room_kind": kind,

@@ -89,7 +89,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   const info = el("p", null, "hc-quiet");
   const staff = pickList([["", "担当を選択"], ...hc.staff.filter(p => p.active).map(p => [p.staff_id, staffOptionLabel(p)])]);
   const person = el("label", "担当職員", "hc-field", staff);
-  const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・台帳ID"});
+  const search = el("input", null, "", {type: "search", autocomplete: "off", placeholder: "氏名・フリガナ・患者ID"});
   const add = pickList([["", "患者を読み込んでいます…"]]); add.disabled = true;
   const picker = el("div", null, "urgent-roster", el("label", "患者を探す", "hc-field", search),
     el("label", "患者を追加", "hc-field", add));
@@ -120,7 +120,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   const load = async () => {
     if (busy || patients || !current()) return;
     busy = true;
-    loading.textContent = "台帳から患者を読み込んでいます…";
+    loading.textContent = "患者情報を読み込んでいます…";
     try {
       const rows = await readPatientRows();
       if (!current()) return;
@@ -130,7 +130,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     } catch (error) {
       if (current()) {
         add.replaceChildren(el("option", "患者を取得できませんでした", "", {value: ""}));
-        loading.replaceChildren(readProblem("台帳から患者を読み込めませんでした。", error, load));
+        loading.replaceChildren(readProblem("患者情報を読み込めませんでした。", error, load));
       }
     } finally {busy = false;}
   };

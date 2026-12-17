@@ -4,8 +4,8 @@ function buildingReview(patientId, candidate, reload) {
   const reply = flag => flag ? "同じ建物" : "別の建物";
   const recorded = candidate.confirmed != null;
   const button = el("button", recorded ? "回答を確認・修正" : "住所を見て確認", "button", {type: "button"});
-  const {box, controls, submit} = recordActions(`${candidate.name}（台帳ID ${candidate.patient_id}）との建物の確認`, reload);
-  const info = el("div", null, "building-person", el("strong", `${candidate.name}（台帳ID ${candidate.patient_id}）`));
+  const {box, controls, submit} = recordActions(`${candidate.name}（患者ID ${candidate.patient_id}）との建物の確認`, reload);
+  const info = el("div", null, "building-person", el("strong", `${candidate.name}（患者ID ${candidate.patient_id}）`));
   info.append(el("span", recorded ? `前回の回答　${reply(candidate.confirmed)}　${(candidate.confirmed_at || "").slice(0, 10)}` : "未確認",
     recorded ? "hc-quiet" : "hc-caution"));
   controls.append(info, button);

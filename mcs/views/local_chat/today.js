@@ -634,7 +634,7 @@ async function adoptLoopCandidate(item, button, status) {
     const opening = openLinkedPatient(project), request = state.patientRequest;
     await opening;
     if (request !== state.patientRequest) return;
-    if (state.project !== project) throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
+    if (!inCurrentChannel(project)) throw new Error("患者の部屋を開けなかったため、依頼の作成画面を開けませんでした。");
     requestFormPanel({mode: "create", project, sourceMessageId: detail.message_id || item.message_id, loop: candidate,
                       evidence: detail.evidence});
   } catch (error) {

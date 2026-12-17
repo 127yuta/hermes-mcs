@@ -16,6 +16,7 @@ import mcs_local_chat as server
 import mcs_view
 import patient_board
 import patient_channels
+import patient_channel_view
 from patient_context import extract_context
 import patient_day_marks
 import patient_directory
@@ -159,6 +160,16 @@ class PatientChannelsTest(unittest.TestCase):
         single = chat.source_search(self.view, {11}, 11, "合成記録")
         self.assertNotIn("project_ids", single)
         self.assertTrue(all(hit["message_id"] % 2 for hit in single["items"]))
+
+    def test_repeated_panel_notices_keep_differing_reasons_and_page_boundaries(self):
+        panels = [{"notes": ["共通", "履歴未取得"], "empty": "判定中", "pages": 1},
+                  {"notes": ["共通", "一部取得"], "empty": "判定中", "pages": 2}]
+        first = patient_channel_view.combined_panel((11, 22), panels, "確認")
+        self.assertEqual(first["notes"], ["両室とも　共通", "医療者側　履歴未取得", "患者側　一部取得"])
+        self.assertEqual(first["empty"], "両室とも　判定中")
+        last = patient_channel_view.combined_panel((11, 22), panels, "確認", page=1)
+        self.assertEqual(last["notes"], ["患者側　共通", "患者側　一部取得"])
+        self.assertEqual(last["empty"], "患者側　判定中")
 
     def test_context_brief_and_patient_panels_show_both_sources_in_one_patient_scope(self):
         data = chat.read(self.view, None, "context", 22)

@@ -207,7 +207,7 @@ function requiredField(input, required) {
   input.setAttribute("aria-required", String(Boolean(required)));
 }
 
-function setFormRequirements(form, kind, keypersons) {
+function setFormRequirements(form, kind, keypersons, current = () => null) {
   const input = key => form.querySelector(`[name="${key}"]`);
   if (kind === "patient") {
     const contact = input("preferred_contact");
@@ -224,7 +224,7 @@ function setFormRequirements(form, kind, keypersons) {
       refreshAge();
     }
     const sync = () => {
-      requiredField(input("phone"), contact.value === "patient");
+      requiredField(input("phone"), contact.value === "patient" && !current()?.awaiting_phone);
       requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
       keypersons?.prefer(contact.value === "keyperson");
     };
@@ -454,15 +454,15 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   const editors = [record ? null : keypersons, ...additions].filter(Boolean);
   if (arrange) arrange(form);
   else if (editors.length) form.append(el("div", null, "registration-extras", ...editors.map(editor => editor.node)));
-  const syncRequirements = setFormRequirements(form, kind, keypersons);
+  // The form's own baseline: other sections may refresh the shared record (a keyperson save
+  // updates preferred_contact), but the comparison must keep what this form displayed.
+  let current = record ? {...record} : record;
+  const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   const actions = arrange ? el("div", null, "patient-create-actions", save, message) : null;
   if (actions) form.append(actions);
   else form.append(save, message);
-  // The form's own baseline: other sections may refresh the shared record (a keyperson save
-  // updates preferred_contact), but the comparison must keep what this form displayed.
-  let current = record ? {...record} : record;
   form.addEventListener("change", event => {
     if (editors.some(editor => event.target === editor.node)) problems.clear();
     if (message.dataset.tone === "done") message.textContent = "";
@@ -519,6 +519,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
       return;
     }
     current = data.record;
+    if (kind === "patient") syncRequirements?.();
     if (creating && !arrange) for (const editor of editors) editor.node.remove();
     resetDraft();
     const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");

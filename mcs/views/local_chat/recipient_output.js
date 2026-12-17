@@ -1,7 +1,7 @@
 "use strict";
 // Pick the person before any write. A preview has its own revision and never logs a print or a delivery.
 const recipientKey = item => `${item.recipient_type}/${item.recipient_id}`;
-const recipientIdLabel = type => ({patient: "台帳ID", facility: "施設ID", organization: "事業所ID"})[type];
+const recipientIdLabel = type => ({patient: "患者ID", facility: "施設ID", organization: "事業所ID"})[type];
 function recipientTitle(target) {
   return `${target.name}（${recipientIdLabel(target.recipient_type)} ${target.recipient_id}）`;
 }

@@ -144,17 +144,18 @@ function panelItem(item) {
   if (!item.source && !item.message_id) return row;
   const meta = el("div", null, "panel-item-meta");
   if (item.source) meta.append(el("small", item.source));
-  if (item.message_id) meta.append(openPostButton(item.message_id));
+  if (item.message_id) meta.append(openPostButton(item.message_id, item));
   row.append(meta);
   return row;
 }
 // A close, a different patient or a newer navigation drops a late answer.
 async function openPost(project, message, hit = null) {
-  if (!project || project !== state.project) return;
+  const sourceId = hit?.project_id ?? project;
+  if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
   const nav = ++state.navRequest, detail = state.detailRequest;
-  const current = () => nav === state.navRequest && detail === state.detailRequest && project === state.project;
+  const current = () => nav === state.navRequest && detail === state.detailRequest && inCurrentChannel(sourceId);
   try {
-    const source = await readEvidence(project, message);
+    const source = await readEvidence(sourceId, message);
     if (current()) return openDetail(source, {fromEvidence: true, hit});
   } catch (error) {if (current()) fail(error);}
 }
@@ -380,6 +381,7 @@ function isOcrHit(item) {
 function searchItem(item) {
   const row = el("div", null, "panel-item search-item"), meta = el("div", null, "panel-item-meta");
   const ocr = isOcrHit(item);
+  if (roomSource(item)) meta.append(chip(roomSource(item), "muted"));
   meta.append(chip(ocr ? `添付OCR${item.page != null ? ` ${item.page}ページ` : ""}` : "本文", ocr ? "info" : "muted"));
   if (item.message_id != null) meta.append(openPostButton(item.message_id, item));
   if (Array.isArray(item.excerpt)) {

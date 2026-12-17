@@ -162,7 +162,7 @@ function withPhone(text, phone) {
 }
 function ledgerIdentity(name, id) {
   const label = name || "氏名未取得";
-  return id == null ? label : `${label}（台帳ID ${id}）`;
+  return id == null ? label : `${label}（患者ID ${id}）`;
 }
 function patientRef(patient) {return ["患者", ledgerIdentity(patient.name, patient.patient_id)];}
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
@@ -417,7 +417,7 @@ function showOffice(options = {}) {
 
 // One renderer for the directory and its compact sidebar. The register deliberately
 // exposes only the existence of a link. Only the unified response supplies a visible room ID.
-const DIRECTORY_STATES = {both: "連携済み", ledger: "台帳のみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外"};
+const DIRECTORY_STATES = {both: "連携済み", ledger: "ケアボードのみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外"};
 function directoryState(person, unified) {
   if (person.patient_id == null) return "mcs";
   if (unified && person.mcs_state === "out_of_scope") return "outside";
@@ -433,8 +433,8 @@ function patientChoice(person, unified) {
   const label = el("span", null, "patient-label", el("span", person.name, "patient-title"));
   if (person.kana) label.append(el("small", person.kana));
   const numbers = el("span", null, "patient-numbers");
-  if (id != null) numbers.append(el("span", `台帳ID ${id}`));
-  if (unified && person.project_id != null && button.dataset.link !== "outside") numbers.append(el("span", `MCS ID ${person.project_id}`));
+  if (id != null) numbers.append(el("span", `患者ID ${id}`));
+  if (unified && person.project_id != null && button.dataset.link !== "outside") numbers.append(el("span", mcsIds(person)));
   const notes = el("span", null, "chips hc-side-chips");
   const kind = button.dataset.link;
   notes.append(chip(DIRECTORY_STATES[kind], kind === "both" ? "info" : "muted"));
@@ -476,7 +476,7 @@ function renderHcPatients(rows, unified, query) {
     if (!unified || button.dataset.link !== "both" || !scopeAllowsProject(person.project_id)) return button;
     const room = person.link_kind === "facility_group" ? "MCS施設グループ" : "MCS";
     const open = el("button", null, "patient-room text-button", {
-      type: "button", "aria-label": `${person.name}（台帳ID ${person.patient_id}）の${room}を開く　MCS ID ${person.project_id}`,
+      type: "button", "aria-label": `${person.name}（患者ID ${person.patient_id}）の${room}を開く　${mcsIds(person)}`,
       onclick: () => {
         const opening = openLinkedPatient(person.project_id);
         $("patient-name").focus({preventScroll: true});
@@ -500,7 +500,7 @@ function renderHcPatients(rows, unified, query) {
     count.textContent = `${query ? "検索結果　" : ""}${selected}${visible}人`;
     $("patient-count").textContent = String(visible);
     empty.hidden = visible > 0;
-    const ids = unified ? "台帳ID・MCS ID" : "台帳ID";
+    const ids = unified ? "患者ID・MCS ID" : "患者ID";
     empty.replaceChildren(el("p", query ? `条件に合う患者が見つかりません。氏名・フリガナの一部か、${ids}の全桁で検索してください。`
       : "この範囲に該当する患者はいません。"), ...(query ? [reset] : []));
   };
@@ -522,10 +522,11 @@ function renderHcPatients(rows, unified, query) {
 }
 // Each caller chooses its own search terms. A form on an open patient
 // must never inherit a filter entered in the sidebar.
-async function readPatientRows({unified = false, q = ""} = {}) {
+async function readPatientRows({unified = false, q = "", onImport = null} = {}) {
   const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
   if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
   if (!unified) return scopedRows(data.items, "patient");
+  onImport?.(data.patient_import);
   // A shared MCS room may include patients outside the selected unit.
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
@@ -545,18 +546,24 @@ async function loadHcPatients() {
     if (!unified && [...q].length > LEDGER_SEARCH_LIMIT) {
       hc.patients = [];
       $("directory-count").textContent = "";
-      const hint = el("p", `台帳の検索語は${LEDGER_SEARCH_LIMIT}字以内にしてください。`,
+      const hint = el("p", `患者情報の検索語は${LEDGER_SEARCH_LIMIT}字以内にしてください。`,
         "", {id: "patient-query-error", role: "alert"});
       search.setAttribute("aria-invalid", "true");
       search.setAttribute("aria-describedby", hint.id);
       $("patients").replaceChildren(el("div", null, "empty", hint, clearPatientSearch(loadHcPatients)), ...directoryActions(true));
       return false;
     }
-    const rows = await readPatientRows({unified, q});
+    let imported;
+    const rows = await readPatientRows({unified, q, onImport: status => {imported = status;}});
     if (request !== hc.request) return;
     if (unified) hc.people = rows;
     else hc.patients = rows;
     renderHcPatients(rows, unified, q);
+    if (imported?.state === "unavailable") {
+      $("patients").prepend(el("p", "MCSからの患者登録を確認できません。自動で再試行します。", "state-note", {role: "status"}));
+    } else if (imported?.deferred && hc.scope === "all" && !q) {
+      $("patients").prepend(el("p", `MCSからの自動登録を${imported.deferred}件保留しています。氏名と対応付けを確認してください。`, "state-note", {role: "status"}));
+    }
     return true;
   } catch (error) {
     if (request !== hc.request) return;
@@ -607,10 +614,10 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
   if (tab === "profile" && (hc.readOnly || !hc.enabled)) tab = "sheet";
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
   const name = ledgerPatients().find(row => row.patient_id === patientId)?.name || "患者";
-  shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
+  shell.heading(name, "患者情報", [], [], `患者ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
   return drawPatient(patientId, tab, current, section).catch(() => {
     if (!current()) return;
-    if (!hc.patientIdentity) shell.heading(name, "患者台帳", [], [patientTabs(patientId, tab)], `台帳ID ${patientId}`);
+    if (!hc.patientIdentity) shell.heading(name, "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
     const subject = tab === "sheet" ? "患者シート" : tab === "timeline" ? "タイムライン" : "患者の情報";
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
       () => current() && openPatientTab(patientId, tab, section)));
@@ -644,7 +651,7 @@ function patientTabs(patientId, tab, projectId = null) {
   const strip = tabs([
     ...modules.filter(([key]) => key === hc.mode),
     ...(projectId || tab === "timeline" ? [["timeline", "タイムライン"]] : []),
-    ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
+    ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "患者情報"],
     ...modules.filter(([key]) => key !== hc.mode),
   ], tab, key => {
     if (key !== tab) return openPatientTab(patientId, key);
@@ -660,7 +667,7 @@ function patientHeading(patient, tab, projectId = null) {
   if (tab === "profile") {
     const back = el("button", null, "button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "sheet")},
       icon("close"), el("span", "シートへ戻る"));
-    shell.heading(patient.name, meta, [], [el("h2", "患者情報を編集", "profile-heading"), back], `台帳ID ${patient.patient_id}`);
+    shell.heading(patient.name, meta, [], [el("h2", "患者情報を編集", "profile-heading"), back], `患者ID ${patient.patient_id}`);
     shell.fitReadingArea?.();
     return;
   }
@@ -668,7 +675,7 @@ function patientHeading(patient, tab, projectId = null) {
   if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
     for (const task of [false, true]) chips.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
   }
-  shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
+  shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `患者ID ${patient.patient_id}`);
   if (tab === "sheet" && hc.enabled && !hc.readOnly) {
     const edit = $("patient-edit");
     edit.hidden = false;
@@ -683,8 +690,8 @@ function showPatientTimeline(patientId, room, current) {
   async function verifyRoom() {
     const data = await api("hc/patient", {patient: patientId});
     if (!current()) return false;
-    if (data.patient?.patient_id === patientId && data.mcs?.project_id === room.project_id &&
-        scopeAllowsProject(room.project_id)) return true;
+    if (data.patient?.patient_id === patientId && sameChannel(data.mcs, room) &&
+        channelIds(room).every(scopeAllowsProject)) return true;
     showNotice("MCSとの紐付けを確認できないため、患者シートに戻りました。");
     await openPatientTab(patientId, "sheet");
     return false;
@@ -715,7 +722,7 @@ async function drawPatient(patientId, tab, current, section = "") {
   if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
 async function newPatient(current) {
-  shell.heading("新しい患者", "患者台帳");
+  shell.heading("新しい患者", "患者情報");
   hcMain(el("p", "読込中…", "empty"));
   const schema = await loadProfileFields().catch(() => null);
   if (!current()) return;
@@ -928,7 +935,7 @@ function visitChangeValue(label, value) {
   if (label === "種類") return kindLabel(value);
   if (label === "状態") return VISIT_STATUS[value] || value;
   if (label === "担当") return `職員ID ${value}`;
-  if (label === "患者") return `台帳ID ${value}`;
+  if (label === "患者") return `患者ID ${value}`;
   if (label === "巡回") return `巡回番号 ${value}`;
   return String(value);
 }
@@ -999,7 +1006,7 @@ function sheetView(data, current) {
   const contact = contactPairs(patient);
   const contacts = contact.some(([, value]) => value) ? [kv(contact)] : [];
   overview.append(card("連絡と訪問先", contacts, {actions: [
-    !contacts.length ? chip("未登録", "muted") : null, go("basic", "台帳を開く"),
+    !contacts.length ? chip("未登録", "muted") : null, go("basic", "患者情報を開く"),
   ].filter(Boolean)}));
   const visits = [];
   if (data.next_visits.length) {
@@ -1067,7 +1074,7 @@ async function sheetBrief(box, link, current) {
   }
 }
 
-// ---------- 台帳を編集 ----------
+// ---------- 患者情報を編集 ----------
 // Keep every section mounted. Moving through the index must not discard a draft or request new data.
 function focusRegisterSection(section) {
   const target = section?.querySelector("h3");
@@ -1095,8 +1102,8 @@ function focusRegisterSection(section) {
 function registerIndex(groups) {
   const page = el("div", null, "hc-register");
   const menu = el("details", null, "ledger-index");
-  const rows = el("nav", null, "ledger-links", {"aria-label": "台帳の目次"});
-  const toggle = el("summary", null, "", icon("list"), el("span", "台帳の目次"));
+  const rows = el("nav", null, "ledger-links", {"aria-label": "患者情報の目次"});
+  const toggle = el("summary", null, "", icon("list"), el("span", "患者情報の目次"));
   menu.append(toggle, rows); page.append(menu);
   let size = 0;
   const returnToIndex = () => {
@@ -1353,7 +1360,7 @@ hcScreens.register("today", {label: "今日", order: 10, show: options => showTo
 
 async function openLinkedPatient(projectId) {
   if (hc.mode === "patients" && hc.patientView === "mcs" && scopeAllowsProject(projectId)) {
-    const row = state.patients.find(patient => patient.project_id === projectId);
+    const row = state.patients.find(patient => channelIds(patient).includes(projectId));
     if (row) return selectPatient(row);
   }
   return openMcs(projectId);
@@ -1557,7 +1564,7 @@ function renderPatientViewSwitch() {
   box.replaceChildren();
   if (!hc.enabled || hc.mode !== "patients") {box.hidden = true; return;}
   box.hidden = false;
-  for (const [view, label] of [["unified", "統合一覧"], ["mcs", "MCS"], ["register", "患者台帳"]]) {
+  for (const [view, label] of [["unified", "統合一覧"], ["mcs", "MCS"], ["register", "患者情報"]]) {
     const button = el("button", label); button.type = "button";
     const picked = hc.patientView === view;
     button.classList.toggle("selected", picked); button.setAttribute("aria-pressed", String(picked));
@@ -1706,8 +1713,8 @@ function linkChoice(row, onChange) {
   const tr = el("tr"), person = el("td", null, "hc-key"), room = el("td"), decision = el("td");
   tr.setAttribute("role", "row");
   for (const cell of [person, room, decision]) cell.setAttribute("role", "cell");
-  const id = row.patient_id, who = `${row.name}（台帳ID ${id}）`;
-  const identity = [`台帳ID ${id}`, row.kana, row.birth_date && `${row.birth_date}生`].filter(Boolean).join(" · ");
+  const id = row.patient_id, who = `${row.name}（患者ID ${id}）`;
+  const identity = [`患者ID ${id}`, row.kana, row.birth_date && `${row.birth_date}生`].filter(Boolean).join(" · ");
   person.append(el("b", row.name), el("small", identity));
   const select = el("select"), choice = el("div", null, "hc-link-choice");
   choice.setAttribute("role", "group"); choice.setAttribute("aria-label", `${who} の対応付け`);
@@ -1750,12 +1757,12 @@ function linkChoice(row, onChange) {
     select.disabled = locked;
     for (const button of choice.children) button.disabled = locked || (button.value === "link" && !item.room);
   };
-  item.review = () => [`台帳ID ${id}`, [row.name, row.kana, row.birth_date && `${row.birth_date}生`, roomLabel(item.room)].filter(Boolean).join("\n")];
+  item.review = () => [`患者ID ${id}`, [row.name, row.kana, row.birth_date && `${row.birth_date}生`, roomLabel(item.room)].filter(Boolean).join("\n")];
   return item;
 }
 
 function linkReviewForm(patients, current) {
-  const {table, body} = rowTable(["台帳の患者", "MCSの候補", "対応付け"], {label: "MCSとの対応付け候補", className: "hc-table hc-link-table"});
+  const {table, body} = rowTable(["ケアボードの患者", "MCSの候補", "対応付け"], {label: "MCSとの対応付け候補", className: "hc-table hc-link-table"});
   const items = patients.map(row => linkChoice(row, redraw));
   body.append(...items.map(item => item.tr));
   const reason = el("input"); reason.placeholder = "例　導入時の名簿確認"; reason.maxLength = 200; reason.autocomplete = "off";
@@ -1804,7 +1811,7 @@ function linkReviewForm(patients, current) {
     message.textContent = "";
     const ok = await reviewAction({title: `${rows.length}件の対応付けを確認`,
       fields: [["操作者", `${staff?.name || "職員"}\n職員ID ${actor}`], ...selected.map(item => item.review()), ["理由", why.trim()]],
-      description: "患者ごとに氏名、台帳IDとMCS IDの組み合わせを確かめてください。", accept: `${rows.length}件を対応付ける`});
+      description: "患者ごとに氏名、患者IDとMCS IDの組み合わせを確かめてください。", accept: `${rows.length}件を対応付ける`});
     if (!ok || !current() || hc.scope !== "all" || sending || settled) return;
     if (hc.actor !== actor || reason.value !== why || selected.length !== chosen().length ||
         selected.some((item, i) => item.action !== "link" || item.room?.project_id !== rows[i].project)) {
@@ -1844,7 +1851,7 @@ function linkReviewForm(patients, current) {
 
 async function showLinkReview() {
   const current = hcScreen(); markPatient(null);
-  shell.heading("MCSとの対応付け", "患者台帳");
+  shell.heading("MCSとの対応付け", "患者情報");
   if (hc.scope !== "all") {
     const all = el("button", "全体に切り替えて候補を見る", "button");
     all.type = "button"; all.onclick = async () => {
@@ -1871,7 +1878,7 @@ async function showLinkReview() {
   } else pieces.push(el("p", "氏名が一致する未連携の患者はいません。"));
   pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
   if (unmatched.length) {
-    const list = el("details", null, "hc-link-unmatched", el("summary", `氏名が一致する台帳の患者がいないMCSの部屋（${unmatched.length}件）`));
+    const list = el("details", null, "hc-link-unmatched", el("summary", `ケアボードに同じ氏名の患者がいないMCSの部屋（${unmatched.length}件）`));
     for (const room of unmatched) list.append(el("p", `${room.patient_name || "名前未取得"}（MCS ID ${room.project_id}）`));
     pieces.push(list);
   }
@@ -1884,7 +1891,7 @@ function participationList(rows, title, describe) {
   function appendPage() {
     const start = offset;
     for (const row of rows.slice(start, start + 10)) {
-      const name = `${row.name}（台帳ID ${row.patient_id}）`;
+      const name = `${row.name}（患者ID ${row.patient_id}）`;
       list.append(itemRow({...row, patient_name: name}, {
         meta: [row.kana, describe(row)].filter(Boolean).join(" · "),
         onOpen: () => openPatient(row.patient_id),
@@ -1919,7 +1926,7 @@ function unlinkedPatientsCard() {
       // The API reports exclusions for the entire directory, without identifiers to re-filter by unit.
       if (missing.length) summary.append(el("span", `${hc.scope === "all" ? "" : "全体の"}集計外　${missing.join("・")}`));
       const help = actionHelp("MCSの連携状況",
-        `MCS未連携は、台帳とMCSの対応付けがない患者です。投稿の職種は直近${data.window_days || 30}日間の記録で集計します。`);
+        `MCS未連携は、MCSと対応付けていない患者です。投稿の職種は直近${data.window_days || 30}日間の記録で集計します。`);
       if (!expandable) {host.replaceChildren(summary, help); return;}
       summary.append(el("span", "対象者", "participation-label", icon("chevron")));
       const details = el("details", null, "", summary);
@@ -1946,7 +1953,7 @@ function showDirectory() {
   const host = el("section", null, "directory");
   host.setAttribute("aria-label", "患者一覧");
   $("directory-actions").replaceChildren(...directoryActions());
-  shell.heading(hc.patientView === "unified" ? "患者" : "患者台帳");
+  shell.heading(hc.patientView === "unified" ? "患者" : "患者情報");
   hcMain(unlinkedPatientsCard(), host);
   shell.placePatients(host);
 }
@@ -1955,9 +1962,16 @@ function showDirectory() {
 const BOARD_LABELS = {mention: "宛先確認", signal: "シグナル", task: "依頼", rx_period: "処方期限",
   rx_change: "薬の変更", admission: "入院", discharge: "退院", transfer: "転院・移動", fall: "転倒",
   own_unreacted: "反応の確認", notify_review: "通知確認", visit: "訪問予定"};
-const boardMessages = mark => [...new Set((mark.refs || []).map(ref => ref?.message_id).filter(id => Number.isSafeInteger(id) && id > 0))];
+function boardMessages(person, marks) {
+  const sources = channelIds(person), messages = new Map();
+  for (const mark of marks) for (const ref of mark.refs || []) {
+    const id = ref?.message_id, project = ref?.project_id ?? person.project_id;
+    if (Number.isSafeInteger(id) && id > 0 && sources.includes(project)) messages.set(id, project);
+  }
+  return [...messages];
+}
 function boardMark(person, date, mark) {
-  const project = person.project_id, ids = boardMessages(mark);
+  const ids = boardMessages(person, [mark]);
   const label = BOARD_LABELS[mark.kind] || hc.vocabulary?.followup_kinds?.[mark.kind] || followupKindFallback[mark.kind] || mark.label || "記録";
   const text = mark.count > 1 ? `${label} ${mark.count}` : label;
   const visit = mark.kind === "visit" && (mark.refs || []).some(ref => ref?.visit_id);
@@ -1965,16 +1979,17 @@ function boardMark(person, date, mark) {
   node.dataset.kind = mark.kind;
   if (!ids.length && !visit) return node;
   node.type = "button";
-  const subject = `${person.patient_name || "患者"}（MCS ID ${project}）`;
+  const subject = `${person.patient_name || "患者"}（${mcsIds(person)}）`;
   const action = visit ? "訪問予定を開く" : ids.length === 1 ? "投稿を開く" : "投稿を選択";
   node.setAttribute("aria-label", `${text}　${subject}　${longDay(date)}　${action}`);
   node.title = `${dayLabel(date)}　${action}`;
   node.onclick = () => {
     if (visit) return setScreen("visits", {date});
-    if (ids.length === 1) return openLinkedMessage(project, ids[0]);
+    if (ids.length === 1) return openLinkedMessage(ids[0][1], ids[0][0]);
     const list = el("div", null, "board-posts");
-    for (const id of ids) {
-      const go = el("button", `投稿ID ${id} を開く`, "button", icon("chevron"));
+    for (const [id, project] of ids) {
+      const source = person.project_ids ? (project === person.project_id ? "医療者側　" : "患者側　") : "";
+      const go = el("button", `${source}投稿ID ${id} を開く`, "button", icon("chevron"));
       go.type = "button";
       go.onclick = () => openLinkedMessage(project, id);
       list.append(go);
@@ -2000,12 +2015,13 @@ function boardDay(person, day) {
   }
   for (const mark of day.marks) marks.append(boardMark(person, day.date, mark));
   cell.append(marks);
-  const targets = [...new Set(day.marks.flatMap(boardMessages))];
+  const targets = boardMessages(person, day.marks);
   if (targets.length === 1) {
     cell.tabIndex = 0;
     cell.classList.add("board-cell-linked");
-    const open = () => openLinkedMessage(person.project_id, targets[0]);
-    cell.setAttribute("aria-label", `${person.patient_name || "患者"}　MCS ID ${person.project_id}　${longDay(day.date)}　投稿を開く`);
+    const [message, project] = targets[0];
+    const open = () => openLinkedMessage(project, message);
+    cell.setAttribute("aria-label", `${person.patient_name || "患者"}　${mcsIds(person)}　${longDay(day.date)}　投稿を開く`);
     cell.onclick = event => {if (event.target === cell || event.target === marks) open();};
     cell.onkeydown = event => {
       if (event.target === cell && (event.key === "Enter" || event.key === " ")) {
@@ -2157,7 +2173,7 @@ function setScreen(key, options = {}) {
   clearSearchError(search);
   search.maxLength = kind === "hc" ? LEDGER_SEARCH_LIMIT : 200;
   search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
-    kind === "unified" ? "氏名・かな・台帳ID・MCS ID" : "氏名・かな・台帳ID";
+    kind === "unified" ? "氏名・かな・患者ID・MCS ID" : "氏名・かな・患者ID";
   search.setAttribute("aria-label", search.placeholder + "で検索");
   document.body.dataset.patientSheet = definition?.usesPatientSheet ? "true" : "false";
   if (hc.enabled || hc.summary) renderScreenNav();
@@ -2253,8 +2269,8 @@ async function showLinkedPharmacyPatient(projectId) {
       return;
     }
     for (const patient of patients) {
-      const link = el("button", `台帳: ${patient.name}`, "chip chip-info hc-linked"); link.type = "button";
-      link.title = "患者台帳で開く"; link.onclick = () => openPatient(patient.patient_id);
+      const link = el("button", `患者情報　${patient.name}`, "chip chip-info hc-linked"); link.type = "button";
+      link.title = "患者情報で開く"; link.onclick = () => openPatient(patient.patient_id);
       $("patient-chips").append(link);
     }
   } catch (error) {if (request === hc.linkRequest) fail(error);}

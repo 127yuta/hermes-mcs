@@ -205,6 +205,11 @@ def get(db, kind, record_id):
         row["qualifications"] = qualifications(db, record_id)
     else:
         strip_legacy_keyperson(row)
+        if (row["preferred_contact"] == "patient" and not row["phone"]
+                and db.execute("SELECT 1 FROM sqlite_master WHERE name='mcs_patient_channels'").fetchone()
+                and db.execute("SELECT 1 FROM mcs_patient_channels WHERE registered_patient_id=?",
+                               (record_id,)).fetchone()):
+            row["awaiting_phone"] = True
     return row
 
 
@@ -328,11 +333,8 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         if not isinstance(profile, dict):
             raise InvalidFields(["profile"])
         # Only an imported patient still awaiting their first contact number may remain without one.
-        awaiting_phone = (before["preferred_contact"] == "patient" and not before["phone"]
-                          and db.execute("SELECT 1 FROM mcs_patient_channels WHERE registered_patient_id=?",
-                                         (record_id,)).fetchone() is not None)
         row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values,
-                             awaiting_phone=awaiting_phone)
+                             awaiting_phone=before.get("awaiting_phone") is True)
         table, key = "patients", "patient_id"
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons

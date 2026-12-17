@@ -15,7 +15,7 @@ function suggestionName(item) {
 function suggestedChanges(item) {
   const request = item.payload?.body || {}, values = request.values || {};
   const labels = {visit_date: "訪問日", start_time: "開始", staff_id: "担当", status: "訪問の状態", note: "メモ",
-    patient_id: "台帳ID", round_id: "巡回ID", series_id: "繰り返しID", kind: "種類"};
+    patient_id: "患者ID", round_id: "巡回ID", series_id: "繰り返しID", kind: "種類"};
   const display = (key, value) => {
     if (key === "status") return VISIT_STATUS[value] || value;
     if (key === "staff_id") return staffLabel(value);
@@ -157,7 +157,7 @@ async function showSuggestions(report = null) {
   page.append(make.box);
   if (report) page.append(suggestionReport(report));
   const tools = el("div", null, "suggestion-tools");
-  const search = el("input", null, "", {type: "search", placeholder: "氏名・台帳ID", "aria-label": "表示中の候補から患者を探す", autocomplete: "off"});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・患者ID", "aria-label": "表示中の候補から患者を探す", autocomplete: "off"});
   const category = pickList([["", "すべての候補"], ...Object.entries(POST_CHANGES).map(([key, [text]]) => [key, text]), ["other", "その他"]]);
   category.setAttribute("aria-label", "候補の種類");
   const count = el("p", null, "hc-quiet", {role: "status"});
@@ -188,7 +188,7 @@ async function showSuggestions(report = null) {
   const decided = (row, item, data, message) => {
     if (!current()) return;
     const warning = (data.result?.warnings || []).map(visitWarning).filter(Boolean).join("。");
-    const name = item.patient_name ? `${item.patient_name}（台帳ID ${item.patient_id}）` : `候補 ${item.suggestion_id}`;
+    const name = item.patient_name ? `${item.patient_name}（患者ID ${item.patient_id}）` : `候補 ${item.suggestion_id}`;
     receipt.textContent = `${name}　${message}${warning}`;
     rows.delete(row); row.remove(); filter(); receipt.focus();
   };

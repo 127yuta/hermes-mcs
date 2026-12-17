@@ -159,7 +159,7 @@ function rxCopyButtons(rx, reload) {
 
 // Only a prescription voided for the wrong patient can be copied across records.
 function rxRecipient(sourceId, choose) {
-  const search = el("input", null, "", {type: "search", placeholder: "氏名・かな・台帳ID", autocomplete: "off", disabled: true});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・かな・患者ID", autocomplete: "off", disabled: true});
   const picker = pickList([]);
   picker.disabled = true;
   const status = el("div", null, "state-note", {role: "status"});
@@ -178,7 +178,7 @@ function rxRecipient(sourceId, choose) {
     picker.value = ""; picker.disabled = !rows.length;
     choose(null);
     status.textContent = !candidates.length ? "この範囲に写せるほかの患者はいません。" :
-      !rows.length ? "氏名やかなの一部か、台帳IDの全桁で検索してください。" : "";
+      !rows.length ? "氏名やかなの一部か、患者IDの全桁で検索してください。" : "";
   };
   const load = async () => {
     picker.replaceChildren(el("option", "患者を読み込んでいます…", "", {value: ""}));

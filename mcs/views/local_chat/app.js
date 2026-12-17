@@ -217,8 +217,28 @@ document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pol
 globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
 const patientTitle = patient => patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
+// The first ID opens the channel. Every action still names the exact source of the post.
+function channelIds(patient) {
+  const ids = patient?.project_ids;
+  if (!ids) return patient?.project_id == null ? [] : [patient.project_id];
+  if (!Array.isArray(ids) || ids.length !== 2 || ids[0] !== patient.project_id || ids[0] === ids[1] ||
+      !ids.every(id => Number.isSafeInteger(id) && id > 0)) return [];
+  return ids;
+}
+function sameChannel(a, b) {
+  const ids = channelIds(a), other = channelIds(b);
+  return ids.length > 0 && ids.length === other.length && ids.every((id, index) => id === other[index]);
+}
+function currentChannel() {
+  return state.openPatient?.project_id === state.project ? state.openPatient : {project_id: state.project};
+}
+function inCurrentChannel(project) {
+  return channelIds(currentChannel()).includes(project);
+}
+const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
+const roomSource = row => ({medical: "医療者側", patient: "患者側"})[row.room_kind] || "";
 function patientIdentity(project, patient = state.openPatient) {
-  const name = patient?.project_id === project ? (patient.heading || patient.patient_name) : "";
+  const name = channelIds(patient).includes(project) ? (patient.heading || patient.patient_name) : "";
   return [name, `MCS ID ${project}`].filter(Boolean).join("　");
 }
 // Facility and group names, unless the heading already carries them.
@@ -290,7 +310,7 @@ function patientList(added = null, follow = false) {
     top.append(el("span", patientTitle(patient), "patient-title"));
     if (patient.is_archived) top.append(chip("アーカイブ", "muted"));
     const badges = [signalBadge(patient.open_signals), ...replyBadge(patient.replies)].filter(Boolean);
-    label.append(top, el("small", [`MCS ID ${patient.project_id}`, ...placeNames(patient), patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`].filter(Boolean).join(" · ")));
+    label.append(top, el("small", [mcsIds(patient), ...placeNames(patient), patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`].filter(Boolean).join(" · ")));
     // The disease and the signal/reply badges share a line, so the name keeps the full width.
     if (patient.disease || badges.length) {const sub = el("span", null, "patient-sub"); sub.append(...badges); if (patient.disease) sub.append(el("small", patient.disease, "patient-disease")); label.append(sub);}
     const count = el("span", patient.message_count, "count"); count.title = `保存済み ${patient.message_count} 件`;
@@ -353,13 +373,13 @@ function scopeParams(values = {}) {
 // current scope may open it. The lookup never consumes the sidebar's paging cursor.
 async function rememberedPatient(id = rememberedId(), current = () => true) {
   if (id == null || !scopeAllowsProject(id)) return null;
-  const listed = state.patients.find(row => row.project_id === id);
+  const listed = state.patients.find(row => channelIds(row).includes(id));
   if (listed) return listed;
   let cursor = null;
   do {
     const data = await api("patients", scopeParams({q: String(id), cursor}));
     if (!current()) return null;
-    const patient = data.items.find(row => row.project_id === id);
+    const patient = data.items.find(row => channelIds(row).includes(id));
     if (patient) return patient;
     cursor = data.next_cursor;
   } while (cursor);
@@ -522,7 +542,7 @@ function selectPatient(patient) {
     requestsButton.onclick = () => showView(requestsTab);
     actions.push(requestsButton);
   }
-  shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, `MCS ID ${patient.project_id}`);
+  shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, mcsIds(patient));
   writeScreenHash({project: patient.project_id});
   state.panelPage = 0; closeDetail(); patientList(); loadPatientContext(patient.project_id); loadSideStatus(); loadCounts(); loadMain();
   state.onSelect?.(patient.project_id);
@@ -739,14 +759,15 @@ async function loadPatientContext(project) {
     // The expansion starts with the MCS 連携サマリー, the context summary and how complete the reading is.
     const overview = el("section", null, "context-overview"); overview.tabIndex = -1;
     overview.append(karteCard(data.karte_summary));
-    if (data.summary?.length) {const summary = el("div", null, "context-summary"); summary.append(el("h3", "まとめ"), ...data.summary.map(item => el("p", item.text))); overview.append(summary);}
+    if (data.summary?.length) {const summary = el("div", null, "context-summary"); summary.append(el("h3", "まとめ"), ...data.summary.map(item => el("p", [roomSource(item), item.text].filter(Boolean).join("　")))); overview.append(summary);}
     if (data.status?.length) {const status = el("div", null, "context-status"); status.append(el("h3", "取得・解析の状況"), ...data.status.map(line => el("p", line))); overview.append(status);}
     details.append(overview);
     for (const group of groups) {
       const section = el("section"); section.tabIndex = -1; sections.set(group, section); section.append(el("h3", group.label));
       for (const item of group.items) {
         const record = contextSection({patient_context: [item]});
-        record.firstElementChild.textContent = fmt(item.posted_at_ts, {year:"numeric", month:"numeric", day:"numeric"});
+        record.firstElementChild.textContent = [roomSource(item), fmt(item.posted_at_ts,
+          {year:"numeric", month:"numeric", day:"numeric"})].filter(Boolean).join(" · ");
         section.append(record);
       }
       details.append(section);
@@ -789,7 +810,8 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed} = 
   heading.append(el("time", postTime(row.posted_at_ts), "timestamp"));
   const reasons = !detailed && row.urgency?.label ? el("div", null, "urgency-reasons") : null;
   if (reasons) {reasons.hidden = true; reasons.append(...urgencyDetail(row.urgency));}
-  const marks = [...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency, reasons)];
+  const marks = [...(roomSource(row) ? [chip(roomSource(row), row.room_kind === "patient" ? "info" : "muted")] : []),
+    ...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency, reasons)];
   if (marks.length) {const box = el("span", null, "post-marks"); box.append(...marks); heading.append(box);}
   content.append(heading);
   if (reasons) content.append(reasons);
@@ -822,7 +844,7 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed} = 
     button.type = "button";
     button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
     button.setAttribute("aria-controls", "detail");
-    button.onclick = () => room ? openLinkedMessage(room.project_id, row.message_id) : openDetail(row);
+    button.onclick = () => room ? openLinkedMessage(row.project_id, row.message_id) : openDetail(row);
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) footer.append(files);
@@ -1160,7 +1182,9 @@ function loadTimeline({room = null, current = () => true, verifyRoom = null} = {
       if (more && verifyRoom && (!await verifyRoom() || !active())) return;
       const data = await api("timeline", {project, cursor});
       if (!active()) return;
-      if (data.project_id !== project || data.items.some(row => row.project_id !== project)) {
+      const channel = room || currentChannel();
+      if (data.project_id !== project || !sameChannel(channel, data) ||
+          data.items.some(row => !channelIds(channel).includes(row.project_id))) {
         throw new Error("選んだ患者の投稿か確認できませんでした。");
       }
       const fragment = document.createDocumentFragment();
@@ -1327,12 +1351,12 @@ async function readEvidence(project, message) {
   return row;
 }
 async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
-  const project = state.project;
-  if (row.project_id != null && row.project_id !== project) return;
+  const project = row.project_id ?? state.project;
+  if (!inCurrentChannel(project)) return;
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty"));
-  const current = () => request === state.detailRequest && project === state.project;
+  const current = () => request === state.detailRequest && inCurrentChannel(project);
   const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
   const orphan = row.parent_id && row.parent_available === false;
   const content = $("detail-content");
@@ -1365,7 +1389,7 @@ async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
   }
 }
 function detailPosition(row, source = "") {
-  const id = state.project && `MCS ID ${state.project}`;
+  const id = state.project && `MCS ID ${row.project_id ?? state.project}`;
   const entry = row.parent_id ? `返信 ${row.message_id}` : `投稿 ${row.message_id}`;
   // Keep the patient identifier whole even if the post reference has to shorten.
   const reference = el("span", (id ? " · " : "") + [entry, source].filter(Boolean).join(" · "), "post-reference");
@@ -1381,8 +1405,8 @@ function attachmentSearchMark(entry, file, messageId, hit) {
   return mark;
 }
 async function showMessageInfo(row, request, withContext = true, hit = null) {
-  const info = $("message-info"), project = state.project;
-  if (!info || request !== state.detailRequest || (row.project_id != null && project != null && project !== row.project_id)) return;
+  const info = $("message-info"), project = state.project, source = row.project_id ?? project;
+  if (!info || request !== state.detailRequest || (project != null && !inCurrentChannel(source))) return;
   const token = info.infoToken = (info.infoToken || 0) + 1;
   const current = () => request === state.detailRequest && project === state.project && token === info.infoToken && !info.hidden;
   const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
@@ -1411,7 +1435,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null) {
     const focus = document.activeElement, top = detail.scrollTop;
     const follow = () => hit && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
     try {
-      const page = await api("attachments", {project, message: row.message_id, cursor});
+      const page = await api("attachments", {project: source, message: row.message_id, cursor});
       if (!current()) return;
       const move = follow();
       feedback.replaceChildren();
@@ -1458,8 +1482,8 @@ async function showMessageInfo(row, request, withContext = true, hit = null) {
     if (Array.isArray(row.patient_context)) {info.append(contextSection(row)); return;}
     const target = el("div"); info.append(target);
     try {
-      const source = await readEvidence(project, row.message_id);
-      if (current()) target.append(contextSection(source));
+      const original = await readEvidence(source, row.message_id);
+      if (current()) target.append(contextSection(original));
     } catch (error) {
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }

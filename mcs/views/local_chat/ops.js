@@ -72,7 +72,7 @@ function localStampControls(row, room = null) {
 
 async function sendLocalStamp(row, kind, label, box, room) {
   const key = box.dataset.stampKey, user = hc.user, view = hc.view;
-  const current = () => box.isConnected && (room?.project_id ?? state.project) === row.project_id &&
+  const current = () => box.isConnected && channelIds(room || currentChannel()).includes(row.project_id) &&
     view === hc.view && user === hc.user && hc.stamps === true;
   if (!current() || stampAttempts.get(key)?.locked) return;
   const op = kind ? "add" : "cancel", previous = row.stamps.self;
@@ -199,12 +199,12 @@ async function opsPost(route, body) {
 }
 
 function requestCreateButton(row) {
-  if (!opsAvailable() || row.body_state !== "full" || state.project == null || row.project_id !== state.project) return null;
+  if (!opsAvailable() || row.body_state !== "full" || !inCurrentChannel(row.project_id)) return null;
   const button = el("button", "依頼を作成", "text-button request-create");
   button.type = "button";
   button.setAttribute("aria-label", `依頼を作成（${row.parent_id ? "返信" : "投稿"} ${row.message_id}）`);
   button.onclick = () => {
-    if (row.project_id !== state.project) return;
+    if (!inCurrentChannel(row.project_id)) return;
     closeDetail();
     requestFormPanel({mode: "create", project: row.project_id, sourceMessageId: row.message_id});
   };
@@ -217,6 +217,7 @@ function requestRow(project, item) {
   head.append(el("strong", item.title), chip(requestStatusLabel(item.status), item.status === "open" ? "warn" : "muted"));
   row.append(head);
   const meta = [];
+  if (channelIds(currentChannel()).length === 2) meta.push(patientIdentity(project));
   if (item.assignee) meta.push(`担当 ${item.assignee}`);
   if (item.due_date) meta.push(`期限 ${item.due_date}`);
   meta.push(`更新 ${postTime(item.updated_at)}`);
@@ -248,7 +249,15 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   shell.main(loading);
   const turn = state.mainRequest;
   const current = () => turn === state.mainRequest && state.project === project;
-  const page = cursor => api("requests", {project, status, cursor});
+  const channel = currentChannel();
+  const page = async cursor => {
+    const result = await api("requests", {project, status, cursor});
+    if ((result.project_id != null && !sameChannel(channel, result)) ||
+        result.items?.some(row => row.project_id != null && !channelIds(channel).includes(row.project_id))) {
+      throw new Error("患者と依頼の対応を確認できませんでした。");
+    }
+    return result;
+  };
   let data;
   try {data = await page(null);} catch (error) {
     if (current()) requestPage("依頼一覧", readProblem("依頼を読み込めませんでした。", error, () => openRequestsPanel(project, status)));
@@ -260,7 +269,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   const list = el("div", null, "requests-list"), feedback = el("div");
   const items = data.items || [];
   if (!items.length) list.append(el("p", "この状態の依頼はありません。", "context-empty"));
-  list.append(...items.map(item => requestRow(project, item)));
+  list.append(...items.map(item => requestRow(item.project_id ?? project, item)));
   const more = el("button", "さらに表示", "load-more");
   more.setAttribute("aria-label", "依頼をさらに表示");
   let cursor = data.next_cursor;
@@ -268,7 +277,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false) {
   if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
   if (!cursor) return;
   listContinuation({more, feedback}, () => page(cursor), next => {
-    const added = (next.items || []).map(item => requestRow(project, item));
+    const added = (next.items || []).map(item => requestRow(item.project_id ?? project, item));
     list.append(...added);
     cursor = next.next_cursor;
     if (!cursor) more.remove();
@@ -312,9 +321,9 @@ function requestSourceDetails(project, messageId) {
     loading = true;
     body.replaceChildren(el("p", "投稿を読込中…", "empty"));
     try {
-      const data = await api("evidence", {project, message: messageId});
+      const source = await readEvidence(project, messageId);
       if (!box.isConnected) return;
-      body.replaceChildren(requestSourcePost(data.message));
+      body.replaceChildren(requestSourcePost(source));
       loaded = true;
     } catch {
       if (box.isConnected) body.replaceChildren(el("p", "元の投稿を読み込めませんでした。閉じて開き直すと再読込できます。", "state-note"));
@@ -323,7 +332,7 @@ function requestSourceDetails(project, messageId) {
   return box;
 }
 function requestFormPanel({mode, project, sourceMessageId = null, item = null, loop = null, evidence = null}) {
-  if (!opsAvailable() || state.project !== project) return;
+  if (!opsAvailable() || !inCurrentChannel(project)) return;
   const form = el("form", null, "request-form");
   form.autocomplete = "off";
   const title = el("textarea");
@@ -354,7 +363,7 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   const target = el("div", null, "request-target");
   target.append(el("strong", patientIdentity(project)));
   if (source) {
-    const show = openPostButton(source);
+    const show = openPostButton(source, {project_id: project});
     show.textContent = `起点の投稿 ${source} を開く`;
     target.append(show);
   }
@@ -388,10 +397,12 @@ function requestFormPanel({mode, project, sourceMessageId = null, item = null, l
   };
   const back = el("button", "依頼一覧へ戻る", "text-button");
   back.type = "button";
-  back.onclick = () => openRequestsPanel(project, outcome.dataset.state === "applied" && item ? status.value : item?.status || "open");
+  const owner = state.project;
+  back.onclick = () => openRequestsPanel(owner, outcome.dataset.state === "applied" && item ? status.value : item?.status || "open");
   requestPage(mode === "create" ? "依頼の作成" : "依頼の編集", target, form, back);
   const turn = state.mainRequest, user = hc.user;
-  request.current = () => turn === state.mainRequest && state.project === project && hc.user === user && form.isConnected;
+  request.current = () => turn === state.mainRequest && owner === state.project && inCurrentChannel(project) &&
+    hc.user === user && form.isConnected;
 }
 
 function requestBody({mode, project, sourceMessageId, item, loop, loopConfirmed, title, assignee, due, reason, status}) {

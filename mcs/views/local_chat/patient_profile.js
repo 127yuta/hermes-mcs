@@ -244,7 +244,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     }
     if (!current()) return;
     if (hc.patient == null || !scopeAllowsPatient(saved.patient_id)) {
-      shell.heading("保存しました", "患者台帳");
+      shell.heading("保存しました", "患者情報");
       hcMain(el("p", "保存した患者は現在の表示範囲に含まれません。", "hc-note"));
       return;
     }

@@ -74,7 +74,7 @@ function outputList(items, draw, empty, unit = "件") {
 function monthlyPatient(row, flags) {
   const tagged = row.visits.filter(visit => flags.has(visit.visit_id));
   const summary = el("summary", null, "month-person-head",
-    el("span", null, "", el("b", row.name), el("small", `台帳ID ${row.patient_id}`)),
+    el("span", null, "", el("b", row.name), el("small", `患者ID ${row.patient_id}`)),
     el("span", `実施 ${row.done}　予定 ${row.planned}　中止 ${row.cancelled}`, "hc-quiet"));
   if (tagged.length) summary.append(chip(`要確認 ${tagged.length}件`, "warn"));
   const details = el("details", null, "month-person", summary);
@@ -104,7 +104,7 @@ function monthlyChecks(report) {
   }
   const filter = pickList([["", "すべての患者"], ["any", "確認項目がある患者"], ...Object.entries(MONTH_FLAGS)]);
   filter.setAttribute("aria-label", "確認項目で絞り込み");
-  const search = el("input", null, "", {type: "search", "aria-label": "月の実績の患者名・台帳ID", placeholder: "患者名・台帳ID"});
+  const search = el("input", null, "", {type: "search", "aria-label": "月の実績の患者名・患者ID", placeholder: "患者名・患者ID"});
   const list = el("div"), count = el("p", "", "hc-quiet", {role: "status"});
   const needsCheck = patient => patient.visits.some(v => flags.has(v.visit_id));
   const patients = [...report.patients].sort((a, b) => Number(needsCheck(b)) - Number(needsCheck(a)));
