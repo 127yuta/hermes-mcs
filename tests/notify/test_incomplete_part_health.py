@@ -412,7 +412,7 @@ def test_matching_malformed_scope_cannot_resolve_an_old_part(stored, transport, 
     assert set(report) == {'total', 'cards', 'by_state', 'by_plan',
                            'oldest_age_s', 'observed_at', 'active_total', 'active_cards',
                            'active_by_state', 'active_by_plan', 'active_oldest_age_s',
-                           'acknowledged_unresolved_total', 'unknown_parts_total'}
+                           'acknowledged_unresolved_total', 'unknown_parts_total', 'human_wait'}
     assert report['active_total'] == report['total'] and report['active_cards'] == report['cards']
     assert report['active_by_state'] == report['by_state'] and report['active_by_plan'] == report['by_plan']
     assert report['active_oldest_age_s'] == report['oldest_age_s']
