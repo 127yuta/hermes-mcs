@@ -147,6 +147,38 @@ def _count(value) -> bool:
     return type(value) is int and value >= 0
 
 
+_LLM_ROUTE = re.compile(r"[a-z0-9_.]{1,64}")
+
+
+def _llm_calls_block(value) -> dict | None:
+    """The producer's last-day local-LLM warnings (llm_calls_24h), or None.
+
+    Only well-formed counts, rates and route names pass; the block is
+    reported beside the verdict and never changes it."""
+    if not isinstance(value, dict) or value.get("status") not in ("recorded", "partial"):
+        return None
+    routes, high = value.get("routes"), value.get("length_rate_high")
+    if not isinstance(routes, dict) or not isinstance(high, list):
+        return None
+    flagged = {}
+    for route in high:
+        entry = routes.get(route) if isinstance(route, str) else None
+        if not (isinstance(route, str) and _LLM_ROUTE.fullmatch(route) and isinstance(entry, dict)
+                and _count(entry.get("calls")) and entry["calls"] > 0 and _count(entry.get("length"))
+                and entry["length"] <= entry["calls"]):
+            return None
+        flagged[route] = {"calls": entry["calls"], "length": entry["length"]}
+    ctx, expected, mismatch = (value.get("slot_ctx"), value.get("slot_ctx_expected"),
+                               value.get("slot_ctx_mismatch"))
+    if mismatch is not None and not (type(mismatch) is bool and _count(ctx) and _count(expected)
+                                     and mismatch == (ctx != expected)):
+        return None
+    return {"length_rate_high": flagged, "slot_ctx_mismatch": mismatch,
+            "slot_ctx": ctx if mismatch is not None else None,
+            "slot_ctx_expected": expected if mismatch is not None else None,
+            "partial": value["status"] == "partial"}
+
+
 def _optional_blocks(h: dict) -> dict:
     """The additive observation blocks, each None unless well-formed — an
     absent or malformed block never changes the verdict."""
@@ -195,7 +227,8 @@ def _optional_blocks(h: dict) -> dict:
         if isinstance(turns, dict) and _count(turns.get("attempts")) and turns["attempts"]
         and _count(turns.get("lock_busy")) and turns["lock_busy"] <= turns["attempts"] else None}
     return {"notify_wait": wait, "backup_local": backup_local,
-            "last_interrupt": interrupt, "run_stop": stop, "semantic_detail": semantic_detail}
+            "last_interrupt": interrupt, "run_stop": stop, "semantic_detail": semantic_detail,
+            "llm_calls": _llm_calls_block(h.get("llm_calls_24h"))}
 
 
 

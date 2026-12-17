@@ -15,12 +15,15 @@ from xml.parsers.expat import ExpatError
 
 DATA, HELPER = sys.argv[1:3]
 MAX_RESPONSE = 65536
-# install.sh leaves this marker when it published a changed ai.mcs.llamaserver
+# install.sh leaves this marker (empty) when it published a changed ai.mcs.llamaserver
 # plist but kept the serving model running; kickstart would reuse the old one.
+# This job writes the model name it confirmed into the marker before its own bootout,
+# so a later run can tell its unfinished reload from install.sh's unconfirmed one.
 RELOAD_PENDING = os.path.join(DATA, ".llama-reload-pending")
 LLAMA_PLIST = os.path.expanduser("~/Library/LaunchAgents/ai.mcs.llamaserver.plist")
 HERMES_PLIST = os.path.expanduser("~/Library/LaunchAgents/ai.hermes.llamacpp.plist")
 BOOTSTRAP_ATTEMPTS = 3
+MODEL_NAME_MAX = 512
 # bootout cannot be withdrawn: giving up early only leaves the job unloaded
 # once launchd finishes. launchd SIGKILLs after ExitTimeOut (20 s by default),
 # but releasing a large mmapped model can hold the teardown well past that.
@@ -100,6 +103,40 @@ def reload_pending():
             and not st.st_mode & 0o022)
 
 
+def recorded_model():
+    """The model name this job confirmed before its bootout, or None (install.sh's empty marker)."""
+    if not reload_pending():
+        return None
+    try:
+        fd = os.open(RELOAD_PENDING, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read(MODEL_NAME_MAX + 1)
+    except OSError:
+        return None
+    try:
+        name = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    return name if 0 < len(raw) <= MODEL_NAME_MAX and name else None
+
+
+def record_model(name):
+    """Write the confirmed model name into the trusted marker; False when it cannot."""
+    if not reload_pending():
+        return False
+    try:
+        fd = os.open(RELOAD_PENDING, os.O_WRONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "wb") as handle:
+            st = os.fstat(handle.fileno())
+            if not (stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1):
+                return False
+            handle.truncate(0)
+            handle.write(name.encode("utf-8"))
+    except OSError:
+        return False
+    return True
+
+
 def published_model_name():
     """The --alias of the published plist, or None when it cannot be read."""
     try:
@@ -119,7 +156,7 @@ def published_model_name():
 
 
 def same_model_after_reload(deadline):
-    """True only when the running server already answers as the published model.
+    """The published model's name when the running server already answers as it, else None.
 
     install.sh records the served model name as local_llm.model only when it
     reloads the server itself, so this job applies only definition changes
@@ -129,8 +166,8 @@ def same_model_after_reload(deadline):
     models = probe_json("/v1/models", deadline)
     rows = models.get("data") if isinstance(models, dict) else None
     if name is None or not isinstance(rows, list):
-        return False
-    return any(isinstance(row, dict) and row.get("id") == name for row in rows)
+        return None
+    return name if any(isinstance(row, dict) and row.get("id") == name for row in rows) else None
 
 
 def loaded(label):
@@ -140,13 +177,20 @@ def loaded(label):
     ).returncode == 0
 
 
-def load_definition(label):
-    """bootstrap the published plist; a later run retries while the marker stays."""
+def load_definition(label, model):
+    """bootstrap the published plist while it still serves ``model``; a later run retries while the marker stays."""
     domain = f"gui/{os.getuid()}"
     rc = 1
     for attempt in range(BOOTSTRAP_ATTEMPTS):
         if attempt:
             time.sleep(2)
+        if published_model_name() != model:
+            # install.sh rewrote the plist meanwhile (or it is unreadable): its model was never confirmed.
+            log(f"published {label} no longer serves the confirmed model — not loaded; "
+                "rerun install.sh to load the AI server and record its model")
+            print(f"llamacpp restart: the published {label} definition changed its model; "
+                  "rerun install.sh to load the AI server")
+            return 1
         try:
             rc = subprocess.run(["/bin/launchctl", "bootstrap", domain, LLAMA_PLIST],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -173,7 +217,7 @@ def load_definition(label):
     return 0
 
 
-def reload_definition(label):
+def reload_definition(label, model):
     """Load the published plist: bootout/bootstrap, the way install.sh applies a change."""
     with suppress(subprocess.TimeoutExpired):
         subprocess.run(["/bin/launchctl", "bootout", f"gui/{os.getuid()}/{label}"],
@@ -194,7 +238,7 @@ def reload_definition(label):
                   "may stay stopped until the next daily run loads it, or rerun install.sh to load it now")
             return 1
         time.sleep(1)
-    return load_definition(label)
+    return load_definition(label, model)
 
 
 def main():
@@ -209,25 +253,40 @@ def main():
         # A reload this job began (bootout done, bootstrap failed) is finished
         # here; Hermes' own agent is never second-guessed.
         if reload_pending() and os.path.isfile(LLAMA_PLIST) and not os.path.exists(HERMES_PLIST):
-            return load_definition("ai.mcs.llamaserver")
+            model = recorded_model()
+            if model is not None:
+                return load_definition("ai.mcs.llamaserver", model)
+            # install.sh's own record: no running server confirmed that model.
+            log("no llamacpp launchd agent loaded; the pending definition's model was never "
+                "confirmed — not loaded; rerun install.sh to load the AI server")
+            return 0
         log("no llamacpp launchd agent loaded — restart skipped")
         return 0
 
     deadline = time.monotonic() + 900
     reload = label == "ai.mcs.llamaserver" and reload_pending()
-    if reload and not same_model_after_reload(deadline):
+    model = same_model_after_reload(deadline) if reload else None
+    if reload and model is None:
         # kickstart keeps the loaded definition, so the served model and the
         # saved local_llm.model stay in step until install.sh applies the change.
         reload = False
         log("updated definition changes the served model (or it is unknown) — "
             "load it by hand (bootout/bootstrap) when idle, then rerun install.sh; "
             "restarting the current one")
+    elif reload and not record_model(model):
+        reload = False
+        log("could not record the confirmed model in the reload marker — restarting the current one")
     while time.monotonic() < deadline:
         busy = busy_slots(deadline)
         if busy == 0 and time.monotonic() < deadline:
             # The server has no atomic idle-and-restart API; keep this check next to kickstart.
             if reload and reload_pending():
-                return reload_definition(label)
+                if published_model_name() == model:
+                    return reload_definition(label, model)
+                # install.sh published another model during the wait: unloading now would leave
+                # neither model running, so keep the loaded definition and leave the change to it.
+                log("published definition changed its model during the idle wait — not unloaded; "
+                    "restarting the current one; rerun install.sh to load the new model")
             result = subprocess.run(
                 ["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
                 timeout=5,

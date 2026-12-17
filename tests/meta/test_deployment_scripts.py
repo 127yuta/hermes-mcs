@@ -330,6 +330,74 @@ def test_llama_restart_leaves_a_model_change_to_install_sh(tmp_path, live):
     assert marker.exists()
 
 
+def test_llama_restart_never_loads_an_unconfirmed_pending_plist_while_unloaded(tmp_path):
+    """install.sh's own (empty) marker may stand for a model change: with no server
+    running, nothing confirmed its model, so the job leaves the load to install.sh."""
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path, alias="synthetic-other-model")
+    proc, log = _llama_restart(tmp_path, "exit 113\n")
+    assert proc.returncode == 0, proc.stdout
+    assert "bootstrap" not in (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "never confirmed" in log
+    assert marker.exists()
+
+
+def test_llama_restart_does_not_finish_a_reload_whose_plist_changed_model(tmp_path):
+    """The job's own unfinished reload names the model it confirmed; a plist that
+    install.sh rewrote to another model since is not loaded by the job."""
+    marker = _reload_marker(tmp_path)
+    marker.write_text("synthetic-model")
+    _published_plist(tmp_path, alias="synthetic-other-model")
+    proc, log = _llama_restart(tmp_path, "exit 113\n")
+    assert proc.returncode == 1
+    assert "changed its model" in proc.stdout
+    assert "bootstrap" not in (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert marker.exists()
+
+
+def test_llama_restart_rechecks_the_model_after_waiting_for_the_unload(tmp_path):
+    """install.sh may rewrite the plist while the job waits for bootout: the
+    bootstrap right after the wait checks the published model again."""
+    import plistlib
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    (tmp_path / "other.plist").write_bytes(plistlib.dumps({
+        "Label": "ai.mcs.llamaserver",
+        "ProgramArguments": ["/synthetic/llama-server", "--alias", "synthetic-other-model"]}))
+    launchd = _launchd().replace(
+        'bootout) touch "$0.tearing"; exit 0;;',
+        'bootout) touch "$0.tearing"; cp "$HOME/other.plist" '
+        '"$HOME/Library/LaunchAgents/ai.mcs.llamaserver.plist"; exit 0;;')
+    proc, log = _llama_restart(tmp_path, launchd, curl_body=_SERVING)
+    assert proc.returncode == 1
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "bootout" in arguments
+    assert "bootstrap" not in arguments and "kickstart" not in arguments
+    assert "no longer serves the confirmed model" in log and "reloaded" not in log
+    assert marker.read_text() == "synthetic-model"
+
+
+def test_llama_restart_keeps_the_running_server_when_the_plist_changes_model_during_the_wait(tmp_path):
+    """install.sh may publish another model while the job waits for idle slots: the
+    job checks again right before bootout and restarts the loaded definition instead."""
+    import plistlib
+    marker = _reload_marker(tmp_path)
+    _published_plist(tmp_path)
+    (tmp_path / "other.plist").write_bytes(plistlib.dumps({
+        "Label": "ai.mcs.llamaserver",
+        "ProgramArguments": ["/synthetic/llama-server", "--alias", "synthetic-other-model"]}))
+    curl = _SERVING.replace(
+        "*) printf",
+        '*) cp "$HOME/other.plist" "$HOME/Library/LaunchAgents/ai.mcs.llamaserver.plist"; printf')
+    proc, log = _llama_restart(tmp_path, _launchd(), curl_body=curl)
+    assert proc.returncode == 0, proc.stdout
+    arguments = (tmp_path / "stub/launchctl.args").read_text().splitlines()
+    assert "bootout" not in arguments and "bootstrap" not in arguments
+    assert "kickstart" in arguments
+    assert "changed its model during the idle wait" in log
+    assert marker.exists()
+
+
 @pytest.mark.parametrize("untrusted", ["group_writable", "symlink"])
 def test_llama_restart_ignores_an_untrusted_reload_marker(tmp_path, untrusted):
     if untrusted == "group_writable":

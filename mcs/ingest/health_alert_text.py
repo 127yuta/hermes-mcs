@@ -766,6 +766,25 @@ def _delivery_observation_lines(report: dict) -> list[str]:
     return lines
 
 
+def _llm_call_lines(report: dict) -> list[str]:
+    """Reference lines of the last-day local-LLM warnings (llm_calls); they
+    ride on an alert raised for another reason and never raise one."""
+    block = report.get("llm_calls")
+    if not isinstance(block, dict):
+        return []
+    lines = []
+    partial = "（ログの一部だけを集計）" if block.get("partial") else ""
+    high = block.get("length_rate_high") or {}
+    if high:
+        rows = "、".join(f"{route} {entry['length']}/{entry['calls']}回"
+                        for route, entry in sorted(high.items()))
+        lines.append(f"参考: 過去24時間にLLMの出力が上限で止まった割合が高い処理{partial}: {rows}")
+    if block.get("slot_ctx_mismatch") is True:
+        lines.append(f"参考: LLMサーバのスロット長 {block['slot_ctx']} token が"
+                     f"MCSの想定 {block['slot_ctx_expected']} token と違います。サーバの起動設定（-c・-np）を確認してください")
+    return lines
+
+
 def _alert_lines(report: dict) -> list[str]:
     """Staff-readable alert: severity and status first, then the impact,
     each reason with its next step, timestamps in JST, and the raw codes
@@ -788,6 +807,7 @@ def _alert_lines(report: dict) -> list[str]:
         for line in dict.fromkeys(line for line in reason_rows if line in shared):
             lines.append("共通の対処: " + line.removeprefix("　→ "))
         lines.extend(_delivery_observation_lines(report))
+        lines.extend(_llm_call_lines(report))
         recorded = report.get("recorded_delivery_reasons")
         if status == "stale" and isinstance(recorded, list):
             # a recorded incomplete code asserts measured unfinished work only
