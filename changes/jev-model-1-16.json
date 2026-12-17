@@ -1,30 +1,26 @@
 {
   "category": "changed",
-  "title": "意味解析・抽出監査に使う Jev のモデルを jev-1.16.0 に更新",
-  "summary": "Jev（TypeSafe）の既定のモデルを jev-1.14.0 から jev-1.16.0 に変えます。通常料金・文脈上限・要求と応答の形式は公式資料上同じです。既定を使う環境は使うモデルが変わるため、完了済みの意味解析と患者コンテキスト品質の確認を定期処理が新しいモデルで少しずつやり直し、Jev への要求が日次上限の範囲で増えます。semantic.model で固定版を指定している環境は、その版を使い続け、保存済みの結果・承認・品質確認の合格はそのまま使えます。",
-  "upgrade": "既定を使う環境では、Jev が使えない（支払い未了の HTTP 402 など）間は適用しないでください。適用すると、jev-1.14.0 で確認済みの結果が確認を省略した結果に順に置き換わり、自動では戻りません。反映には抽出worker・意味解析の処理・Hermes gateway または独立 host の再起動が要ります。既定のまま semantic.fact_source を canonical で承認済みの環境は、jev-1.16.0 を評価し直して承認し直すまで意味解析が再開しません。jev-1.14.0 を使い続けるには mcs_setup.py jev-model --to jev-1.14.0 --confirm-human --reason '理由' を実行します（Jev が使えるときだけ成功）。固定版の環境は操作不要です。",
+  "title": "Jev の既定モデルは jev-1.14.0 のままとし、jev-1.16.0 は切り替えて使う版とする",
+  "summary": "Jev（TypeSafe）の既定のモデルは jev-1.14.0 のままで、動作は変わりません。2026-12-16 公開の jev-1.16.0 は、Jev が要求を受け付ける状態で mcs_setup.py jev-model により切り替えて使えます（合成データの確認に合格したときだけ切り替わります）。既定のモデルの置き場所を整理し、今後既定を変えても semantic.model で版を固定した環境の結果・承認・品質確認の識別子が変わらないようにしました。",
+  "upgrade": "追加操作は不要です。jev-1.16.0 を使う場合は、Jev の支払いが済み要求を受け付ける状態になってから mcs_setup.py jev-model --to jev-1.16.0 --confirm-human --reason '理由' を実行します。HTTP 402 などで確認できない間は何も変更しません。切り替えると使うモデルが変わるため、完了済みの意味解析と患者コンテキスト品質の確認が新しいモデルで順にやり直され、Jev への要求が日次上限の範囲で増えます。fact_source が canonical の間は切り替えられません。",
   "meaning_contract": "unchanged",
   "details": [
-    "semantic.model に jev-1.14.0 と書いてある環境は、明示した固定版として jev-1.14.0 を使い続けます（以前の版を既定として読み替えるのは jev-1.13.0 だけ）。この環境では入力の指紋・候補の識別子（candidate_fingerprint）・患者資料の質問キー・品質確認コードがどれも更新前と同じ値になり、保存済みの意味解析の結果、canonical の承認、品質確認の合格と修復の証跡がそのまま現行として使われます。",
-    "Jev が 402 を返す間は従来どおり Jev の確認を省略した記録で処理を続け、意味解析の回は402を受けた時点で打ち切ります。この間にやり直した投稿は確認省略の結果のまま完了として扱われ、Jev が使えるようになっても自動ではやり直されません。",
-    "既定を使う環境で canonical の承認が一致しなくなるのは、使うモデルが候補の識別子（candidate_fingerprint の semantic.model）に含まれるためです。現行の評価手順で jev-1.16.0 を評価し、合格した評価証拠で承認し直します。jev-1.14.0 へ戻す操作は合成データの確認を Jev へ送ります。",
+    "既定を jev-1.16.0 に上げると、semantic.model を設定していない環境（本番を含む）の方針の識別子（policy_fingerprint）が変わり、jev-1.14.0 で確認済みの患者概況と意味解析の結果が現行として使えなくなる。所有者方針（新しい結果ができるまで過去の結果を使う）に反するため、既定は上げず、確認に合格したときだけ設定を書く jev-model の切替で移る形にした。",
+    "コードの既定は semantic_jev.default_model() に移し、semantic_jev.JEV_MODEL は jev-1.14.0 の固定ラベルとした。入力の指紋（bundle_fingerprint）・患者資料の質問キー（形式1・形式2）・品質確認コード・候補の意味の証跡はこの名前を入れているため、既定を変えても変わらない。使うモデルの違いは policy_fingerprint と semantic.model が区別する。",
+    "今後既定を上げるときは、既存の環境を更新前の既定に固定する移行と一緒に行う（default_model の説明に記載）。",
+    "Jev が 402 を返す間、意味解析の回はその時点で打ち切られ（semantic: jev_payment_required）、この間に処理された投稿の確認省略の記録は完了として扱われ、Jev が使えるようになっても自動ではやり直されない（semantic_reprocess の _REPAIR_REPLAY_STATES）。患者コンテキストの投稿ごとの品質確認の省略は、Jev が使えるようになると自動で確認し直される。この扱いは今回変えていない。",
     "公式資料（docs.typesafe.ai の models・changelog、typesafe.ai/blog/jev-1-16、2026-12-16 公開）では、jev-1.16.0 の通常料金は jev-1.14.0 と同じ入力 100万トークンあたり 0.042 USD・出力無料で、2026-12-31 までは入力が半額（0.021 USD）。文脈上限も同じ要求ごと 64k・質問ごと 32k（長文脈の任意ヘッダで 262k）。質問の型は Choice・Score・Noul・Box で、新しい必須ヘッダや破壊的変更の記載はない。jev-1.16.0 は少なくとも 2028-12-16 まで提供され、終了の12か月前に通知される。changelog は jev-1.14.0 と jev-1.13.0 を今回は非推奨にしないとし、blog は翌月中に両版の非推奨を通知する見込みとしている。別名 jev-preview は jev-1.16.0 を、jev-latest は jev-1.14.0 を指す。新機能の workspaces は組織ごとの利用上限の設定で、この版の要求には関係しない。",
     "応答の model が使用中のモデルと一致しない応答は従来どおり拒否する。jev-1.16.0 で応答の model がそのまま返ることは、支払い未了で実要求を送っていないため確認していない。判定のしきい値（MATCH 0.70・NOMATCH 0.30）は変えていない。公式資料は、しきい値を調整している場合は移行前に新しい版で評価するよう勧めているため、Jev が使えるようになった後で完全合成の検出プローブ（semantic_bench.py detect）で新旧を比べる。",
-    "意味の解釈（質問・判定規則・しきい値）は変えないため、MEANING_CONTRACT_VERSION は上げない。使うモデルは方針の識別子（policy_fingerprint）・実行世代・候補の識別子に含まれるため、既定を使う環境の保存済み結果は旧世代になり、定期の再処理（semantic_reprocess）が少しずつ登録し直す。",
-    "コードの既定は semantic_jev.default_model() に移し、semantic_jev.JEV_MODEL は jev-1.14.0 のまま固定した。入力の指紋（bundle_fingerprint）・患者資料の質問キー（形式1・形式2）・品質確認コード・候補の意味の証跡は以前からこの名前を入れていたため、値を固定して、既定の変更だけでは変わらないようにした。使うモデルの違いは policy_fingerprint と semantic.model が区別する。更新前に作った形式1・形式2の修復の証跡も、保存時の質問キーのまま照合できる。",
-    "既定を使う環境では、jev-1.14.0 で合格した患者コンテキストの品質確認は方針の識別子が変わるため現行の合格として数えられず、新しいモデルで確認し直すまで患者概況の公開判定（patient_context_refresh_readiness の current）を満たしません。この扱いは今回変えていません。",
-    "Jev の 402 は既存の分類どおり resource（失敗した入力として数えない）として扱い、意味解析の回はその時点で打ち切り（semantic: jev_payment_required）、事実の監査と患者コンテキスト品質の確認は service_unavailable として Jev の確認を省略する。省略の記録は current_skipped として完了に数えられ、定期の再処理は current_skipped を再実行の対象にしない（semantic_reprocess の _REPAIR_REPLAY_STATES）。この扱いは今回変えていない。",
-    "jev-1.14.0 は既定になった時点でモデル切替の機能があり、切替は既定のIDを保存しないため、保存された jev-1.14.0 は明示の選択として扱い、以前の版の読み替え（JEV_RETIRED_PINS）に加えない。"
+    "意味の解釈（質問・判定規則・しきい値）は変えないため、MEANING_CONTRACT_VERSION は上げない。"
   ],
   "refs": [
-    "docs/development/LLM_RUNTIME.md",
-    "docs/guides/CLOUD_LLM.md",
-    "mcs/core/provider_settings_model.py",
-    "mcs/ops/setup/jev_model_setup.py",
-    "mcs/semantic/semantic_candidate.py",
     "mcs/semantic/semantic_jev.py",
-    "mcs/semantic/semantic_policy.py",
     "mcs/semantic/semantic_store.py",
-    "mcs/semantic/semantic_usage_receipts.py"
+    "mcs/semantic/semantic_policy.py",
+    "mcs/semantic/semantic_candidate.py",
+    "mcs/semantic/semantic_usage_receipts.py",
+    "mcs/ops/setup/jev_model_setup.py",
+    "docs/development/LLM_RUNTIME.md",
+    "docs/guides/CLOUD_LLM.md"
   ]
 }

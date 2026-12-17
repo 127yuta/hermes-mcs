@@ -26,8 +26,8 @@ Contract enforced here (spec MCS-REFACTOR-FIRST-20260920 §13):
   state text as data, not commands (prompt-injection boundary, AT-044)
 
 Wire shape (gate G2 passed 2026-09-21 with one synthetic POST and one GET,
-fixed model echo jev-1.13.0 — docs/dev-records/acceptance-map.md; jev-1.14.0 since 2026-11,
-jev-1.16.0 since 2026-12 (echo not yet seen live); re-check
+fixed model echo jev-1.13.0 — docs/dev-records/acceptance-map.md; jev-1.14.0 since 2026-11;
+jev-1.16.0 selectable through semantic.model, echo not yet seen live; re-check
 with ``--smoke --live`` after a wire change): request {"model","state",
 "questions"} (choice criteria on each question) -> response
 {"model","answers":{qid: {"type": ..., ...}}, "usage":
@@ -106,8 +106,14 @@ def default_model() -> str:
 
     A function rather than a module constant, because the candidate's meaning
     witness hashes every upper-case constant here; the default reaches an
-    identity only as the model it resolves to."""
-    return "jev-1.16.0"
+    identity only as the model it resolves to.
+
+    Changing the value changes the policy of every installation without
+    ``semantic.model``, so its checked results stop counting as current (and
+    are replaced by skipped checks while Jev is unavailable). Raise it only
+    together with a migration that pins existing installations to the previous
+    default; until then a newer version is chosen with ``mcs_setup.py jev-model``."""
+    return "jev-1.14.0"
 
 
 def resolve_model(configured=None) -> str | None:
