@@ -16,6 +16,7 @@ import patient_context_refresh_readiness
 import patient_context_refresh_state as state
 import scan_wire_testkit
 import semantic_audit
+import semantic_jev
 from anthropic_context_testkit import (
     CFG, _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, cloud, drain, runtime, source_repair, step,
 )
@@ -198,6 +199,32 @@ def test_a_repair_accepted_before_the_format_was_recorded_still_replays(format_o
         ledger.db.rollback()
     assert receipts(ledger) == before and len(posts) == sent
     assert original is not None
+
+
+def _replays_after_the_jev_default_moved(paid_external, monkeypatch, question_format):
+    ledger, _cfg, posts, key, origin, rows = paid_external
+    assert origin.get('source_question_format') == question_format
+    # The answers were keyed before the default moved; an installation that keeps its model
+    # must still find them, so moving the default alone never holds a repaired source.
+    assert semantic_jev.default_model() != 'jev-1.17.0'
+    monkeypatch.setattr(semantic_jev, 'default_model', lambda: 'jev-1.17.0')
+    before, sent = receipts(ledger), len(posts)
+    ledger.db.execute('BEGIN')
+    try:
+        artifacts.verify_source_repair_rows(ledger.db, 1, key, origin, rows)
+    finally:
+        ledger.db.rollback()
+    assert receipts(ledger) == before and len(posts) == sent
+
+
+def test_a_repair_made_before_the_jev_default_moved_still_replays(paid_external, monkeypatch):
+    _replays_after_the_jev_default_moved(paid_external, monkeypatch, semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT)
+
+
+def test_a_format_one_repair_made_before_the_jev_default_moved_still_replays(
+        format_one_questions, paid_external, monkeypatch):
+    format_one_questions.undo()
+    _replays_after_the_jev_default_moved(paid_external, monkeypatch, 1)
 
 
 @pytest.mark.parametrize('checkpoint,recorded_format', [('scanning', False), ('sealing', True)])

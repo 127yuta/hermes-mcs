@@ -10,7 +10,7 @@ from semantic_testkit import _ledger, _message
 import semantic_audit_rules
 
 
-SCFG = {"model": jev.JEV_MODEL, "match_threshold": 0.7,
+SCFG = {"model": jev.default_model(), "match_threshold": 0.7,
         "nomatch_threshold": 0.3, "calibration_version": "test-v1"}
 
 

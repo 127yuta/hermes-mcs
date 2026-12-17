@@ -960,7 +960,7 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
     ledger.artifact_add_tx(
         KIND_AUDIT,
         json.dumps(audit_content, ensure_ascii=False),
-        project_id=pid, message_id=mid, model=model or jev.JEV_MODEL,
+        project_id=pid, message_id=mid, model=model or jev.default_model(),
         meta={**audit_meta, "summary_artifact_id": summary_id})
 
 

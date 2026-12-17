@@ -48,7 +48,7 @@ def migrate_provider_settings(root, *, before_publication=None, allow_legacy_ret
         import semantic_jev
 
         owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-        options = {"model_owners": owners, "jev_model": semantic_jev.JEV_MODEL}
+        options = {"model_owners": owners, "jev_model": semantic_jev.default_model()}
         before = provider_settings.read(root, **options)
         if before.get("layout") == "single":
             if provider_settings.read(root, **options) != before:
@@ -82,7 +82,7 @@ def migrate_provider_settings(root, *, before_publication=None, allow_legacy_ret
         if cloud_policy.blocking_errors(errors):
             raise MigrationError("provider_settings_invalid")
         common, providers = ((raw, before["providers"]) if before["mode"] == "split" else
-                             provider_settings.split_legacy(raw, owners, jev_model=semantic_jev.JEV_MODEL))
+                             provider_settings.split_legacy(raw, owners, jev_model=semantic_jev.default_model()))
         if before_publication is not None:
             before_publication()
         config = Path(root) / "config.json"
@@ -127,7 +127,7 @@ def migrate_cloud_budget_defaults(root):
         import semantic_jev
 
         owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-        options = {"model_owners": owners, "jev_model": semantic_jev.JEV_MODEL}
+        options = {"model_owners": owners, "jev_model": semantic_jev.default_model()}
         before = provider_settings.read(root, **options)
         if before.get("layout") != "single":
             return False
@@ -160,7 +160,7 @@ def migrate_cloud_budget_defaults(root):
             return False
         after = provider_settings._commit(
             root, before["snapshot"], common, providers, selected_provider=selected_provider,
-            model_owners=owners, jev_model=semantic_jev.JEV_MODEL, lock_fd=None,
+            model_owners=owners, jev_model=semantic_jev.default_model(), lock_fd=None,
             config_limit=provider_settings.CONFIG_MAX_BYTES, validate=validate,
             configuration_state=before.get("configuration_state"), origin="update_migration")
         if after["common"] != common or after["providers"] != providers:

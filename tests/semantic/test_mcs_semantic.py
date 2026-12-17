@@ -78,8 +78,8 @@ def test_jev_requests_never_carry_proposition_labels(tmp_path):
 def test_noul_without_confidence_ok():
     q = {"q1": jev.noul_question("i", "t", "f")}
     out = jev.validate_answers(
-        {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL, "answers": {"q1": {"type": "noul", "noul": 0.42}}}, q,
-        jev.JEV_MODEL)
+        {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(), "answers": {"q1": {"type": "noul", "noul": 0.42}}}, q,
+        jev.default_model())
     assert out["answers"]["q1"]["noul"] == 0.42
 
 
@@ -90,9 +90,9 @@ def test_noul_type_confusion_rejected():
         if isinstance(bad, dict):
             bad = {"type": "noul", **bad}
         with pytest.raises(jev.JevError) as ei:
-            jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL,
+            jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(),
                                   "answers": {"q1": bad}}, q,
-                                 jev.JEV_MODEL)
+                                 jev.default_model())
         assert ei.value.kind == "protocol_error"
 
 
@@ -100,8 +100,8 @@ def test_choice_validation():
     q = {"q1": jev.choice_question("i", {"a": "A", "b": "B"})}
     good = {"q1": {"type": "choice", "choice": "a", "confidence": 0.7,
                    "probabilities": {"a": 0.7, "b": 0.3}}}
-    out = jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL,
-                                "answers": good}, q, jev.JEV_MODEL)
+    out = jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(),
+                                "answers": good}, q, jev.default_model())
     assert out["answers"]["q1"]["choice"] == "a"
     for bad in ({"choice": "z", "confidence": 0.7,
                  "probabilities": {"a": 0.7, "b": 0.3}},
@@ -114,9 +114,9 @@ def test_choice_validation():
                 ):
         bad = {"type": "choice", **bad}
         with pytest.raises(jev.JevError):
-            jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL,
+            jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(),
                                   "answers": {"q1": bad}}, q,
-                                 jev.JEV_MODEL)
+                                 jev.default_model())
 
 
 def test_answer_set_mismatch_rejected():
@@ -126,8 +126,8 @@ def test_answer_set_mismatch_rejected():
                 {"a": {"noul": 0.5}, "b": {"noul": 0.5},
                  "c": {"noul": 0.1}}):
         with pytest.raises(jev.JevError, match="protocol_error"):
-            jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.JEV_MODEL,
-                                  "answers": bad}, q, jev.JEV_MODEL)
+            jev.validate_answers({"usage": {"input_tokens": 1, "output_tokens": 1}, "model": jev.default_model(),
+                                  "answers": bad}, q, jev.default_model())
 
 
 def test_model_mismatch_rejected():
@@ -135,7 +135,7 @@ def test_model_mismatch_rejected():
     with pytest.raises(jev.JevError, match="model_mismatch"):
         jev.validate_answers(
             {"usage": {"input_tokens": 1, "output_tokens": 1}, "model": "jev-latest",
-             "answers": {"a": {"noul": 0.5}}}, q, jev.JEV_MODEL)
+             "answers": {"a": {"noul": 0.5}}}, q, jev.default_model())
 
 
 def test_retryable_status_backoff():
@@ -147,7 +147,7 @@ def test_retryable_status_backoff():
             return 429, {"Retry-After": "0"}, b"{}"
         return 200, {}, json.dumps({
             "usage": {"input_tokens": 1, "output_tokens": 1},
-            "model": jev.JEV_MODEL,
+            "model": jev.default_model(),
             "answers": {"a": {"type": "noul", "noul": 0.8}}}).encode()
 
     c = jev.JevClient(api_key="k", post_fn=post, max_attempts=3)

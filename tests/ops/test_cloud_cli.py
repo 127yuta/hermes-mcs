@@ -541,7 +541,7 @@ def _complete_context(db, config):
     identity = captured["identity"]
     assert not captured["facts"] and len(captured["pages"]) == 1
     page = captured["pages"][0]
-    body = {"model": semantic_jev.JEV_MODEL, "state": page["state"], "questions": page["questions"]}
+    body = {"model": semantic_jev.default_model(), "state": page["state"], "questions": page["questions"]}
     reserve = semantic_runtime.patient_summary_usage_reserver(db, project_id=1, guard=lambda _stage: None,
         daily_request_budget=3000, identity=identity, purpose="source")
     reservation = reserve(body, 2)

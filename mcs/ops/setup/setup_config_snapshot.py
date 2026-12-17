@@ -155,7 +155,7 @@ def _init_split_snapshot():
 
     root = Path(os.path.abspath(CONF_PATH)).parent
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
     if state['mode'] != 'split':
         raise ValueError('provider_settings_unreadable')
     snapshot = state['snapshot']
@@ -171,14 +171,14 @@ def _init_split_snapshot():
             raise ValueError('provider_settings_changed')
     finally:
         os.close(data_fd)
-    if provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)['snapshot'] != snapshot:
+    if provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())['snapshot'] != snapshot:
         raise ValueError('provider_settings_changed')
     selection, errors = cloud_policy.resolve_settings(state['common'], str(root))
     if cloud_policy.blocking_errors(errors):
         raise ValueError('provider_settings_unreadable')
     selected = selection['provider']
     view = provider_settings.execution_view(state['common'], state['providers'], selected_provider=selected,
-                                            model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                                            model_owners=owners, jev_model=semantic_jev.default_model())
     return view, ('split', {'root': str(root), 'state': state, 'owners': owners,
                             'selected': selected, 'view': deepcopy(view), 'artifacts': names})
 
@@ -215,8 +215,8 @@ def _init_split_changes(initial, cfg):
     import semantic_jev
 
     state, owners = initial['state'], initial['owners']
-    old_common, old_providers = provider_settings.split_legacy(initial['view'], owners, jev_model=semantic_jev.JEV_MODEL)
-    new_common, new_providers = provider_settings.split_legacy(cfg, owners, jev_model=semantic_jev.JEV_MODEL)
+    old_common, old_providers = provider_settings.split_legacy(initial['view'], owners, jev_model=semantic_jev.default_model())
+    new_common, new_providers = provider_settings.split_legacy(cfg, owners, jev_model=semantic_jev.default_model())
     common, providers = deepcopy(state['common']), deepcopy(state['providers'])
     def changed(old, new, key):
         return mcs_util.canonical({key: old[key]} if key in old else {}) != \
@@ -250,7 +250,7 @@ def _init_split_changes(initial, cfg):
             if key not in new_providers[selected]:
                 providers[selected].pop(key, None)
     actual = provider_settings.execution_view(common, providers, selected_provider=selected,
-                                              model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                                              model_owners=owners, jev_model=semantic_jev.default_model())
     if mcs_util.canonical(actual) != mcs_util.canonical(cfg):
         raise ValueError('provider_settings_unrepresentable')
     return common, providers, selected
@@ -271,7 +271,7 @@ def _publish_split_config(current, prepared, lock_fd, *, origin):
 
     common, providers, selected = prepared
     return provider_settings.commit_locked(current[1]['root'], current[1]['state']['snapshot'], common, providers,
-        selected_provider=selected, model_owners=current[1]['owners'], jev_model=semantic_jev.JEV_MODEL,
+        selected_provider=selected, model_owners=current[1]['owners'], jev_model=semantic_jev.default_model(),
         lock_fd=lock_fd, origin=origin)
 
 
@@ -349,7 +349,7 @@ def _init_reselect_provider(cfg, initial, set_args):
         return
     info['preserve_model_for'] = info['selected']
     view = provider_settings.execution_view(info['state']['common'], info['state']['providers'],
-        selected_provider=selection['provider'], model_owners=info['owners'], jev_model=semantic_jev.JEV_MODEL)
+        selected_provider=selection['provider'], model_owners=info['owners'], jev_model=semantic_jev.default_model())
     projected = view.get('cloud_llm', {})
     for key in ('profiles', 'provider_profiles'):
         leaves = [name.split('.')[2:] for name in touched if name.startswith('cloud_llm.' + key + '.')]

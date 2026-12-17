@@ -322,7 +322,7 @@ def _legacy_provider_migration_guard(state, *, recovery_fds=None, expected_mode=
         mode = None
 
         def read_provider():
-            return provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+            return provider_settings.read(HOME, model_owners=owners, jev_model=semantic_jev.default_model())
 
         def check(*, prior=False, entry=False):
             if journal_store.load_state(STATE_PATH) != state or _release_legacy_blocked(state):

@@ -63,7 +63,7 @@ def test_other_failures_are_not_asked_again(error):
 
 
 def _body(answer):
-    return json.dumps({"model": jev.JEV_MODEL, "answers": {"q": answer},
+    return json.dumps({"model": jev.default_model(), "answers": {"q": answer},
                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 
 

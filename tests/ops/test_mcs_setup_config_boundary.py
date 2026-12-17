@@ -111,7 +111,7 @@ def _split_state(root):
     import provider_settings
     import semantic_jev
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    return provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    return provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
 
 
 @pytest.mark.parametrize('command', ['features', 'fact-source'])

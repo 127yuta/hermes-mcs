@@ -1028,7 +1028,7 @@ def _write_split(root, raw):
     import semantic_jev
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
     common, providers = provider_settings.split_legacy(json.loads(json.dumps(raw)), owners,
-                                                       jev_model=semantic_jev.JEV_MODEL)
+                                                       jev_model=semantic_jev.default_model())
 
     def private(path, value):
         data = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode()

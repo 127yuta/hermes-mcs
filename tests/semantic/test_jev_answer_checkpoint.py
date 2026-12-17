@@ -27,7 +27,7 @@ class Post:
         response = self.responses.pop(0)
         if isinstance(response, BaseException):
             raise response
-        return 200, {}, json.dumps({"model": jev.JEV_MODEL, "answers": response,
+        return 200, {}, json.dumps({"model": jev.default_model(), "answers": response,
                                     "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 
 
