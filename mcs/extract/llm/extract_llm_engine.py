@@ -438,7 +438,8 @@ def llm_extract(body: str, *, context: str | None = None,
                 hist = meta_out.setdefault("repair_issues", dict.fromkeys(extract_quality._ISSUE_KEYS, 0))
                 for code in extract_quality._ISSUE_KEYS[:6]:
                     hist[code] += len(drops.get(code) or [])
-                hist["ev"] += len(drops.get("ev_ambiguous") or [])
+                # Ambiguous quotes and stated conflicts were counted as ev before the split.
+                hist["ev"] += len(drops.get("ev_ambiguous") or []) + len(drops.get("conflict") or [])
                 hist["structure"] += int(v is None)
                 hist["completeness"] += len(completeness)
                 hist["thin"] += int(thin)

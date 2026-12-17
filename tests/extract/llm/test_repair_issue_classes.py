@@ -73,6 +73,17 @@ def test_attribute_only_mismatch_is_attr_not_a_quote_failure(body, doc, attrs):
     assert extract_quality.repair_issues(drops, out) == []
 
 
+def test_value_the_source_states_otherwise_still_asks_for_a_repair():
+    body = "本人の解熱剤は使用せず、経過観察としました。"
+    out, drops = _validate({"symptoms": [], "meds": [{"name": "解熱剤", "action": "none", "status": "current",
+                                                      "subject": "patient", "negated": False, "evidence": body}]}, body)
+    assert drops == {"conflict": ["negated=False"]}
+    assert out["_evidence_dropped"] == 1 and "negated" not in out["meds"][0]
+    assert extract_quality.repair_drops(drops)
+    (issue,) = extract_quality.repair_issues(drops, out)
+    assert "negated=False" in issue and "矛盾" in issue and "一致しません" not in issue
+
+
 def test_duplicate_quote_is_ambiguous_and_asks_for_a_unique_quote():
     body = "夕方に発熱あり。本日の訪問では発熱あり。"
     out, drops = _validate({"symptoms": [{"text": "発熱", "subject": "patient", "status": "new",
