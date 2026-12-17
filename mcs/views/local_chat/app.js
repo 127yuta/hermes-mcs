@@ -18,6 +18,7 @@ const shell = {
     else delete document.body.dataset.directory;
     (host || $("sidebar")).append($("patient-browser"));
     shell.placeBoardControls?.();
+    if (!host && !listSheet?.matches) revealSidebarPatient();
   },
   setMode(mode, view = "") {
     shell.placePatients();
@@ -50,10 +51,21 @@ const shell = {
     document.body.classList.toggle("list-open", open);
     $("patients-toggle").setAttribute("aria-expanded", String(open));
     setModal($("sidebar"), open);
-    if (open) $("patient-search").focus();
+    if (open) (revealSidebarPatient() || $("patient-search")).focus({preventScroll: true});
     else if (listSheet?.matches !== false && ($("sidebar").contains(document.activeElement) || !document.activeElement || document.activeElement === document.body)) restoreFocus(state.listOpener, $("patients-toggle"));
   },
 };
+// The directory scrolls with the page. Its sidebar has its own scroll position,
+// so moving the list there must not move the patient information behind it.
+function revealSidebarPatient() {
+  const list = $("patients"), row = list.querySelector(".selected");
+  if (!row?.matches(".hc-patient") || document.body.dataset.directory) return null;
+  const area = list.getBoundingClientRect?.(), target = row.getBoundingClientRect?.();
+  if (area?.height && target?.height && (target.top < area.top || target.bottom > area.bottom)) {
+    list.scrollTop += (target.top + target.bottom - area.top - area.bottom) / 2;
+  }
+  return row;
+}
 function restoreFocus(opener, fallback) {
   const visible = opener?.isConnected && !opener.hidden && (!opener.getClientRects || opener.getClientRects().length);
   (visible ? opener : fallback)?.focus({preventScroll: true});
@@ -63,6 +75,7 @@ listSheet?.addEventListener?.("change", () => {
   if (!listSheet.matches) {
     if (document.activeElement === $("close-list")) $("patient-search").focus();
     shell.openList(false);
+    revealSidebarPatient();
   } else if ($("sidebar").contains(document.activeElement)) $("patients-toggle").focus();
 });
 // The element that scrolls the main column: the column itself, or the page on phones where the page scrolls.

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "患者の切り替え欄で今開いている患者を見つけやすく",
+  "summary": "患者一覧の下の方にいる患者を開いても、切り替え欄にその患者が表示されます。検索欄から下矢印キーで候補に移り、上下の矢印キーで選んでからEnterキーで開けます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "日本語の変換中は矢印キーで候補を移動しません。候補に移動しただけでは患者情報を開きません。",
+    "連携状態で絞り込んだために候補が0人になったときは、検索語やほかの条件を残して連携状態の絞り込みだけを外せます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/index.html"
+  ]
+}

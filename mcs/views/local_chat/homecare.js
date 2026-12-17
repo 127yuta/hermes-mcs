@@ -575,6 +575,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     while (keep < mounted.length && shown[keep] === matches[keep]) ++keep;
     while (mounted.length > keep) mounted.pop().remove();
     shown = matches;
+    $("patients").scrollTop = 0;
     // Make the first screen interactive now. Prepare the rest between interactions, with
     // no more server requests. A filter, search, sign-out or screen change supersedes this pass.
     function next() {
@@ -583,6 +584,10 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
       const items = people.map(entry);
       empty.before(...items);
       mounted.push(...items);
+      if (turn === 1 && !document.body.dataset.directory && !listSheet?.matches &&
+          !$("patients").scrollTop && items.some(item => item.getAttribute("aria-current") === "page")) {
+        revealSidebarPatient();
+      }
       if (position && turn === 1 && typed === query && $("patient-search").value.trim() === query) {
         const row = people.findIndex(person => person.patient_id === position.patient &&
           (position.project == null ? position.patient != null : person.project_id === position.project));
@@ -594,12 +599,24 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     if (mounted.length < visible) next();
     updateCount(which);
     empty.hidden = visible > 0;
-    const ids = unified ? "患者ID・MCS ID" : "患者ID";
-    const hint = hasIdTerm(text) ? (partialId ? `${ids}を確認してください。` : "IDの一部で探すには「ID部分一致」を選んでください。")
-      : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
-    empty.replaceChildren(el("p", text ? "条件に合う患者が見つかりません。" + hint
-      : "この範囲に該当する患者はいません。"), ...(text ? [reset] : []));
-    $("patients").scrollTop = 0;
+    if (!visible) {
+      if (which !== "all" && rows.length) {
+        const include = el("button", `連携状態を問わず表示（${rows.length}人）`, "button", {type: "button"});
+        include.onclick = () => {
+          if (!current() || turn !== generation) return;
+          show("all");
+          mounted[0]?.focus();
+        };
+        empty.replaceChildren(el("p", `「${DIRECTORY_STATES[which]}」に該当する患者はいません。`), include);
+      } else {
+        const ids = unified ? "患者ID・MCS ID" : "患者ID";
+        const hint = hasIdTerm(text) ? (partialId ? `${ids}を確認してください。` : "IDの一部で探すには「ID部分一致」を選んでください。")
+          : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
+        empty.replaceChildren(el("p", text ? "条件に合う患者が見つかりません。" + hint
+          : "この範囲に該当する患者はいません。"));
+      }
+      if (text) empty.append(reset);
+    } else if (empty.firstChild) empty.replaceChildren();
     if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
       $("patients").scrollIntoView({block: "start", inline: "nearest"});
     }
