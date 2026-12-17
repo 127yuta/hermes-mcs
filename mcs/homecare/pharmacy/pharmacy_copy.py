@@ -117,11 +117,6 @@ def comparison(db, rx):
     return {"prescription_diff": _diff_text(rx, previous), "prescription": _reference(rx), "previous": _reference(previous)}
 
 
-def diff_text(db, rx):
-    """The difference from the previous effective prescription of the same source (or patient) as copyable text."""
-    return comparison(db, rx)["prescription_diff"]
-
-
 def _diff_text(rx, previous):
     head = []
     if rx["voided_at"] is not None:

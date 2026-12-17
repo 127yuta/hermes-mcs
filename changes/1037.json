@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "使われていない処方差分の入口関数を削除",
+  "summary": "処方の前回との差分を返す公開関数のうち、どこからも呼ばれていない重複した入口を取り除きました。画面や書き出しの動作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["実際の経路は comparison() と内部の関数だけを使っており、動作は変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_copy.py"]
+}
