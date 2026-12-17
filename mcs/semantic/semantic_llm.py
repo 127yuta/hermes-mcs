@@ -504,9 +504,6 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             return result(_oversize_stub(bundle, target_id))
         failure_after = semantic_transport.llm_failure_state()
         failed = failure_after[0] != failure_before[0] and failure_after[1] is not None
-        if error_out is not None and response is None and failed:
-            error_out["llm_failure"] = failure_after[1]
-            error_out["llm_failure_detail"] = failure_after[2]
         answered[0] = answered[0] or isinstance(response, str)
         if (response is None and failed and len(part) > 1
                 and failure_after[1] in ("length_stop", "long_ceiling")):
@@ -514,6 +511,13 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             local = detail.get("backend") == "local" or failure_after[1] == "long_ceiling"
             pending[0:0] = chunks.split_part(part, local_per_part if local else None)
             continue
+        if error_out is not None:
+            if response is None and failed:
+                error_out["llm_failure"] = failure_after[1]
+                error_out["llm_failure_detail"] = failure_after[2]
+            else:
+                error_out.pop("llm_failure", None)
+                error_out.pop("llm_failure_detail", None)
         # one candidate that still overflows is a model failure carrying its
         # length code: the caller decides whether that is the overlong stub
         # (_obtain_summary._output_overlong_failure), exactly as before parts
