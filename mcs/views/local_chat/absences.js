@@ -7,7 +7,9 @@ const ABSENCE_FIELDS = [
   ["started_on", "開始日（必須）", "date"], ["ended_on", "最終日（未定なら空欄）", "date"], ["note", "メモ（200文字まで）", "textarea"],
 ];
 const BATCH_SKIPS = {changed_after_batch: "取り消し後に変更済み、または復元済みです", already_done: "実施済みです",
-  round_not_planned: "巡回が実施済みか取り消し済みです"};
+  round_not_planned: "巡回が実施済みか取り消し済みです",
+  restore_staff_unavailable: "元の担当者が在籍していません",
+  restore_kind_unavailable: "元の訪問の種類は現在使えません"};
 const periodLabel = row => `${dayLabel(row.started_on)}から${row.ended_on ? dayLabel(row.ended_on) + "まで" : "（最終日未定）"}`;
 
 function absenceForm(patientId, onSaved, row = null) {

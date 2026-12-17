@@ -148,7 +148,7 @@ def apply(db, registry, kind, operations, *, actor, source=None, request_key=Non
                         request_key=request_key, recheck=recheck)
 
 
-def revert_plan(db, batch_id):
+def revert_plan(db, registry, batch_id):
     """Which items of a confirmed batch can still be reversed, and why the others cannot."""
     current = batch(db, batch_id)
     rows = []
@@ -161,6 +161,13 @@ def revert_plan(db, batch_id):
             reason = "already_done"
         elif item["round_status"] not in (None, "planned"):
             reason = "round_not_planned"
+        elif item["operation"] == "update":
+            before = json.loads(item["before_json"])
+            if not visits.kind_allowed(registry, before["kind"], item["kind"]):
+                reason = "restore_kind_unavailable"
+            elif before["staff_id"] != item["staff_id"] and not visits.staff_allowed(
+                    db, before["staff_id"], item["staff_id"]):
+                reason = "restore_staff_unavailable"
         rows.append({**item, "revertible": reason is None, "skip_reason": reason})
     scope = ["revert", batch_id]
     period = None
@@ -188,7 +195,7 @@ def revert(db, registry, batch_id, *, actor, expected_digest=None):
     The batch is marked reverted only when nothing was skipped, so a partly reverted batch stays confirmed."""
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
-        plan = revert_plan(db, batch_id)
+        plan = revert_plan(db, registry, batch_id)
         original = plan["batch"]
         if original["kind"] == "core.revert":
             raise homecare_store.Conflict("batch_revert_not_allowed")
