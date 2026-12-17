@@ -137,3 +137,124 @@ def test_long_lines_are_read_in_bounded_chunks(monkeypatch, tmp_path):
     report = llm_call_report.summarize(chunks)
     assert report["input"]["oversized"] == 2
     assert report["local_llm_call"]["ocr"]["calls"] == 1
+
+
+def _shaped(route="semantic.summary", *, finish="stop", cap=2048, predicted_n=100, fmt="schema",
+            prompt_chars=300, prompt_n=50, cache_n=100, ts=100.0, **extra):
+    return json.dumps({"event": "local_llm_call", "ts": ts, "route": route, "seconds": 1.0,
+                       "status": 200, "prompt_n": prompt_n, "cache_n": cache_n,
+                       "predicted_n": predicted_n, "prompt_ms": 1.0, "predicted_ms": 2.0,
+                       "finish_reason": finish, "cap": cap, "fmt": fmt, "schema": "mcs_extract",
+                       "prompt_chars": prompt_chars, "slot": 1, **extra},
+                      separators=(",", ":"), sort_keys=True).encode()
+
+
+def test_request_shape_rates_formats_caps_and_repetition():
+    lines = [_shaped(finish="length", predicted_n=2048, repeat_ratio=0.9, slot_ctx=16384, ts=1.0),
+             _shaped(predicted_n=10, fmt="object", cap=4096, slot_ctx=8192, ts=3.0),
+             _shaped(fmt="plain", cap=None, prompt_chars=None, slot_ctx=16384, ts=2.0),
+             _shaped(finish="length", predicted_n=2048, repeat_ratio=0.1, ts=4.0)]
+    report = llm_call_report.summarize(lines)
+    summary = report["local_llm_call"]["semantic.summary"]
+    assert summary["length_rate"] == 0.5 and summary["length_share_of_finished"] == 0.5
+    assert summary["cap_hit_rate"] == round(2 / 3, 4) and summary["cap_hit_calls"] == 3
+    assert summary["predicted_n"]["max"] == 2048
+    # 900 characters over (50 + 100) * 3 prompt tokens
+    assert summary["chars_per_token"] == 2.0 and summary["chars_per_token_calls"] == 3
+    assert summary["formats"] == {"schema": 2, "object": 1, "plain": 1, "other": 0, "none": 0}
+    assert summary["caps"] == {"2048": 2, "4096": 1}
+    assert summary["repeat_ratio"]["n"] == 2 and summary["repeat_ratio"]["max"] == 0.9
+    # the slot length of the newest record that carried one, and every value seen
+    assert report["slot_ctx"] == {"last": 8192, "values": {"8192": 1, "16384": 2}}
+
+
+@pytest.mark.parametrize("field,value", [
+    ("cap", True), ("cap", 0), ("cap", "2048"), ("fmt", MARK), ("prompt_chars", -1),
+    ("prompt_chars", 1.5), ("repeat_ratio", 2.0), ("repeat_ratio", MARK), ("slot_ctx", MARK),
+])
+def test_malformed_shape_fields_are_unobserved_and_never_copied(field, value):
+    report = llm_call_report.summarize([_shaped(**{field: value})])
+    summary = report["local_llm_call"]["semantic.summary"]
+    assert summary["calls"] == 1
+    assert MARK not in json.dumps(report, ensure_ascii=False)
+    if field == "cap":
+        assert summary["caps"] == {} and summary["cap_hit_calls"] == 0
+    if field == "fmt":
+        assert summary["formats"]["none"] == 1
+    if field == "prompt_chars":
+        assert summary["chars_per_token_calls"] == 0
+    if field == "repeat_ratio":
+        assert summary["repeat_ratio"]["n"] == 0
+    if field == "slot_ctx":
+        assert report["slot_ctx"] == {"last": None, "values": {}}
+
+
+def test_records_without_the_request_shape_still_report():
+    summary = llm_call_report.summarize([_call("extract", 1.0, 1.0)])["local_llm_call"]["extract"]
+    assert summary["length_rate"] == 0.0 and summary["cap_hit_rate"] is None
+    assert summary["formats"]["none"] == 1 and summary["caps"] == {}
+
+
+def _write_log(path, lines, mtime=None):
+    path.write_bytes(b"".join(line + b"\n" for line in lines))
+    if mtime is not None:
+        import os
+        os.utime(path, (mtime, mtime))
+
+
+def test_recent_call_lines_reads_live_log_then_recent_copies_once(tmp_path):
+    import os
+    import time
+    now = time.time()
+    backups = tmp_path / "mcs-log-backups"
+    backups.mkdir()
+    newest, older = _shaped(ts=now - 10), _shaped(ts=now - 5000)
+    _write_log(tmp_path / "mcs.log", [b'{"done": 1}', newest, b"plain text"])
+    _write_log(backups / ("a" * 32 + ".bin"), [older, newest], mtime=now - 100)
+    _write_log(backups / ("b" * 32 + ".bin"), [_shaped(ts=now - 999999)], mtime=now - 200000)
+    (backups / "note.txt").write_text("x")
+    lines, info = llm_call_report.recent_call_lines(str(tmp_path), now - 86400)
+    assert lines == [newest, older]
+    assert info["files"] == 2 and info["complete"] is True and info["log"] == "present"
+    assert info["bytes_read"] == sum(os.path.getsize(p) for p in (tmp_path / "mcs.log",
+                                                                  backups / ("a" * 32 + ".bin")))
+
+
+def test_recent_call_lines_keeps_the_newest_bytes_under_the_bound(tmp_path):
+    rows = [_shaped(ts=float(n)) for n in range(50)]
+    _write_log(tmp_path / "mcs.log", rows)
+    lines, info = llm_call_report.recent_call_lines(str(tmp_path), 0, max_bytes=len(rows[0]) * 5)
+    assert info["complete"] is False
+    assert lines and lines[-1] == rows[-1] and len(lines) < 5
+    lines, info = llm_call_report.recent_call_lines(str(tmp_path / "absent"), 0)
+    assert lines == [] and info["log"] == "missing"
+
+
+def _calls(route, total, length, now):
+    return ([_shaped(route, finish="length", ts=now - 60) for _ in range(length)]
+            + [_shaped(route, ts=now - 60) for _ in range(total - length)])
+
+
+def test_health_block_flags_high_length_share_and_slot_mismatch(tmp_path):
+    import time
+    now = time.time()
+    lines = (_calls("semantic.summary", 60, 15, now)       # 25% > max(19.6%, 11.8%)
+             + _calls("patient_context.scan", 40, 30, now)  # high but under 50 calls
+             + _calls("extract", 100, 2, now)               # 2% under 3.3%
+             + _calls("semantic.facts", 50, 5, now - 90000)  # outside the window
+             + [_shaped("ocr", slot_ctx=8192, ts=now - 30)])
+    _write_log(tmp_path / "mcs.log", lines)
+    block = llm_call_report.health_block(str(tmp_path), now)
+    assert block["status"] == "recorded"
+    assert block["length_rate_high"] == ["semantic.summary"]
+    assert block["routes"]["semantic.summary"] == {"calls": 60, "length": 15, "length_rate": 0.25,
+                                                   "threshold": 0.196}
+    assert "semantic.facts" not in block["routes"]
+    assert block["slot_ctx"] == 8192 and block["slot_ctx_mismatch"] is True
+    assert block["slot_ctx_expected"] == 16384
+
+
+def test_health_block_without_a_log_is_unknown(tmp_path):
+    block = llm_call_report.health_block(str(tmp_path), 1000.0)
+    assert block["status"] == "unknown" and block["reason"] == "log_missing"
+    assert block["length_rate_high"] == [] and block["slot_ctx_mismatch"] is None
