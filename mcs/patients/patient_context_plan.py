@@ -182,7 +182,7 @@ def scan_answer(answer, units, known_items):
     ``capped`` says the answer reached its item cap, a stopped answer. A detail value
     at its length limit may be cut by the grammar, so that detail is left out and
     counted in ``cut``. ``echo`` counts returned items that restate an already-found
-    item (same category and quote, no new detail) or repeat one, which are dropped;
+    item (same category, subject and quote, no new detail) or repeat one, which are dropped;
     ``origin`` maps each kept item to its index in the answer."""
     raw = answer.get("new") if isinstance(answer, dict) else None
     if not isinstance(answer, dict) or set(answer) != {"new"} or not isinstance(raw, list):
@@ -191,7 +191,9 @@ def scan_answer(answer, units, known_items):
     known = {}
     for item in known_items:
         if isinstance(item.get("evidence"), str):
-            known.setdefault((item["category"], item["evidence"].strip()), set()).update(
+            known.setdefault(
+                (item["category"], item.get("subject", "unspecified"), item["evidence"].strip()),
+                set()).update(
                 (detail.get("key"), detail.get("value")) for detail in item.get("details") or []
                 if isinstance(detail, dict))
     items, origin, seen, echo, cut = [], [], set(), 0, 0
@@ -201,7 +203,7 @@ def scan_answer(answer, units, known_items):
         if item is not None:
             pairs = {(detail["key"], detail["value"]) for detail in item["details"]}
             key = json.dumps(item, ensure_ascii=False, sort_keys=True)
-            restated = (item["category"], item["evidence"])
+            restated = (item["category"], item["subject"], item["evidence"])
             if restated in known and pairs <= known[restated] or key in seen:
                 echo += 1
                 continue

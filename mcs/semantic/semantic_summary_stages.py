@@ -215,21 +215,31 @@ def _summary_row_receipt(producer):
 
 
 def _summarize_observed(*args, **kwargs):
-    with semantic_transport.trace_inference() as observed:
+    with semantic_transport.trace_inference() as observed, \
+            semantic_transport.trace_inference_requests() as restored:
         value = summarize(*args, **kwargs)
     result = value[0] if isinstance(value, tuple) else value
     # A summary written in parts names every producer of its parts (stored
-    # parts included); a single receipt is kept only for a one-call answer.
+    # parts included); a single receipt is kept only for a one-call answer,
+    # and restored part receipts preserve paid reservations across passes.
     produced = bool(observed and isinstance(result, dict) and not result.get("_input_oversize")
                     and not result.get("_output_overlong"))
     producer = {"providers": list(dict.fromkeys(observed)) if produced else [],
                 "complete": produced}
-    if (producer["complete"] and len(observed) == 1
-            and producer["providers"][0] in provider_registry.CLOUD_PROVIDERS):
-        receipt = semantic_transport.inference_receipt()
-        if receipt is not None:
-            producer["source_receipt"] = {"model": semantic_transport.llm_model(),
-                                          "requests": [receipt["reservation_id"]]}
+    if (producer["complete"]
+            and any(p in provider_registry.CLOUD_PROVIDERS for p in producer["providers"])):
+        if len(observed) == 1 and not restored["requests"]:
+            receipt = semantic_transport.inference_receipt()
+            if receipt is not None:
+                producer["source_receipt"] = {"model": semantic_transport.llm_model(),
+                                              "requests": [receipt["reservation_id"]]}
+        elif restored["requests"]:
+            current_requests = semantic_transport.inference_requests()
+            merged_requests = list(dict.fromkeys([*restored["requests"], *current_requests]))
+            row_model = (restored["models"][0]
+                         if not current_requests and len(restored["models"]) == 1
+                         else semantic_transport.llm_model())
+            producer["source_receipt"] = {"model": row_model, "requests": merged_requests}
     return value, producer
 
 

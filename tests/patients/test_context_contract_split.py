@@ -59,7 +59,7 @@ REVIEWED = {
              # Generation 2: the answer names numbered sentences and returns only new facts, the
              # fixed part is a system message, schemas are bounded and a stopped chunk is halved
              # by sentences down to one sentence, recorded as a gap. Stored scans change.
-             2: '6aa72387a4179d54ad01c6ff49bb97f48704b4bb82806d151795fd0d6e5a8abc'},
+             2: 'adecd9e67493455bf0c43f2d5345b20a45c0f690bcff8909a9c1accf041a3305'},
     # Summary reports keep the same 12400-character budget as their own value.
     'summary': {1: '23a15cfd8be65f738225e2856dbdebe4ec6eb6642389c796b1bda85661a47ffc'},
 }
@@ -334,3 +334,16 @@ def test_completed_scan_reuse_is_cross_origin_but_contract_and_invalidation_stil
     led.db.execute('UPDATE artifacts SET meta=json_set(meta,\'$.invalidated\',1) WHERE kind=? AND project_id=1', (state.SCAN,))
     led.db.commit()
     assert sources._current_scans(led.db, 1, snapshot['sources'], cloud_route, cfg=CFG) == {}
+
+
+def test_scan_answer_echo_dedup_distinguishes_subjects_on_the_same_sentence():
+    sentence = '本人と妻はいずれも歩行に介助が必要。'
+    known = [{'category': 'adl', 'subject': 'patient', 'evidence': sentence, 'details': []}]
+    answer = {'new': [
+        {'u': [0], 'category': 'adl', 'subject': 'patient', 'details': []},
+        {'u': [0], 'category': 'adl', 'subject': 'family', 'details': []},
+    ]}
+    restored, capped, echo, cut, origin = context_plan.scan_answer(answer, [sentence], known)
+    assert not capped and cut == 0 and echo == 1 and origin == [1]
+    assert len(restored['patient_context']) == 1
+    assert restored['patient_context'][0]['subject'] == 'family'

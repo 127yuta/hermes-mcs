@@ -359,3 +359,45 @@ def test_part_store_ignores_chunks_from_other_modes_or_completed_attempts(tmp_pa
         assert enforce.load("part-1") is None
     finally:
         db.close()
+
+
+def test_restored_cloud_parts_preserve_inference_requests_in_summary_receipt(tmp_path):
+    from semantic_summary_stages import _summarize_observed, _summary_row_receipt
+    db, bundle = _bundle(tmp_path)
+    try:
+        rev = bundle["members"][0]["revision"]
+        store = chunks.PartStore(db, 1, 1, "synthetic-fp", "synthetic-policy", rev, publication_mode="shadow")
+        facts = _facts(2)
+        first_provider = SimpleNamespace(
+            selection={"provider": "anthropic", "max_tokens": 8192},
+            model="synthetic-cloud",
+            completed_reservations=[{"reservation_id": "res-cloud-part-1"}])
+        token = semantic_transport._job_model.set(first_provider)
+        try:
+            def cloud_llm(prompt, max_tokens=None):
+                semantic_transport._record_inference("anthropic")
+                return _answer(_numbers(prompt))
+
+            summary1, producer1 = _summarize_observed(cloud_llm, bundle, 1, facts, {}, part_store=store)
+        finally:
+            semantic_transport._job_model.reset(token)
+        assert summary1 is not None and producer1["providers"] == ["anthropic"]
+        assert _summary_row_receipt(producer1)["requests"] == ["res-cloud-part-1"]
+
+        # Next pass has a fresh provider with no new paid calls; all parts come from PartStore.
+        resumed_provider = SimpleNamespace(
+            selection={"provider": "anthropic", "max_tokens": 8192},
+            model="synthetic-cloud",
+            completed_reservations=[])
+        token = semantic_transport._job_model.set(resumed_provider)
+        try:
+            def must_not_call(*_args, **_kwargs):
+                raise AssertionError("cached part should have been restored")
+
+            summary2, producer2 = _summarize_observed(must_not_call, bundle, 1, facts, {}, part_store=store)
+        finally:
+            semantic_transport._job_model.reset(token)
+        assert summary2 is not None and producer2["providers"] == ["anthropic"]
+        assert _summary_row_receipt(producer2)["requests"] == ["res-cloud-part-1"]
+    finally:
+        db.close()
