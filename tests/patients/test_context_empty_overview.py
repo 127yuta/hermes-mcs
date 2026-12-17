@@ -180,3 +180,18 @@ def test_empty_replacement_withdraws_old_facts_without_rewriting_generation_hist
     assert document(led)['facts'] == document(led)['summary'] == []
     assert _generations(led) == before and len(posts) == sent
     assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] == 'complete'
+
+
+def test_a_stray_coverage_table_row_is_not_taken_as_the_proof(runtime, real_cloud):
+    # No step writes a per-patient coverage table; a leftover row claiming completion must not stand in
+    # for the computation, which still finds the unprocessed post.
+    from mcs_util import coverage_cfg_fingerprint
+    led, _, _ = runtime
+    cfg, _ = real_cloud
+    seed(led, body='生活環境: 合成の未解析記録。', proof=False)
+    with led.db:
+        led.db.execute('CREATE TABLE patient_inference_coverage(project_id INTEGER, cfg_fingerprint TEXT, payload TEXT)')
+        led.db.execute('INSERT INTO patient_inference_coverage VALUES(1,?,?)',
+                       (coverage_cfg_fingerprint(cfg), json.dumps({'complete': True, 'status': 'complete'})))
+    coverage = readiness.inference_coverage(led.db, 1, cfg)
+    assert not coverage['complete'] and coverage['status'] != 'complete'
