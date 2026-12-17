@@ -1289,6 +1289,8 @@ def test_source_checkpoint_reads_are_batched(runtime):
     finally:
         led.db.set_trace_callback(None)
     assert total == 24 and coverage["fetched"] == 24
+    # No scan header exists in any generation. No chunk proof can belong to this read.
+    assert not any(f"kind='{patient_context_refresh_state.CHUNK}'" in sql for sql in statements)
     # Checkpoints, chunk proofs, current raw-source attestation and earlier-generation
     # scan fallback are batched for all 24 sources (constant SELECTs, never per-fact lookups).
     assert sum(s.startswith("SELECT") for s in statements) <= 10
