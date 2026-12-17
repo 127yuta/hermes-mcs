@@ -108,7 +108,12 @@ def test_answer_names_sentences_and_is_restored_to_quotes():
 def test_known_and_repeated_items_are_counted_and_dropped():
     units = plan.scan_units(BODY)
     known = [{'category': 'living', 'subject': 'patient', 'evidence': units[1].strip(), 'details': []}]
-    assert plan.known_units(known, units) == [[1, 'living']]
+    assert plan.known_units(known, units) == [[1, 'living', 'patient', []]]
+    with_detail = [{'category': 'medication_management', 'subject': 'patient',
+                    'evidence': units[2].strip(),
+                    'details': [{'key': 'drug_name', 'value': '薬'}]}]
+    assert plan.known_units(with_detail, units) == [[2, 'medication_management', 'patient', ['drug_name']]]
+    assert '未出detailの補完' in plan.SCAN_INSTRUCTION
     row = {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []}
     other = {'u': [0], 'category': 'living', 'subject': 'patient', 'details': []}
     quoted, _, echo, _, origin = plan.scan_answer({'new': [row, other, other]}, units, known)
