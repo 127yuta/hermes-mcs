@@ -233,3 +233,12 @@ def test_non_cohort_posts_do_not_require_body_reads(store):
         assert prior_registry_remaining(store, cfg) == _counts()
     finally:
         store.db.set_authorizer(None)
+
+
+@pytest.mark.parametrize("state", ["legacy_passed", "legacy_skipped"])
+def test_an_older_generation_result_is_counted_as_still_to_run(store, monkeypatch, state):
+    cfg = _evaluated(store)
+    monkeypatch.setattr(semantic_jev, "REGISTRY_VERSION", BUMPED)
+    # usable results of an older processing generation are replayed by the reprocess pass
+    monkeypatch.setattr(semantic_store, "reprocess_target_state", lambda *a, **kw: state)
+    assert prior_registry_remaining(store, cfg) == _counts(runnable=1)
