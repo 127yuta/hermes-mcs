@@ -617,6 +617,12 @@ def _hydrate_notifications(db, rows, *, actor=None, now=None):
     return out
 
 
+# Start from this operator's saved IDs, including when the set is empty.
+_BOOKMARKED_NOTIFICATIONS = (
+    "notification_id IN (SELECT item_id FROM staff_bookmarks WHERE staff_id=? AND item_type='notification')"
+)
+
+
 def _inbox_ack_sql(actor):
     """Require an intact original message. The calling inbox or write already scopes the project."""
     visible, args = visible_threads_sql(actor, None)
@@ -661,9 +667,7 @@ def listing(
         clauses.append("read_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=?)")
         args.append(now)
     if bookmarked_only:
-        clauses.append(
-            "EXISTS(SELECT 1 FROM staff_bookmarks bm WHERE bm.staff_id=? "
-            "AND bm.item_type='notification' AND bm.item_id=notification_id)")
+        clauses.append(_BOOKMARKED_NOTIFICATIONS)
         args.append(actor)
     if category:
         if category not in CATEGORIES:
@@ -679,8 +683,8 @@ def listing(
     can_ack, ack_args = _inbox_ack_sql(actor)
     rows = db.execute(
         f"""
-        WITH inbox AS (
-          SELECT * FROM staff_notifications WHERE {where} ORDER BY notification_id DESC LIMIT ?
+        WITH inbox AS MATERIALIZED (
+          SELECT notification_id FROM staff_notifications WHERE {where} ORDER BY notification_id DESC LIMIT ?
         )
         SELECT n.*,
                ({can_ack}) AS can_ack,
@@ -688,7 +692,7 @@ def listing(
                CASE WHEN json_valid(t.checklist_json) THEN
                  CASE WHEN json_type(t.checklist_json)='array' THEN json_array_length(t.checklist_json) END
                END AS task_steps
-          FROM inbox n
+          FROM inbox JOIN staff_notifications n USING(notification_id)
           LEFT JOIN tenant_tasks t ON n.entity_type='tenant_task' AND t.task_id=n.entity_id
            AND t.project_id IS n.project_id AND t.patient_id IS n.patient_id AND t.updated_at<=n.created_at
            AND n.title NOT LIKE '%…' AND t.status IN ('open','in_progress')
@@ -745,13 +749,11 @@ def unread_counts(db, *, actor, allowed_projects=None, now=None):
         f"AND snoozed_until>? AND {scope_sql}",
         (actor, now, *scope_args),
     ).fetchone()[0]
-    n_scope_sql, n_scope_args = project_scope_sql("n.project_id", allowed_projects)
     bookmarked = db.execute(
-        f"SELECT COUNT(*) FROM staff_notifications n "
-        f"JOIN staff_bookmarks bm ON bm.staff_id=n.recipient_staff_id "
-        f"AND bm.item_type='notification' AND bm.item_id=n.notification_id "
-        f"WHERE n.recipient_staff_id=? AND n.dismissed_at IS NULL AND {n_scope_sql}",
-        (actor, *n_scope_args),
+        f"SELECT COUNT(*) FROM staff_notifications "
+        f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql} "
+        f"AND {_BOOKMARKED_NOTIFICATIONS}",
+        (actor, *scope_args, actor),
     ).fetchone()[0]
     latest = db.execute(
         f"SELECT COALESCE(MAX(notification_id), 0) FROM staff_notifications "

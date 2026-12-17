@@ -204,6 +204,38 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
     assert [item["notification_id"] for item in notices if not item["read"]] == [reminder]
 
 
+def test_inbox_first_page_and_unread_work_do_not_grow_with_read_history(db):
+    _author, me, _other, _pid = _setup_tenant(db)
+
+    def steps(start, stop):
+        with homecare_store.transaction(db):
+            db.executemany(
+                "INSERT INTO staff_notifications(recipient_staff_id,category,title,os_title,"
+                "entity_type,entity_id,dedupe_key,created_at,read_at) "
+                "VALUES (?,'message','合成の連絡','通知','tenant_message',?,?,?,?)",
+                ((me, i, str(i), i, i + 1) for i in range(start, stop)))
+        calls = 0
+
+        def tick():
+            nonlocal calls
+            calls += 1
+            return 0
+
+        db.set_progress_handler(tick, 100)
+        try:
+            page = homecare_notifications.listing(db, actor=me, limit=20)
+            assert [item["notification_id"] for item in page["items"]] == list(range(stop - 1, stop - 21, -1))
+            assert page["latest_id"] == stop - 1
+            assert page["unread_total"] == page["snoozed_total"] == page["bookmarked_total"] == 0
+            assert not homecare_notifications.listing(db, actor=me, unread_only=True)["items"]
+        finally:
+            db.set_progress_handler(None, 0)
+        return calls
+
+    initial = steps(1, 201)
+    assert 0 < steps(201, 2001) < 3 * initial
+
+
 def test_notification_prefs_quiet_hours_and_duty_override(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     p2 = patient(db, s1, name="合成患者2_未割当")["patient_id"]
