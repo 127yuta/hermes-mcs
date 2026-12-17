@@ -9,6 +9,7 @@ import extract_llm
 import extract_llm_prompts
 import extract_quality
 import extract_validation
+import mcs_util
 from extract_testkit import _message
 from test_extraction_review import db
 from test_llm_research_p4_call_breakdown import _fake_backend
@@ -109,3 +110,22 @@ def test_attribute_only_first_answer_is_saved_without_a_repair_call(db, monkeypa
     content = json.loads(db.db.execute("SELECT content FROM artifacts WHERE kind='extract_llm'").fetchone()[0])
     (symptom,) = content["symptoms"]
     assert symptom["evidence"] == "発熱の疑いがあります" and symptom["unverified"] is True
+
+
+@pytest.mark.parametrize("body,quote,span", [
+    ("体温37〜38度で推移", "37~38度", (2, 8)),
+    ("血糖の変化は−2です", "-2です", (6, 10)),
+    ("時間は10‐12時", "10-12時", (3, 9)),
+])
+def test_dash_folding_locates_wave_dash_and_minus_only_when_asked(body, quote, span):
+    # Off by default: the stored results keep the quotes they had.
+    assert mcs_util.locate_quote_span(body, quote) is None
+    assert mcs_util.locate_quote_span(body, quote, dashes=True) == span
+    assert not mcs_util.quote_ambiguous(body, quote, dashes=True)
+
+
+def test_dash_folding_never_picks_one_of_two_places():
+    body = "朝は37〜38度、夜も37〜38度"
+    assert mcs_util.locate_quote_span(body, "37~38度", dashes=True) is None
+    assert mcs_util.quote_ambiguous(body, "37~38度", dashes=True)
+    assert not mcs_util.quote_ambiguous(body, "37~38度")
