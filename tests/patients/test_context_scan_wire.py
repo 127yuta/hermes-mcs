@@ -113,7 +113,7 @@ def test_known_and_repeated_items_are_counted_and_dropped():
                     'evidence': units[2].strip(),
                     'details': [{'key': 'drug_name', 'value': '薬'}]}]
     assert plan.known_units(with_detail, units) == [[2, 'medication_management', 'patient', ['drug_name']]]
-    assert '未出detailの補完' in plan.SCAN_INSTRUCTION
+    assert '同組は未出detailのみ返す。' in plan.SCAN_INSTRUCTION
     row = {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []}
     other = {'u': [0], 'category': 'living', 'subject': 'patient', 'details': []}
     quoted, _, echo, _, origin = plan.scan_answer({'new': [row, other, other]}, units, known)
