@@ -53,14 +53,21 @@ def _verify_account(adapter, ask) -> bool:
     if sid is None:
         print("  注意: アカウントのユーザーIDを読み取れませんでした。mcs_account_user_id は保存していません。")
         return True
-    try:
-        answer = ask("  このアカウントは薬局共有のMCSアカウントですか？ "
-                     "共有アカウントなら y を押してください（個人アカウントや不明なら Enter）: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        answer = ""
-    if answer not in ("y", "yes"):
-        print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
-        return True
+    while True:
+        try:
+            answer = ask("  このアカウントは薬局共有のMCSアカウントですか？ "
+                         "共有アカウントなら y（または 1 / はい）を押してください（個人アカウントや不明なら Enter）: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer in ("y", "yes", "1", "はい"):
+            break
+        if answer in ("", "n", "no", "2", "いいえ"):
+            print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
+            import account_setup
+            if isinstance(cfg, dict) and account_setup.direct_setup(cfg):
+                print("  注意: 固定URLのケアボードを有効にするには、薬局共有アカウントの登録が必要です（後で mcs setup browser で登録できます）。")
+            return True
+        print("  y（はい）または Enter（いいえ）で入力してください。")
     import config_edit
     # The confirmation covers the unbound state read before the prompt: if
     # anything changed since, saving would overwrite a binding the user never
@@ -80,8 +87,45 @@ def _verify_account(adapter, ask) -> bool:
     return True
 
 
+def collection_never_succeeded(home: str) -> bool:
+    """Whether no collection has succeeded yet: no health record, or one with no unread fetch and no success.
+
+    The services start before the first sign-in, so a scheduled run usually
+    records session_expired first; that record still means nothing was
+    collected. An unreadable or linked record is not treated as a first run."""
+    import safe_io
+    health = os.path.join(home, "data", "health.json")
+    if not os.path.lexists(health):
+        return True
+    try:
+        record = safe_io.read_json_nofollow(health, 1024 * 1024)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(record, dict) and "unread_at" in record
+            and record.get("unread_at") is None and record.get("last_ok_at") is None)
+
+
+def trigger_initial_check(home: str, scripts_dir: str) -> bool:
+    """Start one detached collection run after the interactive sign-in, while no collection has succeeded yet.
+
+    ``scripts_dir`` is where the services deployed mcs_check.sh for this runtime."""
+    import subprocess
+    script = os.path.join(scripts_dir, "mcs_check.sh")
+    if not collection_never_succeeded(home) or os.path.islink(script) \
+            or not os.path.isfile(script) or not os.access(script, os.X_OK):
+        return False
+    try:
+        subprocess.Popen(["/bin/bash", script], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        return True
+    except OSError:
+        return False
+
+
 def run(*, adapter=None, ask=input, platform: str = sys.platform,
-        chrome_bin: str = mcs_util.CHROME_BIN, profile_dir: str = mcs_util.CHROME_PROFILE) -> int:
+        chrome_bin: str = mcs_util.CHROME_BIN, profile_dir: str = mcs_util.CHROME_PROFILE,
+        start_initial_check=None) -> int:
     """Guide the first sign-in: open the dedicated Chrome, wait for the user, confirm the session.
 
     No credential is filled: the user signs in by hand. Only the existing
@@ -106,8 +150,12 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         if state == "ok":
             if not _verify_account(adapter, ask):
                 return 1
-            print("  完了: MCSへログインした状態を確認しました。定期収集はこのログインを使います。"
-                  "\n  次にすること: 10分ほど待ってから mcs doctor を実行し、収集と通知が届いたかを確認します。")
+            started = bool(start_initial_check and start_initial_check(mcs_util.HOME))
+            print("  完了: MCSへログインした状態を確認しました。定期収集はこのログインを使います。")
+            if started:
+                print("  初回のデータ収集をバックグラウンドで開始しました（完了次第ケアボードと mcs doctor に反映されます）。")
+            else:
+                print("  次にすること: 10分ほど待ってから mcs doctor を実行し、収集と通知が届いたかを確認します。")
             return 0
         if state != "login_needed":
             reason, action = _STOP.get(state, _STOP["failed"])

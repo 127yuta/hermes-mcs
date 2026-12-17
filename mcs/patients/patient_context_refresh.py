@@ -249,8 +249,9 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
 # The work-state counts doctor reads (``record_status``). A worker starts a new count once the
 # stored one is this old, and only after it has run this long itself and this long since it
 # stored its last count, so a short-lived process (a restart, a cloud child) spends no unit time
-# on a count it would not finish. A unit spends at most one slice on the count, which goes on
-# over later units until every patient is counted.
+# on a count it would not finish. A unit starts no patient's read after its slice and keeps the
+# read it was in when the slice ended, so the count goes on over later units until every patient
+# is counted, however long one patient's read takes.
 STATUS_RECORD_INTERVAL_S = 1800
 STATUS_RECORD_SLICE_S = 10
 _STATUS_COUNT = "_patient_context_status_count"
@@ -301,8 +302,10 @@ def record_status(ledger, cfg, *, deadline):
         if count["content"] is None:
             patients = [key for key in patient_context_refresh_readiness.status_keys(db)
                         if count["after"] is None or key > count["after"]]
+            # The worker's writer has no progress handler here, so a read that returns is
+            # whole: it is kept even past the slice, never read again by every later unit.
             checked = patient_context_refresh_readiness.count_status(
-                db, cfg, patients, count["counts"], count["archived"], deadline=stop)
+                db, cfg, patients, count["counts"], count["archived"], deadline=stop, interruptible=False)
             if checked:
                 count["after"], count["checked"] = patients[checked - 1], count["checked"] + checked
             if checked < len(patients):

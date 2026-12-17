@@ -49,13 +49,21 @@ def prev_health() -> dict:
     return prev if isinstance(prev, dict) else {}
 
 
+def unread_collected(result: dict, status: str) -> bool:
+    """Whether this tick ran the unread collection at all. A --jobs-only
+    deep run, a failed tick and a tick that skipped collection (e.g. a
+    signed-in account other than the configured one) did not."""
+    return (status not in ("failed", "session_expired")
+            and not result.get("jobs_only")
+            and not result.get("collection_skipped"))
+
+
 def unread_at(result: dict, status: str, now: float) -> float | None:
-    """When unread collection last completed. A --jobs-only deep run or
-    a failed tick does not collect unread, so it carries the previous
-    value forward — deep runs alone must never keep health 'fresh'
-    while the unread check has stopped."""
-    if not result.get("jobs_only") \
-            and status not in ("failed", "session_expired"):
+    """When unread collection last completed. A tick that did not collect
+    unread carries the previous value forward — deep runs or skipped
+    collection must never keep health 'fresh' (nor hide an outage from
+    session_recovery.outage_since) while the unread check has stopped."""
+    if unread_collected(result, status):
         return now
     prev = prev_health().get("unread_at")
     return prev if finite_number(prev) else None

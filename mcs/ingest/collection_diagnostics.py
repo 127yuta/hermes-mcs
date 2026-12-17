@@ -25,14 +25,16 @@ _CONTEXT = re.compile(
     r" [0-9]+(?:/[0-9]+)?(?: replies)?|import job"
     r"|list_unread|unread|self_probe|discovery|thread_read|reply|import|reconcile|attachments|history|metadata):\s*")
 _CODE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+_RECONCILE = re.compile(r"reconcile [0-9]+:")
 _HTTP_STATUS = re.compile(r"^(?:http_error\(status=([0-9]{3})\)|http_([0-9]{3})\b)")
 
 # category -> (label, legacy ERROR_LABELS bucket, transient, what happened, what to do).
 # Fixed text only: producer details, ids and exception messages are never shown.
 CATEGORIES = {
     "login": ("ログイン・認証", "authentication", False,
-              "MCSへのログインが切れたか、認証に失敗しました",
-              "MCSに手動でログインし直す（docs/guides/INSTALLATION.md の session_expired）"),
+              "MCSへのログインが切れたか、認証に失敗したか、設定と違うMCSアカウントでログインしています",
+              "設定したMCSアカウント（mcs_account_user_id）でMCSに手動でログインし直す"
+              "（docs/guides/INSTALLATION.md の session_expired）"),
     "permission": ("閲覧権限", "authentication", False,
                    "MCSが閲覧を拒否しました（権限がない投稿・患者があります）",
                    "MCSの画面で対象の閲覧権限を確認"),
@@ -71,7 +73,8 @@ CATEGORIES = {
                    "（docs/guides/USER_GUIDE.md「新しく認識した患者の履歴」）"),
     "attachment": ("添付の取得", "incomplete", True,
                    "添付ファイルを取得できませんでした",
-                   "次回の収集で再試行されます。続く場合はMCSの画面で添付が開けるか確認"),
+                   "一時的な失敗は次回の収集で再試行されます。大きすぎる・空の添付や許可されていない取得先は"
+                   "取得できない添付として記録され、再試行しません。続く場合はMCSの画面で添付が開けるか確認"),
     "auxiliary": ("補助情報の取得", "incomplete", True,
                   "職員一覧・自分の情報など補助的な情報を取得できませんでした",
                   "次回の収集で再試行されます。投稿の収集は続いています"),
@@ -95,7 +98,7 @@ CATEGORIES = {
 # Every code the current producers emit after the prefix (see test_collection_diagnostics).
 _CODES = {
     **dict.fromkeys(("session_expired", "auth_required", "login_failed", "unauthorized",
-                     "no_token", "auto_login"), "login"),
+                     "no_token", "auto_login", "account_mismatch"), "login"),
     "forbidden": "permission",
     "bootstrap_error": "browser",
     **dict.fromkeys(("rate_limited", "rate_limit"), "rate_limit"),
@@ -132,6 +135,22 @@ _CODES = {
     **dict.fromkeys(("run_lock_lost", "run_record_failed", "crash", "crash_site",
                      "snapshot_publish_failed", "snapshot_publish_spawn_failed", "code_changed"), "runtime"),
 }
+# Codes of the legacy 'incomplete' bucket (incomplete, attachment, auxiliary and reevaluate
+# categories) that later runs do not settle by themselves: someone has to look before the
+# collection can complete.
+# coverage_stalled stands for every coverage_stalled_<reason>.
+ATTENTION_CODES = ("window_stalled", "unread_cap_stuck", "mark_result_unknown", "reply_failed",
+                   "reply_stored_for_other_patient", "coverage_stalled")
+# The rest of that bucket clears on a later run: each seeds or keeps a retried job, or
+# retries on the next run. The permanent attachment failures (ledger_capture._ATTACH_PERMANENT)
+# are reported only by the run that hit them: the attachment is recorded as failed and never
+# fetched again, so the next run does not repeat them and nobody can fix them.
+_SETTLING_CODES = frozenset({
+    "parent_body_incomplete", "thread_incomplete", "replies_missing", "unread_capped",
+    "history_incomplete", "post_ack_gap", "pages_exceeded", "capacity_limit", "scope_changed",
+    "download_failed", "url_not_allowed", "download_too_large", "download_empty",
+    "self_profile_unavailable", "station_staffs_unavailable",
+    "reaction_request_failed", "self_profile", "rollup_source_changed"})
 # Where a failed run stopped: run_check stage names and with_relogin steps, in plain words.
 STAGES = {
     "fetch": "MCSからの取得", "unread": "未読投稿の取得", "self_probe": "自分の投稿の確認",
@@ -145,13 +164,37 @@ STAGES = {
 }
 
 
-def classify(error) -> str:
-    """The fixed category of one producer error (a string or a {"kind": ...} row)."""
+def _text(error) -> str | None:
+    """One producer error without its producer prefix; None when it is not text."""
     if isinstance(error, dict):
         error = error.get("kind")
     if not isinstance(error, str):
+        return None
+    return _CONTEXT.sub("", error[:512], count=1)
+
+
+def attention(error) -> str | None:
+    """The fixed ATTENTION_CODES entry of one producer error, or None.
+
+    reconcile's window_stalled is not one: after HISTORY_STALL_LIMIT re-walks
+    reconcile skips past the window and keeps rotating by itself (job_ops),
+    unlike an initial import that stops until someone resumes it."""
+    text = _text(error)
+    match = _CODE.match(text) if text is not None else None
+    code = match.group() if match else ""
+    if code.startswith("coverage_stalled_"):
+        return "coverage_stalled"
+    raw = error.get("kind") if isinstance(error, dict) else error
+    if code == "window_stalled" and _RECONCILE.match(raw):
+        return None
+    return code if code in ATTENTION_CODES else None
+
+
+def classify(error) -> str:
+    """The fixed category of one producer error (a string or a {"kind": ...} row)."""
+    text = _text(error)
+    if text is None:
         return "other"
-    text = _CONTEXT.sub("", error[:512], count=1)
     status = _HTTP_STATUS.match(text)
     if status:
         code = int(status.group(1) or status.group(2))
@@ -162,6 +205,22 @@ def classify(error) -> str:
     if code.startswith("coverage_stalled_"):
         return "incomplete"
     return _CODES.get(code, "other")
+
+
+def login_codes(errors) -> frozenset | None:
+    """The fixed codes of the bounded producer errors in the authentication category.
+
+    session_expired and account_mismatch share that category, but only the
+    first needs a sign-in. None when ``errors`` is not a list or longer than the bounded
+    scan, whose unread tail could hold any code; never the text."""
+    if not isinstance(errors, list) or len(errors) > MAX_ERRORS:
+        return None
+    codes = set()
+    for error in errors[:MAX_ERRORS]:
+        if classify(error) == "login":
+            match = _CODE.match(_text(error) or "")
+            codes.add(match.group() if match else "")
+    return frozenset(codes)
 
 
 def mark_stage(error: BaseException, stage: str) -> None:
@@ -214,13 +273,17 @@ def error_counts(errors) -> dict:
         return {"state": "unknown", "total": None, "scanned": 0, "reasons": None}
     counts = dict.fromkeys(ERROR_LABELS, 0)
     categories = dict.fromkeys(CATEGORIES, 0)
+    attentions = dict.fromkeys(ATTENTION_CODES, 0)
     for error in errors[:MAX_ERRORS]:
         category = classify(error)
         categories[category] += 1
         counts[CATEGORIES[category][1]] += 1
+        code = attention(error)
+        if code is not None:
+            attentions[code] += 1
     return {"state": "known" if len(errors) <= MAX_ERRORS else "partial",
             "total": len(errors), "scanned": min(len(errors), MAX_ERRORS), "reasons": counts,
-            "categories": categories}
+            "categories": categories, "attention": attentions}
 
 
 def unknown_incomplete() -> dict:
@@ -277,7 +340,8 @@ def _reasons(value, labels, total) -> dict | None:
 def validated(value, observed_at=None, *, fine=False) -> dict | None:
     """Whitelist persisted counts before doctor or monitoring can display them.
 
-    fine=False keeps the legacy 9-reason shape that the support diagnostics DTO carries.
+    fine=False keeps the legacy 9-reason shape that the support diagnostics DTO carries;
+    both keep the fixed attention codes, which name no patient.
     """
     if not isinstance(value, dict):
         return None
@@ -313,6 +377,14 @@ def validated(value, observed_at=None, *, fine=False) -> dict | None:
                 return None
             if fine:
                 clean_errors["categories"] = categories
+        if "attention" in errors:       # absent in health written before attention codes
+            stored = errors["attention"]
+            if not isinstance(stored, dict) or not all(_count(stored.get(key)) for key in ATTENTION_CODES):
+                return None
+            attentions = {key: stored[key] for key in ATTENTION_CODES}
+            if sum(attentions.values()) > reasons[CATEGORIES["incomplete"][1]]:
+                return None
+            clean_errors["attention"] = attentions
     else:
         return None
     if incomplete.get("state") == "unknown":

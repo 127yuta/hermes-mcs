@@ -77,7 +77,7 @@ def test_native_identity_and_scope_fail_closed(tmp_path):
         result = _call(handler, command, context)
         assert result == {"ok": False, "error": expected}
     assert _call(handler, command, _context()) == {
-        "ok": False, "error": "operation_failed"}
+        "ok": False, "error": "snapshot_not_ready"}
     incomplete = _handler(tmp_path, complete=False)
     assert _call(incomplete, command, _context()) == {
         "ok": False, "error": "plugin_config_incomplete"}

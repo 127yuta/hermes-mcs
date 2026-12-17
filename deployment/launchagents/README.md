@@ -125,6 +125,7 @@ install.sh が作る venv インタプリタを使う）
 | `__MODEL__` | install.sh | モデル gguf（例 `~/.hermes/models/Qwen3.5-9B-Q4_K_M.gguf`。分割GGUFは先頭ファイル） |
 | `__MODEL_NAME__` | install.sh | OpenAI互換APIで公開するモデル别名。量子化を含む承認指纹と一致させる |
 | `__MODEL_EXTRA_ARGS__` | install.sh | モデル種別ごとの追加引数。Qwen4ではengramのSSD読出し・内蔵MTP・非thinking向け設定 |
+| `__SPEC_TYPE_ARGS__` | install.sh | Qwen4以外は `--spec-type ngram-simple`。Qwen4は `__MODEL_EXTRA_ARGS__` の draft-mtp を使うため行ごと削除 |
 | `__HERMES_HOME__` | install.sh | runtime home（Hermesは`~/.hermes`、standaloneは`~/.mcs`） |
 
 > パスを変更した場合は、plist の ProgramArguments と cron wrapper の両方を更新する。
@@ -211,6 +212,21 @@ kickstart 対象のラベルは機で異なるため、スクリプトが loaded
 skip してログに記録し exit 0 — 日次 cron の失敗にはしない。
 `launchctl kickstart -k` が失敗した場合はその終了コードで非 0 終了し、
 失敗行を出力する。
+
+kickstart は読み込み済みの古い定義のまま再起動する。install.sh が稼働中の
+`ai.mcs.llamaserver` を止めずに plist を更新した場合は `data/.llama-reload-pending`
+（本人所有・単一リンク・他者書込み不可のものだけを信用する）が残る。この記録がある
+ときは、idle を確認した後に kickstart の代わりに bootout と bootstrap で新しい定義を
+読み込み、成功したら記録を消す。bootstrap は bootout したジョブが launchd から外れるのを
+最大300秒待ってから行う。送った bootout は取り消せないため、300秒たっても外れなければ記録を残して
+非 0 終了する。このとき launchd が後から取り外しを終えると、AI サーバーは古い定義で動き続けるのではなく
+停止したままになり、次回の実行（または install.sh の再実行）で読み込まれるまで応答しない。
+bootstrap に失敗した場合も記録を残して非 0 終了する。次回の実行でジョブが読み込まれて
+いなければ、記録があるときに plist から bootstrap し直す。ただし `ai.hermes.llamacpp.plist` がある環境では行わない。
+新しい plist の `--alias` が稼働中の `/v1/models` の id と一致しないとき（モデルが変わるとき、
+または確認できないとき）は読み込み直さず、記録を残して従来どおり kickstart する。設定の
+`local_llm.model` を稼働モデルにそろえるのは install.sh だけなので、モデルの変更は
+install.sh の再実行で反映する。
 
 ## ollama（embedding）
 

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sqlite3
 from typing import Any
 
 from . import projects
@@ -35,8 +37,15 @@ def parse(raw_args: str):
     return requests.parse_command(raw_args.encode("utf-8"))
 
 
+def _snapshot_missing(settings: dict[str, Any]) -> bool:
+    snapshot = settings.get("snapshot")
+    return not isinstance(snapshot, str) or not snapshot or not os.path.lexists(snapshot)
+
+
 def _view_read(settings: dict[str, Any], data: dict, project_id: int,
                kind: str) -> str:
+    if _snapshot_missing(settings):
+        return deny("snapshot_not_ready")
     _, mcs_view = modules()
     kwargs = {key: data[key] for key in (
         "limit", "cursor", "query", "message_id", "request_id", "status",
@@ -84,6 +93,8 @@ def _notification_receipt(data: dict, settings: dict[str, Any],
     payload_hash = data.get("payload_hash")
     if payload_hash is not None and id_text(payload_hash) is None:
         return deny("bad_receipt_identity")
+    if _snapshot_missing(settings):
+        return deny("snapshot_not_ready")
     _, mcs_view = modules()
     context = {"actor": actor(identity),
                "channel_id": identity["chat_id"],
@@ -120,6 +131,15 @@ def dispatch(data: dict, settings: dict[str, Any],
     except ValueError as error:
         code = str(error)
         reply = deny(code if _DENIAL_CODE.fullmatch(code) else "operation_failed")
+    except (sqlite3.OperationalError, FileNotFoundError):
+        if not _snapshot_missing(settings):
+            raise
+        reply = deny("snapshot_not_ready")
+    if (reply == deny("project_not_allowed")
+            and settings.get("project_ids_auto") is True
+            and not settings.get("project_ids")
+            and _snapshot_missing(settings)):
+        reply = deny("snapshot_not_ready")
     return _audited(reply, data, settings, identity)
 
 

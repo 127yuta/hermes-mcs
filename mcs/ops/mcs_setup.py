@@ -133,6 +133,9 @@ def check_environment(cfg: dict) -> tuple[list[str], list[str]]:
 
 
 def cmd_init(args) -> int:
+    # Only the user's own init (its prompts or an explicit --yes) may choose
+    # the every-collected-patient plugin scope; internal setups never do.
+    args.auto_project_scope = True
     args._config_saved = False
     args._config_publication_started = False
     args._init_side_effects_started = False
@@ -418,6 +421,8 @@ def cmd_init(args) -> int:
         print("設定を保存し、動作条件を確認しました。")
         if setup_wizard.workspace_only(cfg):
             print("新着はケアボードで確認します。外部通知の追加は mcs setup、任意のAPIキーは mcs setup api-keys です。")
+        else:
+            _print_notification_start_guidance(cfg, HOME)
         if account_setup.direct_setup(cfg) and not account_setup.setup_warning(cfg, HOME):
             print("テナント管理者は登録済みです。固定URLの確認は mcs setup remote --url です。")
         elif account_setup.direct_setup(cfg):
@@ -441,6 +446,22 @@ def cmd_init(args) -> int:
     return result
 
 
+def _print_notification_start_guidance(cfg: dict, home: str) -> None:
+    """Explain the first-collection quiet history only while no collection has succeeded.
+
+    install.sh writes config.json before setup, so a missing config cannot mark a
+    new install; a rerun on a host that already collects must not suggest that
+    notifications wait for a new first collection."""
+    from browser_setup import collection_never_succeeded
+    from stamp_contract import operator_set
+    if collection_never_succeeded(home):
+        print("初回収集では導入前の既存投稿を履歴として静かに記録し、大量通知は送りません。初回収集完了後の新着から通知されます。")
+    ntf = cfg.get("notify")
+    if isinstance(ntf, dict) and ntf.get("interactive") in ("slack", "discord", "lineworks") \
+            and not operator_set(cfg.get("stamps")):
+        print("通知カードやケアボードからMCSへスタンプを送る場合は、共有アカウント確認後に stamps.operators を設定してください（docs/guides/INSTALLATION.md）。")
+
+
 def _offer_browser_sign_in() -> None:
     """After a completed init, offer the sign-in step that collection still needs."""
     if sys.platform != "darwin" or not sys.stdin.isatty():
@@ -460,7 +481,8 @@ def _offer_browser_sign_in() -> None:
 def cmd_browser(_args) -> int:
     """Open the dedicated Chrome and confirm the user's own MCS sign-in."""
     import browser_setup
-    return browser_setup.run()
+    return browser_setup.run(start_initial_check=lambda home: browser_setup.trigger_initial_check(
+        home, service_management.scripts_dir(paths=_service_paths())))
 
 
 def cmd_accounts(args) -> int:

@@ -18,6 +18,12 @@ UNREAD_SCREEN_CAP = 80
 # response without ever truncating a legitimate one
 KARTE_SUMMARY_MAX_CHARS = 600
 
+# one budget for every walk of GET /projects (unread check and discovery):
+# a smaller discovery cap would fail forever on a facility the unread
+# check still enumerates
+PROJECTS_PER_PAGE = 100
+PROJECTS_MAX_PAGES = 50
+
 
 def _thread_has_next(r) -> bool:
     """Thread page continuation: no ``paginate`` means the last page; a non-object one is a schema error."""
@@ -209,8 +215,8 @@ class MCSReadMixin:
                 "name": text_field(user.get("name"), "memo_summary: user name")},
         }
 
-    def list_unread(self, per_page: int = 100,
-                    max_pages: int = 50) -> UnreadSnapshot:
+    def list_unread(self, per_page: int = PROJECTS_PER_PAGE,
+                    max_pages: int = PROJECTS_MAX_PAGES) -> UnreadSnapshot:
         """Unread projects enumerated via /projects?include_meta=1 filtered
         by the per-project is_unread flag — the dedicated /projects/unread
         route went 403 server-side (every sibling stayed 200) and the web
@@ -258,7 +264,7 @@ class MCSReadMixin:
             if not page_has_next(pag, "unread"):
                 break
         else:
-            raise MCSError("pages_exceeded", "unread list > 50 pages",
+            raise MCSError("pages_exceeded", f"unread list > {max_pages} pages",
                            retryable=True)
         return UnreadSnapshot(timestamp=ts, patients=_recent_projects(patients),
                               listed_patients=_recent_projects(listed_patients))
@@ -414,10 +420,13 @@ class MCSReadMixin:
         return ReplyBatch([merged[i] for i in unread_ids if i in merged],
                           missing)
 
-    def list_projects(self, per_page: int = 50,
-                      max_pages: int = 20) -> list[UnreadPatient]:
+    def list_projects(self, per_page: int = PROJECTS_PER_PAGE,
+                      max_pages: int = PROJECTS_MAX_PAGES) -> list[UnreadPatient]:
         """All projects, ordered by last_message recency (verified newest-first).
-        Returns UnreadPatient with last_activity (epoch) attached."""
+        Returns UnreadPatient with last_activity (epoch) attached. Pages
+        the same GET /projects as list_unread with the same budget, so a
+        facility the unread check can enumerate is never too large for
+        discovery."""
         out: list[UnreadPatient] = []
         for page in range(1, max_pages + 1):
             r = self._get("/projects", {

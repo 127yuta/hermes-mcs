@@ -294,3 +294,24 @@ def test_reinstall_plan_treats_an_empty_model_name_as_auto_like_install_sh(capac
     monkeypatch.setattr(update_planning, "recorded_install_args", lambda: [])
     result = capacity.updater.plan("v1.0.1")
     assert "reinstall_model_budget_unverified" not in result["blockers"]
+
+
+@pytest.mark.parametrize(("mem_gib", "expected"), [
+    (16, "qwen3.5-9b"),
+    (24, "qwen3.5-9b"),
+    (31, "qwen3.5-9b"),
+    (32, "qwen4-35b-a3b-iq4xs"),
+])
+def test_reinstall_budget_predicts_the_installers_memory_ladder(tmp_path, monkeypatch, mem_gib, expected):
+    # Mirrors install.sh select_model_profile: Qwen4 starts at 32 GB, 24 GB keeps Qwen3.5-9B.
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    profiles = update_preflight._install_model_profiles(install_sh)
+    monkeypatch.delenv("MCS_LOCAL_MODEL", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(update_preflight, "HOME", str(tmp_path))
+    (tmp_path / "models").mkdir()
+    answers = {"hw.memsize": str(mem_gib * 1024 ** 3), "machdep.cpu.brand_string": "Apple M4"}
+    monkeypatch.setattr(update_preflight.subprocess, "check_output",
+                        lambda argv, **kwargs: answers[argv[-1]] + "\n")
+    cfg = {"runtime_mode": "standalone"}
+    assert update_preflight._selected_model_profile(cfg, profiles) == expected
