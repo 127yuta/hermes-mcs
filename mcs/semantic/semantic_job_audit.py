@@ -350,6 +350,7 @@ def _repair(run, t):
     if empty_repair:
         t.empty_repair_id = repair_id
     repair_answers = []
+    repair_parts = []
 
     def summary_repair_llm(prompt):
         previous_requests = set(semantic_transport.inference_requests())
@@ -366,7 +367,8 @@ def _repair(run, t):
                 summary_repair_llm, run.bundle, mid, t.facts, run.verdicts.get(mid, {}),
                 feedback=[f.get("code", "") + " " +
                           f.get("statement", f.get("claim", ""))
-                          for f in t.code_f + t.jev_f])
+                          for f in t.code_f + t.jev_f],
+                parts_out=repair_parts)
     except runtime.RuntimeGuardError as error:
         if not runtime.llm_request_was_dispatched(error):
             # A proven pre-dispatch stop did not spend the one
@@ -390,7 +392,8 @@ def _repair(run, t):
         raise
     if summary2 is not None and summary2.get("_input_oversize") is not True:
         if not empty_repair and repair_producer.get('providers') in [[name] for name in provider_registry.CLOUD_PROVIDERS]:
-            repair_producer = _cloud_repair_producer(run, t, summary2, repair_producer, repair_id, repair_answers)
+            repair_producer = _cloud_repair_producer(
+                run, t, summary2, repair_producer, repair_id, repair_answers, repair_parts)
         t.summary = summary2
         t.producer = repair_producer
         if empty_repair and isinstance(t.summary.get('claims'), list) and t.summary['claims']:
@@ -411,8 +414,11 @@ def _repair(run, t):
     return False
 
 
-def _cloud_repair_producer(run, t, summary2, repair_producer, repair_id, repair_answers):
+def _cloud_repair_producer(run, t, summary2, repair_producer, repair_id, repair_answers,
+                           repair_parts=None):
     """Bind a cloud repair to its proof of evidence, or drop its provenance when unproven."""
+    import semantic_summary_chunks
+
     ledger, pid, mid, fp, policy = run.ledger, run.pid, t.mid, run.fp, run.policy
     fact_kind = KIND_FACTS_V2 if run.fact_source == 'canonical' else KIND_FACTS
     refs = {}
@@ -426,9 +432,29 @@ def _cloud_repair_producer(run, t, summary2, repair_producer, repair_id, repair_
             (kind, pid, mid, repair_id, fp, policy, kind, KIND_ASSESS)).fetchone()
         if row is not None:
             refs[key] = row['artifact_id']
-    if len(repair_answers) == 1 and len(refs) == 4:
-        repair_evidence = {'version': 1, 'project_id': pid, 'message_id': mid,
-            'fact_kind': fact_kind, **refs, 'repair_id': repair_id, 'answer': repair_answers[0]}
+    matched = []
+    parts = []
+    if repair_parts:
+        by_prompt = {}
+        for rec in repair_answers:
+            by_prompt.setdefault(rec.get('prompt_sha256'), []).append(rec)
+        for part, prompt_sha in repair_parts:
+            bucket = by_prompt.get(prompt_sha)
+            if not bucket:
+                matched = []
+                break
+            matched.append(bucket.pop(0))
+            parts.append(part)
+    elif len(repair_answers) == 1:
+        matched = [repair_answers[0]]
+        parts = [list(range(len(t.facts)))]
+    if matched and len(refs) == 4:
+        base = {'version': 1, 'project_id': pid, 'message_id': mid,
+                'fact_kind': fact_kind, **refs, 'repair_id': repair_id}
+        if len(matched) == 1 and parts == [list(range(len(t.facts)))]:
+            repair_evidence = {**base, 'answer': matched[0]}
+        else:
+            repair_evidence = {**base, 'answers': matched, 'parts': parts}
         if _summary_repair_evidence(ledger.db, run.bundle, summary2, repair_evidence,
                                     fp, policy, run.members[mid]['revision'], render_phase='pre_render'):
             run.guard('summary_repair_evidence')
@@ -437,7 +463,8 @@ def _cloud_repair_producer(run, t, summary2, repair_producer, repair_id, repair_
                     '__mcs_internal_proof_v1': repair_evidence}, ensure_ascii=False),
                 project_id=pid, message_id=mid, model=semantic_transport.llm_model(),
                 meta={VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp,
-                      'policy_fingerprint': policy, 'repair_count': 1})
+                      'policy_fingerprint': policy, 'repair_count': 1,
+                      **semantic_summary_chunks.generation_meta()})
             repair_producer['repair_evidence'] = {
                 'artifact_id': proof_id, 'hash': mcs_util.payload_hash(repair_evidence)}
         else:

@@ -5,6 +5,7 @@ summary/repair pass. llm_fn is injected; semantic_transport owns network
 requests and retry state, and semantic_extraction owns durable fact chunks."""
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 
@@ -397,7 +398,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
               deadline: float | None = None,
               return_reason: bool = False, *, error_out: dict | None = None,
               format_repair: bool | str = False, part_store=None,
-              single_part: bool = False):
+              single_part: bool = False, parts: list | None = None,
+              parts_out: list | None = None):
     """Local-LLM summary in the common Claim schema, written in bounded parts
     (semantic_summary_chunks). Jev verdicts are context for the writer, never
     forced truth (§15.3). The FULL target body and thread context go with
@@ -454,7 +456,9 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         return result(None, "deadline")
     model = semantic_transport.llm_model()
     local_per_part = chunks.facts_per_part(semantic_transport.LLM_SUMMARY_MAX_TOKENS)
-    pending = ([list(range(len(facts)))] if single_part
+    fixed_parts = single_part or parts is not None
+    pending = ([list(p) for p in parts] if parts is not None
+               else [list(range(len(facts)))] if single_part
                else chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap())))
     answers = []
     providers = []
@@ -467,12 +471,12 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             _part_label(part, len(facts)), target_text, ctx,
             _facts_brief(facts, part), verdict_text) + suffix
         if len(prompt) > PROMPT_CHAR_LIMIT:
-            if not single_part and len(part) > 1:
+            if not fixed_parts and len(part) > 1:
                 pending[0:0] = chunks.split_part(part)
                 continue
             return result(_oversize_stub(bundle, target_id))
         cap = semantic_transport.summary_output_cap(local_llm_chars=len(prompt))
-        if not single_part and len(part) > chunks.facts_per_part(cap):
+        if not fixed_parts and len(part) > chunks.facts_per_part(cap):
             # a smaller slot left less output room than the plan assumed
             pending[0:0] = chunks.split_part(part, chunks.facts_per_part(cap))
             continue
@@ -500,14 +504,14 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             # the backend refused the prompt (context window): a smaller
             # part may fit; one candidate that cannot is the terminal
             # oversize outcome, reached without burning a retry
-            if len(part) > 1:
+            if not fixed_parts and len(part) > 1:
                 pending[0:0] = chunks.split_part(part)
                 continue
             return result(_oversize_stub(bundle, target_id))
         failure_after = semantic_transport.llm_failure_state()
         failed = failure_after[0] != failure_before[0] and failure_after[1] is not None
         answered[0] = answered[0] or isinstance(response, str)
-        if (response is None and failed and len(part) > 1
+        if (not fixed_parts and response is None and failed and len(part) > 1
                 and failure_after[1] in ("length_stop", "long_ceiling")):
             detail = failure_after[2] if isinstance(failure_after[2], dict) else {}
             local = detail.get("backend") == "local" or failure_after[1] == "long_ceiling"
@@ -527,7 +531,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         if code is not None:
             return result(None, "model", code)
         if chunks.answer_at_bound(claims_in, limitations_in, part):
-            if len(part) > 1:
+            if not fixed_parts and len(part) > 1:
                 pending[0:0] = chunks.split_part(part)
                 continue
             return result(_output_overlong_stub(bundle, target_id))
@@ -537,6 +541,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         if part_store is not None:
             part_store.save(key, answer["claims"], answer["limitations"], provider)
         answers.append((part, answer["claims"], answer["limitations"]))
+        if parts_out is not None:
+            parts_out.append((list(part), hashlib.sha256(prompt.encode("utf-8")).hexdigest()))
         if pending and deadline is not None and time.monotonic() > deadline:
             return result(None, "deadline")   # the answered part is kept for the next pass
     for provider in providers:
