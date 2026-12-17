@@ -261,3 +261,26 @@ def test_health_block_without_a_log_is_unknown(tmp_path):
     block = llm_call_report.health_block(str(tmp_path), 1000.0)
     assert block["status"] == "unknown" and block["reason"] == "log_missing"
     assert block["length_rate_high"] == [] and block["slot_ctx_mismatch"] is None
+
+
+def test_health_block_excludes_legacy_import_snapshots_but_counts_rotated_archives(tmp_path):
+    import os
+    import time
+    import run_log
+    now = time.time()
+    os.chmod(tmp_path, 0o700)
+    legacy = tmp_path / "run.log"
+    imported = _shaped("extract", ts=now - 60)
+    _write_log(legacy, [imported])
+    os.chmod(legacy, 0o600)
+    assert run_log.migrate(str(tmp_path), ["run.log"])["imported"] == ["run.log"]
+    block = llm_call_report.health_block(str(tmp_path), now)
+    assert block["routes"]["extract"]["calls"] == 1
+
+    # Rotating moves mcs.log into mcs-log-backups; the rotated copy is counted once,
+    # while the retained legacy import snapshot stays excluded.
+    run_log.enable_rotation(str(tmp_path), legacy_writers_closed=True)
+    assert run_log.rotate(str(tmp_path), max_bytes=1)["rotated"] is True
+    run_log.append(str(tmp_path), _shaped("extract", ts=now - 30) + b"\n")
+    block = llm_call_report.health_block(str(tmp_path), now)
+    assert block["routes"]["extract"]["calls"] == 2

@@ -119,10 +119,17 @@ def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monke
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
     _evaluated(store, cfg, "history_import")
     with store.db:
-        # a synthetic stand-in for a generation-1 no-claims stub
-        store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.output_overlong',1) "
-                         "WHERE kind='semantic_summary' AND message_id=1")
+        # a real generation-1 oversize stub has empty claims and NEEDS_REVIEW -> state == 'held'
+        store.db.execute(
+            "UPDATE artifacts SET content=json_set(content,'$.claims',json('[]'),'$.audit_status','NEEDS_REVIEW'), "
+            "meta=json_set(meta,'$.output_overlong',1,'$.audit_status','NEEDS_REVIEW') "
+            "WHERE kind='semantic_summary' AND message_id=1")
+        store.db.execute(
+            "UPDATE artifacts SET content=json_set(content,'$.status','NEEDS_REVIEW'), "
+            "meta=json_set(meta,'$.audit_status','NEEDS_REVIEW') "
+            "WHERE kind='semantic_audit' AND message_id=1")
     monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    assert _state(store, cfg) == "held"
     generation = semantic_runtime.execution_generation(scfg)
     rows = semantic_reprocess._stub_reprocess_sql(store.db, 10, generation)
     assert [row["message_id"] for row in rows] == [1]
@@ -133,9 +140,31 @@ def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monke
         if report.get("phase") in ("waiting", "complete"):
             break
     assert any(scan.get("stub_candidates") == 1 for scan in scans)
-    assert json.loads(_job(store)["payload"])["execution_generation"] == generation
+    payload = json.loads(_job(store)["payload"])
+    assert _job(store)["state"] == "pending"
+    assert payload["execution_generation"] == generation
+    assert payload["reprocess_reasons"] == ["legacy_summary_generation"]
     # adopted under this generation: the stub shape no longer selects it
     assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
+
+
+def test_unrelated_held_needs_review_job_is_not_requeued_on_generation_bump(store, monkeypatch):
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    with store.db:
+        store.db.execute(
+            "UPDATE artifacts SET meta=json_set(meta,'$.audit_status','NEEDS_REVIEW') "
+            "WHERE kind='semantic_summary' AND message_id=1")
+        store.db.execute(
+            "UPDATE artifacts SET content=json_set(content,'$.status','NEEDS_REVIEW'), "
+            "meta=json_set(meta,'$.audit_status','NEEDS_REVIEW') "
+            "WHERE kind='semantic_audit' AND message_id=1")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    assert _state(store, cfg) == "held"
+    _settle(store, cfg)
+    assert _job(store)["state"] == "done"
+    assert "execution_generation" not in json.loads(_job(store)["payload"])
 
 
 def test_a_failed_replacement_keeps_the_earlier_generation_summary_shown(store, monkeypatch):

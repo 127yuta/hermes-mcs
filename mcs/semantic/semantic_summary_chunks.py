@@ -283,8 +283,12 @@ class PartStore:
                     or not isinstance(content.get("limitations"), list)):
                 return None
             providers = meta.get("provider_provenance", {}).get("providers")
+            requests = meta.get("inference_requests")
             return {"claims": content["claims"], "limitations": content["limitations"],
-                    "providers": providers if isinstance(providers, list) else []}
+                    "providers": providers if isinstance(providers, list) else [],
+                    "requests": ([item for item in requests if isinstance(item, str)]
+                                 if isinstance(requests, list) else []),
+                    "model": row["model"] if isinstance(row["model"], str) and row["model"] else None}
         return None
 
     def save(self, key: str, claims: list, limitations: list, provider: str | None) -> None:

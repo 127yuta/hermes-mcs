@@ -163,8 +163,12 @@ def _reprocess_unbound_done(ledger, row, state, pl):
 
 
 def _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
-    """Completed marker-less job whose current summary predates the summary meaning generation."""
-    if (state not in ('legacy_passed', 'legacy_skipped')
+    """Completed marker-less job whose current summary predates the summary meaning generation.
+
+    Passing/skipped earlier-generation summaries always qualify. A held job
+    qualifies only when its current summary is an earlier-generation oversize
+    or overlong stub, so unrelated human-review holds stay untouched."""
+    if (state not in ('legacy_passed', 'legacy_skipped', 'held')
             or old is None or old['state'] != 'done'
             or runtime.execution_marker_state(pl, None) != 'legacy'
             or scfg.get('summary_mode') == 'off'):
@@ -177,7 +181,11 @@ def _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
     summary = semantic_store.current_artifact(
         ledger.db, semantic_store.KIND_SUMMARY, row['message_id'],
         bundle['source_fingerprint'], semantic_store.policy_fingerprint(scfg))
-    return summary is not None and not semantic_summary_chunks.row_current(summary['meta'])
+    if summary is None or semantic_summary_chunks.row_current(summary['meta']):
+        return False
+    if state == 'held':
+        return bool(summary['meta'].get('output_overlong') or summary['meta'].get('input_oversize'))
+    return True
 
 
 def _job_identity_same(token, current):

@@ -456,6 +456,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     pending = chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap()))
     answers = []
     providers = []
+    restored_parts = []
     while pending:
         part = pending.pop(0)
         if answers and deadline is not None and time.monotonic() > deadline:
@@ -485,6 +486,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         if stored is not None:
             answers.append((part, stored["claims"], stored["limitations"]))
             providers.extend(stored["providers"])
+            restored_parts.append((stored.get("requests") or [], stored.get("model")))
             continue
         failure_before = semantic_transport.llm_failure_state()
         try:
@@ -533,6 +535,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             return result(None, "deadline")   # the answered part is kept for the next pass
     for provider in providers:
         semantic_transport._record_inference(provider)
+    for reqs, part_model in restored_parts:
+        semantic_transport._record_restored_inference(reqs, part_model)
     answers.sort(key=lambda item: item[0][0] if item[0] else -1)
     claims = []
     for _part, part_claims, _limits in answers:
