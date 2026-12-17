@@ -582,7 +582,7 @@ def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_
     most ``SUMMARY_QUALITY_WAIT_MAX_S`` later for a hold or an unknown, on the next workday for a
     failure."""
     return patient_context_refresh_state._digest([
-        "summary-quality-hold/1", cfg, patient_context_refresh_state._quality_assessment_code(), workday_id,
+        "summary-quality-hold/1", cfg, patient_context_refresh_state._quality_assessment_for_config(cfg), workday_id,
         snapshot["source_sig"], _scan_facts_sig(snapshot["sources"], scans), list(overview), verdict])
 
 

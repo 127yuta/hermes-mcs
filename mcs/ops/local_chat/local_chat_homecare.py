@@ -829,8 +829,9 @@ def enroll(handler, body):
         handler._error(400, "bad_request")
         return
     server = handler.server
-    db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
+    db = None
     try:
+        db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
         try:
             session, staff = homecare_sessions.redeem(
                 db, body["token"], handler.login, registry=server.homecare_registry, name=body.get("name"),
@@ -843,7 +844,8 @@ def enroll(handler, body):
         handler._error(503, "storage_unavailable")
         return
     finally:
-        db.close()
+        if db is not None:
+            db.close()
     keep = bool(getattr(handler, "verified_peer", None)) and body.get("remember") is True
     cookie = session_header(session, remember=keep)
     # Every answer that sets cookies carries no-store and the same page policy.

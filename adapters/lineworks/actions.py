@@ -505,7 +505,9 @@ class Actions:
                 chunks = text.split_body(message, limit=1000, max_chunks=None)
                 for chunk in chunks[:-1]:
                     await self._say(user, chunk)
-                await self._say(user, chunks[-1], navigation)
+                await self._say(user, chunks[-1], navigation[:10])
+                for i in range(10, len(navigation), 10):
+                    await self._say(user, "操作の続き", navigation[i:i + 10])
             else:
                 await self._say(user, message)
             if tasks:

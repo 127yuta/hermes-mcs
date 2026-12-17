@@ -435,7 +435,8 @@ def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision
                 raise runtime.RuntimeStale('summary_repair_receipt_invalid') from None
             return answer['text']
 
-        replay = semantic_llm.summarize(reply, bundle, mid, facts, assessment['verdicts'], feedback=feedback)
+        replay = semantic_llm.summarize(reply, bundle, mid, facts, assessment['verdicts'],
+                                        feedback=feedback, single_part=True)
         if not called or not isinstance(replay, dict):
             return False
         if kind == KIND_FACTS_V2:
@@ -566,7 +567,7 @@ def _empty_repair_policy_changed(meta, policy, mode):
 
 
 def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, reason_out=None,
-                            fact_kind=None, bundle=None, generation=None):
+                            fact_kind=None, bundle=None, generation=None, min_repair_id=None):
     """Recover only the latest source-bound, reserved empty repair candidate.
 
     A reservation reserves nothing once its result was committed (the
@@ -597,6 +598,8 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                             (KIND_REPAIR, pid, mid)).fetchone()
         if marker is None:
             return held('empty_repair_marker_missing', candidate_bound)
+        if min_repair_id is not None and marker['artifact_id'] <= min_repair_id:
+            return None, False
         marker_content, marker_meta = strict_json(marker['content']), strict_json(marker['meta'])
         if not isinstance(marker_content, dict) or not isinstance(marker_meta, dict):
             return held('empty_repair_marker_invalid')
@@ -960,7 +963,7 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
     ledger.artifact_add_tx(
         KIND_AUDIT,
         json.dumps(audit_content, ensure_ascii=False),
-        project_id=pid, message_id=mid, model=model or jev.JEV_MODEL,
+        project_id=pid, message_id=mid, model=model or jev.default_model(),
         meta={**audit_meta, "summary_artifact_id": summary_id})
 
 

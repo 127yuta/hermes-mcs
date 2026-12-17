@@ -102,7 +102,7 @@ def _persist_detail(ledger, project_id, target_id, source_fp, policy_fp,
     import semantic_jev as jev
     ledger.artifact_add(
         KIND_ASSESS, json.dumps(content, ensure_ascii=False),
-        project_id=project_id, message_id=target_id, model=model or jev.JEV_MODEL,
+        project_id=project_id, message_id=target_id, model=model or jev.default_model(),
         meta=meta)
 
 

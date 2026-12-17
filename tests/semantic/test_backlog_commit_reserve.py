@@ -155,7 +155,7 @@ def test_no_follow_up_model_call_starts_after_the_transport_deadline(
 
 
 def _answer_body():
-    return json.dumps({"model": jev.JEV_MODEL,
+    return json.dumps({"model": jev.default_model(),
                        "answers": {"q": {"type": "noul", "noul": 0.5}},
                        "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 

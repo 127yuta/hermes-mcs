@@ -317,7 +317,7 @@ def test_split_runtime_options_stop_before_software_without_changing_authority(t
     config.write_text(json.dumps(common))
     config.chmod(0o600)
     providers = {name: {'model': model} for name, model in cloud_policy.PROVIDERS.items()}
-    providers['jev'] = {'model': semantic_jev.JEV_MODEL, 'daily_request_budget': 0}
+    providers['jev'] = {'model': semantic_jev.default_model(), 'daily_request_budget': 0}
     hashes = {}
     for name in provider_settings.PROVIDERS:
         path = settings / (name + '.json')

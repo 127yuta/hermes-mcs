@@ -35,8 +35,8 @@ def test_corrupt_complete_assessment_never_reaches_following_stage(tmp_path, mon
         content = {'target_message_id': mid, 'verdicts': _complete(scfg)}
         meta = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': policy,
                 'schema': drain.SCHEMA_VERSION, 'technical_status': 'complete',
-                'model': jev.JEV_MODEL, 'registry': jev.REGISTRY_VERSION}
-        model = jev.JEV_MODEL
+                'model': jev.default_model(), 'registry': jev.REGISTRY_VERSION}
+        model = jev.default_model()
         if fault == 'missing':
             del content['verdicts']['E01']
         elif fault == 'target':
@@ -178,7 +178,7 @@ def test_newer_damaged_primary_never_falls_back_to_older_valid(runtime, damage):
     elif damage == 'missing_binding':
         del meta['policy_fingerprint']
     aid = db.artifact_add(drain.KIND_ASSESS, json.dumps(content), project_id=1, message_id=1,
-                          model=jev.JEV_MODEL, meta=meta)
+                          model=jev.default_model(), meta=meta)
     if damage == 'missing_binding':
         # A row without a policy binding is unbindable, not corrupt: it hides
         # the older valid row, so the target is evaluated again.
@@ -258,7 +258,7 @@ def test_job_does_not_reuse_older_valid_row_after_invalidation(tmp_path, monkeyp
                              time.monotonic() + 60, diagnostics=drain._job_diagnostics())
         old, _ = drain._primary_assessment_history(db.db, 1, 1, fp, policy)
         db.artifact_add(drain.KIND_ASSESS, json.dumps(old['content']), project_id=1, message_id=1,
-                        model=jev.JEV_MODEL, meta={**old['meta'], 'invalidated': True})
+                        model=jev.default_model(), meta={**old['meta'], 'invalidated': True})
         client = _FakeJev()
         result = drain.run_due(db, cfg, {'errors': []}, time.monotonic() + 300,
                                jev_client=client, llm_fn=lambda _: pytest.fail('must not call LLM'))
@@ -277,10 +277,10 @@ def test_partial_answers_require_registry_and_model_evidence(runtime, missing):
     content = {'target_message_id': 1, 'verdicts': {'P01': {'noul': 0.9, 'verdict': 'MATCH'}}}
     meta = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': policy,
             'schema': drain.SCHEMA_VERSION, 'technical_status': 'retry_wait',
-            'model': jev.JEV_MODEL, 'registry': jev.REGISTRY_VERSION}
-    assert drain._valid_primary_assessment(content, meta, jev.JEV_MODEL, 1, fp, policy, cfg)
+            'model': jev.default_model(), 'registry': jev.REGISTRY_VERSION}
+    assert drain._valid_primary_assessment(content, meta, jev.default_model(), 1, fp, policy, cfg)
     del meta[missing]
-    assert not drain._valid_primary_assessment(content, meta, jev.JEV_MODEL, 1, fp, policy, cfg)
+    assert not drain._valid_primary_assessment(content, meta, jev.default_model(), 1, fp, policy, cfg)
 
 
 @pytest.mark.parametrize('damage', ['registry_missing', 'registry_wrong', 'meta_model_missing',
@@ -298,8 +298,8 @@ def test_prior_partial_provenance_is_required_after_later_completion(runtime, da
     content = {'target_message_id': 1, 'verdicts': {'P01': {'noul': 0.9, 'verdict': 'MATCH'}}}
     meta = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': policy,
             'schema': drain.SCHEMA_VERSION, 'technical_status': 'retry_wait',
-            'model': jev.JEV_MODEL, 'registry': jev.REGISTRY_VERSION}
-    model = jev.JEV_MODEL
+            'model': jev.default_model(), 'registry': jev.REGISTRY_VERSION}
+    model = jev.default_model()
     if damage == 'registry_missing':
         del meta['registry']
     elif damage == 'registry_wrong':

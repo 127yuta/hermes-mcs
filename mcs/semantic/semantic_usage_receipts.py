@@ -95,8 +95,8 @@ def _quality_request(identity, body, *, purpose="summary"):
     if purpose == "source":
         import semantic_jev
         from semantic_audit import patient_source_question_keys
-        # Question keys are planned under the code default's name; the assessment
-        # policy binds the resolved model, so any model the resolver selects may send.
+        # Question keys are planned under the frozen semantic_jev.JEV_MODEL label; the
+        # assessment policy binds the resolved model, so any model the resolver selects may send.
         import semantic_local_jev
         model = body.get("model") if isinstance(body, dict) else None
         if not isinstance(body, dict) or not (

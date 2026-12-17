@@ -235,7 +235,7 @@ def validated_state_and_view(cfg: dict, changes: dict, meta) -> tuple[dict, dict
         raise ValueError("settings_invalid")
     view = provider_settings.execution_view(
         common, providers, selected_provider=selected_after,
-        model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        model_owners=owners, jev_model=semantic_jev.default_model())
     return {"mode": "split", "common": common, "providers": providers}, view
 
 def apply_tx(db, req: dict, filesystem_changes) -> tuple[str | None, dict]:

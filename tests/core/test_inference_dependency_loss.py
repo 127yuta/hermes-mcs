@@ -1102,7 +1102,7 @@ def test_source_quality_proof_binds_actual_questions_and_receipts(store, jev_mod
     chosen = {} if jev_model is None else {'model': jev_model}
     policy, errors = semantic_policy.semantic_config({'semantic': {'mode':'assist', 'project_ids':[1], **chosen}},
                                                      key_present=True)
-    assert not errors and policy['model'] == (jev_model or semantic_jev.JEV_MODEL)
+    assert not errors and policy['model'] == (jev_model or semantic_jev.default_model())
     assessment = {'code': patient_context_quality_identity.patient_quality_assessment_code(),
                   'policy': semantic_policy.policy_fingerprint(policy)}
     descriptor = {'v':1, 'assessment':assessment, 'policy': {key: policy.get(key) for key in
@@ -1207,7 +1207,7 @@ def test_cloud_candidate_capture_requires_genuine_source_qa_evidence(store, kind
     assert identity['source_input_key'] == fixture['ref']['repair_input_key']
     usage_ids, answer_ids = [], []
     for page in pages:
-        body = {'model':semantic_jev.JEV_MODEL, 'state':page['state'], 'questions':page['questions']}
+        body = {'model':semantic_jev.default_model(), 'state':page['state'], 'questions':page['questions']}
         reserve = semantic_runtime.patient_summary_usage_reserver(store, project_id=1, guard=lambda _stage: None,
             daily_request_budget=3000, identity=identity, purpose='source')
         reservation = reserve(body, 2)

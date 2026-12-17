@@ -105,7 +105,7 @@ def test_provider_preflight_accepts_valid_split_with_system_python(tmp_path):
     put(config, common)
     hashes = {}
     providers = {name: {'model': model} for name, model in cloud_policy.PROVIDERS.items()}
-    providers['jev'] = {'model': semantic_jev.JEV_MODEL, 'daily_request_budget': 0}
+    providers['jev'] = {'model': semantic_jev.default_model(), 'daily_request_budget': 0}
     for name in provider_settings.PROVIDERS:
         path = settings / (name + '.json')
         put(path, providers[name])
@@ -377,7 +377,7 @@ def test_fresh_bootstrap_publishes_checked_split_before_services(tmp_path, monke
     try:
         assert install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd) == 0
         owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-        state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
         assert state['layout'] == 'single' and state['common']['runtime_mode'] == 'standalone'
         doc = json.loads(config.read_bytes())
         assert doc['cloud_llm'] == {'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 360}
@@ -826,7 +826,7 @@ def test_fresh_completion_io_failure_reports_unknown_and_never_rebootstraps(tmp_
         with pytest.raises(ValueError, match='fresh_bootstrap_unverified'):
             install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
         assert phase['injected']
-        state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
         assert state['mode'] == 'split'
         fresh = data / install_options._FRESH_MARKER
         complete = data / install_options._FRESH_COMPLETE
@@ -834,7 +834,7 @@ def test_fresh_completion_io_failure_reports_unknown_and_never_rebootstraps(tmp_
         assert complete.exists() is (fault not in ('link', 'fsync_complete'))
         with pytest.raises(ValueError, match='fresh_bootstrap_unverified'):
             install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
-        assert provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)['snapshot'] == state['snapshot']
+        assert provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())['snapshot'] == state['snapshot']
         if fresh.exists():
             if complete.exists():
                 with pytest.raises(ValueError, match='fresh_pending'):
@@ -843,7 +843,7 @@ def test_fresh_completion_io_failure_reports_unknown_and_never_rebootstraps(tmp_
         elif complete.exists():
             install_options.fresh_complete(root, fd)
             assert not complete.exists()
-            after = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+            after = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
             assert after['mode'] == 'split'
             for key in ('files', 'authority', 'pending', 'provider_settings'):
                 assert after['snapshot'][key] == state['snapshot'][key]

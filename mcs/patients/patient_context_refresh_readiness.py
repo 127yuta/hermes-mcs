@@ -876,8 +876,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     if quality_required and meta.get("quality_audit_key"):
         # Planning may conservatively recheck an unchanged PASS after config edits;
         # execution still validates policy and reuses receipts before any request.
-        quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._digest(
-            [cfg, patient_context_refresh_state._quality_assessment_code_for_config(cfg)])
+        quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._quality_schedule_key(cfg)
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or reuse_route is None or not route_consistent

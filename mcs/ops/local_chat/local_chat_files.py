@@ -81,8 +81,9 @@ def upload(handler, query):
         else:
             handler._error(400, "bad_request")
         return
-    db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
+    db = None
     try:
+        db = homecare_store.connect(server.homecare, server.homecare_registry.modules)
         try:
             written = homecare_files.add(db, values, content, actor=handler.user["staff_id"])
         except homecare_store.Conflict as exc:
@@ -95,5 +96,6 @@ def upload(handler, query):
         handler._error(503, "storage_unavailable")
         return
     finally:
-        db.close()
+        if db is not None:
+            db.close()
     handler._json(200, {"ok": True, "record": written})

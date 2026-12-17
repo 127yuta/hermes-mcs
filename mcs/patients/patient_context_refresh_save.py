@@ -768,9 +768,12 @@ def _promote_rescan_tx(u, checkpoint, adoption_writes):
         ledger, pid, hidden_content, u.meta, source["message_id"], u.rescan_signal_key)
     ledger.db.execute(
         "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
-        "WHERE kind=? AND project_id=? AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
+        "WHERE kind=? AND project_id=? AND json_valid(meta) "
+        "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
+        "AND json_extract(meta,'$.source_key') IS ? "
         "AND json_extract(meta,'$.invalidated') IS NOT 1",
-        (patient_context_refresh_state.CHUNK_RESCAN, pid, u.rescan_signal_key))
+        (patient_context_refresh_state.CHUNK_RESCAN, pid, u.rescan_signal_key,
+         context_plan.source_key(source)))
     if adoption_writes is not None:
         adoption_writes[0] += ledger.db.total_changes - writes_before
     u.promoted_chunk_ids = replacement_ids

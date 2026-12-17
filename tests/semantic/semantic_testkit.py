@@ -104,7 +104,7 @@ class _FakeJev:
                                              for o in opts}}
             else:
                 out[qid] = {"type": "noul", "noul": self.noul}
-        return {"answers": out, "model": jev.JEV_MODEL}
+        return {"answers": out, "model": jev.default_model()}
 
 
 def _llm(prompt):
@@ -263,7 +263,7 @@ class _PassJev(_FakeJev):
                         "confidence": 0.95,
                         "probabilities": {o: 1.0 / len(opts)
                                          for o in opts}}
-        return {"answers": out, "model": jev.JEV_MODEL}
+        return {"answers": out, "model": jev.default_model()}
 
 
 class _AuditFailJev(_FakeJev):
@@ -276,7 +276,7 @@ class _AuditFailJev(_FakeJev):
                 k: {"type": "choice", "choice": "not_supported",
                     "confidence": 0.9,
                     "probabilities": {"not_supported": 1.0}}
-                for k in questions}, "model": jev.JEV_MODEL}
+                for k in questions}, "model": jev.default_model()}
         return super().evaluate(state, questions, deadline)
 
 

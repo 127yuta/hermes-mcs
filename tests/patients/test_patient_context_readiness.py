@@ -464,11 +464,11 @@ def test_classification_skip_preserves_previous_partial_verdict(runtime):
     verdict = {'noul': 0.1, 'verdict': semantic_drain.jev.verdict_for(
         0.1, policy['match_threshold'], policy['nomatch_threshold'])}
     led.artifact_add('semantic_assess', json.dumps({'target_message_id': 1, 'verdicts': {name: verdict}}),
-        project_id=1, message_id=1, model=semantic_drain.jev.JEV_MODEL,
+        project_id=1, message_id=1, model=semantic_drain.jev.default_model(),
         meta={VERSION_KEY: CURRENT_VERSION, 'fingerprint': bundle['source_fingerprint'],
               'policy_fingerprint': semantic_policy.policy_fingerprint(policy),
               'schema': semantic_drain.SCHEMA_VERSION, 'technical_status': 'retry_wait',
-              'model': semantic_drain.jev.JEV_MODEL, 'registry': semantic_drain.jev.REGISTRY_VERSION})
+              'model': semantic_drain.jev.default_model(), 'registry': semantic_drain.jev.REGISTRY_VERSION})
     led.semantic_seed(1, [1], {'source': 'synthetic-history'})
     out = _run_classification(led, cfg, {'errors': []}, time.monotonic() + 300,
                                  jev_client=None, llm_fn=_llm)
@@ -518,11 +518,11 @@ def test_complete_assessment_cannot_discard_prior_partial(runtime, old_value, ex
     verdict = {'noul': old_value, 'verdict': semantic_drain.jev.verdict_for(
         old_value, policy['match_threshold'], policy['nomatch_threshold'])}
     led.artifact_add('semantic_assess', json.dumps({'target_message_id': 1, 'verdicts': {name: verdict}}),
-        project_id=1, message_id=1, model=semantic_drain.jev.JEV_MODEL,
+        project_id=1, message_id=1, model=semantic_drain.jev.default_model(),
         meta={VERSION_KEY: CURRENT_VERSION, 'fingerprint': bundle['source_fingerprint'],
               'policy_fingerprint': semantic_policy.policy_fingerprint(policy),
               'schema': semantic_drain.SCHEMA_VERSION, 'technical_status': 'retry_wait',
-              'model': semantic_drain.jev.JEV_MODEL, 'registry': semantic_drain.jev.REGISTRY_VERSION})
+              'model': semantic_drain.jev.default_model(), 'registry': semantic_drain.jev.REGISTRY_VERSION})
     led.semantic_seed(1, [1], {'source': 'synthetic-history'})
     out = _run_classification(led, cfg, {'errors': []}, time.monotonic() + 300,
                                  jev_client=_FakeJev(), llm_fn=_llm)

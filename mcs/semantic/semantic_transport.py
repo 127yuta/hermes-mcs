@@ -318,7 +318,7 @@ def cloud_lane_admission(cfg, *, lane, project_id=None) -> CloudLaneAdmission:
              and not local_judge(semantic)
              and settings["mode"] == "on" and "semantic_backlog" in settings["routes"]
              and cloud_send_capabilities(cfg, settings=settings)["worker"]
-             and bool(cloud_policy.selected_key()))
+             and bool(cloud_policy.selected_key(cfg=cfg)))
     if project_id is not None:
         open_ = open_ and (
             (settings["project_ids"] is None or project_id in settings["project_ids"])

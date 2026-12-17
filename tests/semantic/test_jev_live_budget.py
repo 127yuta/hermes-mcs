@@ -24,7 +24,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _answer(body, timeout):
-    return 200, {}, json.dumps({"model": jev.JEV_MODEL,
+    return 200, {}, json.dumps({"model": jev.default_model(),
         "answers": {key: {"type": "noul", "noul": .9} for key in body["questions"]},
         "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
 
@@ -136,9 +136,9 @@ def test_models_get_consumes_same_shared_reservation(home, monkeypatch):
     with jev.live_client("synthetic", operation="wire_smoke", root=str(home)) as client:
         def request(*a, reservation_day=None, **k):
             assert reservation_day is not None
-            return 200, {}, json.dumps({"data": [{"id": jev.JEV_MODEL}]}).encode()
+            return 200, {}, json.dumps({"data": [{"id": jev.default_model()}]}).encode()
         monkeypatch.setattr(client._client, "request", request)
-        assert client.models() == [jev.JEV_MODEL]
+        assert client.models() == [jev.default_model()]
     assert _used(home) == 1
 
 
@@ -150,7 +150,7 @@ def test_scheduled_and_manual_reservations_do_not_double_count(home):
                    inference_version.VERSION_KEY: inference_version.CURRENT_VERSION})
         token = runtime.JobToken.from_row(db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
         assert runtime.job_matches(db, token)
-        runtime.usage_reserver(db, token, kind="semantic_usage", model=jev.JEV_MODEL,
+        runtime.usage_reserver(db, token, kind="semantic_usage", model=jev.default_model(),
                               project_id=1, message_id=1, config_path=home / "config.json")({}, 1)
         assert jev_usage_today(db) == 1
     with jev.live_client("synthetic", operation="semantic_detect", root=str(home), post_fn=_answer) as client:
@@ -258,9 +258,9 @@ def test_live_scope_has_no_writer_or_run_lock_during_http(home, monkeypatch):
         def get(*args, reservation_day=None, **kwargs):
             assert reservation_day is not None
             transport_unlocked()
-            return 200, {}, json.dumps({"data": [{"id": jev.JEV_MODEL}]}).encode()
+            return 200, {}, json.dumps({"data": [{"id": jev.default_model()}]}).encode()
         monkeypatch.setattr(client._client, "request", get)
-        assert client.models() == [jev.JEV_MODEL]
+        assert client.models() == [jev.default_model()]
     assert len(opened) == 2 and _used(home) == 2
 
 
@@ -529,10 +529,10 @@ def test_manual_jev_split_budget_lowered_during_reservation_blocks_post(home, mo
         reserve = original(*args, **kwargs)
         def lowered(body, timeout):
             reservation = reserve(body, timeout)
-            state = provider_settings.read(home, model_owners=owners, jev_model=jev.JEV_MODEL)
+            state = provider_settings.read(home, model_owners=owners, jev_model=jev.default_model())
             state['providers']['jev']['daily_request_budget'] = 0
             provider_settings.commit(home, state['snapshot'], state['common'], state['providers'],
-                                     selected_provider='anthropic', model_owners=owners, jev_model=jev.JEV_MODEL)
+                                     selected_provider='anthropic', model_owners=owners, jev_model=jev.default_model())
             return reservation
         return lowered
     monkeypatch.setattr(runtime, 'manual_usage_reserver', factory)

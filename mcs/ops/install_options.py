@@ -105,7 +105,7 @@ def _provider_preflight(config_path, legacy_path):
         import semantic_jev
 
         owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-        checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+        checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
         if checked['mode'] != 'split':
             raise ValueError('provider_settings_unverified')
         return checked.get('layout') == 'single'
@@ -610,7 +610,7 @@ def bootstrap_fresh(config_path, legacy_path, proof, data_token, update_fd):
         _fresh_inventory(root, data_token, fd)
         with config_edit._edit_lock(root / 'config.json') as edit_fd:
             owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-            before = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+            before = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
             snap = before['snapshot']['files']['config']
             if (before['mode'] != 'legacy_unverified' or not isinstance(snap, dict)
                     or list(snap['identity']) != expected['identity'] or snap['sha256'] != expected['sha256']):
@@ -622,8 +622,8 @@ def bootstrap_fresh(config_path, legacy_path, proof, data_token, update_fd):
             external_transfer.require(root)
             provider_settings.bootstrap_single_locked(root, before['snapshot'], before['common'],
                                                model_owners=owners, lock_fd=edit_fd,
-                                               jev_model=semantic_jev.JEV_MODEL)
-            checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                                               jev_model=semantic_jev.default_model())
+            checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
             if checked.get('layout') != 'single':
                 raise ValueError('fresh_readback_unverified')
             marker, raw, identity = _fresh_marker_read(root)
@@ -662,10 +662,10 @@ def fresh_complete(root, update_fd):
         raise ValueError('fresh_pending')
     _, raw, identity = _fresh_marker_read(root, _FRESH_COMPLETE)
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    first = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    first = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
     if first['mode'] != 'split':
         raise ValueError('fresh_readback_unverified')
-    second = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    second = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
     _, now_raw, now_identity = _fresh_marker_read(root, _FRESH_COMPLETE)
     if second['mode'] != 'split' or first['snapshot'] != second['snapshot'] or (raw, identity) != (now_raw, now_identity):
         raise ValueError('fresh_readback_changed')
@@ -740,7 +740,7 @@ def _bootstrap_runtime_read(config_path, legacy_path):
     if state['state'] != 'requires_checked_read':
         raise ValueError('runtime_edit_unverified')
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
     if checked['mode'] != 'split' or settings_migration_receipt.pending(root / 'data'):
         raise ValueError('runtime_edit_unverified')
     if checked.get('configuration_state') != 'bootstrap':
@@ -785,7 +785,7 @@ def bootstrap_runtime_apply(config_path, legacy_path, expected, mode_flag, reque
             raise ValueError('runtime_snapshot_changed')
         final = provider_settings.bootstrap_runtime_locked(
             root, current['snapshot'], changes, model_owners=owners, lock_fd=lock_fd,
-            jev_model=semantic_jev.JEV_MODEL)
+            jev_model=semantic_jev.default_model())
     if final.get('configuration_state') != 'bootstrap':
         raise ValueError('runtime_edit_unverified')
     return _runtime_base(final['snapshot']) + ' split:' + _runtime_snapshot_token(final['snapshot'])
@@ -810,7 +810,7 @@ def runtime_edit_decision(config_path, legacy_path, config_base, mode_flag, requ
     if state['state'] != 'requires_checked_read':
         raise ValueError('runtime_edit_unverified')
     owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-    checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+    checked = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
     if checked['mode'] != 'split' or settings_migration_receipt.pending(root / 'data'):
         raise ValueError('runtime_edit_unverified')
     common, snapshot = checked['common'], checked['snapshot']

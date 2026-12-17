@@ -275,13 +275,23 @@ def _attachments(db, scope: str, project_id=None, *, excluded_project_ids=()):
     return out
 
 
-def _project_metadata(db, scope, project_id, limit):
+def _project_metadata(db, scope, project_id, limit, *, excluded_project_ids=()):
     """Expose fetched memo context only in detail, retaining explicit unknown/empty states."""
     if not table_exists(db, "patients"):
         return None
     karte_column = "p.karte_id" if any(row[1] == "karte_id" for row in db.execute(
         "PRAGMA table_info(patients)")) else "NULL"
-    where, params = (" WHERE p.project_id=?", [project_id]) if project_id is not None else ("", [])
+    conditions = []
+    params = []
+    if project_id is not None:
+        conditions.append("p.project_id=?")
+        params.append(project_id)
+    excluded = _clean_excluded_project_ids(excluded_project_ids)
+    clause, clause_params = _excluded_project_clause("p.project_id", excluded)
+    if clause:
+        conditions.append(clause)
+        params.extend(clause_params)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
     total = db.execute("SELECT COUNT(*) FROM patients p" + where, params).fetchone()[0]
     sql = (f"SELECT p.project_id,{karte_column} AS karte_id,a.artifact_id,a.content,a.meta "
            "FROM patients p LEFT JOIN artifacts a ON a.artifact_id=("
@@ -407,8 +417,10 @@ def read_model(db, scope: str = "aggregate", project_id=None,
         "scope": scope,
         "coverage": coverage,
         "attachments": attachments,
-        "project_metadata": _project_metadata(db, scope, project_id, limit),
-        "registered_data": registered_data(db, scope, project_id, limit),
+        "project_metadata": _project_metadata(db, scope, project_id, limit,
+                                              excluded_project_ids=excluded),
+        "registered_data": registered_data(db, scope, project_id, limit,
+                                           excluded_project_ids=excluded),
         "records": records,
         "total": total,
         "truncated": limit is not None and total > limit,

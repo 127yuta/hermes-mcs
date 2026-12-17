@@ -396,7 +396,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
               verdicts: dict, feedback: list | None = None,
               deadline: float | None = None,
               return_reason: bool = False, *, error_out: dict | None = None,
-              format_repair: bool | str = False, part_store=None):
+              format_repair: bool | str = False, part_store=None,
+              single_part: bool = False):
     """Local-LLM summary in the common Claim schema, written in bounded parts
     (semantic_summary_chunks). Jev verdicts are context for the writer, never
     forced truth (§15.3). The FULL target body and thread context go with
@@ -453,7 +454,8 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         return result(None, "deadline")
     model = semantic_transport.llm_model()
     local_per_part = chunks.facts_per_part(semantic_transport.LLM_SUMMARY_MAX_TOKENS)
-    pending = chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap()))
+    pending = ([list(range(len(facts)))] if single_part
+               else chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap())))
     answers = []
     providers = []
     restored_parts = []
@@ -465,12 +467,12 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             _part_label(part, len(facts)), target_text, ctx,
             _facts_brief(facts, part), verdict_text) + suffix
         if len(prompt) > PROMPT_CHAR_LIMIT:
-            if len(part) > 1:
+            if not single_part and len(part) > 1:
                 pending[0:0] = chunks.split_part(part)
                 continue
             return result(_oversize_stub(bundle, target_id))
         cap = semantic_transport.summary_output_cap(local_llm_chars=len(prompt))
-        if len(part) > chunks.facts_per_part(cap):
+        if not single_part and len(part) > chunks.facts_per_part(cap):
             # a smaller slot left less output room than the plan assumed
             pending[0:0] = chunks.split_part(part, chunks.facts_per_part(cap))
             continue

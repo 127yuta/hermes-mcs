@@ -320,7 +320,7 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
     # The resolved Jev model, so an approval never carries over to another model:
     # no pin, the default and a retired pin all name the code default.
     defaults.update({key: value for key, value in sem.items() if key != 'model'})
-    defaults['model'] = semantic_jev.resolve_model(sem.get('model')) or semantic_jev.JEV_MODEL
+    defaults['model'] = semantic_jev.resolve_model(sem.get('model')) or semantic_jev.default_model()
     defaults.pop('fact_source_gate', None)
     defaults.pop('fact_source_evidence', None)
     defaults.pop('fact_source_approval', None)

@@ -110,7 +110,7 @@ def test_cloud_draft_reads_scanned_sources_before_their_audits(cloud_schedule, m
             choice = 'supports' if 'supports' in choices else 'complete'
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                             'probabilities': {key: float(key == choice) for key in choices}}
-        return 200, {}, json.dumps({'model': semantic_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': semantic_jev.default_model(), 'answers': answers,
                                     'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     monkeypatch.setattr(semantic_jev, 'JevClient', lambda **kwargs: real_client(post_fn=post, **kwargs))
     seed(led, mid=1, body='生活環境: 合成の記録一。')
