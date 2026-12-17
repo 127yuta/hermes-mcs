@@ -195,9 +195,14 @@ def _quantity_traced(quantity, quote) -> bool:
 
     if traced(quantity):
         return True
+    # Keep a numeric denominator attached even across spaces (5mg / 2日).
+    # A complete frequency such as 1日3回 is a separate list item, not a denominator.
     # A comma between digits is a thousands separator (1,500mL), not a list.
-    parts = [part for part in re.split(r"(?<![0-9]),|,(?![0-9])|[、・;/\s]+",
-                                       unicodedata.normalize("NFKC", _preserve_scripts(quantity)).strip()) if part]
+    normalized = unicodedata.normalize("NFKC", _preserve_scripts(quantity)).strip()
+    normalized = "/".join(piece.strip() for piece in normalized.split("/"))
+    parts = [part for part in re.split(
+        r"(?<![0-9]),|,(?![0-9])|[、・;\s]+|/(?=[0-9]+日[0-9]+回)|/(?![0-9.])",
+        normalized) if part]
     # Each part must be a quantity of its own: a bare number or a lone unit
     # (the 日 of 5mg/日, the mL of mg/mL) found anywhere in the quote proves nothing.
     return len(parts) > 1 and all(
