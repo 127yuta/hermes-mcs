@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from mcs_util import loads_dict, payload_hash, search_fold, strict_json, valid_hash
 from patient_name_search import patient_name_key
+from ledger_cloud_usage_guard import CLOUD_USAGE_UNIT_KEY_SQL
 import fetch_job_kinds
 from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, read_version,  # noqa: F401 - extraction_audit
                                valid_meta_pred)
@@ -1262,7 +1263,41 @@ def scan_input_snapshot(source, occurrence):
         "body_chars": body_chars})
 
 
-def _pinned_scan_snapshots(db, pid, source):
+_SCAN_ROUTE = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END='patient_context'"
+_SCAN_SOURCE_KEY = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END"
+
+
+def _chat_scan_ids(db, pid):
+    """Narrow the two history reads to artifact ids, without retaining any snapshot text.
+
+    A reader may have no unit-key index. Scan each project history once instead
+    of repeating a project-wide lookup for every post. Numeric grouping is only
+    a hint: the exact keys and all other predicates are checked at read time.
+    """
+    mid = f"CAST(substr({CLOUD_USAGE_UNIT_KEY_SQL},6) AS INTEGER)"
+    reservations = dict(db.execute(
+        f"SELECT {mid},json_group_array(artifact_id) FROM artifacts "
+        f"WHERE kind='cloud_usage_reserve' AND project_id=? AND {_SCAN_ROUTE} "
+        f"AND {CLOUD_USAGE_UNIT_KEY_SQL}='scan:'||{mid} GROUP BY 1", (pid,)))
+    scans = dict(db.execute(
+        f"SELECT CAST({_SCAN_SOURCE_KEY} AS INTEGER),json_group_array(artifact_id) FROM artifacts "
+        "WHERE kind='patient_context_scan_v1' AND project_id=? GROUP BY 1", (pid,))) if reservations else {}
+    return reservations, scans
+
+
+def _scan_history(db, fields, where, params, ids):
+    if ids == "[]":
+        return []
+    if ids is None:
+        table = "artifacts"
+    else:
+        # Preserve artifact order, even if SQLite collected the ids in index order.
+        table = "json_each(?) chosen CROSS JOIN artifacts ON artifact_id=chosen.value"
+        params = (ids, *params)
+    return db.execute(f"SELECT {fields} FROM {table} WHERE {where}", params).fetchall()
+
+
+def _pinned_scan_snapshots(db, pid, source, *, candidates=None):
     """Yield valid unfinished scan-input snapshots of this input, oldest first.
 
     Completion ends the birth snapshot's protection: a later summary generation is a
@@ -1275,22 +1310,20 @@ def _pinned_scan_snapshots(db, pid, source):
         return
     key = source_key(source)
     unit_key = "scan:" + str(key)
-    rows = db.execute(
-        "SELECT artifact_id,kind,project_id,message_id,model,meta,created_at FROM artifacts "
-        "WHERE kind='cloud_usage_reserve' AND project_id=? "
-        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? "
-        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END='patient_context' "
-        "ORDER BY artifact_id",
-        (pid, unit_key)).fetchall()
+    rows = _scan_history(
+        db, "artifact_id,kind,project_id,message_id,model,meta,created_at",
+        "kind='cloud_usage_reserve' AND project_id=? "
+        f"AND {CLOUD_USAGE_UNIT_KEY_SQL}=? AND {_SCAN_ROUTE} ORDER BY artifact_id",
+        (pid, unit_key), candidates[0][key] if candidates is not None else None)
     if not rows:
         return
-    complete_rows = db.execute(
-        "SELECT meta FROM artifacts WHERE kind='patient_context_scan_v1' AND project_id=? AND "
+    complete_rows = _scan_history(
+        db, "meta", "kind='patient_context_scan_v1' AND project_id=? AND "
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? END "
         "AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
         "AND CASE WHEN json_valid(content) THEN json_extract(content,'$.complete')=1 ELSE 0 END",
-        (pid, key)).fetchall()
+        (pid, key), candidates[1].get(key, "[]") if candidates is not None else None)
     complete_sigs = set()
     for raw, in complete_rows:
         try:
@@ -1385,14 +1418,14 @@ def _restore_scan_snapshot(db, pid, source, snapshot, *, cfg=None):
     return summaries
 
 
-def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
+def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None, candidates=None):
     """Apply the oldest fully verified scan-input snapshot whose binding and gates hold.
 
     Shallow and hydrated reads run the same reconstruction, so a missing, blocked or changed
     artifact never leaves the two signatures split. An unusable older snapshot is skipped so
     a later unfinished scan started without the blocked summary can still restore its own
     birth-time extraction summary."""
-    for snapshot in _pinned_scan_snapshots(db, pid, source):
+    for snapshot in _pinned_scan_snapshots(db, pid, source, candidates=candidates):
         summaries = _restore_scan_snapshot(db, pid, source, snapshot, cfg=cfg)
         if summaries is None:
             continue
@@ -1405,7 +1438,7 @@ def _pin_scan_summaries(db, pid, source, *, hydrate, cfg=None):
 
 
 def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
-                            material=True, allow_partial=None):
+                            material=True, allow_partial=None, _snapshot_read=False):
     """Read original records with current derived summaries as supplemental inputs.
 
     ``material`` (default) applies the adoption proof: an exact selected
@@ -1447,8 +1480,11 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
             proof_state[0] = None
     columns = ("m.*" if hydrate else "m.message_id,m.project_id,m.content_hash,m.body_state,"
                "m.posted_at,m.posted_at_ts,m.sender_id,m.sender_name,m.parent_id,m.first_seen")
-    # Only the digests of empty inputs are identical. The summary, including any verified
-    # semantic output, and the unfinished scan reservation are still checked for every post.
+    # A public iterator can pause across writes. Recorded observations must
+    # still see the individual evidence reads. Only an eager shallow snapshot
+    # in one transaction can reuse the candidate ids.
+    candidates = (_chat_scan_ids(db, pid) if _snapshot_read and not hydrate and mid is None
+                  and proof_state[0] is not None else None)
     empty_summaries = derived_summaries_signature([])
     empty_items = context_items_signature([None, None, None])
     for row in db.execute(f"SELECT {columns},length(m.body_text) AS body_length FROM messages m "
@@ -1490,7 +1526,12 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         record = {**message, "source": "chat", "items": items,
                   **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),
                   "canonical_context": any(row[2] in ("canonical_projection", "semantic_facts_v4") for row in rows)}
-        yield _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg)
+        if candidates is not None and (not db.in_transaction or proof_state[0] is None
+                                       or db.total_changes != proof_state[0][0]):
+            candidates = None
+        if candidates is None or message["message_id"] in candidates[0]:
+            record = _pin_scan_summaries(db, pid, record, hydrate=hydrate, cfg=cfg, candidates=candidates)
+        yield record
     if cfg is None or (isinstance(cfg.get("attachment_ocr"), dict) and cfg["attachment_ocr"].get("enabled") is True):
         yield from attachment_ocr_sources(db, pid, mid=mid, hydrate=hydrate, cfg=cfg)
     if mid not in (None, 0) and not (isinstance(mid, str) and mid.startswith("karte:")):

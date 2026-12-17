@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "患者背景を開くときの投稿ごとの照会を削減",
+  "summary": "ケアボードで患者背景を開くとき、解析の予約や完了記録のIDを患者ごとにまとめて調べます。投稿ごとに履歴全体を読み直す手間が減ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "患者背景に使う投稿の範囲と、予約がある投稿で解析時の入力を照合する手順は変わりません。"
+  ],
+  "refs": [
+    "mcs/core/mcs_queries.py",
+    "mcs/patients/patient_context_refresh_sources.py",
+    "tests/views/test_chat_page_reads.py"
+  ],
+  "meaning_contract": "unchanged"
+}

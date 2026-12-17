@@ -170,6 +170,54 @@ class ChatPageReadsTest(unittest.TestCase):
                 self.assertEqual(row["extraction_sig"], mcs_queries.context_items_signature([None, None, None]))
                 self.assertEqual(row["derived_summary_sig"], mcs_queries.derived_summaries_signature([]))
 
+    def test_shallow_snapshot_skips_only_missing_scan_reservations(self):
+        import patient_context_artifacts
+        with tempfile.TemporaryDirectory() as tmp, closing(ledger.Ledger(str(Path(tmp) / "messages.db"))) as store:
+            db = store.db
+            with db:
+                db.execute("INSERT INTO patients(project_id,patient_name,project_type) VALUES(1,'合成 試験','medical')")
+                db.executemany("INSERT INTO messages(message_id,project_id,body_text,body_state,content_hash) "
+                               "VALUES(?,1,'合成 記録','full',?)", [(mid, f"{mid:064x}") for mid in range(1, 13)])
+                db.execute("INSERT INTO patients(project_id,patient_name,project_type) VALUES(2,'合成 別室','medical')")
+                db.execute("INSERT INTO messages(message_id,project_id,body_text,body_state,content_hash) "
+                           "VALUES(21,2,'合成 別室','full',?)", (f"{21:064x}",))
+            source = mcs_queries.patient_context_source(db, 1, 5, cfg={}, hydrate=True)
+            occurrence = patient_context_artifacts.source_occurrence(db, 1, source)
+            scan = mcs_queries.scan_input_snapshot(source, occurrence)
+            for project, key, route in ((1, "5", "patient_context"), (1, "6", "other"),
+                                        (1, "07", "patient_context"), (2, "8", "patient_context")):
+                store.artifact_add("cloud_usage_reserve", "{}", project_id=project, message_id=5 if project == 1 else 21,
+                                   meta={"route": route, "unit_key": f"scan:{key}", "scan_snapshot": scan})
+            complete = {VERSION_KEY: CURRENT_VERSION, "source_sig": scan["source_sig"],
+                        "source_occurrence": occurrence, "source_key": 5}
+            for project, key in ((1, "5"), (2, 5)):
+                store.artifact_add("patient_context_scan_v1", '{"complete":true}', project_id=project,
+                                   message_id=5 if project == 1 else 21, meta={**complete, "source_key": key})
+            db.execute("BEGIN")
+            with patch.object(mcs_queries, "_pin_scan_summaries", wraps=mcs_queries._pin_scan_summaries) as pin, \
+                    patch.object(mcs_queries, "_restore_scan_snapshot", wraps=mcs_queries._restore_scan_snapshot) as restore:
+                rows = sources._source_rows(db, 1, {}, hydrate=False)
+                self.assertEqual([call.args[2]["message_id"] for call in pin.call_args_list], [5])
+                restore.assert_called_once()
+                self.assertEqual(restore.call_args.args[2]["message_id"], 5)
+                pin.reset_mock()
+                self.assertEqual(rows, list(mcs_queries.patient_context_sources(db, 1, hydrate=False, cfg={})))
+                self.assertEqual(pin.call_count, 12, "a public iterator can yield across a write")
+                pin.reset_mock()
+                sources._source_rows(db, 1, {}, hydrate=True)
+                self.assertEqual(pin.call_count, 12)
+                pin.reset_mock()
+                db.rollback()
+                self.assertEqual(rows, sources._source_rows(db, 1, {}, hydrate=False))
+                self.assertEqual(pin.call_count, 12, "no reuse without a read transaction")
+                store.artifact_add("patient_context_scan_v1", '{"complete":true}', project_id=1,
+                                   message_id=5, meta=complete)
+                db.execute("BEGIN")
+                restore.reset_mock()
+                self.assertEqual(sources._source_rows(db, 1, {}, hydrate=False),
+                                 list(mcs_queries.patient_context_sources(db, 1, hydrate=False, cfg={})))
+                restore.assert_not_called()
+
     def test_full_machine_read_still_includes_response_and_shadow_status(self):
         rows = self.view.read("timeline", project=22)["items"]
         self.assertEqual(rows[0]["metadata_shadow"]["state"], "observed")
