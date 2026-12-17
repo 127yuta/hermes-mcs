@@ -18,6 +18,7 @@ LLM_MODEL = local_llm.MODEL
 _LLM_EPIN, _LLM_MPIN = LLM_ENDPOINT, LLM_MODEL
 _job_model = ContextVar("semantic_job_model", default=None)
 _inference_trace = ContextVar("semantic_inference_trace", default=None)
+_inference_requests_trace = ContextVar("semantic_inference_requests_trace", default=None)
 _inference_target = ContextVar("semantic_inference_target", default=None)
 _inference_generation = ContextVar("semantic_inference_generation", default=None)
 _inference_purpose = ContextVar("semantic_inference_purpose", default="backlog")
@@ -75,6 +76,29 @@ def _record_inference(provider):
     providers = _inference_trace.get()
     if providers is not None and provider is not None:
         providers.append(provider)
+
+
+@contextmanager
+def trace_inference_requests():
+    """Capture restored paid reservation ids and models from cached stage parts."""
+    restored = {"requests": [], "models": []}
+    token = _inference_requests_trace.set(restored)
+    try:
+        yield restored
+    finally:
+        _inference_requests_trace.reset(token)
+
+
+def _record_restored_inference(requests, model=None):
+    restored = _inference_requests_trace.get()
+    if restored is None:
+        return
+    if isinstance(requests, list):
+        for item in requests:
+            if isinstance(item, str) and item not in restored["requests"]:
+                restored["requests"].append(item)
+    if isinstance(model, str) and model and model not in restored["models"]:
+        restored["models"].append(model)
 
 
 def llm_conf(cfg: dict | None = None) -> tuple[str, str]:

@@ -66,6 +66,8 @@ HEALTH_WINDOW_S = 86400
 HEALTH_MAX_BYTES = 32 * 1024 * 1024
 LOG_NAME = "mcs.log"            # run_log.LOG
 LOG_BACKUPS = "mcs-log-backups"  # run_log.BACKUPS
+LOG_STATE = ".mcs-log-state.json"  # run_log.STATE
+MAX_STATE_BYTES = 262144        # run_log.MAX_STATE
 CALL_MARK = b'"local_llm_call"'   # the event value; JSON parsing still decides
 # Length-stop share of calls per route measured 2026-12-09..12-17 before the
 # transport fixes (mixed output caps). A route warns when its last-day share
@@ -279,6 +281,49 @@ def _iter_files(paths):
             yield from _bounded_lines(handle)
 
 
+def _non_archive_backups(data_dir: str) -> set[str]:
+    """Backup names that are legacy import snapshots or append stages, not rotated copies.
+
+    ``run_log.migrate()`` keeps each imported legacy log's recovery copy inside
+    ``mcs-log-backups/`` after appending its bytes to ``mcs.log``, and in-flight
+    appends stage there too. Reading those files alongside ``mcs.log`` would
+    count the same records twice; rotation archives are never named as ``backup``
+    or ``stage`` in ``.mcs-log-state.json``."""
+    excluded: set[str] = set()
+    for state_path in (os.path.join(data_dir, LOG_BACKUPS, LOG_STATE),
+                       os.path.join(data_dir, LOG_STATE)):
+        try:
+            fd = os.open(state_path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                raw = handle.read(MAX_STATE_BYTES + 1)
+        except OSError:
+            continue
+        if len(raw) > MAX_STATE_BYTES:
+            continue
+        try:
+            state = json.loads(raw)
+        except (ValueError, UnicodeError, RecursionError):
+            continue
+        if not isinstance(state, dict):
+            continue
+        sources = state.get("sources")
+        if isinstance(sources, dict):
+            for record in sources.values():
+                if isinstance(record, dict) and isinstance(record.get("backup"), str):
+                    excluded.add(record["backup"])
+        pending = state.get("pending")
+        if isinstance(pending, dict):
+            if isinstance(pending.get("stage"), str):
+                excluded.add(pending["stage"])
+            next_source = pending.get("next_source")
+            if isinstance(next_source, dict) and isinstance(next_source.get("backup"), str):
+                excluded.add(next_source["backup"])
+    return excluded
+
+
 def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MAX_BYTES,
                       deadline: float | None = None):
     """Call-record lines of ``mcs.log`` and its rotated copies changed since *since*.
@@ -288,13 +333,16 @@ def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MA
     not call records are skipped unparsed. A file is read once by its identity
     (rotation renames the live log into the copies, so a rotation between the
     listing and the read cannot count one file twice); two records with the
-    same bytes are both kept. Returns ``(lines, info)``; ``info["complete"]``
+    same bytes are both kept. Legacy import snapshots and append staging files
+    referenced by ``.mcs-log-state.json`` are excluded so imported records are
+    not counted alongside ``mcs.log``. Returns ``(lines, info)``; ``info["complete"]``
     is False when the bound or the deadline left older in-window bytes unread,
     and ``info["log"]`` is ``"missing"`` without a live log."""
     info = {"bytes_read": 0, "files": 0, "complete": True, "log": "present"}
     live = os.path.join(data_dir, LOG_NAME)
     paths = [live]
     backups = os.path.join(data_dir, LOG_BACKUPS)
+    excluded = _non_archive_backups(data_dir)
     try:
         with os.scandir(backups) as scan:
             entries = list(scan)
@@ -303,7 +351,8 @@ def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MA
     copies = []
     for entry in entries:
         try:
-            if entry.name.endswith(".bin") and entry.is_file(follow_symlinks=False):
+            if (entry.name.endswith(".bin") and entry.name not in excluded
+                    and entry.is_file(follow_symlinks=False)):
                 mtime = entry.stat(follow_symlinks=False).st_mtime
                 if mtime >= since:
                     copies.append((mtime, entry.path))

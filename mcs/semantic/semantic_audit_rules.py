@@ -78,9 +78,36 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
     return findings
 
 
+_range_mark_re = re.compile(r"[〜～∼˜~−‐‑‒–—―]")
+_non_digit_gap_re = re.compile(r"(?<![0-9])\s+|\s+(?![0-9])")
+
+
 def _compact(text: str) -> str:
-    """NFKC, case-folded and whitespace-free spelling for a literal trace."""
-    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+    """NFKC, case-folded spelling for a literal trace, keeping digit-separating spaces."""
+    folded = unicodedata.normalize("NFKC", text).casefold()
+    folded = folded.replace("\u00b5", "\u03bc")
+    folded = _range_mark_re.sub("-", folded)
+    return _non_digit_gap_re.sub("", folded)
+
+
+def _bounded_literal_match(needle: str, haystack: str) -> bool:
+    """Match *needle* in *haystack* at complete numeric and unit boundaries."""
+    if not needle:
+        return False
+    first, last = needle[0], needle[-1]
+    left = ""
+    if "0" <= first <= "9":
+        left = r"(?<![0-9.,+\-])"
+    elif "a" <= first <= "z":
+        left = r"(?<![a-z])"
+    right = ""
+    if "0" <= last <= "9":
+        right = r"(?![0-9]|[.,][0-9])"
+    elif "a" <= last <= "z" or last == "\u03bc":
+        right = r"(?![a-z\u03bc])(?!/[0-9]*[a-z\u03bc一-龥々ヶ])"
+    elif last == "%" or re.match(r"[一-龥々ヶ]", last):
+        right = r"(?!/[0-9]*[a-z\u03bc一-龥々ヶ])"
+    return re.search(left + re.escape(needle) + right, haystack) is not None
 
 
 def _quantity_traced(quantity, quote) -> bool:
@@ -108,7 +135,7 @@ def _quantity_traced(quantity, quote) -> bool:
         compact = _compact(part)
         if not compact:
             return False
-        if compact in target:
+        if _bounded_literal_match(compact, target):
             return True
         wanted = extract_quantities(part)
         if not wanted or not all(any(_compatible(item, source) for source in sources)
@@ -118,7 +145,7 @@ def _quantity_traced(quantity, quote) -> bool:
         rest = compact
         for item in wanted:
             rest = rest.replace(_compact(item.get("raw", "")), " ", 1)
-        return all(word in target for word in rest.split())
+        return all(_bounded_literal_match(word, target) for word in rest.split())
 
     if traced(quantity):
         return True
