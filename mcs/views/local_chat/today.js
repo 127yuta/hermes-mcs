@@ -210,7 +210,7 @@ function closingHistory() {
       for (const row of items) rows.append(closingEntry(row));
     } catch (error) {
       if (current !== turn) return;
-      if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "closing_unavailable")) {
+      if (error?.initialSnapshotPending) {
         rows.replaceChildren(el("p", INITIAL_SNAPSHOT_NOTE, "hc-quiet", {role: "status"}));
       } else {
         rows.replaceChildren(readProblem("締めの履歴を読み込めませんでした。", error, read));
@@ -692,7 +692,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
       card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
       carry.append(card);
     }).catch(error => {
-      if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "closing_unavailable")) {
+      if (error?.initialSnapshotPending) {
         carry.replaceChildren();
         return;
       }

@@ -696,7 +696,6 @@ class ChatHandler(BaseHTTPRequestHandler):
                                 "has_passkey": self.user.get("has_passkey", bool(self.device_policy.shared)),
                                 "idle_seconds": self.user.get("idle_seconds"),
                                 "can_register": self.user.get("can_register", False)}
-        snapshot = getattr(self.server, "snapshot", None)
         return {**device, "csrf": self._csrf_token(), "homecare": self.server.homecare is not None and not reader,
                 "staff_admin": bool(self.user and self.user.get("admin")),
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
@@ -707,7 +706,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
-                "snapshot_ready": bool(snapshot and os.path.isfile(snapshot)),
+                "snapshot_ready": not hc.snapshot_unpublished(getattr(self.server, "snapshot", None)),
                 "login": "shared" if self.device_policy and self.device_policy.shared else self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 
@@ -1025,12 +1024,14 @@ def main(argv=None):
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.guidance_error("プロジェクトIDは1以上の整数、ポート番号は0〜65535で指定してください。")
     snapshot_ready = True
+    first_day = False
     try:
         view = View(args.snapshot)
         view.close()
     except (ValueError, OSError, sqlite3.Error):
+        first_day = hc.snapshot_unpublished(args.snapshot)
         if not args.tailnet_host:
-            if not args.snapshot.is_file():
+            if first_day:
                 parser.exit(
                     2,
                     "初回収集のスナップショットがまだ作成されていません。"
@@ -1074,8 +1075,11 @@ def main(argv=None):
             return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
-            if not snapshot_ready:
+            if first_day:
                 print("初回収集のsnapshotができるまでMCSの閲覧APIは503を返しますが、職員登録は進められます。", flush=True)
+            elif not snapshot_ready:
+                print("公開済みのスナップショットを開けないため、MCSの閲覧APIは503を返します。"
+                      "スナップショットの再公開・更新を確認してください。職員登録と在宅台帳は使えます。", flush=True)
             print(f"  tailscale serve --bg unix:{server.socket_path}", flush=True)
             print(f"職員は登録リンク（mcs setup remote-enroll）で {server.url} へ登録してください。"
                   "セッションを持つ職員だけが使えます。", flush=True)

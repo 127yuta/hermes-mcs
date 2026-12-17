@@ -308,3 +308,78 @@ def test_local_startup_missing_snapshot_and_localhost_host_header_guidance(tmp_p
     guidance = sent[0][1].decode("utf-8")
     assert "127.0.0.1" in guidance and "localhost" in guidance
     assert "secret-capability-token" not in guidance
+
+
+def _linked_patient(env):
+    db = homecare_store.connect(env.homecare_path, env.registry.modules)
+    try:
+        pid = homecare_records.create(
+            db,
+            "patient",
+            {"name": "合成 連携患者", "kana": "ゴウセイ レンケイ", "phone": "000-0000-0000"},
+            actor=env.staff["staff_id"],
+            registry=env.registry,
+        )["patient_id"]
+        homecare_links.link(db, pid, 1, actor=env.staff["staff_id"])
+    finally:
+        db.close()
+    return pid
+
+
+def test_publish_marker_name_matches_the_publisher():
+    import maintenance
+
+    assert hc.PUBLISH_MARKER == maintenance.SNAPSHOT_SIG_NAME
+
+
+def test_snapshot_that_vanished_after_a_publish_fails_closed(tmp_path):
+    env = _day0_env(tmp_path)
+    pid = _linked_patient(env)
+    marker = env.missing_snapshot.parent / hc.PUBLISH_MARKER
+    marker.parent.mkdir(parents=True, exist_ok=True)
+
+    # A failed first publish keeps only its retry note: still the first day.
+    marker.write_text(json.dumps({"commands_retry": {"failed_at": 1.0}}), encoding="utf-8")
+    assert hc.snapshot_unpublished(env.missing_snapshot) is True
+    assert hc.mcs_patients(env.missing_snapshot, None) == []
+
+    # A recorded publish without the copy is a fault, never an empty first day.
+    marker.write_text(json.dumps({"sig": {}, "published_at": 1797000000.0}), encoding="utf-8")
+    assert hc.snapshot_unpublished(env.missing_snapshot) is False
+    with pytest.raises(sqlite3.Error):
+        hc.mcs_patients(env.missing_snapshot, None)
+    with pytest.raises(sqlite3.Error):
+        hc.mcs_activity(env.missing_snapshot, None)
+    with pytest.raises(sqlite3.Error):
+        hc.identity_candidates(env.missing_snapshot)
+
+    sess_status, sess_raw = _resident_call(env.server, "GET", "/api/session", cookie=env.cookie)
+    assert sess_status == 200 and json.loads(sess_raw)["snapshot_ready"] is True
+    for path in (
+        "/api/hc/scope?scope=home",
+        f"/api/hc/patient?patient={pid}",
+        f"/api/hc/sheet?patient={pid}",
+        "/api/hc/participation",
+        "/api/hc/link-candidates",
+    ):
+        status, raw = _resident_call(env.server, "GET", path, cookie=env.cookie)
+        assert status == 503 and json.loads(raw) == {"error": "storage_unavailable"}, path
+    for path in ("/api/ops/closing.carryover", "/api/ops/closing.history"):
+        status, raw = _resident_call(env.server, "GET", path, cookie=env.cookie)
+        assert status == 503 and json.loads(raw) == {"error": "closing_unavailable"}, path
+
+    # An unreadable marker is not evidence of the first day either.
+    marker.write_text("{not json", encoding="utf-8")
+    assert hc.snapshot_unpublished(env.missing_snapshot) is False
+
+
+def test_closing_history_separates_first_day_from_a_ledger_fault(tmp_path):
+    env = _day0_env(tmp_path)
+    for path in ("/api/ops/closing.history", "/api/ops/closing.history?through=2026-01-02"):
+        status, raw = _resident_call(env.server, "GET", path, cookie=env.cookie)
+        assert status == 503 and json.loads(raw) == {"error": "closing_not_ready"}, path
+
+    # The same first day with an unreadable live ledger is a fault the screen must show.
+    env.missing_live.write_bytes(b"corrupt-live-ledger")
+    status, raw = _resident_call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
+    assert status == 503 and json.loads(raw) == {"error": "closing_unavailable"}

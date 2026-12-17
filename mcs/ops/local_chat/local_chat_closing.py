@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import closing_view
+import local_chat_homecare
 import local_chat_rounds
 import mcs_requests
 from mcs_util import payload_hash, valid_hash
@@ -25,6 +26,14 @@ def _live(handler):
     db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
     return db
+
+
+def _first_day(handler):
+    """True before the first collection: no live ledger was created and no snapshot was ever published.
+    An unreadable or vanished ledger after that is a fault (closing_unavailable), not the first day."""
+    live_path = getattr(handler.server, "live_ledger", None)
+    return (live_path is not None and not os.path.lexists(live_path)
+            and local_chat_homecare.snapshot_unpublished(getattr(handler.server, "snapshot", None)))
 
 
 def _stored_ids(value):
@@ -165,10 +174,7 @@ def carryover(handler, query):
         return
     today = datetime.fromtimestamp(time.time(), closing_view.JST).date()
     close_date = (today - timedelta(days=1)).isoformat()
-    live_path = getattr(handler.server, "live_ledger", None)
-    snap_path = getattr(handler.server, "snapshot", None)
-    if (live_path is not None and not os.path.lexists(live_path)
-            and (not snap_path or not os.path.isfile(snap_path))):
+    if _first_day(handler):
         if not _audit_read(handler, "closing_carryover", ()):
             handler._error(503, "access_log_unavailable")
             return
@@ -187,9 +193,13 @@ def carryover(handler, query):
             except (TypeError, ValueError, RecursionError):
                 ids = []
         allowed = handler.server.allowed
-        items = [{"message_id": mid, "project_id": project}
-                 for mid, project in _message_projects(db, ids).items()
-                 if allowed is None or project in allowed]
+        # a closing saved before history was excluded may still name initial-import posts
+        rows = closing_view.without_initial_history(db, [dict(row) for row in db.execute(
+            "SELECT message_id,project_id,posted_at_ts FROM messages "
+            "WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY message_id",
+            (json.dumps(sorted(ids)),))] if ids else [])
+        items = [{"message_id": row["message_id"], "project_id": row["project_id"]}
+                 for row in rows if allowed is None or row["project_id"] in allowed]
     except (OSError, sqlite3.Error):
         handler._error(503, "closing_unavailable")
         return
@@ -243,6 +253,9 @@ def history(handler, query):
         return
     if any(day is not None and not closing_view.valid_close_date(day) for day in (close_date, through)):
         handler._error(400, "bad_close_date")
+        return
+    if _first_day(handler):
+        handler._error(503, "closing_not_ready")
         return
     db = None
     try:

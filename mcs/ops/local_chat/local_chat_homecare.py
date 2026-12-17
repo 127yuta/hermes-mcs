@@ -22,6 +22,7 @@ import homecare_sessions
 import homecare_store
 from homecare_visits import SITE_TIME
 import followup_items
+import followup_queue
 import local_chat_view
 
 # The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
@@ -40,12 +41,36 @@ def one_param(params, name, default=None):
     return values[0]
 
 
+# The publisher's success marker beside the published copy (maintenance.SNAPSHOT_SIG_NAME). Its
+# ``published_at`` is only written by a successful publish and kept by a failed retry.
+PUBLISH_MARKER = ".publish-sig.json"
+
+
+def snapshot_unpublished(snapshot):
+    """True only before the first collection snapshot was published at ``snapshot``: no copy is there and the
+    publisher's marker beside it records no publish. A copy that vanished after a publish, or a marker that
+    cannot be read, is not the first day, so MCS reads keep failing closed."""
+    if not snapshot:
+        return True
+    path = Path(snapshot)
+    if path.is_file():
+        return False
+    try:
+        marker = json.loads((path.parent / PUBLISH_MARKER).read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except (OSError, ValueError):
+        return False
+    published = marker.get("published_at") if isinstance(marker, dict) else None
+    return type(published) not in (int, float)
+
+
 _PATIENTS_CACHE_LOCK = threading.Lock()
 _PATIENTS_CACHE: dict[tuple, list[dict]] = {}
 
 
 def mcs_patients(snapshot, allowed):
-    if not snapshot or not Path(snapshot).is_file():
+    if snapshot_unpublished(snapshot):
         return []
     sig = None
     try:
@@ -78,7 +103,7 @@ def mcs_activity(snapshot, allowed, project_ids=None):
     requested = None if project_ids is None else {project for project in project_ids if type(project) is int}
     if requested is not None and not requested:
         return []
-    if not snapshot or not Path(snapshot).is_file():
+    if snapshot_unpublished(snapshot):
         return []
     view = View(snapshot)
     try:
@@ -177,7 +202,7 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
 
 def identity_candidates(snapshot):
     """Observed external staff ids the administrator may copy into a verified identity."""
-    if not snapshot or not Path(snapshot).is_file():
+    if snapshot_unpublished(snapshot):
         return []
     view = View(snapshot)
     try:
@@ -538,9 +563,12 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                     )}
                 except sqlite3.Error:
                     pass
+            # Posts of a room's first import predate this install; they move the cursor but alert nobody.
+            history_ids = followup_queue.initial_history_ids(view.db, visible)
             events = []
             for row in visible:
                 body_missing = row["body_state"] != "full"
+                urgent = row["message_id"] in urgent_ids
                 events.append({
                     "message_id": row["message_id"],
                     "project_id": row["project_id"],
@@ -551,7 +579,8 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None):
                     "first_seen": float(row["first_seen"] or 0.0),
                     "body_preview": "" if body_missing else (row["body_text"] or "")[:240],
                     "body_missing": body_missing,
-                    "urgent": row["message_id"] in urgent_ids,
+                    "urgent": urgent,
+                    "quiet": not urgent and row["message_id"] in history_ids,
                 })
             max_seen = max([global_last_id, *(row["message_id"] for row in visible)]) if visible else global_last_id
             homecare_notifications.sync_mcs_posts(

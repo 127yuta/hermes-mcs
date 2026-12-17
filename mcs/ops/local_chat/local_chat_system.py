@@ -23,9 +23,10 @@ def _homecare_files(handler):
             counts = homecare_files.check(db, homecare_files.root_for(db))
         finally:
             db.close()
+        copies = local_backup.homecare_copy_status()
     except (OSError, sqlite3.Error, ValueError):
         return {"available": False}
-    return {"available": True, **counts, **local_backup.homecare_copy_status()}
+    return {"available": True, **counts, **copies}
 
 
 def status(handler, query):
@@ -35,6 +36,9 @@ def status(handler, query):
     if query:
         handler._error(400, "bad_request")
         return
+    # Operation records and file checks do not depend on the snapshot: a first day before the first
+    # publication, or an unreadable snapshot, still shows them, with the snapshot and counts omitted.
+    answer = {"operation": {"status": "unavailable", "lines": ["運用記録: 読取不能"]}}
     view = None
     try:
         view = View(handler.server.snapshot)
@@ -42,24 +46,21 @@ def status(handler, query):
             """SELECT count(*) AS total,
                       count(CASE WHEN COALESCE(fetch_state,'')!='complete' THEN 1 END) AS not_complete
                FROM patients WHERE COALESCE(is_archived,0)=0""").fetchone()
-        answer = {"snapshot": view.meta,
-                  "patients": {"total": row["total"], "not_complete": row["not_complete"]},
-                  "operation": {"status": "unavailable", "lines": ["運用記録: 読取不能"]}}
-        if handler.server.access_log_dir is not None:
-            try:
-                report = operational_status.stored_status(
-                    handler.server.access_log_dir.parent, {}, now=time.time())
-                lines = list(dict.fromkeys(operational_status.status_lines(report)))
-                answer["operation"] = {**report, "lines": lines}
-            except (OSError, ValueError):
-                pass
-        answer["homecare_files"] = _homecare_files(handler)
+        answer.update(snapshot=view.meta, patients={"total": row["total"], "not_complete": row["not_complete"]})
     except (OSError, sqlite3.Error, ValueError):
-        handler._error(503, "snapshot_unavailable")
-        return
+        answer["snapshot_error"] = "snapshot_unavailable"
     finally:
         if view is not None:
             view.close()
+    if handler.server.access_log_dir is not None:
+        try:
+            report = operational_status.stored_status(
+                handler.server.access_log_dir.parent, {}, now=time.time())
+            lines = list(dict.fromkeys(operational_status.status_lines(report)))
+            answer["operation"] = {**report, "lines": lines}
+        except (OSError, ValueError):
+            pass
+    answer["homecare_files"] = _homecare_files(handler)
     handler._json(200, answer)
 
 

@@ -1,6 +1,6 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, awaitingFirstSnapshot: false, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
 const INITIAL_SNAPSHOT_NOTE = "初回のMCS収集が完了すると、ここにMCSの投稿や確認項目が表示されます（在宅台帳の患者登録や訪問予定はそのまま使えます）。";
 function initialSnapshotPending() {
   const ready = typeof hc !== "undefined" && typeof hc.snapshotReady === "boolean" ? hc.snapshotReady : state.snapshotReady;
@@ -95,18 +95,21 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
   if (!reply.ok) {
-    const pending = initialSnapshotPending() && (data.error === "snapshot_unavailable" || data.error === "closing_unavailable");
+    // Only the server's first-day answers mean "wait for the first collection"; closing_unavailable is a ledger fault.
+    const pending = data.error === "closing_not_ready" || (initialSnapshotPending() && data.error === "snapshot_unavailable");
     const message = pending ? INITIAL_SNAPSHOT_NOTE : (errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。");
     throw Object.assign(new Error(message), {code: data.error, initialSnapshotPending: pending});
   }
   if (kind === "session" && typeof data.snapshot_ready === "boolean") {
     state.snapshotReady = data.snapshot_ready;
+    // Remembered until a generation is seen, so whichever check sees the first publish, the probe still runs.
+    if (data.snapshot_ready === false && !state.generation) state.awaitingFirstSnapshot = true;
     if (typeof hc !== "undefined") hc.snapshotReady = data.snapshot_ready;
   }
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
-  state.snapshotReady = true;
+  state.snapshotReady = true; state.awaitingFirstSnapshot = false;
   if (typeof hc !== "undefined") hc.snapshotReady = true;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
   snapshotNote();
@@ -211,12 +214,13 @@ async function checkSnapshotGeneration() {
   try {
     // A staff member can be working only in the ledger, with no snapshot open yet.
     if (!initial) {
-      const wasPending = initialSnapshotPending();
-      if (!await checkResidentSession() || !wasPending || state.snapshotReady !== true) return;
+      if (!await checkResidentSession() || !state.awaitingFirstSnapshot || state.snapshotReady !== true) return;
     }
     const latest = await generationProbe();
     if (state.generation !== initial) return;
     if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
+    // A failed or empty probe keeps waiting, so the next tick tries again.
+    if (!initial) state.awaitingFirstSnapshot = false;
     pendingSnapshot(latest);
     if (typeof pollNotifications === "function") pollNotifications({force: true});
     if (document.hidden || screen !== hc.view || readingSnapshot()) return;
