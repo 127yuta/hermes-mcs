@@ -878,6 +878,16 @@ def _count_replies(view, project, cfg):
             True, valid_until)
 
 
+def _build_replies(view, project, cfg):
+    """``(counts, whether every read succeeded, when the evaluation expires)`` with the analysis judged:
+    what the patient's heading and opened room read."""
+    counts, kept, valid_until = _count_replies(view, project, cfg)
+    if counts["state"] == "failed":
+        return counts, kept, valid_until
+    pending, judged = _analysis_pending(view, project, cfg)
+    return {**counts, "state": "partial" if pending else "observed"}, kept and judged, valid_until
+
+
 def _analysis_pending(view, project, cfg):
     """``(whether the analysis is unfinished, whether that judgment can be kept)``: while it is unfinished a
     request may not be recognised yet, so the counts are a lower bound, as the 連絡・返答の確認 card says.
