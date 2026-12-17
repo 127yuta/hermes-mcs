@@ -18,7 +18,7 @@ REVIEW_STRIKES = STRIKES + 12
 
 
 def for_snapshot(ledger, snapshot, *, enabled=True):
-    """Reset the streak if either walk is disabled or the listing is unusable."""
+    """Reset the streaks if either walk is disabled or the listing is unusable; review holds stay."""
     if not isinstance(snapshot, UnreadSnapshot):
         return None
     row = ledger.db.execute(
@@ -27,9 +27,15 @@ def for_snapshot(ledger, snapshot, *, enabled=True):
     if (enabled and valid_id(snapshot.timestamp) and snapshot.listed_patients
             and all(valid_id(p.project_id) for p in snapshot.listed_patients)):
         return FrontierRetry(ledger, snapshot, row)
-    if row and row["content"] != "{}":
-        with ledger.db:
-            ledger.db.execute("UPDATE artifacts SET content='{}' WHERE artifact_id=?", (row["artifact_id"],))
+    if row:
+        # Only the streaks restart; a room already set aside for review stays set aside until it
+        # is listed again or archived, which a later usable walk observes.
+        kept = {pid: entry for pid, entry in (loads_dict(row["content"]) or {}).items()
+                if isinstance(entry, list) and len(entry) == 2 and entry[0] == REVIEW_STRIKES}
+        value = json.dumps(kept, sort_keys=True, separators=(",", ":"))
+        if row["content"] != value:
+            with ledger.db:
+                ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (value, row["artifact_id"]))
     return None
 
 
