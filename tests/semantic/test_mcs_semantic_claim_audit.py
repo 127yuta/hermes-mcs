@@ -179,6 +179,12 @@ def test_quantity_untraced_needs_quote():
     ("合成薬10〜20mgを継続", "10~20mg", True),
     ("体重は−2kgの変化", "-2kg", True),
     ("貼付剤10µgを使用", "10μg", True),
+    # Space-separated Latin abbreviations and prose punctuation remain valid boundaries.
+    ("合成薬5mg PO", "5mg", True),
+    ("合成薬5 mg PO", "5mg", True),
+    ("合成薬A, 5mgを使用", "5mg", True),
+    ("終了. 5mg開始", "5mg", True),
+    ("白血球10⁴/μL", "10⁴/μL", True),
     # Adjacent digits separated by space must never fuse into another number.
     ("合成薬1 5mgを記載", "15mg", False),
     # Partial numeric or compound-unit substring matches must be rejected.
@@ -188,6 +194,12 @@ def test_quantity_untraced_needs_quote():
     ("合成薬Aを5mg/日", "5mg", False),
     ("照射20Gy", "20g", False),
     ("合成薬Aを0.5mgで開始", "5mg", False),
+    ("合成薬Aを1,500mgで開始", "500mg", False),
+    # Superscript/fraction normalization must not manufacture ordinary digits.
+    ("合成薬10²mg", "102mg", False),
+    ("合成薬10²mg", "2mg", False),
+    ("白血球10⁴/μL", "104/μL", False),
+    ("合成薬1½錠", "11/2錠", False),
     # Unit conversion is never performed.
     ("合成薬300mgを内服", "0.3g", False),
     # Whitespace-only quantity never matches.

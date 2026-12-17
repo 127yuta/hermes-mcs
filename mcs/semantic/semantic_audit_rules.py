@@ -26,9 +26,27 @@ def jev_skip_reason(error) -> str | None:
     return None
 
 
+def _preserve_scripts(text: str) -> str:
+    """Keep superscript/subscript/fraction semantics distinct from adjacent digits across NFKC."""
+    out = []
+    for ch in text:
+        decomp = unicodedata.decomposition(ch)
+        if decomp.startswith("<super> "):
+            out.append("^" + unicodedata.normalize("NFKC", ch))
+        elif decomp.startswith("<sub> "):
+            out.append("_" + unicodedata.normalize("NFKC", ch))
+        elif decomp.startswith("<fraction> "):
+            if out and unicodedata.normalize("NFKC", out[-1])[-1:].isdigit():
+                out.append(" ")
+            out.append(unicodedata.normalize("NFKC", ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _normalize_trace_text(text: str) -> str:
-    """Normalize width, case, dash/tilde variants, micro signs, and non-digit-splitting spaces."""
-    folded = unicodedata.normalize("NFKC", text).casefold().translate(str.maketrans({
+    """Normalize width, case, dash/tilde variants, micro signs, and spaces while preserving digit/word boundaries."""
+    folded = unicodedata.normalize("NFKC", _preserve_scripts(text)).casefold().translate(str.maketrans({
         "\u301c": "~",
         "\u2212": "-",
         "\u2010": "-",
@@ -45,8 +63,13 @@ def _normalize_trace_text(text: str) -> str:
         if ch.isspace():
             in_space = True
             continue
-        if in_space and parts and parts[-1].isascii() and parts[-1].isdigit() and ch.isascii() and ch.isdigit():
-            parts.append(" ")
+        if in_space and parts:
+            prev = parts[-1]
+            same_digits = prev.isascii() and prev.isdigit() and ch.isascii() and ch.isdigit()
+            same_latin = ((prev.isascii() and prev.isalpha()) or prev == "\u03bc") \
+                and ((ch.isascii() and ch.isalpha()) or ch == "\u03bc")
+            if same_digits or same_latin:
+                parts.append(" ")
         in_space = False
         parts.append(ch)
     return "".join(parts)
@@ -59,7 +82,7 @@ def _bounded_literal_match(needle: str, haystack: str) -> bool:
     first, last = needle[0], needle[-1]
     left = ""
     if "0" <= first <= "9":
-        left = r"(?<![0-9.,+\-])"
+        left = r"(?<![0-9^_])(?<![0-9][.,])"
     elif "a" <= first <= "z":
         left = r"(?<![a-z])"
     right = ""
