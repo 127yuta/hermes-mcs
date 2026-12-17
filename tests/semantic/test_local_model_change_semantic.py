@@ -131,8 +131,9 @@ def _kind_constants():
     import semantic_extraction
     import semantic_loops
     import semantic_publication
+    import semantic_summary_chunks
     modules = (semantic_policy, semantic_publication, semantic_extraction, semantic_store,
-               semantic_conversion, semantic_loops, semantic_qc)
+               semantic_conversion, semantic_loops, semantic_qc, semantic_summary_chunks)
     kinds = {}
     for module in modules:
         for name, value in vars(module).items():

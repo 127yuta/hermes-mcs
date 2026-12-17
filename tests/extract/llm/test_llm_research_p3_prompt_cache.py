@@ -126,6 +126,9 @@ def test_semantic_chunk_prompt_leads_with_fixed_template():
     assert prompt.index("参考文脈") > prompt.index(">>>")
     for template in (semantic_llm._FACT_V2_PROMPT, semantic_llm._SUMMARY_PROMPT):
         assert template.index("%s") > template.index("<<<")
+    # a summary part sends its whole fixed instruction first, with no slot in it
+    import semantic_summary_chunks
+    assert "%s" not in semantic_summary_chunks.SUMMARY_SYSTEM
 
 
 def test_cache_hit_ratio_aggregate():
