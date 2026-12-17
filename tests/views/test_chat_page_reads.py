@@ -11,8 +11,12 @@ import extraction_progress
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import ledger
 import local_chat_view as chat
+import mcs_queries
 import mcs_view
 import message_observations
+import patient_context_refresh_readiness as readiness
+import patient_context_refresh_sources as sources
+import patient_context_refresh_state as state
 from patient_context import extract_context
 import read_model
 import self_identity
@@ -104,6 +108,28 @@ class ChatPageReadsTest(unittest.TestCase):
         self.assertEqual(len(captures), 1)
         self.assertIn("message_id IN (", captures[0])
         self.assertFalse(any("source='shadow'" in q for q in statements))
+
+    def test_context_checks_a_saved_scope_and_live_status_with_one_read_of_originals(self):
+        db = self.view.db
+        provenance = state._local_provenance({})
+        doc = {"as_of": NOW + 8, "facts": [], "summary": []}
+        for cfg, keys, stale in (({}, None, False), ({}, [1, 2], False), (None, [1], True)):
+            saved = sources._snapshot(db, 11, {}, hydrate=False, source_keys=keys)
+            meta = {"published": True, "contract": state._contract(), "provenance": provenance,
+                    "model": provenance["model"], "source_scope": keys, "input_sig": saved["input_sig"],
+                    "source_sig": "0" * 64 if stale else saved["source_sig"]}
+            with self.subTest(cfg=cfg, keys=keys), patch.object(state, "_shown", return_value=(doc, meta)):
+                separate = (readiness.context_view_input(db, 11, cfg=cfg),
+                            readiness.inference_coverage(db, 11, cfg or {}))
+                # Even a matching signature cannot publish a record without the underlying scans.
+                self.assertIsNone(separate[0])
+                self.assertFalse(separate[1]["complete"])
+                with patch.object(mcs_queries, "patient_context_sources", wraps=mcs_queries.patient_context_sources) as reads:
+                    for n in (1, 2):
+                        self.assertEqual(readiness.context_view_read(db, 11, cfg=cfg), separate)
+                        self.assertEqual(reads.call_count, n)
+                        self.assertEqual(reads.call_args.args[1], 11)
+                        self.assertFalse(reads.call_args.kwargs["hydrate"])
 
     def test_full_machine_read_still_includes_response_and_shadow_status(self):
         rows = self.view.read("timeline", project=22)["items"]

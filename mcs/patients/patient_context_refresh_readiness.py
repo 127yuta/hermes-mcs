@@ -165,7 +165,7 @@ def _needs_cloud_scan(scan, cloud_scan):
             and scan.get('_source_meta', {}).get('local_fallback') is not True)
 
 
-def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
+def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, *, read=None):
     """Recover a whole-patient publication's cohort only if its original signature still verifies."""
     cutoff = doc.get('as_of')
     if (meta.get('published') is not True or meta.get('source_scope') is not None
@@ -175,7 +175,7 @@ def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
             or not any((s.get('first_seen') or 0) > cutoff for s in snapshot['sources'])):
         return None
     prior = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False,
-        route=_publication_route(cfg, meta) or snapshot['route'], cutoff=cutoff)
+        route=_publication_route(cfg, meta) or snapshot['route'], cutoff=cutoff, read=read)
     return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
@@ -197,7 +197,7 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
             db.rollback()
 
 
-def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None):
+def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
     sources = snapshot["sources"]
     scans = patient_context_refresh_sources._scans_from_read(db, pid, sources, snapshot["route"], cfg, read_proof)
     cloud_scanned = (not snapshot["route"]["provider"] or all(
@@ -240,23 +240,23 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     if source_keys is None and meta.get('source_scope') is not None:
         try:
             published_snapshot = patient_context_refresh_sources._snapshot(
-                db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=meta['source_scope'])
+                db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=meta['source_scope'], read=read)
             snapshots[patient_context_refresh_sources._source_scope(meta['source_scope'])] = published_snapshot
             publication = _inference_coverage(db, pid, cfg, published_snapshot,
                 read_proof=proof_for(published_snapshot, cfg) if proof_for is not None else None,
-                proof_for=proof_for)
+                proof_for=proof_for, read=read)
         except (ValueError, TypeError):
             pass
     else:
         try:
-            prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot)
+            prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, read=read)
             if prior is not None:
                 publication = _inference_coverage(db, pid, cfg, prior,
-                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for)
+                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for, read=read)
         except (ValueError, TypeError):
             pass
-    progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots)
-    overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot)
+    progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read)
+    overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
                       or meta.get("source_sig") == snapshot["source_sig"])
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
     current = (meta.get("summary_checked") is True and overview_bound
@@ -444,7 +444,7 @@ def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
         if recorded_scope is not None and tuple(recorded_scope) == keys:
             try:
                 selected = patient_context_refresh_sources._snapshot(
-                    db, pid, cfg or {}, hydrate=False, route=snapshot['route'],
+                    db, pid, cfg if cfg is not None else {}, hydrate=False, route=snapshot['route'],
                     source_keys=recorded_scope, read=read)
             except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
                 return False
@@ -457,7 +457,7 @@ def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
         return False
     try:
         pinned = patient_context_refresh_sources._snapshot(
-            db, pid, cfg or {}, hydrate=False, route=route,
+            db, pid, cfg if cfg is not None else {}, hydrate=False, route=route,
             source_keys=meta.get('source_scope'), read=read)
     except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
         return False
@@ -504,16 +504,23 @@ def context_view_input(db, pid, *, cfg=None):
 def context_view_read(db, pid, *, cfg=None):
     """Read published context and runtime coverage on one borrowed SQLite snapshot."""
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
-        context = _context_view_input(db, pid, cfg=cfg, proof_for=proof_for)
-        current = patient_context_refresh_sources._snapshot(db, pid, cfg or {}, hydrate=False)
-        coverage = _inference_coverage(db, pid, cfg or {}, current,
-                                       read_proof=proof_for(current, cfg or {}), proof_for=proof_for)
+        # Only the shallow originals are shared. Each route still signs its own scope and
+        # checks its own scan proofs. A recorded observation must witness every query.
+        shown = patient_context_refresh_state._shown(db, pid)
+        settings = cfg or {}
+        read = None
+        if shown[1] and getattr(db, 'read_witness', None) is None:
+            read = patient_context_refresh_sources._read_sources(db, pid, settings)
+        context = _context_view_input(db, pid, cfg=cfg, proof_for=proof_for, shown=shown, read=read)
+        current = patient_context_refresh_sources._snapshot(db, pid, settings, hydrate=False, read=read)
+        coverage = _inference_coverage(db, pid, settings, current, read=read,
+                                       read_proof=proof_for(current, settings), proof_for=proof_for)
         return context, coverage
 
 
-def _context_view_input(db, pid, *, cfg, proof_for):
+def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
     """Read published source-current prose; additions are shown as unreflected."""
-    doc, meta = patient_context_refresh_state._shown(db, pid)
+    doc, meta = shown if shown is not None else patient_context_refresh_state._shown(db, pid)
     if not doc or meta.get("published") is not True:
         return None
     if cfg is not None and not all(patient_context_refresh_state.options(cfg).values()):
@@ -524,21 +531,26 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     pinned = _publication_route(cfg, meta)
     if pinned is None:
         return None
+    # A reader without settings accepts the stored model above, then uses default source settings.
+    if not cfg:
+        cfg = read["cfg"] if read is not None else {}
     try:
         source_keys = patient_context_refresh_sources._source_scope(meta.get('source_scope'))
-        current = patient_context_refresh_sources._snapshot(db, pid, cfg or {}, hydrate=False, route=pinned, source_keys=source_keys)
+        current = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=pinned,
+                                                           source_keys=source_keys, read=read)
     except (ValueError, TypeError):
         return None
     if current["source_sig"] != meta.get("source_sig"):
         try:
-            current = _legacy_publication_snapshot(db, pid, cfg or {}, doc, meta, current)
+            current = _legacy_publication_snapshot(db, pid, cfg, doc, meta, current, read=read)
         except (ValueError, TypeError):
             return None
         if current is None:
             return None
     # The pinned publication route can differ from the runtime route.
-    proof = proof_for(current, cfg or {})
-    if not _inference_coverage(db, pid, cfg or {}, current, read_proof=proof, proof_for=proof_for)["publication_eligible"]:
+    proof = proof_for(current, cfg)
+    if not _inference_coverage(db, pid, cfg, current, read_proof=proof,
+                               proof_for=proof_for, read=read)["publication_eligible"]:
         return None
     if patient_context_refresh_state._out_of_scope(current) or current["scope"].get("is_archived"):
         return None
@@ -567,7 +579,7 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     # current chunk remains available, while older original karte records are
     # returned explicitly as history, never substituted for the latest one.
     historical = {}
-    scans = patient_context_refresh_sources._scans_from_read(db, pid, current["sources"], current["route"], cfg or {}, proof)
+    scans = patient_context_refresh_sources._scans_from_read(db, pid, current["sources"], current["route"], cfg, proof)
     for key, source in sources.items():
         if not scans.get(key, {}).get("complete"):
             continue
@@ -590,7 +602,7 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     return {**doc, "facts": list(by_id.values()), "historical_facts": list(historical.values()),
             "temporal_view": projection,
             "coverage": {**patient_context_refresh_sources._coverage(db, pid, current["sources"], current["route"], list(by_id.values()),
-                cfg=cfg or {}, read_proof=proof),
+                cfg=cfg, read_proof=proof),
             "unreflected_since": as_of,
             "unreflected": unreflected,
             "source_coverage": current.get('source_coverage'),
