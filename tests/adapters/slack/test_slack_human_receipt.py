@@ -69,7 +69,8 @@ def test_legacy_receipt_without_project_id_keeps_token_pin(tmp_path):
     assert pending == {}
 
 
-@pytest.mark.parametrize("change", ["none", "patient", "epoch", "disabled", "recipient", "wrong_result", "late"])
+@pytest.mark.parametrize("change", ["none", "patient", "epoch", "disabled", "recipient", "wrong_result", "late",
+                                     "stamp_target_changed", "source_changed", "stale_source"])
 def test_stamp_press_receipt_outlives_token_but_never_authority(tmp_path, monkeypatch, change):
     from adapters.common import paths
     from slack_actions_testkit import click
@@ -106,12 +107,21 @@ def test_stamp_press_receipt_outlives_token_but_never_authority(tmp_path, monkey
             monkeypatch.setattr(paths, "read_result", revoke_during_read)
         if change == "late":
             monkeypatch.setattr(time, "time", lambda: env["clicked_at"] + 3601)
-        result(dirs, rid, request_id=rid, outcome="applied", stamp_state="confirmed",
-               project_id=999 if change == "wrong_result" else 123)
+        obsolete = change in ("stamp_target_changed", "source_changed", "stale_source")
+        if obsolete:
+            result(dirs, rid, request_id=rid, outcome="applied", stamp_state="rejected",
+                   stamp_error=change, project_id=123, detail="never-forward-this")
+        else:
+            result(dirs, rid, request_id=rid, outcome="applied", stamp_state="confirmed",
+                   project_id=999 if change == "wrong_result" else 123)
         await asyncio.gather(actions.sweep_followups(), actions.sweep_followups())
         assert not reg.followups()
         if change == "none":
             assert len(app.client.messages) == 2 and "確認済み" in app.client.messages[1]["text"]
+        elif obsolete:
+            assert len(app.client.messages) == 2
+            answer = app.client.messages[1]["text"]
+            assert "最新のカード" in answer and "never-forward-this" not in answer
         else:
             assert len(app.client.messages) == 1
 

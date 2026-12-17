@@ -986,7 +986,10 @@ class Actions:
                         "stamp_state", "stamp_error", "stamp_account_check", "stamp_op", "outcome", "error")
                         if isinstance(result.get(key), str)}
                     answer.update(action="stamp_press", stamp_reselect=result.get("stamp_reselect") is True)
-                    await self._say(channel, rec["user"], ja(answer), authorized=followup_authorized)
+                    # A press already said 確認中. Close it even for an obsolete
+                    # target, which is otherwise silent on a stale menu selection.
+                    text = ja(answer) or ERR_JA["stamp_target_changed"]
+                    await self._say(channel, rec["user"], text, authorized=followup_authorized)
                 continue
             if rec["kind"] == "modal":
                 pending = self._reg.modal(rec["modal_id"])
