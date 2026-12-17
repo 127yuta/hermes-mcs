@@ -5599,7 +5599,9 @@ async function checkCollabComposer(run) {
       assert.equal(options.verify({record: {task_id: 91}}), true);
       throw Object.assign(new Error(), {code: "outcome_unknown"});
     };
+    run('collabState.taskDraftsByActor.set(hc.actor, {...freshTaskDraft(), dueDate: "2000-01-01"})');
     const message = build("message", {}), task = build("task", {});
+    assert.equal(input(task, "due_date").value, run("siteToday()"));
     assert.equal(searches.length, 0, "opening either form never fetches a patient roster");
     message.open = true;
     const channel = input(message, "channel");
@@ -5610,6 +5612,11 @@ async function checkCollabComposer(run) {
     assert.equal(sends.length, 0);
     task.open = true;
     fill(input(task, "title"), "合成の手順");
+    assert.equal(run("pageDrafts.has(collabState.taskDraftsByActor.get(hc.actor))"), true);
+    assert.equal(run("pageDrafts.has(collabState.msgDraftsByActor.get(hc.actor))"), true);
+    let prevented = false;
+    run("guardPageLeave")({preventDefault() {prevented = true;}});
+    assert.ok(prevented);
     fill(input(task, "checklist"), "先に書いた手順");
     const template = task.querySelector(".compose-templates");
     template.value = "0"; template.onchange();
@@ -5646,7 +5653,7 @@ async function checkCollabComposer(run) {
     sandbox.api = api; sandbox.hcPost = post;
     Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
     run("hc").scope = oldScope;
-    run("hc.actor = 1; collabState.taskDraftsByActor.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+    run("hc.actor = 1; pageDrafts.clear(); collabState.taskDraftsByActor.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
   }
 }
 
@@ -5792,7 +5799,12 @@ async function checkTenantCollabAndNotifications() {
         return receipt;
       }
       if (op === "message.ack") {
-        return {message_id: 501, staff_id: 1};
+        const record = {message_id: 501, staff_id: 1, acked_at: 1793491200};
+        assert.equal(options.verify({record}), true);
+        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {acked_at: 0}, {acked_at: null}]) {
+          assert.equal(options.verify({record: {...record, ...mismatch}}), false);
+        }
+        return {record};
       }
       return {ok: true};
     };

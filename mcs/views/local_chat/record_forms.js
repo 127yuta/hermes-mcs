@@ -4,6 +4,8 @@ let recordControlId = 0;
 
 // Drafts live only on the editing controls. A different tab, patient or screen must not silently lose them.
 const changedEditors = new Map(), changedField = new WeakMap();
+// In-memory drafts survive tab switches, but not a page reload.
+const pageDrafts = new Map();
 const closedEditors = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
   for (const control of changedEditors.keys()) if (!control.isConnected) trackEditor(control, false);
 });
@@ -13,7 +15,17 @@ function editingControls(root) {
   return [...changedEditors.keys()].filter(control => root?.contains?.(control));
 }
 function guardPageLeave(event) {
-  if (editingControls(document.body).length) {event.preventDefault(); event.returnValue = "";}
+  if (pageDrafts.size || editingControls(document.body).length) {event.preventDefault(); event.returnValue = "";}
+}
+function syncUnloadGuard() {
+  if (!globalThis.window?.addEventListener) return;
+  if (changedEditors.size || pageDrafts.size) window.addEventListener("beforeunload", guardPageLeave);
+  else window.removeEventListener("beforeunload", guardPageLeave);
+}
+function trackPageDraft(draft, dirty, label) {
+  if (dirty) pageDrafts.set(draft, label);
+  else pageDrafts.delete(draft);
+  syncUnloadGuard();
 }
 function trackEditor(control, dirty, label) {
   if (dirty) {
@@ -21,9 +33,8 @@ function trackEditor(control, dirty, label) {
     changedEditors.set(control, label);
   }
   else changedEditors.delete(control);
-  if (!globalThis.window?.addEventListener) return;
-  if (changedEditors.size) window.addEventListener("beforeunload", guardPageLeave);
-  else {closedEditors?.disconnect(); window.removeEventListener("beforeunload", guardPageLeave);}
+  if (!changedEditors.size) closedEditors?.disconnect();
+  syncUnloadGuard();
 }
 function revealEditorField(input) {
   for (let parent = input.parentElement; parent; parent = parent.parentElement) {
@@ -31,17 +42,18 @@ function revealEditorField(input) {
     if (parent.classList.contains("tabbed-panel")) parent.reveal?.();
   }
 }
-async function leaveEditors(root, proceed, {closing = false} = {}) {
+async function leaveEditors(root, proceed, {closing = false, reloading = false} = {}) {
   const controls = editingControls(root);
-  if (!controls.length) return proceed();
-  const active = controls.some(control => control.getAttribute("aria-busy") === "true");
-  const labels = [...new Set(controls.map(control => changedEditors.get(control)))];
+  const drafts = reloading ? [...pageDrafts] : [];
+  if (!controls.length && !drafts.length) return proceed();
+  const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
+  const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
   const decision = await reviewAction({
     title: active ? "保存結果を確認しています" : "未保存の入力があります",
-    fields: [["入力中", labels.join("、")], ["未保存", `${controls.length}か所`]],
+    fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
     description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" : "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
-    accept: active ? "結果を待たずに閉じる" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
+    accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
   if (!decision) {
     const first = controls.find(control => control.isConnected);
@@ -58,10 +70,12 @@ async function leaveEditors(root, proceed, {closing = false} = {}) {
   if (!root.isConnected) return false;
   const earlier = controls.map(control => [control, changedEditors.get(control)]);
   for (const control of controls) trackEditor(control, false);
+  for (const [draft] of drafts) trackPageDraft(draft, false);
   try {return await proceed();}
   catch (error) {
     // A failed reload may have kept the original form. Its draft still needs protection.
     for (const [control, label] of earlier) if (control.isConnected && label) trackEditor(control, true, label);
+    for (const [draft, label] of drafts) trackPageDraft(draft, true, label);
     throw error;
   }
 }

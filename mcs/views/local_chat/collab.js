@@ -65,10 +65,16 @@ const collabState = {
   reloadList: null,
 };
 
-function beginCollabListFetch() {
+function invalidateCollabList() {
+  collabState.request++;
   try {collabState.listAbort?.abort();} catch {}
+  collabState.listAbort = null;
+}
+
+function beginCollabListFetch() {
+  invalidateCollabList();
   collabState.listAbort = globalThis.AbortController ? new AbortController() : null;
-  return {req: ++collabState.request, signal: collabState.listAbort?.signal || null};
+  return {req: collabState.request, signal: collabState.listAbort?.signal || null};
 }
 
 function updateCollabNavBadge() {
@@ -829,6 +835,8 @@ function buildMessageCard(msg, handlers) {
     const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
       type: "button",
       onclick: () => {
+        const editing = card.querySelector(".collab-edit-form");
+        if (editing) {editing.querySelector("textarea")?.focus(); return;}
         const editForm = el("form", null, "collab-edit-form");
         const tIn = el("input", null, "", {type: "text", maxlength: "120", value: msg.title || "", placeholder: "件名（任意）"});
         const bIn = el("textarea", null, "", {rows: "3", maxlength: "2000", required: true, value: msg.body});
@@ -837,6 +845,7 @@ function buildMessageCard(msg, handlers) {
           type: "button", onclick: () => bodyBox.replaceChildren(renderRichMessageBody(msg.body)),
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
+        guardForm(editForm, "メッセージの編集");
         bindCtrlEnterSubmit(bIn, editForm);
         editForm.onsubmit = async ev => {
           ev.preventDefault();
@@ -1015,7 +1024,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
           task_id: task.task_id, values: {checklist: nextList, version: task.version},
         }, {quiet: true});
         if (addInput.value.trim() === text) addInput.value = "";
-        onRecordPatched(res?.record || null);
+        onRecordPatched(res?.record || null, {sentStepText: text});
       } catch (err) {
         statusLine.textContent = err.message || "項目を追加できませんでした";
         setButtonBusy(addBtn, false);
@@ -1091,7 +1100,7 @@ function buildTaskCard(task, handlers) {
 
   const actions = el("div", null, "card-actions");
   const statusLine = el("span", "", "hc-quiet", {role: "status"});
-  const checklistNode = buildChecklistSection(task, statusLine, rec => patchCard(rec));
+  const checklistNode = buildChecklistSection(task, statusLine, patchCard);
 
   const applyUpdate = async (patch, label, btn = null) => {
     if (btn) setButtonBusy(btn, true);
@@ -1260,7 +1269,7 @@ function updateCollabTask(task, changes, notificationId) {
   return hcPost("task.update", body, {quiet: true,
     verify: data => data?.record?.task_id === task.task_id && data.record.version === task.version + 1
       && (!changes.status || data.record.status === changes.status)
-      && (!changes.assignee_staff_id || data.record.assignee_staff_id === changes.assignee_staff_id)});
+      && (!Object.hasOwn(changes, "assignee_staff_id") || data.record.assignee_staff_id === changes.assignee_staff_id)});
 }
 
 function collabChanged() {

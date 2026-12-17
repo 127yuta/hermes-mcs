@@ -346,6 +346,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     }
   }
   const draft = quick ? {...initial} : composeDraft(task, actor);
+  if (task && !quick && !pageDrafts.has(draft) && !draft.pending) draft.dueDate = initial.dueDate;
   const owner = quick ? el("dialog", null, "action-review compose-dialog", {"aria-label": caption})
     : el("details", null, "card collab-composer", {open: Boolean(draft.open)});
   const form = el("form", null, quick ? "" : "collab-form", {autocomplete: "off"});
@@ -375,6 +376,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
   }
   function refresh() {
     const modified = dirty();
+    if (quick) trackEditor(form, modified, caption);
+    else trackPageDraft(draft, modified || draft.pending, caption);
     badge.hidden = owner.open || !modified;
     if (!quick) discard.hidden = !modified;
     editor.hints?.();
@@ -395,7 +398,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
     })) return;
     if (!active() || draft.pending) return;
     if (quick) {owner.close(); return;}
-    Object.assign(draft, task ? freshTaskDraft() : freshMessageDraft(), {open: owner.open, error: "", uncertain: null});
+    Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
+    Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null});
     editor.fill(draft); patient?.reset(); refresh(); editor.first.focus();
   }
   discard.onclick = discardChanges;
@@ -408,7 +412,11 @@ function buildComposer(kind, {onCreated, preset = null}) {
       const edited = Object.keys(current).some(key => !same(draft[key], current[key]));
       if (edited) {
         for (const key of editor.text) if (draft[key] === current[key]) draft[key] = "";
-      } else Object.assign(draft, task ? freshTaskDraft() : freshMessageDraft());
+      } else {
+        Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
+        Object.assign(draft, initial);
+      }
+      if (!quick) trackPageDraft(draft, edited, caption);
       draft.uncertain = null; draft.error = "";
       return {saved: true, record: data?.record, edited};
     } catch (err) {
@@ -475,7 +483,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     form.append(el("div", null, "review-details", head, el("div", null, "review-content", editor.fields)),
       el("div", null, "review-actions", status, help, discard, submit));
     owner.oncancel = event => {event.preventDefault(); discardChanges();};
-    owner.onclose = () => owner.remove();
+    owner.onclose = () => {trackEditor(form, false); owner.remove();};
     owner.append(form); document.body.append(owner);
     owner.showModal(); editor.first.focus();
   } else {
@@ -485,7 +493,13 @@ function buildComposer(kind, {onCreated, preset = null}) {
     let open = owner.open;
     owner.addEventListener("toggle", () => {
       if (!active()) return;
-      if (owner.open && !open) patient?.restore();
+      if (owner.open && !open) {
+        if (task && !draft.pending && !dirty()) {
+          draft.dueDate = initial.dueDate = siteToday();
+          editor.fill(draft);
+        }
+        patient?.restore();
+      }
       draft.open = open = owner.open;
       refresh();
     });

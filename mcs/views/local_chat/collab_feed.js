@@ -1,7 +1,7 @@
 "use strict";
 // The two work lists share paging, selection, and keyboard behaviour. Only the selected
 // row needs a full conversation, checklist, staff controls or editable fields.
-function feedSearch(label, key, run) {
+function feedSearch(label, key, run, canChange) {
   const input = el("input", null, "", {
     type: "search", maxlength: "120", autocomplete: "off", value: collabState[key],
     placeholder: label, "aria-label": label,
@@ -9,21 +9,22 @@ function feedSearch(label, key, run) {
   const form = el("form", null, "collab-search-form", {role: "search"},
     input, el("button", null, "button", {type: "submit", "aria-label": "検索"}, icon("search")));
   const flush = bindDebouncedSearch(input, () => collabState[key], value => {
+    if (!canChange()) {input.value = collabState[key]; return;}
     collabState[key] = value;
     run();
   });
   form.onsubmit = event => {
     event.preventDefault();
     if (input.value.trim() !== collabState[key]) flush();
-    else run();
+    else if (canChange()) run();
   };
   return {form, input};
 }
 
-function feedControls(isTask, composer, change) {
+function feedControls(isTask, composer, change, canChange = () => true) {
   const state = collabState;
   const query = isTask ? "taskQuery" : "msgQuery";
-  const search = feedSearch(isTask ? "タスク名・詳細・患者名" : "件名・本文・患者名", query, change);
+  const search = feedSearch(isTask ? "タスク名・詳細・患者名" : "件名・本文・患者名", query, change, canChange);
   const filters = el("div", null, "feed-filters", {role: "group", "aria-label": "絞り込み"});
   const actions = el("div", null, "feed-options");
   const switches = [], counters = new Map();
@@ -42,7 +43,7 @@ function feedControls(isTask, composer, change) {
       button.setAttribute("aria-pressed", String(active()));
     });
     button.onclick = () => {
-      if (value != null && active()) return;
+      if (value != null && active() || !canChange()) return;
       state[key] = value == null ? !state[key] : value;
       if (isTask && key === "taskView" && ["overdue", "due_today"].includes(value)) state.taskStatus = "active";
       sync();
@@ -60,6 +61,7 @@ function feedControls(isTask, composer, change) {
     ]) addChoice(filters, "taskView", label, value, count);
     addChoice(actions, "taskBookmarkedOnly", "しおり");
     status.onchange = () => {
+      if (!canChange()) {status.value = state.taskStatus; return;}
       state.taskStatus = status.value;
       if (status.value !== "active" && ["overdue", "due_today"].includes(state.taskView)) state.taskView = "all";
       sync();
@@ -78,6 +80,7 @@ function feedControls(isTask, composer, change) {
   const reset = el("button", null, "feed-reset text-button", {type: "button"}, icon("close"), el("span", "解除"));
   reset.setAttribute("aria-label", isTask ? "自分の未完了タスクに戻す" : "絞り込みを解除");
   reset.onclick = () => {
+    if (!canChange()) return;
     if (isTask) resetTaskFilters();
     else resetMessageFilters();
     search.input.value = "";
@@ -200,7 +203,7 @@ function mountCollabFeed(container, section, patient = null) {
     writeScreenHash();
   }
   const onCreated = item => {
-    if (!active()) return;
+    if (!active() || !canChange()) return;
     setTarget(null);
     load({reset: true, created: item && itemId(item)});
   };
@@ -210,7 +213,7 @@ function mountCollabFeed(container, section, patient = null) {
     setTarget(null);
     controls.sync();
     load({reset: true});
-  });
+  }, canChange);
   if (patient) {
     const name = ledgerIdentity(patient.name, patient.patient_id);
     const release = el("button", null, "chip chip-info feed-scope", {
@@ -290,13 +293,16 @@ function mountCollabFeed(container, section, patient = null) {
     detail.scrollTop = top;
   }
 
+  function canChange() {
+    const editor = cardHost.querySelector(".collab-edit-form");
+    if (!editor) return true;
+    notice.textContent = "編集中の内容を保存するか、キャンセルしてから切り替えてください。";
+    editor.querySelector("textarea")?.focus();
+    return false;
+  }
+
   function select(id) {
-    if (!rows.has(id)) return;
-    if (selection !== id && cardHost.querySelector(".collab-edit-form")) {
-      notice.textContent = "編集中の内容を保存するか、キャンセルしてから切り替えてください。";
-      cardHost.querySelector(".collab-edit-form").querySelector("textarea")?.focus();
-      return;
-    }
+    if (!rows.has(id) || selection !== id && !canChange()) return;
     rememberEntry();
     notice.replaceChildren();
     setTarget(id);
@@ -377,8 +383,11 @@ function mountCollabFeed(container, section, patient = null) {
     const sent = opts.sentCommentText ?? opts.sentReplyText;
     const key = draftKey(id);
     if (sent && drafts.get(key)?.trim() === sent) drafts.delete(key);
+    if (opts.sentStepText && stepDrafts.get(id)?.trim() === opts.sentStepText) stepDrafts.delete(id);
     const row = rows.get(id);
     if (!active() || !row) return;
+    // A list read started before this write can reinsert a completed task.
+    invalidateCollabList();
     const rev = ++row.revision;
     if (opts.refreshCounts) refreshCounts();
     const current = () => active() && rows.get(id) === row && rev === row.revision;
@@ -386,7 +395,11 @@ function mountCollabFeed(container, section, patient = null) {
       const item = record || (await api("hc/" + kind, {actor, id})).record;
       if (!current()) return;
       if (!item || itemId(item) !== id || !inScope(item)) throw new Error("更新後の内容を取得できませんでした。");
-      if (selection === id) rememberEntry();
+      if (selection === id) {
+        const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
+        if (opts.sentStepText && step?.value.trim() === opts.sentStepText) step.value = "";
+        rememberEntry();
+      }
       if (!matches(item) && !row.outside) {
         remove(id);
         return;
@@ -406,7 +419,7 @@ function mountCollabFeed(container, section, patient = null) {
   }
 
   async function load({append = false, background = false, reset = false, created = null} = {}) {
-    if (!active() || (background && isUserEditingInsideList(container))) return;
+    if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
     const {req, signal} = beginCollabListFetch();
     const current = () => active() && req === collabState.request;
     const focus = collabState.focusId;
@@ -440,7 +453,7 @@ function mountCollabFeed(container, section, patient = null) {
         if (!current()) return;
         if (linked && (itemId(linked) !== focus || !inScope(linked))) linked = null;
       }
-      if (background && isUserEditingInsideList(container)) return;
+      if ((background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
       const previous = selection;
       const indexTop = index.scrollTop;
       const reading = list.classList.contains("feed-reading");
