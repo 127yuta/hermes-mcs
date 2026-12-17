@@ -478,7 +478,7 @@ def test_a_visit_batch_revert_restores_updated_values_and_skips_later_changes(db
                                    "expected_version": reverted["reverted"][0]["version"]}], actor=actor)
     _write(db, "visit.update", {"actor": actor, "id": created["visit_id"], "values": {"note": "人が修正"},
                                 "expected_version": second["visits"][0]["version"]})
-    plan = visit_batches.revert_plan(db, second["batch"]["batch_id"])
+    plan = visit_batches.revert_plan(db, REGISTRY, second["batch"]["batch_id"])
     assert [row["skip_reason"] for row in plan["items"]] == ["changed_after_batch"]
     with pytest.raises(homecare_store.Conflict, match="batch_nothing_to_revert"):
         visit_batches.revert(db, REGISTRY, second["batch"]["batch_id"], actor=actor)

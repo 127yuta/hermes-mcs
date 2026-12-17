@@ -357,6 +357,54 @@ def test_mcs_sync_pagination_and_late_urgent_promotion(db):
     assert "後追い検出" in s2_urgents[0]["title"]
 
 
+@pytest.mark.parametrize("count", [100, 101, 201])
+def test_urgent_followup_can_arrive_before_its_post_page_only_once(db, tmp_path, count):
+    import ledger
+
+    sender, recipient, muted, _ = _setup_tenant(db)
+    homecare_identities.create(db, sender, "mcs_sender", "77", actor=sender)
+    homecare_notifications.update_prefs(db, {"mcs_urgent": False}, actor=muted)
+    base = 1_800_000_000.0
+    homecare_notifications.sync_mcs_posts(db, [], generation_id="baseline", max_message_id=0, now=base)
+    path = tmp_path / "synthetic.db"
+    store = ledger.Ledger(str(path))
+    try:
+        store.ensure_patient(101)
+        with store.db:
+            store.db.executemany(
+                "INSERT INTO messages(message_id,project_id,sender_id,sender_name,profession,organization,"
+                "posted_at_ts,first_seen,body_text,body_state,content_hash,reply_count) "
+                "VALUES(?,101,77,'合成投稿者','','',?,?,'合成投稿','full',?,0)",
+                [(mid, base + mid, base + mid, f"{mid:064x}") for mid in range(1, count + 1)])
+            store.db.execute(
+                "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                "first_seen_at,last_seen_at) VALUES(?,'synthetic','urgent',101,?,1,?,?)",
+                ("a" * 32, count, base + count + 1, base + count + 1))
+        snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snaps"))
+    finally:
+        store.close()
+    server = SimpleNamespace(homecare=tmp_path / "homecare.db", homecare_registry=REGISTRY,
+                             allowed={101}, snapshot=snapshot)
+
+    def alerts(actor):
+        return hc.answer(server, "GET", "notifications", "category=mcs_urgent", actor=actor)
+
+    # Deliver immediately even when the urgent post is on a later page.
+    first = alerts(recipient)
+    assert first["unread_urgent"] == 1
+    assert [item["mcs_message_id"] for item in first["items"]] == [count]
+    # The muted member has no alert yet. If enabled before that page, only they should get one.
+    homecare_notifications.update_prefs(db, {"mcs_urgent": True}, actor=muted)
+    for _ in range((count + 99) // 100):
+        current = alerts(recipient)
+        assert current["unread_urgent"] == 1
+        assert current["items"] == first["items"]
+    assert current["unread_total"] == count
+    assert alerts(sender)["unread_total"] == 0
+    assert alerts(muted)["unread_urgent"] == int(count > 100)
+    assert homecare_notifications.project_sync_cursors(db)[101] == (base + count, count)
+
+
 def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     homecare_links.link(db, p1, 101, actor=s1)

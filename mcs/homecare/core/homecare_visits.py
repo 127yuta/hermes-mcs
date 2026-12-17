@@ -18,6 +18,18 @@ SITE_TIME = JST
 _IN_DAY = "v.start_time IS NULL, v.start_time, v.visit_id"
 
 
+def kind_allowed(registry, kind, held_kind):
+    """An existing visit may retain a kind that is no longer enabled."""
+    return isinstance(kind, str) and (kind == held_kind or kind in registry.visit_kinds)
+
+
+def staff_allowed(db, staff_id, held_staff):
+    """An existing visit may retain its assignee after they have left."""
+    return staff_id is None or db.execute(
+        "SELECT 1 FROM staff WHERE staff_id=? AND (active=1 OR staff_id=?)",
+        (staff_id, held_staff)).fetchone() is not None
+
+
 def _clean(db, registry, values, held_kind=None, held_staff=None):
     """``held_kind`` and ``held_staff`` keep an existing visit's disabled kind or since-retired staff member
     from being refused when they are left unchanged; a new choice must be enabled and active."""
@@ -30,7 +42,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
         elif type(row[field]) is not int or row[field] <= 0:
             bad.append(field)
     row["kind"] = values.get("kind")
-    if not isinstance(row["kind"], str) or row["kind"] not in registry.visit_kinds and row["kind"] != held_kind:
+    if not kind_allowed(registry, row["kind"], held_kind):
         bad.append("kind")
     row["visit_date"] = values.get("visit_date")
     if not calendar_date(row["visit_date"]):
@@ -49,9 +61,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     if "patient_id" not in bad and db.execute("SELECT 1 FROM patients WHERE patient_id=?",
                                               (row["patient_id"],)).fetchone() is None:
         bad.append("patient_id")
-    if "staff_id" not in bad and row["staff_id"] is not None and db.execute(
-            "SELECT 1 FROM staff WHERE staff_id=? AND (active=1 OR staff_id=?)",
-            (row["staff_id"], held_staff)).fetchone() is None:
+    if "staff_id" not in bad and not staff_allowed(db, row["staff_id"], held_staff):
         bad.append("staff_id")
     if "round_id" not in bad and row["round_id"] is not None and db.execute(
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:

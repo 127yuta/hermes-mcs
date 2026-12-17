@@ -6,6 +6,7 @@ import pytest
 import homecare_api
 import homecare_catalog
 import homecare_facilities as facilities
+import homecare_modules
 import homecare_records as records
 import homecare_store
 import homecare_visit_batches as visit_batches
@@ -348,6 +349,50 @@ def test_a_partly_revertible_batch_stays_confirmed_and_a_second_revert_has_nothi
     assert db.execute("SELECT count(*) FROM audit_events WHERE kind='visit_batch.revert'").fetchone()[0] == events
 
 
+@pytest.mark.parametrize("field, reason", [
+    ("staff_id", "restore_staff_unavailable"),
+    ("kind", "restore_kind_unavailable"),
+])
+def test_revert_checks_changed_assignments_but_allows_retained_ones(db, field, reason):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 確認")
+    staff = records.create(db, "staff", {"name": "合成 元担当"}, registry=REGISTRY, actor=actor)
+    original = {"patient_id": patient, "kind": KIND, "staff_id": staff["staff_id"], "visit_date": TODAY}
+    first, second = [_write(db, "visit.create", {"actor": actor, "values": {**original, "start_time": hour}})["record"]
+                     for hour in ("10:00", "11:00")]
+    batch_id = visit_batches.apply(db, REGISTRY, "core.reassign", [
+        {"op": "update", "visit_id": first["visit_id"], "expected_version": first["version"],
+         "values": {field: actor if field == "staff_id" else "core.other"}},
+        {"op": "update", "visit_id": second["visit_id"], "expected_version": second["version"],
+         "values": {"start_time": "12:00"}},
+    ], actor=actor)["batch"]["batch_id"]
+    params = {"id": str(batch_id), "plan": "1"}
+    old = _read(db, "visit-batch", params)
+    assert all(item["revertible"] for item in old["items"])
+    registry = REGISTRY
+    if field == "staff_id":
+        records.update(db, "staff", staff["staff_id"], {"active": False}, actor=actor,
+                       registry=registry, expected_version=staff["version"])
+    else:
+        registry = homecare_modules.Registry([])
+
+    def revert(digest):
+        return homecare_api.write(db, "visit-batch.revert", {"id": batch_id, "actor": actor, "expected_digest": digest},
+                                  registry=registry, mcs_patients=list, allowed=None)["record"]
+
+    plan = homecare_api.read(db, "visit-batch", params, registry=registry, mcs_patients=list)
+    assert [(row["revertible"], row["skip_reason"]) for row in plan["items"]] == [(False, reason), (True, None)]
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        revert(old["digest"])
+    result = revert(plan["digest"])
+    assert result["batch"]["status"] == "confirmed"
+    assert [(row["visit_id"], row["start_time"]) for row in result["reverted"]] == [(second["visit_id"], "11:00")]
+    assert [(row["visit_id"], row["skip_reason"]) for row in result["skipped"]] == [(first["visit_id"], reason)]
+    with pytest.raises(homecare_store.Conflict, match="batch_nothing_to_revert"):
+        revert(homecare_api.read(db, "visit-batch", params, registry=registry, mcs_patients=list)["digest"])
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='visit_batch.revert'").fetchone()[0] == 1
+
+
 def test_a_visit_whose_round_is_no_longer_planned_is_not_reverted(db):
     actor = _actor(db)
     facility = _write(db, "facility.create", {"actor": actor, "values": {"name": "見本ホーム"}})["record"]["facility_id"]
@@ -360,7 +405,7 @@ def test_a_visit_whose_round_is_no_longer_planned_is_not_reverted(db):
     batch_id = _cancel(db, actor, absence["absence_id"])["record"]["batch_ids"][0]
     db.execute("UPDATE visit_rounds SET status='cancelled' WHERE round_id=?", (created["round_id"],))
     db.commit()
-    plan = visit_batches.revert_plan(db, batch_id)
+    plan = visit_batches.revert_plan(db, REGISTRY, batch_id)
     assert [(row["revertible"], row["skip_reason"]) for row in plan["items"]] == [(False, "round_not_planned")]
     with pytest.raises(homecare_store.Conflict, match="batch_nothing_to_revert"):
         visit_batches.revert(db, REGISTRY, batch_id, actor=actor)

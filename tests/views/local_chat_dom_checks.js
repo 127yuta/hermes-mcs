@@ -1728,6 +1728,12 @@ async function checkAbsenceCancelAndUndo() {
   await undo();
   assert.match(content(body), /元に戻せる訪問予定はありません/);
   assert.equal(question, null); assert.deepEqual(posted, []);
+  plan.items[0].skip_reason = "restore_staff_unavailable";
+  plan.items[1].skip_reason = "restore_kind_unavailable";
+  await undo();
+  assert.match(content(body), /12\/11.*元の担当者が在籍していません/);
+  assert.match(content(body), /12\/20.*元の訪問の種類は現在使えません/);
+  assert.equal(question, null); assert.deepEqual(posted, []);
   // Ending and correcting carry the version that the operator saw.
   await button(body, "最終日を記録").onclick();
   assert.equal(posted[0][0], "api/hc/absence.end"); assert.equal(posted[0][1].expected_version, 4);

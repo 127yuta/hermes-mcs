@@ -206,7 +206,7 @@ jobs:
           set -euo pipefail
           export work; work=$(mktemp -d)
           # A ci run or a dispatch names one head: only its PRs. The schedule sweeps every open PR.
-          # Calls per run: the list (1 per 100 PRs, or 1 for a head), 1 status per PR, and 5 more (plus pages)
+          # Calls per run: the list (1 per 100 PRs, or 1 for a head), status pages per PR, and 5 more (plus pages)
           # only for a PR whose merge-gate is success. A failed list fails the job.
           if [[ "$EVENT" == "schedule" ]]; then
             gh api "repos/$GH_REPO/pulls?state=open&per_page=100" --paginate --slurp | jq -c '.[][]' > "$work/prs.jsonl"
@@ -215,17 +215,24 @@ jobs:
             gh api "repos/$GH_REPO/commits/$RUN_SHA/pulls" |
               jq -c --arg sha "$RUN_SHA" '.[] | select(.state == "open" and .head.sha == $sha)' > "$work/prs.jsonl"
           fi
+          # A commit status is shared by every PR at this SHA. Scope every write, including errors.
+          publish_ready() {
+            local number="$1" sha="$2" state="$3" description="$4"
+            [[ "$number" =~ ^[1-9][0-9]*$ ]] || return 1
+            gh api -X POST "repos/$GH_REPO/statuses/$sha" -f "context=merge-ready/$number" \
+              -f "state=$state" -f "description=$description" > /dev/null
+          }
           ready_pr() {
             local d="$work/$1"; mkdir -p "$d"
             printf '%s' "$2" > "$d/pr.json"
             local sha base; sha=$(jq -r .head.sha "$d/pr.json"); base=$(jq -r .base.ref "$d/pr.json")
-            gh api "repos/$GH_REPO/commits/$sha/status" > "$d/status.json"
-            python3 ci/agent_control.py ready-precheck --status "$d/status.json" > "$d/ready.json"
+            gh api "repos/$GH_REPO/commits/$sha/statuses?per_page=100" --paginate --slurp > "$d/status.json"
+            python3 ci/agent_control.py ready-precheck --number "$1" --status "$d/status.json" > "$d/ready.json"
             if [[ "$(jq -r .action "$d/ready.json")" == "evaluate" ]]; then
               gh api "repos/$GH_REPO/commits/$sha/check-runs?per_page=100" --paginate --slurp > "$d/checks.json"
               gh api "repos/$GH_REPO/pulls/$1/files?per_page=100" --paginate --slurp > "$d/files.json"
               gh api "repos/$GH_REPO/pulls/$1/reviews?per_page=100" --paginate --slurp > "$d/reviews.json"
-              gh api "repos/$GH_REPO/pulls/$1/comments?per_page=100" --paginate --slurp > "$d/comments.json"
+              gh api "repos/$GH_REPO/issues/$1/comments?per_page=100" --paginate --slurp > "$d/comments.json"
               behind=$(gh api "repos/$GH_REPO/compare/$base...$sha" --jq .behind_by)
               python3 ci/agent_control.py ready --pr "$d/pr.json" --checks "$d/checks.json" \
                 --files "$d/files.json" --behind-by "$behind" --automation "${AUTOMATION:-}" \
@@ -237,17 +244,15 @@ jobs:
             echo "PR #$1: $(cat "$d/ready.json")"
             # Unchanged: no new status (GitHub keeps at most 1000 per head and context).
             if [[ "$(jq -r '.write // false' "$d/ready.json")" != "true" ]]; then return 0; fi
-            gh api -X POST "repos/$GH_REPO/statuses/$sha" -f context=merge-ready -f state="$(jq -r .state "$d/ready.json")" \
-              -f description="$(jq -r .description "$d/ready.json")" > /dev/null
+            publish_ready "$1" "$sha" "$(jq -r .state "$d/ready.json")" "$(jq -r .description "$d/ready.json")"
           }
-          export -f ready_pr
+          export -f ready_pr publish_ready
           while read -r item; do
             pr=$(jq -r .number <<< "$item"); sha=$(jq -r .head.sha <<< "$item")
             # Its own bash, so set -e still stops this PR's steps; one PR's trouble does not stop the others.
-            # A head that could not be judged never keeps an older success.
+            # Withdraw only this PR's previous success if its evaluation fails.
             bash -euo pipefail -c 'ready_pr "$@"' _ "$pr" "$item" || {
               echo "::warning::PR #$pr: not judged after an error"
-              gh api -X POST "repos/$GH_REPO/statuses/$sha" -f context=merge-ready -f state=pending \
-                -f description="判定できなかった（次の実行で判定し直す）" > /dev/null || true
+              publish_ready "$pr" "$sha" pending "判定できなかった（次の実行で判定し直す）" || true
             }
           done < "$work/prs.jsonl"

@@ -622,26 +622,37 @@ def test_merge_ready_needs_every_condition(pr, gate, behind, verdict, state):
     assert ac.merge_ready(pr, gate, behind, verdict)[0] == state
 
 
-def test_cli_publishes_merge_ready_only_when_it_changes(tmp_path, capsys):
-    (tmp_path / "pr.json").write_text(json.dumps(_pr(author="someone")))
+def _ready_args(tmp_path, dots_actor=DOTS):
     (tmp_path / "checks.json").write_text(json.dumps([{"check_runs": _green()}]))
-    (tmp_path / "comments.json").write_text(json.dumps([[]]))
-    args = ["ready", "--pr", str(tmp_path / "pr.json"), "--checks", str(tmp_path / "checks.json"),
+    (tmp_path / "files.json").write_text(json.dumps([CODE]))
+    return ["ready", "--pr", str(tmp_path / "pr.json"), "--checks", str(tmp_path / "checks.json"),
             "--files", str(tmp_path / "files.json"), "--behind-by", "0", "--automation", "true",
             "--reviews", str(tmp_path / "reviews.json"), "--comments", str(tmp_path / "comments.json"),
-            "--actors", ",".join(ACTORS), "--dots-actor", DOTS, "--owner", OWNER, "--status", str(tmp_path / "st.json")]
+            "--actors", ",".join(ACTORS), "--dots-actor", dots_actor, "--owner", OWNER, "--status", str(tmp_path / "st.json")]
+
+
+def test_cli_publishes_merge_ready_only_when_it_changes(tmp_path, capsys):
+    args = _ready_args(tmp_path)
+    (tmp_path / "pr.json").write_text(json.dumps({**_pr(author="someone"), "number": 42}))
+    (tmp_path / "comments.json").write_text(json.dumps([[]]))
     (tmp_path / "st.json").write_text(json.dumps({"statuses": []}))
-    (tmp_path / "files.json").write_text(json.dumps([CODE]))
     (tmp_path / "reviews.json").write_text(json.dumps([[_verdict(DOTS)]]))
     ac.main(args)
     plan = json.loads(capsys.readouterr().out)
     assert plan == {"sha": HEAD, "state": "success", "description": "承認（dots）", "write": True}
-    posted = {"context": "merge-ready", "state": "success", "description": "承認（dots）"}
-    (tmp_path / "st.json").write_text(json.dumps({"statuses": [{**posted, "creator": {"login": "github-actions[bot]"}}]}))
+    posted = {"context": "merge-ready/42", "state": "success", "description": "承認（dots）"}
+    current = {**posted, "creator": {"login": BOT}}
+    for status in ({"statuses": [current]}, [[current, {**current, "state": "pending"}]]):
+        (tmp_path / "st.json").write_text(json.dumps(status))
+        ac.main(args)
+        assert json.loads(capsys.readouterr().out)["write"] is False
+    # Neither a legacy status nor another PR's identical verdict establishes agreement.
+    (tmp_path / "st.json").write_text(json.dumps([[{**current, "context": "merge-ready"},
+                                                  {**current, "context": "merge-ready/41"}]]))
     ac.main(args)
-    assert json.loads(capsys.readouterr().out)["write"] is False
+    assert json.loads(capsys.readouterr().out)["write"] is True
     # someone else's status of the same name is not ours: write again
-    (tmp_path / "st.json").write_text(json.dumps({"statuses": [{**posted, "creator": {"login": "someone"}}]}))
+    (tmp_path / "st.json").write_text(json.dumps([[{**posted, "creator": {"login": "someone"}}], [current]]))
     ac.main(args)
     assert json.loads(capsys.readouterr().out)["write"] is True
     # a protected path stays the owner's merge; a review of an older head is stale
@@ -661,17 +672,67 @@ def _st(*items):
 BOT = "github-actions[bot]"
 
 
+@pytest.mark.parametrize("order", [(42, 41), (41, 42)])
+def test_shared_head_keeps_only_the_approved_pr_ready_in_either_order(tmp_path, capsys, order):
+    args = _ready_args(tmp_path, dots_actor="")
+    (tmp_path / "reviews.json").write_text(json.dumps([[]]))
+    history = [{"context": "merge-gate", "state": "success", "creator": {"login": BOT}}]
+    for first_run in (True, False):
+        for number in order:
+            pr = {**_pr(author="someone"), "number": number}
+            (tmp_path / "pr.json").write_text(json.dumps(pr))
+            (tmp_path / "comments.json").write_text(json.dumps([[_marker()] if number == 42 else []]))
+            (tmp_path / "st.json").write_text(json.dumps([history]))
+            ac.main(args)
+            plan = json.loads(capsys.readouterr().out)
+            assert plan["sha"] == HEAD and plan["write"] is first_run
+            if plan["write"]:
+                history.insert(0, {**plan, "context": ac.ready_context(number), "creator": {"login": BOT}})
+    assert ac.posted_status(history, "merge-ready/42")["state"] == "success"
+    assert ac.posted_status(history, "merge-ready/41")["state"] == "pending"
+    history.insert(0, {"context": "merge-gate", "state": "failure", "creator": {"login": BOT}})
+    assert ac.ready_precheck(history, 42)["action"] == "withdraw"
+    assert ac.ready_precheck(history, 41)["action"] == "skip"
+
+
+def test_status_history_starts_evaluation_but_still_requires_a_current_review(tmp_path, capsys):
+    gate = {"context": "merge-gate", "state": "success", "creator": {"login": BOT}}
+    pages = [[{"context": "other", "state": "pending"}] * 100, [gate, {**gate, "state": "failure"}]]
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps(pages))
+    ac.main(["ready-precheck", "--number", "42", "--status", str(path)])
+    assert json.loads(capsys.readouterr().out) == {"action": "evaluate", "gate": "success"}
+    verdict = ac.review_verdict(_pr(), [], [], ACTORS, DOTS, OWNER)
+    assert ac.merge_ready(_pr(), {"state": "success", "human_reasons": []}, 0, verdict)[0] == "pending"
+
+
+@pytest.mark.parametrize("newest", [
+    {"state": "failure", "creator": {"login": BOT}},
+    {"state": "pending", "creator": {"login": BOT}},
+    {"state": "success", "creator": {"login": "someone"}},
+    {"state": "success", "creator": None},
+    {"state": "success"},
+])
+def test_newer_status_shadows_old_success_before_checking_author(newest):
+    old = {"context": "merge-gate", "state": "success", "creator": {"login": BOT}}
+    ready = {**old, "context": "merge-ready/42"}
+    history = [[{"context": "Merge-Gate", **newest}], [ready, old]]
+    plan = ac.ready_precheck(history, 42)
+    assert plan["action"] == "withdraw" and plan["state"] == "pending"
+
+
 @pytest.mark.parametrize("status, action", [
     (_st(("merge-gate", "success", BOT)), "evaluate"),
-    (_st(("merge-gate", "pending", BOT), ("merge-ready", "success", BOT)), "withdraw"),
-    (_st(("merge-ready", "success", BOT)), "withdraw"),              # no gate: an old success is withdrawn
-    (_st(("merge-gate", "failure", BOT), ("merge-ready", "pending", BOT)), "skip"),
+    (_st(("merge-gate", "pending", BOT), ("merge-ready/42", "success", BOT)), "withdraw"),
+    (_st(("merge-ready/42", "success", BOT)), "withdraw"),           # no gate: an old success is withdrawn
+    (_st(("merge-ready/41", "success", BOT), ("merge-ready", "success", BOT)), "skip"),
+    (_st(("merge-gate", "failure", BOT), ("merge-ready/42", "pending", BOT)), "skip"),
     (_st(("merge-gate", "success", "someone")), "skip"),             # a forged gate fetches nothing
-    (_st(("merge-gate", "pending", BOT), ("merge-ready", "success", "someone")), "skip"),
+    (_st(("merge-gate", "pending", BOT), ("merge-ready/42", "success", "someone")), "skip"),
     ({"statuses": []}, "skip"),
 ])
 def test_the_sweep_fetches_more_only_for_a_green_gate_and_withdraws_an_old_success(status, action):
-    plan = ac.ready_precheck(status)
+    plan = ac.ready_precheck(status, 42)
     assert plan["action"] == action
     if action == "withdraw":
         assert plan["state"] == "pending"
@@ -745,7 +806,7 @@ def test_review_workflow_is_read_only_and_never_runs_pr_code():
     assert 'allowed_bots: "github-actions[bot],dependabot[bot],claude[bot]"' in text
     # the head named by the Agent control run, or every PR after its schedule run; the gate is read first
     assert '"$UPSTREAM" == "schedule"' in jobs["plan"] and '"$TITLE" =~ ([0-9a-f]{40})' in jobs["plan"]
-    assert jobs["plan"].index("ready-precheck") < jobs["plan"].index("/reviews?per_page=100")
+    assert jobs["plan"].index('ready-precheck --number "$1"') < jobs["plan"].index("/reviews?per_page=100")
     # its own trigger phrase, never one agent-claude.yml's @claude would also take
     assert "startsWith(github.event.comment.body, '/claude-review') && !contains(github.event.comment.body, '@claude')" in text
     assert "/claude-review" not in (ROOT / ".github/workflows/agent-claude.yml").read_text()
@@ -777,12 +838,17 @@ def test_merge_ready_runs_only_on_default_branch_events_and_dots_may_assign():
     assert "github.event_name != 'schedule'" in _jobs(control)["gate"]
     assert sorted(re.findall(r"^      ([a-z-]+): (read|write)", ready, re.M)) == [
         ("checks", "read"), ("contents", "read"), ("issues", "read"), ("pull-requests", "read"), ("statuses", "write")]
-    assert "sparse-checkout: ci" in ready and "context=merge-ready" in ready and "'.write // false' \"$d/ready.json\")\" != \"true\"" in ready
+    assert "sparse-checkout: ci" in ready and "'.write // false' \"$d/ready.json\")\" != \"true\"" in ready
+    assert ready.count("gh api -X POST") == 1 and '"context=merge-ready/$number"' in ready
+    assert 'publish_ready "$1" "$sha"' in ready and "export -f ready_pr publish_ready" in ready
     # a ci run or dispatch judges only its head; the schedule sweeps, and the gate is read before anything else
     assert 'gh api "repos/$GH_REPO/commits/$RUN_SHA/pulls"' in ready and '"$EVENT" == "schedule"' in ready
-    assert ready.index("ready-precheck") < ready.index("check-runs") < ready.index("agent_control.py ready --pr")
+    assert ready.index('ready-precheck --number "$1"') < ready.index("check-runs") < ready.index("agent_control.py ready --pr")
+    # Review markers belong in the PR conversation, never in an inline diff comment.
+    assert "/issues/$1/comments?per_page=100" in ready and "/pulls/$1/comments" not in ready
     # one PR's error is isolated and leaves pending, never an older success; listing errors are not caught
-    assert "bash -euo pipefail -c 'ready_pr" in ready and 'state=pending' in ready.split("not judged after an error")[1]
+    assert "bash -euo pipefail -c 'ready_pr" in ready
+    assert 'publish_ready "$pr" "$sha" pending' in ready.split("not judged after an error")[1]
     assert '--paginate --slurp | jq' in ready and "pulls?state=open&per_page=100\" --paginate --slurp ||" not in ready
     # merge-ready never merges, counts an attempt or starts a repair
     for word in ("gh pr merge", "agent_control.py attempt", "gh workflow run", "/labels"):

@@ -1096,6 +1096,24 @@ def _care_team_state(db):
     return active_by_staff, ever_assigned
 
 
+def _late_urgent_key(project_id, message_id):
+    return f"mcs_urgent_late:{project_id}:{message_id}"
+
+
+def _early_alerts(db, staff_ids, fresh):
+    """A follow-up can reach staff before the post's page, even in an earlier snapshot."""
+    keys = [_late_urgent_key(int(ev["project_id"]), int(ev["message_id"])) for ev in fresh]
+    if not keys or not staff_ids:
+        return set()
+    # Look up the existing recipient/key index once per page. Read/dismissed alerts still count.
+    return {(sid, key) for sid, key in db.execute(
+        "SELECT recipient_staff_id, dedupe_key FROM staff_notifications "
+        f"WHERE recipient_staff_id IN ({','.join('?' for _ in staff_ids)}) "
+        f"AND dedupe_key IN ({','.join('?' for _ in keys)})",
+        (*staff_ids, *keys),
+    )}
+
+
 def sync_mcs_posts(
     db,
     mcs_events,
@@ -1256,6 +1274,7 @@ def sync_mcs_posts(
                         json.dumps({"first_seen": float(fs or 0.0), "message_id": int(mid or 0)}), now,
                     )
 
+        early_alerts = _early_alerts(db, staff_ids, fresh)
         for ev in fresh:
             msg_id = int(ev["message_id"])
             project_id = int(ev["project_id"])
@@ -1267,6 +1286,9 @@ def sync_mcs_posts(
             linked_pids = project_patients.get(project_id, set())
             single_pid = personal_patient_by_project.get(project_id)
             recipients = select_recipients(linked_pids, self_staff, urgent)
+            if early_alerts:
+                late_key = _late_urgent_key(project_id, msg_id)
+                recipients = [sid for sid in recipients if (sid, late_key) not in early_alerts]
 
             patient_label = _clip(ev.get("patient_name") or f"MCS ID {project_id}", 60)
             sender_label = _clip(ev.get("sender_name") or "投稿者不明", 40)
@@ -1338,7 +1360,7 @@ def sync_mcs_posts(
                 patient_id=single_pid,
                 project_id=project_id,
                 mcs_message_id=msg_id,
-                dedupe_key=f"mcs_urgent_late:{project_id}:{msg_id}",
+                dedupe_key=_late_urgent_key(project_id, msg_id),
                 created_at=u.get("first_seen_at") or now,
             )
             emitted += len(created)
