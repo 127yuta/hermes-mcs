@@ -85,6 +85,16 @@ def _stamp_target(db, card, content):
     return mid, own["type"] if own else None
 
 
+def _spent_slack_menu(db, card, latest, token):
+    """Match only the menu on the currently displayed card, never its replacement."""
+    return (latest is not None and latest["state"] == "delivered" and card["delivery_state"] == "delivered"
+            and latest["render_rev"] == card["applied_render_rev"]
+            and db.execute(
+                "SELECT 1 FROM notification_action_tokens WHERE token=? AND card_id=? AND action='stamp_press' "
+                "AND need_manifest_id=? AND created_at=?",
+                (token, card["card_id"], latest["manifest_id"], latest["created_at"])).fetchone() is not None)
+
+
 def _slack_stamp_menu_changed(db, card, content, cfg, latest, now, spent_token):
     """A self-only stamp can leave every displayed count and name unchanged.
 
@@ -95,15 +105,7 @@ def _slack_stamp_menu_changed(db, card, content, cfg, latest, now, spent_token):
     if (card["transport"] != "slack" or card["kind"] != "thread" or latest is None
             or not positive(card["project_id"]) or content.get("frozen") or not _stamp_enabled(cfg)):
         return False
-    # A rejected one-press command is keyed by (token, actor). Giving
-    # the user the same menu would replay that refusal even after recovery.
-    # Never renew a different card or a menu already superseded by an edit.
-    if (spent_token and latest["state"] == "delivered" and card["delivery_state"] == "delivered"
-            and latest["render_rev"] == card["applied_render_rev"]
-            and db.execute(
-                "SELECT 1 FROM notification_action_tokens WHERE token=? AND card_id=? AND action='stamp_press' "
-                "AND need_manifest_id=? AND created_at=?",
-                (spent_token, card["card_id"], latest["manifest_id"], latest["created_at"])).fetchone()):
+    if spent_token and _spent_slack_menu(db, card, latest, spent_token):
         return True
     observed = _stamp_observation(db, card, content)
     if observed is None or observed[1] is None:
@@ -282,8 +284,6 @@ def _render_gates(db, card_id, cfg):
         return None
     if _restore_hold_active(db, card_id=card_id):
         return None                        # post-restore freeze
-    if not _prior_parts_admit(db, card):
-        return None                        # a later sweep issues it
     return card
 
 
@@ -848,6 +848,18 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     factual result lands, so issuance here never races an HTTP call."""
     card = _render_gates(db, card_id, cfg)
     if card is None:
+        return None
+    if not _prior_parts_admit(db, card):
+        # A refusal consumes a menu even when no stamp count changed. Record
+        # that presentation drift for the next sweep without releasing parts,
+        # superseding an attempt or scheduling another stamp operation.
+        if (spent_stamp_token and card["kind"] == "thread" and card["transport"] == "slack"
+                and positive(card["project_id"]) and _stamp_enabled(cfg)):
+            latest = latest_render(db, card_id)
+            if _spent_slack_menu(db, card, latest, spent_stamp_token):
+                spent_fp = hashlib.sha256(f"spent-menu:{latest['manifest_id']}".encode()).hexdigest()
+                db.execute("UPDATE notification_cards SET content_fp=? WHERE card_id=? AND content_fp IS NOT ?",
+                           (spent_fp, card_id, spent_fp))
         return None
     if card["delivery_state"] != "revoked" and quiet_thread_card(db, card):
         # Previously issued cards keep their delivery evidence; a sweep must not repost them.

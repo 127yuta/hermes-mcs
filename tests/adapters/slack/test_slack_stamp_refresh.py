@@ -88,7 +88,7 @@ def test_self_only_stamp_changes_the_existing_menu_and_undo_clears_it(led, monke
 
 @pytest.mark.parametrize("account,seconds,expected", [
     (77, 90, "MCSで確認済み"), (None, 210, "本人IDを取得できません"),
-    (78, 300, "設定と異なります"), (77, 2150, "有効期限が切れました"),
+    (78, 300, "設定と異なります"), (78, 301, "設定と異なります"), (77, 2150, "有効期限が切れました"),
     (77, 1201, "有効期限が切れました"),
 ])
 def test_press_follows_the_approved_command_past_the_card_edit(led, monkeypatch, account, seconds, expected):
@@ -148,6 +148,13 @@ def test_press_follows_the_approved_command_past_the_card_edit(led, monkeypatch,
                           fetch_message_metadata=fetch, write_reaction=write)
     if not expired_on_arrival:
         clock[0] += seconds
+    held = seconds == 301
+    if held:
+        with led.db:
+            led.db.execute(
+                "INSERT INTO notification_render_parts(delivery_id,part_id,kind,idx,state,payload_sha256,updated_at) "
+                "VALUES(?, 'synthetic-hold', 'body_part', 201, 'pending', ?, ?)",
+                (_latest_render(led)["delivery_id"], "b" * 64, clock[0]))
     outcomes = stamp_write.drain(led, api, cfg, str(w.root), time.monotonic() + 60)
     success = account == 77 and seconds <= stamp_write.INTENT_MAX_AGE_S
     assert outcomes["confirmed" if success else "rejected"] == (0 if expired_on_arrival else 1)
@@ -155,6 +162,14 @@ def test_press_follows_the_approved_command_past_the_card_edit(led, monkeypatch,
     if not success and not expired_on_arrival:
         reason = "intent_expired" if account == 77 else "account_mismatch" if account else "account_unverified"
         assert outcomes[reason] == 1
+    if held:
+        notify_cards.sweep(led, cfg, now=clock[0])
+        assert _card(led)["desired_render_rev"] == original["applied_render_rev"]
+        with led.db:
+            led.db.execute("UPDATE notification_render_parts SET state='not_sent' WHERE part_id='synthetic-hold'")
+        notify_cards.sweep(led, cfg, now=clock[0] + 1)
+        assert _card(led)["desired_render_rev"] == original["applied_render_rev"] + 1
+        assert not calls
     clock[0] += 1
     _deliver(w, led)
     assert w.reg.token(token) is None
