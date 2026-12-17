@@ -25,6 +25,7 @@ import patient_context_quota as quota
 import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
+import scan_wire_testkit
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from llm_retry import CLOUD_MAX_ATTEMPTS
 from test_cloud_entry_recovery import unrelated_reservation
@@ -43,9 +44,8 @@ _USAGE = "SELECT * FROM artifacts WHERE kind IN ('cloud_usage_reserve','cloud_us
 
 
 def _answer(payload, model):
-    if 'source' in payload:
-        answer = {'patient_context': [{'category': 'living', 'text': payload['source'],
-            'evidence': payload['source'], 'subject': 'unspecified', 'details': []}]}
+    if scan_wire_testkit.is_scan(payload):
+        answer = scan_wire_testkit.whole_chunk_answer(payload)
     else:
         answer = {'fact_ids': [item['id'] for item in payload['reports']]}
     response = {'model': model, 'stop_reason': 'end_turn',
@@ -55,9 +55,8 @@ def _answer(payload, model):
 
 
 def _openai_answer(payload, model):
-    if 'source' in payload:
-        answer = {'patient_context': [{'category': 'living', 'text': payload['source'],
-            'evidence': payload['source'], 'subject': 'unspecified', 'details': []}]}
+    if scan_wire_testkit.is_scan(payload):
+        answer = scan_wire_testkit.whole_chunk_answer(payload)
     else:
         answer = {'fact_ids': [item['id'] for item in payload['reports']]}
     response = {'status': 'completed', 'model': model, 'service_tier': 'default',
@@ -141,7 +140,12 @@ def _switch_off(cfg, monkeypatch):
 
 
 def _local_sources(local_calls):
-    return [payload for payload in local_calls if 'source' in payload]
+    return [payload for payload in local_calls if scan_wire_testkit.is_scan(payload)]
+
+
+def _user_part(payload):
+    """What a local sender receives as its text for a cloud request: a scan's user part, else all."""
+    return json.loads(plan.scan_wire(payload)[1]) if scan_wire_testkit.is_scan(payload) else payload
 
 
 def test_multi_send_unit_with_later_503_finishes_locally(runtime, real_cloud, monkeypatch):
@@ -158,7 +162,7 @@ def test_multi_send_unit_with_later_503_finishes_locally(runtime, real_cloud, mo
     # prompt (posts 1..cap) before the unit falls back to local
     sent = _wire(monkeypatch, lambda index, payload, limit: 503 if 1 <= index <= 6 else None)
     first = step(runtime, cfg=cfg)
-    scans = [payload for payload in sent if 'source' in payload]
+    scans = [payload for payload in sent if scan_wire_testkit.is_scan(payload)]
     cap = 6  # CLOUD_MAX_ATTEMPTS: one initial send plus five bounded retries
     assert len(scans) == 1 + cap and all(payload.get('derived_summaries') for payload in scans)
     assert first['status'] == 'progressed' and first['cloud_refusal'] == 'http_5xx'
@@ -182,7 +186,7 @@ def test_multi_send_unit_with_later_503_finishes_locally(runtime, real_cloud, mo
     assert readiness.inference_coverage(ledger.db, 1, cfg)['complete']
     # The source was asked once plus the bounded retries and never again;
     # local work answered both prompts.
-    assert len([payload for payload in sent if 'source' in payload]) == 1 + cap
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 1 + cap
     assert _reservations(ledger, 'scan:1') == reservations
     assert [payload.get('derived_summaries') for payload in _local_sources(local_calls)[:2]] == [
         payload['derived_summaries'] for payload in scans[:2]]
@@ -218,10 +222,10 @@ def test_adopted_partial_scan_then_503_rebuilds_locally(runtime, real_cloud, mon
     assert readiness.inference_coverage(ledger.db, 1, cfg)['complete']
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     # The cloud was asked the bounded ceiling for the rejected chunk and never for this source again.
-    assert len([payload for payload in sent if 'source' in payload]) == adopted + 6
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == adopted + 6
     spans = [tuple(payload['source_identity']['span']) for payload in _local_sources(local_calls)]
     assert len(spans) == len(set(spans)) and ''.join(
-        payload['source'] for payload in _local_sources(local_calls)) == LONG
+        scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)) == LONG
     # Each adopted cloud chunk is recorded as replaced exactly once; the rejected one needs no row.
     assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in kept)
     content, meta = _scan_rows(ledger)[-1]
@@ -263,7 +267,7 @@ def test_terminal_loss_mid_scan_finishes_locally(runtime, real_cloud, monkeypatc
     assert len(sent) == 2
     spans = [tuple(payload['source_identity']['span']) for payload in _local_sources(local_calls)]
     assert len(spans) == len(set(spans)) and ''.join(
-        payload['source'] for payload in _local_sources(local_calls)) == LONG
+        scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)) == LONG
     assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in kept)
     content, meta = _scan_rows(ledger)[-1]
     assert meta['local_fallback'] is True and content['complete']
@@ -316,14 +320,14 @@ def test_unknown_result_after_send_goes_local_once(runtime, real_cloud, monkeypa
         if failure == 'too_large':
             return 200, {}, b'x' * (limit + 1)
         return 200, {}, json.dumps({'model': model, 'stop_reason': 'end_turn',
-            'content': [{'type': 'text', 'text': '{"patient_context":[]}'}]}).encode()
+            'content': [{'type': 'text', 'text': '{"new":[]}'}]}).encode()
     sent = _wire(monkeypatch, script)
     first = step(runtime, cfg=cfg)
     assert first['status'] == 'progressed', first
     assert first['cloud_refusal'] == {'too_large': 'response_too_large', 'no_usage': 'usage_unknown'}.get(failure, failure)
     attempts = CLOUD_MAX_ATTEMPTS if failure in ('transport', 'timeout') else 1
     assert len(sent) == attempts and len(_local_sources(local_calls)) == 1
-    assert _local_sources(local_calls)[0] == sent[0]
+    assert _local_sources(local_calls)[0] == _user_part(sent[0])
     lost = _reservations(ledger, 'scan:1')
     assert len(lost) == len(sent)   # every send holds its own reservation
     assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in lost)
@@ -334,7 +338,7 @@ def test_unknown_result_after_send_goes_local_once(runtime, real_cloud, monkeypa
         paid = _usage(ledger)
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == attempts
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == attempts
     assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in lost)
     assert _usage(ledger)[:len(paid)] == paid
 
@@ -497,7 +501,7 @@ def test_definitive_stop_mid_source_rebuilds_locally(runtime, real_cloud, monkey
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert len(sent) == 1 and _usage(ledger) == paid
-    assert ''.join(payload['source'] for payload in _local_sources(local_calls)) == LONG
+    assert ''.join(scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)) == LONG
     assert _dispositions(ledger) == [(adopted, 'superseded_local')]
 
 
@@ -709,7 +713,7 @@ def test_reused_cloud_scan_is_not_resent_or_replaced_when_cloud_returns(runtime,
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     finish(runtime, cfg)
-    assert [payload['source'] for payload in posts[count:] if 'source' in payload] == [changed]
+    assert [scan_wire_testkit.scan_text(payload) for payload in posts[count:] if scan_wire_testkit.is_scan(payload)] == [changed]
     view = readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert view and any(fact['quote'] == changed for fact in view['facts'])
     assert _usage(ledger)[:len(paid)] == paid and _dispositions(ledger) == replaced
@@ -740,7 +744,7 @@ def test_young_missing_result_defers_and_stale_goes_local_without_adopting_a_lat
     assert not local_calls and len(sent) == 1 and not _dispositions(ledger) and not _scan_rows(ledger)
     assert clock.wall == stale
     first = step(runtime, cfg=cfg)
-    assert first['status'] == 'progressed' and _local_sources(local_calls) == [sent[0]]
+    assert first['status'] == 'progressed' and _local_sources(local_calls) == [_user_part(sent[0])]
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
     # The answer arrives after all: it settles the reservation and is never taken up.
     status, _, raw = _answer(sent[0], reservation['model'])
@@ -753,7 +757,7 @@ def test_young_missing_result_defers_and_stale_goes_local_without_adopting_a_lat
     assert len(ledger.artifacts('cloud_usage_result')) == 1
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == 1
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 1
     assert all(meta.get('local_fallback') is True and not meta.get('cloud_receipts') for _, meta in _scan_rows(ledger))
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
 
@@ -945,7 +949,7 @@ def _answered_then_another_publisher(runtime, cfg, monkeypatch, kind):
 def test_discarded_unit_finishes_locally_without_new_rows(runtime, real_cloud, monkeypatch, unit):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
-    kind = 'source' if unit == 'scan:1' else 'reports'
+    kind = 'units' if unit == 'scan:1' else 'reports'
     sent, outcome = _answered_then_another_publisher(runtime, cfg, monkeypatch, kind)
     discarded = _reservations(ledger, unit)[-1]
     if unit == 'scan:1':
@@ -967,7 +971,7 @@ def test_discarded_unit_finishes_locally_without_new_rows(runtime, real_cloud, m
     outcomes = _drain(runtime, cfg)
     assert outcomes[0]['status'] == 'progressed' and outcomes[0]['cloud_refusal'] == 'cloud_result_discarded'
     assert [payload for payload in local_calls if kind in payload] == [
-        payload for payload in sent if kind in payload]
+        _user_part(payload) for payload in sent if kind in payload]
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert len([payload for payload in sent if kind in payload]) == 1 and len(sent) - asked <= 1
     assert _dispositions(ledger) == [(discarded, 'discarded_scope')] and _usage(ledger)[:len(paid)] == paid
@@ -976,7 +980,7 @@ def test_discarded_unit_finishes_locally_without_new_rows(runtime, real_cloud, m
 def test_scan_answer_is_kept_when_another_publisher_writes_the_patient_during_its_pass(runtime, real_cloud, monkeypatch):
     ledger, _, local_calls = runtime
     cfg, _ = real_cloud
-    sent, outcome = _answered_then_another_publisher(runtime, cfg, monkeypatch, 'source')
+    sent, outcome = _answered_then_another_publisher(runtime, cfg, monkeypatch, 'units')
     answered, = _reservations(ledger, 'scan:1')
     paid = _usage(ledger)
     # The pass does not save over the other publisher, and does not end the answer either:
@@ -1374,13 +1378,13 @@ def test_patient_taken_out_of_the_cloud_scope_rebuilds_locally(runtime, real_clo
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert len(sent) == 1 and _usage(ledger) == paid
-    assert ''.join(payload['source'] for payload in _local_sources(local_calls)) == LONG
+    assert ''.join(scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)) == LONG
     assert _dispositions(ledger) == [(adopted, 'superseded_local')]
 
 
 def _response(model, **fields):
     return 200, {}, json.dumps({'model': model, 'stop_reason': 'end_turn',
-        'content': [{'type': 'text', 'text': '{"patient_context":[]}'}],
+        'content': [{'type': 'text', 'text': '{"new":[]}'}],
         'usage': {'input_tokens': 10, 'output_tokens': 2}, **fields}).encode()
 
 
@@ -1505,7 +1509,7 @@ def test_provider_the_facility_has_not_approved_is_never_sent_to_and_the_unit_go
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert len(sent) == 1 and _usage(ledger) == paid
-    assert ''.join(payload['source'] for payload in _local_sources(local_calls)) == LONG
+    assert ''.join(scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)) == LONG
     assert _dispositions(ledger) == [(adopted, 'superseded_local')]
 
 
@@ -1570,7 +1574,7 @@ def test_latched_circuit_does_not_hold_back_a_new_input_of_a_patient_the_cloud_s
     assert not _cloud_waits(outcomes), outcomes
     assert [(outcome['lane'], outcome['status']) for outcome in outcomes if outcome.get('cloud_refusal')] == (
         [('B', 'progressed')] * (not scanned) + [('A', 'progressed')])
-    assert [payload['source'] for payload in _local_sources(local_calls)] == ([] if scanned else [CHANGED])
+    assert [scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)] == ([] if scanned else [CHANGED])
     assert any('reports' in payload for payload in local_calls)
     assert len(posts) == asked and _usage(ledger) == paid and not _dispositions(ledger)
     view = readiness.context_view_input(ledger.db, 1, cfg=cfg)
@@ -1582,7 +1586,7 @@ def test_first_send_rate_limit_of_a_new_input_goes_local_for_a_patient_the_cloud
         runtime, real_cloud, monkeypatch, scanned):
     ledger, clock, local_calls = runtime
     cfg, _ = _new_input_after_cloud_context(runtime, real_cloud, scanned=scanned)
-    kind = 'reports' if scanned else 'source'
+    kind = 'reports' if scanned else 'units'
     before = len(ledger.artifacts('cloud_usage_reserve'))
     sent = _wire(monkeypatch, lambda index, payload, limit: 429 if kind in payload else None)
     limited = step(runtime, cfg=cfg)
@@ -1590,7 +1594,7 @@ def test_first_send_rate_limit_of_a_new_input_goes_local_for_a_patient_the_cloud
     # whatever the cloud answered for the patient's earlier inputs.
     assert (limited['status'], limited['lane'], limited['cloud_refusal']) == (
         'progressed', 'A' if scanned else 'B', 'http_429'), limited
-    assert [payload for payload in local_calls if kind in payload] == [sent[0]]
+    assert [payload for payload in local_calls if kind in payload] == [_user_part(sent[0])]
     assert len(ledger.artifacts('cloud_usage_reserve')) > before and not _dispositions(ledger)
     asked = len([payload for payload in sent if kind in payload])
     # The limit also opened the circuit; once it closes, the rest of the patient is finished.
@@ -1652,7 +1656,7 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     clock.mono += quota.INTERVAL
     outcomes = _drain(runtime, cfg)
     assert not _cloud_waits(outcomes), outcomes
-    assert [payload['source'] for payload in _local_sources(local_calls)] == [CHANGED]
+    assert [scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)] == [CHANGED]
     view = readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert view and any(fact['quote'] == CHANGED for fact in view['facts'])
     assert len(posts) == count and _usage(ledger) == paid and not _dispositions(ledger)
@@ -1721,7 +1725,7 @@ def test_paid_answer_is_discarded_only_when_its_own_source_changes_during_the_re
         # The corrected body is a new input: the cloud is asked about it, and its scan cites
         # that request alone.
         original_body = BODY if key == 1 else '合成の別の連絡です。'
-        assert [payload['source'] for payload in asked_for_key] == [original_body, '合成の連絡を訂正しました。']
+        assert [scan_wire_testkit.scan_text(payload) for payload in asked_for_key] == [original_body, '合成の連絡を訂正しました。']
         assert [fact['text'] for fact in content['facts']] == ['合成の連絡を訂正しました。']
         assert _dispositions(ledger) == [(paid, 'discarded_scope')]
     else:
@@ -1753,7 +1757,7 @@ def test_changed_body_never_takes_up_the_paid_answer_of_its_earlier_body(runtime
     content, meta = _scan_rows(ledger)[-1]
     # The corrected body is asked afresh; the earlier answer stays paid, unused and unreplaced.
     assert meta['provider'] and [fact['text'] for fact in content['facts']] == [CHANGED]
-    assert [payload['source'] for payload in sent] == [BODY, CHANGED] and not local_calls
+    assert [scan_wire_testkit.scan_text(payload) for payload in sent] == [BODY, CHANGED] and not local_calls
     assert not _dispositions(ledger) and _usage(ledger)[:len(paid)] == paid
     fresh, = [rid for rid in _reservations(ledger, 'scan:1') if rid != answered]
     assert {ref['artifact_id'] for ref in meta['cloud_receipts']} == {
@@ -1882,7 +1886,7 @@ def test_answer_reserved_under_an_earlier_binding_is_replaced_once_and_never_res
     # same prompt and records the paid request as replaced.
     assert outcome['status'] == 'progressed' and outcome['cloud_refusal'] == 'repeat_success', outcome
     assert _dispositions(ledger) == [(answered, 'superseded_local')] and len(sent) == 1
-    assert _local_sources(local_calls)[0]['source'] == sent[0]['source'] and _local_fallback_scans(ledger)
+    assert scan_wire_testkit.scan_text(_local_sources(local_calls)[0]) == scan_wire_testkit.scan_text(sent[0]) and _local_fallback_scans(ledger)
     _drain(runtime, cfg)
     assert sent.count(sent[0]) == 1 and _reservations(ledger, 'scan:1') == [answered]
     assert _dispositions(ledger) == [(answered, 'superseded_local')] and _usage(ledger)[:len(paid)] == paid
@@ -1919,7 +1923,7 @@ def test_request_without_a_result_under_an_earlier_binding_waits_then_is_replace
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
     _drain(runtime, cfg)
     # The source's request is never asked again (the overview, another unit, is asked once).
-    assert len([payload for payload in sent if 'source' in payload]) == 1
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 1
     assert _reservations(ledger, 'scan:1') == [reservation['reservation_id']]
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
     # The answer arrives after all: it settles the reservation and is never taken up.
@@ -1933,7 +1937,7 @@ def test_request_without_a_result_under_an_earlier_binding_waits_then_is_replace
     assert [json.loads(result['meta'])['reservation_id'] for result in ledger.artifacts('cloud_usage_result')
             ].count(reservation['reservation_id']) == 1
     _drain(runtime, cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == 1
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 1
     assert all(meta.get('local_fallback') is True and not meta.get('cloud_receipts') for _, meta in _scan_rows(ledger))
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
@@ -2031,7 +2035,7 @@ def test_request_that_never_left_is_not_cloud_work_for_a_latched_circuit(
     # Nothing was sent for the source, so nothing paid waits for the person who resumes this
     # circuit: the unit keeps the earlier path and local work answers it.
     assert not _cloud_waits(outcomes), outcomes
-    assert sorted(payload['source'] for payload in _local_sources(local_calls)) == sorted(
+    assert sorted(scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)) == sorted(
         [BODY] + ['合成の別の連絡です。'] * another_message)
     assert not sent and _usage(ledger) == paid and not _dispositions(ledger)
 
@@ -2044,8 +2048,8 @@ def test_first_request_that_leaves_is_not_made_to_wait_by_one_that_never_left(ru
     limited = step(runtime, cfg=cfg)
     # The rate limit met the first request the source ever sent: nothing paid waits behind it.
     assert (limited['status'], limited['lane'], limited['cloud_refusal']) == ('progressed', 'B', 'http_429'), limited
-    assert [payload['source'] for payload in _local_sources(local_calls)] == [BODY]
-    assert sent and {payload['source'] for payload in sent} == {BODY}
+    assert [scan_wire_testkit.scan_text(payload) for payload in _local_sources(local_calls)] == [BODY]
+    assert sent and {scan_wire_testkit.scan_text(payload) for payload in sent} == {BODY}
     assert _local_fallback_scans(ledger) and not _dispositions(ledger)
     assert _reservations(ledger, 'scan:1')[0] == unsent and len(_reservations(ledger, 'scan:1')) == 1 + len(sent)
 
@@ -2134,15 +2138,16 @@ def test_completed_cloud_scan_keeps_paid_history_protection_when_cloud_settings_
 
 
 _UNUSABLE_SCANS = {
-    # the answer's shape is wrong and the chunk has no finer split
-    'patient_context_invalid_items': lambda payload: {'patient_context': [], 'note': 'synthetic'},
-    # a quotation the source does not hold, again after the bounded repair
-    'patient_context_unsupported_items': lambda payload: {'patient_context': [{
-        'category': 'living', 'text': '合成の別の文。', 'evidence': '合成の別の文。',
-        'subject': 'unspecified', 'details': []}]},
+    # the answer's shape is wrong and the chunk (one sentence) has no finer split
+    'patient_context_invalid_items': lambda payload: {'new': [], 'note': 'synthetic'},
+    # an attribute value the named sentence does not hold, again after the bounded repair
+    # (sentence references always quote verbatim: a detail is what can still be unsupported)
+    'patient_context_unsupported_items': lambda payload: {'new': [{
+        'u': [0], 'category': 'living', 'subject': 'unspecified',
+        'details': [{'key': 'condition', 'value': '合成の別の値'}]}]},
     # more items than one answer may carry, and nothing finer to split into
     'patient_context_unsplittable_assertion': lambda payload: {
-        'patient_context': [{}] * (plan.MAX_SCAN_ITEMS + 1)},
+        'new': [{}] * (plan.MAX_SCAN_ITEMS + 1)},
 }
 
 
@@ -2157,7 +2162,7 @@ def _unusable_scan(runtime, cfg, monkeypatch, failure):
     model = state._route(cfg, 1)['provider']['model']
 
     def script(index, payload, limit):
-        if 'source' not in payload:
+        if not scan_wire_testkit.is_scan(payload):
             return None
         text = json.dumps(_UNUSABLE_SCANS[failure](payload), ensure_ascii=False)
         response = {'model': model, 'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': text}],
@@ -2191,7 +2196,7 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert [meta['failure_reason'] for meta in failures] == [failure]
     # The next pass sends nothing: the send guard refuses the same request at once, and that
     # definitive history stop lets local work answer the source and record the requests it replaced.
-    assert len([payload for payload in sent if 'source' in payload]) == 1
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 1
     assert last['status'] == 'progressed' and last['cloud_refusal'] == 'repeat_failed', observed
     assert _local_sources(local_calls) and _local_fallback_scans(ledger)
     scan_replacements = _dispositions(ledger)
@@ -2207,7 +2212,7 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert clock.wall - started < quota.INTERVAL
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert _progress(ledger).get('rebuild_summary') is None
-    assert len([payload for payload in sent if 'source' in payload]) == 1
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 1
     assert _usage(ledger) == paid
 
     # The first off-phase overview rebuild replaces the paid same-input summary request
@@ -2234,7 +2239,7 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert len(off_new) == 1 and [reserve_units[rid] for rid, _ in off_new] == ['summary']
     assert off_replacements == scan_replacements + off_new
     assert _overview(ledger) != overview and readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == 1
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 1
     assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
     assert _usage(ledger) == paid and _dispositions(ledger) == off_replacements
 
@@ -2254,7 +2259,7 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     replaced = _dispositions(ledger)
     assert replaced and set(dict(replaced).values()) == {'superseded_local'}
     _drain(runtime, cfg)
-    paid, scan_posts = _usage(ledger), len([payload for payload in sent if 'source' in payload])
+    paid, scan_posts = _usage(ledger), len([payload for payload in sent if scan_wire_testkit.is_scan(payload)])
     scan_rows = _scan_rows(ledger)
     reserve_count = len(ledger.artifacts('cloud_usage_reserve'))
     assert _dispositions(ledger) == replaced
@@ -2275,7 +2280,7 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     clock.mono += quota.INTERVAL
     outcomes = _drain(runtime, cfg)
     assert not [outcome for outcome in outcomes if outcome.get('cloud_refusal') == 'result_missing']
-    assert len([payload for payload in sent if 'source' in payload]) == scan_posts
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == scan_posts
     assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
     assert _usage(ledger) == paid and _dispositions(ledger) == off_replaced
     assert _scan_rows(ledger) == scan_rows
@@ -2288,11 +2293,11 @@ def test_paid_scan_unsupported_remnant_completes_without_local_replacement(runti
     sent = _unusable_scan(runtime, cfg, monkeypatch, 'patient_context_unsupported_items')
     outcome = step(runtime, cfg=cfg)
     assert outcome['status'] == 'progressed', outcome
-    scan_prompts = [payload for payload in sent if 'source' in payload]
+    scan_prompts = [payload for payload in sent if scan_wire_testkit.is_scan(payload)]
     assert len(scan_prompts) == 2 and 'rejected' not in scan_prompts[0] and 'rejected' in scan_prompts[1]
     content, meta = _scan_rows(ledger)[-1]
     assert content['complete'] and content['dropped'] == {'unsupported': 1, 'invalid': 0}
-    assert content['rejected'] == {'not_verbatim_or_invalid': 1} and content['repairs'] == 1
+    assert content['rejected'] == {'details_not_in_quote': 1} and content['repairs'] == 1
     assert not _validation_failures(ledger) and not _local_fallback_scans(ledger)
     assert not local_calls and not _dispositions(ledger)
     paid = _usage(ledger)
@@ -2300,7 +2305,7 @@ def test_paid_scan_unsupported_remnant_completes_without_local_replacement(runti
     assert _usage(ledger)[:len(paid)] == paid
     clock.mono += refresh.HISTORY_WAIT_S + 1
     outcome = step(runtime, cfg=cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == 2
+    assert len([payload for payload in sent if scan_wire_testkit.is_scan(payload)]) == 2
 
 
 def test_paid_scan_answer_that_fails_validation_without_local_capacity_waits_for_local_work(

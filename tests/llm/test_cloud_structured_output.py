@@ -49,10 +49,17 @@ def test_conversion_drops_only_value_constraints_and_is_stable():
     assert "uniqueItems" not in json.dumps(converted)
 
 
-@pytest.mark.parametrize("schema", [
-    patient_context_plan.scan_response_schema(), patient_context_plan.summary_response_schema()])
-def test_patient_context_schemas_are_sent_unchanged(schema):
-    assert cloud_client.structured_schema(schema) == schema
+def test_patient_context_schemas_keep_strict_shape():
+    summary = patient_context_plan.summary_response_schema()
+    assert cloud_client.structured_schema(summary) == summary
+    for count, expected_u in ((None, {"type": "integer"}), (3, {"type": "integer", "enum": [0, 1, 2]})):
+        converted = cloud_client.structured_schema(patient_context_plan.scan_response_schema(count))
+        assert converted is not None
+        assert cloud_client.structured_schema(converted) == converted
+        item = converted["properties"]["new"]["items"]
+        assert item["properties"]["u"] == {"type": "array", "items": expected_u}
+        assert item["properties"]["details"]["items"]["properties"]["value"] == {"type": "string"}
+        assert "maxItems" not in json.dumps(converted) and "maxLength" not in json.dumps(converted)
 
 
 def test_semantic_summary_schema_loses_its_bounds_only():
