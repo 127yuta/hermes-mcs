@@ -118,6 +118,19 @@ def test_jpeg_entropy_restart_markers_and_stuffed_bytes_are_kept(db):
     assert entropy in stored and stored.endswith(b"\xff\xd9")
 
 
+def test_jpeg_fill_bytes_before_eoi_and_restart_markers_are_accepted(db):
+    actor, patient = _setup(db)
+    sos_payload = b"\x01\x01\x00\x00\x3f\x00"
+    out = bytearray(b"\xff\xd8")
+    out += b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    out += b"\xff\xda" + (len(sos_payload) + 2).to_bytes(2, "big") + sos_payload
+    out += b"\x11\x22\xff\xff\xd0\x33"  # a padded restart marker inside the entropy data
+    out += b"\x44\xff\xff\xff\xd9"  # fill bytes before the EOI marker
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "充填"}, bytes(out), actor=actor)
+    stored = (files.root_for(db) / written["sha256"]).read_bytes()
+    assert stored.endswith(b"\xff\xff\xff\xd9") and b"\x11\x22" in stored
+
+
 def test_jpeg_a_second_scan_segment_of_the_same_image_is_kept(db):
     actor, patient = _setup(db)
     sos_payload = b"\x01\x01\x00\x00\x3f\x00"

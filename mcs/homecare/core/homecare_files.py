@@ -46,13 +46,17 @@ def _jpeg_strip(data):
     while pos < end:
         if scan:
             # Entropy-coded data copies verbatim up to the first real marker: a stuffed FF00 is a data
-            # byte and FFD0..FFD7 are restart markers, so neither ends the scan.
+            # byte, FFD0..FFD7 are restart markers, and a run of FF bytes is fill before the marker,
+            # so none of them ends the scan.
             start = pos
             while True:
                 ff = data.find(b"\xff", pos, end)
                 if ff < 0 or ff + 1 >= end:
                     raise ValueError("bad_format")
                 following = data[ff + 1]
+                if following == 0xFF:
+                    pos = ff + 1
+                    continue
                 if following == 0x00 or 0xD0 <= following <= 0xD7:
                     pos = ff + 2
                     continue
@@ -63,6 +67,10 @@ def _jpeg_strip(data):
             continue
         if data[pos] != 0xFF or pos + 2 > end:
             raise ValueError("bad_format")
+        if data[pos + 1] == 0xFF:  # fill byte before the marker: kept, but never read as the marker
+            out += data[pos:pos + 1]
+            pos += 1
+            continue
         marker = data[pos + 1]
         if marker == 0xD9:  # end of image: the first one closes the stored bytes
             out += data[pos:pos + 2]
