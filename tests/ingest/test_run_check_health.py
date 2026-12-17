@@ -245,6 +245,42 @@ def test_health_explains_failures_without_changing_overall(tmp_path, monkeypatch
         db.close()
 
 
+def test_health_shows_a_send_held_past_a_day_without_degrading(tmp_path, monkeypatch):
+    """A held send only a person can settle is news for a day; then it is listed, not a new fault."""
+    db = _ledger(tmp_path)
+    monkeypatch.setattr(health_report, 'prev_health', lambda: {"last_ok_at": 100.0})
+    monkeypatch.setattr(health_report, 'attachment_free_mb', lambda path=None: 10000)
+    now = 10 * health_policy.HUMAN_WAIT_S
+    monkeypatch.setattr(run_check.time, "time", lambda: now)
+    try:
+        old = db.outbox_add("new_messages", 1, {"message_ids": [1]})
+        db.outbox_hold(old, "pre_send_failure")
+        db.db.execute("UPDATE notify_outbox SET updated_at=? WHERE event_id=?",
+                      (now - 3 * health_policy.HUMAN_WAIT_S, old))
+        db.db.commit()
+        health = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok",
+                                            cfg=OCR_DISABLED_CFG)
+        assert health["overall"] == "ok" and health["notify"]["state"] == "ok"
+        assert "notification_held" not in health["state_reasons"]
+        # still held and listed by count and age: nothing is resent or discarded
+        assert health["notify"]["held"] == 1
+        assert health["notify"]["held_reasons"] == {"pre_send_failure": 1}
+        assert health["notify"]["human_wait"] == {
+            "held": 1, "parts": 0, "unknown_parts": 0,
+            "oldest_age_s": 3 * health_policy.HUMAN_WAIT_S, "after_s": health_policy.HUMAN_WAIT_S}
+        assert tuple(db.db.execute("SELECT state,next_try FROM notify_outbox WHERE event_id=?",
+                                   (old,)).fetchone()) == ("failed", None)
+        db.outbox_hold(db.outbox_add("new_messages", 1, {"message_ids": [2]}), "pre_send_failure")
+        db.db.commit()
+        health = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok",
+                                            cfg=OCR_DISABLED_CFG)
+        assert health["overall"] == "degraded"
+        assert "notification_held" in health["state_reasons"]
+        assert health["notify"]["held"] == 2 and health["notify"]["human_wait"]["held"] == 1
+    finally:
+        db.close()
+
+
 def test_health_code_changed_does_not_degrade(tmp_path, monkeypatch):
     """A mid-tick mcs/ tree change is a deploy guard, not a fault: the
     run row still records it, but health stays ok and only reports the
