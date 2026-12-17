@@ -667,8 +667,7 @@ def test_scoped_cloud_quality_failure_does_not_crash_after_mode_switch(runtime, 
 def _refresh_summary_schedule_key(led):
     row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
     meta = json.loads(row[1])
-    meta['quality_schedule_key'] = patient_context_refresh_state._digest(
-        [CFG, patient_context_refresh_state._quality_assessment_code_for_config(CFG)])
+    meta['quality_schedule_key'] = patient_context_refresh_state._quality_schedule_key(CFG)
     led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
     led.db.commit()
 

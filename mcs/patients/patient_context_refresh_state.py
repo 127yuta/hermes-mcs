@@ -676,6 +676,20 @@ def _quality_assessment_code_for_config(cfg):
     return _quality_assessment_code(scfg)
 
 
+def _quality_assessment_for_config(cfg):
+    """Read the configured judge's quality code and policy without probing provider credentials."""
+    import semantic_policy
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    return _quality_assessment(scfg)
+
+
+def _quality_schedule_key(cfg, assessment=None):
+    """Bind overview quality recheck scheduling to config, assessment code and judge policy."""
+    if assessment is None:
+        assessment = _quality_assessment_for_config(cfg)
+    return _digest([cfg, assessment["code"], assessment["policy"]])
+
+
 def _quality_assessment(scfg):
     """Bind quality-checking code and policy without spending or publication toggles."""
     import semantic_policy
@@ -687,7 +701,7 @@ def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):
     binding = dependency_loss.source_binding(db, pid, source["message_id"],
         **({"source_key": context_plan.source_key(source)} if isinstance(context_plan.source_key(source), str) else {}))
     scope = context_queries.patient_context_scope(db, pid)
-    return _digest([cfg, _quality_assessment_code_for_config(cfg), scope, binding, source.get("first_seen"),
+    return _digest([cfg, _quality_assessment_for_config(cfg), scope, binding, source.get("first_seen"),
                     context_plan.source_signature(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
 
 

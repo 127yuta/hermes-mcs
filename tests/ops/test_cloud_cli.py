@@ -587,7 +587,7 @@ def _complete_context(db, config):
              "provider": route["provider"], "model": cloud_policy.MODEL, "provenance": provenance,
              "published": context.options(config)["publication"], "summary_checked": True,
              "quality_audit_key": summary_identity["audit_key"],
-             "quality_schedule_key": context._digest([config, assessment["code"]]),
+             "quality_schedule_key": context._quality_schedule_key(config, assessment),
              "scan_sig": context._scan_sig(db.db, 1)})
     assert not any(context._pending(db.db, 1, config, route=route)[2].values())
 
