@@ -3,6 +3,7 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -10,6 +11,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 import attachment_ocr
+import followup_items
 import homecare_catalog
 import homecare_links
 import homecare_mcs_import
@@ -112,6 +114,58 @@ class PatientChannelsTest(unittest.TestCase):
         second, = chat.patients(self.view, {22})["items"]
         self.assertEqual((second["project_id"], second["message_count"]), (22, 28))
         self.assertNotIn("project_ids", second)
+
+    def test_badges_never_read_rows_and_only_count_outside_within_launch_access(self):
+        def badge(selected, authorized, *, mode="counts"):
+            return server.response(self.snapshot, selected, "followups", f"scope=home&badge={mode}",
+                                   patient_ids=set(), launch_scope=authorized)
+
+        with patch.object(followup_items, "page", side_effect=AssertionError("badge read patient rows")), \
+                patch.object(followup_items, "not_counted", side_effect=AssertionError("badge read names")):
+            total = server.response(self.snapshot, None, "followups", "badge=counts")
+            self.assertEqual(total, {"snapshot": self.view.meta, "computed": True, "counts": {"urgent": 2}})
+            self.assertEqual(server.read_subject("followups", "badge=counts", total), (None, [], False))
+            self.assertEqual(badge({11}, None)["outside"], {"urgent": 1, "incomplete": 1})
+            self.assertEqual(badge({11}, {11, 33})["outside"], {"urgent": 0, "incomplete": 0})
+            self.assertEqual(badge(set(), {11, 22})["outside"], {"urgent": 2, "incomplete": 1})
+            self.assertEqual(badge(set(), set())["outside"], {"urgent": 0, "incomplete": 0})
+            self.assertEqual(badge({22}, {11, 22})["counts"], {"urgent": 1})
+            with patch.object(followup_items, "table_exists", return_value=False):
+                old = badge({11}, {11, 22})
+                self.assertEqual(old, {"snapshot": self.view.meta, "computed": False, "counts": {}})
+        page = badge({22}, {11, 22}, mode="page")
+        self.assertEqual(page["outside"], {"urgent": 1, "incomplete": 0})
+        self.assertEqual([row["project_id"] for row in page["items"]], [22])
+        self.assertEqual([row["project_id"] for row in page["not_counted"]], [22])
+        self.assertEqual(server.read_subject("followups", "scope=home&badge=page", page), (None, [22], False))
+        with patch.object(followup_items, "outside_urgent", side_effect=sqlite3.OperationalError("unavailable")):
+            unavailable = badge({22}, {11, 22}, mode="page")
+            self.assertIsNone(unavailable["outside"])
+            self.assertEqual(unavailable["counts"], page["counts"])
+            self.assertEqual([row["project_id"] for row in unavailable["items"]], [22])
+        with self.assertRaisesRegex(ValueError, "bad_scope"):
+            badge({22}, {11})
+        with self.assertRaisesRegex(ValueError, "bad_scope"):
+            server.response(self.snapshot, {11}, "followups", "scope=home&badge=counts", patient_ids=set())
+        for route, query in (("followups", "badge=0"), ("followups", "badge=counts&cursor=1"),
+                             ("followups", "badge=counts&kinds=urgent"), ("followups", "badge=counts&badge=page"),
+                             ("patients", "badge=counts")):
+            with self.subTest(route=route, query=query), self.assertRaisesRegex(ValueError, "bad_arguments"):
+                server.response(self.snapshot, None, route, query)
+
+    def test_outside_urgent_is_not_limited_by_browser_paging_or_inflated_by_closed_items(self):
+        with tempfile.TemporaryDirectory() as root, closing(ledger.Ledger(str(Path(root) / "messages.db"))) as store:
+            with store.db as db:
+                db.executemany("INSERT INTO patients(project_id,patient_name,fetch_state,is_archived) "
+                               "VALUES(?,'合成 試験','incomplete',?)", [(1, 0), (2, 1), (3, 0)])
+                db.executemany("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,"
+                               "first_seen_at,last_seen_at,closed_at) VALUES(?,?,'urgent',?,1,1,1,?)",
+                               [(f"{i:032x}", f"urgent:{i}", 1 if i < 2202 else 3, 2 if i == 2201 else None)
+                                for i in range(2203)])
+            self.assertEqual(followup_items.outside_urgent(store, authorized={1, 2}, selected=set()),
+                             {"urgent": 2201, "incomplete": 1})
+            self.assertEqual(followup_items.outside_urgent(store, authorized=None, selected={1}),
+                             {"urgent": 1, "incomplete": 1})
 
     def test_direct_jump_uses_one_response_preserving_page_scope_and_access_record(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

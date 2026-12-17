@@ -3994,19 +3994,30 @@ async function checkPatientScope() {
   select.replaceChildren(new Option("全体", "all"), new Option("担当", "mine"), new Option("個人宅", "home"));
   run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.patient = 2; state.lastProject = 12; hc.actor = 8');
   let release;
-  sandbox.api = async (kind, {scope}) => {
+  const badgeReads = [];
+  sandbox.api = async (kind, {scope, badge, actor}) => {
     if (kind === "hc/scope") {
       if (scope === "home") return new Promise(resolve => {release = resolve;});
       return {scope: "mine", projects: [11], patients: [1]};
     }
-    if (kind === "followups") return {items: [{project_id: 11}], not_counted: [{project_id: 12}]};
+    if (kind === "followups") {
+      badgeReads.push([scope, badge, actor]);
+      return {computed: true, counts: {}, outside: {urgent: 0, incomplete: 1}};
+    }
   };
   const late = run('applyScope("home")');
   assert.equal(await run('applyScope("mine")'), true);
   release({scope: "home", projects: [12], patients: [2]});
   assert.equal(await late, false);
   assert.equal(byId("scope-name").textContent, "担当");
-  assert.match(outside.textContent, /未確定（1人は取得未完了）/);
+  run('hc.mode = "patients"');
+  await run("refreshNavBadges()");
+  assert.deepEqual(badgeReads, [["mine", "counts", 8]], "outside totals share the scoped navigation read");
+  assert.match(outside.textContent, /未確定（取得未完了の部屋 1件）/);
+  let staleCount;
+  sandbox.api = async kind => kind === "followups"
+    ? new Promise(resolve => {staleCount = resolve;}) : {days: []};
+  const superseded = run("refreshNavBadges()");
   assert.equal(run('hc.patient == null && state.lastProject == null'), true);
   assert.equal(run('scopeParams().scope'), "mine");
   assert.equal(run('scopeParams().actor'), 8);
@@ -4014,12 +4025,17 @@ async function checkPatientScope() {
   select.value = "home";
   assert.equal(await run('applyScope("home")'), false);
   assert.equal(select.value, "mine");
+  staleCount({computed: true, counts: {}, outside: {urgent: 12, incomplete: 0}});
+  await superseded;
   assert.match(outside.textContent, /切り替えられません/);
-  sandbox.api = async () => ({items: [], next_cursor: "more"});
-  await run("countOutsideUrgent(scopeRequest)");
-  assert.match(outside.textContent, /集計途中/);
-  sandbox.api = async () => ({computed: false, items: []});
-  await run("countOutsideUrgent(scopeRequest)");
+  run("showOutsideUrgent({computed:true, outside:{urgent:2110, incomplete:3}})");
+  assert.match(outside.textContent, /緊急 2110件（取得未完了の部屋 3件）/);
+  run("showOutsideUrgent({computed:true, outside:{urgent:0, incomplete:0}})");
+  assert.equal(outside.dataset.quiet, "1");
+  run("showOutsideUrgent({computed:true, outside:{urgent:0}})");
+  assert.match(outside.textContent, /数えられません/);
+  assert.equal(outside.dataset.quiet, undefined);
+  run("showOutsideUrgent({computed:false})");
   assert.match(outside.textContent, /集計されていません/);
   const visit = patient => ({visit_id: patient, patient_id: patient, patient_name: "合成患者" + patient, round_id: 12, staff_id: 8, status: "planned"});
   const visits = [visit(1), visit(2)];
@@ -4057,7 +4073,7 @@ async function checkTodayScreen() {
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
     && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
-  assert.match(content(page), /確認項目を集計できていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  assert.match(content(page), /取得未完了のMCSの部屋 1件[\s\S]*確認項目の集計に含まれていない[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   assert.equal(page.querySelector(".help-trigger").getAttribute("aria-label"), "MCSの確認項目の説明");
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
   const extra = more.onclick();
@@ -4070,7 +4086,7 @@ async function checkTodayScreen() {
   assert.equal(document.activeElement, reading, "do not take focus back from the filter while appending work items");
   assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
   assert.match(content(page), /合成 次郎/);
-  assert.equal((content(page).match(/確認項目を集計できていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
+  assert.equal((content(page).match(/取得未完了のMCSの部屋/g) || []).length, 1, "a later page keeps the first page's uncounted list");
   reading.value = "urgent";
   reading.onchange();
   await tick();
@@ -4080,7 +4096,26 @@ async function checkTodayScreen() {
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
   assert.match(content(byId("panel-view")), /この条件に合う確認項目は見つかりませんでした。/);
-  assert.doesNotMatch(content(byId("panel-view")), /確認項目を集計できていない患者|ありません/);
+  assert.doesNotMatch(content(byId("panel-view")), /取得未完了のMCSの部屋|ありません/);
+  const idle = [];
+  sandbox.requestIdleCallback = step => idle.push(step);
+  try {
+    const sources = Array.from({length: 119}, (_, index) => ({project_id: index + 1,
+      patient_name: "合成 記録" + index, fetch_state: "incomplete"}));
+    sandbox.api = async () => ({items: [], not_counted: sources});
+    await run("showToday()");
+    const old = page.querySelector(".hc-today");
+    const started = old.querySelectorAll(".uncounted-patient").length;
+    assert.ok(started > 0 && started < sources.length);
+    assert.match(content(old), /取得未完了のMCSの部屋 119件/);
+    old.isConnected = false;
+    sandbox.api = async () => ({items: [], not_counted: sources.slice(0, 90)});
+    await run("showToday()");
+    while (idle.length) idle.shift()();
+    assert.equal(old.querySelectorAll(".uncounted-patient").length, started);
+    assert.equal(page.querySelectorAll(".uncounted-patient").length, 90);
+    assert.equal(page.querySelector(".today-uncounted").getAttribute("aria-busy"), null);
+  } finally {delete sandbox.requestIdleCallback;}
   // A snapshot from before the follow-up table existed says the follow-ups are not computed yet, not "none".
   sandbox.api = async () => ({items: [], next_cursor: null, computed: false, not_counted: []});
   await run("showToday()");
@@ -5678,7 +5713,7 @@ async function checkNavBadgesAndPatientView() {
     }
     return {items: []};
   };
-  run('invalidateNavBadges(); hc.todayKind = ""');
+  run('invalidateNavBadges(); hc.mode = "today"; hc.todayKind = ""');
   const initial = run("refreshNavBadges()"), view = run("showToday()");
   const week = run("showDay(siteToday())");
   await week;
@@ -5695,6 +5730,23 @@ async function checkNavBadgesAndPatientView() {
   finishes[0](2); await Promise.all([initial, view]);
   assert.equal(run("hc.navCounts.today"), 9, "late first load cannot overwrite a newer count");
   assert.equal(run("pendingBadges"), null);
+  const requests = [];
+  sandbox.api = async (kind, params) => {
+    if (kind !== "followups") return {items: [], days: []};
+    requests.push([params.badge, params.kinds]);
+    if (params.badge === "counts") return {computed: true, counts: {urgent: 4}};
+    return {computed: true, counts: {urgent: 4}, items: [], not_counted: []};
+  };
+  run('invalidateNavBadges(); hc.mode = "patients"; hc.todayKind = ""');
+  const numberOnly = run("refreshNavBadges()");
+  run('hc.mode = "today"');
+  await Promise.all([numberOnly, run("showToday()")]);
+  assert.deepEqual(requests, [["counts", undefined], [undefined, undefined]], "counts cannot take the place of a page");
+  assert.match(content(document.getElementById("panel-view")), /すべて（4件）/);
+  run('invalidateNavBadges(); hc.todayKind = "urgent"');
+  await Promise.all([run("refreshNavBadges()"), run("showToday()")]);
+  assert.deepEqual(requests.slice(2), [["page", "urgent"]], "the selected kind shares only its own first page");
+  run('hc.todayKind = ""');
   sandbox.api = navApi;
   // The unified list's selected patient survives a reload, and its ledger rows serve the heading and the picker.
   run('hc.mode = "patients"; hc.patientView = "unified"; hc.patient = 7; hc.scope = "all"; hc.patients = []; hc.people = [{patient_id: null, name: "合成 MCSのみ"}, {patient_id: 7, name: "合成 台帳あり"}]');

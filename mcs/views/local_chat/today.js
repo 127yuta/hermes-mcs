@@ -791,7 +791,8 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
-    const initial = !cursor && !hc.todayKind && pendingBadges?.current() && pendingBadges.today;
+    const initial = !cursor && pendingBadges?.todayPage && pendingBadges.todayKind === (hc.todayKind || "") &&
+      pendingBadges.current() && pendingBadges.today;
     const data = await (initial || api("followups", scopeParams(params)));
     if (!host.isConnected) return;
     const warnings = [];
@@ -934,21 +935,29 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
     }, "続きの確認項目を読み込めませんでした。");
   }
 
-  // Patients whose fetch is not complete: their follow-ups may be missing, so they are listed apart, never as none.
+  // Each source has its own fetch state. Two rooms belonging to one patient are not two patients.
   const uncounted = el("section", null, "hc-card-list today-uncounted");
   function showUncounted(rows) {
     uncounted.replaceChildren();
     if (!rows.length) return;
-    uncounted.append(el("h3", `確認項目を集計できていない患者 ${rows.length}人`));
-    for (const row of rows) {
-      const card = el("article", null, "uncounted-patient");
-      const title = el("button", patientIdentity(row.project_id, row), "text-button");
-      title.onclick = () => openLinkedPatient(row.project_id);
-      const chips = el("div", null, "chips");
-      chips.append(...fetchChips(row));
-      card.append(title, chips);
-      uncounted.append(card);
+    uncounted.append(el("h3", `取得未完了のMCSの部屋 ${rows.length}件`),
+      el("p", "確認項目の集計に含まれていない投稿がある可能性があります。", "hc-quiet"));
+    let drawn = 0;
+    function next() {
+      if (!host.isConnected) return;
+      const fragment = document.createDocumentFragment();
+      for (const row of rows.slice(drawn, drawn + 48)) {
+        const title = el("button", patientIdentity(row.project_id, row), "text-button");
+        title.onclick = () => openLinkedPatient(row.project_id);
+        fragment.append(el("article", null, "uncounted-patient", title, el("div", null, "chips", ...fetchChips(row))));
+        drawn++;
+      }
+      uncounted.append(fragment);
+      if (drawn < rows.length) continuePatientRows(next);
+      else uncounted.removeAttribute("aria-busy");
     }
+    uncounted.setAttribute("aria-busy", "true");
+    next();
   }
   queue.append(uncounted);
 

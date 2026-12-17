@@ -399,21 +399,48 @@ def item_projects(view, allowed, item_ids):
 
 def counts(view, allowed):
     """Open per-kind counts in the caller's scope, regardless of the page's kind filter."""
+    return count_summary(view, allowed)["counts"]
+
+
+def count_summary(view, allowed):
+    """Return just the navigation counts, distinguishing an older snapshot from a verified zero."""
     if not table_exists(view.db, "followup_items"):
-        return {}
+        return {"computed": False, "counts": {}}
     sql = "SELECT kind,count(*) FROM followup_items WHERE closed_at IS NULL"
     params = []
     if allowed is not None:
         import scope_temp
         sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
     sql += " GROUP BY kind"
-    return {row[0]: row[1] for row in view.db.execute(sql, params)}
+    return {"computed": True, "counts": {row[0]: row[1] for row in view.db.execute(sql, params)}}
+
+
+_INCOMPLETE = "COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0"
+
+
+def outside_urgent(view, *, authorized, selected):
+    """Count open urgent items and incomplete sources outside a display filter, inside launch access."""
+    import scope_temp
+    if selected is None or authorized is not None and not set(selected).issubset(authorized):
+        raise ValueError("bad_scope")
+    if authorized is None:
+        projects = scope_temp.project_table(view.db, selected)
+        condition = f"NOT IN (SELECT project_id FROM {projects})"
+    else:
+        projects = scope_temp.project_table(view.db, set(authorized) - set(selected))
+        condition = f"IN (SELECT project_id FROM {projects})"
+    urgent = view.db.execute(
+        "SELECT count(*) FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
+        f"WHERE f.kind='urgent' AND f.closed_at IS NULL AND f.project_id {condition}").fetchone()[0]
+    incomplete = view.db.execute(
+        f"SELECT count(*) FROM patients WHERE {_INCOMPLETE} AND project_id {condition}").fetchone()[0]
+    return {"urgent": urgent, "incomplete": incomplete}
 
 
 def not_counted(view, allowed):
     """Active patients in scope whose fetch is not complete: their follow-ups may be missing, not absent."""
     params, sql = [], ("SELECT project_id,patient_name,fetch_state,fetch_reason,history_floor,last_complete_fetch "
-                       "FROM patients WHERE COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0")
+                       f"FROM patients WHERE {_INCOMPLETE}")
     if allowed is not None:
         import scope_temp
         sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"

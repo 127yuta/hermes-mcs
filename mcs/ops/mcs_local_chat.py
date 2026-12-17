@@ -177,7 +177,10 @@ def _generation_meta(snapshot):
     return meta
 
 
-def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None):
+_NO_LAUNCH_SCOPE = object()
+
+
+def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
     text = hc.one_param(params, "q", "")
@@ -195,6 +198,10 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     since = hc.one_param(params, "since")
     sort = hc.one_param(params, "sort", "activity")
     kinds = hc.one_param(params, "kinds")
+    badge = hc.one_param(params, "badge")
+    if badge is not None and (route != "followups" or badge not in ("counts", "page") or cursor
+                              or badge == "counts" and kinds is not None):
+        raise ValueError("bad_arguments")
     filter_value = hc.one_param(params, "filter", "")
     station = hc.one_param(params, "station", "")
     item_id = hc.one_param(params, "id")
@@ -216,6 +223,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             or item_id is not None and route != "item"):
         raise ValueError("bad_arguments")
     if scope != "all" and route in ("board", "people") and patient_ids is None:
+        raise ValueError("bad_scope")
+    if badge and scope != "all" and (launch_scope is _NO_LAUNCH_SCOPE or patient_ids is None or allowed is None):
         raise ValueError("bad_scope")
     since = None if since is None else int(since)
     filters = [part for part in filter_value.split(",") if part]
@@ -268,8 +277,18 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                 import patient_directory
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids)
         if route == "followups":
-            return local_chat_view.followups(view, allowed, cursor=cursor,
-                                             kinds=None if kinds is None else kinds.split(","))
+            import followup_items
+            if badge == "counts":
+                result = {"snapshot": view.meta, **followup_items.count_summary(view, allowed)}
+            else:
+                result = local_chat_view.followups(view, allowed, cursor=cursor,
+                                                   kinds=None if kinds is None else kinds.split(","))
+            if badge and scope != "all" and result["computed"]:
+                try:
+                    result["outside"] = followup_items.outside_urgent(view, authorized=launch_scope, selected=allowed)
+                except sqlite3.Error:
+                    result["outside"] = None  # An unavailable advisory count must not hide the selected items.
+            return result
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
         if route == "item" and item_id is not None:
@@ -855,7 +874,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             allowed, patients = self._read_scope(route, query, self.server.allowed)
             result = response(self.server.snapshot, allowed, route, query,
                               homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
-                              patient_ids=patients)
+                              patient_ids=patients, launch_scope=self.server.allowed)
             if route == "people" and hasattr(self.server, "patient_import"):
                 result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:

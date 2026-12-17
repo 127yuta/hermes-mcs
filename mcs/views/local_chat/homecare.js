@@ -1679,23 +1679,30 @@ function refreshNavBadges(force = false) {
     scope === hc.scope && scopeResolved === hc.scopeResolved && (scope === "all" || actor === hc.actor);
   // The landing screen may join the matching request only while it is in flight.
   const from = hc.enabled ? siteToday() : null;
-  const pending = {current, from};
+  const scopeTurn = scopeRequest;
+  const todayPage = !force && hc.mode === "today";
+  const todayKind = hc.todayKind || "";
+  const pending = {current, from, todayPage, todayKind};
   pendingBadges = pending;
   async function update(key, read, total) {
-    let count = null;
+    let data, count = null;
     try {
       pending[key] = read();
-      const data = await pending[key];
+      data = await pending[key];
       if (data) count = total(data);
     } catch {}  // No honest number on a failed read.
     pending[key] = null;
     if (!current()) return;
+    if (key === "today" && scope !== "all" && scopeTurn === scopeRequest) showOutsideUrgent(data);
     hc.navCounts[key] = count;
     renderNavBadges(key);
   }
   pending.done = Promise.all([
-    update("today", () => api("followups", scopeParams()), data => data.computed !== false && data.counts && typeof data.counts === "object"
-      ? Object.values(data.counts).reduce((sum, count) => sum + count, 0) : null),
+    update("today", () => api("followups", scopeParams(todayPage ? {badge: "page", kinds: todayKind} : {badge: "counts"})), data => {
+      if (data.computed === false || !data.counts || typeof data.counts !== "object" || Array.isArray(data.counts)) return null;
+      const totals = Object.values(data.counts);
+      return totals.every(n => Number.isSafeInteger(n) && n >= 0) ? totals.reduce((sum, n) => sum + n, 0) : null;
+    }),
     update("visits", () => from && api("hc/days", scopeParams({from})), data => {
       const today = data.days?.[0];
       return Number.isInteger(today?.planned) && Number.isInteger(today.done) ? today.planned + today.done : null;
@@ -1827,29 +1834,19 @@ async function applyScope(scope) {
   if (state.lastProject != null && !scopeAllowsProject(state.lastProject)) state.lastProject = null;
   hc.patients = []; hc.people = [];
   invalidateNavBadges();
-  if (resolved) countOutsideUrgent(request);
-  else scopeNote();
+  scopeNote(resolved ? "範囲外の緊急を数えています…" : "");
   return true;
 }
-async function countOutsideUrgent(request) {
-  scopeNote("範囲外の緊急を数えています…");
-  let outside = 0, cursor = null, incomplete = 0;
-  try {
-    for (let pages = 0; pages < 20; pages += 1) {
-      const data = await api("followups", {kinds: "urgent", cursor});
-      if (request !== scopeRequest) return;
-      if (data.computed === false) {scopeNote("範囲外の緊急はまだ集計されていません"); return;}
-      if (!cursor) incomplete = (data.not_counted || []).filter(row => !scopeAllowsProject(row.project_id)).length;
-      outside += data.items.filter(item => !scopeAllowsProject(item.project_id)).length;
-      cursor = data.next_cursor;
-      if (!cursor) break;
-    }
-    const count = cursor ? (outside ? `${outside}件以上` : "集計途中") : `${outside}件`;
-    if (!outside && incomplete) scopeNote(`範囲外の緊急は未確定（${incomplete}人は取得未完了）`);
-    else scopeNote(`範囲外の緊急 ${count}` + (incomplete ? `（${incomplete}人は取得未完了）` : ""), !outside && !cursor);
-  } catch {
-    if (request === scopeRequest) scopeNote("範囲外の緊急は数えられませんでした");
+function showOutsideUrgent(data) {
+  if (data?.computed === false) return scopeNote("範囲外の緊急はまだ集計されていません");
+  const {urgent, incomplete} = data?.outside || {};
+  if (![urgent, incomplete].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    return scopeNote("範囲外の緊急は数えられませんでした");
   }
+  // The two source rooms of one channel may both be incomplete.
+  const note = incomplete ? `（取得未完了の部屋 ${incomplete}件）` : "";
+  if (!urgent && incomplete) return scopeNote("範囲外の緊急は未確定" + note);
+  scopeNote(`範囲外の緊急 ${urgent}件` + note, !urgent);
 }
 function scopeAllowsProject(project) {
   return !hc.enabled || hc.scope === "all" || Boolean(hc.scopeResolved?.projects.includes(Number(project)));
