@@ -50,8 +50,9 @@ RESTORE_OWNERS = ("mcs_update", "mcs_recover")
 # child jobs and for the Slack/Discord connector alike; a success resets it.
 RESTART_BACKOFF_S = 30
 BACKOFF_CAP_S = 1800
-# A connector that stayed up this long ended for a new reason: its failure
-# streak starts over instead of continuing to grow the backoff.
+# A connector or resident child that stayed up this long ended for a new
+# reason: its failure streak starts over instead of continuing to grow the
+# backoff or reporting an outage that has recovered.
 CONNECTOR_STABLE_S = 600
 # The status file is rewritten when its content changes and otherwise as a
 # heartbeat well inside service.STATUS_TTL (15 s).
@@ -92,6 +93,26 @@ def _error_code(exc):
     """A fixed code for a connector end: codes as raised, else the type name."""
     text = str(exc)
     return text if _CODE.fullmatch(text) else type(exc).__name__
+
+
+def _credential_file(root, transport):
+    """Lock-free stat signature of the private credentials JSON; no secret is read.
+
+    A waiting connector polls this every tick, so it must not take the
+    credential gate's shared lock that `init` needs exclusively. `.env` is
+    deliberately not watched: `mcs setup init` saves it first and then runs
+    `mcs_standalone init --yes` to import it into this JSON under that
+    exclusive lock, and a connector reconnecting on the `.env` change would
+    hold the shared lock and make the import fail as sender_busy."""
+    try:
+        path = config.credentials_path(root, transport)
+    except ValueError:
+        return None
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
 
 
 def _try_lock(path, *, require_known=False):
@@ -410,7 +431,7 @@ class Runtime(RestartCoordination):
             log("child_start_failed", job=job)
             return
         self.children[job] = {"process": child, "kind": kind, "stopping_at": None,
-                              "pending": pending}
+                              "pending": pending, "started_at": now}
         log("child_started", job=job)
 
     def adopt_orphans(self, now=None):
@@ -610,6 +631,34 @@ class Runtime(RestartCoordination):
                            "last_ok_at": now if code == 0 else prev.get("last_ok_at")}
         log("child_ended", job=job, code=code, failures=failures, retry_in=backoff)
 
+    def _child_running(self, job, row, now):
+        """A resident child that stayed up ends its failure streak, as the connector's does.
+
+        Its exit is the only other reset; a recovered LINE WORKS adapter never
+        exits, so the streak would keep reporting it as failing."""
+        prev = self.exits.get(job)
+        started = row.get("started_at")
+        if (row["kind"] == "background" and prev and prev.get("failures")
+                and started is not None and now - started >= CONNECTOR_STABLE_S):
+            self.exits[job] = {**prev, "failures": 0}
+            log("child_stable", job=job)
+
+    def _lineworks_registered(self):
+        """Start LINE WORKS only once `lineworks_adapter init` saved its credentials file.
+
+        `run` lets the host start before init (first day); a child that only
+        fails on the missing file would back off up to BACKOFF_CAP_S and count
+        as failing. Until the file appears it waits uncounted, then starts on
+        the next tick. A present but invalid file still runs and backs off.
+        Lock-free lstat only: the adapter reads it under the credential gate."""
+        if "lineworks" not in self.argv:
+            return False
+        from adapters.lineworks.config import credentials_path
+        if os.path.lexists(credentials_path(self.root)):
+            return True
+        self.retry_at.pop("lineworks", None)
+        return False
+
     def _should_stop(self, job, row, now, updating):
         if row["stopping_at"] is not None:
             return True
@@ -790,11 +839,13 @@ class Runtime(RestartCoordination):
                             self._save_fired()
                 elif now - row["stopping_at"] >= STOP_GRACE_S:
                     child.kill()
+            else:
+                self._child_running(job, row, now)
         if (not self.restarting and not draining
                 and self._restart_reservation is None and not self._restart_reservation_uncertain
                 and self.native_admission.snapshot()["open"]):
             if not updating:
-                for job in [*BACKGROUND, *(["lineworks"] if "lineworks" in self.argv else [])]:
+                for job in [*BACKGROUND, *(["lineworks"] if self._lineworks_registered() else [])]:
                     self.start(job, "background", now)
                 last_pass = self.exits.get("cmd_int", {}).get("ended_at", self.started_at)
                 recovery_due = now - last_pass >= RECOVER_INTERVAL_S
@@ -882,7 +933,10 @@ class Runtime(RestartCoordination):
             delay = 0
         else:
             row["failures"] += 1
-            if row["failing_since"] is None:
+            # Waiting for credentials to be registered is not an outage: a
+            # different failure after it starts its own streak.
+            if row["failing_since"] is None or (
+                    row.get("last_error") == "credentials_missing" and code != "credentials_missing"):
                 row["failing_since"] = now
             delay = _backoff(row["failures"])
         row.update(state="waiting", last_error=code, retry_at=now + delay, started_at=None)
@@ -1021,6 +1075,7 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
             runtime.recover_inflight()
             if connector:
                 runtime.connector["retry_at"] = 0
+            waiting_file = None
             while True:
                 try:
                     runtime.restarting |= config.load(root) != cfg
@@ -1041,18 +1096,20 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
                         runtime.connector_running(now)
                     if (worker is None and not runtime.restarting
                             and now < runtime.connector["retry_at"]
-                            and runtime.connector.get("last_error") == "credentials_missing"):
-                        transport = config.interactive(cfg)
-                        if transport:
-                            from .credential_gate import _reader as _cred_reader, inspect as _inspect_gate
-                            with suppress(Exception):
-                                if _inspect_gate(root) not in ("held", "unknown"):
-                                    with _cred_reader(root):
-                                        config.tokens(root, transport, socket=True)
-                                    runtime.connector.update(retry_at=0, failures=0)
+                            and runtime.connector.get("last_error") == "credentials_missing"
+                            and _credential_file(root, config.interactive(cfg)) != waiting_file):
+                        # Saved credentials reconnect now instead of after the backoff;
+                        # the connector itself reads them under the credential gate.
+                        from .credential_gate import inspect as _inspect_gate
+                        with suppress(Exception):
+                            if _inspect_gate(root) not in ("held", "unknown"):
+                                runtime.connector.update(retry_at=0, failures=0)
                     if worker is None and not runtime.restarting \
                             and runtime._restart_reservation is None and not runtime._restart_reservation_uncertain \
                             and now >= runtime.connector["retry_at"]:
+                        # Taken before the connector reads: a JSON saved after this
+                        # point differs from it even if the connector ends first.
+                        waiting_file = _credential_file(root, config.interactive(cfg))
                         runtime._delivery_identity = runtime.delivery_admission.begin_connector()
                         worker = asyncio.create_task(connector(
                             root, stopping, native_admission=runtime.native_admission,

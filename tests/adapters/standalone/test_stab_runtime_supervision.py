@@ -242,6 +242,28 @@ def test_connector_status_and_stable_reset(tmp_path, monkeypatch):
     assert snapshot["connector"]["state"] == "waiting" and "started_at" not in snapshot["connector"]
 
 
+def test_failure_after_waiting_for_credentials_starts_its_own_streak(tmp_path, monkeypatch):
+    # First day: the host waits for credentials for two hours; the first
+    # failure after they are saved must not inherit that wait as outage time.
+    host = _host(tmp_path, monkeypatch, [])
+    missing = SimpleNamespace(cancelled=lambda: False, exception=lambda: ValueError("credentials_missing"))
+    host.connector_started(100)
+    host.connector_ended(missing, 101)
+    host.connector_started(131)
+    host.connector_ended(missing, 132)
+    assert host.connector["failing_since"] == 101
+    saved = 101 + 7200
+    host.connector.update(retry_at=0, failures=0)   # the serve loop's reconnect on a saved JSON
+    host.connector_started(saved)
+    other = SimpleNamespace(cancelled=lambda: False, exception=lambda: ValueError("slack_identity_unverified"))
+    host.connector_ended(other, saved + 5)
+    assert host.connector["last_error"] == "slack_identity_unverified"
+    assert host.connector["failing_since"] == saved + 5
+    host.connector_started(saved + 35)
+    host.connector_ended(other, saved + 40)
+    assert host.connector["failing_since"] == saved + 5
+
+
 # ------------------------------------------------------- H2 child crash backoff
 
 def test_child_crash_restarts_back_off_exponentially_to_a_cap(tmp_path, monkeypatch):

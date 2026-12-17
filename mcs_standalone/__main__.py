@@ -364,10 +364,14 @@ def check(root: str, *, require_credentials: bool = True) -> int:
     if "lineworks" in _coded(config.transports, root):
         from adapters.lineworks.__main__ import check as lineworks_check
         from adapters.lineworks.client import ClientError
+        from adapters.lineworks.config import credentials_path
         try:
             _coded(lineworks_check, root, errors=(ClientError,))
         except config.ConfigError as exc:
-            if require_credentials or str(exc) != "lineworks_credentials_invalid":
+            # The code also covers a present-but-invalid file (mode, symlink,
+            # bot id, key); only a not-yet-registered file may wait for init.
+            if (require_credentials or str(exc) != "lineworks_credentials_invalid"
+                    or os.path.lexists(credentials_path(root))):
                 raise
     problem = _sdk_problem() if used else None
     if problem:

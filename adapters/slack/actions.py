@@ -368,14 +368,27 @@ class Actions:
     def _allowed_pid(self, pid):
         return projects.project_allowed(self._settings, pid)
 
+    async def _slash_admitted(self, ack, body, refusal) -> bool:
+        """Ack a slash call; False when it is out of scope.
+
+        An authenticated human outside the user or channel scope gets
+        ``refusal(code)`` in the ack body while the route is live: Slack shows
+        it only to the caller, also in a channel the app has not joined where
+        chat.postEphemeral cannot reach. Anything else is acked silently."""
+        text = None
+        try:
+            if self._slash_scope_ok(body):
+                return True
+            denial = self._slash_denial(body)
+            if denial is not None and await self._slash_current(body["channel_id"]):
+                text = refusal(denial)
+            return False
+        finally:
+            await (ack() if text is None else ack(text=text, response_type="ephemeral"))
+
     async def _command(self, ack, body):
         try:
-            await ack()
-            if not self._slash_scope_ok(body):
-                denial = self._slash_denial(body)
-                if denial is not None and await self._slash_current(body["channel_id"]):
-                    await self._say(body["channel_id"], body["user_id"], deny(denial),
-                                    authorized=lambda: self._slash_current(body["channel_id"]))
+            if not await self._slash_admitted(ack, body, deny):
                 return
             if not await self._slash_current(body["channel_id"]):
                 return
@@ -396,14 +409,9 @@ class Actions:
         user_id/channel_id): checked like ``_command``, acked first (3s), computed
         off-loop, answered ephemerally through the existing client."""
         try:
-            await ack()
-            if not self._slash_scope_ok(body):
-                denial = self._slash_denial(body)
-                if denial is not None and await self._slash_current(body["channel_id"]):
-                    text = ("権限がありません。" if denial == "user_not_allowed"
-                            else SLASH_WRONG_CHANNEL_TEXT)
-                    await self._say(body["channel_id"], body["user_id"], text,
-                                    authorized=lambda: self._slash_current(body["channel_id"]))
+            if not await self._slash_admitted(
+                    ack, body, lambda denial: ("権限がありません。" if denial == "user_not_allowed"
+                                               else SLASH_WRONG_CHANNEL_TEXT)):
                 return
             channel = body["channel_id"]
             user = body["user_id"]

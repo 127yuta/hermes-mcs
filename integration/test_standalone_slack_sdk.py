@@ -240,8 +240,15 @@ def test_real_socket_mode_card_modal_preview_and_actor_confirm(tmp_path, monkeyp
             assert native_guard() is True
             assert json.loads(wire.ephemerals[-1]["text"])["ok"]
             assert wire.ephemerals[-1]["user"] == "U_OPERATOR"
+            posted = len(wire.ephemerals)
             await dispatch({**native, "channel_id": "C_FOREIGN"}, "slash_commands")
             assert len(admitted) == 1
+            # The refusal rides Bolt's ack payload, which reaches the caller even
+            # where the app cannot chat.postEphemeral; nothing else is posted.
+            assert ws.acks[-1]["payload"]["response_type"] == "ephemeral"
+            assert json.loads(ws.acks[-1]["payload"]["text"]) == {
+                "ok": False, "error": "chat_not_allowed"}
+            assert len(wire.ephemerals) == posted
             wire.ephemerals.clear()
             outcome = await sender.perform(spec)
             assert outcome["result"] == "delivered"

@@ -1,4 +1,4 @@
-"""Synthetic tests for Slack slash-command ephemeral scope denials and snapshot readiness."""
+"""Synthetic tests for Slack slash-command scope denials (ack body) and snapshot readiness."""
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +7,32 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from adapters.common import commands, dispatch as command_dispatch
-from slack_actions_testkit import SCOPE, ack, fixture
+from plugin_testkit import _Context, _context
+from slack_actions_testkit import SCOPE, fixture
+
+
+class _Ack:
+    """Records every slash ack; the refusal text rides the ack body."""
+
+    def __init__(self):
+        self.calls = []
+
+    async def __call__(self, text=None, *, response_type=None):
+        # A refusal is shown to the caller only, never to the channel.
+        assert (text is None) == (response_type is None)
+        assert response_type in (None, "ephemeral")
+        self.calls.append(text)
+
+    @property
+    def text(self):
+        assert self.calls and len(self.calls) == 1
+        return self.calls[0]
+
+
+async def _refusal(handler, body):
+    acked = _Ack()
+    await handler(acked, body)
+    return acked.text
 
 
 def _enable_live_route(actions, dirs, epoch: int = 7) -> Path:
@@ -21,7 +46,7 @@ def _enable_live_route(actions, dirs, epoch: int = 7) -> Path:
     return flag_path
 
 
-def test_slash_commands_explain_user_and_channel_denials_ephemerally(tmp_path, monkeypatch):
+def test_slash_commands_explain_user_and_channel_denials_in_the_ack(tmp_path, monkeypatch):
     from adapters.common import summary
 
     calls = []
@@ -39,30 +64,18 @@ def test_slash_commands_explain_user_and_channel_denials_ephemerally(tmp_path, m
             "text": "",
         }
 
-        await actions._summary(ack, {**base, "user_id": "U_UNLISTED"})
-        assert (
-            app.client.messages[-1]["user"],
-            app.client.messages[-1]["channel"],
-            app.client.messages[-1]["text"],
-        ) == ("U_UNLISTED", SCOPE["channel_id"], "権限がありません。")
+        assert await _refusal(actions._summary, {**base, "user_id": "U_UNLISTED"}) == "権限がありません。"
+        assert await _refusal(actions._summary, {**base, "channel_id": "C_MCSLOG"}) == (
+            "このコマンドは患者通知用の指定チャンネルでのみ実行できます。")
+        text = await _refusal(
+            actions._command, {**base, "user_id": "U_UNLISTED", "text": '{"op":"status"}'})
+        assert json.loads(text) == {"ok": False, "error": "user_not_allowed"}
+        text = await _refusal(
+            actions._command, {**base, "channel_id": "C_MCSLOG", "text": '{"op":"status"}'})
+        assert json.loads(text) == {"ok": False, "error": "chat_not_allowed"}
 
-        await actions._summary(ack, {**base, "channel_id": "C_MCSLOG"})
-        assert (
-            app.client.messages[-1]["user"],
-            app.client.messages[-1]["channel"],
-            app.client.messages[-1]["text"],
-        ) == ("U_OPERATOR", "C_MCSLOG", "このコマンドは患者通知用の指定チャンネルでのみ実行できます。")
-
-        await actions._command(ack, {**base, "user_id": "U_UNLISTED", "text": '{"op":"status"}'})
-        msg = app.client.messages[-1]
-        assert (msg["user"], msg["channel"]) == ("U_UNLISTED", SCOPE["channel_id"])
-        assert json.loads(msg["text"]) == {"ok": False, "error": "user_not_allowed"}
-
-        await actions._command(ack, {**base, "channel_id": "C_MCSLOG", "text": '{"op":"status"}'})
-        msg = app.client.messages[-1]
-        assert (msg["user"], msg["channel"]) == ("U_OPERATOR", "C_MCSLOG")
-        assert json.loads(msg["text"]) == {"ok": False, "error": "chat_not_allowed"}
-
+        # The refusal is only in the ack: nothing is posted and no command ran.
+        assert app.client.messages == []
         assert calls == []
 
     asyncio.run(scenario())
@@ -90,31 +103,35 @@ def test_slash_commands_stay_silent_for_unverified_origins_bots_or_closed_author
             {k: v for k, v in base.items() if k != "user_id"},
         ]
         for payload in silent_payloads:
-            await actions._summary(ack, payload)
-            await actions._command(ack, payload)
+            for handler in (actions._summary, actions._command):
+                assert await _refusal(handler, payload) is None
         assert app.client.messages == []
 
         flag_path.write_text(
             json.dumps({"interactive": False, "transport": "slack", "route_epoch": 7}),
             encoding="utf-8",
         )
-        await actions._summary(ack, {**base, "user_id": "U_UNLISTED"})
-        await actions._command(ack, {**base, "channel_id": "C_MCSLOG"})
+        assert await _refusal(actions._summary, {**base, "user_id": "U_UNLISTED"}) is None
+        assert await _refusal(actions._command, {**base, "channel_id": "C_MCSLOG"}) is None
         assert app.client.messages == []
 
     asyncio.run(scenario())
 
 
-def test_slash_denial_swallows_ephemeral_transport_errors(tmp_path, monkeypatch):
+def test_slash_denial_reaches_the_caller_where_the_app_cannot_post(tmp_path, monkeypatch):
+    """A private channel or DM the app has not joined refuses chat.postEphemeral;
+    the refusal must still reach the caller through the ack body."""
     async def scenario():
         actions, _app, _reg, dirs = fixture(tmp_path)
         _enable_live_route(actions, dirs)
+        posts = []
 
-        async def broken_post(**_kwargs):
+        async def not_in_channel(**kwargs):
+            posts.append(kwargs)
             raise RuntimeError("channel_not_found")
 
         monkeypatch.setattr(
-            actions, "_client", lambda: SimpleNamespace(chat_postEphemeral=broken_post)
+            actions, "_client", lambda: SimpleNamespace(chat_postEphemeral=not_in_channel)
         )
         body = {
             "team_id": SCOPE["team_id"],
@@ -123,41 +140,23 @@ def test_slash_denial_swallows_ephemeral_transport_errors(tmp_path, monkeypatch)
             "channel_id": "D_DM_SYNTHETIC",
             "text": "",
         }
-        await actions._summary(ack, body)
-        await actions._command(ack, {**body, "text": '{"op":"status"}'})
+        assert await _refusal(actions._summary, body) == (
+            "このコマンドは患者通知用の指定チャンネルでのみ実行できます。")
+        text = await _refusal(actions._command, {**body, "text": '{"op":"status"}'})
+        assert json.loads(text) == {"ok": False, "error": "chat_not_allowed"}
+        assert posts == []
 
     asyncio.run(scenario())
 
 
-def _native_context():
-    return {
-        "platform": "slack",
-        "authorized": True,
-        "internal": False,
-        "is_bot": False,
-        "via_upstream_relay": False,
-        "native_input": True,
-        "user_id": "U_OPERATOR",
-        "chat_id": "C_SYNTHETIC",
-        "scope_id": "T_SYNTHETIC",
-        "profile": "cco",
-        "message_id": "1790000000.000001",
-    }
-
-
 def _plugin_settings(tmp_path: Path, *, auto: bool = False) -> dict:
     return {
-        "slack_adapter_enabled": True,
-        "slack_team_id": "T_SYNTHETIC",
-        "slack_application_id": "A_SYNTHETIC",
-        "slack_channel_id": "C_SYNTHETIC",
-        "slack_allowed_user_ids": ["U_OPERATOR"],
-        "slack_profile": "cco",
-        "project_ids": [] if auto else [1],
-        "project_ids_auto": auto,
         "snapshot": str(tmp_path / "snapshots" / "ledger-snapshot.db"),
         "inbox": str(tmp_path / "cmd"),
-        "data_root": str(tmp_path),
+        "allowed_user_ids": ["user-1"],
+        "allowed_chat_ids": ["chat-1"],
+        "project_ids": [] if auto else [1],
+        "project_ids_auto": auto,
     }
 
 
@@ -165,9 +164,11 @@ def test_dispatch_reports_snapshot_not_ready_when_absent_and_operation_failed_wh
     tmp_path,
 ):
     (tmp_path / "cmd").mkdir()
-    handler = command_dispatch.make_handler(lambda: _plugin_settings(tmp_path, auto=False))
-    auto_handler = command_dispatch.make_handler(lambda: _plugin_settings(tmp_path, auto=True))
-    ctx = _native_context()
+    handler = command_dispatch.make_handler(
+        _Context(_plugin_settings(tmp_path, auto=False)).get_config)
+    auto_handler = command_dispatch.make_handler(
+        _Context(_plugin_settings(tmp_path, auto=True)).get_config)
+    ctx = _context()
 
     commands_to_check = [
         {"op": "status", "project_id": 1},
