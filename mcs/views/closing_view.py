@@ -4,6 +4,7 @@ import time
 from datetime import date, datetime, time as day_time, timedelta, timezone
 
 import confirmation_view
+import followup_queue
 from mcs_util import payload_hash
 from snapshot_access import table_exists
 
@@ -66,10 +67,17 @@ def _category(records):
     return "unconfirmed"
 
 
+def without_initial_history(db, rows):
+    """``rows`` minus initial-import history posts, as the digest and notification sync treat them."""
+    history = followup_queue.initial_history_ids(db, rows)
+    return [row for row in rows if row["message_id"] not in history] if history else rows
+
+
 def closing_input(db, close_date, project_ids=None, *, now=None):
     """The close day's fixed input set, counts and uncounted rooms without post bodies.
 
-    Today's input is posts first seen on that JST day plus the previous closing's leftover ids.
+    Today's input is posts first seen on that JST day plus the previous closing's leftover ids,
+    without initial-import history (posts made before the room was first collected).
     The hash binds the date, scope, message ids and uncounted rooms; the counts bind the states at
     the moment this read was taken. It is a snapshot of facts, not a conclusion that care finished.
     """
@@ -89,7 +97,7 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
             params.extend(ids)
     start, end = _day_bounds(close_date)
     rows = [dict(row) for row in db.execute(
-        "SELECT message_id,project_id FROM messages WHERE first_seen>=? AND first_seen<?" + scope_sql,
+        "SELECT message_id,project_id,posted_at_ts FROM messages WHERE first_seen>=? AND first_seen<?" + scope_sql,
         [start, end, *params]).fetchall()]
     previous_day = (date.fromisoformat(close_date) - timedelta(days=1)).isoformat()
     carried = []
@@ -105,9 +113,9 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
     if carried:
         marks = ",".join("?" for _ in carried)
         rows.extend(dict(row) for row in db.execute(
-            f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})" + scope_sql,
+            f"SELECT message_id,project_id,posted_at_ts FROM messages WHERE message_id IN ({marks})" + scope_sql,
             [*carried, *params]).fetchall())
-    rows = list({row["message_id"]: row for row in rows}.values())
+    rows = without_initial_history(db, list({row["message_id"]: row for row in rows}.values()))
     # archived rooms are out of collection, as in the system status counts
     uncounted = [row["project_id"] for row in db.execute(
         "SELECT project_id FROM patients WHERE COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0"

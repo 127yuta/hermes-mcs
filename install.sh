@@ -208,7 +208,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="03e1b06cac9c4746c413bb17c577665fa9456ed3c318d49cfd762d1b1acab674"
+INSTALL_RUNTIME_SHA256="65b793f69145acefa33c11c844a736fb956e5c3081702ca66c2372adb85ceab4"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -928,6 +928,8 @@ select_model_profile() {
         # Qwen4's engram is read from SSD. The Qwen4 quant steps use the
         # model-memory headroom for distribution fidelity; the 122B/397B
         # tiers begin only with enough headroom for their 4-bit weights.
+        # Qwen4 starts at 32 GB: a 24 GB Mac keeps Qwen3.5-9B by default
+        # (the IQ3_XXS quant stays available via MCS_LOCAL_MODEL).
         if [ "$_smp_mem_gib" -ge 512 ]; then
             case "$_smp_chip" in
                 *Ultra*) _smp_request=qwen3.5-397b-a17b ;;
@@ -947,8 +949,6 @@ select_model_profile() {
             _smp_request=qwen4-35b-a3b-q4kxl
         elif [ "$_smp_mem_gib" -ge 32 ]; then
             _smp_request=qwen4-35b-a3b-iq4xs
-        elif [ "$_smp_mem_gib" -ge 24 ]; then
-            _smp_request=qwen4-35b-a3b-iq3xxs
         fi
     fi
     MODEL_PROFILE=""
@@ -1149,7 +1149,8 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
     if [ "$MODE" = install ] && [ "$SKIP_BREW" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
         printf '\n%s\n' "iPhoneや別のMacからもケアボードを開きますか？"
         printf '%s\n' "  1) 固定URLを使う（推奨）" \
-            "     職場の端末をつなぐTailscaleを使い、同じURLをブックマークできます。"
+            "     職場の端末をつなぐTailscaleを使い、同じURLをブックマークできます。" \
+            "     このMacの常駐ケアボード（パスキー認証・在宅管理台帳）も固定URLで動きます。"
         if tailscale_installed; then
             printf '%s\n' "     Tailscaleは導入済みです。今のものを使います。"
         else
@@ -1157,7 +1158,8 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
         fi
         printf '%s\n' "     固定URLは初期設定で本人が同意してから有効になります。職員のログインが必要です。" \
             "  2) 今は固定URLを使わない" \
-            "     Tailscaleの導入と職員登録を省きます。後から追加できます。"
+            "     Tailscaleの導入と職員登録を省きます。固定URLのケアボードは使えません（このMacで開く閲覧専用の画面は使えます）。" \
+            "     固定URLは後から --with-tailscale を付けて install.sh を再実行すると追加できます。"
         choose '固定URLの選択 [1・推奨（Enter） / 2 / 0・中止]: '
         if [ "$_answer" = 2 ]; then
             WITH_TAILSCALE=0
@@ -1409,6 +1411,58 @@ pf_warn() {
 pf_ng() {
     printf '  要対処  %s\n        対処: %s\n' "$1" "$2"; PF_NG=$((PF_NG + 1))
 }
+# Other local accounts that can log in; empty when dscl cannot answer.
+other_login_accounts() {
+    _ola_me="$(id -u)"
+    _ola_list="$(dscl . -list /Users UniqueID 2>/dev/null)" || return 0
+    _ola_n=0
+    while read -r _ola_name _ola_uid; do
+        case "$_ola_uid" in ''|*[!0-9]*) continue ;; esac
+        [ "$_ola_uid" -ge 501 ] && [ "$_ola_uid" != "$_ola_me" ] || continue
+        _ola_shell="$(dscl . -read "/Users/$_ola_name" UserShell 2>/dev/null || :)"
+        case "$_ola_shell" in *nologin|*false) continue ;; esac
+        _ola_n=$((_ola_n + 1))
+    done <<EOF_OLA
+$_ola_list
+EOF_OLA
+    printf '%s\n' "$_ola_n"
+}
+# Redirects are never followed automatically: a 3xx is accepted only when its
+# Location is https on the same host or, for huggingface.co, a Hugging Face CDN
+# host, and that target is then probed the same way (at most 3 hops).
+pf_redirect_allowed() {  # <origin host> <redirect url>
+    case "$2" in https://*) ;; *) return 1 ;; esac
+    _pra_host="${2#https://}"; _pra_host="${_pra_host%%[/?#]*}"
+    case "$_pra_host" in *[!A-Za-z0-9.-]*|'') return 1 ;; esac
+    [ "$_pra_host" = "$1" ] && return 0
+    case "$1" in
+        huggingface.co) case "$_pra_host" in *.hf.co|*.huggingface.co) return 0 ;; esac ;;
+    esac
+    return 1
+}
+# On failure PF_PROBE_FIX names how to recheck the hop that failed: a redirect
+# target is named by its host only (its signed URL expires), and any HTTP
+# answer from that host shows the connection itself works.
+pf_probe() {  # <url>
+    _pp_url="$1"
+    _pp_host="${_pp_url#https://}"; _pp_host="${_pp_host%%[/?#]*}"
+    _pp_hops=0
+    PF_PROBE_FIX="ネットワーク・プロキシ設定を確認して接続を再確認: curl -sSf --max-redirs 0 -m 10 -r 0-0 -o /dev/null $1"
+    while :; do
+        _pp_out="$(curl -sSf --max-redirs 0 -m 10 -r 0-0 -o /dev/null \
+            -w '%{http_code} %{redirect_url}' "$_pp_url" 2>/dev/null)" || return 1
+        case "$_pp_out" in 3[0-9][0-9]\ *) ;; *) return 0 ;; esac
+        _pp_url="${_pp_out#* }"
+        _pp_hops=$((_pp_hops + 1))
+        _pp_to="${_pp_url#*://}"; _pp_to="${_pp_to%%[/?#]*}"
+        case "$_pp_to" in *[!A-Za-z0-9.-]*|'') _pp_to="不明" ;; esac
+        if [ "$_pp_hops" -gt 3 ] || ! pf_redirect_allowed "$_pp_host" "$_pp_url"; then
+            PF_PROBE_FIX="転送先（${_pp_to}）は確認の対象外です（許可した配信先ではないか、転送が多すぎます）。プロキシやフィルターが転送先を書き換えていないか確認してください"
+            return 1
+        fi
+        PF_PROBE_FIX="転送先 https://$_pp_to への接続をネットワーク・プロキシ設定で許可してください。再確認（000 以外の数字が表示されれば接続できています）: curl -sS -m 10 -o /dev/null -w '%{http_code}\\n' https://$_pp_to/"
+    done
+}
 pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     # In install mode an unneeded destination is never probed: a model that is
     # already present or externally owned must not cause any network access.
@@ -1417,10 +1471,10 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     # the proxy environment here because the model fetch in runtime.sh does too.
     # Probe with a one-byte GET rather than HEAD: filtering proxies may refuse
     # HEAD while the ranged GET used by the actual model download still works.
-    if curl -sSf --max-redirs 0 -m 10 -r 0-0 -o /dev/null "$2" >/dev/null 2>&1; then
+    if pf_probe "$2"; then
         pf_ok "通信: $1 に接続できました"
     elif [ "$3" -eq 1 ]; then
-        pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -sSf -m 10 -r 0-0 -o /dev/null $2"
+        pf_ng "通信: $1 に接続できません" "$PF_PROBE_FIX"
     else
         pf_warn "通信: $1 に接続できません（今回は不要です）"
     fi
@@ -1467,11 +1521,27 @@ preflight() {
     elif tailscale_installed; then pf_ok "Tailscale: 導入済みです。再インストールは不要です"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "Tailscale は未導入です。段階1で導入します（固定URL用。手動でのインストールは不要です）"
     elif [ "$SKIP_BREW" -eq 0 ]; then pf_ng "Tailscaleを自動で導入するにはHomebrewが必要です" "上のHomebrewの準備を済ませてから、同じコマンドを実行してください"
-    else pf_ng "Tailscale が未導入です（他の端末から使うために必要です）" "自動で導入する場合は --no-brew を外します。手動なら https://tailscale.com/download を開いてください"
+    else pf_ng "Tailscale が未導入です（他の端末から使うために必要です）" "自動で導入する場合は --no-brew を外します。手動なら https://tailscale.com/download を開いてください。固定URLを使わない場合は --with-tailscale を外し、--without-tailscale を付けて実行してください"
     fi
     if _py="$(find_py)"; then pf_ok "Python 3.14: $_py"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "Python 3.14 は未導入です。段階1で python@3.14 を導入します"
     else pf_ng "実行できる Python 3.14 が見つかりません" "brew install python@3.14"; fi
+    if [ "$OS" = Darwin ]; then
+        # Python 3.14 may not exist yet on a clean Mac, so count with dscl using the
+        # same rule as mcs_authentication._other_login_accounts (uid >= 501, not
+        # this user, a shell other than nologin/false).
+        _other_users="$(other_login_accounts)"
+        case "$_other_users" in
+            ''|0|*[!0-9]*) ;;
+            *) pf_warn "この Mac に他のログインユーザー（${_other_users} 件）があります。複数ユーザー環境では専用 Chrome の自動起動（CDP）が安全保護（manual_required:multi_user_host）で停止します" \
+                   "専用 Mac として使えるかは施設の管理担当者に相談してください。ユーザーの削除や安全確認の解除で回避しないでください" ;;
+        esac
+    fi
+    # Only a first install has no saved choice; a later run restores it after this check.
+    if [ "$RUNTIME_MODE" = hermes ] && [ "$_fresh_install" -eq 1 ] && [ "$OS" = Darwin ] \
+            && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$WITHOUT_TAILSCALE" -eq 0 ]; then
+        pf_info "ケアボードの固定URL（Tailscale）を併用する場合は --with-tailscale を指定できます"
+    fi
     if model_profile_is_qwen4 "$MODEL_PROFILE" && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
         _pf_llama_bin="$(command -v llama-server || true)"
         if [ -z "$_pf_llama_bin" ] && command -v brew >/dev/null 2>&1; then
@@ -1482,7 +1552,7 @@ preflight() {
         elif [ "$_brew_fills" -eq 1 ]; then
             pf_info "llama.cpp は段階1で導入・更新し、段階4で Qwen4 対応版（1.1.1以降）を確認します"
         else
-            pf_ng "Qwen4 には llama.cpp 1.1.1 以降が必要です" "brew upgrade llama.cpp で更新してから再実行してください"
+            pf_ng "Qwen4 には llama.cpp 1.1.1 以降が必要です（版を確認できない独自ビルドも含む）" "brew upgrade llama.cpp で更新するか、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選んでから再実行してください"
         fi
     fi
     _pf_loose_rec=0
@@ -1702,7 +1772,7 @@ require_added_tools() {  # what --no-brew leaves to the operator for the added s
         command -v git >/dev/null 2>&1 || die "追加OCRの導入には git が必要です。導入してから再実行してください"
     fi
     if [ "$WITH_TAILSCALE" -eq 1 ] && [ "$SKIP_BREW" -eq 1 ] && [ "$OS" = Darwin ] && ! tailscale_installed; then
-        die "--no-brew では Tailscale を導入しません。自動で導入するには --no-brew を外して再実行してください。手動なら https://tailscale.com/download を開いてください"
+        die "--no-brew では Tailscale を導入しません。自動で導入するには --no-brew を外して再実行してください。手動なら https://tailscale.com/download を開いてください。固定URLを使わない場合は --with-tailscale を外し、--without-tailscale を付けて再実行してください"
     fi
 }
 require_added_tools

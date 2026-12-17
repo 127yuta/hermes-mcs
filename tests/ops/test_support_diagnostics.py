@@ -97,6 +97,16 @@ def test_complete_collection_observation_controls_healthy_claim(errors, expected
     assert "projects" not in json.dumps(result)
 
 
+def test_share_carries_fixed_attention_codes_without_project_ids():
+    result = support_diagnostics.shared_report({"collection": {
+        "status": "warning", "counts": observation(["import 7341: window_stalled", "project 7342: unread_capped"])}})
+    errors = result["collection"]["errors"]
+    assert errors["reasons"]["incomplete"] == 2
+    assert errors["attention"] == {**dict.fromkeys(collection_diagnostics.ATTENTION_CODES, 0),
+                                   "window_stalled": 1}
+    assert "categories" not in errors and "7341" not in json.dumps(result)
+
+
 def test_unknown_fields_and_arbitrary_status_versions_are_never_echoed():
     secret = "synthetic-private-path"
     result = support_diagnostics.shared_report({

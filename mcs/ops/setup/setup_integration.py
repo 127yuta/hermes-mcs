@@ -21,11 +21,22 @@ import setup_wizard
 
 ENV_PATH = os.path.join(HOME, ".env")
 
+class HermesConfigUnreadable(Exception):
+    """`hermes config get` failed for a reason other than an unset key."""
+
+
 def _hermes_config_get(exe: str, profile: str, key: str):
+    """The stored value, or None when the key is not set.
+
+    Hermes exits 1 with "Config key not set" for an unset key; any other
+    failure (timeout, missing CLI, unreadable config) raises, so a caller
+    never mistakes an unreadable setting for an absent one."""
     r = service_management.hermes_cli(exe, profile, 'config', 'get', key)
-    if r and r.returncode == 0 and r.stdout.strip():
-        return r.stdout.strip()
-    return None
+    if r is not None and r.returncode == 0:
+        return r.stdout.strip() or None
+    if r is not None and r.returncode == 1 and "Config key not set" in (r.stderr or ""):
+        return None
+    raise HermesConfigUnreadable(key)
 
 
 def _hermes_config_set(exe: str, profile: str, key: str, val) -> bool:
@@ -188,6 +199,16 @@ def _apply_standalone_credentials(args, used: set, wanted: list) -> bool:
             print("  .env: 保存結果を確認できません。現在の認証情報の状態を管理担当者に確認してください")
             return False
         print(f"  {', '.join(sorted(updates))}: {ENV_PATH} へ保存しました（本人のみ読み書きできます）")
+        fresh = set()
+        if any(key.startswith("SLACK_") for key in updates):
+            fresh.add("slack")
+        if any(key.startswith("DISCORD_") for key in updates):
+            fresh.add("discord")
+        if fresh:
+            try:
+                args._fresh_standalone_credentials = fresh
+            except (AttributeError, TypeError):
+                pass
     return True
 
 
@@ -393,25 +414,61 @@ def _apply_plugin_integration(cfg: dict, args) -> bool:
 
     for key, flag_val, desc, default in lists:
         if flag_val is None:
-            if _hermes_config_get(exe, profile,
-                                  f"{PLUGIN_SETTINGS}.{key}"):
-                print(f"  settings.{key}: 設定済み")
-                continue
-            if args.yes:
+            # The plugin needs project_ids itself even under project_ids_auto,
+            # so only a stored value is kept; the scope it grants is shown.
+            try:
+                automatic = key == "project_ids" and (_hermes_config_get(
+                    exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto") or "").lower() == "true"
+                stored = _hermes_config_get(exe, profile, f"{PLUGIN_SETTINGS}.{key}")
+            except HermesConfigUnreadable:
+                # An unreadable value is not an unset one: never replace or widen it.
+                print(f"  settings.{key}: Hermesの設定を読み取れませんでした（変更していません）")
                 missing.append(key)
+                failed = True
                 continue
-            flag_val = input(
-                f"  {key} — {desc}（カンマ区切り"
-                + (f"。Enter={default}" if default else "")
-                + "）: ").strip() or default
+            if stored:
+                scope = "" if key != "project_ids" else (
+                    "（収集した全患者を自動対象）" if automatic else "（指定したプロジェクトのみ）")
+                print(f"  settings.{key}: 設定済み{scope}")
+                continue
+            if automatic:
+                # An earlier automatic choice stopped before project_ids was written: finish it.
+                flag_val = "auto"
+            elif args.yes:
+                # Before the first collection no project id is known: an explicit
+                # `init --yes` scopes to every collected patient. Internal
+                # non-interactive callers never widen the scope on their own.
+                if key != "project_ids" or not getattr(args, "auto_project_scope", False):
+                    missing.append(key)
+                    continue
+                flag_val = "auto"
+            else:
+                hint = "。Enter=収集した全患者を自動対象" if key == "project_ids" else (f"。Enter={default}" if default else "")
+                flag_val = input(
+                    f"  {key} — {desc}（カンマ区切り{hint}）: ").strip() or (
+                        "auto" if key == "project_ids" else default)
         if not flag_val:
             missing.append(key)
+            continue
+        if key == "project_ids" and str(flag_val).strip().lower() == "auto":
+            if (_hermes_config_set(exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto", "true")
+                    and _hermes_config_set(exe, profile, f"{PLUGIN_SETTINGS}.project_ids", "[]")):
+                print("  settings.project_ids_auto: 設定（収集した全患者を自動対象）")
+            else:
+                missing.append(key)
+                failed = True
             continue
         if key == "project_ids":
             lit = _project_ids_yaml(flag_val)
             if lit is None:
                 print(f"  settings.{key}: 0より大きい整数のプロジェクトID を"
                       "カンマ区切りで指定してください")
+                missing.append(key)
+                failed = True
+                continue
+            # Explicit ids replace an automatic scope; clearing it first means a
+            # failed write leaves the scope narrower, never wider.
+            if not _hermes_config_set(exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto", "false"):
                 missing.append(key)
                 failed = True
                 continue
@@ -702,21 +759,25 @@ def _init_write_env(updates) -> int | None:
 
 def _init_standalone_connectors(cfg: dict, args, integration_ok: bool) -> bool:
     """Run the native standalone initializer for each enabled transport."""
+    fresh = getattr(args, "_fresh_standalone_credentials", ()) or ()
     for transport in ("slack", "discord", "lineworks"):
         if transport_enabled(cfg, transport):
+            auto_yes = bool(args.yes or transport in fresh)
             if transport == "lineworks":
                 # The adapter's own init owns its credential file; it has no --yes, so
                 # --yes withholds the terminal (existing credentials kept, else it stops).
                 argv = [sys.executable, "-m", "lineworks_adapter", "init", "--root", HOME]
+                non_interactive = bool(args.yes)
             else:
                 argv = [sys.executable, "-m", "mcs_standalone", "init", "--root", HOME,
-                        "--transport", transport] + (["--yes"] if args.yes else [])
+                        "--transport", transport] + (["--yes"] if auto_yes else [])
+                non_interactive = auto_yes
             # Terminal-bound getpass owns credentials; no secret ever travels in argv.
             try:
                 # No bound while a person types secrets: a kill mid-getpass leaves echo off.
-                result = subprocess.run(argv, timeout=None if not args.yes else 30,
+                result = subprocess.run(argv, timeout=None if not non_interactive else 30,
                                         cwd=REPO_ROOT,
-                                        stdin=subprocess.DEVNULL if args.yes else None)
+                                        stdin=subprocess.DEVNULL if non_interactive else None)
                 integration_ok = integration_ok and result.returncode == 0
             except (OSError, subprocess.TimeoutExpired):
                 integration_ok = False

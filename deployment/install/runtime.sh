@@ -834,7 +834,7 @@ else
             die "llama-server が見つかりません。brew install llama.cpp で導入して再実行してください（別サーバーをポート8080で動かす場合は --no-llm）"
         fi
         if model_profile_is_qwen4 "$MODEL_PROFILE" && ! llama_qwen4_ready "$LLAMA_BIN"; then
-            die "Qwen4 には llama.cpp 1.1.1 以降が必要です。brew upgrade llama.cpp で更新してから install.sh を再実行してください。モデルの取得は開始していません"
+            die "Qwen4 には llama.cpp 1.1.1 以降が必要です（版を確認できない独自ビルドも含む）。brew upgrade llama.cpp で更新するか、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選んで install.sh を再実行してください。モデルの取得は開始していません"
         fi
         fetch_model_file() {
             _fm_name="$1"
@@ -964,7 +964,11 @@ EOF_MODEL_SPECS
                 '    <string>--min-p</string><string>0.0</string>' \
                 '    <string>--presence-penalty</string><string>1.5</string>')"
         fi
-        export MODEL_EXTRA_ARGS_XML
+        # Qwen4 sets its own --spec-type above; any other model keeps ngram-simple
+        # at its original place so its rendered plist stays byte-identical.
+        SPEC_TYPE_ARGS_XML='    <string>--spec-type</string><string>ngram-simple</string>'
+        if model_profile_is_qwen4 "$MODEL_PROFILE"; then SPEC_TYPE_ARGS_XML=""; fi
+        export MODEL_EXTRA_ARGS_XML SPEC_TYPE_ARGS_XML
         sed -e "s|__LLAMA_BIN__|$(xml_sed "$LLAMA_BIN")|g" \
             -e "s|__PYTHON__|$(xml_sed "$MCS_PY")|g" \
             -e "s|__RUN_LOG_HELPER__|$(xml_sed "$RUN_LOG_HELPER")|g" \
@@ -973,7 +977,8 @@ EOF_MODEL_SPECS
             -e "s|__MODEL_NAME__|$(xml_sed "$MODEL_NAME")|g" \
             -e "s|__HERMES_HOME__|$(xml_sed "$RUNTIME_HOME")|g" \
             "$REPO/deployment/launchagents/ai.mcs.llamaserver.plist" \
-            | perl -pe 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // "" } s/^__MODEL_EXTRA_ARGS__$/$x/' \
+            | perl -ne 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // ""; $t = $ENV{SPEC_TYPE_ARGS_XML} // "" }
+                next if /^__SPEC_TYPE_ARGS__$/ && $t eq ""; s/^__SPEC_TYPE_ARGS__$/$t/; s/^__MODEL_EXTRA_ARGS__$/$x/; print' \
             > "$LLAMA_PLIST.tmp"
         _changed=0
         if publish "$LLAMA_PLIST.tmp" "$LLAMA_PLIST"; then _changed=1; fi
@@ -1035,14 +1040,27 @@ EOF_MODEL_SPECS
             fi
         elif [ "$SERVING" -eq 1 ]; then
             # never interrupt a serving model mid-request — tell the user
-            _mark_reload_pending \
-                || warn "再起動待ちの記録を保存できません。次回の install.sh ではこの注意を表示しません"
+            _reload_marked=1
+            _mark_reload_pending || {
+                _reload_marked=0
+                warn "再起動待ちの記録を保存できません。次回の install.sh ではこの注意を表示しません"
+            }
             if [ "$_reload_was_pending" -eq 1 ]; then
                 warn "以前に更新した AI サーバーの起動設定がまだ反映されていません。稼働中の処理は保持しました。処理が終わってから次を実行して反映してください:"
             else
                 warn "AI サーバーの起動設定を更新しましたが、稼働中の処理は保持しました。処理が終わってから次を実行して反映してください:"
             fi
-            warn "  launchctl bootout gui/$(id -u)/ai.mcs.llamaserver; launchctl bootstrap gui/$(id -u) $(shell_quote "$LLAMA_PLIST") && rm -f $(shell_quote "$_reload_pending")"
+            # bootout returns before the job is gone; bootstrapping it at once is
+            # rejected (5: Input/output error), so wait for the unload first.
+            warn "  launchctl bootout gui/$(id -u)/ai.mcs.llamaserver; n=0; while [ \$n -lt 60 ] && launchctl print gui/$(id -u)/ai.mcs.llamaserver >/dev/null 2>&1; do sleep 1; n=\$((n+1)); done; launchctl bootstrap gui/$(id -u) $(shell_quote "$LLAMA_PLIST") && rm -f $(shell_quote "$_reload_pending")"
+            # The daily idle restart loads a pending plist only when the serving
+            # model stays the same (llamacpp_restart_if_idle.sh); only this
+            # installer records a new model as local_llm.model.
+            if ! confirm_live_model "$MODEL_NAME"; then
+                warn "  AI モデルが変わるため、毎日の定期再起動では反映しません。上のコマンドで反映した後、install.sh を再実行して設定の AI モデル名をそろえてください"
+            elif [ "$_reload_marked" -eq 1 ] && [ "$SKIP_SERVICES" -eq 0 ]; then
+                warn "  実行しなくても、AI サーバーの毎日の定期再起動が、処理の無いときにこの設定で読み込み直します"
+            fi
             sum "4/6 ローカルAI:      起動設定を更新、再起動待ち（上の注意を参照）"
         else
             launchctl bootout "gui/$(id -u)/ai.mcs.llamaserver" 2>/dev/null || true
@@ -1224,6 +1242,7 @@ _install_progress "done" complete
 # Software preparation succeeded; a later setup failure has its own guidance.
 trap '_install_stage_cleanup' EXIT
 SETUP_STATUS=0
+_init_completed=0
 PYQ="$(shell_quote "$MCS_PY")"
 SETUPQ="$(shell_quote "$SETUP")"
 # `-m` resolves only from the checkout: install.sh may run from elsewhere.
@@ -1265,7 +1284,9 @@ elif [ -t 0 ] && [ -t 1 ]; then
     fi
     if [ "$_answer" = 1 ]; then
         "$MCS_PY" "$SETUP" init || SETUP_STATUS=$?
-        if [ "$SETUP_STATUS" -ne 0 ]; then
+        if [ "$SETUP_STATUS" -eq 0 ]; then
+            _init_completed=1
+        else
             printf '\nソフトの準備は完了していますが、初期設定は完了していません。\n'
             printf '基本設定を保存済みの場合は %s setup accounts でアカウント設定から再開できます。\n' "$(shell_quote "$MCS_SHIM")"
         fi
@@ -1283,11 +1304,13 @@ fi
 # Show follow-up steps for this install.
 printf '\n次にすること（上から順に）:\n'
 printf '    初期設定で済ませた手順は省いてください。\n'
-if [ "$_configured" -eq 0 ]; then
+if [ "$_configured" -eq 0 ] && [ "$_init_completed" -eq 0 ]; then
     printf '    基本設定がまだの場合は、先にこちらを実行してください。\n'
     printf '    後で続ける場合のコマンド:\n       %s setup\n' "$(shell_quote "$MCS_SHIM")"
     printf '    # 同じ初期設定を開く別のコマンド:\n'
     printf '       %s %s init\n' "$PYQ" "$SETUPQ"
+elif [ "$_init_completed" -eq 1 ]; then
+    printf '    基本設定は完了しています（設定を見直す場合: %s setup）。\n' "$(shell_quote "$MCS_SHIM")"
 fi
 printf '    1. 専用ChromeでMCSにログインします。\n       %s setup browser\n' "$(shell_quote "$MCS_SHIM")"
 if [ "$SKIP_SERVICES" -eq 1 ]; then

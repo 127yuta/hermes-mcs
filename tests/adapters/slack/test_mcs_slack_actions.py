@@ -1041,12 +1041,22 @@ def test_summary_slash_command_answers_ephemerally(tmp_path, monkeypatch):
         assert app.client.messages[-1]["blocks"][0]["type"] == "header"
         assert calls[-1][0][1] == "station:みどり days:2"
         assert calls[-1][1]["allowed"] == [123]
-        await actions._summary(ack, {**body, "user_id": "U_OTHER"})
+        refusals = []
+
+        async def refusal_ack(text=None, *, response_type=None):
+            assert response_type == ("ephemeral" if text is not None else None)
+            refusals.append(text)
+
+        # refusals ride the ack body (shown only to the caller), never a post
+        await actions._summary(refusal_ack, {**body, "user_id": "U_OTHER"})
+        assert refusals == ["権限がありません。"]
         assert len(app.client.messages) == 1 and len(calls) == 1
-        # an allowed user in another channel is rejected like /mcs
-        await actions._summary(ack, {**body, "channel_id": "C_OTHER"})
-        await actions._summary(ack, {k: v for k, v in body.items()
-                                     if k != "channel_id"})
+        # an allowed user in another channel gets a private channel-scope hint
+        await actions._summary(refusal_ack, {**body, "channel_id": "C_OTHER"})
+        assert refusals[-1] == "このコマンドは患者通知用の指定チャンネルでのみ実行できます。"
+        await actions._summary(refusal_ack, {k: v for k, v in body.items()
+                                             if k != "channel_id"})
+        assert refusals[-1] is None
         assert len(app.client.messages) == 1 and len(calls) == 1
     asyncio.run(scenario())
     entry, = access_log.read(tmp_path)

@@ -337,6 +337,46 @@ def test_crash_loop_is_visible_in_log_and_status(tmp_path, monkeypatch):
     assert [f["code"] for f in ended] == [1, 1, 0]
 
 
+def test_resident_child_that_stays_up_ends_its_failure_streak(tmp_path, monkeypatch):
+    """A recovered resident child (LINE WORKS never exits) must not keep
+    reporting the old streak that health_watch turns into a host restart."""
+    data = tmp_path / "data"
+    data.mkdir()
+    children = []
+
+    class Child:
+        def __init__(self, argv, **kw):
+            self.pid, self.code = 3000 + len(children), None
+            children.append(self)
+
+        def poll(self):
+            return self.code
+
+    events = []
+    monkeypatch.setattr(runtime.subprocess, "Popen", Child)
+    monkeypatch.setattr(runtime, "log", lambda event, **f: events.append((event, f)))
+    host = runtime.Runtime(tmp_path, {"runtime_mode": "standalone"})
+    now = datetime(2026, 10, 2, 5, 11, 30, tzinfo=timezone.utc).timestamp()
+    for i in range(3):
+        t = now + i * 1000   # outlasts every crash backoff
+        host.tick(t)
+        host.children["extract-0"]["process"].code = 1
+        host.tick(t + 1)
+    assert host.exits["extract-0"]["failures"] == 3
+    start = now + 3000
+    host.tick(start)
+    assert host.children["extract-0"]["process"].code is None
+    host.tick(start + runtime.CONNECTOR_STABLE_S - 1)
+    assert host.exits["extract-0"]["failures"] == 3
+    host.tick(start + runtime.CONNECTOR_STABLE_S)
+    status = json.loads((data / service.STATUS_FILE).read_text())["exits"]["extract-0"]
+    assert status["failures"] == 0 and status["last_exit"] == 1
+    assert ("child_stable", {"job": "extract-0"}) in events
+    host.children["extract-0"]["process"].code = 1
+    host.tick(start + runtime.CONNECTOR_STABLE_S + 1)
+    assert host.exits["extract-0"]["failures"] == 1
+
+
 def test_logged_child_spawn_failure_requests_restart_without_parent_log_descriptor(tmp_path, monkeypatch):
     (tmp_path / "data").mkdir()
     host = runtime.Runtime(tmp_path, {"runtime_mode": "standalone"})
