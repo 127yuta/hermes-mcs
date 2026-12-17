@@ -3763,7 +3763,8 @@ async function checkPatientScope() {
 // A newer list, background or timeline read aborts the one it replaces, and the aborted read never shows as an error.
 async function checkSupersededReadsAbort() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id), previousApi = sandbox.api;
-  const reads = [], of = kind => reads.filter(read => read.kind === kind), previousProject = run("state.project");
+  const reads = [], of = kind => reads.filter(read => read.kind === kind);
+  const previous = run("JSON.stringify({project: state.project, patients: state.patients, enabled: hc.enabled, scope: hc.scope})");
   sandbox.AbortController = AbortController;
   sandbox.api = (kind, params, {signal = null} = {}) => new Promise((resolve, reject) => {
     reads.push({kind, signal, resolve});
@@ -3782,7 +3783,7 @@ async function checkSupersededReadsAbort() {
     assert.equal(of("context")[0].signal?.aborted, true, "a newer patient context read aborts the one in flight");
     of("context")[1].resolve({sections: []});
     await Promise.all(contexts); await tick();
-    assert.doesNotMatch(content(byId("patient-context")), /取得できませんでした/);
+    assert.doesNotMatch(content(byId("patient-context")), /背景情報を取得できませんでした/);
     const timeline = run("loadTimeline()");
     run("clearTimeline()");
     assert.equal(of("timeline")[0].signal?.aborted, true, "leaving the timeline aborts its read");
@@ -3791,13 +3792,14 @@ async function checkSupersededReadsAbort() {
   } finally {
     sandbox.api = previousApi;
     delete sandbox.AbortController;
-    run(`state.project = ${JSON.stringify(previousProject)}`);
+    run(`({project: state.project, patients: state.patients, enabled: hc.enabled, scope: hc.scope} = ${previous})`);
   }
 }
 
 // The 今日 screen and the nav bar share one follow-ups read: the bar's count comes from the list's counts.
 async function checkTodayCountFromList() {
   const run = code => vm.runInContext(code, sandbox), previousApi = sandbox.api, asked = [];
+  const previous = run("JSON.stringify({mode: hc.mode, navLoaded: hc.navLoaded, navCounts: hc.navCounts})");
   run('hc.enabled = false; hc.todayKind = "task"; hc.mode = "today"; hc.navLoaded = false; hc.navCounts = {today: null, visits: null}');
   sandbox.api = async kind => {
     asked.push(kind);
@@ -3813,7 +3815,7 @@ async function checkTodayCountFromList() {
     assert.match(content(today), /確認項目 3件/, "the count is the scope's total, whatever the list's kind filter");
   } finally {
     sandbox.api = previousApi;
-    run('hc.todayKind = ""');
+    run(`hc.todayKind = ""; ({mode: hc.mode, navLoaded: hc.navLoaded, navCounts: hc.navCounts} = ${previous})`);
   }
 }
 
@@ -6809,10 +6811,10 @@ async function checkTenantCollabAndNotifications() {
 }
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
-async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
+async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkSupersededReadsAbort(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkSupersededReadsAbort(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
