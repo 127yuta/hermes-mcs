@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "添付の文字認識で出力上限を3回続けて超えたら自動再処理を止める",
+  "summary": "同じ取得分と親投稿の版で、同じ処理条件のまま出力上限を3回連続で超えた資料は、毎日の再処理から外します。原本や失敗履歴は削除せず、未回収の表示と警報を残します。",
+  "upgrade": "設定変更は不要です。連続回数のない旧記録は合算しません。必要な場合は従来の --retry-errors で再処理できます。",
+  "details": [
+    "別の失敗が挟まると連続回数を数え直します。タイムアウト、読み込みや実行環境のエラーは日次の再処理を続けます。",
+    "再取得や親投稿の変更を確認した場合、同じファイルでも前の上限による停止を引き継ぎません。モデル、取得範囲、既読化、通知の受付条件、原本の保持期間は変わりません。"
+  ],
+  "refs": ["mcs/extract/attachment_ocr.py", "tests/extract/test_attachment_ocr_rejection.py", "docs/guides/ATTACHMENT_OCR.md", "docs/guides/NOTIFICATION_RECOVERY.md"]
+}
