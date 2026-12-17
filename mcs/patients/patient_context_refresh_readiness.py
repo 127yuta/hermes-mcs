@@ -91,14 +91,16 @@ def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, r
     return True
 
 
-def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cutoff=None):
-    """Revalidate a cloud summary's receipt and current promotion boundary."""
+def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cutoff=None, prior=False):
+    """Revalidate a cloud summary's receipt and current promotion boundary.
+
+    ``prior`` keeps an earlier scan generation's overview on its own route (``_publication_route``)."""
     import semantic_policy
     import semantic_runtime
     try:
         # Key availability controls new calls; cached evidence uses the configured scope.
         policy, errors = semantic_policy.semantic_config(cfg, key_present=True)
-        route = _publication_route(cfg, meta)
+        route = _publication_route(cfg, meta, prior=prior)
         if errors or route is None or not patient_context_quality_receipts._quality_scope_allowed(db, pid, cfg):
             return False
         assessment = patient_context_refresh_state._quality_assessment(policy)
@@ -238,11 +240,15 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots)
+    # A display reader that pinned this snapshot to the overview's own earlier scan generation
+    # judges that overview on its route; the runtime route never accepts it as current.
+    prior = (snapshot["contract"] != patient_context_refresh_state._contract()
+             and snapshot["contract"] == meta.get("contract"))
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot)
                       or meta.get("source_sig") == snapshot["source_sig"])
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
     current = (meta.get("summary_checked") is True and overview_bound
-               and _publication_route(cfg, meta) is not None
+               and _publication_route(cfg, meta, prior=prior) is not None
                and (source_keys is None or len(sources) == len(source_keys))
                and _scans_unchanged(db, pid, meta, sources, scans,
                     [context_plan.source_key(s) for s in sources] if "publication_cutoff" in snapshot else source_keys)
@@ -253,7 +259,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                             db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
                             read_proof=read_proof))
                     or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
-                        cutoff=snapshot.get("publication_cutoff"))))
+                        cutoff=snapshot.get("publication_cutoff"), prior=prior)))
     if publication is not None:
         current = publication['summary']['current']
     scope = snapshot.get("scope") or {}
@@ -349,7 +355,7 @@ def _saved_cloud_contract(provider):
     return contract if cloud_inference.is_supported_cloud_contract(contract) else None
 
 
-def _publication_route(cfg, meta):
+def _publication_route(cfg, meta, *, prior=False):
     """Accept a published generation by its stored provenance, not by the runtime route.
 
     A cloud generation stays acceptable while its provider contract is current:
@@ -357,10 +363,20 @@ def _publication_route(cfg, meta):
     generation (including a local fallback under a cloud route) is pinned to the
     configured local model; a snapshot reader without settings accepts the stored
     one, the scan signature still pinning every row read. Changing the local model
-    therefore hides a cloud generation only while its local fallback sources rebuild."""
+    therefore hides a cloud generation only while its local fallback sources rebuild.
+
+    ``prior`` is for display readers only: an overview made under an earlier scan
+    generation (``_prior_scan_contract``) keeps its own contract in the route, so it is
+    shown from the scans it was made from until a newer overview is published. The
+    caller's snapshot still compares the source signature, so an edited or deleted
+    source hides it at once. New work never reuses such a route."""
     contract = patient_context_refresh_state._contract()
-    if context_artifacts.provenance(meta) is None or meta.get("contract") != contract:
+    if context_artifacts.provenance(meta) is None:
         return None
+    if meta.get("contract") != contract:
+        if not (prior and patient_context_refresh_state._prior_scan_contract(meta.get("contract"))):
+            return None
+        contract = meta["contract"]
     provider = meta.get("provider") if meta.get("provider") is not None else meta.get("route_provider")
     if provider is not None and _saved_cloud_contract(provider) != provider:
         return None
@@ -503,7 +519,7 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     as_of = doc.get("as_of")
     if type(as_of) not in (float, int) or not math.isfinite(as_of):
         return None
-    pinned = _publication_route(cfg, meta)
+    pinned = _publication_route(cfg, meta, prior=True)
     if pinned is None:
         return None
     try:

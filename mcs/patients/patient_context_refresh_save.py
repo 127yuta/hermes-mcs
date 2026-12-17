@@ -600,15 +600,20 @@ def _save_overview(u):
     published = ready and quality_ok
     # An overview that only waits for its quality check does not take the published one away: the
     # display keeps reading that row, under its own checks, until this one is published or refused
-    # (``_save_records``). Any other reason it is not published replaces the published row as before.
+    # (``_save_records``). A published overview of an earlier scan generation likewise stays
+    # until an overview of the current generation is published: the sources are rescanned one by
+    # one, and the display reads it from its own scans meanwhile (``_publication_route(prior=True)``).
+    # Any other reason it is not published replaces the published row as before.
     shown_id, _, shown_meta = patient_context_refresh_state._shown_row(ledger.db, pid)
     waits_for_quality = ready and u.quality_required and u.quality_identity is None
+    prior_generation = (not published and shown_meta.get("published") is True
+                        and patient_context_refresh_state._prior_scan_contract(shown_meta.get("contract")))
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.KIND, pid, result, {**u.meta, "summary_checked": True,
         "scan_sig": u.frozen_scan_sig,
         "scan_facts_sig": patient_context_refresh_sources._scan_facts_sig(snapshot["sources"], saved_scans),
         "publication_requested": patient_context_refresh_state.options(cfg)["publication"],
         "published": published},
-        keep=shown_id if waits_for_quality and shown_meta.get("published") is True else None)
+        keep=shown_id if (waits_for_quality or prior_generation) and shown_meta.get("published") is True else None)
     progress["summary_pending"] = bool(u.quality_required and u.quality_identity is None)
     if u.generation_plan.get("rebuilt"):
         progress.pop("rebuild_summary", None)   # the rebuilt sources have their overview
