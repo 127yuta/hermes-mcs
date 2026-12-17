@@ -362,6 +362,35 @@ def access_log_health(data_dir: str) -> dict:
     return {"state": "failing", "code": note["code"], "since": note["since"]}
 
 
+# The last-day local-LLM call block is counted at most once per this many
+# seconds; between counts the previous block of the same ledger is carried.
+LLM_CALLS_COUNT_S = 1800
+# Wall time one count may spend reading mcs.log and its rotated copies.
+LLM_CALLS_READ_S = 5.0
+
+
+def llm_calls_health(data_dir: str, now: float, source: str, seconds: float) -> dict:
+    """Last-day local-LLM call counts, length-stop warnings and the slot-length
+    check (llm_call_report.health_block). A warning is reported beside the
+    verdict and never degrades it."""
+    previous = prev_health().get("llm_calls_24h")
+    if (isinstance(previous, dict) and previous.get("source") == source
+            and previous.get("status") in ("recorded", "partial")
+            and finite_number(previous.get("counted_at"))
+            and 0 <= now - previous["counted_at"] < LLM_CALLS_COUNT_S):
+        return previous
+    budget = min(LLM_CALLS_READ_S, seconds)
+    if budget <= 0:
+        return {"status": "unknown", "reason": "observation_limit", "counted_at": now, "source": source}
+    try:
+        import llm_call_report
+        block = llm_call_report.health_block(data_dir, now, deadline=time.monotonic() + budget)
+    except Exception as exc:
+        return {"status": "unknown", "reason": _observation_failure(exc), "counted_at": now,
+                "source": source}
+    return {**block, "source": source}
+
+
 def watcher_health(data_dir: str, cfg, now: float) -> dict:
     """Is the independent watcher itself still observing?
 
@@ -1407,6 +1436,7 @@ def build_health(db, result: dict, status: str,
         # reported beside the verdict, not in it: a watcher that reads this
         # file again has by that act disproved its own stall
         "health_watch": watch,
+        "llm_calls_24h": llm_calls_health(notify_spool.data_root(db), now, source, remaining()),
         **early_warnings(db, result, free_mb),
         "errors": list(result.get("errors") or []),
     }
