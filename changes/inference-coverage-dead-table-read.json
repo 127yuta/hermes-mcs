@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者の解析完了の確認で、作られなくなった表を読みにいかない",
+  "summary": "患者の解析完了の確認（inference_coverage）が冒頭で引いていた表 patient_inference_coverage は、公開の手順が作らなくなっており、どこにも存在しません。この表を探す処理を除きました。完了の判定は従来どおり毎回、患者の記録と解析の状態から計算します。表示と判定は変わりません。",
+  "upgrade": "追加操作は不要です。常駐サービスの再起動後に反映されます。",
+  "details": [
+    "残っていた表の行を、入力との対応を確かめずに完了の証明として返す経路がなくなります。",
+    "意味解析の解釈は変えていません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "tests/patients/test_context_empty_overview.py",
+    "tests/views/test_local_chat_mcs_coverage.py"
+  ]
+}
