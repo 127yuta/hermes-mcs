@@ -5746,6 +5746,9 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(examine("＠合成花子様。")[0].ambiguous, true);
       assert.equal(examine("@合成花子（職員ID 2）")[0].ambiguous, false);
       assert.equal(examine("@合成花子（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@全員 旧名（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("＠合成 花子 旧名（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@当番 に連絡。合成 花子（職員ID 3）を参照。")[0].ambiguous, false);
       assert.equal(examine("  ＞ @全員 @当番").length, 0);
       assert.equal(examine("user@all @alliance @全員で").length, 0);
       assert.equal(examine("＠ALL、@合成花子（職員ID 2）")[0].all, true);

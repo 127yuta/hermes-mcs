@@ -151,7 +151,9 @@ _MENTION_ID = re.compile(r" ([1-9][0-9]{0,18})）")
 def _mention_target(rest, names, candidates):
     """Return one token and its length. A specified ID may never fall back to the name alone."""
     qualified = _MENTION_WITH_ID.match(rest)
-    if qualified and qualified.group(1) in names:
+    # Spaces can be part of a former staff name. Never substitute its shorter
+    # prefix (including @全員). A later sentence can cite an unrelated ID.
+    if qualified and (qualified.group(1) in names or not re.search(r"[。！？!?]", qualified.group(1))):
         identity = _MENTION_ID.match(rest, qualified.end())
         if identity and _MENTION_BOUNDARY.match(rest[identity.end():]):
             target = int(identity.group(1))

@@ -169,7 +169,9 @@ function textMentions(line, matcher) {
     const [, prefix, token, name, key] = match;
     const ids = matcher.named.get(name);
     const all = !key && /^(?:全員|all)$/i.test(name), duty = !key && /^(?:当番|onduty)$/i.test(name);
-    const ambiguous = !all && !duty && (key ? !ids?.has(Number(key)) : ids?.size !== 1);
+    // An obsolete full name must not look like a shorter valid recipient or group.
+    const stale = !key && /^[^@＠\n。！？!?]{1,60}（職員ID/u.test(line.slice(match.index + prefix.length + 1));
+    const ambiguous = stale || (!all && !duty && (key ? !ids?.has(Number(key)) : ids?.size !== 1));
     const me = !ambiguous && (all || (duty ? notifState.onDuty : key ? Number(key) === hc.actor : ids?.has(hc.actor)));
     found.push({start: match.index + prefix.length, token, all, duty, ambiguous, me});
   }

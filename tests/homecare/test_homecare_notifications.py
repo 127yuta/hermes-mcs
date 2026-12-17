@@ -452,6 +452,32 @@ def test_direct_mentions_never_pick_the_first_of_multiple_staff(db):
     assert homecare_messages.detail(db, mid, actor=second)["body"] == sent["body"]
 
 
+@pytest.mark.parametrize(("prefix", "rename"), [("合成", False), ("合成", True), ("全員", True), ("当番", False)])
+def test_stale_qualified_mention_cannot_expand_direct_audience_on_edit(db, prefix, rename):
+    actor, outsider, _, _ = _setup_tenant(db)
+    short = staff(db, actor, name="合成")["staff_id"]
+    original = staff(db, actor, name=prefix + " 旧名")["staff_id"]
+    text = f"@{prefix} 旧名（職員ID {original}） 確認"
+    sent = homecare_messages.create(db, {"channel": "direct", "body": text}, actor=actor)
+    mid = sent["message_id"]
+    with homecare_store.transaction(db):
+        if rename:
+            db.execute("UPDATE staff SET name='合成変更済' WHERE staff_id=?", (original,))
+        else:
+            db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (original,))
+    with pytest.raises(homecare_records.InvalidFields) as rejected:
+        homecare_messages.update(db, mid, {"body": text + "をお願いします", "version": sent["version"]}, actor=actor)
+    assert rejected.value.fields == ["mention_target"]
+    assert homecare_messages.detail(db, mid, actor=actor)["body"] == text
+    for other in (short, outsider):
+        with pytest.raises(ValueError, match="not_found"):
+            homecare_messages.detail(db, mid, actor=other)
+    assert [r[0] for r in db.execute("SELECT recipient_staff_id FROM staff_notifications")] == [original]
+    corrected = homecare_messages.update(
+        db, mid, {"body": f"@合成（職員ID {short}） 再選択", "version": sent["version"]}, actor=actor)
+    assert [m["staff_id"] for m in corrected["mentions"]] == [short]
+
+
 def test_ambiguous_task_mentions_roll_back_and_existing_mentions_can_be_corrected(db):
     actor, _, _, _ = _setup_tenant(db)
     chosen = staff(db, actor, name="合成 同名")["staff_id"]
