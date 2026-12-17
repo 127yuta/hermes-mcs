@@ -227,6 +227,7 @@ def test_snippet_parent_fails_visibly_without_advancing_proof(store):
         store.db.commit()
         job_ops.run_history_jobs(adapter,store,result,time.monotonic()+300)
     assert store.job_state('history',1) == 'failed'
+    assert _history_row(store)['reason_code'] == 'window_stalled'
     assert state.load(store.db,1)['capture_phase'] == 'held'
     assert not state.load(store.db,1).get('capture_proof')
 
@@ -288,17 +289,71 @@ def test_legacy_cursor_resets_once_and_corrupt_walk_fails_before_http(store):
     assert len(adapter.calls) == 2 and result['errors']
 
 
-def test_repeated_full_pass_disagreement_is_finite_and_never_publishes_floor(store):
+def _history_row(store):
+    return store.db.execute("SELECT state,reason_code,next_try,updated_at FROM fetch_jobs "
+                            "WHERE kind='history' AND project_id=1").fetchone()
+
+
+def test_repeated_full_pass_disagreement_waits_and_retries_without_publishing_floor(store):
+    # an active room keeps adding posts, so every full pass disagrees with the last
     adapter = _Pages([[_post(1)]])
     for i in range(job_ops.HISTORY_STALL_LIMIT+1):
         adapter.pages = [[_post(i+1)]]
-        result = _run(store,adapter,expected_errors=['import 1: window_stalled'] if i == job_ops.HISTORY_STALL_LIMIT else [])
+        result = _run(store,adapter,expected_errors=['import 1: history_incomplete'] if i == job_ops.HISTORY_STALL_LIMIT else [])
     import collection_diagnostics
+    # a retried stall settles by itself: first-run checks wait instead of asking for repair
     assert collection_diagnostics.classify(result['errors'][0]) == 'incomplete'
-    assert store.job_state('history',1) == 'failed'
-    assert store.job_payload('history',1)['walk']['mismatches'] == job_ops.HISTORY_STALL_LIMIT
-    assert state.load(store.db,1)['capture_phase'] == 'held'
+    assert collection_diagnostics.attention(result['errors'][0]) is None
+    row = _history_row(store)
+    assert row['state'] == 'pending' and row['reason_code'] == 'window_stalled'
+    assert row['next_try'] - row['updated_at'] == pytest.approx(job_ops.HISTORY_WINDOW_STALL_RETRY_S, abs=1)
+    assert job_ops.HISTORY_WINDOW_STALL_RETRY_S == 6 * 3600
+    assert store.job_payload('history',1)['walk']['mismatches'] == 0
+    assert state.load(store.db,1)['capture_phase'] == 'capturing'
     assert store.history_floor(1) != -1
+    calls = len(adapter.calls)
+    job_ops.run_history_jobs(adapter,store,{'errors':[]},time.monotonic()+300)
+    assert len(adapter.calls) == calls and _history_row(store)['state'] == 'pending'
+    # still drifting after the wait: the next stall again waits instead of failing
+    for i in range(job_ops.HISTORY_STALL_LIMIT):
+        adapter.pages = [[_post(100+i)]]
+        _run(store,adapter,expected_errors=['import 1: history_incomplete'] if i == job_ops.HISTORY_STALL_LIMIT-1 else [])
+    assert _history_row(store)['state'] == 'pending' and store.history_floor(1) != -1
+    # once the room is quiet, two matching passes are still required to finish
+    adapter.pages = [[_post(200)]]
+    _run(store,adapter)
+    assert store.job_state('history',1) == 'pending' and store.history_floor(1) != -1
+    _run(store,adapter)
+    assert store.job_state('history',1) == 'done' and store.history_floor(1) == -1
+    assert state.load(store.db,1)['capture_phase'] == 'complete'
+
+
+def test_explicit_import_resumes_a_waiting_stalled_walk_now_and_keeps_the_proof(store,tmp_path,monkeypatch):
+    # the 6-hour wait leaves the row pending, so the failed-row restart does not
+    # apply: the ordinary import request must still bring it forward at once
+    import command_drain
+    import notify_spool
+    monkeypatch.setattr(notify_spool,'restore_awaiting_consent',lambda path:None)
+    adapter = _Pages([[_post(1)]])
+    for i in range(job_ops.HISTORY_STALL_LIMIT+1):
+        adapter.pages = [[_post(i+1)]]
+        _run(store,adapter,expected_errors=['import 1: history_incomplete'] if i == job_ops.HISTORY_STALL_LIMIT else [])
+    commands = tmp_path/'cmd'
+    commands.mkdir()
+    (commands/'resume.json').write_text(json.dumps({'cmd':'import','project_id':1,'days':14,'pages':1}))
+    result = {'errors':[]}
+    command_drain.drain_commands(store,result,str(commands))
+    assert result['errors'] == [] and not (commands/'resume.json').exists()
+    row = _history_row(store)
+    assert row['state'] == 'pending' and row['reason_code'] is None and row['next_try'] <= row['updated_at']
+    assert store.job_payload('history',1)['since'] == 0
+    calls = len(adapter.calls)
+    job_ops.run_history_jobs(adapter,store,{'errors':[]},time.monotonic()+300)
+    # resumed without waiting; it finishes only because this pass agrees with
+    # the stalled pass the walk kept as its prior
+    assert len(adapter.calls) == calls+1
+    assert store.job_state('history',1) == 'done' and store.history_floor(1) == -1
+    assert state.load(store.db,1)['capture_phase'] == 'complete'
 
 
 def test_unknown_reply_remains_nonterminal_and_is_not_parent_no_body(store):

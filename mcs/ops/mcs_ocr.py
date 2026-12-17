@@ -186,7 +186,18 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
     return result
 
 
-_NOT_STARTED = ("busy", "gateway_restart_pending", "writer_busy", "restart_yield")
+_NOT_STARTED = ("busy", "gateway_restart_pending", "writer_busy", "restart_yield",
+                "awaiting_initial_collection")
+
+
+def _awaiting_initial_collection():
+    """True only before the first collection run has produced any ledger, snapshot, or status."""
+    return not any(os.path.lexists(path) for path in (
+        DB,
+        os.path.join(DATA, "health.json"),
+        os.path.join(DATA, "attachment_ocr_status.json"),
+        os.path.join(DATA, "snapshots", "ledger-snapshot.db"),
+    ))
 
 
 def _status_text(result, at):
@@ -214,6 +225,8 @@ def run(cfg=None, *, retry_errors=False):
     if not cfg.get('attachment_ocr', {}).get('enabled', False):
         return {'reason': 'disabled'}
     if not Path(DB).is_file():
+        if _awaiting_initial_collection():
+            return {'reason': 'awaiting_initial_collection'}
         return {'reason': 'database_unavailable'}
     generation = writer_lock.updater_state()
     if generation[0]:
@@ -317,7 +330,7 @@ def main():
     # Owner 2026-11-13: deferrals beside saved progress are backlog, not a stall; a run with no progress still fails.
     progressed = bool(result.get("complete", 0) or result.get("local_done", 0))
     deferred = result.get("deferred", 0) or result.get("local_deferred", 0)
-    accepted = (None, "disabled", "writer_busy", "busy", "gateway_restart_pending", "restart_yield") + (("memory_deferred",) if progressed else ())
+    accepted = (None, "disabled", *_NOT_STARTED) + (("memory_deferred",) if progressed else ())
     return 0 if (not result.get("failed", 0) and (progressed or not deferred)
                  and result.get("reason") in accepted) else 1
 

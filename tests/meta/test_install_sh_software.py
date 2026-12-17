@@ -379,6 +379,9 @@ def test_tailscale_is_installed_only_for_a_mac_other_devices_reach(tmp_path):
     assert "setup remote" not in plain.stdout
 
     home, hermes_home, stub_root, env = _world(tmp_path / "remote", tailscale=False)
+    hint = "--with-tailscale を指定できます"
+    assert hint in _run(env, hermes_home, "--preflight").stdout
+    assert hint not in _run(env, hermes_home, "--preflight", "--without-tailscale").stdout
     pre = _run(env, hermes_home, "--preflight", "--with-tailscale")
     assert "Tailscale は未導入です。段階1で導入します" in pre.stdout
     remote = _run(env, hermes_home, "--with-tailscale")
@@ -386,7 +389,8 @@ def test_tailscale_is_installed_only_for_a_mac_other_devices_reach(tmp_path):
     assert "brew install --cask tailscale-app" in _calls(stub_root)
     assert "setup remote" in remote.stdout
     assert "--with-tailscale" in json.loads((home / ".mcs/config.json").read_text())["install_args"]
-    # A later run that omits the flag keeps the saved choice.
+    # A later run that omits the flag keeps the saved choice, so the preflight no longer offers it.
+    assert hint not in _run(env, hermes_home, "--preflight").stdout
     again = _run(env, hermes_home)
     assert again.returncode == 0, again.stderr
     assert "setup remote" in again.stdout
@@ -431,3 +435,15 @@ def test_an_installed_tailscale_is_kept_and_no_brew_needs_one(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path / "nobrew", tailscale=False)
     missing = _run(env, hermes_home, "--no-brew", "--with-tailscale")
     assert missing.returncode == 1 and "Tailscale" in missing.stderr
+
+
+@pytest.mark.parametrize("mode", [[], ["--preflight"]])
+def test_no_brew_fresh_standalone_without_tailscale_names_the_opt_out(tmp_path, mode):
+    # A new standalone Mac defaults to the fixed URL without asking under --no-brew, so the stop must name the opt-out.
+    home, _, stub, env = _world(tmp_path, tailscale=False)
+    result = _run(env, None, "--mode", "standalone", "--no-brew", "--no-llm", "--no-plugin",
+                  "--no-recovery", "--no-services", *mode)
+    assert result.returncode == 1
+    assert "--without-tailscale" in result.stdout + result.stderr
+    assert not (home / ".mcs/config.json").exists()
+    assert not any(c.startswith("brew install --cask tailscale") for c in _calls(stub))

@@ -233,7 +233,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
         reason = value.get("reason")
         known = {None, "disabled", "busy", "writer_busy", "writer_blocked", "config_invalid",
                  "database_unavailable", "runtime_unavailable", "local_processing_failed",
-                 "snapshot_deferred", "status_unavailable", "memory_deferred"}
+                 "snapshot_deferred", "status_unavailable", "memory_deferred", "restart_yield"}
         if not isinstance(reason, (str, type(None))) or reason not in known:
             raise ValueError("ocr_status_invalid")
         if any(key in value and (type(value[key]) is not int or value[key] < 0) for key in counts):
@@ -316,7 +316,8 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
               **observed_detail}
     if now - value["at"] > freshness_deadline(cfg):
         return {**detail, "state": "unknown", "reason": "attachment_ocr_status_stale"}
-    waiting_reasons = (None, "busy", "writer_busy", "snapshot_deferred", "memory_deferred")
+    # restart_yield: the drain stopped between items for a gateway restart.
+    waiting_reasons = (None, "busy", "writer_busy", "snapshot_deferred", "memory_deferred", "restart_yield")
     active_unacknowledged = value.get('unacknowledged_pending_failed', value.get('pending_failed', 0)) - value.get('policy_rejected_unacknowledged', 0)
     acknowledged_failures = ((value.get('acknowledged_exhausted', 0) > 0
                               or value.get('policy_rejected_failed', 0) > 0)

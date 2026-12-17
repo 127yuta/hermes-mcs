@@ -32,9 +32,13 @@ def dedicated(cli):
     return client.response(client.run(cli, "serve", "status", "--json", timeout=5)) == {}
 
 
+# A first Let's Encrypt issuance can take this long before the socket listens.
+CERT_TIMEOUT_S = 90
+
+
 def certificate(cli, host):
     """The sandboxed app can return both PEM blocks on its private pipe. Never put keys in argv or logs."""
-    result = client.run(cli, "cert", "--min-validity=168h", "--cert-file=-", "--key-file=-", host, timeout=90)
+    result = client.run(cli, "cert", "--min-validity=168h", "--cert-file=-", "--key-file=-", host, timeout=CERT_TIMEOUT_S)
     if result is None or result.returncode:
         raise ValueError("certificate_unavailable")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

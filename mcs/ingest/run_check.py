@@ -122,9 +122,7 @@ def _config() -> dict:
 def _unread_collection_succeeded(result: dict, status: str) -> bool:
     """Whether this tick actually completed its unread snapshot pass."""
     snapshot_ts = result.get("snapshot_ts")
-    return (status not in ("failed", "session_expired")
-            and not result.get("jobs_only")
-            and not result.get("collection_skipped")
+    return (health_report.unread_collected(result, status)
             and isinstance(snapshot_ts, (int, float))
             and not isinstance(snapshot_ts, bool)
             and math.isfinite(snapshot_ts))

@@ -2581,6 +2581,63 @@ async function checkWriteDestinations() {
   }
 }
 
+// The first publish reaches the screen however it is seen first, and a failed probe is retried.
+async function checkFirstSnapshotProbe() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const {fetch, pollNotifications} = sandbox;
+  residentSession();
+  const member = run("hc"), before = {...member}, saved = {...run("state")};
+  const profile = {resident: true, login: "staff@example.invalid", user: member.user, read_only: false,
+    personal_viewer: false, staff_admin: false, homecare: true, csrf: "synthetic"};
+  const answer = payload => ({status: 200, ok: true, headers: {get: () => null}, json: async () => payload});
+  const probes = [];
+  let ready = false, probe = "fail";
+  try {
+    Object.assign(member, {login: profile.login, readOnly: false, personalViewer: false, staffAdmin: false,
+      enabled: true, device: undefined, mode: "patients", patientView: "unified", snapshotReady: null});
+    sandbox.pollNotifications = () => {};
+    run("state.generation = null; state.snapshotReady = null; state.awaitingFirstSnapshot = false; pendingSnapshot(null)");
+    sandbox.fetch = async path => {
+      if (path.startsWith("api/session?")) return answer({...profile, snapshot_ready: ready});
+      assert.equal(path, "api/generation");
+      probes.push(probe);
+      if (probe === "fail") throw new TypeError("Failed to fetch");
+      return answer({generation_id: "first", generated_at: 1797000000});
+    };
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probes, [], "no probe before the first publish");
+    assert.equal(run("state.awaitingFirstSnapshot"), true);
+    // Another check (a tab switch, another tab, a renewal) sees the publish before the timer.
+    ready = true;
+    await run('api("session")');
+    assert.equal(run("initialSnapshotPending()"), false);
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probes, ["fail"], "the timer still probes after another check saw the publish");
+    assert.equal(byId("snapshot-update").hidden, true);
+    probe = "ok";
+    await run("checkSnapshotGeneration()");
+    assert.deepEqual(probes, ["fail", "ok"], "a failed probe is retried on the next tick");
+    assert.equal(byId("snapshot-update").hidden, false);
+    assert.equal(run("state.awaitingFirstSnapshot"), false);
+    await run("checkSnapshotGeneration()");
+    assert.equal(probes.length, 2, "a seen first publish stops the extra probes");
+    // A ledger fault is never worded as the first-day wait; the server's first-day code is.
+    run("state.snapshotReady = false; hc.snapshotReady = false");
+    sandbox.fetch = async () => ({status: 503, ok: false, headers: {get: () => null}, json: async () => ({error: "closing_unavailable"})});
+    const fault = await run('api("ops/closing.history")').catch(error => error);
+    assert.equal(fault.initialSnapshotPending, false);
+    assert.equal(fault.code, "closing_unavailable");
+    sandbox.fetch = async () => ({status: 503, ok: false, headers: {get: () => null}, json: async () => ({error: "closing_not_ready"})});
+    const firstDay = await run('api("ops/closing.history")').catch(error => error);
+    assert.equal(firstDay.initialSnapshotPending, true);
+    assert.equal(firstDay.message, run("INITIAL_SNAPSHOT_NOTE"));
+  } finally {
+    Object.assign(sandbox, {fetch, pollNotifications});
+    Object.assign(member, before);
+    Object.assign(run("state"), saved);
+    run("pendingSnapshot(null)");
+  }
+}
 async function checkResidentRenewal() {
   const run = code => vm.runInContext(code, sandbox);
   const {fetch, history, location, window, BroadcastChannel} = sandbox, {title, documentElement} = document;
@@ -6696,7 +6753,7 @@ async function checkTenantCollabAndNotifications() {
 function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
-  await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery();
+  await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();

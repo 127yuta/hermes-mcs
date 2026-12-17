@@ -136,7 +136,16 @@ case "$*" in -fsIL*)                             # remote size probe
     [ -n "$STUB_MODEL_SIZE" ] && printf 'HTTP/2 200\r\ncontent-length: %s\r\n' "$STUB_MODEL_SIZE"
     exit 0 ;;
 esac
-case "$out" in /dev/null) exit 0 ;; esac   # connectivity probe, never a download
+case "$out" in /dev/null)                      # connectivity probe, never a download
+    # STUB_CURL_REDIRECT="<url substring> <location>": answer that probe with a 302.
+    if [ -n "$STUB_CURL_REDIRECT" ]; then
+        for a in "$@"; do url="$a"; done
+        case "$url" in *"${STUB_CURL_REDIRECT%% *}"*)
+            printf '302 %s' "${STUB_CURL_REDIRECT#* }"; exit 0 ;;
+        esac
+    fi
+    exit 0 ;;
+esac
 if [ -n "$out" ]; then
     if [ -n "$STUB_FAIL_MODEL_ONCE" ] && [ ! -f "$STUB_STATE/model-cut" ]; then
         touch "$STUB_STATE/model-cut"
@@ -231,6 +240,21 @@ if [ "$1" = "-m" ]; then echo arm64; else echo Darwin; fi
     "id": """#!/bin/sh
 if [ "$1" = "-u" ]; then echo "${STUB_UID:-501}"; exit 0; fi
 if [ "$1" = "-un" ]; then echo stubuser; exit 0; fi
+exit 0
+""",
+    # The local user directory: this user plus STUB_OTHER_USERS ("name:uid:shell" ...).
+    "dscl": """#!/bin/sh
+case "$4" in
+  UniqueID)
+    printf 'root 0\\nstubuser %s\\n' "${STUB_UID:-501}"
+    for u in $STUB_OTHER_USERS; do
+        rest="${u#*:}"; printf '%s %s\\n' "${u%%:*}" "${rest%%:*}"
+    done ;;
+  UserShell)
+    for u in $STUB_OTHER_USERS; do
+        [ "/Users/${u%%:*}" = "$3" ] && printf 'UserShell: %s\\n' "${u##*:}"
+    done ;;
+esac
 exit 0
 """,
     "sw_vers": """#!/bin/sh

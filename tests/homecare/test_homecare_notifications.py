@@ -1458,3 +1458,72 @@ def test_reply_mentions_filter_task_keyset_pagination_and_untracked_room_page2_s
     }
     assert 350 in synced_mcs_ids
     assert synced_mcs_ids.isdisjoint(range(1, 106))
+
+
+def _initial_import_snapshot(tmp_path, name, rooms, urgent=()):
+    """Publish a synthetic snapshot; ``rooms`` maps project_id to (boundary_ts or None, [(mid, posted, seen)])."""
+    import initial_import_state
+    import ledger
+
+    path = tmp_path / f"{name}.db"
+    store = ledger.Ledger(str(path))
+    try:
+        for pid, (boundary, posts) in rooms.items():
+            store.ensure_patient(pid)
+            with store.db:
+                if boundary is not None:
+                    initial_import_state.start_tx(store, pid, boundary, boundary, boundary_source="server")
+                store.db.executemany(
+                    "INSERT INTO messages(message_id,project_id,sender_id,sender_name,profession,organization,"
+                    "posted_at_ts,first_seen,body_text,body_state,content_hash,reply_count) "
+                    "VALUES(?,?,71,'合成投稿者','','',?,?,'合成投稿','full',?,0)",
+                    [(mid, pid, posted, seen, f"{mid:064x}") for mid, posted, seen in posts])
+                initial_import_state.classify_tx(store, pid, [mid for mid, _, _ in posts], boundary or 0)
+        with store.db:
+            store.db.executemany(
+                "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                "first_seen_at,last_seen_at) VALUES(?,'synthetic','urgent',?,?,1,?,?)",
+                [(f"{mid:032x}", pid, mid, seen, seen) for pid, mid, seen in urgent])
+        return ledger.publish_snapshot(str(path), str(tmp_path / f"{name}-snaps"))
+    finally:
+        store.close()
+
+
+def _drain_mcs_sync(db, snapshot, rounds=6):
+    for _ in range(rounds):
+        hc._SYNC_MEMO.clear()
+        hc.sync_notifications(db, snapshot, None, homecare_path=None)
+
+
+def test_initial_import_history_never_floods_the_care_board_inbox(db, tmp_path):
+    _, reader, _, _ = _setup_tenant(db)
+    boundary = 1_800_000_000
+
+    def mcs_ids(category="mcs_post"):
+        return {item["mcs_message_id"] for item in
+                homecare_notifications.listing(db, actor=reader, category=category, limit=500)["items"]}
+
+    # First install: room 101 is registered with no posts yet, so its baseline is (0.0, 0).
+    empty = _initial_import_snapshot(tmp_path, "day0", {101: (boundary, [])})
+    _drain_mcs_sync(db, empty)
+    assert homecare_notifications.project_sync_cursors(db)[101] == (0.0, 0)
+    # The first import then stores 250 pre-install posts and one live post behind them.
+    history = [(mid, boundary - 10_000 + mid, boundary + 100.0 + mid) for mid in range(1, 251)]
+    live = [(400, boundary + 50, boundary + 500.0)]
+    imported = _initial_import_snapshot(tmp_path, "day1", {101: (boundary, history + live)})
+    _drain_mcs_sync(db, imported)
+    assert mcs_ids() == {400}
+    assert homecare_notifications.project_sync_cursors(db)[101] == (boundary + 500.0, 400)
+
+    # A room that appears later in steady operation behaves the same way.
+    before = {101: (boundary, history + live), 202: (boundary + 1000, [])}
+    _drain_mcs_sync(db, _initial_import_snapshot(tmp_path, "new-room", before))
+    assert homecare_notifications.project_sync_cursors(db)[202] == (0.0, 0)
+    old = [(mid, boundary + mid, boundary + 2000.0 + mid) for mid in range(501, 651)]
+    after = {101: (boundary, history + live), 202: (boundary + 1000, old + [(700, boundary + 1500, boundary + 3000.0)])}
+    # An open urgent follow-up on a pre-install post still alerts; only ordinary history stays quiet.
+    _drain_mcs_sync(db, _initial_import_snapshot(tmp_path, "new-room-history", after,
+                                                 urgent=[(202, 600, boundary + 2600.0)]))
+    assert mcs_ids() == {400, 700}
+    assert mcs_ids("mcs_urgent") == {600}
+    assert homecare_notifications.project_sync_cursors(db)[202] == (boundary + 3000.0, 700)

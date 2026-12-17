@@ -1171,6 +1171,7 @@ def sync_mcs_posts(
     - Uses ``homecare_links.personal_projects`` (``kind='patient_room'``) to attach individual ``patient_id``;
       facility group rooms never attribute posts to one resident even when only one resident is linked.
     - Advances per-scope urgent follow-up paging cursors so >100 older open urgent items never block new promotions.
+    - Events marked ``quiet`` (non-urgent initial-import history) advance the cursors without alerting anyone.
     """
     now = time.time() if now is None else float(now)
     gen_key = "mcs_last_generation" if scope_tag == "all" else f"mcs_last_generation:{scope_tag}"
@@ -1315,6 +1316,14 @@ def sync_mcs_posts(
         for ev in fresh:
             msg_id = int(ev["message_id"])
             project_id = int(ev["project_id"])
+            if "first_seen" in ev and ev["first_seen"] is not None:
+                cand = (float(ev["first_seen"]), msg_id)
+                prev = updated_proj_cursors.get(project_id)
+                if prev is None or cand > prev:
+                    updated_proj_cursors[project_id] = cand
+            if ev.get("quiet"):
+                # Initial-import history: the cursor passes it, nobody is alerted about pre-install posts.
+                continue
             urgent = bool(ev.get("urgent"))
             category = "mcs_urgent" if urgent else "mcs_post"
             severity = "urgent" if urgent else "normal"
@@ -1357,11 +1366,6 @@ def sync_mcs_posts(
                         "INSERT OR IGNORE INTO notification_sync_state(key, value, updated_at) VALUES(?,?,?)",
                         (f"mcs_urgent_sent:{project_id}:{msg_id}:{sid}", "1", now),
                     )
-            if "first_seen" in ev and ev["first_seen"] is not None:
-                cand = (float(ev["first_seen"]), msg_id)
-                prev = updated_proj_cursors.get(project_id)
-                if prev is None or cand > prev:
-                    updated_proj_cursors[project_id] = cand
 
         for u in late_urgents:
             msg_id = int(u.get("message_id") or 0)

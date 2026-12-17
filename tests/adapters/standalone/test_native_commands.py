@@ -113,8 +113,11 @@ def route(tmp_path, request):
             sorted(settings[key]) if isinstance(settings.get(key), set) else settings.get(key, default))
         handler = hermes_plugin._make_handler(ctx)
 
+    acks = []
+
     def call(payload, *, user="operator", channel="789"):
         sent.clear()
+        acks.clear()
         raw = json.dumps(payload)
         if transport == "discord":
             native = {"platform": "discord", "authorized": True, "internal": False,
@@ -127,8 +130,8 @@ def route(tmp_path, request):
                     settings, slash=True)
             return json.loads(handler(raw, native))
         if transport == "slack":
-            async def ack():
-                pass
+            async def ack(text=None, *, response_type=None):
+                acks.append((text, response_type))
             asyncio.run(app.handlers["/mcs"](ack, {"team_id": "456", "api_app_id": "123",
                          "user_id": user, "channel_id": channel, "text": raw}))
         else:
@@ -141,7 +144,7 @@ def route(tmp_path, request):
 
     yield SimpleNamespace(call=call, db=db, settings=settings, data=data, publish=publish,
         flag_path=flag_path, eid=eid, sid=sid, signal_id=signal_id, job=job,
-        delivery_id=delivery_id, mode=mode, transport=transport, sent=sent,
+        delivery_id=delivery_id, mode=mode, transport=transport, sent=sent, acks=acks,
         handler=handler if transport == "discord" else None)
     db.close()
 
@@ -165,6 +168,9 @@ def test_every_read_route_and_project_boundary(route):
     got = route.call({"op": "read", "kind": "evidence", "project_id": 1, "message_id": 1})
     assert got["result"]["message"]["metadata_flags"][2] == "ブックマーク: あり"
     assert not route.call({"op": "status", "project_id": 1}, user="stranger")["ok"]
+    if route.transport == "slack":
+        # Slack answers an out-of-scope human only in the ephemeral ack body.
+        assert len(route.acks) == 1 and route.acks[0][0] and route.acks[0][1] == "ephemeral"
     assert not route.call({"op": "status", "project_id": 1, "actor": "forged"})["ok"]
 
 

@@ -486,8 +486,18 @@ class AdministratorTests(unittest.TestCase):
 
     def test_presentation_failure_never_falls_back_to_secrets_in_the_console(self):
         present = Mock(return_value=False)
-        code, text = self.setup_accounts("y", "1", on_present=present)
+        # The iPhone QR offered after a failure on this Mac is declined.
+        code, text = self.setup_accounts("y", "1", "2", on_present=present)
         self.assertEqual(code, 1)
         self.assertEqual(present.call_count, 1)
         self.assertNotIn(present.call_args.args[0], text)
+        self.assertEqual(passkeys.administrator_state(self.db, HOST), "empty")
+
+    def test_failure_on_this_mac_offers_the_qr_dialog_never_the_console(self):
+        present = Mock(return_value=False)
+        code, text = self.setup_accounts("y", "1", "", on_present=present)
+        self.assertEqual(code, 1)
+        self.assertEqual([call.kwargs["qr"] for call in present.call_args_list], [False, True])
+        for call in present.call_args_list:
+            self.assertNotIn(call.args[0], text)
         self.assertEqual(passkeys.administrator_state(self.db, HOST), "empty")

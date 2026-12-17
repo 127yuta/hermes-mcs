@@ -132,7 +132,8 @@ function fileRows(info) {
 function systemDetails(data) {
   const operation = data.operation || {}, patients = data.patients || {}, files = data.homecare_files;
   const notes = [];
-  const snapshot = Number.isFinite(data.snapshot?.generated_at) ? postTime(data.snapshot.generated_at) : acquisitionLabel("not_fetched");
+  const snapshot = Number.isFinite(data.snapshot?.generated_at) ? postTime(data.snapshot.generated_at) :
+    data.snapshot_error && hc.snapshotReady !== false ? "読み取れません" : acquisitionLabel("not_fetched");
   const incomplete = Number.isInteger(patients.not_complete) && Number.isInteger(patients.total) ?
     `${observedCount(patients.not_complete)}（対象${observedCount(patients.total)}）` : "未確認";
   const recorded = Number.isFinite(operation.recorded_at);

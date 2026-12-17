@@ -3,6 +3,7 @@ import json
 from datetime import datetime
 
 import clinical_urgency
+import initial_import_state
 import self_identity
 import signal_store
 from addressee import addressed_to_us
@@ -28,17 +29,80 @@ STALE_ALERT_D = 3
 UNREAD = object()
 
 
+def _has_table(db, name: str) -> bool:
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                           (name,)).fetchone())
+
+
+def _has_column(db, table: str, column: str) -> bool:
+    return any(row[1] == column for row in db.execute(f"PRAGMA table_info({table})"))
+
+
+def initial_history_ids(db, rows) -> set:
+    """Initial-import history message IDs among ``rows`` (safe on minimal stub schemas)."""
+    if not rows:
+        return set()
+    has_meta = _has_table(db, "message_metadata")
+    has_cohort = _has_column(db, "patients", "initial_import")
+    if not has_meta and not has_cohort:
+        return set()
+    history, live = set(), set()
+    if has_meta:
+        mids = list(dict.fromkeys(r["message_id"] for r in rows))
+        for offset in range(0, len(mids), 900):
+            group = mids[offset:offset + 900]
+            for mid, role in db.execute(
+                    "SELECT message_id, CASE WHEN json_valid(content) "
+                    "THEN json_extract(content,'$._initial_import.role') END "
+                    "FROM message_metadata WHERE source='capture' AND message_id IN ("
+                    + ",".join("?" * len(group)) + ")",
+                    group):
+                if role == "history":
+                    history.add(mid)
+                elif role == "live":
+                    live.add(mid)
+    if has_cohort:
+        boundaries = {}
+        for pid in {r["project_id"] for r in rows
+                    if r["message_id"] not in history and r["message_id"] not in live}:
+            try:
+                state = initial_import_state.load(db, pid)
+            except ValueError:
+                state = None
+            if state is not None:
+                boundaries[pid] = state["boundary_ts"]
+        for r in rows:
+            mid = r["message_id"]
+            boundary = boundaries.get(r["project_id"])
+            if boundary is not None and mid not in history and mid not in live:
+                stamp = r["posted_at_ts"]
+                if type(stamp) is not int or stamp < boundary:
+                    history.add(mid)
+    return history
+
+
+def age_floor(cfg, since, until):
+    """The optional posted-at floor of ``notify_max_age_h`` for a [since, until) window, or None.
+
+    Measured from the window end but never above its start, so days:N keeps N days."""
+    max_age = (cfg or {}).get("notify_max_age_h")
+    return (min(until - float(max_age) * 3600, since)
+            if type(max_age) in (int, float) and max_age > 0 else None)
+
+
 def new_message_rows(db, since, until, ok, floor=None):
-    """Rows first seen in the window, filtered to the caller's project scope."""
-    return [r for r in db.execute(
+    """Rows first seen in the window, filtered to the caller's project scope and excluding initial-import history."""
+    candidates = [r for r in db.execute(
         """SELECT m.message_id, m.project_id, m.profession, m.posted_at_ts
            FROM messages m JOIN patients p ON p.project_id=m.project_id
            WHERE m.first_seen>=? AND m.first_seen<?
-             AND COALESCE(m.body_state,'')!='deleted'
+              AND COALESCE(m.body_state,'')!='deleted'
            ORDER BY COALESCE(p.is_archived,0), m.first_seen, m.message_id""",
         (since, until))
         if ok(r["project_id"])
         and (floor is None or not r["posted_at_ts"] or r["posted_at_ts"] >= floor)]
+    excluded = initial_history_ids(db, candidates)
+    return [r for r in candidates if r["message_id"] not in excluded] if excluded else candidates
 
 
 def urgent_rows(db, since, until, ok, floor=None, rows=None):
