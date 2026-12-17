@@ -24,3 +24,16 @@ def patient_point(db, patient_id):
     row = db.execute("SELECT p.address,l.address_sha256,l.lon,l.lat FROM patients p "
                      "JOIN patient_locations l USING(patient_id) WHERE p.patient_id=?", (patient_id,)).fetchone()
     return cached_point(row["address"], row) if row is not None else None
+
+
+def saved_points(db, addresses):
+    """Read matching locations only for the selected patients, bounded for large facility rounds."""
+    ids = list(addresses)
+    for start in range(0, len(ids), 500):
+        batch = ids[start:start + 500]
+        for row in db.execute("SELECT patient_id,address_sha256,lon,lat,located_at FROM patient_locations "
+                              f"WHERE patient_id IN ({','.join('?' * len(batch))})", batch):
+            patient_id = row["patient_id"]
+            point = cached_point(addresses[patient_id], row)
+            if point is not None:
+                yield patient_id, point, row["located_at"]

@@ -1,4 +1,5 @@
 """Route settings and transport checks with synthetic temp files and a stub opener only; nothing is sent."""
+import hashlib
 import json
 import os
 import urllib.parse
@@ -273,6 +274,67 @@ def test_grouped_individual_visits_need_one_destination_without_a_facility_addre
         shared = next(stop for stop in planned["stops"] if stop["facility_id"] == facility)
         assert sorted(shared["visit_ids"]) == sorted(grouped)
         assert shared["patient_id"] is None and shared["patient_name"] == "合成施設"
+
+
+def _visits_with_saved_points(db, actor, saved, *, facility=None):
+    address = "合成市2-2"
+    patients, visits = [], []
+    for index, lon in enumerate(saved):
+        pid = _patient(db, actor, f"合成 {index}", address=address)
+        patients.append(pid)
+        if facility is not None:
+            _resident(db, actor, pid, facility)
+        start_time = None if facility is not None else f"{10 + index}:00"
+        visits.append(_visit(db, actor, pid, start_time, staff=actor)["visit_id"])
+        if lon is not None:
+            db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?)",
+                       (pid, hashlib.sha256(address.encode()).hexdigest(), lon, 35.0, 100.0 + index))
+    return address, patients, visits
+
+
+@pytest.mark.parametrize("saved, search, expected", [
+    ((None, 139.3, None), [138.0, 139.0], (None, 139.3, None)),
+    ((None, 139.3, None), [139.7], (139.7, 139.3, 139.7)),
+    ((139.3, None, None), [], (139.3, None, None)),
+    ((139.3, 139.4, None), [], (139.3, 139.4, None)),
+    ((139.3, None, 139.4), [], (139.3, None, 139.4)),
+])
+def test_same_address_at_different_stops_keeps_search_results_separate_from_saved_points(
+        db, tmp_path, saved, search, expected):
+    actor = _actor(db)
+    address, patients, visits = _visits_with_saved_points(db, actor, saved)
+    searched, jobs = [], []
+
+    def fetch(request):
+        if request.full_url.startswith(route.GEOCODE_URL):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)["q"][0]
+            searched.append(query)
+            if query == address:
+                return [{"geometry": {"coordinates": [lon, 35.0]}} for lon in search]
+        else:
+            jobs.extend(job["location"] for job in json.loads(request.data)["jobs"])
+        return _fetch_stub(request)
+
+    planned = route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)
+    assert searched == [SETTINGS["origin_address"], address]
+    assert planned["unlocated"] == [visit for visit, lon in zip(visits, expected) if lon is None]
+    assert jobs == [[lon, 35.0] for lon in expected if lon is not None]
+    stored = dict(db.execute("SELECT patient_id,lon FROM patient_locations"))
+    assert stored == {pid: lon for pid, lon in zip(patients, expected) if lon is not None}
+
+
+def test_one_stop_never_copies_a_saved_point_before_checking_all_residents(db, tmp_path):
+    actor = _actor(db)
+    facility = _facility(db, actor, address="")
+    _, patients, visits = _visits_with_saved_points(db, actor, (139.3, None, 139.4), facility=facility)
+
+    def fetch(request):
+        assert request.full_url.startswith(route.GEOCODE_URL)
+        return _fetch_stub(request) if SETTINGS["origin_address"] in urllib.parse.unquote(request.full_url) else []
+
+    planned = route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)
+    assert not planned["stops"] and planned["unlocated"] == visits
+    assert dict(db.execute("SELECT patient_id,lon FROM patient_locations")) == {patients[0]: 139.3, patients[2]: 139.4}
 
 
 def test_correcting_a_conflicting_address_restores_each_patient_without_a_second_lookup(db, tmp_path):
