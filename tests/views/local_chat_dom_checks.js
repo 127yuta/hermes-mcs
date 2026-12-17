@@ -3213,6 +3213,8 @@ async function checkBulkLinkConfirmOnce() {
   for (let i = 0; i < 10 && !answer; i++) await Promise.resolve();
   assert.equal(typeof answer, "function", "the reviewed batch reaches the write");
   assert.match(reviewed.fields[1][1], /MCS ID 11 \/ 22/);
+  assert.match(content(reviewed.estimate), /合計.*[\s\S]+照合・保存.*[\s\S]+一覧の更新/);
+  assert.match(page.message(), /1\/2　1件を照合して保存しています/);
   assert.deepEqual(submitted.rows, [{patient: 7, project: 11, expected_room: "pair",
     expected_history: 0, expected_patient_version: 3}]);
   assert.equal(page.links[1].disabled, true, "the table is locked before posting");
@@ -5347,7 +5349,106 @@ async function checkPeriodReport() {
   assert.match(content(panel), /366日以内の期間を指定してください/);
   delete sandbox.window; delete sandbox.Blob; delete sandbox.URL;
 }
+async function checkRoundBatches() {
+  const run = code => vm.runInContext(code, sandbox);
+  const group = run("roundBatch"), send = run("submitRoundBatch");
+  const previous = {api: sandbox.api, opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
+  const limits = {max_items: 100, entry_bytes: 155, budget: 16148};
+  const items = Array.from({length: 104}, (_, i) => ({item_id: String(i), project_id: 23456789,
+    message_id: 10000000 + i, kind: "mention", patient_name: "合成 患者"}));
+  const extra = [{...items[1], kind: "urgent"}, {...items[1], project_id: 8}];
+  const first = group([...extra, ...items], items[0], limits);
+  const last = group(items, items.at(-1), limits);
+  assert.equal(first.rows.length, 99);
+  assert.equal(first.remaining, 5);
+  assert.deepEqual([...first.rows, ...last.rows], items);
+  assert.equal(group(items, items[0], null).rows.length, 100);
+  assert.equal(group(extra, extra[0], limits).rows.length, 0);
+  assert.equal(run("batchDuration(850)"), "1秒未満");
+  assert.equal(run("batchDuration(61300)"), "約1分2秒");
+  assert.equal(run("batchDuration(60000, false)"), "1分");
+  const posts = items.slice(0, 2), project = posts[0].project_id;
+  const data = posts.map(item => ({project_id: project, message_id: item.message_id, body_state: "full",
+    body_complete: true, body_text: "合成本文 " + item.item_id, posted_at_ts: 1700000000}));
+  const payload = {command_id: "synthetic", project_id: project,
+    entries: posts.map(row => ({entry_command_id: "entry" + row.item_id, message_id: row.message_id}))};
+  const digest = "a".repeat(64);
+  let reads = 0, approvals = 0, writes = 0, receipts = 0, valid = true, ok = false, response, elapsed = 0;
+  const buttonNode = run('el("button", "まとめて確認")'), output = run('el("div")');
+  const frame = {status: output, current: () => valid};
+  let timer = null;
+  sandbox.performance = {now: () => elapsed};
+  sandbox.setInterval = callback => {timer = callback; return 1;};
+  sandbox.clearInterval = () => {timer = null;};
+  sandbox.opsPost = async route => {
+    if (route.endsWith(".preview")) return {payload, payload_hash: digest};
+    writes++;
+    throw Object.assign(new Error("response lost"), {unknown: true});
+  };
+  sandbox.api = async (route, params) => {
+    if (route === "ops/receipt") {
+      receipts++;
+      return {receipt: {outcome: receipts > 1 ? "applied" : "unknown"}};
+    }
+    assert.equal(route, "evidence");
+    assert.equal(params.project, project);
+    assert.equal(params.messages, "10000000,10000001");
+    reads++;
+    return {project_id: project, items: response};
+  };
+  sandbox.reviewAction = async options => {
+    approvals++;
+    assert.match(content(options.estimate), /記録の反映/);
+    assert.match(content(options.controls[0]), /合成本文 0/);
+    assert.match(content(options.controls[1]), /合成本文 1/);
+    assert.equal(options.controls[2].querySelector("input").required, true);
+    return ok;
+  };
+  try {
+    for (response of [[data[0]], [...data].reverse(), [data[0], {...data[1], project_id: 12}],
+                     [data[0], {...data[1], body_complete: false}], [data[0], {...data[1], body_state: "deleted"}]]) {
+      assert.equal(await send(posts, buttonNode, frame), false);
+      assert.equal(buttonNode.disabled, false);
+    }
+    assert.equal(approvals, 0);
+    response = data;
+    assert.equal(await send(posts, buttonNode, frame), false);
+    assert.equal(approvals, 1);
+    assert.equal(reads, 6, "one evidence read per preview");
+    assert.equal(writes, 0, "cancellation does not send the command");
+    valid = false;
+    assert.equal(await send(posts, buttonNode, frame), false);
+    assert.equal(reads, 6);
+    valid = ok = true;
+    let release;
+    const fetch = sandbox.api;
+    sandbox.api = async (route, params) => {
+      if (route === "evidence") await new Promise(resolve => {release = resolve;});
+      return fetch(route, params);
+    };
+    const pending = send(posts, buttonNode, frame);
+    await tick();
+    elapsed = 65000; timer();
+    assert.match(content(output), /1分5秒経過/);
+    release(); await tick();
+    assert.equal(timer, null, "do not keep a timer after a request finishes");
+    assert.equal(buttonNode.disabled, true);
+    assert.equal(writes, 1);
+    await button(output, "処理結果を確認").onclick();
+    assert.equal((await pending).applied, true);
+    assert.equal(writes, 1, "a receipt recheck cannot send a second batch");
+    assert.equal(receipts, 2);
+    assert.equal(reads, 7);
+    assert.equal(approvals, 2);
+  } finally {
+    Object.assign(sandbox, previous);
+    delete sandbox.setInterval; delete sandbox.clearInterval; delete sandbox.performance;
+    run("delete batchTimes.roundLoad; delete batchTimes.roundReceipt");
+  }
+}
+
 async function checkTodayApprovalAndReceipt() {
+  await checkRoundBatches();
   const run = code => vm.runInContext(code, sandbox);
   const previous = {api: sandbox.api, opsPost: sandbox.opsPost, reviewAction: sandbox.reviewAction};
   const payload = {command_id: "synthetic", project_id: 4, message_id: 9, state: "confirmed"};

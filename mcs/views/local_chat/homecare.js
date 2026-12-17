@@ -1799,14 +1799,21 @@ function linkChoice(row, onChange) {
   return item;
 }
 
-function linkReviewForm(patients, current) {
+function linkReviewForm(patients, current, loadTime) {
   const {table, body} = rowTable(["ケアボードの患者", "MCSの候補", "対応付け"], {label: "MCSとの対応付け候補", className: "hc-table hc-link-table"});
   const items = patients.map(row => linkChoice(row, redraw));
   body.append(...items.map(item => item.tr));
   const reason = el("input"); reason.placeholder = "例　導入時の名簿確認"; reason.maxLength = 200; reason.autocomplete = "off";
   const summary = el("p", null, "hc-quiet"), message = el("p", null, "state-note");
+  // The first estimate uses the just-completed read of the candidates. Later ones use actual save and reload times.
+  const save = batchTimes.linkSave ?? loadTime, reload = batchTimes.linkReload ?? loadTime;
+  const estimate = () => batchEstimate(`目安　合計${batchDuration(save + reload)}`,
+    `照合・保存 ${batchDuration(save)}`, `一覧の更新 ${batchDuration(reload)}`);
+  const timing = estimate();
+  timing.id = "hc-link-estimate";
   summary.setAttribute("role", "status"); message.setAttribute("role", "alert");
   const confirm = el("button", "選んだ内容を確認", "button button-primary"); confirm.type = "button";
+  confirm.setAttribute("aria-describedby", timing.id);
   const form = el("div", null, "hc-link-confirm", el("label", null, "", el("span", "対応付けの理由（任意）"), reason), confirm);
   // Never offer the same batch after success (even partial), or after an uncertain reply.
   let sending = false, settled = false;
@@ -1828,6 +1835,7 @@ function linkReviewForm(patients, current) {
       : count > 200 ? "一度に対応付けられるのは200件までです。選ぶ人数を減らしてください。" : "";
     summary.textContent = `結ぶ ${count} 件・結ばない ${rejected} 件・後で ${items.length - count - rejected} 件`;
     confirm.disabled = !count || count > 200 || duplicate.size > 0;
+    timing.hidden = confirm.disabled;
   }
   const lock = locked => {
     sending = locked;
@@ -1851,6 +1859,7 @@ function linkReviewForm(patients, current) {
     const staff = hc.staff.find(s => s.staff_id === actor), why = reason.value;
     message.textContent = "";
     const ok = await reviewAction({title: `${rows.length}件の対応付けを確認`,
+      estimate: estimate(),
       fields: [["操作者", `${staff?.name || "職員"}\n職員ID ${actor}`], ...selected.map(item => item.review()), ["理由", why.trim()]],
       description: "患者ごとに氏名、患者IDとMCS IDの組み合わせを確かめてください。", accept: `${rows.length}件を対応付ける`});
     if (!ok || !current() || hc.scope !== "all" || sending || settled) return;
@@ -1858,11 +1867,14 @@ function linkReviewForm(patients, current) {
         selected.some((item, i) => item.action !== "link" || item.room?.project_id !== rows[i].project)) {
       message.textContent = "確認中に内容が変わりました。もう一度確認してください。"; return;
     }
-    lock(true); summary.textContent = `${rows.length}件を対応付けています…`;
+    lock(true); timing.hidden = true;
     try {
-      const result = await hcPost("link.bulk", {rows, reason: why}, {quiet: true});
+      const started = batchNow();
+      const result = await batchStep(summary, `1/2　${rows.length}件を照合して保存しています…`,
+        () => hcPost("link.bulk", {rows, reason: why}, {quiet: true}));
       if (!current()) return;
       settled = true;
+      batchTimes.linkSave = batchNow() - started;
       const results = new Map((Array.isArray(result.results) ? result.results : []).map(row => [row?.patient, row]));
       for (const item of selected) {
         const row = results.get(item.patient);
@@ -1876,9 +1888,14 @@ function linkReviewForm(patients, current) {
         return row?.project === project && typeof row.ok === "boolean";
       });
       const linked = rows.filter(row => results.get(row.patient)?.ok).length;
-      summary.textContent = complete ? `${linked} 件を対応付けました。` + (linked < rows.length ? `${rows.length - linked} 件は失敗しました。各行で理由を確認してください。` : "")
+      const outcome = complete ? `${linked} 件を対応付けました。` + (linked < rows.length ? `${rows.length - linked} 件は失敗しました。各行で理由を確認してください。` : "")
         : "結果を確認できませんでした。「更新」で候補を読み直して確かめてください。";
-      if (await loadHcPatients() === false) message.textContent = "患者一覧は読み直せませんでした。";
+      const refreshing = batchNow();
+      const loaded = await batchStep(summary, `${outcome}　2/2　患者一覧を更新しています…`, loadHcPatients);
+      if (!current()) return;
+      summary.textContent = outcome;
+      if (loaded === false) message.textContent = "患者一覧は読み直せませんでした。";
+      else batchTimes.linkReload = batchNow() - refreshing;
     } catch (error) {
       if (!current()) return;
       settled ||= error.code === "outcome_unknown";
@@ -1887,7 +1904,7 @@ function linkReviewForm(patients, current) {
       message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
     }
   };
-  return [table, summary, form, message];
+  return [table, summary, timing, form, message];
 }
 
 async function showLinkReview() {
@@ -1902,6 +1919,7 @@ async function showLinkReview() {
     return;
   }
   hcMain(el("p", "対応付けの候補を読み込んでいます。", "empty"));
+  const started = batchNow();
   let data;
   try {data = await api("hc/link-candidates");} catch (error) {
     if (current()) hcMain(readProblem("対応付けの候補を読み込めませんでした。", error, showLinkReview));
@@ -1915,7 +1933,7 @@ async function showLinkReview() {
   if (candidates.length) {
     pieces.push(el("p", "氏名が一致する候補だけを並べています。自動では対応付けません。", "hc-quiet"),
       el("p", "「結ぶ」だけを保存します。「結ばない」「後で」は画面を離れると消えます。", "hc-quiet"),
-      ...linkReviewForm(candidates, current));
+      ...linkReviewForm(candidates, current, batchNow() - started));
   } else pieces.push(el("p", "氏名が一致する未連携の患者はいません。"));
   pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
   if (unmatched.length) {
@@ -2322,6 +2340,7 @@ async function initHomecare() {
     const session = await api("session");
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
+    hc.roundBatch = session.round_batch;
     if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}
     hc.readOnly = session.read_only === true;
     if (hc.resident && hc.user) {

@@ -1611,6 +1611,7 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .round-actions { justify-content: center; padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 .round-actions .button { min-height: 44px; white-space: normal; }
 .round-actions .round-batch { flex-basis: 100%; }
+.round-actions .batch-estimate { flex-basis: 100%; grid-column: 1 / -1; justify-content: center; font-size: var(--fs-xs); text-align: center; }
 .round-last { display: flex; align-items: center; justify-content: flex-end; gap: 8px; grid-column: 1 / -1; min-width: 0; }
 .round-last span { overflow-wrap: anywhere; font-size: var(--fs-xs); color: var(--ink-2); }
 .round-last button { flex: none; }

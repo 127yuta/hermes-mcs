@@ -47,8 +47,16 @@ async function recordToday({kind, body, button, status, approve, applied, failur
       return ok && button.isConnected && status.isConnected;
     }, lookup);
     if (!run) {status.textContent = ""; return false;}
-    status.textContent = run.uncertain ? "通信が途切れたため記録を照会しています…" : "受理されました。記録の反映を確認しています…";
-    let result = await run.receipt;
+    const waiting = run.uncertain ? "通信が途切れたため記録を照会しています…" : "受理されました。記録の反映を確認しています…";
+    const start = batchNow();
+    let result;
+    if (kind === "round" && body.item_ids) {
+      result = await batchStep(status, waiting, () => run.receipt);
+      if (!run.uncertain && result.outcome === "applied") batchTimes.roundReceipt = batchNow() - start;
+    } else {
+      status.textContent = waiting;
+      result = await run.receipt;
+    }
     if (!status.isConnected) return false;
     if (result.outcome !== "applied" && result.outcome !== "rejected") {
       result = await checkTodayReceipt(run, status, leave);
@@ -84,7 +92,10 @@ function itemFields(item) {
 }
 
 async function readablePost(item) {
-  const row = await readEvidence(item.project_id, item.message_id);
+  return reviewPost(await readEvidence(item.project_id, item.message_id));
+}
+
+function reviewPost(row) {
   if (row.body_state !== "full" || row.body_complete === false) throw new Error("message_not_found");
   return el("article", null, "review-post",
     el("h3", `投稿 #${row.message_id}　${postTime(row.posted_at_ts)}`),
@@ -134,24 +145,45 @@ async function submitExternalDoneAction(item, button, status, frame = null) {
   return false;
 }
 
+function roundEstimate() {
+  const read = batchTimes.roundLoad ?? (batchTimes.post == null ? null : 2 * batchTimes.post);
+  const receipt = batchTimes.roundReceipt;
+  const wait = receipt == null ? "数秒〜数分" : batchDuration(receipt);
+  const steps = `本文の準備 ${read == null ? "計測中" : batchDuration(read)} ／ 記録の反映 ${wait}`;
+  if (read == null || receipt == null) return `目安　${steps}`;
+  return `目安　合計${batchDuration(read + receipt)}（読む時間を除く）　${steps}`;
+}
+
 async function submitRoundBatch(batchItems, button, frame) {
   const first = batchItems[0], count = batchItems.length;
+  const started = batchNow();
   const body = {project_id: first.project_id, item_ids: batchItems.map(item => item.item_id)};
   const approve = async ({payload}) => {
     if (payload.project_id !== first.project_id || payload.entries?.length !== count
         || payload.entries.some((entry, i) => !entry.entry_command_id || entry.message_id !== batchItems[i].message_id)) throw new Error("item_not_found");
-    const posts = [];
-    for (let at = 0; at < count; at += 4) {
-      if (!frame.current()) return false;
-      frame.status.textContent = `投稿を確認しています（${at}/${count}件）`;
-      posts.push(...await Promise.all(batchItems.slice(at, at + 4).map(readablePost)));
-    }
     if (!frame.current()) return false;
+    if (batchItems.some(item => item.project_id !== first.project_id)) throw new Error("item_not_found");
+    const messages = batchItems.map(item => item.message_id).join(",");
+    const data = await batchStep(frame.status, `投稿${count}件の本文を読み込んでいます…`,
+      () => api("evidence", {project: first.project_id, messages}));
+    if (!frame.current()) return false;
+    if (data?.project_id !== first.project_id || !Array.isArray(data.items) || data.items.length !== count ||
+        data.items.some((row, i) => row?.project_id !== first.project_id || row.message_id !== batchItems[i].message_id ||
+          row.body_complete !== true)) throw new Error("item_not_found");
+    const posts = data.items.map(reviewPost);
+    batchTimes.roundLoad = batchNow() - started;
+    frame.status.textContent = `${count}件の本文を取得しました。`;
     const box = el("input", null, "", {type: "checkbox", required: true});
     const checked = el("label", null, "review-batch-check", box, el("span", `${count}件すべての本文を確認しました`));
-    return reviewAction({title: "新着をまとめて確認", fields: [["患者", first.patient_name], ["MCS ID", first.project_id],
+    const wait = batchTimes.roundReceipt == null ? "数秒〜数分" : batchDuration(batchTimes.roundReceipt);
+    const accepted = await reviewAction({title: "新着をまとめて確認",
+      estimate: batchEstimate(`記録の反映の目安　${wait}`, "結果を約5分間、自動で確認します。"),
+      fields: [["患者", first.patient_name], ["MCS ID", first.project_id],
       ["記録対象", `宛先の確認 ${count}件`]], description: "投稿をすべて読み、最後の確認欄にチェックを入れてください。",
       controls: [...posts, checked], accept: `${count}件の確認を記録`});
+    if (!accepted || !frame.current()) return false;
+    frame.status.textContent = `${count}件の確認を送信しています…`;
+    return true;
   };
   return recordToday({kind: "round", body, button, status: frame.status, approve, applied: `${count}件を確認済み`,
     failure: "まとめて確認できませんでした", leave: frame.close});
@@ -316,8 +348,10 @@ function stepScreen(title, count, draw, closed) {
 
 async function roundEvidence(item, frame, evidence) {
   const project = item.project_id, current = frame.current;
+  const started = batchNow();
   const message = await readEvidence(project, item.message_id);
   if (!current()) return;
+  batchTimes.post = batchNow() - started;
   const reply = Boolean(message.parent_id);
   evidence.replaceChildren(el("h3", `${reply ? "確認する返信" : "本文と根拠"} · #${message.message_id}`), post(message, true, item));
   const complete = message.body_state === "full" && message.body_complete !== false;
@@ -402,11 +436,29 @@ function roundProgress(items, queue) {
   return {advance, controls};
 }
 
+function roundBatch(queue, item, limits) {
+  // The server rechecks the actual command before preview and on submit. Never submit a second group automatically.
+  const eligible = queue.filter(row => row.project_id === item.project_id && row.item_id && row.message_id && row.kind === "mention");
+  const groups = [];
+  let group, left;
+  for (const row of eligible) {
+    const size = (limits?.entry_bytes ?? 0) + String(row.message_id).length;
+    if (!group || group.length >= (limits?.max_items ?? 100) || size > left) {
+      group = [];
+      groups.push(group);
+      left = (limits?.budget ?? Infinity) - String(item.project_id).length;
+    }
+    group.push(row);
+    left -= size;
+  }
+  const rows = groups.find(part => part.includes(item)) || [];
+  return {rows, remaining: eligible.length - rows.length};
+}
+
 async function showRoundScreen(items, labels, actionLabels) {
   const queue = items.filter(item => item.message_id);
   if (!queue.length) return;
   const progress = roundProgress(items, queue);
-  const batchableKinds = new Set(["mention"]);
   stepScreen("巡回", queue.length, async (index, frame) => {
     if (!queue.length) {progress.controls(frame); return;}
     const item = queue[index];
@@ -420,11 +472,11 @@ async function showRoundScreen(items, labels, actionLabels) {
       button.dataset.hold = "loading";
       button.dataset.evidence = "1";
     };
-    const batchItems = queue.filter(candidate => candidate.project_id === item.project_id && candidate.item_id
-      && candidate.message_id && batchableKinds.has(candidate.kind)).slice(0, 100);
+    const {rows: batchItems, remaining} = roundBatch(queue, item, hc.roundBatch);
     let batch;
-    if (batchItems.length > 1 && batchItems.includes(item)) {
-      batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
+    if (batchItems.length > 1) {
+      const rest = remaining ? `（残り${remaining}件は別に確認）` : "";
+      batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認${rest}`, "button round-batch");
       waitForEvidence(batch);
       batch.onclick = () => frame.guard(async () => {
         const result = await submitRoundBatch(batchItems, batch, frame);
@@ -449,10 +501,15 @@ async function showRoundScreen(items, labels, actionLabels) {
       });
       frame.actions.append(button);
     }
-    if (batch) frame.actions.append(batch);
+    const estimate = batch && el("p", roundEstimate(), "batch-estimate", {id: "round-estimate"});
+    if (batch) {
+      batch.setAttribute("aria-describedby", estimate.id);
+      frame.actions.append(batch, estimate);
+    }
     progress.controls(frame);
     try {
       await roundEvidence(item, frame, evidence);
+      if (estimate && frame.current() && queue[index] === item) estimate.textContent = roundEstimate();
     } catch (error) {
       if (!frame.current() || queue[index] !== item) return;
       evidence.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => frame.render()));

@@ -185,6 +185,9 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         raise ValueError("bad_query")
     project = hc.one_param(params, "project")
     message = hc.one_param(params, "message")
+    messages = hc.one_param(params, "messages")
+    if messages is not None and (route != "evidence" or message is not None or text or cursor):
+        raise ValueError("bad_arguments")
     item = hc.one_param(params, "item")
     section = hc.one_param(params, "section")
     page = int(hc.one_param(params, "page", "0"))
@@ -242,6 +245,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         if route in ROOM_ROUTES or route == "patients":
             view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed,
                                                           project=project if route in ROOM_ROUTES else None)
+        if messages is not None:
+            return local_chat_view.review_posts(view, allowed, project, messages)
         if route == "patients":
             return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
                                              filters=filters, station=station)
@@ -702,6 +707,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                                 "has_passkey": self.user.get("has_passkey", bool(self.device_policy.shared)),
                                 "idle_seconds": self.user.get("idle_seconds"),
                                 "can_register": self.user.get("can_register", False)}
+        if self.user and not reader:
+            device["round_batch"] = local_chat_rounds.batch_limits(self)
         return {**device, "csrf": self._csrf_token(), "homecare": self.server.homecare is not None and not reader,
                 "staff_admin": bool(self.user and self.user.get("admin")),
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),

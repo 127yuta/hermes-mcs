@@ -141,9 +141,36 @@ function fitReviewViewport(dialog) {
   sync();
   return watch;
 }
+// One elapsed time per operation for this page only. Never retain input, patient IDs, or responses.
+const batchTimes = {};
+const batchNow = () => globalThis.performance?.now() ?? Date.now();
+function batchDuration(ms, estimate = true) {
+  if (estimate && ms < 1000) return "1秒未満";
+  const seconds = estimate ? Math.ceil(ms / 1000) : Math.floor(ms / 1000);
+  const minutes = Math.floor(seconds / 60), rest = seconds % 60;
+  return (estimate ? "約" : "") + (minutes ? `${minutes}分` : "") + (rest || !minutes ? `${rest}秒` : "");
+}
+function batchEstimate(title, ...steps) {
+  return el("p", null, "batch-estimate", el("strong", title), ...steps.map(text => el("span", text)));
+}
+async function batchStep(status, label, task) {
+  const start = batchNow(), clock = el("span", "", "batch-clock", {role: "timer", "aria-live": "off"});
+  status.textContent = label;
+  status.append(clock);
+  const timer = globalThis.setInterval?.(() => {
+    if (!clock.isConnected) {clearInterval(timer); return;}
+    clock.textContent = `　${batchDuration(batchNow() - start, false)}経過`;
+  }, 1000);
+  try {return await task();}
+  finally {
+    if (timer != null) clearInterval(timer);
+    clock.remove();
+  }
+}
+
 // A native dialog keeps focus on the decision even when opened above another panel.
 // Return the entered reason or true only on an explicit submit. Esc always cancels.
-function reviewAction({title, fields, description = "", accept, reason = null, controls = [], collect = null}) {
+function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null}) {
   const dialog = el("dialog", null, "action-review"), form = el("form");
   const heading = el("h2", title), cancel = el("button", "戻る", "button"), send = el("button", accept, "button button-primary");
   heading.id = "action-review-title";
@@ -162,6 +189,7 @@ function reviewAction({title, fields, description = "", accept, reason = null, c
   const details = el("div", null, "review-details", {role: "region", "aria-label": "確認内容"}, header);
   const evidence = el("div", null, "review-content");
   details.append(evidence);
+  if (estimate) evidence.append(estimate);
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
   evidence.append(...controls);

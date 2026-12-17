@@ -8,13 +8,14 @@ from urllib.parse import parse_qs
 
 import mcs_requests
 import round_batch_guard
-from mcs_util import payload_hash, positive, valid_hash
+from mcs_util import canonical, payload_hash, positive, valid_hash
 
 # How far back the post-receipt overlay reads; snapshots are republished well within this.
 MARKS_LOOKBACK_S = 24 * 3600
 FIELDS = frozenset({"project_id", "message_id", "state"})
 WITHDRAW_FIELDS = frozenset({"project_id", "message_id", "confirmation_command_id"})
 BATCH_FIELDS = frozenset({"project_id", "item_ids"})
+MAX_BATCH_ITEMS = 100
 STATES = frozenset({"confirmed", "assigned", "deferred_to_summary", "external_done"})
 REASONS = {
     "confirmed": "巡回画面で「確認した」を選択",
@@ -86,11 +87,32 @@ def _batch_input_error(server, body):
     if server.allowed is not None and body["project_id"] not in server.allowed:
         return "project_not_allowed"
     ids = body.get("item_ids")
-    if not isinstance(ids, list) or not ids or len(ids) > 100 or len(set(ids)) != len(ids):
+    if not isinstance(ids, list) or not ids or len(ids) > MAX_BATCH_ITEMS:
         return "bad_item_ids"
-    if any(not isinstance(item_id, str) or not item_id for item_id in ids):
+    if any(not isinstance(item_id, str) or not item_id for item_id in ids) or len(set(ids)) != len(ids):
         return "bad_item_ids"
     return None
+
+
+def _batch_entry(message_id, source_hash, command_id):
+    return {"message_id": message_id, "source_hash": source_hash, "entry_command_id": command_id}
+
+
+def _batch_command(handler, project_id, entries, command_id):
+    return {"version": 1, "cmd": "ops.round_confirmation_batch", "command_id": command_id,
+            "actor": _actor(handler), "human_confirmed": True, "project_id": project_id,
+            "entries": entries, "reason": "巡回画面で患者の新着をまとめて確認"}
+
+
+def batch_limits(handler):
+    """Byte budget for this staff member. Only the decimal project and message IDs vary in size."""
+    placeholder = str(uuid.UUID(int=0))
+    header = canonical(_batch_command(handler, 0, [], placeholder))
+    entry = canonical(_batch_entry(0, "0" * 64, placeholder))
+    # Exclude the project placeholder and allow for the missing comma before the first entry.
+    # For each entry the one-byte message placeholder instead accounts for its comma.
+    return {"max_items": MAX_BATCH_ITEMS, "budget": mcs_requests.MAX_COMMAND_BYTES - len(header) + 2,
+            "entry_bytes": len(entry)}
 
 
 def _batch_payload(handler, view, body):
@@ -112,11 +134,11 @@ def _batch_payload(handler, view, body):
         if forbidden:
             raise ValueError(forbidden)
         source = _source(view, row["project_id"], row["message_id"])
-        entries.append({"message_id": row["message_id"], "source_hash": source["content_hash"],
-                        "entry_command_id": str(uuid.uuid4())})
-    return {"version": 1, "cmd": "ops.round_confirmation_batch", "command_id": str(uuid.uuid4()),
-            "actor": _actor(handler), "human_confirmed": True, "project_id": body["project_id"],
-            "entries": entries, "reason": "巡回画面で患者の新着をまとめて確認"}
+        entries.append(_batch_entry(row["message_id"], source["content_hash"], str(uuid.uuid4())))
+    payload = _batch_command(handler, body["project_id"], entries, str(uuid.uuid4()))
+    if len(canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES:
+        raise ValueError("command_too_large")
+    return payload
 
 
 def preview(handler, body):
@@ -163,6 +185,8 @@ def _confirmation_error(handler, body):
         return "invalid_command"
     if payload.get("actor") != _actor(handler):
         return "actor_mismatch"
+    if len(canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES:
+        return "command_too_large"
     error = mcs_requests.validate(payload)
     if error:
         return error

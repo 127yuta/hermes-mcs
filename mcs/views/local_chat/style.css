@@ -197,6 +197,10 @@ button.chip:hover { filter: brightness(.96); }
 .review-details { overflow-y: auto; scrollbar-width: thin; display: grid; grid-auto-rows: max-content; gap: 14px; padding: 0 4px 4px; margin-inline: -4px; }
 /* Use the space the values actually have. It reflows when text size changes in an open modal. */
 .review-content { container: review / inline-size; display: grid; gap: inherit; min-width: 0; }
+.batch-estimate { margin: 0; font-size: var(--fs-sm); line-height: 1.55; color: var(--ink-2); font-variant-numeric: tabular-nums; text-wrap: pretty; }
+.batch-estimate:not([hidden]) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
+.batch-estimate strong { color: var(--ink); }
+.batch-clock { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .action-review :is(input, textarea, select, button, [tabindex]) { scroll-margin: 5px; }
 @media (max-height: 680px) {
   .action-review form { gap: 10px; padding-block: 12px; }

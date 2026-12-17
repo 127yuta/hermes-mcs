@@ -426,6 +426,28 @@ def patient_names(view, allowed):
     return patient_channels.rooms(view.db, allowed)
 
 
+def review_posts(view, allowed, project, messages):
+    """Original text for a single-room round. A sibling room cannot supply a missing post."""
+    require_project(project, allowed)
+    parts = messages.split(",")
+    if not 1 <= len(parts) <= 100 or any(not value.isascii() or not value.isdigit() or len(value) > 19
+                                        or value.startswith("0") for value in parts):
+        raise ValueError("bad_arguments")
+    ids = [int(value) for value in parts]
+    if len(set(ids)) != len(ids) or any(mid >= 2**63 for mid in ids):
+        raise ValueError("bad_arguments")
+    marks = ",".join("?" for _ in ids)
+    rows = view.db.execute(
+        "SELECT project_id,message_id,posted_at_ts,sender_name,body_text,body_state FROM messages "
+        f"WHERE project_id=? AND message_id IN ({marks}) AND body_state='full'", (project, *ids))
+    found = {row["message_id"]: dict(row) for row in rows}
+    if len(found) != len(ids):
+        raise ValueError("item_not_found")
+    return {"snapshot": view.meta, "project_id": project,
+            "items": [{**found[mid], "body_complete": True, "body_text": _post_text(view.db, found[mid])}
+                      for mid in ids]}
+
+
 def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None):
     require_project(project, allowed)
     if kind == "context":
@@ -609,6 +631,12 @@ def _summary_zones(zones, body):
             for zone in zones]
 
 
+def _post_text(db, row):
+    """Keep the exact chat text, including missing and empty states. Attachments require a separate read."""
+    body = None if row.get("body_state") == "deleted" else row.get("body_text")
+    return original_post_text(db, row["message_id"], row, include_attachments=False) if body else body
+
+
 def _message(view, row, reads):
     keys = ("message_id", "project_id", "parent_id", "sender_name", "posted_at",
             "posted_at_ts", "body_state", "body_complete", "reply_count", "stored_replies",
@@ -619,9 +647,7 @@ def _message(view, row, reads):
     result["patient_context"] = [_context_item(item, item["category"])
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
-    # Preserve the raw missing/empty states and the offsets of quoted words. Do not request OCR text here.
-    body = None if deleted else row.get("body_text")
-    result["body_text"] = original_post_text(db, mid, row, include_attachments=False) if body else body
+    result["body_text"] = _post_text(db, row)
     summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False, clarity=True)
     result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")

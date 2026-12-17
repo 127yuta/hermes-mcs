@@ -170,6 +170,7 @@ const requestErrors = {
   access_log_unavailable: "操作を記録できないため送信できません。",
   batch_forbidden_kind: "個別に確認が必要な投稿が含まれています。1件ずつ投稿を開いてください。",
   item_not_batchable: "一括で確認できない項目があります。今日の一覧を更新してください。",
+  command_too_large: "一度に記録できる量を超えました。画面を更新して、少ない件数に分けて確認してください。",
   item_not_found: "対象の項目が変わった可能性があります。今日の一覧を更新してください。",
   message_not_found: "対象の投稿を読み取れません。投稿を開き直してください。",
   signal_changed: "対象のシグナルが更新されました。内容を確認し直してください。",
@@ -566,7 +567,7 @@ function showRequestReceipt(request, receipt, result, accepted) {
   offerReceiptCheck(request, receipt, accepted);
 }
 
-// Waits for an accepted command's receipt, for five minutes (processing can take that long; see changes/v133-local-request-ops.json).
+// Waits for an accepted command's receipt, for five minutes (see changes/archive/1.3.3/v133-local-request-ops.json).
 // Resolves to {outcome: "applied" | "rejected" | "unknown", error, last}: `last` is the newest outcome the server reported.
 function awaitOpsReceipt(receipt, read = readOpsReceipt) {
   return new Promise(resolve => pollUntil(async attempt => {

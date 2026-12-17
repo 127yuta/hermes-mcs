@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "新着の一括確認を高速化し、対応付けと巡回で所要時間の目安を表示",
+  "summary": "巡回で新着をまとめて確認するときは、同じ部屋の投稿本文を一度の通信で取得します。確認前に対象件数と待ち時間の目安が分かります。MCSの一括対応付けでも、照合・保存と一覧の更新にかかる時間を表示します。",
+  "upgrade": "追加の設定は不要です。処理時間の計測値はページを再読み込みすると消えます。",
+  "details": [
+    "新着の確認記録を送れる大きさに合わせて、対象を最大100件ずつに分けます。残りの投稿は別に確認してください。記録の送信上限と人による確認の条件は変わりません。",
+    "別の部屋の投稿が混ざった場合や全文を取得できない場合は、一括確認を止めます。緊急・依頼・シグナルはこれまでどおり個別に確認します。",
+    "処理中は進行状況と経過時間を表示します。巡回で確認を記録したときは処理結果を照会し、反映を確認できてから確認済みと表示します。"
+  ],
+  "refs": ["mcs/views/local_chat/today.js","mcs/views/local_chat/homecare.js","mcs/views/local_chat/ui_kit.js","mcs/views/local_chat_view.py","mcs/ops/mcs_local_chat.py","mcs/ops/local_chat/local_chat_rounds.py","tests/views/test_round_batch_preparation.py","tests/views/local_chat_dom_checks.js","docs/guides/LOCAL_CHAT.md"]
+}
