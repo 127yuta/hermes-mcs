@@ -1,5 +1,6 @@
 """患者の病名・既往歴とアレルギー・副作用歴の台帳操作を監査つきで提供する。"""
 import time
+import uuid
 
 import homecare_store
 import homecare_records as records
@@ -103,6 +104,14 @@ def edit_patient_tx(db, patient_id, entries, *, actor):
     _save_entries_tx(db, patient_id, entries, actor=actor, initial=False)
 
 
+def _batch_error(exc, index, initial):
+    # The patient, contact and condition editors all have a field named 'name'.
+    prefix = "initial_condition_" if initial else "condition_"
+    error = records.InvalidFields([prefix + key for key in exc.fields])
+    error.batch_index = index
+    return error
+
+
 def _save_entries_tx(db, patient_id, entries, *, actor, initial):
     if not db.in_transaction:
         raise RuntimeError("condition batch outside transaction")
@@ -110,7 +119,8 @@ def _save_entries_tx(db, patient_id, entries, *, actor, initial):
     if len(entries) > 30:
         raise records.InvalidFields([field])
     previous = None if initial else primary(db, patient_id)
-    selected, unmark = None, False
+    planned = []
+    selected_index, unmark = None, False
     seen = set()
     for index, entry in enumerate(entries, start=1):
         if not isinstance(entry, dict):
@@ -131,22 +141,36 @@ def _save_entries_tx(db, patient_id, entries, *, actor, initial):
                     raise homecare_store.Conflict("version_conflict")
             was_primary = bool(before and before["primary_flag"])
             choose = values.pop("primary", was_primary)
-            if type(choose) is not bool or choose and (selected or values.get("ended_on")):
+            if type(choose) is not bool or choose and (selected_index or values.get("ended_on")):
                 raise records.InvalidFields(["primary"])
+            if choose:
+                selected_index = index
+            elif was_primary:
+                unmark = True
+            planned.append((before, values))
+        except records.InvalidFields as exc:
+            raise _batch_error(exc, index, initial) from exc
+    if not planned:
+        return
+    records.require_actor(db, actor)
+    # SQLite checks UNIQUE(patient_id, name) per row. Free the names being
+    # exchanged inside this transaction, retaining the real originals for audit.
+    if len(planned) > 1:
+        for before, values in planned:
+            if before and "name" in values and values["name"] != before["name"]:
+                db.execute("UPDATE patient_conditions SET name=? WHERE condition_id=? AND version=?",
+                           (uuid.uuid4().hex, before["condition_id"], before["version"]))
+    selected = None
+    for index, (before, values) in enumerate(planned, start=1):
+        try:
             if before is None:
                 saved = create_condition_tx(db, patient_id, values, actor=actor)
             else:
-                saved = update_condition_tx(db, condition_id, values, expected_version=version, actor=actor) if values else before
-                if was_primary and not choose:
-                    unmark = True
-            if choose:
+                saved = _update_checked(db, before, values, actor) if values else before
+            if index == selected_index:
                 selected = saved
         except records.InvalidFields as exc:
-            # The patient, contact and condition editors all have a field named 'name'.
-            prefix = "initial_condition_" if initial else "condition_"
-            error = records.InvalidFields([prefix + key for key in exc.fields])
-            error.batch_index = index
-            raise error from exc
+            raise _batch_error(exc, index, initial) from exc
     if selected and previous and selected["condition_id"] == previous["condition_id"]:
         return
     if selected and previous and not unmark:
@@ -174,6 +198,11 @@ def update_condition_tx(db, condition_id, values, *, expected_version, actor):
     before = _require_condition(db, condition_id)
     if before["version"] != expected_version:
         raise homecare_store.Conflict("version_conflict")
+    return _update_checked(db, before, values, actor)
+
+
+def _update_checked(db, before, values, actor):
+    condition_id, expected_version = before["condition_id"], before["version"]
     merged = {field: before[field] for field in CONDITION_FIELDS} | values
     row = _clean_condition(merged)
     clash = db.execute("SELECT condition_id FROM patient_conditions WHERE patient_id=? AND name=? AND condition_id<>?",

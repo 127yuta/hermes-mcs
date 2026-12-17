@@ -665,8 +665,8 @@ function patientHeading(patient, tab, projectId = null) {
     return;
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
-  if (tab !== "sheet" && typeof patientComposeAction === "function" && notifEnabled()) {
-    chips.push(patientComposeAction(false, patient), patientComposeAction(true, patient));
+  if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
+    for (const task of [false, true]) chips.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
   }
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
   if (tab === "sheet" && hc.enabled && !hc.readOnly) {
@@ -2313,6 +2313,7 @@ async function initHomecare() {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
         if (typeof startNotificationCenter === "function") startNotificationCenter();
+        for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadPatient) return reloadPatient();
         if (hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});

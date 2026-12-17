@@ -50,7 +50,8 @@ def test_invalid_initial_condition_rolls_back_patient_contacts_and_audit(db):
     before = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
     current = {"name": "合成疾患甲", "source": "other", "primary": True}
     other = {"name": "合成疾患乙", "source": "patient_family"}
-    for items in (None, {}, [True], [other] * 31, [current, current],
+    too_many = [other | {"name": f"合成疾患{i}"} for i in range(31)]
+    for items in (None, {}, [True], too_many, [current, current],
                   [current, {"name": "情報源なし"}], [current, other | {"primary": True}],
                   [current | {"ended_on": "2026-11-01"}], [current | {"primary": 1}]):
         with pytest.raises(records.InvalidFields) as error:
@@ -61,6 +62,29 @@ def test_invalid_initial_condition_rolls_back_patient_contacts_and_audit(db):
     assert db.execute("SELECT count(*) FROM patient_keypersons").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM patient_conditions").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == before
+
+
+def test_sheet_renames_conditions_atomically_without_changing_identity(db):
+    actor = _actor(db)
+    pid = _patient(db, actor)
+    for name in ("合成甲", "合成乙"):
+        conditions.create_condition(db, pid, {"name": name, "source": "other"}, actor=actor)
+    a, b = sorted(conditions.for_patient(db, pid), key=lambda row: row["condition_id"])
+    changes = [{"condition_id": a["condition_id"], "name": b["name"], "expected_version": 1},
+               {"condition_id": b["condition_id"], "name": a["name"], "expected_version": 1}]
+    with homecare_store.transaction(db):
+        conditions.edit_patient_tx(db, pid, changes, actor=actor)
+    rows = sorted(conditions.for_patient(db, pid), key=lambda row: row["condition_id"])
+    assert [(row["name"], row["version"]) for row in rows] == [(b["name"], 2), (a["name"], 2)]
+    audit = db.execute("SELECT json_extract(before_json,'$.name'),json_extract(after_json,'$.name') "
+                       "FROM audit_events WHERE kind='condition.update' ORDER BY entity_id")
+    assert [tuple(row) for row in audit] == [(a["name"], b["name"]), (b["name"], a["name"])]
+    with pytest.raises(records.InvalidFields) as error, homecare_store.transaction(db):
+        conditions.edit_patient_tx(db, pid, [item | {"name": "合成丙", "expected_version": 2}
+                                             for item in changes], actor=actor)
+    assert error.value.batch_index == 2 and error.value.fields == ["condition_name"]
+    assert sorted(conditions.for_patient(db, pid), key=lambda row: row["condition_id"]) == rows
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='condition.update'").fetchone()[0] == 2
 
 
 def test_conditions_are_registered_edited_primary_and_ended(db):

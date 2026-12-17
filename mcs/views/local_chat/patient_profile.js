@@ -230,9 +230,18 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
   }
   const form = recordForm("patient", PATIENT_FORM, patient, async saved => {
     if (!current()) return;
+    // Condition IDs and versions may have changed. Never reopen the pre-save
+    // form if the directory or sheet cannot be read after a successful write.
+    hcMain(el("p", "保存しました。患者シートを読み込んでいます。", "state-note", {role: "status"}));
     hc.patient = scopeAllowsPatient(saved.patient_id) ? saved.patient_id : null;
     writeScreenHash();
-    await loadHcPatients();
+    try {
+      await loadHcPatients();
+    } catch {
+      if (current()) hcMain(readProblem("保存しました。患者一覧を読み込めませんでした。", null,
+        () => openPatientTab(saved.patient_id, "sheet")));
+      return;
+    }
     if (!current()) return;
     if (hc.patient == null || !scopeAllowsPatient(saved.patient_id)) {
       shell.heading("保存しました", "患者台帳");
