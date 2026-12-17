@@ -36,3 +36,16 @@ def test_model_pin_does_not_change_candidate_identity():
     base = candidate.candidate_fingerprint({})
     for pin in sorted(provider_settings.JEV_RETIRED_PINS) + [jev.JEV_MODEL]:
         assert candidate.candidate_fingerprint({"semantic": {"model": pin}}) == base
+
+
+def test_previous_default_stays_a_choosable_pin():
+    """jev-1.14.0 was a default only after models became choosable, so no code wrote it as a pin:
+    a stored one is an explicit choice, kept as written and offered again as a way back."""
+    import jev_model_setup
+    previous = "jev-1.14.0"
+    assert previous != jev.JEV_MODEL and previous not in provider_settings.JEV_RETIRED_PINS
+    assert jev.resolve_model(previous) == previous
+    assert jev_model_setup._target(previous) == previous
+    out, errors = semantic_config({"semantic": {"model": previous}})
+    assert errors == [] and out["model"] == previous
+    assert candidate.candidate_fingerprint({"semantic": {"model": previous}}) != candidate.candidate_fingerprint({})

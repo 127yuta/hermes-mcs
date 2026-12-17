@@ -88,7 +88,7 @@ schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)で�
 
 ### Jevのモデル
 
-既定の外部Jevモデルは`semantic_jev.JEV_MODEL`（現在`jev-1.14.0`）で、応答モデル不一致を拒否します。使うモデルは`semantic_jev.resolve_model`が`semantic.model`から1か所で決め、要求・`policy_fingerprint`・`candidate_fingerprint`・成果物と利用記録が同じ値を使います。`semantic.judge=local`の識別値は外部Jevの成果物と混ぜません。
+既定の外部Jevモデルは`semantic_jev.JEV_MODEL`（現在`jev-1.16.0`）で、応答モデル不一致を拒否します。使うモデルは`semantic_jev.resolve_model`が`semantic.model`から1か所で決め、要求・`policy_fingerprint`・`candidate_fingerprint`・成果物と利用記録が同じ値を使います。`semantic.judge=local`の識別値は外部Jevの成果物と混ぜません。
 `semantic.model`がない・既定と同じ・以前の版の固定ID（`JEV_RETIRED_PINS`）なら既定を、別の固定版ID（`jev-X.Y.Z`）ならその版を使い、別名や形式の違うIDは設定誤りとして意味解析を止めます。モデルは自動で切り替えません（AT-064）。`mcs_setup.py check`は外部Jevの設定で1日1回までモデル一覧を取得し（日次上限に数えます）、新しい固定版を「情報」に出すだけです。切替は`mcs_setup.py jev-model --to <版> --confirm-human --reason`だけで、合成データの検出確認に合格したときに承認記録`ops.jev_model_set`を先にcommitしてから設定を保存します。`fact_source=canonical`の間は切り替えません。切り替えると`policy_fingerprint`が変わり、完了済みの意味解析が新しいモデルで再投入されます。
 
 429/5xx/transportのretryはjobの残予算内、401/403はretryしません。

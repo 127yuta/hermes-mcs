@@ -332,7 +332,7 @@ def command(args) -> int:
 
 def add_parser(sub) -> None:
     p = sub.add_parser("jev-model", help="Jevのモデルを表示し、合成データの確認に合格したときだけ人の確認で切り替えます")
-    p.add_argument("--to", help="切り替え先の固定版ID（例: jev-1.15.0）。default でコードの既定へ戻します")
+    p.add_argument("--to", help="切り替え先の固定版ID（例: jev-X.Y.Z）。default でコードの既定へ戻します")
     p.add_argument("--confirm-human", action="store_true")
     p.add_argument("--reason")
     p.add_argument("--actor", default="local-human")

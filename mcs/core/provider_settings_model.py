@@ -55,6 +55,8 @@ def _budget(value):
 # Jev model ids an earlier release fixed. Before a model could be chosen, a
 # stored Jev ``model`` could only equal the fixed id, so one of these names the
 # code default ``jev_model``, never itself; it is not offered as a choice.
+# A later default (jev-1.14.0 on) never joins: the switch stores no default, so a
+# stored id of it is an explicit choice and stays one.
 JEV_RETIRED_PINS = frozenset({"jev-1.13.0"})
 
 # A chosen Jev model is one fixed version id; an alias such as "latest" never is (AT-064).

@@ -14,7 +14,7 @@ import semantic_bench
 import semantic_jev as jev
 from semantic_policy import policy_fingerprint, semantic_config
 
-NEXT = "jev-1.15.0"
+NEXT = "jev-1.17.0"
 
 
 def test_fixed_version_is_the_effective_model_everywhere():
@@ -26,7 +26,7 @@ def test_fixed_version_is_the_effective_model_everywhere():
         assert jev.resolve_model(retired) == jev.JEV_MODEL
         with pytest.raises(ValueError, match="model_not_allowed"):
             jev.JevClient(api_key="synthetic", model=retired)
-    for alias in ("jev-latest", "jev-1.15", "jev-1.15.0-beta"):
+    for alias in ("jev-latest", "jev-1.17", "jev-1.17.0-beta"):
         assert jev.resolve_model(alias) is None
         assert "config: semantic_model_invalid" in semantic_config({"semantic": {"model": alias}})[1]
 
