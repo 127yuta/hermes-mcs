@@ -312,8 +312,8 @@ def test_setup_tls_probe_requires_the_actual_bound_listeners_and_never_supplies_
     stream = object()
     context = SimpleNamespace(wrap_socket=lambda raw, server_side: nullcontext(stream) if server_side else None)
     monkeypatch.setattr(tls, "certificate", lambda *a: context)
-    monkeypatch.setattr(tls, "dedicated", lambda cli: True)
-    monkeypatch.setattr(client, "device", lambda *a: LOCAL)
+    monkeypatch.setattr(tls, "dedicated", lambda cli, **kwargs: True)
+    monkeypatch.setattr(client, "device", lambda *a, **kwargs: LOCAL)
     gateway = tls.Gateway("stub", server, LOCAL, lambda *args: sent.append(args))
     raw = SimpleNamespace(settimeout=lambda t: None)
 
@@ -374,3 +374,110 @@ def test_macos_listener_state_before_and_after_listen(monkeypatch, family, ip):
         assert not server.listening(ip)
         server.gateway.local = replace(LOCAL, interface=index)
     assert not server.listening(ip)
+
+
+def test_device_tells_an_unanswered_service_from_another_device(monkeypatch):
+    node = {"DNSName": HOST + ".", "UserID": 17, "ID": "node-a", "TailscaleIPs": [V4, V6]}
+    status = {"BackendState": "Running", "Self": node, "User": {"17": {"ID": 17, "LoginName": LOGIN}},
+              "TailscaleIPs": [V4, V6], "CertDomains": [HOST], "MagicDNSSuffix": "example-tailnet.ts.net"}
+    for silent in (None, SimpleNamespace(returncode=1, stdout=""), SimpleNamespace(returncode=0, stdout="{")):
+        monkeypatch.setattr(client, "run", lambda *a, **kw: silent)
+        assert client.device("stub", HOST) is None                        # setup keeps its single answer
+        assert client.device("stub", HOST, unanswered="unanswered") == "unanswered"
+    monkeypatch.setattr(client.sys, "platform", "darwin")
+    monkeypatch.setattr(client, "run", lambda cli, *argv, **kw: None if cli == "/sbin/ifconfig" else _answer(status))
+    assert client.device("stub", HOST, unanswered="unanswered") == "unanswered"
+    # An answer that names another state is a change, never "unanswered".
+    monkeypatch.setattr(client, "run", lambda *a, **kw: _answer({**status, "BackendState": "Stopped"}))
+    assert client.device("stub", HOST, unanswered="unanswered") is None
+    monkeypatch.setattr(client, "run", lambda *a, **kw: _answer({"Web": {}}))
+    assert tls.dedicated("stub", unanswered="unanswered") is False
+    monkeypatch.setattr(client, "run", lambda *a, **kw: None)
+    assert tls.dedicated("stub") is False and tls.dedicated("stub", unanswered="unanswered") == "unanswered"
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    server = SimpleNamespace(https_identity=LOCAL.identity, tailnet_host=HOST, read_only=True, viewer_login=LOGIN)
+    monkeypatch.setattr(tls, "certificate", lambda *a: "synthetic-context")
+    monkeypatch.setattr(tls, "dedicated", lambda cli, **kwargs: True)
+    gateway = tls.Gateway("stub", server, LOCAL, None)
+    clock = [1000.0]
+    monkeypatch.setattr(tls, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    answers = {"device": LOCAL, "serve": True}
+    checks = []
+
+    def device(cli, host, *, unanswered=None):
+        checks.append(clock[0])
+        return unanswered if answers["device"] == "silent" else answers["device"]
+
+    def dedicated(cli, *, unanswered=False):
+        return unanswered if answers["serve"] == "silent" else answers["serve"]
+    monkeypatch.setattr(client, "device", device)
+    monkeypatch.setattr(tls, "dedicated", dedicated)
+    return SimpleNamespace(gateway=gateway, clock=clock, answers=answers, checks=checks)
+
+
+@pytest.mark.parametrize("silent", ["device", "serve"])
+def test_an_unanswered_check_refuses_the_connection_but_keeps_serving(gateway, silent):
+    g, clock = gateway.gateway, gateway.clock
+    assert g.current()
+    gateway.answers[silent] = "silent"
+    clock[0] += 3
+    assert not g.current() and not g.stopped.is_set()
+    # The burst after it is refused without asking again, never served on the last answer.
+    assert not g.current() and len(gateway.checks) == 2
+    gateway.answers[silent] = {"device": LOCAL, "serve": True}[silent]
+    clock[0] += 3
+    assert g.current() and g.stop_reason is None
+    # Unanswered checks close the listeners only when they continue over the span.
+    gateway.answers[silent] = "silent"
+    for _ in range(tls.UNANSWERED_CHECKS + 2):
+        clock[0] += 3
+        assert not g.current()
+    assert not g.stopped.is_set()
+    clock[0] += tls.UNANSWERED_SPAN_S
+    assert not g.current()
+    assert g.stopped.is_set() and g.stop_reason == tls.STOP_UNANSWERED
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"device": replace(LOCAL, node_id="another")}, tls.STOP_DEVICE_CHANGED),
+    ({"device": None}, tls.STOP_DEVICE_CHANGED),
+    ({"serve": False}, tls.STOP_SERVE_CONFIGURED)])
+def test_a_changed_device_or_serve_configuration_stops_at_once(gateway, change, reason):
+    g = gateway.gateway
+    assert g.current()
+    gateway.answers.update(change)
+    gateway.clock[0] += 3
+    assert not g.current()
+    assert g.stopped.is_set() and g.stop_reason == reason
+    gateway.answers.update(device=LOCAL, serve=True)
+    gateway.clock[0] += 3
+    assert not g.current()                                               # a stop is final for this launch
+
+
+def test_maintenance_keeps_serving_through_an_unanswered_check(gateway, monkeypatch):
+    g = gateway.gateway
+    ticks = []
+
+    def wait(timeout=None):
+        ticks.append(timeout)
+        gateway.clock[0] += timeout
+        return g.stopped.is_set() or len(ticks) > 2
+    monkeypatch.setattr(g.stopped, "wait", wait)
+    gateway.answers["device"] = "silent"
+    g.maintain()
+    assert len(ticks) == 3 and len(gateway.checks) == 2 and g.stop_reason is None
+    ticks.clear()
+    gateway.answers["device"] = replace(LOCAL, node_id="another")
+    g.maintain()
+    assert len(ticks) == 1 and g.stop_reason == tls.STOP_DEVICE_CHANGED
+
+
+def test_the_exit_record_is_one_json_line_with_a_fixed_code(capsys):
+    chat.exit_record(tls.STOP_UNANSWERED)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert [json.loads(line) for line in captured.err.splitlines()] == [
+        {"event": "local_chat_exit", "reason": "tailnet_unanswered"}]
