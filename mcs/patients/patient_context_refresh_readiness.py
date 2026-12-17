@@ -566,12 +566,14 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     # returned explicitly as history, never substituted for the latest one.
     historical = {}
     scans = patient_context_refresh_sources._scans_from_read(db, pid, current["sources"], current["route"], cfg or {}, proof)
+    earlier = patient_context_refresh_sources._prior_scans(db, pid, current["sources"], current["route"], scans, cfg=cfg or {})
     for key, source in sources.items():
-        if not scans.get(key, {}).get("complete"):
+        scan, route = earlier.get(key, (scans.get(key, {}), current["route"]))
+        if not scan.get("complete"):
             continue
         if "body_text" not in source:
             source["body_text"] = patient_context_refresh_sources._hydrate_source_body(db, pid, source)
-        for fact in patient_context_refresh_sources._scan_facts(db, pid, source, current["route"], scans.get(key, {})):
+        for fact in patient_context_refresh_sources._scan_facts(db, pid, source, route, scan):
             if type(fact.get("found_at")) in (int, float) and fact["found_at"] <= as_of:
                 (historical if source.get("historical") else by_id).setdefault(fact["id"], fact)
     projection = context_state.project(dependency_loss.bind_facts(db, by_id.values()),

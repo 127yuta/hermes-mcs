@@ -1,6 +1,9 @@
 """Synthetic: a raised scan generation keeps the published overview until the new one is published."""
+import json
+
 import pytest
 
+import patient_context_refresh as context_refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 from test_patient_context_refresh import CFG, finish, runtime as runtime, seed, step
@@ -89,3 +92,38 @@ def test_rescan_replaces_the_earlier_overview_without_a_blank_view(runtime, monk
     assert meta['published'] is True and meta['contract'] == state._contract()
     # Only the published current overview is left: the kept earlier one was replaced.
     assert len(state._overview_rows(led.db, 1)) == 1
+
+
+def test_failed_rescan_keeps_the_earlier_generation_facts(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led, body='生活環境: 合成の住居は階段のみ。')
+    seed(led, 2, body='生活環境: 合成の家族が週末に訪問。')
+    finish(runtime)
+    before = readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert {fact['message_id'] for fact in before['facts']} == {1, 2}
+    _raise_scan_generation(monkeypatch)
+    answered = context_refresh.local_llm.admitted_chat
+    failed = []
+
+    def fail_the_second_source(owner, text, **kwargs):
+        # Every scan of the second source returns a malformed answer: that rescan fails.
+        if '家族が週末' in text and 'reports' not in json.loads(text):
+            failed.append(1)
+            return {'status': 200, 'finish_reason': 'stop', 'text': 'not json'}
+        return answered(owner, text, **kwargs)
+
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_the_second_source)
+    for _ in range(60):
+        step(runtime)
+        assert readiness.context_view_input(led.db, 1, cfg=CFG) is not None
+        meta = _shown_meta(led)
+        if meta.get('published') is True and meta['contract'] == state._contract():
+            break
+        clock.wall += 3600
+    else:
+        pytest.fail('the current generation was never published')
+    assert failed
+    shown = readiness.context_view_input(led.db, 1, cfg=CFG)
+    # The failed source keeps its earlier-generation facts and is reported as unreflected.
+    assert {fact['message_id'] for fact in shown['facts']} == {1, 2}
+    assert shown['coverage']['unreflected'] >= 1
