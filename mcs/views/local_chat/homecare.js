@@ -775,11 +775,12 @@ function openNewHcPatient() {
 function defaultPatientTab() {
   return modulePatientTabs().find(([key]) => key === hc.mode)?.[0] || "sheet";
 }
-function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section));
+function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onShown = null) {
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown));
   const current = hcScreen();
   if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
+    stopPatientReads();
     hc.patient = null; closeDetail(); markPatient(null);
     shell.heading("患者を確認できません");
     const open = el("button", "患者の一覧を開く", "button hc-phone-only");
@@ -787,21 +788,29 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
     hcMain(el("p", "指定された患者は選んだ範囲に見つかりません。患者の範囲を確かめるか、一覧から選び直してください。", "state-note"), open);
     return;
   }
+  if (patientId == null) stopPatientReads();
+  else startPatientReads({defer: patientId !== hc.patient});
   hc.patient = patientId; hc.patientSection = null; hc.infoProject = null; closeDetail(); markPatient(patientId);
   scroller().scrollTop = 0;
   if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
   if (tab === "profile" && (hc.readOnly || !hc.enabled)) tab = "sheet";
-  // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
+  // Keep navigation usable on the same chart. Drop the old content and all
+  // actions tied to a particular response, even when the tab strip survives.
   const listed = ledgerPatients().find(row => row.patient_id === patientId);
-  const name = listed?.name || "患者";
-  shell.heading(name, "患者情報", [], [], `患者ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
+  const strip = $("heading-actions").firstElementChild;
+  const keep = strip?.selectPatientTab?.(patientId, tab);
+  const name = keep ? $("patient-name").textContent : listed?.name || "患者";
+  shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
+  hcMain(el("p", "読込中…", "empty", {role: "status"}));
   return drawPatient(patientId, tab, current, section, listed).catch(() => {
     if (!current()) return;
-    if (!hc.patientIdentity) shell.heading(name, "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
+    if (!hc.patientIdentity) shell.heading(listed?.name || "患者", "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
       () => current() && openPatientTab(patientId, tab, section)));
+  }).then(() => {
+    if (current() && hc.patient === patientId) onShown?.(tab);
   });
 }
 function modulePatientTabs() {
@@ -813,11 +822,14 @@ function modulePatientTabs() {
     .map(tab => [tab.key, tab.label, tab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 }
-async function openPatientTab(patientId, tab, section = "") {
-  await showHcPatient(patientId, tab, section);
-  if (hc.patient !== patientId || document.activeElement !== document.body) return;
+function openPatientTab(patientId, tab, section = "") {
+  return showHcPatient(patientId, tab, section, focusPatientTab);
+}
+function focusPatientTab(tab) {
+  const active = $("heading-actions").querySelector(".tab[aria-selected=true]");
+  if (document.activeElement !== document.body && document.activeElement !== active) return;
   const retry = hc.page?.querySelector(":scope > .read-problem > button");
-  const target = retry || (tab === "profile" ? hc.page?.querySelector(".tab[aria-selected=true]") : $("heading-actions").querySelector(".tab[aria-selected=true]"));
+  const target = retry || (tab === "profile" ? hc.page?.querySelector(".tab[aria-selected=true]") : active);
   if (!target) return;
   // On a short screen the tabs can scroll away when the latest post opens.
   const last = tab === "timeline" && $("timeline").lastElementChild;
@@ -829,15 +841,36 @@ async function openPatientTab(patientId, tab, section = "") {
 }
 function patientTabs(patientId, tab, projectId = null) {
   const modules = modulePatientTabs().map(([key, label]) => [key, label]);
-  const strip = tabs([
+  const items = [
     ...modules.filter(([key]) => key === hc.mode),
     ["sheet", "患者情報"],
     ...(projectId || tab === "timeline" ? [["timeline", "MCS投稿"]] : []),
     ["visits", "訪問・業務"], ["edit", "登録内容"],
     ...modules.filter(([key]) => key !== hc.mode),
-  ], tab, key => {
+  ];
+  const existing = $("heading-actions").firstElementChild;
+  if (existing?.selectPatientTab?.(patientId, tab, items)) return existing;
+  const strip = tabs(items, tab, key => {
     if (key !== tab) return openPatientTab(patientId, key);
   }, {label: "患者情報の切り替え"});
+  const {mode, scopeResolved, user, actor} = hc, generation = state.generation;
+  strip.selectPatientTab = (id, next, choices) => {
+    if (id !== patientId || mode !== hc.mode || scopeResolved !== hc.scopeResolved || user !== hc.user ||
+        actor !== hc.actor || generation !== state.generation || closingSession || !items.some(([key]) => key === next)) return false;
+    // A newly verified room or a change in available modules can change the
+    // tab set. Never preserve a link that the current response no longer offers.
+    if (choices && (items.length !== choices.length ||
+        items.some(([key, label], i) => key !== choices[i][0] || label !== choices[i][1]))) return false;
+    if (tab !== next) {
+      tab = next;
+      items.forEach(([key], i) => {
+        const button = strip.children[i];
+        button.setAttribute("aria-selected", String(key === tab));
+        button.tabIndex = key === tab ? 0 : -1;
+      });
+    }
+    return true;
+  };
   strip.classList.add("patient-tabs");
   strip.addEventListener("focusin", event => revealTab(strip, event.target, 8));
   return strip;
@@ -876,7 +909,7 @@ function showPatientTimeline(patientId, room, current, first) {
   if (room.kind === "facility_group") $("patient-chips").prepend(chip("施設で共有する部屋", "warn"));
   async function readPage(cursor) {
     if (!cursor) return first;
-    const data = await api("hc/sheet-timeline", scopeParams({patient: patientId, project: room.project_id, cursor}));
+    const data = await patientApi("hc/sheet-timeline", scopeParams({patient: patientId, project: room.project_id, cursor}));
     if (!current()) return null;
     if (data.patient?.patient_id === patientId && linked(data.mcs)) return data.timeline;
     showNotice("MCSとの紐付けを確認できないため、患者情報に戻りました。");
@@ -887,7 +920,7 @@ function showPatientTimeline(patientId, room, current, first) {
   async function readPost(kind, {project, message, cursor, section, page}) {
     const part = kind === "panel" ? section : kind;
     if (!linked(room) || !channelIds(room).includes(project)) throw new Error("患者の部屋を確認できません。");
-    const result = await api("hc/sheet-post", scopeParams({patient: patientId, project, message, part, cursor, page}));
+    const result = await patientApi("hc/sheet-post", scopeParams({patient: patientId, project, message, part, cursor, page}));
     if (result.patient_id !== patientId || !linked(result.mcs) || result.data?.project_id !== project) {
       throw new Error("患者と投稿元を照合できませんでした。タイムラインを開き直してください。");
     }
@@ -899,8 +932,8 @@ function showPatientTimeline(patientId, room, current, first) {
 async function drawPatient(patientId, tab, current, section = "", listed = null) {
   const params = {patient: patientId};
   if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
-  const primary = tab === "timeline" ? api("hc/sheet-timeline", scopeParams(params))
-    : api(tab === "sheet" ? "hc/sheet" : "hc/patient", params);
+  const primary = tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
+    : patientApi(tab === "sheet" ? "hc/sheet" : "hc/patient", params);
   // Only the selected patient's known room. A long MCS history must never block the basic sheet.
   const pending = tab === "sheet" && listed?.project_id && scopeAllowsProject(listed.project_id)
     ? {project: listed.project_id, result: readSheetBrief(patientId, listed.project_id)} : null;
@@ -1267,7 +1300,7 @@ function mcsCard(link, current, patientId, pending) {
   return card(`MCS のやりとり · ${link.patient_name}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
 }
 function readSheetBrief(patient, project, section, page) {
-  return api("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
+  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
 }
 async function sheetBrief(box, link, current, patientId, pending) {
   // The two requests may straddle a room reassignment or a completed visit.

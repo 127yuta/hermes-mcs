@@ -5313,6 +5313,56 @@ async function checkLedgerTimeline() {
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
   assert.match(content(document.activeElement), /合成投稿 2/);
   await checkSheetPost(patient);
+  await checkChartTabSwitch(patient);
+}
+async function checkChartTabSwitch(patient) {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const previous = {api: sandbox.api, AbortController: sandbox.AbortController};
+  const bar = byId("heading-actions"), timeline = byId("timeline"), mcs = {project_id: 101};
+  let late, signal, result = 1;
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, params, options) => {
+      if (kind === "hc/sheet") return new Promise(resolve => {late = resolve; signal = options.signal;});
+      if (kind === "hc/sheet-brief") return Promise.resolve(null);
+      assert.equal(kind, "hc/sheet-timeline");
+      const row = {project_id: 101, message_id: result, body_text: "合成の投稿 " + result, body_state: "full"};
+      return Promise.resolve({patient, mcs, timeline: {...mcs, items: [row]}});
+    };
+    await run('showHcPatient(1, "timeline")');
+    const strip = bar.firstElementChild, sheet = button(strip, "患者情報"), posts = button(strip, "MCS投稿");
+    sheet.focus();
+    const waiting = sheet.onclick();
+    assert.equal(strip, bar.firstElementChild, "a slow tab does not replace the navigation");
+    assert.equal(sheet.getAttribute("aria-selected"), "true");
+    assert.equal(sheet.tabIndex, 0);
+    assert.equal(posts.tabIndex, -1);
+    assert.equal(timeline.children.length, 0);
+    assert.equal(button(byId("patient-chips"), "投稿を検索"), null);
+    assert.equal(signal.aborted, false);
+    result = 2;
+    posts.focus();
+    const newer = posts.onclick();
+    assert.ok(signal.aborted, "changing tabs cancels the previous patient read");
+    await newer;
+    // A response may have won the race with abort. It still cannot redraw or refocus.
+    late({patient: {...patient, name: "古い合成名"}}); await waiting;
+    assert.equal(bar.firstElementChild, strip);
+    assert.equal(document.activeElement, posts);
+    assert.equal(posts.getAttribute("aria-selected"), "true");
+    assert.match(content(timeline), /合成の投稿 2/);
+    assert.doesNotMatch(content(byId("patient-name")), /古い合成名/);
+    run("patientHeading")(patient, "visits", null);
+    assert.equal(button(bar, "MCS投稿"), null, "losing a room removes its tab");
+    const changed = run('showHcPatient(2, "sheet")');
+    assert.equal(bar.children.length, 0, "a different patient cannot inherit the previous tabs");
+    assert.doesNotMatch(content(byId("patient-name")), /合成 花子/);
+    late({patient}); await changed;
+    assert.ok(byId("panel-view").querySelector(".read-problem"));
+  } finally {
+    run("stopPatientReads()");
+    Object.assign(sandbox, previous);
+  }
 }
 async function checkSheetPost(patient) {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);

@@ -34,7 +34,10 @@ const shell = {
     $("patient-id").textContent = identity;
     $("patient-edit").hidden = true;
     $("patient-edit").onclick = null;
-    $("patient-chips").replaceChildren(...chips); $("heading-actions").replaceChildren(...actions);
+    $("patient-chips").replaceChildren(...chips);
+    // Replacing a still-active tab strip with itself drops keyboard focus.
+    const bar = $("heading-actions");
+    if (actions.length !== 1 || bar.children.length !== 1 || bar.firstElementChild !== actions[0]) bar.replaceChildren(...actions);
     $("page-head").scrollTop = 0; $("page-sub").scrollTop = 0;
   },
   main(...nodes) {
@@ -637,8 +640,8 @@ function stopPatientReads() {
   patientReads = null;
 }
 const selectionPause = () => new Promise(resolve => setTimeout(resolve, 50));
-function startPatientReads() {
-  const interrupted = patientReads?.pending;
+function startPatientReads({defer = true} = {}) {
+  const interrupted = defer && patientReads?.pending;
   stopPatientReads();
   if (globalThis.AbortController) {
     // A new click normally starts at once. During rapid switching, give the next click a
