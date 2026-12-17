@@ -768,8 +768,8 @@ function routeCard(date) {
         const stops = el("ol", null, "route-list");
         plan.stops.forEach((stop, index) => {
           const item = el("li"), who = el("span", null, "route-stop");
-          const label = stop.visits > 1 ? `${stop.patient_name}（${stop.visits}件）` : visitIdentity(stop);
-          who.append(el("b", label));
+          const label = visitIdentity(stop);
+          who.append(el("b", stop.visits > 1 ? `${label}（${stop.visits}件）` : label));
           if (stop.start_time) who.append(el("small", `予定 ${stop.start_time}`));
           item.append(el("span", String(index + 1), "route-num"), el("time", stop.arrival, "route-time"), who);
           stops.append(item);

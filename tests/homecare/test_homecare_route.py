@@ -197,6 +197,18 @@ def test_individual_visits_share_a_stop_only_at_the_same_time(db, tmp_path):
     assert single["patient_id"] == other and single["patient_name"] == "合成 三"
 
 
+def test_repeated_visits_to_one_resident_keep_the_patient_identity(db, tmp_path):
+    actor = _actor(db)
+    facility = _facility(db, actor)
+    patient = _patient(db, actor, "合成 同名")
+    _resident(db, actor, patient, facility)
+    visits = [_visit(db, actor, patient, None, staff=actor) for _ in range(2)]
+    stop, = _plan(db, tmp_path, actor)["stops"]
+    assert stop["facility_id"] == facility and stop["round_id"] is None
+    assert stop["visits"] == 2 and stop["visit_ids"] == [row["visit_id"] for row in visits]
+    assert stop["patient_id"] == patient and stop["patient_name"] == "合成 同名"
+
+
 def test_a_stop_falls_back_to_a_later_patient_address_when_the_first_does_not_locate(db, tmp_path):
     """施設に住所がなく先頭の入居者の住所が特定できなくても、後続の住所が特定できれば停車はルートに残る（#1028 レビュー）。"""
     actor = _actor(db)
