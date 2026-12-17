@@ -1101,12 +1101,6 @@ def test_output_room_matches_the_semantic_long_budget(monkeypatch, prompt_tokens
     monkeypatch.setattr(local_llm, "_SLOT_CTX_SEEN", None)
     prompt = "字" * chars
     assert local_llm.output_room(prompt_tokens, len(prompt), 8192) == room
-    # the stage copy this shared function replaces (drop once the stage uses output_room)
-    usage = {"prompt_tokens": prompt_tokens} if prompt_tokens is not None else None
-    expected = semantic_transport._long_output_budget(prompt, {"usage": usage})
-    assert local_llm.output_room(prompt_tokens, len(prompt), semantic_transport.LLM_LONG_MAX_TOKENS) == expected
-    assert local_llm.SLOT_CTX_TOKENS == semantic_transport.LOCAL_SLOT_TOKENS
-    assert local_llm.SLOT_TOKEN_RESERVE == semantic_transport.LOCAL_TOKEN_RESERVE
 
 
 def test_output_room_is_only_lowered_by_the_live_slot_length(monkeypatch):

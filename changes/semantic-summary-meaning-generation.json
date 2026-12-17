@@ -6,12 +6,15 @@
   "meaning_contract": "unchanged",
   "details": [
     "入力の指紋（bundle_fingerprint）には世代1の要約の依頼文をそのまま残し、以後の世代は指紋に入れません。世代を上げても事実・評価・表示中の要約は現行のままです。",
-    "世代2以降では、実行の識別子（execution_generation）に世代を加え、既存の再処理の上限の中で完了済みのジョブを順に作り直します。世代1では識別子は従来とまったく同じ値です。"
+    "世代2以降では、実行の識別子（execution_generation）に世代を加え、既存の再処理の上限の中で完了済みのジョブを順に作り直します。世代1では識別子は従来とまったく同じ値です。",
+    "出力が上限で切れた要求の記録（semantic_long_output.json）は、世代2以降の要約では世代・出力上限・出力形式ごとに分けて覚えます。直した後の要約は、古い世代の記録に止められず送られます。事実抽出の記録の鍵は変わりません。",
+    "長い出力の再試行に使う出力の余地は、ローカルLLMの共通の計算（local_llm.output_room）を使います。値は従来と同じです。"
   ],
   "refs": [
     "mcs/semantic/semantic_summary_chunks.py",
     "mcs/semantic/semantic_runtime.py",
     "mcs/semantic/semantic_store.py",
-    "mcs/semantic/semantic_llm.py"
+    "mcs/semantic/semantic_llm.py",
+    "mcs/semantic/semantic_transport.py"
   ]
 }
