@@ -18,6 +18,43 @@ def test_expired_candidate_validation_fails_closed(tmp_path):
     assert valid_mcs_db(str(path))
 
 
+@pytest.mark.parametrize("mapping_disabled", [False, True])
+def test_only_isolated_snapshot_maps_pages_and_keeps_full_validation(tmp_path, monkeypatch, mapping_disabled):
+    path = tmp_path / "copy.db"
+    Ledger(str(path)).close()
+    connect = sqlite3.connect
+    pragmas = []
+
+    def observe(action, name, *_):
+        if action == sqlite3.SQLITE_PRAGMA:
+            pragmas.append(name)
+            if mapping_disabled and name == "mmap_size":
+                return sqlite3.SQLITE_IGNORE
+        return sqlite3.SQLITE_OK
+
+    def traced(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        db.set_authorizer(observe)
+        return db
+
+    monkeypatch.setattr(ledger.sqlite3, "connect", traced)
+    assert valid_mcs_db(str(path))
+    assert "mmap_size" not in pragmas
+    pragmas.clear()
+    data = path.read_bytes()
+    assert valid_mcs_db(str(path), isolated_snapshot=True)
+    assert "mmap_size" in pragmas and "quick_check" in pragmas
+    assert path.read_bytes() == data
+    assert not valid_mcs_db(str(path), deadline=time.monotonic() - 1, isolated_snapshot=True)
+    db = connect(path)
+    try:
+        db.execute("DROP TABLE fetch_jobs")
+        db.execute("PRAGMA journal_mode=DELETE")
+    finally:
+        db.close()
+    assert not valid_mcs_db(str(path), isolated_snapshot=True)
+
+
 def test_candidate_validation_interrupts_at_sqlite_progress(tmp_path, monkeypatch):
     path = tmp_path / 'candidate.db'
     Ledger(str(path)).close()
