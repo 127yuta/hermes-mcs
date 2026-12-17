@@ -81,6 +81,15 @@ def initial_history_ids(db, rows) -> set:
     return history
 
 
+def age_floor(cfg, since, until):
+    """The optional posted-at floor of ``notify_max_age_h`` for a [since, until) window, or None.
+
+    Measured from the window end but never above its start, so days:N keeps N days."""
+    max_age = (cfg or {}).get("notify_max_age_h")
+    return (min(until - float(max_age) * 3600, since)
+            if type(max_age) in (int, float) and max_age > 0 else None)
+
+
 def new_message_rows(db, since, until, ok, floor=None):
     """Rows first seen in the window, filtered to the caller's project scope and excluding initial-import history."""
     candidates = [r for r in db.execute(

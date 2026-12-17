@@ -154,7 +154,9 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
              previous_metrics=None) -> dict:
     """The numeric morning snapshot. It stores ids and counts only, never names or bodies."""
     ok = (lambda _pid: True) if ok is None else ok
-    rows = followup_queue.new_message_rows(db, since, until, ok)
+    # The same rows as the digest body: notify_max_age_h leaves older posts out of both.
+    rows = followup_queue.new_message_rows(
+        db, since, until, ok, followup_queue.age_floor(cfg, since, until))
     urgent = followup_queue.urgent_rows(db, since, until, ok, rows=rows)
     today = datetime.fromtimestamp(until, mcs_queries.JST).date().isoformat()
     tasks = followup_queue.task_due_rows(db, today, ok)
