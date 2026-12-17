@@ -16,6 +16,7 @@ import patient_context_refresh_state
 import patient_context_artifacts as context_artifacts
 import patient_context_plan as context_plan
 import mcs_queries
+import scan_wire_testkit
 import json
 import sqlite3
 from contextlib import closing
@@ -49,13 +50,13 @@ def test_source_quality_precedes_cloud_summary_and_missing_receipt_reopens_c(run
     source_answers = led.artifacts("patient_context_source_quality_v1", project_id=1)
     assert source_answers and led.artifacts("patient_context_source_quality_pass_v1", project_id=1)
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
-    scan_calls = sum("source" in request for request in cloud[0])
+    scan_calls = sum(scan_wire_testkit.is_scan(request) for request in cloud[0])
     led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (source_answers[0]["artifact_id"],))
     led.db.commit()
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
     _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
     assert pending["C"] and not pending["A"] and not pending["B"]
-    assert sum("source" in request for request in cloud[0]) == scan_calls
+    assert sum(scan_wire_testkit.is_scan(request) for request in cloud[0]) == scan_calls
 
 
 @pytest.mark.parametrize('mutation', ['other_patient', 'source', 'pause', 'owner', 'own_write'])

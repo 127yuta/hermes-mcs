@@ -19,6 +19,7 @@ import mcs_queries
 import patient_context_plan as plan
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
+import scan_wire_testkit
 import semantic_jev
 import semantic_runtime
 import semantic_store
@@ -104,13 +105,12 @@ def real_cloud(runtime, cloud, monkeypatch):
             assert reserves == reserves_seen[0] + 1
         reserves_seen[0] = reserves
         payload = json.loads(body['messages'][0]['content'])
-        if 'source' in payload:
+        if scan_wire_testkit.is_scan(payload):
             sources = list(mcs_queries.patient_context_sources(ledger.db, 1, cfg=cfg))
             source = next(item for item in sources
                           if plan.source_key(item) == payload['source_identity']['key'])
             assert payload['source_identity']['signature'] == plan.source_signature(source)
-            answer = {'patient_context': [{'category': 'living', 'text': payload['source'],
-                'evidence': payload['source'], 'subject': 'unspecified', 'details': []}]}
+            answer = scan_wire_testkit.whole_chunk_answer(payload)
         else:
             answer = {'fact_ids': [item['id'] for item in payload['reports']]}
         posts.append(payload)
@@ -262,8 +262,8 @@ def test_changed_input_reaches_full_paid_payload_and_updates_context(runtime, re
     finish(runtime, cfg)
     assert int(clock.wall // 86400) == same_day
     assert state.workday_window(clock.wall)[0] == same_jst_day
-    fresh = [payload for payload in posts[count:] if 'source' in payload]
-    matching = [payload for payload in fresh if payload['source'] == expected_body]
+    fresh = [payload for payload in posts[count:] if scan_wire_testkit.is_scan(payload)]
+    matching = [payload for payload in fresh if scan_wire_testkit.scan_text(payload) == expected_body]
     assert matching, fresh
     if expected_summary is not None:
         assert any(item['text'] == expected_summary for payload in matching

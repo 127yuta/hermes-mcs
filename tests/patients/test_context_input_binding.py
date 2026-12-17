@@ -9,6 +9,7 @@ import patient_context
 import patient_context_plan as plan
 import patient_context_refresh as context_refresh
 import patient_context_refresh_sources as sources
+import scan_wire_testkit
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_testkit import _delivery_db, _message
 from test_context_summary_sources import _ocr_local
@@ -98,7 +99,7 @@ def test_one_changed_source_reopens_only_its_own_scan(runtime):
     # Only the changed source is scanned again; the second overview of the
     # same workday then waits for the generation quota.
     finish(runtime, waiting=True)
-    assert sum('source' in call for call in calls) == 1
+    assert sum(scan_wire_testkit.is_scan(call) for call in calls) == 1
     reread = sources._snapshot(led.db, 1, CFG)
     # A same-content replacement of the new row does not reopen it again.
     _rule(led, 2, summary='合成の追加要約', rule_version=99)

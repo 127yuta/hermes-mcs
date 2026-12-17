@@ -13,6 +13,7 @@ import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
+import scan_wire_testkit
 from test_context_cloud_update_identity import cloud as cloud, finish, real_cloud as real_cloud, runtime as runtime
 from test_patient_context_refresh import document, seed, step
 
@@ -87,7 +88,7 @@ def test_useful_source_and_audit_lanes_run_before_partial_overview(runtime, real
     assert view['facts'] and {fact['message_id'] for fact in view['facts']} == {2}
     assert view['coverage']['partial'] and view['coverage']['unreflected'] == 1
     assert len(_generations(led)) == 1
-    assert any('source' in payload for payload in posts) and any('reports' in payload for payload in posts)
+    assert any(scan_wire_testkit.is_scan(payload) for payload in posts) and any('reports' in payload for payload in posts)
     assert not readiness.inference_coverage(led.db, 1, cfg)['complete']
     assert progress.read(led.db, 1, cfg)['percent'] != 100
 
@@ -101,9 +102,9 @@ def test_nonempty_source_with_no_facts_still_runs_source_and_summary_quality(run
     def empty_answer(client, method, body, timeout, *, deadline, max_bytes):
         status, headers, raw = wire(client, method, body, timeout, deadline=deadline, max_bytes=max_bytes)
         payload = json.loads(body['messages'][0]['content'])
-        assert 'source' in payload
+        assert scan_wire_testkit.is_scan(payload)
         response = json.loads(raw)
-        response['content'] = [{'type': 'text', 'text': json.dumps({'patient_context': []})}]
+        response['content'] = [{'type': 'text', 'text': json.dumps({'new': []})}]
         return status, headers, json.dumps(response).encode()
 
     monkeypatch.setattr(anthropic_client.AnthropicClient, 'request', empty_answer)
@@ -111,7 +112,7 @@ def test_nonempty_source_with_no_facts_still_runs_source_and_summary_quality(run
     snapshot = sources._snapshot(led.db, 1, cfg)
     assert any(plan.source_usable(source) for source in snapshot['sources'])
     assert document(led)['facts'] == document(led)['summary'] == []
-    assert posts and all('source' in payload for payload in posts)
+    assert posts and all(scan_wire_testkit.is_scan(payload) for payload in posts)
     assert led.synthetic_jev_requests and led.artifacts(state.QUALITY_PASS)
     assert len(_generations(led)) == 1 and readiness.inference_coverage(led.db, 1, cfg)['complete']
     # Older empty summaries constructed a cloud unit without sending it. Keep

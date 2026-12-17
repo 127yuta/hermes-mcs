@@ -611,12 +611,15 @@ def _scan_usable(scan):
 
 
 def _scan_dropped(scan):
-    """The count of source items a completed scan verifiably left out."""
+    """The count of source items a completed scan verifiably left out.
+
+    ``truncated`` counts single sentences whose answer still stopped at a limit:
+    their grounded items stay, and the source is shown as partly unread."""
     dropped = scan.get("dropped")
     if not isinstance(dropped, dict):
         return 0
     total = 0
-    for key in ("unsupported", "invalid"):
+    for key in ("unsupported", "invalid", "truncated"):
         value = dropped.get(key, 0)
         if type(value) is int and value > 0:
             total += value

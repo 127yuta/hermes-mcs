@@ -344,7 +344,10 @@ def _scans_unchanged(db, pid, meta, sources, scans, source_keys):
     recorded = meta.get("scan_facts_sig")
     if recorded is not None:
         return recorded == patient_context_refresh_sources._scan_facts_sig(sources, scans)
-    return meta.get("scan_sig") == patient_context_refresh_state._scan_sig(db, pid, source_keys=source_keys)
+    # An earlier scan generation's overview was digested before any later row existed.
+    prior = meta.get("contract") if patient_context_refresh_state._prior_scan_contract(meta.get("contract")) else None
+    return meta.get("scan_sig") == patient_context_refresh_state._scan_sig(
+        db, pid, source_keys=source_keys, contract=prior)
 
 
 def _saved_cloud_contract(provider):
@@ -951,7 +954,7 @@ def pending_estimate(db, pid, cfg, *, now=None, route=None):
             continue
         split = saved.get("split", 0)
         split = split if type(split) is int and 0 <= split <= context_plan.MAX_SCAN_SPLIT else 0
-        width = context_plan.SCAN_CHUNK >> split
+        width = max(1, context_plan.SCAN_CHUNK >> split)
         estimated = max(1, math.ceil(size / width))
         chunks, cursor = saved.get("chunks", estimated), saved.get("cursor", 0)
         if type(chunks) is not int or not 1 <= chunks <= max(1, size):
