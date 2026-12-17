@@ -122,9 +122,13 @@ def _quantity_traced(quantity, quote) -> bool:
 
     if traced(quantity):
         return True
-    # A slash stays inside a part: it belongs to units such as mg/mL or 回/日.
-    parts = re.split(r"[、,・;]", unicodedata.normalize("NFKC", quantity))
-    return len(parts) > 1 and all(traced(part) for part in parts)
+    # A comma between digits is a thousands separator (1,500mL), not a list.
+    parts = [part for part in re.split(r"(?<![0-9]),|,(?![0-9])|[、・;/\s]+",
+                                       unicodedata.normalize("NFKC", quantity).strip()) if part]
+    # Each part must be a quantity of its own: a bare number or a lone unit
+    # (the 日 of 5mg/日, the mL of mg/mL) found anywhere in the quote proves nothing.
+    return len(parts) > 1 and all(
+        re.search(r"[0-9]", part) and not part.isdigit() and traced(part) for part in parts)
 
 
 def _fact_audit_target(fact: dict) -> str:
