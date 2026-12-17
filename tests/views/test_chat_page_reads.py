@@ -1,0 +1,134 @@
+"""A chat page must match single-post projections without rereading unused status for every post."""
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import extraction_progress
+from inference_version import CURRENT_VERSION, VERSION_KEY
+import ledger
+import local_chat_view as chat
+import mcs_view
+import message_observations
+from patient_context import extract_context
+import read_model
+import self_identity
+from semantic_projection import PROJECTION_VERSION
+
+NOW = 1797559300
+
+
+class ChatPageReadsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        path = root / "messages.db"
+        with closing(ledger.Ledger(str(path))) as store:
+            with store.db as db:
+                db.executemany("INSERT INTO patients(project_id,patient_name,project_type,karte_id) "
+                               "VALUES(?,'合成 試験',?,?)", [(11, "medical", 1), (22, "patient", 1), (33, "medical", 2)])
+                rows = [(1, 11, None, "合成 病名: 合成疾患", "full"),
+                        (2, 11, None, "合成 体温は37.1℃。看護師へ連絡。", "full"),
+                        (3, 22, None, "合成 未取得", "full"),
+                        (4, 11, None, "合成 非表示", "deleted"),
+                        (5, 11, None, "合成 取得失敗", "full"),
+                        (6, 11, 1, "合成 返信", "full"),
+                        (7, 11, 1, "合成 未確認", "full"),
+                        (8, 33, None, "合成 別室", "full")]
+                db.executemany("""INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,
+                                  posted_at_ts,body_text,body_state,content_hash)
+                                  VALUES(?,?,?,?, '合成 職員',?,?,?,?)""",
+                               [(mid, pid, parent, 8 if mid == 6 else 7, NOW + mid, body, state, f"{mid:064x}")
+                                for mid, pid, parent, body, state in rows])
+                self_identity.record_station_staff(db, [{"staff_id": 8, "is_self": True}, {"staff_id": 7}])
+                stamp = {"value": [{"type": "viewed", "count": 2, "self_reacted": True}], "observed_at": NOW}
+                captured = json.dumps({"reactions": stamp, "is_pinned": {"value": True, "observed_at": NOW}})
+                db.executemany("INSERT INTO message_metadata(message_id,source,content,checked_at,last_error) "
+                               "VALUES(?,?,?,?,?)", [(1, "capture", captured, NOW, None),
+                                                     (2, "capture", "{}", NOW, None),
+                                                     (3, "shadow", captured, NOW, None),
+                                                     (5, "capture", "{}", NOW, "fetch_failed"),
+                                                     (6, "capture", captured, NOW, None)])
+                store.artifact_add_tx("canonical_projection", json.dumps({
+                    "requests": [{"to": "看護師", "action": "連絡", "evidence": "看護師へ連絡"}],
+                    "vitals": {"bt": 37.1}}), project_id=11, message_id=2,
+                    meta={"hash": f"{2:064x}", "projection_version": PROJECTION_VERSION, VERSION_KEY: CURRENT_VERSION})
+                for mid, project, digest in ((1, 11, 1), (8, 33, 8), (5, 11, 4)):
+                    store.artifact_add_tx("extract_v1", json.dumps({"patient_context": extract_context("病名: 合成疾患")}),
+                                          message_id=mid, project_id=project,
+                                          meta={"hash": f"{digest:064x}", VERSION_KEY: CURRENT_VERSION})
+            snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+        cls.view = mcs_view.View(snapshot)
+        cls.addClassCleanup(cls.view.close)
+
+    def test_multi_post_reads_match_individual_evidence_for_all_sources(self):
+        for kind, args in (("timeline", {}), ("search", {"query": "合成"}),
+                           ("senders", {"query": "職員"}), ("thread", {"message_id": 1})):
+            with self.subTest(kind=kind):
+                rows = chat.read(self.view, {11, 22}, kind, 11, **args)["items"]
+                self.assertGreater(len(rows), 1)
+                for row in rows:
+                    self.assertIn(row["project_id"], {11, 22})
+                    single = chat.read(self.view, {11, 22}, "evidence", row["project_id"],
+                                       message_id=row["message_id"])["message"]
+                    self.assertEqual(row, single)
+
+    def test_page_checks_status_only_for_visible_messages_without_summary(self):
+        statements = []
+        self.view.db.set_trace_callback(statements.append)
+        try:
+            with patch.object(extraction_progress, "message_progresses", wraps=extraction_progress.message_progresses) as progress:
+                result = chat.read(self.view, None, "timeline", 11)
+        finally:
+            self.view.db.set_trace_callback(None)
+        rows = {item["message_id"]: item for item in result["items"]}
+        self.assertEqual(set(rows), {1, 2, 3, 4, 5})
+        self.assertTrue(rows[2]["summary_lines"])
+        self.assertIsNone(rows[4]["summary_state"])
+        self.assertIsNone(rows[4]["body_text"])
+        self.assertTrue(rows[1]["flags"]["pinned"]["value"])
+        self.assertEqual(rows[1]["stamps"]["state"], "observed")
+        self.assertEqual(rows[3]["stamps"]["state"], "not_fetched")
+        self.assertTrue(rows[5]["stamps"]["refresh_failed"])
+        self.assertFalse(rows[3]["patient_context"])
+        self.assertFalse(rows[5]["patient_context"])
+        pending = [row["message_id"] for call in progress.call_args_list for row in call.args[1]]
+        self.assertCountEqual(pending, [mid for mid, row in rows.items()
+                                       if row["body_state"] != "deleted" and not row["summary_lines"]])
+        captures = [q for q in statements if "FROM message_metadata " in q and "source='capture'" in q]
+        self.assertEqual(len(captures), 1)
+        self.assertIn("message_id IN (", captures[0])
+        self.assertFalse(any("source='shadow'" in q for q in statements))
+
+    def test_full_machine_read_still_includes_response_and_shadow_status(self):
+        rows = self.view.read("timeline", project=22)["items"]
+        self.assertEqual(rows[0]["metadata_shadow"]["state"], "observed")
+        self.assertIn("response_observation", rows[0]["message_metadata"])
+        self.assertEqual(rows[0]["message_metadata"]["reactions_status"], "not_fetched")
+        data = read_model.read_model(self.view.db, "detail", project_id=11)
+        self.assertTrue(data["records"])
+        self.assertTrue(all(row["project_id"] == 11 for row in data["records"]))
+
+    def test_page_artifacts_match_the_legacy_unscoped_rule_and_never_import_a_foreign_room(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE artifacts(artifact_id INTEGER, kind TEXT, message_id INTEGER, "
+                       "project_id INTEGER, content TEXT, meta TEXT)")
+            db.executemany("INSERT INTO artifacts VALUES(?,?,7,?,'{}','{}')",
+                           [(1, "extract_v1", 11), (2, "extract_v1", 22), (3, "extract_v1", None),
+                            (4, "canonical_projection", None)])
+            rows = read_model.message_artifacts(db, [{"project_id": 11, "message_id": 7}])
+            self.assertEqual([row["artifact_id"] for row in rows[7]], [3, 1])
+
+    def test_capture_without_metadata_table_means_not_fetched(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            self.assertEqual(message_observations.capture_page(db, []), {})
+            page = message_observations.capture_page(db, [1, 1, 3])
+            self.assertEqual(set(page), {1, 3})
+            self.assertIsNot(page[1], page[3])
+            self.assertEqual(page[1], message_observations.get_message_metadata(db, 1))

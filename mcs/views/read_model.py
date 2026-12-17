@@ -72,6 +72,25 @@ def _excluded_project_clause(column: str, excluded_project_ids) -> tuple[str, li
     return f"{column} NOT IN ({placeholders})", list(excluded_project_ids)
 
 
+def message_artifacts(db, rows):
+    """Read one batch's source-scoped artifacts in the same order as an individual context read."""
+    arts_by_mid = {}
+    pid_by_mid = {m["message_id"]: m["project_id"] for m in rows}
+    if not pid_by_mid:
+        return arts_by_mid
+    ph = ",".join("?" * len(pid_by_mid))
+    for a in db.execute(
+            "SELECT a.message_id, a.project_id, a.kind, a.artifact_id,"
+            " a.content, a.meta FROM artifacts a WHERE a.kind IN (" + _KINDS_IN + ")"
+            " AND a.message_id IN (" + ph + ") "
+            "ORDER BY a.artifact_id DESC", (*EXTRACTION_KINDS, *pid_by_mid)):
+        if a["project_id"] != pid_by_mid[a["message_id"]] and not (
+                a["project_id"] is None and a["kind"] in _LEGACY_UNSCOPED_KINDS):
+            continue
+        arts_by_mid.setdefault(a["message_id"], []).append(a)
+    return arts_by_mid
+
+
 def _message_records(db, project_id, *, inference_target: str = CURRENT_VERSION,
                      excluded_project_ids=()):
     """One provenance record per message — the derived-row view — as
@@ -98,19 +117,7 @@ def _message_records(db, project_id, *, inference_target: str = CURRENT_VERSION,
     # Classify one batch at a time: historical artifact bodies must not
     # stay resident for every message merely to count whole-scope coverage.
     while rows := cursor.fetchmany(500):
-        arts_by_mid = {}
-        pid_by_mid = {m["message_id"]: m["project_id"] for m in rows}
-        mids = list(pid_by_mid)
-        ph = ",".join("?" * len(mids))
-        for a in db.execute(
-                "SELECT a.message_id, a.project_id, a.kind, a.artifact_id,"
-                " a.content, a.meta FROM artifacts a WHERE a.kind IN (" + _KINDS_IN + ")"
-                " AND a.message_id IN (" + ph + ") "
-                "ORDER BY a.artifact_id DESC", (*EXTRACTION_KINDS, *mids)):
-            if a["project_id"] != pid_by_mid[a["message_id"]] and not (
-                    a["project_id"] is None and a["kind"] in _LEGACY_UNSCOPED_KINDS):
-                continue
-            arts_by_mid.setdefault(a["message_id"], []).append(a)
+        arts_by_mid = message_artifacts(db, rows)
         for msg in rows:
             mid = msg["message_id"]
             art_rows = arts_by_mid.get(mid, [])

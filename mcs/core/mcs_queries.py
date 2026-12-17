@@ -846,6 +846,17 @@ def current_message_extract_version(db, kind: str, mid: int) -> int | None:
     return meta.get('extract_version') if isinstance(meta, dict) and type(meta.get('extract_version')) is int else None
 
 
+def message_extraction_candidates(db, message_ids):
+    """Return IDs with any potential summary input. Presence never proves currency or ownership."""
+    ids = list(dict.fromkeys(message_ids))
+    if not ids:
+        return set()
+    marks = ",".join("?" for _ in ids)
+    return {row[0] for row in db.execute(
+        f"SELECT DISTINCT message_id FROM artifacts WHERE kind IN ({_EXTRACTION_DOCUMENT_KINDS_SQL}) "
+        f"AND message_id IN ({marks})", ids)}
+
+
 def _message_has_extraction_artifacts(db, mid, scope=None):
     """Whether any extraction/fact artifact names this message; negative answers are memoized in one read scope."""
     if type(mid) is not int or mid <= 0:

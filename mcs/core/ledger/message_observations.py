@@ -198,6 +198,20 @@ def _read_metadata(db, mid, source) -> dict:
     return decode_metadata(row)
 
 
+def capture_page(db, message_ids):
+    """Decode the visible captures for one page. Never mix in shadow or infer missing observations."""
+    ids = list(dict.fromkeys(message_ids))
+    if not ids:
+        return {}
+    rows = {}
+    if table_exists(db, "message_metadata"):
+        marks = ",".join("?" for _ in ids)
+        rows = {mid: (content, checked, error) for mid, content, checked, error in db.execute(
+            f"SELECT message_id,content,checked_at,last_error FROM message_metadata "
+            f"WHERE source='capture' AND message_id IN ({marks})", ids)}
+    return {mid: decode_metadata(rows.get(mid)) for mid in ids}
+
+
 def decode_metadata(row) -> dict:
     """Validate one stored metadata row using the shared observation rules."""
     result = {"reactions": None, "reactions_status": "not_fetched",

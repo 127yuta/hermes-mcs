@@ -9,7 +9,7 @@ import threading
 import time
 
 from mcs_contract import project_url
-from mcs_queries import UNKNOWN_TIME, register_search_fold
+from mcs_queries import UNKNOWN_TIME, message_extraction_candidates, register_search_fold
 from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
                            project_identity, summary_empty_state)
@@ -480,8 +480,10 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     if kind == "attachments" and view._require_message(project, message_id)["body_state"] == "deleted":
         return {"snapshot": view.meta, "project_id": project, "items": [], "next_cursor": None}
     combined = len(projects) > 1 and kind in ("timeline", "search", "senders")
-    result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50,
-                       **({"channel_projects": projects} if combined else {}))
+    options = {"channel_projects": projects} if combined else {}
+    if kind in ("timeline", "search", "senders", "thread"):
+        options["chat_page"] = True
+    result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50, **options)
     if kind in ("timeline", "search", "thread", "senders", "evidence"):
         rows = [result["message"]] if kind == "evidence" else result["items"]
         reads = {pid: _PageReads(view, pid, [row for row in rows if row["project_id"] == pid])
@@ -604,8 +606,19 @@ class _PageReads:
             self.files.setdefault(r[1], []).append(r[0])
         self._cfg = None
         self._db = db
-        self._progress_ids = ids
-        self._progress_rows = None
+        # Check every available summary through the normal proof path. Only rows without
+        # displayable lines need the much more expensive progress checks.
+        visible = [row["message_id"] for row in rows if row.get("body_state") != "deleted"]
+        candidates = message_extraction_candidates(db, visible) if len(visible) > 1 else set(visible)
+        self.summaries = {}
+        self._progress_ids = []
+        for mid in visible:
+            lines, urgency, zones = (tiered_summary(db, mid, drug_candidates=False, clarity=True)
+                                     if mid in candidates else ([], None, ()))
+            parts = [part for line in lines for part in line.splitlines()]
+            self.summaries[mid] = parts, urgency, zones
+            if not parts:
+                self._progress_ids.append(mid)
         self._progresses = None
 
     def cfg(self):
@@ -618,13 +631,11 @@ class _PageReads:
         """The post's extraction progress, evaluated for the page at once on first use."""
         if self._progresses is None:
             import extraction_progress
-            if self._progress_rows is None:
-                marks = ",".join("?" * len(self._progress_ids))
-                self._progress_rows = {r["message_id"]: r for r in self._db.execute(
-                    f"SELECT * FROM messages WHERE message_id IN ({marks})", self._progress_ids)} if self._progress_ids else {}
-            rows = [self._progress_rows[mid] for mid in self._progress_ids if mid in self._progress_rows]
-            self._progresses = extraction_progress.message_progresses(
-                self._db, rows, cfg=self.cfg())
+            marks = ",".join("?" * len(self._progress_ids))
+            found = {r["message_id"]: r for r in self._db.execute(
+                f"SELECT * FROM messages WHERE message_id IN ({marks})", self._progress_ids)}
+            rows = [found[mid] for mid in self._progress_ids if mid in found]
+            self._progresses = extraction_progress.message_progresses(self._db, rows, cfg=self.cfg())
         return self._progresses.get(mid)
 
 
@@ -664,8 +675,7 @@ def _message(view, row, reads):
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
     result["body_text"] = _post_text(db, row)
-    summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False, clarity=True)
-    result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
+    result["summary_lines"], urgency, zones = reads.summaries.pop(mid, ([], None, ()))
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
     sender = reads.senders[mid]
     result.update(profession=sender[0], organization=sender[1],
@@ -678,7 +688,7 @@ def _message(view, row, reads):
                             if stamp_counts(metadata) != {} or metadata["last_error"] else "")
     result["stamps"] = _stamps(metadata, actors)
     result["flags"] = flags(metadata, view._identity()[0])
-    result["summary_state"] = "done" if result["summary_lines"] else _summary_state(db, mid, reads)
+    result["summary_state"] = None if deleted else "done" if result["summary_lines"] else _summary_state(db, mid, reads)
     confirmation_state = reads.confirmations.get(mid, {})
     result["confirmations"] = confirmation_state.get("confirmations", [])
     result["confirmation_indeterminate"] = confirmation_state.get("indeterminate", False)

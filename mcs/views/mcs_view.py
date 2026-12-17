@@ -28,9 +28,9 @@ from mcs_util import (canonical, loads_dict, payload_hash, positive,
                       valid_uuid)
 from mcs_queries import register_search_fold
 from snapshot_access import READABLE_SCHEMA_VERSIONS, snapshot_meta
-from read_model import message_patient_context
+from read_model import message_artifacts, message_patient_context
 from message_metadata import flag_lines, is_self_sender
-from message_observations import get_message_metadata, get_metadata_shadow_status
+from message_observations import capture_page, get_message_metadata, get_metadata_shadow_status
 import mcs_requests as requests
 import mcs_view_args
 import view_qc
@@ -158,7 +158,7 @@ class View:
                                              self_identity.own_sender_ids(self.db))
         return cached
 
-    def _evidence(self, row, page=None):
+    def _evidence(self, row, page=None, *, capture=None, art_rows=None):
         """Decorate one message row; ``page`` is ``_page_counts`` of the rows it belongs to plus their
         reaction_actor_summaries."""
         pid, mid = row["project_id"], row["message_id"]
@@ -173,12 +173,17 @@ class View:
         self_id, own = self._identity()
         row["is_self_sender"] = is_self_sender(self.db, sender_id, self_id=self_id)
         row["is_own_station_sender"] = is_own_station_message(self.db, sender_id, own=own)
-        row["message_metadata"] = get_message_metadata(
-            self.db, mid, as_of=self.meta["generated_at"], self_id=self_id)
+        # Care-board pages only display captured stamps and flags. The full evidence contract
+        # separately reports shadow freshness and the per-post reply observation.
+        if capture is None:
+            row["message_metadata"] = get_message_metadata(
+                self.db, mid, as_of=self.meta["generated_at"], self_id=self_id)
+            row["metadata_shadow"] = get_metadata_shadow_status(
+                self.db, mid, as_of=self.meta["generated_at"])
+        else:
+            row["message_metadata"] = capture
         row["metadata_flags"] = flag_lines(self.db, row["message_metadata"], self_id=self_id)
-        row["metadata_shadow"] = get_metadata_shadow_status(
-            self.db, mid, as_of=self.meta["generated_at"])
-        row["patient_context"] = message_patient_context(self.db, row)
+        row["patient_context"] = message_patient_context(self.db, row, art_rows=art_rows)
         # 22-F: who pressed each stamp on one's own posts (names since #22-D2, no actor IDs);
         # 'stale'/'failed' are past sets
         row["reaction_actors"] = (None if not row["is_self_sender"] else actors[mid] if actors is not None
@@ -204,7 +209,7 @@ class View:
             files.setdefault(r["message_id"], []).append({"state": r["state"], "count": r["count"]})
         return replies, files
 
-    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=()):
+    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=(), chat_page=False):
         sources = projects or (pid,)
         params = list(sources)
         sql = """SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.posted_at,
@@ -255,8 +260,12 @@ class View:
         actors = reaction_actor_summaries(self.db, [
             row["message_id"] for row in page["items"]
             if is_self_sender(self.db, row.get("sender_id"), self_id=self_id)], now=self.meta["generated_at"])
+        captures = capture_page(self.db, (row["message_id"] for row in page["items"])) if chat_page else {}
+        artifacts = message_artifacts(self.db, (row for row in page["items"] if row["body_state"] in (None, "full")))
         for row in page["items"]:
-            self._evidence(row, (*counts[row["project_id"]], actors))
+            mid = row["message_id"]
+            self._evidence(row, (*counts[row["project_id"]], actors), capture=captures.get(mid),
+                           art_rows=artifacts.get(mid, []))
             if kind == "candidates":
                 row["candidates"] = requests.candidates(self.db, row)
         return page
@@ -589,7 +598,7 @@ class View:
              payload_hash=None, since=None, until=None, scope="aggregate",
              dataset=None, item_id=None, publication=False, unread_only=False,
              include_chat=False, max_age_s=None, view=None, role=None,
-             needs_confirmation=False, channel_projects=()):
+             needs_confirmation=False, channel_projects=(), chat_page=False):
         if channel_projects:
             import patient_channels
             if (kind not in ("timeline", "search", "senders", "requests") or not positive(project)
@@ -649,7 +658,7 @@ class View:
         handlers = {
             **dict.fromkeys(("search", "senders", "timeline", "thread", "candidates"),
                             lambda: self._messages(kind, project, limit, cursor, query, message_id, since, until,
-                                                   projects=channel_projects)),
+                                                   projects=channel_projects, chat_page=chat_page)),
             "status": lambda: self._status(project, limit, cursor),
             "evidence": lambda: {"message": self._message(project, message_id)},
             "attachments": lambda: self._attachments(project, message_id, limit, cursor),
