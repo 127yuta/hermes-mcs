@@ -42,17 +42,6 @@ def test_every_prompt_example_quote_locates_once(examples):
         assert not drops.get("ev") and not drops.get("ev_ambiguous"), (name, drops)
 
 
-def test_prompt_examples_with_paraphrased_requests_need_no_repair():
-    # The shown answers paraphrase a request's action and name its recipient; the
-    # validator keeps those requests unverified, and the re-ask used to follow.
-    examples = {name: (body, doc) for name, body, doc in _examples(extract_llm_prompts._PROMPT_EXAMPLES)}
-    for name in ("例4", "例5", "例6"):
-        out, drops = _validate(*examples[name])
-        assert drops.get("attr") and out["_evidence_dropped"] == len(drops["attr"]), name
-        assert not extract_quality.repair_drops(drops), (name, drops)
-        assert extract_quality.repair_issues(drops, out) == [], name
-
-
 @pytest.mark.parametrize("body,doc,attrs", [
     # a paraphrased action and a recipient the quote does not name
     ("看護師さんへ、明日の訪問時に血圧を測ってください。",
@@ -61,13 +50,28 @@ def test_prompt_examples_with_paraphrased_requests_need_no_repair():
      ["血圧測定の依頼", "看護師"]),
     # a sentence led by the patient's name, and a suspicion
     (SUSPECTED, SUSPECTED_DOC, ["patient", "False"]),
+    # the reporter is not the symptom's owner
+    ("看護師が発熱を確認しました。",
+     {"symptoms": [{"text": "発熱", "negated": False, "status": "new", "subject": "patient",
+                    "evidence": "看護師が発熱を確認しました"}]},
+     ["patient"]),
+    # a conditional as-needed instruction is neither current nor confirmed prn
+    ("発熱時は合成薬Aを内服してください。",
+     {"symptoms": [], "meds": [{"name": "合成薬A", "status": "current", "subject": "patient", "negated": False,
+                                "prn": True, "evidence": "発熱時は合成薬Aを内服してください"}]},
+     ["current", "True"]),
+    # a question states no status
+    ("便秘は続いていますか？",
+     {"symptoms": [{"text": "便秘", "negated": False, "status": "ongoing", "subject": "patient",
+                    "evidence": "便秘は続いていますか"}]},
+     ["ongoing"]),
 ])
 def test_attribute_only_mismatch_is_attr_not_a_quote_failure(body, doc, attrs):
     out, drops = _validate(doc, body)
     assert drops == {"attr": attrs}
     # the stored count is the one it always was; the item keeps its quote, unverified
     assert out["_evidence_dropped"] == len(attrs)
-    item = (out.get("requests") or out.get("symptoms"))[0]
+    item = (out.get("requests") or out.get("meds") or out.get("symptoms"))[0]
     assert item["evidence"] in body and item["unverified"] is True
     assert not extract_quality.repair_drops(drops)
     assert extract_quality.repair_issues(drops, out) == []
