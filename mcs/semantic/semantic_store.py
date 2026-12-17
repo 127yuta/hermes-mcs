@@ -13,6 +13,7 @@ import math
 import sqlite3
 import time
 
+import artifact_content
 import mcs_util
 
 from mcs_util import payload_hash
@@ -439,7 +440,7 @@ def current_artifact(db, kind: str, message_id: int, fp: str, policy=None, *, in
     r, meta = found
     if not producer_current(kind, r["model"] if "model" in r.keys() else None, meta):
         return None
-    content = loads_dict(r["content"])
+    content = loads_dict(artifact_content.json_text(r["content"]))
     if content is None:
         return None
     artifact = {"content": content, "meta": meta}
@@ -840,7 +841,7 @@ def _loop_completion_manifest(db, pid, bundle, targets, scfg, *, facts_by_target
                 return None
             if meta.get('fingerprint') != fp:
                 continue
-            content = strict_json(row['content'])
+            content = strict_json(artifact_content.json_text(row['content']))
             if (not isinstance(content, dict) or not is_current(meta) or meta.get('invalidated')
                     or meta.get('stale') or meta.get('schema') != SCHEMA_VERSION):
                 return None
