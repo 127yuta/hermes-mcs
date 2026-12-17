@@ -262,3 +262,23 @@ def test_taken_on_must_be_a_real_day(db):
         files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関", "taken_on": "2026-99-99"}, _jpeg(),
                   actor=actor)
     assert error.value.fields == ["taken_on"]
+
+
+def test_serving_rejects_damaged_bytes_and_links_without_logging_a_view(db):
+    actor, patient = _setup(db)
+    values = {"patient_id": patient, "kind": "other", "title": "合成"}
+    written = files.add(db, values, _jpeg(), actor=actor)
+    path = files.root_for(db) / written["sha256"]
+    original = path.read_bytes()
+    path.write_bytes(b"x" * len(original))
+    with pytest.raises(ValueError, match="file_missing"), transaction(db):
+        files.serve_tx(db, written["file_id"], actor=actor)
+    path.unlink()
+    other = path.parent.parent / "other"
+    other.write_bytes(original)
+    path.symlink_to(other)
+    with pytest.raises(ValueError, match="file_missing"), transaction(db):
+        files.serve_tx(db, written["file_id"], actor=actor)
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='file.view'").fetchone()[0] == 0
+    files.add(db, values, _jpeg(), actor=actor)
+    assert not path.is_symlink() and path.read_bytes() == original

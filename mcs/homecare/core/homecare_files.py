@@ -10,6 +10,8 @@ from pathlib import Path
 
 from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
 from homecare_store import audit, transaction
+from mcs_util import valid_hash
+from safe_io import read_regular_nofollow
 
 KINDS = {"directions": "行き方", "document": "書類", "other": "その他"}
 MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
@@ -190,15 +192,28 @@ def add_tx(db, values, content, *, actor):
     return {"file_id": file_id, "format": fmt, "size": len(cleaned), "sha256": digest, "orientation": orientation}
 
 
+def read_verified(root, digest, size):
+    """Return only a regular file matching the recorded name, size and SHA-256."""
+    if not valid_hash(digest) or type(size) is not int or not 0 <= size <= MAX_SIZE:
+        raise ValueError("file_missing")
+    try:
+        content = read_regular_nofollow(root / digest, size, ValueError)
+    except (OSError, ValueError):
+        raise ValueError("file_missing") from None
+    if len(content) != size or hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError("file_missing")
+    return content
+
+
 def _store(root, digest, data):
     """Keep ``data`` under its own sha256 name. A file already there is kept only when its content still matches;
     a truncated or damaged one is replaced. The new content is written beside it and moved in whole, so two adds
     of the same content never collide and a reader never sees half a file."""
     path = root / digest
     try:
-        if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
-            return
-    except FileNotFoundError:
+        read_verified(root, digest, len(data))
+        return
+    except ValueError:
         pass
     fd, temporary = tempfile.mkstemp(dir=root, prefix=f".{digest}.")  # created 0600
     try:
@@ -257,11 +272,7 @@ def serve_tx(db, file_id, *, actor):
     row = db.execute("SELECT * FROM patient_files WHERE file_id=? AND withdrawn_at IS NULL", (file_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    path = root_for(db) / row["sha256"]
-    try:
-        content = path.read_bytes()
-    except OSError:
-        raise ValueError("file_missing") from None
+    content = read_verified(root_for(db), row["sha256"], row["size"])
     audit(db, actor, "file.view", file_id, None, {"patient_id": row["patient_id"]})
     return dict(row), content
 
