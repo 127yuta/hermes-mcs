@@ -9,6 +9,7 @@ import json
 import math
 
 import homecare_availability as availability
+import homecare_locations as locations
 import homecare_preferences as preferences
 import homecare_records as records
 import homecare_schedule as schedule
@@ -50,10 +51,16 @@ def check_conditions(db, registry, patient_id, day, staff_id, kind):
     """The reasons one patient cannot be placed on ``day`` with ``staff_id`` — empty when placeable.
 
     One function for both the proposal and the screen's re-check (#658 設計2): the same facts decide both."""
+    reasons, _ = _assess(db, registry, patient_id, day, staff_id, kind)
+    return reasons
+
+
+def _assess(db, registry, patient_id, day, staff_id, kind):
+    """Keep the point checked for eligibility so the proposal never re-reads unchecked coordinates."""
     out = []
     patient = db.execute("SELECT status FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:
-        return ["patient_inactive"]
+        return ["patient_inactive"], None
     if patient["status"] != "active":
         out.append("patient_inactive")
     if db.execute("SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? "
@@ -62,7 +69,8 @@ def check_conditions(db, registry, patient_id, day, staff_id, kind):
     if db.execute("SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND status IN ('planned','done')",
                   (patient_id, day)).fetchone():
         out.append("already_planned")
-    if not db.execute("SELECT 1 FROM patient_locations WHERE patient_id=?", (patient_id,)).fetchone():
+    point = locations.patient_point(db, patient_id)
+    if point is None:
         out.append("no_location")
     pref = preferences.of_patient(db, patient_id)
     weekday = datetime.date.fromisoformat(day).weekday()
@@ -81,7 +89,7 @@ def check_conditions(db, registry, patient_id, day, staff_id, kind):
         held = {row["code"] for row in db.execute("SELECT code FROM staff_qualifications WHERE staff_id=?", (staff_id,))}
         if not needed & held:
             out.append("staff_unqualified")
-    return out
+    return out, point
 
 
 def _windows(db, registry, day, staff_id, kind):
@@ -121,21 +129,18 @@ def propose(db, registry, day, patient_ids, staff_id, kind, *, depart_time="09:0
         raise ValueError("bad_request")
     versions = _review_versions(db, patient_ids, staff_id)
     unplaceable = []
-    candidates = []
+    positions = {}
     for patient_id in patient_ids:
-        reasons = check_conditions(db, registry, patient_id, day, staff_id, kind)
+        reasons, point = _assess(db, registry, patient_id, day, staff_id, kind)
         if reasons:
             unplaceable.append({"patient_id": patient_id, "reasons": [
                 {"code": code, "label": REASONS[code]} for code in reasons]})
         else:
-            candidates.append(patient_id)
-    positions = {}
-    for patient_id in candidates:
-        row = db.execute("SELECT lon, lat FROM patient_locations WHERE patient_id=?", (patient_id,)).fetchone()
-        positions[patient_id] = (row["lat"], row["lon"])
+            lon, lat = point
+            positions[patient_id] = (lat, lon)
     # 直線の距離での最近傍の並び。外の最適化（道の時間）は homecare_route.plan が既に入った予定に使う。
     ordered = []
-    remaining = list(candidates)
+    remaining = list(positions)
     anchor = origin
     while remaining:
         if anchor is None:

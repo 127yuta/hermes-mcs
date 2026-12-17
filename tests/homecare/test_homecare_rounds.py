@@ -416,8 +416,9 @@ def test_a_facility_without_address_uses_the_first_resident_that_has_one(db, tmp
     facility, (unit,) = _facility(db, actor)
     _residents(db, actor, facility, unit, 1, prefix="合成 住所なし")
     _residents(db, actor, facility, unit, 1, prefix="合成 住所あり", address="合成市5-5")
+    _residents(db, actor, facility, unit, 1, prefix="合成 追加入居者", address="合成市6-6")
     _round(db, actor, facility, unit, staff_id=actor)
-    result, services = _plan(db, tmp_path, actor, {"合成市5-5": [[139.75, 35.65]]})
+    result, services = _plan(db, tmp_path, actor, {"合成市5-5": [[139.75, 35.65]], "合成市6-6": [[139.1, 35.1]]})
     assert len(result["stops"]) == 1 and result["unlocated"] == [] and services.searched == ["合成市1-1", "合成市5-5"]
 
 

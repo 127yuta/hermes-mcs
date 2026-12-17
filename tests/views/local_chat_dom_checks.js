@@ -1846,6 +1846,7 @@ async function checkRouteStaffRace() {
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
   const route = run('routeCard("2026-11-27")', sandbox), form = route.card.querySelector("form"), select = form.querySelector("select"), result = route.card.querySelector(".route-result");
   assert.ok(form && select && result);
+  assert.match(content(form), /施設の住所が未登録の場合は、複数の入居者の住所を送ることがあります/);
   let answer1, answer2;
   sandbox.fetch = (_url, options) => {
     const body = JSON.parse(options.body);
@@ -1862,9 +1863,16 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成一の患者/);
   const second = form.onsubmit({preventDefault() {}});
   for (let i = 0; i < 20 && !answer2; i++) await Promise.resolve();
-  answer2({stops: [{patient_name: "合成二の患者", patient_id: 12, start_time: "11:00", arrival: "10:50"}], unscheduled: [], unlocated: []});
+  answer2({stops: [
+    {patient_name: "合成二の患者", patient_id: 12, visits: 1, start_time: "11:00", arrival: "10:50"},
+    {patient_name: "合成二の患者", patient_id: 13, facility_id: 5, round_id: null, visits: 2, arrival: "11:30"},
+    {patient_name: "合成施設", patient_id: null, facility_id: 5, round_id: null, visits: 3, arrival: "12:30"},
+    {patient_name: "合成巡回先", patient_id: null, facility_id: 6, round_id: 4, visits: 2, arrival: "14:00"}
+  ], unscheduled: [], unlocated: []});
   await second;
-  assert.match(content(result), /合成二の患者（台帳ID 12）/);
+  assert.deepEqual(result.querySelectorAll(".route-stop").map(stop => stop.querySelector("b").textContent),
+    ["合成二の患者（台帳ID 12）", "合成二の患者（台帳ID 13）（2件）", "合成施設（3件）", "合成巡回先（2件）"]);
+  assert.match(content(result), /予定 11:00/);
   assert.doesNotMatch(content(result), /合成一の患者/);
   route.pick("none");
   assert.equal(form.querySelector("button").disabled, true);
@@ -1874,9 +1882,11 @@ async function checkRouteStaffRace() {
   let sent;
   sandbox.fetch = async (url, options) => {
     sent = JSON.parse(options.body);
-    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: []})};
+    return {ok: true, json: async () => ({stops: [], unscheduled: [], unlocated: [31, 32]})};
   };
   await form.onsubmit({preventDefault() {}});
+  assert.match(content(result), /訪問が2件あり、ルートに入れていません。施設や患者の住所/);
+  assert.doesNotMatch(content(result), /前後15分/);
   assert.deepEqual(sent, {date: "2026-11-27", staff: 1, patient_scope: "facility:5", actor: 1});
   run('hc.scope = "all"');
 }

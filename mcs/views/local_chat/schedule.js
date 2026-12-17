@@ -752,7 +752,7 @@ function routeCard(date) {
   const make = el("button", "住所と位置を送ってルートを作る", "button button-primary");
   result.setAttribute("role", "status");
   form.append(el("p", `患者の範囲　${scopeLabel()} ・ 予定のみ`, "route-scope"), staffPick,
-    el("p", "出発地・訪問先の住所を国土地理院へ、位置・所要時間・予約の時間帯を経路計算サービスへ送ります。氏名は送りません。", "hc-quiet"), make);
+    el("p", "出発地と訪問先の住所を国土地理院へ送ります。施設の住所が未登録の場合は、複数の入居者の住所を送ることがあります。経路計算サービスへは位置・所要時間・予約の時間帯を送ります。氏名や台帳IDは送りません。", "hc-quiet"), make);
   form.onsubmit = async event => {
     event.preventDefault();
     if (make.disabled) return;
@@ -768,8 +768,8 @@ function routeCard(date) {
         const stops = el("ol", null, "route-list");
         plan.stops.forEach((stop, index) => {
           const item = el("li"), who = el("span", null, "route-stop");
-          const label = stop.visits > 1 ? `${stop.patient_name}（${stop.visits}件）` : visitIdentity(stop);
-          who.append(el("b", label));
+          const label = visitIdentity(stop);
+          who.append(el("b", stop.visits > 1 ? `${label}（${stop.visits}件）` : label));
           if (stop.start_time) who.append(el("small", `予定 ${stop.start_time}`));
           item.append(el("span", String(index + 1), "route-num"), el("time", stop.arrival, "route-time"), who);
           stops.append(item);
@@ -778,7 +778,7 @@ function routeCard(date) {
       }
       if (!plan.stops.length) result.append(el("p", "ルートに入れられる予定の訪問がありません。"));
       if (plan.unscheduled.length) result.append(el("p", `予定の時刻の前後15分に着けない訪問が${plan.unscheduled.length}件あり、ルートに入れていません。時刻か担当を見直してください。`, "state-note"));
-      if (plan.unlocated.length) result.append(el("p", `住所から場所を1か所に決められなかった訪問が${plan.unlocated.length}件あり、ルートに入れていません。台帳の住所を番地まで確かめてください。`, "state-note"));
+      if (plan.unlocated.length) result.append(el("p", `住所から場所を1か所に決められなかった訪問が${plan.unlocated.length}件あり、ルートに入れていません。施設や患者の住所を台帳で番地まで確かめてください。`, "state-note"));
     } catch (error) {if (current === request) result.replaceChildren(el("p", error.message, "state-note"));}
     finally {if (current === request) make.disabled = false;}
   };
