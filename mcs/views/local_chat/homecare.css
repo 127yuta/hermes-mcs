@@ -538,7 +538,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .sheet-visit-date { font-weight: 650; }
 .sheet-visit-next .sheet-visit-date { font-size: var(--fs-xl); }
 .sheet-visit-next .sheet-visit-time { font-size: var(--fs-lg); font-weight: 650; }
-.sheet-brief > .hc-quiet { margin-top: 0; }
+.sheet-brief > .panel-notes { margin: 0 0 10px; }
 .brief-grid { display: grid; align-items: start; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 6px; }
 .brief-item { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .brief-item .panel h2 { margin: 0 0 6px; font-size: var(--fs); }

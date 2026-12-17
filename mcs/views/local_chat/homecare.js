@@ -1253,9 +1253,19 @@ async function sheetBrief(box, link, current, patientId, pending) {
     return;
   }
   const grid = el("div", null, "brief-grid");
-  box.replaceChildren(el("p", data.since ? "「前回から変わったこと」は最後に実施した訪問からの変化です。" : "実施済みの訪問がないため、「前回から変わったこと」は直近7日の変化です。", "hc-quiet"), grid);
+  // The visit panels share coverage for a single read. Signals have their own
+  // status. Keep room-specific warnings and any new notes on the page they concern.
+  const panels = data.sections.filter(section => section.key !== "signals");
+  const common = new Set(panels.length > 1 ? panels[0].notes?.filter(note =>
+    panels.every(section => section.notes?.includes(note))) : []);
+  box.replaceChildren();
+  if (common.size) box.append(panelNotes(common));
+  box.append(grid);
   // Posts open from the timeline: the sheet does not carry the chat's selected patient.
-  const unlinked = view => ({...view, items: view.items.map(item => ({...item, message_id: null}))});
+  const changes = data.since == null ? "直近7日の変化" : "前回の訪問からの変化";
+  const unlinked = view => ({...view, title: view.key === "changes" ? changes : view.title,
+    notes: view.key === "signals" ? view.notes : view.notes?.filter(note => !common.has(note)),
+    items: view.items.map(item => ({...item, message_id: null}))});
   for (const section of data.sections) {
     // Later pages come from the same snapshot route, counted from the same last visit.
     const show = (target, view) => target.replaceChildren(renderPanel(unlinked(view), async page => {

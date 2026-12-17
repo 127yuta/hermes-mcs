@@ -546,14 +546,19 @@ class PatientChannelsTest(unittest.TestCase):
                 patient_search.read_source(db, 1, ref)
 
     def test_repeated_panel_notices_keep_differing_reasons_and_page_boundaries(self):
-        panels = [{"notes": ["共通", "履歴未取得"], "empty": "判定中", "pages": 1},
-                  {"notes": ["共通", "一部取得"], "empty": "判定中", "pages": 2}]
+        panels = [{"head": ["同じ期間"], "notes": ["共通", "履歴未取得"], "empty": "判定中", "pages": 1},
+                  {"head": ["同じ期間"], "notes": ["共通", "一部取得"], "empty": "判定中", "pages": 2}]
         first = patient_channel_view.combined_panel((11, 22), panels, "確認")
+        self.assertEqual(first["head"], ["両室とも　同じ期間"])
         self.assertEqual(first["notes"], ["両室とも　共通", "医療者側　履歴未取得", "患者側　一部取得"])
         self.assertEqual(first["empty"], "両室とも　判定中")
         last = patient_channel_view.combined_panel((11, 22), panels, "確認", page=1)
+        self.assertEqual(last["head"], ["患者側　同じ期間"])
         self.assertEqual(last["notes"], ["患者側　共通", "患者側　一部取得"])
         self.assertEqual(last["empty"], "患者側　判定中")
+        panels[0]["head"].append("別の条件")
+        self.assertEqual(patient_channel_view.combined_panel((11, 22), panels, "確認")["head"],
+                         ["医療者側　同じ期間", "医療者側　別の条件", "患者側　同じ期間"])
 
     def test_ocr_search_opens_the_attachment_in_its_own_room(self):
         cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}

@@ -114,7 +114,13 @@ function loadMain(firstPage = null, {live = false} = {}) {
 }
 function panelNotes(notes) {
   const box = el("div", null, "panel-notes");
-  for (const note of notes) box.append(el("p", note, "state-note"));
+  for (const note of notes) {
+    // Only omit the standalone completion notice. A different status per
+    // room, a later failure or a missing reply must remain visible.
+    if (note === "履歴取得: 完了記録あり" || note === "両室とも　履歴取得: 完了記録あり") continue;
+    box.append(el("p", note, "state-note"));
+  }
+  box.hidden = !box.children.length;
   return box;
 }
 function renderPanel(view, onPage) {

@@ -400,6 +400,11 @@ async function checkPanel() {
   assert.match(text, /新しい報告[\s\S]*<b>合成の引用<\/b>[\s\S]*11\/16 看護師 #1/);
   assert.match(text, /投稿を開く/);
   assert.match(text, /返信を含む全履歴の取得完了は未確認/);
+  const notes = vm.runInContext("panelNotes", sandbox);
+  assert.ok(notes(["履歴取得: 完了記録あり", "両室とも　履歴取得: 完了記録あり"]).hidden);
+  const mixed = notes(["履歴取得: 完了記録あり · 返信未取得 2件", "医療者側　履歴取得: 完了記録あり", "患者側　取得失敗"]);
+  assert.equal(mixed.children.length, 3);
+  assert.ok(!mixed.hidden);
   const pager = node.children.find(child => child.className === "panel-pager");
   pager.children.find(child => child.textContent === "次のページ").onclick();
   assert.deepEqual(pages, [1]);
@@ -5361,7 +5366,7 @@ async function checkParallelSheetBrief() {
   const run = code => vm.runInContext(code, sandbox);
   const box = run('el("div")');
   const link = {project_id: 11, project_ids: [11, 22], since: 123, kind: "patient_room"};
-  const card = {title: "合成 前回からの変化", key: "changes", items: [], page: 0, pages: 2};
+  const card = {title: "前回から変わったこと", key: "changes", items: [{text: "合成 前回からの変化"}], page: 0, pages: 2};
   const data = {sections: [card], since: 123, project_ids: [11, 22], snapshot: {generation_id: "a"}};
   const answer = {patient_id: 3, mcs: link, data};
   const apiCalls = [];
@@ -5369,15 +5374,17 @@ async function checkParallelSheetBrief() {
   sandbox.api = async (kind, params) => {
     apiCalls.push([kind, params.patient, params.project, params.section, params.page]);
     return {...answer, data: {snapshot: {generation_id: generation}, project_ids: [11, 22], section: params.section,
-      panel: {...card, title: "合成 続き", page: params.page}}};
+      panel: {...card, items: [{text: "合成 続き"}], page: params.page}}};
   };
   const show = (value, current = () => true) => run("sheetBrief")(box, link, current, 3,
     {project: 11, result: Promise.resolve(value)});
   await show(answer);
   assert.deepEqual(apiCalls, [], "consume the overlapping read exactly once");
+  assert.match(content(box), /前回の訪問からの変化/);
   assert.match(content(box), /合成 前回からの変化/);
   await button(box, "次のページ").onclick();
   assert.match(content(box), /合成 続き/);
+  assert.match(content(box), /前回の訪問からの変化/);
   generation = "b";
   await button(box, "前のページ").onclick();
   assert.match(content(box), /記録の続きを確認できません/);
@@ -5391,6 +5398,17 @@ async function checkParallelSheetBrief() {
   }
   await show(answer, () => false);
   assert.doesNotMatch(content(box), /合成 前回からの変化/);
+  const first = {...link, since: null};
+  const sections = ["previsit", "changes", "background", "replies"].map(key =>
+    ({...card, key, title: key, notes: ["両室とも　解析未完了", ...(key === "replies" ? ["患者側　取得失敗"] : [])]}));
+  sections.push({...card, key: "signals", title: "確認", notes: ["判定未確認"]});
+  await run("sheetBrief")(box, first, () => true, 3, {project: 11, result: Promise.resolve(
+    {...answer, mcs: first, data: {...data, sections, since: null}})});
+  assert.match(content(box), /直近7日の変化/);
+  assert.doesNotMatch(content(box), /実施済みの訪問がないため/);
+  assert.equal(content(box).match(/両室とも　解析未完了/g)?.length, 1);
+  assert.match(content(box), /患者側　取得失敗/);
+  assert.match(content(box), /判定未確認/);
 }
 async function checkModulePatientTab() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");

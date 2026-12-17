@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "患者情報のMCS欄で重複する説明を整理",
+  "summary": "患者情報のMCS欄では、前回の訪問からの変化か直近7日の変化かを見出しで確認できます。取得や解析について同じお知らせが複数の項目に出るときは、まとめて表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "医療者側と患者側の説明が同じ場合は、両方に当てはまることを示して一度だけ表示します。",
+    "履歴の取得完了だけを伝える通知は省きます。部屋ごとに状況が違う場合や未取得の返信がある場合は引き続き表示します。"
+  ],
+  "refs": [
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/panels.js",
+    "mcs/views/patient_channel_view.py",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/views/test_patient_channels.py"
+  ]
+}

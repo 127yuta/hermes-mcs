@@ -100,7 +100,12 @@ def combined_panel(projects, panels, title, page=0):
     """Join like-numbered pages. Omit a shorter source after its last page, even if it clamps the index."""
     pages = max(panel.get("pages") or 1 for panel in panels)
     page = min(page, pages - 1)
-    head, items, bodies = [], [], []
+    items, bodies = [], []
+    heads = [panel.get("head") or () if page < (panel.get("pages") or 1) else () for panel in panels]
+    # Identical introductions (e.g. the same time window) apply to both rooms.
+    # Otherwise preserve the grouping of each room's lines, even if one line matches.
+    head = (_source_notes(heads) if heads[0] == heads[1] else
+            [f"{label}　{line}" for label, lines in zip(ROOM_LABELS, heads, strict=True) for line in lines])
     notes = _source_notes([panel.get("notes") or () if page < (panel.get("pages") or 1) else ()
                            for panel in panels])
     empty = _source_notes([[panel["empty"]] if not panel.get("items") and panel.get("empty")
@@ -109,7 +114,6 @@ def combined_panel(projects, panels, title, page=0):
     for project, kind, label, panel in zip(projects, ROOM_TYPES, ROOM_LABELS, panels, strict=True):
         if page >= (panel.get("pages") or 1):
             continue
-        head.extend(f"{label}　{line}" for line in panel.get("head") or ())
         if panel.get("body"):
             bodies.append(f"■ {label}\n{panel['body']}")
         for item in panel.get("items") or ():
