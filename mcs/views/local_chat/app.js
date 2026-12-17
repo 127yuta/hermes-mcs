@@ -771,6 +771,24 @@ function contextState(data) {
   if (data.analysis_incomplete) items.push("背景情報の解析未完了");
   return items.join(" · ");
 }
+// Keep all evidence immediately available to a jump, the browser's Find and printing. Small blocks
+// let the browser skip off-screen layout even for a long history within a single category.
+function contextGroup(group) {
+  const section = el("section", null, null, el("h3", group.label));
+  section.tabIndex = -1;
+  const size = 16;
+  for (let index = 0; index < group.items.length; index += size) {
+    const block = group.items.length > size ? el("div", null, "context-block") : section;
+    for (const item of group.items.slice(index, index + size)) {
+      const record = contextSection({patient_context: [item]});
+      record.firstElementChild.textContent = [roomSource(item), fmt(item.posted_at_ts,
+        {year: "numeric", month: "numeric", day: "numeric"})].filter(Boolean).join(" · ");
+      block.append(record);
+    }
+    if (block !== section) section.append(block);
+  }
+  return section;
+}
 async function loadPatientContext(project, {side = false} = {}) {
   const request = ++state.contextRequest, panel = $("patient-context");
   replacePatientInfo(panel, el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
@@ -819,13 +837,8 @@ async function loadPatientContext(project, {side = false} = {}) {
     if (data.status?.length) {const status = el("div", null, "context-status"); status.append(el("h3", "取得・解析の状況"), ...data.status.map(line => el("p", line))); overview.append(status);}
     details.append(overview);
     for (const group of groups) {
-      const section = el("section"); section.tabIndex = -1; sections.set(group, section); section.append(el("h3", group.label));
-      for (const item of group.items) {
-        const record = contextSection({patient_context: [item]});
-        record.firstElementChild.textContent = [roomSource(item), fmt(item.posted_at_ts,
-          {year:"numeric", month:"numeric", day:"numeric"})].filter(Boolean).join(" · ");
-        section.append(record);
-      }
+      const section = contextGroup(group);
+      sections.set(group, section);
       details.append(section);
     }
     const close = el("button", "背景を閉じる", "text-button");

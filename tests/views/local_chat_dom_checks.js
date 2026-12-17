@@ -73,6 +73,17 @@ vm.createContext(sandbox);
 const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")).join("\n");
 vm.runInContext(source, sandbox);
 const realApi = sandbox.api, realOpsPost = sandbox.opsPost;
+const formatTime = vm.runInContext("fmt", sandbox);
+for (const ts of [0, Date.UTC(2025, 11, 31, 14, 59, 59) / 1000, Date.UTC(2025, 11, 31, 15) / 1000, 1793582443.5]) {
+  for (const options of [undefined, {}, {year: "numeric", month: "numeric", day: "numeric"},
+    {year: "numeric", month: "long", day: "numeric", weekday: "short"}, {month: "numeric", day: "numeric"},
+    {hour: "2-digit", minute: "2-digit"}, {year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}]) {
+    assert.equal(formatTime(ts, options), new Date(ts * 1000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo", ...options}));
+  }
+}
+assert.equal(formatTime(null), "時刻未取得");
+assert.equal(formatTime(NaN, {year: "numeric"}), "時刻未取得");
+assert.equal(vm.runInContext("timeFormats.size", sandbox), 5, "formatter keys never include the timestamp");
 function content(node) {return [node.textContent, ...node.children.map(content)].join("\n");}
 const section = vm.runInContext('contextSection({patient_context:[{text:"糖尿病",subject:"family",evidence:"母に糖尿病の既往あり",details:[]}]})', sandbox);
 assert.match(content(section), /対象: 家族/);
@@ -233,6 +244,17 @@ async function checkPatientContext() {
   await vm.runInContext("loadPatientContext(101)", sandbox);
   assert.match(content(document.getElementById("patient-context")), /合成疾患A/);
   assert.match(content(document.getElementById("patient-context")), /根拠 合成疾患A/);
+  const records = Array.from({length: 65}, (_, i) => ({subject: i % 2 ? "family" : "patient",
+    room_kind: i % 2 ? "patient" : "medical", text: "合成記録" + i, evidence: "合成の根拠" + i, posted_at_ts: 1793491200 - i}));
+  sandbox.api = async () => ({sections: [{label: "合成の分類", items: records}]});
+  await vm.runInContext("loadPatientContext(101)", sandbox);
+  const full = document.getElementById("patient-context").querySelector(".context-records");
+  assert.ok(full.querySelectorAll(".context-block").length > 1);
+  assert.deepEqual(full.querySelectorAll("blockquote").map(node => node.textContent), records.map(row => row.evidence),
+    "every record is available before expansion, in source order across block boundaries");
+  assert.match(content(full.querySelectorAll(".detail-section")[15]), /患者側[\s\S]*対象: 家族[\s\S]*合成の根拠15/);
+  assert.match(content(full.querySelectorAll(".detail-section")[16]), /医療者側[\s\S]*対象: 本人[\s\S]*合成の根拠16/);
+  assert.match(content(full.firstChild), /65件/);
   let finishOld;
   sandbox.api = (kind, params) => params.project === 101 ? new Promise(resolve => {finishOld = resolve;}) : Promise.resolve(context("合成疾患B"));
   const old = vm.runInContext("loadPatientContext(101)", sandbox);

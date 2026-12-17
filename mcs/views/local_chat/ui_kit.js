@@ -1,7 +1,18 @@
 "use strict";
 // Shared UI kit: DOM builders, time formatting, the CSRF POST and the polling loop. Loaded first; every other script uses it.
 const $ = id => document.getElementById(id);
-const fmt = (ts, options = {}) => ts == null ? "時刻未取得" : new Date(ts * 1000).toLocaleString("ja-JP", {timeZone: "Asia/Tokyo", ...options});
+// Reuse the small set of format descriptions across rows, never the patient values or formatted text.
+const timeFormats = new Map();
+function fmt(ts, options) {
+  if (ts == null) return "時刻未取得";
+  const date = new Date(ts * 1000);
+  if (!Number.isFinite(date.getTime())) return "時刻未取得";
+  // The default includes seconds. Intl.DateTimeFormat without fields would return only the date.
+  const key = JSON.stringify(options);
+  if (!options || key === "{}") return date.toLocaleString("ja-JP", {timeZone: "Asia/Tokyo"});
+  if (!timeFormats.has(key)) timeFormats.set(key, new Intl.DateTimeFormat("ja-JP", {timeZone: "Asia/Tokyo", ...options}));
+  return timeFormats.get(key).format(date);
+}
 function fileSize(bytes) {return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`;}
 // A date without the year when it falls in the current JST year: 11/18, otherwise 2025/11/18.
 const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();

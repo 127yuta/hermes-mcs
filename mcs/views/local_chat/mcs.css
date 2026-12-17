@@ -17,6 +17,11 @@
 .context-brief:hover .context-text { color: var(--accent-ink); text-decoration: underline; }
 .context-records section:focus { outline-offset: -3px; }
 .context-records > section { scroll-margin-top: calc(var(--context-summary-height, 0px) + 6px); }
+@media screen {
+  /* Keep every record searchable and printable. Lay out a long history a few rows at a time. */
+  .context-records > section:has(.context-block),
+  .context-block { content-visibility: auto; contain-intrinsic-block-size: auto 1600px; }
+}
 .context-records[open] > summary { position: sticky; top: -4px; z-index: 1; padding-block: 4px; background: var(--bg); border-bottom: 1px solid var(--line); }
 .context-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
 .context-label b { font-weight: 600; color: var(--muted); }
