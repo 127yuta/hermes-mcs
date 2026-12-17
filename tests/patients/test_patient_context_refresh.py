@@ -131,7 +131,7 @@ def _semantic_proof(led, pid, mid, cfg=CFG, *, observation_quote=None):
     assert early is None and facts and all(f['_evidence'] for f in facts)
     def _summarize_part(prompt):
         part_text = prompt.split('事実候補(番号付き):', 1)[1].split('命題評価', 1)[0]
-        indexes = [int(n) for n in re.findall(r'^\[(\d+)\]', part_text, re.M)] or list(range(len(facts)))
+        indexes = [int(n) for n in re.findall(r'^(\d+)\. \[', part_text, re.M)] or list(range(len(facts)))
         return json.dumps({'claims': [
             {'section': 'other', 'claim_kind': 'reported_fact', 'text': facts[i]['statement'],
              'fact_refs': [i]} for i in indexes], 'limitations': []})
