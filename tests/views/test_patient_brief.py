@@ -70,3 +70,25 @@ def test_unreadable_signals_keep_the_limit_visible_even_after_a_run(monkeypatch)
     observed = patient_brief.open_signals(None, 1)
     assert observed["empty"] == "未解消シグナルなし。"
     assert not observed["notes"]
+
+
+def test_the_brief_reads_the_patients_evidence_once_for_every_section(snapshot, monkeypatch):
+    import patient_context_view
+    calls = []
+    real = patient_context_view.evidence
+    monkeypatch.setattr(patient_context_view, "evidence",
+                        lambda db, pid, *, cfg=None: calls.append(pid) or real(db, pid, cfg=cfg))
+    brief = _brief(snapshot)
+    assert calls == [1]
+    # The same sections as each card reading its own evidence.
+    view = mcs_view.View(snapshot)
+    try:
+        now = view.meta["generated_at"]
+        alone = [patient_brief.section(view.db, 1, key, cfg={}, now=now) for key in patient_brief.VISIT_SECTIONS]
+    finally:
+        view.close()
+    assert brief["sections"] == alone and len(calls) == 1 + len(patient_brief.VISIT_SECTIONS)
+    # A refused argument reads nothing.
+    with pytest.raises(ValueError):
+        _brief(snapshot, sections=("changes", "unknown"))
+    assert len(calls) == 1 + len(patient_brief.VISIT_SECTIONS)
