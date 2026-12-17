@@ -267,32 +267,35 @@ async function loadPanel(follow = false) {
     if (current()) show(readProblem(label, error, () => loadPanel(true)));
   }
 }
-function searchResults(query, data, senders) {
+function searchResults(query) {
   const box = el("section", null, "panel search-results"), title = el("h2", `「${query}」の検索結果`);
-  const total = el("p", null, "result-count"), list = el("div", null, "search-list"), empty = el("p", null, "empty");
-  const scope = el("details", null, "search-range"), notes = el("div"), next = el("button", "続きを検索", "load-more");
-  const heading = el("div", null, "results-heading");
-  title.tabIndex = -1;
-  total.setAttribute("role", "status");
-  heading.append(title);
-  if (data.query_note) heading.append(el("p", data.query_note, "panel-head"));
-  heading.append(total);
-  if (senders?.tagName.toLowerCase() === "section") {
-    const jump = el("button", "投稿者名の一致へ", "text-button");
-    jump.type = "button";
-    jump.onclick = () => {
-      senders.tabIndex = -1; senders.focus({preventScroll: true});
-      senders.scrollIntoView({block: "start"});
-    };
-    heading.append(jump);
-  }
-  const scopeLabel = el("summary", "検索した範囲と取得状況");
-  scope.append(scopeLabel, notes);
-  const feedback = el("div");
-  box.append(heading, empty, scope, list, feedback, next);
-  if (senders) box.append(senders);
+  const total = el("p", "本文・添付を検索中…", "result-count", {role: "status"});
+  const authors = el("span", "投稿者名を検索中…", "result-count", {role: "status"});
+  const heading = el("div", null, "results-heading", title, total, authors);
+  const list = el("div", null, "search-list"), empty = el("p", null, "empty");
+  const scopeLabel = el("summary", "検索した範囲と取得状況"), notes = el("div");
+  const scope = el("details", null, "search-range", scopeLabel, notes);
+  const next = el("button", "続きを検索", "load-more"), feedback = el("div");
+  const sourceError = el("div"), senderError = el("div");
+  empty.hidden = scope.hidden = next.hidden = true;
+  box.append(heading, senderError, sourceError, empty, scope, list, feedback, next);
   $("panel-view").replaceChildren(box);
-  return {list, empty, notes, scope, scopeLabel, total, feedback, more: next, ranges: [], senders};
+  return {box, title, total, authors, sourceError, senderError, list, empty, notes, scope, scopeLabel,
+    feedback, more: next, ranges: [], senders: null};
+}
+function showSenderMatches(search, senders) {
+  search.authors.textContent = "";
+  search.authors.hidden = !senders;
+  if (!senders) return search.title;
+  const jump = el("button", "投稿者名の一致へ", "text-button", {type: "button"});
+  jump.onclick = () => {
+    senders.tabIndex = -1; senders.focus({preventScroll: true});
+    senders.scrollIntoView({block: "start"});
+  };
+  search.authors.append(jump);
+  search.box.append(senders);
+  search.senders = senders;
+  return jump;
 }
 // A hit count describes only the displayed results. The scope explains anything we could not search.
 function addSourceResults(search, data) {
@@ -321,34 +324,72 @@ function addSourceResults(search, data) {
 }
 async function loadSearch() {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, query = state.query, view = $("panel-view");
+  const request = ++state.mainRequest, project = state.project, query = state.query;
   $("error").hidden = true;
   clearSearchError();
-  state.search = null;
-  view.replaceChildren(el("p", "検索中…", "empty"));
-  const sources = cursor => patientApi("sources", {project, q: query, cursor});
-  try {
-    const [data, senders] = await Promise.all([sources(null), senderMatches(project, query)]);
-    if (request !== state.mainRequest) return;
-    const search = searchResults(query, data, senders);
-    addSourceResults(search, data);
-    listContinuation(search, () => sources(search.cursor), page => addSourceResults(search, page), "続きを検索できませんでした。", senders);
-    state.search = search;
-    showPanelStart();
-  } catch (error) {
-    if (request !== state.mainRequest) return;
-    const invalid = ["bad_search_filter", "search_query_empty"].includes(error.code);
-    const problem = readProblem("検索できませんでした。", error, invalid ? null : () => loadSearch());
-    problem.id = "search-problem";
-    view.replaceChildren(problem);
-    if (invalid) {
-      $("message-search").setAttribute("aria-invalid", "true");
-      $("message-search").setAttribute("aria-describedby", "search-problem");
-      setSearchOpen(true);
-      $("message-search").focus({preventScroll: true});
+  const search = state.search = searchResults(query);
+  const current = () => request === state.mainRequest && project === state.project &&
+    state.search === search && search.box.isConnected && !closingSession;
+  showPanelStart();
+  async function read(kind, cursor) {
+    const page = await patientApi(kind, {project, q: query, cursor});
+    checkPatientRead(project, page);
+    if (page.items.some(row => row.project_id != null && !inCurrentChannel(row.project_id))) {
+      throw new Error("選んだ患者の投稿を照合できませんでした。");
     }
-    showPanelStart();
+    return page;
   }
+  function showSources(data) {
+    if (data.query_note) search.total.before(el("p", data.query_note, "panel-head"));
+    addSourceResults(search, data);
+    listContinuation(search, () => read("sources", search.cursor), page => addSourceResults(search, page),
+      "続きを検索できませんでした。");
+    return search.total;
+  }
+  // Both reads start together. Each can finish, fail and retry without replacing the other list.
+  async function firstPage(kind, validation = null) {
+    if (!current()) return;
+    const sources = kind === "sources";
+    const errorBox = sources ? search.sourceError : search.senderError;
+    const status = sources ? search.total : search.authors;
+    let value, error;
+    try {
+      value = sources ? await read(kind, null) : await senderMatches(cursor => read(kind, cursor), current);
+    } catch (failure) {error = failure;}
+    if (validation) await validation;
+    if (!current()) return;
+    if (sources && ["bad_search_filter", "search_query_empty"].includes(error?.code)) {
+      const problem = readProblem("検索できませんでした。", error);
+      problem.id = "search-problem";
+      state.search = null;
+      $("panel-view").replaceChildren(problem);
+      const input = $("message-search");
+      if (input.value.trim() === query) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", "search-problem");
+        setSearchOpen(true);
+        input.focus({preventScroll: true});
+      }
+      return;
+    }
+    const retrying = errorBox.contains(document.activeElement);
+    const target = preserveFollowing(scroller(), sources ? search.senders : search.list, () => {
+      errorBox.replaceChildren();
+      status.hidden = !!error;
+      if (!error) return sources ? showSources(value) : showSenderMatches(search, value);
+      const problem = readProblem(sources ? "本文・添付を検索できませんでした。" : "投稿者名での検索はできませんでした。",
+        error, () => firstPage(kind));
+      errorBox.append(problem);
+      return problem.querySelector("button");
+    });
+    if (retrying && target) {
+      if (target.tabIndex < 0) target.tabIndex = -1;
+      target.focus({preventScroll: true});
+    }
+  }
+  const sources = firstPage("sources");
+  // Only the original-source reader validates filter syntax. Do not display name matches for an invalid filter.
+  await Promise.all([sources, firstPage("senders", query.includes(":") ? sources : null)]);
 }
 const skippedKinds = [["ocr_pending", "OCR未完了"], ["body_unavailable", "本文未取得"], ["unclassified", "未分類"]];
 // The server's own note that a range is left; it is true only for the latest range.
@@ -370,13 +411,13 @@ function searchNotes(ranges) {
   if (earlier.length) lines.push(el("p", "これまでに検索した範囲の注記:", "state-note"), ...earlier.map(note => el("p", note, "state-note search-earlier")));
   return lines;
 }
-async function senderMatches(project, query) {
+async function senderMatches(load, current) {
   // Sources search covers text only: posts whose sender name contains every search word come from api/senders.
   const box = el("section", null, "sender-matches"), list = el("div"), more = el("button", "続きを表示", "load-more");
   const feedback = el("div");
   more.setAttribute("aria-label", "投稿者名が一致する投稿の続きを表示");
   let cursor = null;
-  const read = () => patientApi("senders", {project, q: query, cursor});
+  const read = () => load(cursor);
   const append = data => {
     const offset = list.children.length;
     list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));
@@ -385,9 +426,14 @@ async function senderMatches(project, query) {
     return list.children[offset] || (more.hidden ? box : more);
   };
   try {
-    append(await read());
+    const data = await read();
+    if (!current()) return null;
+    append(data);
     if (!list.children.length) return null;
-  } catch (error) {return error.code === "bad_request" ? null : el("p", "投稿者名での検索はできませんでした。", "state-note");}
+  } catch (error) {
+    if (error.code === "bad_request") return null;
+    throw error;
+  }
   listContinuation({more, feedback}, read, append, "投稿者名の一致を追加で読み込めませんでした。");
   box.append(el("h3", "投稿者名が一致する投稿"), list, feedback, more);
   return box;

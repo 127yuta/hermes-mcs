@@ -1010,6 +1010,57 @@ async function checkMcsData() {
   await senderMore.onclick();
   assert.match(content(senders), /合成の送信者の投稿[\s\S]*合成の送信者の古い投稿/); assert.equal(senderMore.hidden, true);
   assert.equal(senderCalls.join("|"), "|s1", "senders pages on its own cursor, not on 続きを検索");
+  // First results are usable in either order. Retry only the failed reader, without losing hits or focus.
+  for (const slow of ["sources", "senders"]) {
+    const fast = slow === "sources" ? "senders" : "sources";
+    const seen = [], reply = kind => kind === "sources" ? {state: "searched", items: [{text: "合成の先行本文"}]}
+      : {items: [{...row, body_text: "合成の先行投稿者"}]};
+    let fail;
+    sandbox.api = async kind => {
+      seen.push(kind);
+      if (kind === slow && seen.length <= 2) return new Promise((resolve, reject) => {fail = reject;});
+      return reply(kind);
+    };
+    const both = run("loadSearch()");
+    await new Promise(setImmediate);
+    const search = run("state.search"), ready = () => fast === "sources" ? search.list.firstElementChild : search.senders;
+    const first = ready();
+    assert.ok(first);
+    assert.match(content(first), fast === "sources" ? /先行本文/ : /先行投稿者/);
+    assert.match(content(search.box), slow === "sources" ? /本文・添付を検索中/ : /投稿者名を検索中/);
+    fail(new Error("合成の一時エラー"));
+    await both;
+    assert.equal(first, ready());
+    assert.match(content(search.box), /合成の一時エラー/);
+    const retry = find(search.box, node => node.textContent === "もう一度読み込む");
+    await retry.onclick();
+    assert.deepEqual(seen, ["sources", "senders", slow]);
+    assert.equal(first, ready());
+    assert.doesNotMatch(content(search.box), /合成の一時エラー/);
+    assert.match(content(search.box), /先行本文[\s\S]*先行投稿者/);
+    assert.equal(search.box.contains(document.activeElement), true);
+  }
+  // The previous search can still be in flight after a new submit, and after the linked room changes.
+  {
+    let finish;
+    sandbox.api = async kind => kind === "senders" ? new Promise(resolve => {finish = resolve;})
+      : {state: "searched", items: [{text: "合成の旧本文"}]};
+    const old = run("loadSearch()");
+    await new Promise(setImmediate);
+    assert.match(content(byId("panel-view")), /合成の旧本文/);
+    sandbox.api = async kind => kind === "senders" ? {items: []} : {state: "searched", items: [{text: "合成の新本文"}]};
+    await run("loadSearch()");
+    finish({items: [{...row, body_text: "合成の旧投稿者"}]});
+    await old;
+    assert.match(content(byId("panel-view")), /合成の新本文/);
+    assert.doesNotMatch(content(byId("panel-view")), /合成の旧/);
+    sandbox.api = async kind => kind === "senders" ? {project_ids: [101, 102], items: [{...row, body_text: "別の部屋の投稿"}]}
+      : {state: "searched", items: [{project_id: 103, text: "別の部屋の本文"}]};
+    await run("loadSearch()");
+    assert.doesNotMatch(content(byId("panel-view")), /別の部屋/);
+    assert.match(content(byId("panel-view")), /本文・添付を検索できません/);
+    assert.match(content(byId("panel-view")), /投稿者名での検索はできません/);
+  }
   // A source page may land while the sender list is loading. Keep each
   // cursor independent and the focused sender row under the same screen point.
   {

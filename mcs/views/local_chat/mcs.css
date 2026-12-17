@@ -173,6 +173,7 @@ button.chip-urgent:hover { background: #82241d; }
 .results-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
 .results-heading > :is(h2, .panel-head) { flex-basis: 100%; }
 .result-count { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 600; margin: 0; }
+.results-heading > .result-count:not([hidden]) { display: flex; align-items: center; min-height: var(--control); }
 .search-range { background: var(--bg-soft); padding-inline: 12px; border-radius: var(--radius-sm); margin-block: 10px; }
 .search-range summary { font-size: var(--fs-sm); min-height: var(--control); padding-block: 9px; line-height: 1.6; color: var(--accent-ink); font-weight: 550; }
 .search-range[open] { padding-bottom: 10px; }

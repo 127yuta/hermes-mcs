@@ -1197,9 +1197,20 @@ function readerMoved(button) {
   return (document.activeElement !== button && document.activeElement !== document.body) ||
     globalThis.getSelection?.()?.isCollapsed === false;
 }
+// Inserting earlier results must not move the sender post someone is reading.
+// Correct only the shift left over after the browser's own scroll anchoring.
+function preserveFollowing(area, following, render) {
+  const top = following?.getBoundingClientRect?.().top;
+  const hold = top != null && (following.contains(document.activeElement) ||
+    following.contains(globalThis.getSelection?.()?.anchorNode ?? null) || top <= readingEdge(area));
+  const target = render();
+  if (hold) area.scrollTop += following.getBoundingClientRect().top - top;
+  return target;
+}
 // Additional pages in the same view have independent cursors. Follow the
 // newly appended rows only while the reader is still waiting at this button.
-function listContinuation({more, feedback, valid}, read, append, failure, following = null) {
+function listContinuation(page, read, append, failure) {
+  const {more, feedback, valid} = page;
   const request = state.mainRequest, project = state.project;
   const current = () => more.isConnected && (valid ? valid() : request === state.mainRequest && project === state.project);
   bindReadButton(more, async label => {
@@ -1214,13 +1225,10 @@ function listContinuation({more, feedback, valid}, read, append, failure, follow
       if (!current()) return;
       const now = position(), shift = Math.hypot(now.top - start.top, (now.left ?? 0) - (start.left ?? 0));
       const waiting = area === scroller() && shift < 2 && !readerMoved(more);
-      // WebKit may leave a visible sender post below the viewport when a
-      // slower source page inserts rows above it. Measure any remaining shift.
-      const top = !waiting ? following?.getBoundingClientRect?.().top : null;
-      const hold = top != null && (following.contains(document.activeElement) || top <= readingEdge(area));
-      more.textContent = label;
-      const target = render();
-      if (hold) area.scrollTop += following.getBoundingClientRect().top - top;
+      const target = preserveFollowing(area, waiting ? null : page.senders, () => {
+        more.textContent = label;
+        return render();
+      });
       if (!waiting) return;
       // In a time-slot navigator the selected summary stays open alongside the list.
       const stay = target === more || feedback.contains(target) || more.closest("nav")?.contains(target);
