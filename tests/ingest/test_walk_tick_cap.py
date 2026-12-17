@@ -231,3 +231,12 @@ def test_review_record_is_dropped_once_the_patient_is_archived(db, missing_walk)
     assert not seen and "frontier_review" not in result
     assert health_report.collection(result)["collection"] == "ok"
     assert db.artifacts(frontier_retry.KIND)[-1]["content"] == "{}"
+
+
+def test_review_hold_survives_a_walk_without_a_usable_listing(db, missing_walk):
+    # An unusable listing (as after an outage) restarts the streaks, not a room already set aside.
+    _reach_review(missing_walk)
+    assert missing_walk(empty=True)[0] == ["probe", "backfill"]
+    seen, result = missing_walk()
+    assert not seen and result["frontier_review"] == [1]
+    assert health_report.collection(result)["collection"] == "ok"
