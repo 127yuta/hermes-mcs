@@ -118,12 +118,15 @@ def refresh_import(server):
         watcher.refresh(on_request=True)
 
 
-def channel_exclusions(path):
+def channel_exclusions(path, *, view, allowed, project=None):
     """Consult the same decisions for the native MCS reader and the care-board directory."""
     if path is None:
         return set()
     with closing(homecare_store.connect_readonly(path)) as db, homecare_store.read_snapshot(db):
-        return homecare_links.separate_projects(db)
+        rooms = patient_channels.rooms(view.db, allowed, project=project)
+        scope = {row["project_id"] for row in rooms} if project is not None else allowed
+        held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=scope)
+        return homecare_links.separate_projects(db, unavailable=held)
 
 
 def mcs_patients(snapshot, allowed):
@@ -200,11 +203,12 @@ def professional_reader(db, snapshot, allowed, *, record_access=None):
     def read(projects):
         requested = set(projects) if allowed is None else set(projects).intersection(allowed)
         with closing(View(snapshot)) as view:
-            rooms = patient_channels.rooms(view.db, requested)
-            eligible = {room["project_id"] for room in rooms if patient_channels.eligible(room)}
-            current = {link["project_id"] for link in homecare_links.current_rows(db, rooms=rooms)
-                       if link["kind"] == "patient_room"}
-            visible = [pid for pid in projects if pid in eligible and pid in current]
+            # A new room can make a chart ambiguous even before that room is imported.
+            rooms = patient_channels.rooms(view.db, allowed)
+            eligible = {room["project_id"] for room in rooms
+                        if room["project_id"] in requested and patient_channels.eligible(room)}
+            held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)
+            visible = [pid for pid in projects if pid in eligible and pid not in held]
             for project in visible:
                 if record_access and not record_access(project):
                     raise AccessLogError("access_log_unavailable")
@@ -221,9 +225,10 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
     Read-only over the published snapshot; any failure means 'missing', never a guess.
     """
     projects, recorded = None, set()
+    generation, unavailable = None, None
 
     def read_posts(patient_id, since, until):
-        nonlocal projects
+        nonlocal projects, generation, unavailable
         if projects is None:
             projects = homecare_links.personal_channels(homecare_links.current_rows(db), allowed=allowed)
         channel = projects.get(patient_id)
@@ -239,6 +244,13 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
             end = datetime.fromisoformat(until).replace(tzinfo=SITE_TIME) + timedelta(days=1)
             view = View(snapshot)
             try:
+                if unavailable is None or generation != view.meta["generation_id"]:
+                    unavailable = homecare_links.unavailable_sources(db, mcs_db=view.db, allowed=allowed)
+                    generation = view.meta["generation_id"]
+                partial = not unavailable.isdisjoint(channel)
+                channel = [pid for pid in channel if pid not in unavailable]
+                if not channel:
+                    return {"state": "missing", "posts": []}
                 # Restrict before paging. A busy room can have hundreds of *newer* posts.
                 marks = ",".join("?" for _ in channel)
                 incomplete = view.db.execute(
@@ -261,7 +273,7 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
                     cursor = page.get("next_cursor")
                     if not cursor:
                         break
-                return {"state": "partial" if cursor or incomplete else "ok", "posts": posts}
+                return {"state": "partial" if partial or cursor or incomplete else "ok", "posts": posts}
             finally:
                 view.close()
         except (OSError, sqlite3.Error, LookupError, ValueError, OverflowError, TypeError):

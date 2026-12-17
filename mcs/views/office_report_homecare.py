@@ -3,7 +3,6 @@ from collections import Counter, defaultdict
 from datetime import date, timedelta
 import json
 
-import homecare_links
 import pharmacy_expected
 from office_report import average, day_at, middle, ratio
 
@@ -30,7 +29,7 @@ def _table_exists(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
-def patients(r, db, today):
+def patients(r, db, today, linked):
     people = {p: (status, day_at(created)) for p, status, created in db.execute(
         "SELECT patient_id,status,created_at FROM patients")}
     active = {p for p, (status, _) in people.items() if status == "active"}
@@ -71,7 +70,7 @@ def patients(r, db, today):
           ("施設登録なし（個人宅を含む）", len(active - residents), "人"),
           ("医療保険", len(coverage["medical"]), "人"), ("介護保険", len(coverage["care"]), "人"),
           ("入院中", len(absence["hospital"]), "人"), ("外泊中", len(absence["overnight"]), "人"),
-          ("MCS未連携", len(active - set(homecare_links.current(db))), "人"),
+          ("MCS未連携", len(active - linked), "人"),
           ("30日間に訪問実施記録なし", len(active - recent), "人"),
           ("登録からの平均日数（休止期間を含む）",
            average([(today - people[p][1]).days for p in active if people[p][1] <= today]), "日"))

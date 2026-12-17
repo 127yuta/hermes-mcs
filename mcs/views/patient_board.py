@@ -29,7 +29,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
     params = []
-    sql = """SELECT project_id,patient_name,project_type,karte_id,fetch_state,fetch_reason,COALESCE(is_archived,0) AS is_archived,
+    sql = """SELECT project_id,patient_name,project_type,karte_id,fetch_state,fetch_reason,is_archived,
                     coverage_ts
              FROM patients WHERE 1=1"""
     if allowed is not None:
@@ -39,7 +39,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     separate = getattr(view, "separate_projects", ())
     if homecare_db is not None:
         import homecare_links
-        separate = homecare_links.separate_projects(homecare_db)
+        current, _, separate = homecare_links.snapshot_channels(homecare_db, patients, allowed=allowed)
     pairs = patient_channels.pairs(patients, separate=separate)
 
     def primary(project_id):
@@ -84,7 +84,7 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
                 mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
     if homecare_db is not None and patients:
         links = {}
-        for row in homecare_links.current_rows(homecare_db):
+        for row in current:
             if patient_ids is not None and row["patient_id"] not in patient_ids:
                 continue
             links.setdefault(row["patient_id"], set()).add(primary(row["project_id"]))

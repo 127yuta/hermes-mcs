@@ -18,6 +18,7 @@ import local_chat_homecare
 import local_chat_view as chat
 import mcs_local_chat as server
 import mcs_view
+import office_report
 import patient_board
 import patient_channels
 import patient_channel_view
@@ -123,6 +124,46 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual((mark["kind"], mark["count"], mark["ref_count"]), ("urgent", 2, 2))
         self.assertEqual({(r["project_id"], r["message_id"]) for r in mark["refs"]}, {(11, 1), (22, 2)})
         self.assertEqual(server.read_subject("board", "", board), (None, [11, 22], False))
+
+    def test_a_publication_newer_than_the_import_never_reuses_previous_visits_or_statistics(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "care.db"
+        registry = homecare_catalog.registry(["pharmacy"])
+        db = self.enterContext(closing(homecare_store.connect(path, registry.modules)))
+        rows = patient_channels.rooms(self.view.db, None)
+        # The two patient-side rooms used to belong to the opposite charts.
+        old = [{**r, "karte_id": 72} if r["project_id"] == 22 else r for r in rows]
+        old.append({**next(r for r in rows if r["project_id"] == 22), "project_id": 55})
+        old.append({**next(r for r in rows if r["project_id"] == 11), "project_id": 66, "karte_id": 73})
+        homecare_mcs_import.sync(db, old, registry=registry, generation="old")
+        pid = homecare_links.patient_of(db, 22)
+        day = office_report.day_at(DAY).isoformat()
+        db.execute("INSERT INTO visits(patient_id,kind,visit_date,created_at,updated_at) "
+                   "VALUES(?,'pharmacy.home_visit',?,1,1)", (pid, day))
+        for allowed in (None, {22}):
+            people = patient_directory.people(self.view, allowed, db)["items"]
+            unlinked, = [r for r in people if r["project_id"] == 22]
+            self.assertIsNone(unlinked["patient_id"])
+            ledger_row, = [r for r in people if r["patient_id"] == pid]
+            self.assertEqual(ledger_row["mcs_state"], "in_scope" if allowed is None else "on_hold")
+            tiles = patient_board.board(self.view, allowed, homecare_db=db, now=DAY + 3600)["items"]
+            visits = {r["project_id"] for r in tiles if "次回訪問" in r["status"]}
+            self.assertEqual(visits, {33} if allowed is None else set())
+        hidden = patient_directory.people(self.view, {11}, db)["items"]
+        self.assertEqual(next(r for r in hidden if r["patient_id"] == pid)["mcs_state"], "out_of_scope")
+        for route, query in (("patients", ""), ("timeline", "project=11"), ("timeline", "project=22")):
+            result = server.response(self.snapshot, None, route, query, homecare_path=path)
+            self.assertNotIn("project_ids", result)
+            self.assertFalse(any("project_ids" in item for item in result["items"]))
+        read = local_chat_homecare.room_posts_reader(db, self.snapshot, None)
+        posts = read(pid, day, day)
+        self.assertEqual(posts["state"], "partial")
+        self.assertEqual([post["project_id"] for post in posts["posts"]], [33])
+        query = f"start={day}&end={day}&filter=patient&value={pid}"
+        report = office_report.build(self.view, path, office_report.options(query))
+        self.assertEqual(report["selected"]["sections"]["投稿・削除済みを除く"][0], ("投稿", 1))
+        overall = office_report.build(self.view, path, office_report.options(f"start={day}&end={day}"))
+        self.assertIn(("MCS未連携", 1, "人"), overall["current"]["sections"]["利用中の患者・現在"])
+        self.assertEqual(homecare_links.holds(db), {})
 
     def test_a_changed_chart_does_not_silently_join_the_other_patient(self):
         with tempfile.TemporaryDirectory() as root:

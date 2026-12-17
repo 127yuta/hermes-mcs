@@ -360,7 +360,8 @@ def read(handler, query):
     try:
         local_chat_homecare.refresh_import(handler.server)
         with handler._view() as view:
-            view.separate_projects = local_chat_homecare.channel_exclusions(getattr(handler.server, "homecare", None))
+            view.separate_projects = local_chat_homecare.channel_exclusions(
+                getattr(handler.server, "homecare", None), view=view, allowed=handler.server.allowed, project=project)
             projects = patient_channels.view_projects(view, handler.server.allowed, project)
             result = view.read("requests", project=project, status=status, cursor=cursor,
                                **({"channel_projects": projects} if len(projects) > 1 else {}))

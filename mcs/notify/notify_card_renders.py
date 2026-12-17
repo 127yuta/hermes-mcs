@@ -924,7 +924,7 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
         if isinstance(cfg, dict):
             # one ledger read per render: every display built below shares it
             import notify_assignment
-            content_options["audience_open"] = notify_assignment.card_may_update(cfg, card)
+            content_options["audience_open"] = notify_assignment.card_may_update(cfg, card, mcs_db=db)
     if card["kind"] == "thread" and op != "revoke" and card["layout"] >= TIERED_LAYOUT \
             and positive(card["project_id"]):
         import measurement_trend

@@ -240,7 +240,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     view = View(snapshot)
     try:
         if route in ROOM_ROUTES or route == "patients":
-            view.separate_projects = hc.channel_exclusions(homecare_path)
+            view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed,
+                                                          project=project if route in ROOM_ROUTES else None)
         if route == "patients":
             return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
                                              filters=filters, station=station)

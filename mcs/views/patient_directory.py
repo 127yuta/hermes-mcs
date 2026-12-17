@@ -14,10 +14,10 @@ def people(view, allowed, hc, *, query="", patient_ids=None):
         raise ValueError("bad_query")
     rooms = patient_channels.rooms(view.db, allowed)
     rooms_by_id = {row["project_id"]: row for row in rooms}
-    pairs = patient_channels.pairs(rooms, separate=homecare_links.separate_projects(hc))
-    paused = homecare_links.held_patients(hc, allowed=allowed)
+    links, paused, separate = homecare_links.snapshot_channels(hc, rooms, allowed=allowed)
+    pairs = patient_channels.pairs(rooms, separate=separate)
     by_patient = {}
-    for link in homecare_links.current_rows(hc):
+    for link in links:
         pid = link["patient_id"]
         if pid not in by_patient or by_patient[pid]["project_id"] not in rooms_by_id:
             by_patient[pid] = link

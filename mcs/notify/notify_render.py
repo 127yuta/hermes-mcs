@@ -114,33 +114,17 @@ def batch_residency_names(db, card) -> tuple[str | None, str | None, int]:
         return None, None, 0
 
     def query(hc):
-        import homecare_links
-        patients = []
-        for project_id in groups:
-            patients += homecare_links.patients_of(hc, project_id)
-        if not patients:
-            return None, None
         from datetime import datetime
         from mcs_queries import JST
         today = datetime.now(JST).strftime("%Y-%m-%d")
-        marks = ",".join("?" for _ in patients)
-        rows = hc.execute(
-            "SELECT DISTINCT r.facility_id,r.unit_id FROM patient_residencies r"
-            " WHERE r.patient_id IN (" + marks + ")"
-            " AND r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)",
-            (*patients, today, today)).fetchall()
-        facilities = {row["facility_id"] for row in rows}
-        units = {row["unit_id"] for row in rows if row["unit_id"]}
-        facility = unit = None
-        if len(facilities) == 1:
-            row = hc.execute("SELECT name FROM facilities WHERE facility_id=?",
-                             (next(iter(facilities)),)).fetchone()
-            facility = row["name"] if row else None
-        if len(units) == 1 and len(facilities) == 1:
-            row = hc.execute("SELECT name FROM facility_units WHERE unit_id=?",
-                             (next(iter(units)),)).fetchone()
-            unit = row["name"] if row else None
-        return facility, unit
+        placement = notify_homecare.common_residency(hc, groups, today=today, mcs_db=db)
+        if not placement:
+            return None, None
+        facility, unit = placement
+        row = hc.execute("SELECT f.name,u.name FROM facilities f LEFT JOIN facility_units u "
+                         "ON u.facility_id=f.facility_id AND u.unit_id=? WHERE f.facility_id=?",
+                         (unit, facility)).fetchone()
+        return (row[0], row[1]) if row else (None, None)
 
     facility, unit = notify_homecare.read(query, (None, None))
     return facility, unit, len(groups)
@@ -694,7 +678,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
         if isinstance(cfg, dict):
             if audience_open is None:
                 import notify_assignment
-                audience_open = notify_assignment.card_may_update(cfg, card)
+                audience_open = notify_assignment.card_may_update(cfg, card, mcs_db=db)
             if not audience_open:
                 return _terminal_content(db, card)
         import processing_route

@@ -291,7 +291,9 @@ def build(view,path,parsed):
                 import homecare_report_favorites
                 favorites=homecare_report_favorites.sections(db)
                 if kind not in ("profession","organization"):
-                    links={x["project_id"]:x["patient_id"] for x in homecare_links.current_rows(db) if x["kind"]=="patient_room"}
+                    current=homecare_links.current_rows(db, mcs_db=view.db)
+                    links={x["project_id"]:x["patient_id"] for x in current if x["kind"]=="patient_room"}
+                    linked={x["patient_id"] for x in current}
                     for r in reports:
                         if kind in ("","patient"):
                             r.collect("処方箋",hc.prescriptions,db)
@@ -301,7 +303,7 @@ def build(view,path,parsed):
                         except (sqlite3.Error,ValueError,TypeError,KeyError):
                             r.missing.append("訪問")
                         if not kind:
-                            r.collect("患者",hc.patients,db,today)
+                            r.collect("患者",hc.patients,db,today,linked)
                             r.collect("協力薬局",hc.cooperation,db)
                             for key in list(r.sections):
                                 if key.endswith("・現在"):

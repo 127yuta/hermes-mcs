@@ -209,7 +209,7 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         return {**base, "outcome": "rejected", "error": "interactive_off"}
     if card["delivery_state"] == "revoked":
         return {**base, "outcome": "rejected", "error": "card_revoked"}
-    if card["kind"] == "thread" and not notify_assignment.card_may_update(cfg, card):
+    if card["kind"] == "thread" and not notify_assignment.card_may_update(cfg, card, mcs_db=db):
         # the route left the patient's audience: the card shows the stopped
         # display, and a button minted before that reveals nothing more
         return {**base, "outcome": "rejected", "error": "card_stopped"}

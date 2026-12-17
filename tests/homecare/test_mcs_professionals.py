@@ -179,6 +179,26 @@ class ProfessionalTest(unittest.TestCase):
             self.read(extra="&project=33")
         self.assertEqual(homecare_api.error_body(extra.exception), {"error": "bad_request"})
 
+    def test_new_duplicate_room_blocks_contacts_and_changed_room_cannot_supply_visit_evidence(self):
+        self.post(1)
+        self.post(2, 33, sender=72)
+        self.publish()
+        initial, = self.read()["items"]
+        with self.source:
+            self.source.execute("INSERT INTO patients(project_id,karte_id,project_type,patient_name,fetch_state) "
+                                "VALUES(55,71,'medical','合成 あお','complete')")
+            self.source.execute("UPDATE patients SET karte_id=98 WHERE project_id=33")
+        self.publish()
+        self.assertEqual(self.read()["items"], [])
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(initial)
+        self.assertEqual(self.linked(), [])
+        read = chat.room_posts_reader(self.db, self.server.snapshot, None)
+        self.assertEqual(read(self.other, "2023-11-15", "2023-11-15"), {"state": "missing", "posts": []})
+        self.server.allowed = {11, 22}
+        self.assertEqual(self.read()["projects"], [11, 22])
+        self.assertEqual(links.holds(self.db), {})
+
     def test_patient_update_changed_station_or_reused_room_invalidates_a_review(self):
         self.post(1)
         self.publish()

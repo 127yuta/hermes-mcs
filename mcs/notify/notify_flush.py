@@ -319,7 +319,7 @@ def _text_fallback_in_audience(cfg, ev, db) -> bool:
     stg = notify_assignment.settings(cfg)
     if stg is None or stg["shared"] != "replace":
         return True
-    if notify_assignment.assigned_route_id(cfg, ev["project_id"]) is None:
+    if notify_assignment.assigned_route_id(cfg, ev["project_id"], mcs_db=db) is None:
         return True
     try:
         payload = json.loads(ev["payload"] or "{}")
@@ -344,7 +344,7 @@ def _text_fallback_in_audience(cfg, ev, db) -> bool:
     channel = channel.strip()
     if not channel:
         return False
-    audience = notify_assignment.routes_for_event(cfg, ev["project_id"], always_pass=True)
+    audience = notify_assignment.routes_for_event(cfg, ev["project_id"], always_pass=True, mcs_db=db)
     for route in audience:
         if transport == route["transport"] \
                 and channel == route.get("channel_id", ""):
