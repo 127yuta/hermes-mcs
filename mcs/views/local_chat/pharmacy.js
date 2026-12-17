@@ -13,9 +13,9 @@ Object.assign(HC_ERRORS, {
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
-function pharmacyFollowup(patientId, current, changed) {
-  const readRecords = () => api("hc/pharmacy/visit-records", {patient_id: patientId});
-  const reports = pharmacyReports(patientId, current, readRecords);
+function pharmacyFollowup(patientId, current, changed, readPart = api) {
+  const readRecords = () => readPart("hc/pharmacy/visit-records", {patient_id: patientId});
+  const reports = pharmacyReports(patientId, current, readRecords, readPart);
   const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
     changed?.();
     reports.refresh();
@@ -71,15 +71,15 @@ hc.modules.pharmacy = {
   get patientTab() {return hc.mode === EPISODE_TAB.key ? EPISODE_TAB : null;},
   accompany: "pharmacy/external-visit.accompany",
   // The register section: prescriptions as rows that open to their edit form, newest first.
-  patient(patientId, current) {
-    const previsit = previsitReview(patientId, current);
-    const prescriptions = rxHistory(patientId, current, previsit.refresh);
+  patient(patientId, current, readPart = api) {
+    const previsit = previsitReview(patientId, current, readPart);
+    const prescriptions = rxHistory(patientId, current, previsit.refresh, readPart);
     prescriptions.dataset.registerSection = "prescriptions";
-    const requirements = pharmacyRequirements(patientId, current);
-    const coverage = coveragePeriods(patientId, current, requirements.refresh);
-    const notes = pharmacyFollowup(patientId, current, previsit.refresh);
-    const carePlans = pharmacyPlans(patientId, current);
-    const cooperation = coopPatientSection(patientId, current);
+    const requirements = pharmacyRequirements(patientId, current, readPart);
+    const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
+    const notes = pharmacyFollowup(patientId, current, previsit.refresh, readPart);
+    const carePlans = pharmacyPlans(patientId, current, readPart);
+    const cooperation = coopPatientSection(patientId, current, readPart);
     return [previsit.node, prescriptions, cooperation, coverage, requirements.node, ...notes, carePlans];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.

@@ -557,7 +557,8 @@ def _read_patients(db, params, ctx):
     if params.get("scope", "all") != "all":
         scope, actor = _ledger_scope(params)
         visible = homecare_scope.scope_patients(db, scope, actor=actor)
-    rows = records.patient_rows(db, query=params.get("q", ""), choices=choices, patient_id=patient_id)
+    summary = choices or params.get("directory") == "1"
+    rows = records.patient_rows(db, query=params.get("q", ""), choices=summary, patient_id=patient_id)
     eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
                 and (not unlinked or row["patient_id"] not in linked))
     if choices:
@@ -567,6 +568,21 @@ def _read_patients(db, params, ctx):
                        **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
                           if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
                       for row in eligible]}
+
+
+def _register_sections(db, ctx, patient_id):
+    """Only the sections mounted by the patient information tab, scoped to one confirmed patient."""
+    patient = {"patient": str(patient_id)}
+    requests = {key: patient for key in ("visits", "patient-preferences", "external-visits", "meetings", "series")}
+    requests["organizations"] = {}
+    requests["patient-organizations"] = {**patient, "professionals": "1"}
+    pages = homecare_registry.initial_reads(db, ctx, READS, requests)
+    for module in ctx.registry.modules:
+        prepare = getattr(getattr(module, "api", None), "register_sections", None)
+        if prepare:
+            for name, page in prepare(db, ctx, patient_id).items():
+                pages[f"{module.name}/{name}"] = page
+    return pages
 
 
 def _read_patient(db, params, ctx):
@@ -591,7 +607,9 @@ def _read_patient(db, params, ctx):
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
     if params.get("profile") == "1":
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
+    sections = _register_sections(db, ctx, patient_id) if params.get("register") == "1" else None
     return {"patient": row,
+            **({"register": sections} if sections is not None else {}),
             "mcs": {"project_id": project, **_link_shape(db, link), **channel},
             "history": history,
             "team": team.current(db, patient_id),

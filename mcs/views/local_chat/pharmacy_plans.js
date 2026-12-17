@@ -77,12 +77,12 @@ function planSources(plan) {
     return view;
   });
 }
-function planMaterials(patientId) {
+function planMaterials(patientId, readPart = api) {
   const area = el("div", null, "plan-materials");
   const read = async () => {
     area.replaceChildren(el("p", "台帳の登録状況を確認しています…", "hc-quiet", {role: "status"}));
     try {
-      const {materials} = await api("hc/pharmacy/care-plan-materials", {patient: patientId});
+      const {materials} = await readPart("hc/pharmacy/care-plan-materials", {patient: patientId});
       if (!area.isConnected) return;
       const missing = [];
       if (!materials.conditions.length) missing.push("病名");
@@ -200,9 +200,9 @@ function planEntry(plan, latest, limits, reload) {
   };
   return entry;
 }
-function pharmacyPlans(patientId, current) {
+function pharmacyPlans(patientId, current, readPart = api) {
   const title = "薬学的管理指導計画";
-  const read = () => api("hc/pharmacy/care-plans", {patient_id: patientId});
+  const read = () => readPart("hc/pharmacy/care-plans", {patient_id: patientId});
   const part = pharmacyPart(title, current, read, (data, reload) => {
     const review = data.review;
     const latest = data.current;
@@ -215,7 +215,7 @@ function pharmacyPlans(patientId, current) {
       const timing = review.days < 0 ? `期限を${-review.days}日経過` : review.days === 0 ? "本日が期限" : `あと${review.days}日`;
       region.append(el("p", `計画 ${latest.plan_id} の見直し期限　${review.deadline}（${timing}）`, due ? "hc-caution" : "hc-quiet"));
     } else if (data.plans.length) region.append(el("p", "現在の計画はすべて下書きです。", "hc-quiet"));
-    region.append(planMaterials(patientId), list);
+    region.append(planMaterials(patientId, readPart), list);
     for (const plan of data.plans) list.append(planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, reload));
     return region;
   });

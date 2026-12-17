@@ -12,6 +12,7 @@ class Element {
   get nextElementSibling() {const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null;}
   remove() {this.parentNode.children = this.parentNode.children.filter(node => node !== this);}
   after(node) {const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
+  before(...nodes) {const siblings = this.parentNode.children; for (const node of nodes) node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this), 0, ...nodes);}
   closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
   get id() {return this._id ?? "";}
   set id(value) {this._id = value; nodes.set(value, this);}
@@ -1404,11 +1405,11 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("hc-tools").hidden, true);
   assert.equal(byId("hc-modes").children.length, 0);
   const beforeSession = [];
-  let answer;
+  let answer, finishMeta;
   sandbox.api = async kind => {
     if (kind === "session") return new Promise(resolve => {answer = resolve;});
     beforeSession.push(kind);
-    if (kind === "hc/meta") return {qualifications: {}, roles: {}, visit_kinds: {}};
+    if (kind === "hc/meta") return new Promise(resolve => {finishMeta = resolve;});
     return {items: [], next_cursor: null};
   };
   sandbox.location.hash = "#screen=today";
@@ -1416,6 +1417,10 @@ async function checkScreenRegistryAndHash() {
   const starting = run("initHomecare()");
   assert.deepEqual(beforeSession, []);
   answer({csrf: "", homecare: true, resident: false, summary: false});
+  await new Promise(resolve => setImmediate(resolve));
+  for (const kind of ["hc/meta", "hc/facilities", "hc/staff"]) assert.ok(beforeSession.includes(kind));
+  assert.ok(!beforeSession.includes("hc/patients"), "do not load patient rows before installing the scope");
+  finishMeta({qualifications: {}, roles: {}, visit_kinds: {}});
   await starting;
   assert.equal(run("hc.mode"), "today");
   assert.equal(beforeSession.includes("patients"), false, "no implicit MCS patient on the work list");
@@ -3164,6 +3169,24 @@ async function checkRequestListFollowsPatient() {
   assert.equal(button(view, "さらに表示"), null);
   assert.match(content(document.activeElement), /表示できる依頼はここまで/);
 }
+async function checkRegisterReads() {
+  const read = vm.runInContext("registerReader", sandbox);
+  const original = sandbox.api;
+  const direct = [];
+  sandbox.api = async (route, params) => {direct.push([route, params]); return {source: "fresh"};};
+  try {
+    const prepared = {"visits": {params: {patient: "7"}, data: {source: "first"}},
+      "pharmacy/requirements": {params: {patient: "7", month: "2026-12"}, data: {source: "month"}}};
+    const first = read(prepared);
+    assert.equal((await first("hc/visits", {patient: 7, on: ""})).source, "first");
+    assert.equal((await first("hc/visits", {patient: 7})).source, "fresh", "edits always re-read");
+    assert.equal((await first("hc/pharmacy/requirements", {month: "2027-01", patient: 7})).source, "fresh");
+    assert.equal((await read(prepared)("hc/visits", {patient: 8})).source, "fresh", "no cross-patient reuse");
+    assert.equal((await read(prepared)("hc/visits", {patient: 7, offset: 50})).source, "fresh");
+    assert.equal((await read({})("hc/visits", {patient: 7})).source, "fresh");
+    assert.equal(direct.length, 5);
+  } finally {sandbox.api = original;}
+}
 async function checkBulkLinkConfirmOnce() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
   const previous = sandbox.reviewAction;
@@ -4226,6 +4249,27 @@ async function checkPatientDirectory() {
   assert.deepEqual(visible().map(b => b.dataset.patient), ["3"]);
   assert.equal(tabs.find(b => b.dataset.link === "outside").getAttribute("aria-pressed"), "true");
   assert.equal(byId("patient-count").textContent, "1");
+  const idle = [];
+  sandbox.requestIdleCallback = step => idle.push(step);
+  try {
+    const many = Array.from({length: 153}, (_, i) => ({patient_id: i + 1, name: "合成 患者" + (i + 1),
+      project_id: i === 152 ? 700 : null}));
+    run("renderHcPatients")(many, true, "");
+    assert.equal(byId("patient-count").textContent, "153");
+    assert.ok(visible().length > 0 && visible().length < 153, "paint the first rows before idle work");
+    const filter = key => filters.querySelectorAll("button").find(b => b.dataset.link === key).onclick();
+    filter("both");
+    while (idle.length) idle.shift()();
+    assert.deepEqual(visible().map(b => b.dataset.patient), ["153"], "filter includes rows not mounted yet");
+    filter("all");
+    while (idle.length) idle.shift()();
+    assert.deepEqual(visible().map(b => b.dataset.patient), many.map(row => String(row.patient_id)));
+    filter("ledger");
+    run("++hc.request");
+    const initial = visible().length;
+    while (idle.length) idle.shift()();
+    assert.equal(visible().length, initial, "an older render cannot append after a new search");
+  } finally {delete sandbox.requestIdleCallback;}
   search.value = "失敗"; await run("loadHcPatients()");
   assert.equal(visible().length, 0, "a failed search does not leave selectable stale patients");
   assert.match(content(list), /合成の取得失敗/);
@@ -6858,7 +6902,7 @@ function collabState_draftBody(run) {return run("collabState.msgDraft.body");}
 async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotification(); checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkReplyDetailSelection(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();

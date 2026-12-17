@@ -357,6 +357,7 @@ function operatorPrompt() {
 function markPatient(patientId) {
   for (const button of $("patients").querySelectorAll(".patient")) {
     const picked = button.dataset.patient === String(patientId);
+    if (button.getAttribute("aria-current") === (picked ? "page" : "false")) continue;
     button.classList.toggle("selected", picked); button.setAttribute("aria-current", picked ? "page" : "false");
   }
 }
@@ -467,13 +468,19 @@ function directoryActions(compact = false) {
   return [add, bulk];
 }
 const LEDGER_SEARCH_LIMIT = 100;
+const DIRECTORY_CHUNK = 48;
 function renderHcPatients(rows, unified, query) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
-  const buttons = rows.map(row => patientChoice(row, unified));
+  const request = hc.request, groups = new Map();
+  for (const person of rows) {
+    const key = directoryState(person);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(person);
+  }
   // Only the combined directory supplies an in-scope room. Keep the shortcut separate from the sheet button.
-  const entries = buttons.map((button, i) => {
-    const person = rows[i];
+  const entry = person => {
+    const button = patientChoice(person, unified);
     if (!unified || button.dataset.link !== "both" || !scopeAllowsProject(person.project_id)) return button;
     const room = person.link_kind === "facility_group" ? "MCS施設グループ" : "MCS";
     const open = el("button", null, "patient-room text-button", {
@@ -485,18 +492,30 @@ function renderHcPatients(rows, unified, query) {
       },
     }, icon("chat"), el("span", "MCS"));
     return el("div", null, "linked-patient", button, open);
-  });
+  };
   const empty = el("div", null, "empty");
   const reset = clearPatientSearch(loadHcPatients);
+  let mounted = [], generation = 0;
   const show = which => {
     for (const filter of filters.querySelectorAll("button")) filter.setAttribute("aria-pressed", String(filter.dataset.link === which));
     pick.value = which;
     filters.dataset.filtered = String(which !== "all");
-    let visible = 0;
-    for (const button of buttons) {
-      button.hidden = which !== "all" && button.dataset.link !== which;
-      if (!button.hidden) visible++;
+    const matches = which === "all" ? rows : groups.get(which) || [];
+    const visible = matches.length, turn = ++generation;
+    for (const node of mounted) node.remove();
+    mounted = [];
+    // Make the first screen interactive now. Prepare the rest between interactions, with
+    // no more server requests. A filter, search, sign-out or screen change supersedes this pass.
+    function next() {
+      if (turn !== generation || request !== hc.request || !empty.isConnected || closingSession) return;
+      const items = matches.slice(mounted.length, mounted.length + DIRECTORY_CHUNK).map(entry);
+      empty.before(...items);
+      mounted.push(...items);
+      if (mounted.length >= visible) return;
+      if (typeof requestIdleCallback === "function") requestIdleCallback(next, {timeout: 150});
+      else setTimeout(next, 16);
     }
+    next();
     const selected = which === "all" ? "" : DIRECTORY_STATES[which] + "　";
     count.textContent = `${query ? "検索結果　" : ""}${selected}${visible}人`;
     $("patient-count").textContent = String(visible);
@@ -507,7 +526,7 @@ function renderHcPatients(rows, unified, query) {
   };
   filters.replaceChildren();
   for (const [key, label] of [["all", "すべて"], ...Object.entries(DIRECTORY_STATES)]) {
-    const n = key === "all" ? rows.length : buttons.filter(b => b.dataset.link === key).length;
+    const n = key === "all" ? rows.length : groups.get(key)?.length;
     if (!n || (key !== "all" && n === rows.length)) continue;
     const filter = el("button", label, "directory-choice", el("span", String(n)));
     filter.type = "button"; filter.dataset.link = key;
@@ -517,14 +536,14 @@ function renderHcPatients(rows, unified, query) {
   }
   if (filters.children.length < 2) filters.replaceChildren();
   else {pick.onchange = () => show(pick.value); filters.append(pick);}
-  $("patients").replaceChildren(...entries, empty, ...directoryActions(true));
+  $("patients").replaceChildren(empty, ...directoryActions(true));
   show("all");
   $("patients").scrollTop = 0;
 }
 // Each caller chooses its own search terms. A form on an open patient
 // must never inherit a filter entered in the sidebar.
 async function readPatientRows({unified = false, q = "", onImport = null} = {}) {
-  const data = await api(unified ? "people" : "hc/patients", scopeParams({q}));
+  const data = await api(unified ? "people" : "hc/patients", scopeParams(unified ? {q} : {q, directory: "1"}));
   if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
   if (!unified) return scopedRows(data.items, "patient");
   onImport?.(data.patient_import);
@@ -702,7 +721,8 @@ function showPatientTimeline(patientId, room, current) {
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "") {
   const [data, schema] = await Promise.all([
-    api(tab === "sheet" ? "hc/sheet" : "hc/patient", tab === "profile" ? {patient: patientId, profile: "1"} : {patient: patientId}),
+    api(tab === "sheet" ? "hc/sheet" : "hc/patient",
+      {patient: patientId, ...(tab === "profile" ? {profile: "1"} : tab === "edit" ? {register: "1"} : {})}),
     tab === "profile" ? loadProfileFields() : null,
   ]);
   if (!current()) return;
@@ -1221,7 +1241,22 @@ async function confirmPatientDifferences(record, {node, values, choices}, title)
   return accepted ? values : null;
 }
 
+// Only the exact first page can use the response prepared for this render. Pagination,
+// edits and retries always read again. No patient data is held across screen changes.
+function registerReader(pages) {
+  const initial = new Map(Object.entries(pages || {}).map(([route, page]) => ["hc/" + route, page]));
+  return (route, values = {}) => {
+    const page = initial.get(route);
+    initial.delete(route);
+    const fields = Object.entries(values).filter(([, value]) => value != null && value !== "");
+    if (page?.params && page.data && Object.keys(page.params).length === fields.length &&
+        fields.every(([key, value]) => page.params[key] === String(value))) return Promise.resolve(page.data);
+    return api(route, values);
+  };
+}
+
 function registerView(patientId, data, current) {
+  const readPart = registerReader(data.register);
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
     if (!current()) return;
@@ -1235,9 +1270,9 @@ function registerView(patientId, data, current) {
   }, {groups: PATIENT_GROUPS, compare: (record, draft, active) =>
     compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
-  const organizations = organizationSection(data.patient, current, data.mcs);
+  const organizations = organizationSection(data.patient, current, data.mcs, readPart);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
-  const visits = patientVisitSection(data.patient, current, "訪問");
+  const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
   let reloadAbsences = null;
   let periodRead = 0;
@@ -1246,13 +1281,13 @@ function registerView(patientId, data, current) {
     reloadAbsences = reload;
     return patientAbsences(box, patientId, reload, () => current() && turn === periodRead, initial ? data : null, () => reloadVisits?.());
   }, {label: "＋ 不在期間を登録する", form: added => absenceForm(patientId, added)});
-  const preferences = preferenceSection(data.patient, current);
-  const externalVisits = externalVisitSection(data.patient, current, () => reloadVisits?.());
-  const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.());
-  const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current),
+  const preferences = preferenceSection(data.patient, current, readPart);
+  const externalVisits = externalVisitSection(data.patient, current, () => reloadVisits?.(), readPart);
+  const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.(), readPart);
+  const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current, readPart),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
   const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient)
-    .map(module => [module.label, hc.modules[module.name].patient(patientId, current)]);
+    .map(module => [module.label, hc.modules[module.name].patient(patientId, current, readPart)]);
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   basic.dataset.registerSection = "basic";
@@ -1610,17 +1645,13 @@ function scopeChoices(facilities) {
   }
   return options;
 }
-async function loadScopeBar() {
+async function loadScopeBar(facilities = null) {
   const select = $("hc-scope"), params = hashParams();
   const requested = params.getAll("scope").length > 1 ? "" : params.get("scope") ?? "all";
   $("hc-scope-bar").hidden = !hc.enabled && requested === "all";
   if (!hc.enabled && requested === "all") return true;
-  let unavailable = false, places = [];
-  if (hc.enabled) {
-    try {places = (await api("hc/facilities")).items || [];}
-    catch {unavailable = true;}
-  }
-  const options = scopeChoices(places);
+  const unavailable = hc.enabled && !facilities;
+  const options = scopeChoices(facilities?.items || []);
   select.replaceChildren(...options);
   $("scope-name").textContent = options.find(option => option.value === requested)?.textContent || "範囲を選択";
   if (!options.some(option => option.value === requested) || !await applyScope(requested)) {
@@ -2325,10 +2356,14 @@ async function initHomecare() {
       } else await restoreScreenFromHash();
       return;
     }
-    // The toolbar appears only once the modules and staff it relies on have loaded.
-    hc.meta = await api("hc/meta");
-    await loadStaff();
-    if (!await loadScopeBar()) return;
+    // Only after session verification. These independent reads share no state until all three settle.
+    const [meta, staff, places] = await Promise.all([
+      api("hc/meta"), api("hc/staff"), api("hc/facilities").catch(() => null),
+    ]);
+    if (closingSession) return;
+    hc.meta = meta;
+    installStaff(staff.items);
+    if (!await loadScopeBar(places)) return;
     watchScreenLinks();
     $("hc-tools").hidden = false;
     $("hc-actor").onchange = () => {

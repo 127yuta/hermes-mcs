@@ -1,6 +1,6 @@
 "use strict";
 // 訪問・業務 and 台帳 share the same history, editor, preview and directory refresh.
-function patientVisitSection(patient, current, title) {
+function patientVisitSection(patient, current, title, readPart = api) {
   let generation = 0, read, date = "";
   const filter = (body, selected) => leaveEditors(body, () => {
     date = selected;
@@ -14,7 +14,7 @@ function patientVisitSection(patient, current, title) {
   const section = registerSection(title, (box, refresh, first) => {
     read = refresh;
     const turn = ++generation;
-    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter);
+    return patientVisits(box, patient, reload, () => current() && turn === generation, first, date, filter, readPart);
   }, {label: "＋ 訪問を予定する", form: added => patientVisitForm(patient, null, async () => {
     await added();
     if (current()) await loadHcPatients();
@@ -88,11 +88,11 @@ function visitHistoryFilter(date, apply) {
   return tools;
 }
 
-async function patientVisits(box, patient, reload, current, first, date, filter) {
+async function patientVisits(box, patient, reload, current, first, date, filter, readPart = api) {
   const patientId = patient.patient_id;
   if (first) box.replaceChildren(el("p", "訪問の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
   const params = {patient: patientId, on: date};
-  const data = await api("hc/visits", params).catch(() => null);
+  const data = await readPart("hc/visits", params).catch(() => null);
   if (!current()) return;
   if (preserveEditors(box, reload, "訪問")) return;
   if (!Array.isArray(data?.items)) {

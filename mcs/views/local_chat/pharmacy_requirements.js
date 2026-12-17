@@ -59,13 +59,13 @@ function requirementFacts(req) {
   return summary;
 }
 
-function pharmacyRequirements(patientId, current) {
+function pharmacyRequirements(patientId, current, readPart = api) {
   const title = "算定の確認";
   let month = siteToday().slice(0, 7);
   const picker = el("input", null, "", {type: "month", value: month, name: "check_month", required: true});
   const change = el("button", "この月を確認", "button", {type: "submit"});
   const choose = el("form", null, "hc-inline requirement-month", reviewField("集計する月", picker), change);
-  const part = pharmacyPart(title, current, () => api("hc/pharmacy/requirements", {patient: patientId, month}), ({requirements: req}, reload) => {
+  const part = pharmacyPart(title, current, () => readPart("hc/pharmacy/requirements", {patient: patientId, month}), ({requirements: req}, reload) => {
     const view = el("div", null, "requirement-list",
       el("h4", `${req.month} の確認事項`),
       el("p", "月の回数は目安です。届出の状況と算定できるかを、職員が確認します。", "hc-quiet"),

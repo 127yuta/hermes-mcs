@@ -164,7 +164,7 @@ function professionalContacts(patient, mcs, current, reload) {
   }};
 }
 
-function organizationSection(patient, current, mcs) {
+function organizationSection(patient, current, mcs, readPart = api) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
   const professionals = professionalContacts(patient, mcs, current, reload);
   let turn = 0, links = null;
@@ -173,7 +173,7 @@ function organizationSection(patient, current, mcs) {
   async function reload(fromProfessional = false) {
     const read = ++turn;
     add.button.disabled = true;
-    const data = await api("hc/patient-organizations", {patient: patient.patient_id, professionals: 1}).catch(() => null);
+    const data = await readPart("hc/patient-organizations", {patient: patient.patient_id, professionals: 1}).catch(() => null);
     if (read !== turn || !current()) return;
     links = data?.items || null;
     if (!links) {

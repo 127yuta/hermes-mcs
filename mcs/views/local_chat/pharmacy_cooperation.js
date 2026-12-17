@@ -280,15 +280,15 @@ function coopToggle(label, makeForm) {
   return [button, holder];
 }
 
-function coopPatientSection(patientId, current) {
+function coopPatientSection(patientId, current, readPart = api) {
   const section = registerSection("在宅協力薬局", async (box, reload) => {
     const [enrollmentAnswer, caseAnswer, eventAnswer, profileAnswer, contactAnswer, incidentAnswer] = await Promise.all([
-      api("hc/pharmacy/cooperation/enrollment", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/cases", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/profile", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/contacts", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/incidents", {patient: patientId}).catch(() => null)]);
+      readPart("hc/pharmacy/cooperation/enrollment", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/cases", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/profile", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/contacts", {patient: patientId}).catch(() => null),
+      readPart("hc/pharmacy/cooperation/incidents", {patient: patientId}).catch(() => null)]);
     if (!current()) return;
     if (!enrollmentAnswer || !caseAnswer || !eventAnswer || !profileAnswer || !contactAnswer || !incidentAnswer) {
       box.replaceChildren(readProblem("在宅協力薬局の記録を読み込めませんでした。", null, reload));

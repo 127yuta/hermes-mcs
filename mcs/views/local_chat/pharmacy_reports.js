@@ -212,9 +212,9 @@ function reportEntry(report, data, reload) {
   entry.ontoggle = () => {if (entry.open && !body.childElementCount) read();};
   return entry;
 }
-function pharmacyReports(patientId, current, readRecords) {
+function pharmacyReports(patientId, current, readRecords, readPart = api) {
   const title = "医師・ケアマネジャーへの報告";
-  const read = () => api("hc/pharmacy/reports", {patient_id: patientId, summary: "1"});
+  const read = () => readPart("hc/pharmacy/reports", {patient_id: patientId, summary: "1"});
   const part = pharmacyPart(title, current, read, (data, reload) => {
     const add = adder("＋ 報告を作る", () => newReport(patientId, data, readRecords, reload));
     const list = el("div", null, "pharmacy-notes");

@@ -50,8 +50,8 @@ async function seriesDecision(patient, row, action) {
     saved: `繰り返しを終了しました。訪問予定の中止は${count}件です。`,
   };
 }
-async function patientSeries(box, patient, reload, current) {
-  const result = await api("hc/series", {patient: patient.patient_id}).catch(() => null);
+async function patientSeries(box, patient, reload, current, readPart = api) {
+  const result = await readPart("hc/series", {patient: patient.patient_id}).catch(() => null);
   if (!current()) return;
   if (!result) {box.replaceChildren(readProblem("繰り返しの訪問を読み込めませんでした。", null, reload)); return;}
   if (!result.items.length) {box.replaceChildren(el("p", "繰り返しの予定はありません。", "hc-quiet")); return;}

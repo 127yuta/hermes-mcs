@@ -166,13 +166,13 @@ function meetingEntry(patient, meeting, refresh) {
   return entry;
 }
 
-function meetingSection(patient, current, reloadAbsences, reloadVisits) {
+function meetingSection(patient, current, reloadAbsences, reloadVisits, readPart = api) {
   const patientId = patient.patient_id;
   let turn = 0;
   return registerSection("会議", async (box, reload) => {
     const request = ++turn;
     const live = () => request === turn && current();
-    const data = await api("hc/meetings", {patient: patientId}).catch(error => {
+    const data = await readPart("hc/meetings", {patient: patientId}).catch(error => {
       if (live() && !preserveEditors(box, reload, "会議")) box.replaceChildren(readProblem("会議の記録を読み込めませんでした。", error, reload));
       return null;
     });

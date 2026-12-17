@@ -301,12 +301,12 @@ function rxEntry(rx, reload) {
   return item;
 }
 
-function rxSourceManagement() {
+function rxSourceManagement(readPart = api) {
   const box = el("div", null, "rx-sources");
   const name = row => `${rxSourceLabel(row)}（処方元ID ${row.source_id}）`;
   const load = async () => {
     try {
-      const found = await api("hc/pharmacy/sources");
+      const found = await readPart("hc/pharmacy/sources");
       if (!box.isConnected) return;
       const sources = new Map(found.items.map(row => [row.source_id, row]));
       const merged = found.items.filter(row => row.merged_into);
@@ -346,9 +346,9 @@ function rxSourceManagement() {
   return box;
 }
 
-function rxHistory(patientId, current, refreshBrief) {
+function rxHistory(patientId, current, refreshBrief, readPart = api) {
   const fetchPage = async offset => {
-    const data = await api("hc/pharmacy/prescriptions", {patient: patientId, offset});
+    const data = await readPart("hc/pharmacy/prescriptions", {patient: patientId, offset});
     if (data.items.some(rx => rx.patient_id !== patientId)) throw new Error("患者と処方を照合できませんでした。");
     return data;
   };
@@ -360,7 +360,7 @@ function rxHistory(patientId, current, refreshBrief) {
       const list = el("div", null, "rx-history");
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
       const more = historyPages(list, data, rx => rxEntry(rx, reload), fetchPage, "以前の処方を表示", current);
-      box.replaceChildren(list, more, rxSourceManagement());
+      box.replaceChildren(list, more, rxSourceManagement(readPart));
     } catch (error) {
       if (!current()) return;
       if (!initial && box.querySelector(".rx-history")) throw error;

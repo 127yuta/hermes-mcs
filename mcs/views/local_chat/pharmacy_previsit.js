@@ -21,9 +21,9 @@ function pharmacyEvidence(label, read, refresh) {
   details.ontoggle = load;
   return details;
 }
-function previsitReview(patientId, current) {
+function previsitReview(patientId, current, readPart = api) {
   const title = "訪問前の1枚";
-  const part = pharmacyPart(title, current, () => api("hc/pharmacy/previsit-sheet", {patient: patientId}), ({sheet}, reload) => {
+  const part = pharmacyPart(title, current, () => readPart("hc/pharmacy/previsit-sheet", {patient: patientId}), ({sheet}, reload) => {
     const diff = sheet.prescription_diff, carry = sheet.carryover;
     const area = el("div", null, "previsit-material");
     const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));

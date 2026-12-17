@@ -5,10 +5,6 @@ const STAFF_FORM = [
   ["tailscale_login", "Tailscale のログイン名"], ["admin", "管理者（職員の登録・変更ができる）", "checkbox", false],
   ["active", "在籍（外すと退職扱い）", "checkbox", true]];
 
-async function loadStaff() {
-  installStaff((await api("hc/staff")).items);
-}
-
 function installStaff(rows) {
   hc.staff = rows;
   const select = $("hc-actor"); select.replaceChildren(el("option", "操作者を選択"));

@@ -734,6 +734,19 @@ WRITES = {
 
 
 
+def register_sections(db, ctx, patient_id):
+    """First pages shown together in the pharmacy part of the patient information tab."""
+    patient = {"patient": str(patient_id)}
+    by_id = {"patient_id": str(patient_id)}
+    requests = {key: patient for key in ("previsit-sheet", "coverages", "count-exceptions", "care-plan-materials",
+                                         "cooperation/enrollment", "cooperation/cases", "cooperation/events",
+                                         "cooperation/profile", "cooperation/contacts", "cooperation/incidents")}
+    requests.update({"requirements": {**patient, "month": visits.site_today()[:7]},
+                     "prescriptions": {**patient, "offset": "0"}, "sources": {},
+                     "reports": {**by_id, "summary": "1"}, "visit-records": by_id, "care-plans": by_id})
+    return homecare_registry.initial_reads(db, ctx, READS, requests)
+
+
 def sheet(db, patient_id):
     """The pharmacy part of the visit sheet: prescriptions, insurance and cooperative-pharmacy state."""
     import homecare_visits

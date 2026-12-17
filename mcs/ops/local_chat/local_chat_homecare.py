@@ -706,6 +706,8 @@ def mcs_subject(method, route, query, body, result):
         ids += _ids(result.get("professionals"))
         if route == "patient":
             ids += _ids(result.get("history"))
+            organizations = (result.get("register") or {}).get("patient-organizations") or {}
+            ids += _ids((organizations.get("data") or {}).get("professionals"))
         ids = list(dict.fromkeys(ids))
         return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
     if method == "GET" and route == "scope":

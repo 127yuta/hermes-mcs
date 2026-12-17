@@ -8,6 +8,7 @@ model (that is v1.12.0's #940).
 """
 from __future__ import annotations
 
+import sqlite3
 from types import SimpleNamespace
 
 
@@ -30,6 +31,22 @@ def write(handler, *, actor="required", transactional=True, idempotent=False):
 def context(**values):
     """The dispatch context handed to every handler: registry, scope and snapshot collaborators."""
     return SimpleNamespace(**values)
+
+
+def initial_reads(db, ctx, reads, requests):
+    """Run a fixed, server-owned set of first pages in the caller's read transaction."""
+    result = {}
+    for name, params in requests.items():
+        spec = reads[name]
+        if spec["kind"] != "read" or spec["actor"] != "none" or spec["transactional"] or not spec["idempotent"]:
+            raise RuntimeError("invalid_initial_read")
+        try:
+            page = spec["handler"](db, params, ctx)
+        except (sqlite3.Error, ValueError, OverflowError, OSError):
+            # The individual section will make its normal request and show a local retry on failure.
+            continue
+        result[name] = {"params": params, "data": page}
+    return result
 
 
 def describe(reads, writes):
