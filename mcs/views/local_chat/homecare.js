@@ -1516,21 +1516,33 @@ function renderScreenNav() {
     box.append(other);
   }
   markMode(hc.mode);
-  if (!hc.navLoaded) refreshNavBadges();
+  // The 今日 screen reads the follow-ups itself and reports their count, so the bar does not read them a second time.
+  if (!hc.navLoaded) refreshNavBadges({followups: hc.mode !== "today"});
 }
 // The counts are read once and again after a write, not on every redraw of the bar.
 function navBadgesStale() {
   if (hc.navLoaded) refreshNavBadges();
 }
-async function refreshNavBadges() {
+// data.counts: open follow-ups per kind in the scope, whatever the page's kinds filter, cursor or items hold.
+function followupTotal(data) {
+  if (data?.computed === false || !data?.counts || typeof data.counts !== "object") return null;
+  return Object.values(data.counts).reduce((sum, count) => sum + count, 0);
+}
+function showFollowupCount(data) {
+  hc.navCounts.today = followupTotal(data);
+  renderNavBadges("today");
+}
+async function refreshNavBadges({followups = true} = {}) {
   const request = ++hc.navRequest;
-  const updates = {today: null, visits: null};  // a count that could not be read is no number, not the last one
-  try {
-    // data.counts: open follow-ups per kind, whatever the page of items holds.
-    const followups = await api("followups", scopeParams());
-    if (request !== hc.navRequest) return;
-    if (followups.computed !== false && followups.counts && typeof followups.counts === "object") updates.today = Object.values(followups.counts).reduce((sum, count) => sum + count, 0);
-  } catch {}
+  // A count that could not be read is no number, not the last one. A skipped count is left to the 今日 screen.
+  const updates = followups ? {today: null, visits: null} : {visits: null};
+  if (followups) {
+    try {
+      const data = await api("followups", scopeParams());
+      if (request !== hc.navRequest) return;
+      updates.today = followupTotal(data);
+    } catch {}
+  }
   if (hc.enabled) {
     try {
       const days = await api("hc/days", scopeParams({from: siteToday()}));
@@ -2098,7 +2110,7 @@ async function showPatientsScreen(options = {}) {
     if (options.item) shell.heading("通知の投稿を確認しています…");
     else if (options.project != null) shell.heading("患者を確認しています…", "", [], [], `MCS ID ${options.project}`);
     else shell.heading("患者を選んでください");
-    ++state.contextRequest; clearTimeline();
+    ++state.contextRequest; abortRead("context"); clearTimeline();
     $("patient-context").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
@@ -2141,7 +2153,7 @@ function setScreen(key, options = {}) {
   if (key.includes(".")) hc.patient = options.invalidTarget ? null : options.patient ?? options.id ?? hc.patient;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();
   if (key === "office") hc.officeSection = officeSection(options.section);
-  ++state.patientRequest; ++hc.request; hcScreen(); state.project = null; closeDetail();
+  ++state.patientRequest; abortRead("patients"); ++hc.request; hcScreen(); state.project = null; closeDetail();
   scroller().scrollTop = 0;
   const view = key === "patients" ? hc.patientView : "";
   shell.setMode(key, view);
