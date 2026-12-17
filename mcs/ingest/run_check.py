@@ -280,6 +280,10 @@ def _collection_account_ok(adapter, cfg, result) -> bool:
         result["account_mismatch"] = True
         return False
     verdict = mcs_account.session_account_ok(adapter, cfg)
+    if _user_id is not None:
+        # Diagnostic only. Every actual stamp still needs its own live proof.
+        result["collection_account_check"] = ("unverified" if verdict is None
+                                              else "matched" if verdict else "mismatch")
     if verdict is False:
         result["errors"].append("account_mismatch")
         result["account_mismatch"] = True

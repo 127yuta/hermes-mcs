@@ -2873,6 +2873,17 @@ async function checkLocalStampSend() {
   assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
   assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
   assert.equal(press.disabled, false);
+  for (const [check, detail] of [["unverified", "本人IDを取得できません"], ["mismatch", "設定と異なります"],
+                                  [undefined, "照合できませんでした"]]) {
+    run("stampAttempts.clear()");
+    box = run("localStampControls")(row);
+    sandbox.fetch = async route => route === "api/hc/stamp"
+      ? reply({command_id: "11111111-1111-4111-8111-111111111111"})
+      : reply({state: "rejected", error: "stamp_account_mismatch", stamp_account_check: check});
+    await button(box, "承知").onclick(); await settle();
+    assert.ok(statusOf(box)[0].textContent.includes(detail));
+  }
+  run("stampAttempts.clear()");
   // 取り消し sends a cancel without a kind; the poll reports a confirmed send, and says when it stops following.
   box = run("localStampControls")({...row, stamps: {state: "observed", self: "👀"}}); press = button(box, "取り消し");
   let states = ["queued", "confirmed"];

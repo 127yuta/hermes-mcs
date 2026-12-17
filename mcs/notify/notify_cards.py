@@ -888,7 +888,7 @@ def revert_to_text(ledger, event_id, now=None, *, expected=None) -> bool:
 
 
 def rerender_message_cards(ledger, cfg, project_id, message_id,
-                           now=None, *, update_transport=None) -> list:
+                           now=None, *, update_transport=None, spent_stamp_token=None) -> list:
     """Issue the next render of every live thread card showing a message
     (root or reply, ordinary or batch) — its footer shows a task/report
     that just landed. The drain's bounded sweep alone may not reach it
@@ -913,7 +913,7 @@ def rerender_message_cards(ledger, cfg, project_id, message_id,
                                                  or r["delivery_state"] != "delivered"
                                                  or not r["message_id"]):
                 continue
-            issue_render(db, r["card_id"], cfg, now, specs)
+            issue_render(db, r["card_id"], cfg, now, specs, spent_stamp_token=spent_stamp_token)
         if specs:
             mark_snapshot_dirty(db)
     notify_spool.publish_committed(ledger, db, specs, now)

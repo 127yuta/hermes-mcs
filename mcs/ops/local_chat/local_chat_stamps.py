@@ -55,6 +55,8 @@ def _receipt_state(receipt):
         error = receipt.get("stamp_error") if isinstance(receipt.get("stamp_error"), str) else receipt.get("error")
         if isinstance(error, str):
             out["error"] = error
+            if error == "stamp_account_mismatch" and receipt.get("stamp_account_check") in ("unverified", "mismatch"):
+                out["stamp_account_check"] = receipt["stamp_account_check"]
     return out
 
 

@@ -67,3 +67,52 @@ def test_legacy_receipt_without_project_id_keeps_token_pin(tmp_path):
     texts, pending = _receipt(tmp_path, lambda *_: None, legacy=True)
     assert texts == ["反映しました。"]
     assert pending == {}
+
+
+@pytest.mark.parametrize("change", ["none", "patient", "epoch", "disabled", "recipient", "wrong_result", "late"])
+def test_stamp_press_receipt_outlives_token_but_never_authority(tmp_path, monkeypatch, change):
+    from adapters.common import paths
+    from slack_actions_testkit import click
+    import time
+
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="stamp_press")
+        actions._settings["route_epoch"] = 3
+        _flags(dirs, route_epoch=3)
+        body, _ = click()
+        await actions._action(ack, body, {"type": "static_select", "action_id": "mcs:stamps-menu",
+                                         "selected_option": {"value": TOKEN}})
+        env = command(dirs)
+        rid = env["request_id"]
+        result(dirs, rid, request_id=rid, outcome="applied", stamp_state="queued")
+        await actions.sweep_followups()
+        assert len(app.client.messages) == 1 and "確認中" in app.client.messages[0]["text"]
+        del reg._data["tokens"][TOKEN]
+        if change == "patient":
+            actions._settings.update(project_ids={999})
+        if change == "epoch":
+            actions._settings.update(route_epoch=4)
+            _flags(dirs, route_epoch=4)
+        if change == "disabled":
+            _flags(dirs, interactive=False)
+        if change == "recipient":
+            read = paths.read_result
+
+            def revoke_during_read(*args):
+                response = read(*args)
+                actions._settings.update(allowed_user_ids={"U_OTHER"})
+                return response
+
+            monkeypatch.setattr(paths, "read_result", revoke_during_read)
+        if change == "late":
+            monkeypatch.setattr(time, "time", lambda: env["clicked_at"] + 3601)
+        result(dirs, rid, request_id=rid, outcome="applied", stamp_state="confirmed",
+               project_id=999 if change == "wrong_result" else 123)
+        await asyncio.gather(actions.sweep_followups(), actions.sweep_followups())
+        assert not reg.followups()
+        if change == "none":
+            assert len(app.client.messages) == 2 and "確認済み" in app.client.messages[1]["text"]
+        else:
+            assert len(app.client.messages) == 1
+
+    asyncio.run(scenario())

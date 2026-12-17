@@ -85,7 +85,7 @@ def _stamp_target(db, card, content):
     return mid, own["type"] if own else None
 
 
-def _slack_stamp_choice_changed(db, card, content, cfg, latest, now):
+def _slack_stamp_menu_changed(db, card, content, cfg, latest, now, spent_token):
     """A self-only stamp can leave every displayed count and name unchanged.
 
     Compare to this render's own menu selection, not a different page or
@@ -95,6 +95,16 @@ def _slack_stamp_choice_changed(db, card, content, cfg, latest, now):
     if (card["transport"] != "slack" or card["kind"] != "thread" or latest is None
             or not positive(card["project_id"]) or content.get("frozen") or not _stamp_enabled(cfg)):
         return False
+    # A rejected one-press command is keyed by (token, actor). Giving
+    # the user the same menu would replay that refusal even after recovery.
+    # Never renew a different card or a menu already superseded by an edit.
+    if (spent_token and latest["state"] == "delivered" and card["delivery_state"] == "delivered"
+            and latest["render_rev"] == card["applied_render_rev"]
+            and db.execute(
+                "SELECT 1 FROM notification_action_tokens WHERE token=? AND card_id=? AND action='stamp_press' "
+                "AND need_manifest_id=? AND created_at=?",
+                (spent_token, card["card_id"], latest["manifest_id"], latest["created_at"])).fetchone()):
+        return True
     observed = _stamp_observation(db, card, content)
     if observed is None or observed[1] is None:
         return False
@@ -829,7 +839,7 @@ def _manual_attachment_hold_ready(db, card, latest, content, gens, cfg, now, wai
 
 
 def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candidate=False,
-                 _visible_providers=None):
+                 _visible_providers=None, spent_stamp_token=None):
     """Issue and append a spec inside the caller-owned transaction, returning its ID.
 
     Never open/close db or publish files; the caller publishes specs after commit.
@@ -965,7 +975,8 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
                     del gens["presentation_generation"]
                     del gens["content_fp"]
                     break
-    if not gens and op == "update" and _slack_stamp_choice_changed(db, card, content, cfg, latest, now):
+    if not gens and op == "update" and _slack_stamp_menu_changed(
+            db, card, content, cfg, latest, now, spent_stamp_token):
         gens["presentation_generation"] = card["presentation_generation"] + 1
         render_gens.update(gens)
     # Old Slack parts were bounded before escaping, and can be definitively

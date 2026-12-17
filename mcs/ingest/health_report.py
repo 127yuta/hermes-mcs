@@ -1036,6 +1036,21 @@ def _stall_marks(db, cfg, now: float, checked: bool, remaining) -> tuple[dict, l
     return stall_marks, stalls, stall_check
 
 
+def _stamp_section(result: dict) -> dict:
+    """Only the collection-time proof state and counts. Neither authorizes a send."""
+    stamps = result.get("stamps")
+    if not isinstance(stamps, dict):
+        return {}
+    counts = {key: stamps[key] for key in (
+        "confirmed", "unknown", "rejected", "held", "account_unverified", "account_mismatch",
+        "intent_expired", "publish_pending", "publish_oldest_wait_s", "publish_failed", "publish_retry_repaired")
+        if type(stamps.get(key)) is int and stamps[key] >= 0}
+    check = result.get("collection_account_check")
+    if check in ("matched", "mismatch", "unverified"):
+        counts["collection_account_check"] = check
+    return {"stamp_delivery": counts}
+
+
 def _shadow_section(result: dict) -> dict:
     shadow = result.get("metadata_shadow") or {"mode": "off", "reason": "not_run"}
     shadow_health = {key: shadow[key] for key in (
@@ -1339,6 +1354,7 @@ def build_health(db, result: dict, status: str,
         "extract_v2_coverage": coverage,
         "cards": notify["cards"],
         "metadata_shadow": shadow_health,
+        **_stamp_section(result),
         "attention": attention,
         "patient_context": patient_context_health(
             db, cfg if checked else None, now, source, seconds=remaining()),

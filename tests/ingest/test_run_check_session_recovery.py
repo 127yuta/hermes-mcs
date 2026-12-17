@@ -591,3 +591,16 @@ def test_conflicted_execution_account_blocks_every_patient_data_stage():
     assert run_check._collection_account_ok(SimpleNamespace(), cfg, result) is False
     assert result["account_mismatch"] is True
     assert "config: mcs_account_user_id_conflict" in result["errors"]
+
+
+@pytest.mark.parametrize("account,state,collect", [(None, "unverified", True), (77, "matched", True),
+                                                    (78, "mismatch", False)])
+def test_stamp_health_records_collection_check_and_only_safe_execution_counts(account, state, collect):
+    result = {"errors": [], "stamps": {"confirmed": 1, "rejected": 2, "account_unverified": 1,
+              "intent_expired": 1, "unknown": -1, "held": True, "message_id": 123, "name": "合成"}}
+    adapter = SimpleNamespace(self_profile=lambda: {"sender_id": account})
+    assert run_check._collection_account_ok(adapter, {"mcs_account_user_id": 77}, result) is collect
+    assert health_report._stamp_section(result) == {"stamp_delivery": {
+        "collection_account_check": state, "confirmed": 1, "rejected": 2,
+        "account_unverified": 1, "intent_expired": 1}}
+    assert not health_report._stamp_section({"collection_account_check": state})

@@ -55,11 +55,13 @@ ERR_JA = {
     "stamp_witness_capacity": "この投稿のスタンプ操作の記録が上限に達しました。管理者に連絡してください。",
     "stamp_restore_hold": "データの復元を確認中のため、スタンプ操作を一時停止しています。",
     "stamp_witness_invalid": "スタンプ操作の記録を確認できないため停止しました。管理者に連絡してください。",
-    "stamp_intent_expired": "確定から時間がたったため送信しませんでした。最新のカードからやり直してください。",
+    "stamp_intent_expired": "未送信です。操作の有効期限が切れました。必要なら最新のカードから操作してください。",
     "stamp_observation_required": "現在のスタンプ状態を確認できないため送信しませんでした。少し待ってからやり直してください。",
     "stamp_type_invalid": "選べないスタンプの種類です。",
     "stamp_operation_invalid": "選んだ操作はこの投稿では実行できません（取消するスタンプがありません）。",
-    "stamp_account_mismatch": "MCSのログイン中のアカウントが設定と一致しないため送信しませんでした。",
+    "stamp_account_check_failed": "未送信です。MCSのログイン先と設定を照合できませんでした。MCSでご確認ください。",
+    "stamp_account_unverified": "未送信です。MCSから本人IDを取得できません。「MCSで開く」から元の投稿で操作してください。",
+    "stamp_account_mismatch": "未送信です。ログイン中のMCSアカウントが設定と異なります。管理者にご確認ください。",
     "stamp_server_rejected": "MCSがスタンプ操作を受け付けませんでした。MCSの画面で状態を確認してください。",
     "stamp_reconcile_expired": "送信から1時間以上たった時点で、MCS上の自分のスタンプが操作どおりの状態になっていなかったため、この操作を終了しました。再送はしていません。必要な場合はもう一度操作してください。",
     "stamp_receipt_invalid": "承認の記録を確認できないため送信しませんでした。",
@@ -121,7 +123,13 @@ def ja(result: dict | None) -> str:
     if result.get("stamp_state") == "rejected":
         # The runner's rejection code says why; an unknown code keeps the generic line.
         reason = result.get("stamp_error") or result.get("error")
-        if reason in ("stamp_own_changed", "stamp_reconcile_expired"):
+        if reason == "stamp_account_mismatch":
+            if result.get("stamp_account_check") == "unverified":
+                return ERR_JA["stamp_account_unverified"]
+            if result.get("stamp_account_check") == "mismatch":
+                return ERR_JA[reason]
+            return ERR_JA["stamp_account_check_failed"]
+        if reason in ("stamp_own_changed", "stamp_reconcile_expired", "stamp_intent_expired"):
             return ERR_JA[reason]
         known = str(reason).startswith("stamp_") and str(reason) in ERR_JA
         return STAMP_REJECTED_TEXT + ("\n" + ERR_JA[str(reason)] if known else "")

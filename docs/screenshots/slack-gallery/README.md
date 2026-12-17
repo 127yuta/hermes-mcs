@@ -63,7 +63,7 @@ PNGは日本語フォントやSVGの描画差に左右されず表示できるRE
 | `11-periodic-summary` | `mcs/notify/notify_periodic_summary.py`の`collect`・`render_text`（前回までの新着、臨床区分、添付のみ・本文未取得・24時間より前の対象外）、`mcs/core/summary_schedule.py`の時刻設定 |
 | `12-patient-context-detail` | `mcs/notify/notify_action_views.py`の患者コンテキスト案内と検索導線、`mcs/notify/notify_patient_summary.py`、`mcs/views/local_chat`の背景・進捗・原資料確認の構成 |
 | `13-search-results` | `mcs/views/patient_search.py`、`mcs/notify/notify_task_views.py`の`patient_search_view`、`mcs/notify/notify_action_views.py`の`_patient_search`（患者・語句で絞り、原資料・続きを検索・条件変更へ進む本人向け表示） |
-| `14-stamp-actions` | `mcs/notify/notify_card_renders.py`の`_stamp_target`・`_action_rows`、`adapters/slack/cards.py`、`mcs/stamps/stamp_format.py`（観測済みスタンプ、送信メニュー、自分のスタンプの✓（取消）、送信条件） |
+| `14-stamp-actions` | `mcs/notify/notify_card_renders.py`の`_stamp_target`・`_action_rows`、`adapters/slack/cards.py`、`mcs/stamps/stamp_format.py`、`adapters/slack/actions.py`、`adapters/common/text.py`（観測済みスタンプ、送信メニュー、操作した本人への通知、取消と未送信時の操作） |
 
 表示例では絵文字や一部の長い行を読みやすく簡略化する。
 `03-actions`と`14-stamp-actions`は操作者1人とMCSアカウントを設定し、スタンプ送信が有効な例。01・02・04〜08はスタンプ送信を設定していない例で、スタンプの読取り表示は維持する。09の初回履歴まとめにはスタンプを表示しない。

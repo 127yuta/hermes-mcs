@@ -317,7 +317,8 @@ def _stamp_press(db, base, card, actor, token, params, cfg, now, req) -> dict:
         return {**base, "outcome": out.get("outcome"), "error": out.get("error"),
                 "action": "stamp_press", "stamp_op": out.get("stamp_op"),
                 "stamp_command_id": command_id,
-                **{k: out[k] for k in ("stamp_state", "stamp_error") if out.get(k) is not None}}
+                **{k: out[k] for k in ("stamp_state", "stamp_error", "stamp_account_check")
+                   if out.get(k) is not None}}
     post = next((p for p in form["posts"] if p["message_id"] == params.get("message_id")), None)
     kind, op = params.get("kind"), params.get("op")
     if post is None or kind not in dict(form["types"]) or op not in ("add", "cancel"):
@@ -368,7 +369,7 @@ def stamp_press(ledger, req, cfg, root, now, apply_human):
     # The press answers once; the card shows the MCS-confirmed state after readback.
     return _await_result(db, {**built, "outcome": out.get("outcome"), "error": out.get("error"),
                               "stamp_op": command["op"], "stamp_command_id": command["command_id"],
-                              **({"stamp_state": out["stamp_state"]} if out.get("stamp_state") else {})}, req)
+                              **{k: out[k] for k in ("stamp_state", "stamp_reselect") if out.get(k)}}, req)
 
 
 def _await_result(db, result, req):
