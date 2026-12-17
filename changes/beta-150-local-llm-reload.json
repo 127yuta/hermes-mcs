@@ -2,7 +2,7 @@
   "category": "fixed",
   "title": "Qwen4の内蔵MTPとAIサーバー設定の反映、抽出優先の意味解析順を修正",
   "summary": "Qwen4を使うMacで、後続の --spec-type ngram-simple が内蔵MTP（draft-mtp）を上書きしていた問題を直しました。install.sh が稼働中のため反映を見送ったAIサーバーの起動設定は、モデルが変わらなければ毎日の定期再起動で読み込まれます。常駐のローカルAIは、抽出の残りがある間は通知対象にならない意味解析を後回しにして抽出を先に進めます。",
-  "upgrade": "Qwen4を使うMacでは、次回の ./install.sh または更新適用で ai.mcs.llamaserver.plist の --spec-type が draft-mtp だけになります。AIサーバーが起動中（モデル一覧に応答する状態）の場合は処理の有無にかかわらず再起動を見送ります。モデルが変わらなければ、毎日の定期再起動（llamacpp_restart_if_idle.sh）が処理の無いときに新しい設定で読み込み直し、読み込みに失敗した場合は記録を残して次回の定期実行で読み込み直します。AIサーバーが読み込まれていないときや、読み込み直しの途中で plist のモデルが変わったときは、定期再起動では読み込まないため install.sh を再実行してください。モデルが変わる場合や稼働中のモデルを確認できない場合は従来の設定のまま再起動するため、表示される手順（bootout の後、ジョブが外れるのを最大60秒待って bootstrap）で反映してから install.sh を再実行し、設定の local_llm.model をそろえてください。60秒以内にジョブが外れず bootstrap が拒否された場合は AIサーバーが止まったままになるため、ジョブが外れたのを確かめてから bootstrap をやり直すか、install.sh を再実行してください。Qwen4以外では plist は変わりません。",
+  "upgrade": "Qwen4を使うMacでは、次回の ./install.sh または更新適用で ai.mcs.llamaserver.plist の --spec-type が draft-mtp だけになります。AIサーバーが起動中なら再起動を見送り、モデルが変わらなければ毎日の定期再起動が処理の無いときに読み込み直します。AIサーバーが読み込まれていないとき、モデルが変わるとき、稼働中のモデルを確認できないときは、表示される手順（bootout の後、最大60秒待って bootstrap）で反映し、install.sh を再実行して local_llm.model をそろえてください。60秒以内にジョブが外れず bootstrap が拒否された場合は AIサーバーが止まったままになるため、ジョブが外れたのを確かめてから bootstrap をやり直すか install.sh を再実行してください。Qwen4以外では plist は変わりません。",
   "meaning_contract": "unchanged",
   "details": [
     "Qwen4 の plist で後続の --spec-type ngram-simple が draft-mtp を上書きしていた問題を修正しました。Qwen4 以外のモデルの plist は従来と同じ内容です。",
