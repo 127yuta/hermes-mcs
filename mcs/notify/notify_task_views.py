@@ -322,12 +322,13 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
     The head line carries the room's MCS address only for a patient room (``room_url``);
     ``room_link=False`` leaves it out for every room."""
     import patient_search
-    patient_search.parse_query(query)
+    terms, _ = patient_search.parse_query(query)
     question = _question_term(query)
     search_query = question[0] if question and question[0] else query
-    result = patient_search.search(db, project_id, search_query, cfg=cfg, cursor=cursor,
+    result = patient_search.search(db, project_id, search_query, cfg=cfg, cursor=cursor, include_facts=False,
                                    **({"channel_projects": channel_projects} if channel_projects else {}))
-    terms, _ = patient_search.parse_query(search_query)
+    if search_query != query:
+        terms, _ = patient_search.parse_query(search_query)
     name = inline_text(project_display_name(db, project_id), 30) or f"project {project_id}"
     items = []
     for row in result["items"]:

@@ -104,10 +104,9 @@ def _facts(db, record, cfg):
     return attachment_context_items(current['document'], record), True
 
 
-def _candidates(db, projects, filters, boundary):
-    args = list(projects)
-    marks = ",".join("?" for _ in projects)
-    where = f"m.project_id IN ({marks}) AND m.body_state IS NOT 'deleted'"
+def _candidates(db, projects, filters, boundary, ocr_enabled=False):
+    args = []
+    where = "m.project_id=? AND m.body_state IS NOT 'deleted'"
     for key, operator in (('after', '>='), ('before', '<')):
         if key in filters:
             where += f' AND m.posted_at_ts{operator}?'
@@ -121,24 +120,33 @@ def _candidates(db, projects, filters, boundary):
             where += f' AND ((m.posted_at_ts,m.message_id){operator}(?,?) OR m.posted_at_ts IS NULL)'
             args.extend(boundary[:2])
     # LIMIT bounds candidates, not matches: continuation can advance even through an empty page.
-    return db.execute('SELECT m.project_id,m.message_id,COALESCE(m.posted_at_ts,?) AS stamp,m.posted_at,m.profession '
-        f'FROM messages m WHERE {where} ORDER BY m.posted_at_ts DESC,m.message_id DESC LIMIT ?',
-        (UNKNOWN_TIME, *args, SCAN_LIMIT + 1))
+    body = ("CASE WHEN m.body_state='full' AND m.message_id>0 THEN m.body_text END"
+            if filters['source'] != 'ocr' else 'NULL')
+    files = ("EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.message_id "
+             "AND a.state IN ('downloaded','pruned'))" if ocr_enabled and filters['source'] != 'chat' else '0')
+    # Merge the one or two per-room time indexes in order. A single IN query would sort
+    # both rooms' bodies in a temporary B-tree before yielding the first candidate.
+    room = ('SELECT m.project_id,m.message_id,m.posted_at_ts,m.posted_at,m.profession,'
+            f'{body} AS search_text,{files} AS has_files FROM messages m WHERE {where}')
+    sql = ' UNION ALL '.join(room for _ in projects)
+    values = [value for pid in projects for value in (pid, *args)]
+    return db.execute(sql + ' ORDER BY posted_at_ts DESC,message_id DESC LIMIT ?', (*values, SCAN_LIMIT + 1))
 
 
-def search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE, channel_projects=()):
-    parse_query(query)
+def search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE, channel_projects=(), include_facts=True):
+    """Search originals. Excerpt readers can omit facts, but a category filter always checks them."""
+    terms, filters = parse_query(query)
     with read_snapshot(db, 'patient_search_read', 'patient_search_read_changed'):
         if channel_projects:
             import patient_channels
             if not positive(pid) or not patient_channels.valid_pair(db, pid, channel_projects):
                 raise ValueError('bad_search_scope')
-        return _search(db, pid, query, cfg=cfg, cursor=cursor, limit=limit, projects=channel_projects or (pid,))
+        return _search(db, pid, terms, filters, cfg=cfg, cursor=cursor, limit=limit,
+                       projects=channel_projects or (pid,), include_facts=include_facts)
 
 
-def _search(db, pid, query, *, projects, cfg=None, cursor=None, limit=PAGE_SIZE):
+def _search(db, pid, terms, filters, *, projects, include_facts, cfg=None, cursor=None, limit=PAGE_SIZE):
     """Read a resumable range; no inference, exact total scan or durable search index."""
-    terms, filters = parse_query(query)
     if not positive(pid) or type(limit) is not int or not 1 <= limit <= PAGE_SIZE:
         raise ValueError('bad_search_scope')
     cfg = cfg or {}
@@ -155,42 +163,51 @@ def _search(db, pid, query, *, projects, cfg=None, cursor=None, limit=PAGE_SIZE)
     def exhausted():
         return scanned >= SCAN_LIMIT or scanned > 0 and time.monotonic() >= deadline
 
-    def accept(key, position, row):
+    def accept(key, position, row, text):
         nonlocal scanned, unavailable, unclassified, last
         if exhausted() or len(items) >= limit:
             return False
         scanned += 1
-        record = _record(db, row['project_id'], key, cfg)
         last = position
-        if record is None:
+        if not isinstance(text, str):
             unavailable += 1
             return True
-        if not all(term in search_fold(record['body_text']) for term in terms):
+        # Both candidate text and the verified source are read in this read_snapshot. Do not
+        # reopen a whole OCR document for every nonmatching page, or bind every unrelated post.
+        folded = search_fold(text)
+        if not all(term in folded for term in terms):
             return True
-        facts, classified = _facts(db, record, cfg)
-        if filters.get('category') and not any(f.get('category') == filters['category'] for f in facts):
-            # a text match without current analysis is undecided, not a non-match
-            unclassified += not classified
+        record = _record(db, row['project_id'], key, cfg)
+        if record is None or record['body_text'] != text:
+            unavailable += 1
             return True
+        if include_facts or filters.get('category'):
+            facts, classified = _facts(db, record, cfg)
+            if filters.get('category') and not any(f.get('category') == filters['category'] for f in facts):
+                # a text match without current analysis is undecided, not a non-match
+                unclassified += not classified
+                return True
         items.append({**({'project_id': row['project_id']} if len(projects) > 1 else {}),
                       'source': record['source'], 'message_id': row['message_id'],
                       'posted_at': row['posted_at'], 'profession': row['profession'],
                       'page': record.get('page'), 'body_text': record['body_text'],
                       'original_available': record.get('original_available', True),
-                      'facts': facts, 'source_ref': {'key': key, 'binding': record['_source_binding']}})
+                      **({'facts': facts} if include_facts else {}),
+                      'source_ref': {'key': key, 'binding': record['_source_binding']}})
         return True
 
-    for index, row in enumerate(_candidates(db, projects, filters, boundary)):
+    for index, row in enumerate(_candidates(db, projects, filters, boundary, ocr_enabled)):
         if index >= SCAN_LIMIT or exhausted() or len(items) >= limit:
             limited = True
             break
-        stamp, mid = row['stamp'], row['message_id']
+        stamp = row['posted_at_ts'] if row['posted_at_ts'] is not None else UNKNOWN_TIME
+        mid = row['message_id']
         same = boundary is not None and (stamp, mid) == boundary[:2]
         if not same and filters['source'] != 'ocr':
-            if not accept(mid, (stamp, mid, 0, 0), row):
+            if not accept(mid, (stamp, mid, 0, 0), row, row['search_text']):
                 limited = True
                 break
-        if filters['source'] != 'chat' and ocr_enabled:
+        if row['has_files']:
             rows = db.execute('SELECT attachment_id FROM attachments WHERE message_id=? '
                               "AND state IN ('downloaded','pruned') AND attachment_id>=? "
                               'ORDER BY attachment_id LIMIT ?',
@@ -214,7 +231,8 @@ def _search(db, pid, query, *, projects, cfg=None, cursor=None, limit=PAGE_SIZE)
                     if same and position[2:] <= boundary[2:]:
                         continue
                     key = f"attachment_ocr:{document['artifact_id']}:{page['page']}"
-                    if not accept(key, position, row):
+                    text = page['text'] if positive(document['attachment_id']) and original_source_keys.valid(key) else None
+                    if not accept(key, position, row, text):
                         limited = True
                         break
                 if limited:

@@ -454,6 +454,53 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertNotIn("project_ids", single)
         self.assertTrue(all(hit["message_id"] % 2 for hit in single["items"]))
 
+    def test_excerpt_search_binds_only_matches_but_keeps_category_and_cursor_checks(self):
+        db = self.view.db
+        with patch.object(patient_search, "_record", wraps=patient_search._record) as read, \
+                patch.object(patient_search, "_facts", wraps=patient_search._facts) as facts:
+            hit = chat.source_search(self.view, None, 11, "合成 疾患２")
+            self.assertEqual([row["message_id"] for row in hit["items"]], [2])
+            self.assertEqual([call.args[2] for call in read.call_args_list], [2])
+            facts.assert_not_called()
+            actual = chat.source_search(self.view, None, 11, "合成 分類:病名")
+            self.assertEqual([row["message_id"] for row in actual["items"]], [2, 1])
+            self.assertGreater(actual["skipped"]["unclassified"], 0)
+            self.assertTrue(facts.called)
+        full = patient_search.search(db, 22, "合成記録")
+        short = patient_search.search(db, 22, "合成記録", include_facts=False)
+        self.assertEqual(short["next_cursor"], full["next_cursor"])
+        for entry, original in zip(short["items"], full["items"], strict=True):
+            self.assertIn("facts", original)
+            self.assertEqual(entry, {k: v for k, v in original.items() if k != "facts"})
+            self.assertEqual(patient_search.read_source(db, 22, entry["source_ref"])["body_text"], entry["body_text"])
+        with patch.object(patient_search, "SCAN_LIMIT", 2):
+            page = patient_search.search(db, 11, "疾患１", include_facts=False)
+            self.assertEqual((page["scanned"], page["items"], page["range_complete"]), (2, [], False))
+            while page["next_cursor"]:
+                cursor = page["next_cursor"]
+                page = patient_search.search(db, 11, "疾患１", cursor=cursor, include_facts=False)
+                self.assertNotEqual(page["next_cursor"], cursor)
+            self.assertEqual([item["message_id"] for item in page["items"]], [1])
+
+    def test_search_does_not_count_unavailable_text_as_a_non_match(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "messages.db"
+        with closing(ledger.Ledger(str(path))) as store, store.db as db:
+            db.execute("INSERT INTO patients(project_id,patient_name,project_type) VALUES(1,'合成 試験','medical')")
+            db.executemany("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                           "VALUES(?,1,?,?,?)", [(mid, state, f"{mid:064x}", text) for mid, state, text in (
+                               (1, "full", "合成 原文"), (2, "partial", "合成 原文"), (3, "deleted", "合成 原文"),
+                               (4, "full", b"synthetic"), (5, "full", "別の文字列"))])
+            db.commit()
+            with patch.object(patient_search, "_record", wraps=patient_search._record) as read:
+                result = patient_search.search(db, 1, "合成原", include_facts=False)
+            self.assertEqual((result["scanned"], result["unavailable"]), (4, 2))
+            self.assertEqual([call.args[2] for call in read.call_args_list], [1])
+            ref = result["items"][0]["source_ref"]
+            db.execute("UPDATE messages SET body_text='合成 更新' WHERE message_id=1")
+            db.commit()
+            with self.assertRaisesRegex(ValueError, "search_source_changed"):
+                patient_search.read_source(db, 1, ref)
+
     def test_repeated_panel_notices_keep_differing_reasons_and_page_boundaries(self):
         panels = [{"notes": ["共通", "履歴未取得"], "empty": "判定中", "pages": 1},
                   {"notes": ["共通", "一部取得"], "empty": "判定中", "pages": 2}]
@@ -467,6 +514,10 @@ class PatientChannelsTest(unittest.TestCase):
     def test_ocr_search_opens_the_attachment_in_its_own_room(self):
         cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
         with patch.object(chat, "_settings", return_value=(cfg, None)):
+            with patch.object(patient_search, "_record", wraps=patient_search._record) as read:
+                missing = chat.source_search(self.view, None, 11, "合成 不一致 資料:添付")
+                self.assertFalse(missing["items"])
+                read.assert_not_called()
             hit, = chat.source_search(self.view, None, 11, "検索対象 資料:添付")["items"]
             self.assertEqual((hit["project_id"], hit["room_kind"], hit["message_id"], hit["page"]),
                              (22, "patient", 4, 1))
