@@ -499,7 +499,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
                    notify_max_age_s: float | None = None,
                    notify_all_new: bool = False,
                    notify_after: dict | None = None, ack_exclusions=None,
-                   order=None):
+                   order=None, retry=None):
     """Catch posts the unread API misses (e.g. read by another human).
     notify_all_new (the first collecting run after an outage) announces
     every newly stored row, not only unread ones. notify_after maps a
@@ -516,6 +516,8 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
     patient not reached, so the next tick probes and backfills it first."""
     own = order is None
     order, nxt = _walk_window(ledger, "backfill") if own else (order, None)
+    if retry:
+        retry.begin_history()
     for row in order:
         pid = row["project_id"]
         if time.monotonic() > deadline - 30:
@@ -533,9 +535,14 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
         except SessionExpired:
             raise
         except MCSError as e:
+            if retry:
+                retry.history_failed(pid, e)
             result["errors"].append(
                 f"backfill {pid}: {acquisition_code(e)}")
             continue
+        if (retry and batch.error and not batch.messages and not batch.pages
+                and not batch.reached and not batch.page_observations):
+            retry.history_failed(pid, batch.error)
         hist = batch.messages
         try:
             merged = job_ops.merge_full_replies(
@@ -635,7 +642,8 @@ def _head_stall(ledger, pid: int) -> str | None:
 
 def stage_self_probe(adapter, ledger, result, deadline, run_id,
                      semantic: bool = False,
-                     notify_max_age_s: float | None = None, ack_exclusions=None):
+                     notify_max_age_s: float | None = None, ack_exclusions=None,
+                     retry=None):
     """Probe every active patient's `latest` message id against the
     stored ledger. The unread set structurally cannot contain posts the
     operator wrote (never unread for their author) or posts another
@@ -650,6 +658,8 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
     """
     probed = 0
     order, nxt = _walk_window(ledger, "self_probe")
+    if retry:
+        order = retry.window(order)
     for i, row in enumerate(order):
         pid = row["project_id"]
         wm = ledger.high_watermark(pid)
@@ -665,6 +675,8 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
         except SessionExpired:
             raise
         except MCSError as e:
+            if retry:
+                retry.probe_failed(pid, e)
             result["errors"].append(f"probe {pid}: {acquisition_code(e)}")
             continue
         probed += 1

@@ -1,0 +1,103 @@
+"""Bound repeat reads only for unlisted rooms with paired, first-page 404s."""
+import json
+
+from mcs_contract import UnreadSnapshot, valid_id
+from mcs_util import loads_dict
+
+KIND = "frontier_missing_retry_v1"
+STRIKES = 3
+WAIT_S = 2 * 3600
+FORGET_S = 12 * 3600
+
+
+def for_snapshot(ledger, snapshot, *, enabled=True):
+    """Reset the streak if either walk is disabled or the listing is unusable."""
+    if not isinstance(snapshot, UnreadSnapshot):
+        return None
+    row = ledger.db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND,)).fetchone()
+    if (enabled and valid_id(snapshot.timestamp) and snapshot.listed_patients
+            and all(valid_id(p.project_id) for p in snapshot.listed_patients)):
+        return FrontierRetry(ledger, snapshot, row)
+    if row and row["content"] != "{}":
+        with ledger.db:
+            ledger.db.execute("UPDATE artifacts SET content='{}' WHERE artifact_id=?", (row["artifact_id"],))
+    return None
+
+
+def _not_found(error):
+    return (getattr(error, "kind", None) == "http_error"
+            and type(error.status) is int and error.status == 404)
+
+
+class FrontierRetry:
+    """One tick's observations. Nothing here archives a room or advances coverage."""
+
+    def __init__(self, ledger, snapshot, row):
+        self.ledger = ledger
+        self.at = snapshot.timestamp
+        self.listed = {p.project_id for p in snapshot.listed_patients}
+        self.listed.update(p.project_id for p in snapshot.patients)
+        self._row = row
+        self.previous = {}
+        stored = loads_dict(self._row["content"]) if self._row else None
+        for pid, entry in (stored or {}).items():
+            if not (pid.isascii() and pid.isdecimal() and len(pid) <= 19
+                    and valid_id(int(pid)) and str(int(pid)) == pid
+                    and isinstance(entry, list) and len(entry) == 2):
+                continue
+            count, at = entry
+            if (type(count) is int and 1 <= count <= STRIKES and valid_id(at)
+                    and 0 < self.at - at < FORGET_S and int(pid) not in self.listed):
+                self.previous[int(pid)] = (count, at)
+        self.due = set()
+        self.waiting = set()
+        self.probes = set()
+        self.history = set()
+
+    def window(self, order):
+        # A session replay starts a fresh attempt, never a second strike.
+        self.probes.clear()
+        self.due.clear()
+        self.waiting.clear()
+        for row in order:
+            pid = row["project_id"]
+            count, at = self.previous.get(pid, (0, 0))
+            if count == STRIKES and self.at - at < WAIT_S:
+                self.waiting.add(pid)
+            else:
+                self.due.add(pid)
+        return [row for row in order if row["project_id"] in self.due]
+
+    def probe_failed(self, pid, error):
+        if pid not in self.listed and _not_found(error):
+            self.probes.add(pid)
+
+    def begin_history(self):
+        """Discard observations from an aborted session before replay."""
+        self.history.clear()
+
+    def history_failed(self, pid, error):
+        if pid in self.probes and _not_found(error):
+            self.history.add(pid)
+
+    def finish(self, result):
+        # Reappearance clears the record even before this room's turn in the walk.
+        # Any different, partial or missing observation in a due window starts over.
+        counts = {pid: value for pid, value in self.previous.items() if pid not in self.due}
+        for pid in self.history & self.due:
+            count = self.previous.get(pid, (0, 0))[0]
+            counts[pid] = (min(STRIKES, count + 1), self.at)
+        if self.waiting:
+            result["frontier_waiting"] = len(self.waiting)
+            result["incomplete"].extend(sorted(self.waiting.difference(result["incomplete"])))
+        if not counts and not self._row:
+            return
+        value = json.dumps(counts, sort_keys=True, separators=(",", ":"))
+        if not self._row:
+            self.ledger.artifact_add(KIND, value)
+        elif self._row["content"] != value:
+            with self.ledger.db:
+                self.ledger.db.execute("UPDATE artifacts SET content=?, created_at=? WHERE artifact_id=?",
+                                       (value, self.at, self._row["artifact_id"]))

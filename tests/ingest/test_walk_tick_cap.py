@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 import collection_stages
+import frontier_retry
+import health_report
 import session_recovery
 import mcs_contract
 import run_check
@@ -115,3 +117,70 @@ def test_backfill_never_walks_a_patient_the_probe_deadline_did_not_reach(db, mon
         assert [p for k, p in seen if k == "backfill"] == probed and len(probed) == 2
         assert errors == ["self_probe: deadline_exceeded"]
     assert [[p for k, p in s if k == "probe"] for s, _ in ticks] == [[1, 2], [3, 4], [5, 6]]
+
+@pytest.fixture
+def missing_walk(db, monkeypatch):
+    """One unavailable room alongside six live rooms. No real account or read ACK."""
+    monkeypatch.setattr(collection_stages, "WALK_TICK_CAP", 7)
+    monkeypatch.setattr(session_recovery, "outage_since", lambda: None)
+    args = SimpleNamespace(mark_read=False, jobs_only=False, no_backfill=False, no_notify=True)
+    offset = 0
+
+    def tick(*, probe=404, history=404, partial=False, listed=False, empty=False, advance=480):
+        nonlocal offset
+        offset += advance
+        calls = []
+        room = SimpleNamespace(project_id=1 if listed else 2)
+        snap = mcs_contract.UnreadSnapshot(1800000000 + offset, [], [] if empty else [room])
+        monkeypatch.setattr(collection_stages, "stage_unread", lambda *a, **kw: snap)
+
+        def latest(pid):
+            calls.append(("probe", pid))
+            if pid == 1 and probe:
+                raise mcs_contract.MCSError("http_error", status=probe)
+            return {"message_id": pid * 10, "is_self_only": False}
+
+        def fetch(pid, since, **kwargs):
+            calls.append(("backfill", pid))
+            if pid == 1 and history:
+                error = mcs_contract.MCSError("http_error", status=history)
+                return mcs_contract.MessageBatch([], pages=int(partial), error=error)
+            return mcs_contract.MessageBatch([], pages=1, reached=True)
+
+        result = {"errors": [], "new_messages": 0, "backfilled": 0, "incomplete": []}
+        run_check._stage_fetch(SimpleNamespace(fetch_latest=latest, fetch_history=fetch),
+                               db, args, {"self_posts": True}, result,
+                               time.monotonic() + 300, 1, False, None)
+        assert [p for op, p in calls if op == "probe"] == [p for op, p in calls if op == "backfill"]
+        assert sum(p != 1 for _, p in calls) == 12
+        return [op for op, pid in calls if pid == 1], result
+    return tick
+
+
+def test_missing_room_wait_keeps_coverage_and_rechecks_on_expiry_or_listing(db, missing_walk):
+    before = db.coverage_ts(1)
+    for _ in range(3):
+        assert missing_walk()[0] == ["probe", "backfill"]
+    seen, result = missing_walk(advance=frontier_retry.WAIT_S - 1)
+    assert not seen and not result["errors"]
+    assert result["incomplete"] == [1]
+    assert health_report.collection(result)["collection"] == "incomplete"
+    assert health_report.collection(result)["frontier_waiting"] == 1
+    assert missing_walk(advance=1)[0] == ["probe", "backfill"]
+    assert not missing_walk()[0]
+    assert db.coverage_ts(1) == before and not db.probe_marker(1)
+    assert len(db.artifacts(frontier_retry.KIND)) == 1
+    seen, result = missing_walk(listed=True, probe=None, history=None)
+    assert seen == ["probe", "backfill"] and health_report.collection(result)["collection"] == "ok"
+    assert missing_walk()[0] == ["probe", "backfill"]
+
+
+@pytest.mark.parametrize("different", [
+    {"listed": True}, {"empty": True}, {"probe": None}, {"history": None},
+    {"probe": 403}, {"history": 429}, {"history": 500}, {"partial": True},
+    {"advance": frontier_retry.FORGET_S},
+])
+def test_unpaired_or_partial_observation_breaks_missing_streak(missing_walk, different):
+    for options in ({}, {}, different, {}, {}, {}):
+        assert missing_walk(**options)[0] == ["probe", "backfill"]
+    assert not missing_walk()[0]

@@ -80,6 +80,7 @@ import job_ops
 import chat_destination
 import collection_diagnostics
 import collection_stages
+import frontier_retry
 import health_heartbeat
 import health_report
 import local_backup
@@ -305,7 +306,7 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     outage_since = session_recovery.outage_since()
     if outage_since is not None:
         result["outage_since"] = outage_since
-    session_recovery.with_relogin(adapter, ledger, result, "unread",
+    snapshot = session_recovery.with_relogin(adapter, ledger, result, "unread",
                   collection_stages.stage_unread, adapter, ledger, result, deadline,
                   run_id, mark_read=args.mark_read, semantic=seed_on,
                   notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
@@ -318,10 +319,12 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     # own / other-read post on its first pages would be stored silently
     # and the probe would then see the latest id as already stored
     window = None
+    retry = frontier_retry.for_snapshot(
+        ledger, snapshot, enabled=self_posts and not args.no_backfill and outage_since is None)
     if self_posts:
         window = session_recovery.with_relogin(adapter, ledger, result, "self_probe",
                       collection_stages.stage_self_probe, adapter, ledger, result,
-                      deadline, run_id, semantic=seed_on,
+                      deadline, run_id, semantic=seed_on, retry=retry,
                       notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
         _require_closed_transaction(ledger, result)
     if notify:
@@ -338,8 +341,10 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
                       notify_max_age_s=notify_max_age_s,
                       notify_all_new=outage_since is not None,
                       notify_after=probe_after, ack_exclusions=ack_exclusions,
-                      order=window)
+                      order=window, retry=retry)
         _require_closed_transaction(ledger, result)
+        if retry:
+            retry.finish(result)
     if outage_since is not None:
         collection_stages.seed_outage_catchup(ledger, result, outage_since)
 

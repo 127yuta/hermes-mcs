@@ -222,11 +222,11 @@ def db_maintenance_ages(data: str, now: float) -> dict:
 
 def collection(result: dict) -> dict:
     """Collection verdict: a stalled history_head or an incomplete
-    unread fetch is 'incomplete'; coverage lag alone is information.
+    unread fetch or a deferred missing room is 'incomplete'; lag alone is information.
     --jobs-only runs collect nothing, so they carry the last full
     tick's verdict forward instead of resetting it to 'ok'."""
     keys = ("collection", "incomplete_projects", "coverage_lagging",
-            "coverage_stalled")
+            "coverage_stalled", "frontier_waiting")
     if result.get("jobs_only"):
         prev = prev_health()
         if prev.get("collection") in ("ok", "incomplete"):
@@ -238,7 +238,7 @@ def collection(result: dict) -> dict:
         result.get("incomplete") or [],
         {"count": len(gaps),
          "max_lag_s": max((g.get("lag_s") or 0 for g in gaps), default=0)},
-        stalled)))
+        stalled, result.get("frontier_waiting", 0))))
 
 
 # identity marker: a run that crashed before _config() has no backup evidence
