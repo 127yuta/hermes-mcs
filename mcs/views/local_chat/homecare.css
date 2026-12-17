@@ -389,6 +389,31 @@ a.tel { max-width: 100%; color: var(--accent-ink); font-weight: 550; white-space
 .patient-go { display: none; }
 body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory { container: patient-directory / inline-size; }
+#directory-tools { display: contents; }
+.directory :is(#patients, #patients button, #patients a) { scroll-margin-block-start: calc(var(--directory-pin, 0px) + 6px); }
+@media (min-width: 700px) and (min-height: 601px) {
+  /* The top padding belongs to the content. Padding on the scrollport leaves
+     a strip of the previous row above the sticky controls in Chromium. */
+  body[data-directory] #timeline-panel { padding-block-start: 0; }
+  body[data-directory] .hc-page { padding-block-start: 14px; }
+}
+@media (max-width: 699px), (max-height: 600px) {
+  .directory { --directory-top: var(--name-height); }
+}
+/* The directory uses the same controls as the sidebar. Keep only the search box
+   pinned on phones, so changing a query never takes a trip to the top. */
+@container patient-directory (width > 42rem) {
+  .directory #directory-tools {
+    grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; gap: inherit;
+    background: var(--bg-soft); padding-block: 6px; margin-block: -6px;
+  }
+  .pin-directory .directory #directory-tools { position: sticky; top: var(--directory-top, 0); z-index: 3; }
+}
+@container patient-directory (width <= 42rem) {
+  .directory #patient-form { background: var(--bg-soft); padding-block: 5px; margin-block: -5px; }
+  .pin-directory .directory #patient-form { position: sticky; top: var(--directory-top, 0); z-index: 3; }
+  .directory :is(.directory-actions button, .directory-filter select) { scroll-margin-block-start: calc(var(--directory-pin, 0px) + 6px); }
+}
 .directory-filter select, .directory-actions .short-action { display: none; }
 .directory .patient-browser { display: grid; grid-template-columns: minmax(18rem, 21rem) minmax(13rem, 1fr) auto; align-items: center; gap: 8px 14px; }
 .directory .hc-patient-view button { min-height: 38px; }

@@ -616,6 +616,9 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     empty.replaceChildren(el("p", text ? `条件に合う患者が見つかりません。氏名・フリガナの一部か、${ids}の全桁で検索してください。`
       : "この範囲に該当する患者はいません。"), ...(text ? [reset] : []));
     $("patients").scrollTop = 0;
+    if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
+      $("patients").scrollIntoView({block: "start", inline: "nearest"});
+    }
   };
   // The callback belongs to these rows. Replacing the list also discards the index.
   function preview(value) {

@@ -4750,6 +4750,16 @@ async function checkPatientDirectory() {
     run("renderHcPatients")(many, true, "", {position: {...back, project: 701}});
     while (idle.length) idle.shift()();
     assert.equal(document.activeElement, byId("patient-name"), "a different link cannot inherit the shortcut focus");
+    scroll.scrollTop = 900;
+    document.body.classList.add("pin-directory");
+    search.focus();
+    preview("７００");
+    assert.equal(list.scrollOptions.block, "start");
+    assert.equal(document.activeElement, search);
+    assert.deepEqual(ids(), ["153"]);
+    document.body.classList.remove("pin-directory");
+    scroll.scrollTop = 0;
+    preview("");
 
     const go = run("directoryDestination"), leave = () => {
       run('hc.patientView = "unified"');

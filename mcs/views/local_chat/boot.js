@@ -133,6 +133,7 @@ function recordHeading(title, identity) {
 // too little space for a post, let the background move with the page, too.
 if (globalThis.ResizeObserver) {
   const blocks = ["site-header", "page-head", "page-sub", "patient-context", "error", "view-bar"].map($);
+  const directoryTools = $("directory-tools"), patientForm = $("patient-form");
   const fitPage = recordHeading($("patient-name"), $("patient-id"));
   const fitDetail = recordHeading($("detail-title"), $("detail-position"));
   function fitReadingArea() {
@@ -162,6 +163,10 @@ if (globalThis.ResizeObserver) {
     setHeight("--name-height", heading);
     setHeight("--patient-heading", heading + (pinned ? height : 0));
     setHeight("--patient-tabs-prefix", prefix);
+    const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
+    const pinTools = toolsHeight && innerHeight - navHeight - heading - toolsHeight >= Math.max(160, 8 * font);
+    body.classList.toggle("pin-directory", Boolean(pinTools));
+    setHeight("--directory-pin", pinTools ? toolsHeight : 0);
     const room = innerHeight - blocks.reduce((sum, node) => sum + node.offsetHeight, 0);
     const flow = reading && (compact || innerHeight <= 600 || room < 16 * font);
     for (const row of [bar, sub]) {
@@ -210,7 +215,7 @@ if (globalThis.ResizeObserver) {
     area.addEventListener("scroll", () => {capture ??= setTimeout(remember, 60);}, {passive: true});
   }
   const readingArea = new ResizeObserver(scheduleFit);
-  for (const block of [...blocks, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
+  for (const block of [...blocks, directoryTools, patientForm, $("heading-actions"), $("hc-modes"), $("detail-title").parentElement]) readingArea.observe(block);
   const headingText = new MutationObserver(scheduleFit);
   for (const id of ["patient-name", "patient-id", "detail-title", "detail-position"]) {
     headingText.observe($(id), {childList: true});

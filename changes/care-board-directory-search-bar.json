@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "長い患者一覧でも、その場で検索",
+  "summary": "一覧の途中でも画面上部から検索できます。絞り込むと、入力を続けながら先頭の候補を確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "横幅が狭い画面では検索欄だけを固定します。患者名を読む高さが足りないときは、固定を解除します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/index.html",
+    "tests/views/local_chat_dom_checks.js"
+  ]
+}
