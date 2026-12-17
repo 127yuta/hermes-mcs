@@ -504,15 +504,17 @@ def _replies_view(db, project_id, roll) -> dict:
     """The 連絡・返答の確認 view rows for one already-computed request rollup."""
     from medication_queries import item_unverified
     from notify_views import REPLY_LABELS
-    live = {r[0] for r in db.execute("SELECT message_id FROM messages WHERE project_id=? AND (body_state IS NULL OR body_state='full')",
-                                     (project_id,))}
-    # a request whose post was since edited away or deleted is no longer a written request
-    rows = [r for r in (roll.get("recent_requests") or []) if isinstance(r, dict) and r.get("mid") in live]
+    # Check liveness and authorship together for the requested posts only. Keep
+    # the rollup's order and every distinct assertion from the same message.
+    requests = [r for r in (roll.get("recent_requests") or []) if isinstance(r, dict) and type(r.get("mid")) is int]
+    ids = list(dict.fromkeys(r["mid"] for r in requests))
     posters = {r[0]: r[1:] for r in db.execute(
-        "SELECT message_id, sender_id, sender_name, profession, organization FROM messages WHERE project_id=?",
-        (project_id,))}
+        """SELECT message_id, sender_id, sender_name, profession, organization FROM messages
+           WHERE project_id=? AND (body_state IS NULL OR body_state='full')
+             AND message_id IN (SELECT value FROM json_each(?))""", (project_id, json.dumps(ids)))} if ids else {}
+    rows = [r for r in requests if r["mid"] in posters]
     last = {(w["sender_id"] if w["sender_id"] is not None else w["name"], w["organization"] or ""): w["last_seen"]
-            for w in participants(db, project_id)["items"]}
+            for w in participants(db, project_id)["items"]} if rows else {}
 
     def asked_by(mid):  # the poster as recorded on the request post, and when they last posted here
         sender_id, name, profession, organization = posters.get(mid, (None, None, None, None))
@@ -544,13 +546,25 @@ def _open_requests(talk):
             "reply_unknown": [r for r in rows if r.get("reply_evaluation") == "unavailable"]}
 
 
-def previsit(db, ev, now, *, days=7, intervention_history=False, intervention_cursor=None, care=None) -> dict:
+def visit_replies(db, project_id, sources):
+    """Share one room's reply projection only within the current visit-card read snapshot."""
+    if sources is None:
+        return replies(db, project_id)
+    from rollup_builder import materialized_time_fresh
+    key = (replies, project_id)
+    if not materialized_time_fresh(sources.get(key)):
+        sources[key] = replies(db, project_id)
+    return sources[key]
+
+
+def previsit(db, ev, now, *, days=7, intervention_history=False, intervention_cursor=None, care=None,
+             visit_sources=None) -> dict:
     """訪問前の確認ノート: recent changes, then every written item to check — written
     follow-ups first, then requests with no reply found; distinct assertions of one post remain.
     Only quotes what was written — no new clinical instruction is made."""
     from intervention_schedule import read_source_schedule, read_source_schedule_page
 
-    talk = replies(db, ev["project_id"])
+    talk = visit_replies(db, ev["project_id"], visit_sources)
     interventions = (read_source_schedule_page(db, ev["project_id"], cursor=intervention_cursor,
                                                consistency="page") if intervention_history
                      else read_source_schedule(db, ev["project_id"]))

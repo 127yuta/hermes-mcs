@@ -406,9 +406,10 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         add_deleted(view["by_discovery"]["deleted"])
     elif section in ("previsit", "handoff"):
         if section == "previsit":
-            view = (views.previsit(db, ev, now, intervention_history=True,
-                                   intervention_cursor=intervention_cursor)
-                    if intervention_history else views.previsit(db, ev, now))
+            options = {"visit_sources": sources} if sources is not None else {}
+            if intervention_history:
+                options.update(intervention_history=True, intervention_cursor=intervention_cursor)
+            view = views.previsit(db, ev, now, **options)
         else:
             view = views.handoff(db, ev)
         recent = view.get("recent", {})
@@ -562,7 +563,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
         for document in view.get("referral_documents", []):
             add([item for item in document["fields"] if item["field"] in HEADER_FIELDS], "紹介状の基本情報")
     else:
-        view = views.replies(db, project_id) if section == "replies" else views.timeline(ev)
+        view = views.visit_replies(db, project_id, sources) if section == "replies" else views.timeline(ev)
         # one group whose heading would only repeat the view title
         add(view["items"], "")
     if care is not None:

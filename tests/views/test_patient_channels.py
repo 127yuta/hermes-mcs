@@ -583,13 +583,39 @@ class PatientChannelsTest(unittest.TestCase):
                 expected = [patient_brief.section(view.db, project, key, cfg={}, now=view.meta["generated_at"],
                                                   since=since) for key in patient_brief.VISIT_SECTIONS]
                 with patch.object(patient_context_view, "evidence", wraps=patient_context_view.evidence) as sources, \
-                        patch.object(patient_context_view, "care_events", wraps=patient_context_view.care_events) as care:
+                        patch.object(patient_context_view, "care_events", wraps=patient_context_view.care_events) as care, \
+                        patch.object(patient_context_view, "replies", wraps=patient_context_view.replies) as replies:
                     for _ in range(2):
                         visit = patient_brief.visit_brief(view, project, cfg={}, since=since)
                         self.assertEqual(visit["sections"], expected)
                     self.assertEqual(sources.call_count, 2)
                     self.assertEqual(care.call_count, 2)
+                    self.assertEqual([call.args[1] for call in replies.call_args_list], [project, project])
         self.assertEqual(view.db.total_changes, before)
+
+    def test_visit_cards_recheck_expired_replies_and_keep_each_room_separate(self):
+        expired = {"items": [], "generated_at": 1, "valid_until": 2, "next_planned": None}
+        with patch.object(patient_context_view, "replies", return_value=expired) as replies:
+            patient_brief.visit_brief(self.view, 11, cfg={}, sections=("replies", "previsit"))
+        self.assertEqual([call.args[1] for call in replies.call_args_list], [11, 11])
+        with patch.object(patient_context_view, "replies", wraps=patient_context_view.replies) as replies:
+            chat.brief(self.view, None, 11)
+            self.assertEqual([call.args[1] for call in replies.call_args_list], [11, 22])
+            chat.brief(self.view, {22}, 22)
+            self.assertEqual([call.args[1] for call in replies.call_args_list], [11, 22, 22])
+
+    def test_reply_projection_reads_authors_only_for_current_requests_in_this_room(self):
+        view = patient_context_view._replies_view
+        requests = [{"mid": 3, "ctx": "合成 一"}, {"mid": 2, "ctx": "別の部屋"},
+                    {"mid": 1, "ctx": "合成 二"}, {"mid": 3, "ctx": "合成 三"}]
+        with patch.object(patient_context_view, "participants", wraps=patient_context_view.participants) as authors:
+            for candidates in ([], [requests[1]], [{"mid": 99999}]):
+                self.assertEqual(view(self.view.db, 11, {"recent_requests": candidates})["items"], [])
+            authors.assert_not_called()
+            result = view(self.view.db, 11, {"recent_requests": requests})
+        self.assertEqual(authors.call_count, 1)
+        self.assertEqual([item["text"] for item in result["items"]], ["合成 一", "合成 二", "合成 三"])
+        self.assertTrue(all("合成 職員" in item["sender"] for item in result["items"]))
 
     def test_context_side_cards_reuse_only_the_current_rooms_coverage(self):
         app, _, _ = self._sheet_app()
