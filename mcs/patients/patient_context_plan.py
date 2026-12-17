@@ -3,18 +3,23 @@ import hashlib
 import json
 from itertools import accumulate
 
+import local_llm
 from clinical_chunking import plan_chunks
 from patient_context import CATEGORIES, DETAIL_KEYS, context_items
 from mcs_util import locate_quote_span
 
 MAX_SOURCE_FACTS = 128  # Per accepted chunk, never a cumulative source limit.
-# The deployed llama.cpp layout gives one slot 16384 tokens. CJK-dense prompts
+# One deployed llama.cpp slot (the transport's shared value). CJK-dense prompts
 # can approach one token per character, and scan/summary inputs are shared by
 # cloud and local lanes, so keep one conservative character budget for both.
-LOCAL_SLOT_TOKENS = 16384
+LOCAL_SLOT_TOKENS = local_llm.SLOT_CTX_TOKENS
+# The answer cap stays near what the slowest observed generation finishes in one
+# CALL_SECONDS window; the reserve keeps the scan's own wider margin.
 LOCAL_COMPLETION_TOKENS = 1600
 LOCAL_TOKEN_RESERVE = 384
-MAX_PROMPT_CHARS = LOCAL_SLOT_TOKENS - LOCAL_COMPLETION_TOKENS - LOCAL_TOKEN_RESERVE
+# The input budget is its own value, not derived from the answer cap: changing
+# the cap must not move the planned inputs (the slot fit is tested instead).
+MAX_PROMPT_CHARS = 14400
 # A scan answer quotes every sentence it keeps twice (text and evidence), so a
 # background-rich prose chunk can outgrow the fixed answer budget; such a chunk
 # is re-planned finer, a bounded number of times, instead of retried unchanged.
