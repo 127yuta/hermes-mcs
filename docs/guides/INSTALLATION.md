@@ -191,8 +191,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 
 | 条件 | 選択 | 取得量 |
 |---|---|---:|
-| 24 GB未満、またはメモリ量を検出できない場合 | Qwen3.5-9B Q4_K_M | 約5.7 GB |
-| 24 GB以上32 GB未満 | Qwen4-35B-A3B UD-IQ3_XXS（2分割） | 約28.7 GB |
+| 32 GB未満、またはメモリ量を検出できない場合 | Qwen3.5-9B Q4_K_M | 約5.7 GB |
 | 32 GB以上36 GB未満 | Qwen4-35B-A3B UD-IQ4_XS（2分割） | 約32.0 GB |
 | 36 GB以上48 GB未満 | Qwen4-35B-A3B UD-Q4_K_XL（2分割） | 約36.2 GB |
 | 48 GB以上64 GB未満 | Qwen4-35B-A3B UD-Q6_K（2分割） | 約50.9 GB |
@@ -201,7 +200,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | 512 GB以上のUltraチップ | Qwen3.5-397B-A17B Q4_K_M（6分割） | 約244.1 GB |
 | 上記以外の128 GB以上のチップ | Qwen4-35B-A3B UD-Q8_K_XL（2分割） | 約62.3 GB |
 
-近年のMacでは、16 GBのMac mini・MacBook Air・iMacはQwen3.5-9B、24 GB以上のMacはメモリに応じたQwen4-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。Qwen4は24 GBではUD-IQ3_XXS、32 GBではUD-IQ4_XS、36 GBではUD-Q4_K_XL、48 GBではUD-Q6_K、64 GB以上ではUD-Q8_K_XLです。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。Qwen4-35B-A3Bにはllama.cpp 1.1.1以降が必要で、engramをSSDから読み、内蔵MTP（`draft-mtp`）と非thinking向けの設定を使います。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen4-35b-a3b-iq3xxs`・`qwen4-35b-a3b-iq4xs`・`qwen4-35b-a3b-q4kxl`・`qwen4-35b-a3b-q6k`・`qwen4-35b-a3b-q8kxl`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。`qwen4-35b-a3b` と `qwen4` はUD-IQ4_XSの別名です。
+近年のMacでは、16 GB・24 GBのMac mini・MacBook Air・iMacはQwen3.5-9B、32 GB以上のMacはメモリに応じたQwen4-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。Qwen4は32 GBではUD-IQ4_XS、36 GBではUD-Q4_K_XL、48 GBではUD-Q6_K、64 GB以上ではUD-Q8_K_XLです。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。Qwen4-35B-A3Bにはllama.cpp 1.1.1以降が必要で、engramをSSDから読み、内蔵MTP（`draft-mtp`）と非thinking向けの設定を使います。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen4-35b-a3b-iq3xxs`・`qwen4-35b-a3b-iq4xs`・`qwen4-35b-a3b-q4kxl`・`qwen4-35b-a3b-q6k`・`qwen4-35b-a3b-q8kxl`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。`qwen4-35b-a3b` と `qwen4` はUD-IQ4_XSの別名です。24 GBのMacでQwen4を使う場合は、`MCS_LOCAL_MODEL` に `qwen4-35b-a3b-iq3xxs`（UD-IQ3_XXS、2分割で約28.7 GB）を指定してください。
 
 必要なメモリと処理速度は、使うモデルと同時に動かすサービスに合わせて導入先のMacで確認してください。
 
@@ -247,6 +246,9 @@ cd hermes-mcs
                              #   （interactive=off のテキスト通知のみ
                              #     なら不要）
 ./install.sh --no-brew       # brew 管理外の依存を自前で用意済み
+                             #   （standalone の新規導入は固定URLが既定。
+                             #     Tailscale を使わないなら
+                             #     --without-tailscale も付ける）
 ./install.sh --no-services   # launchd/cron 登録を後で行う
 ./install.sh --no-recovery   # 復旧 watchdog を導入しない
 ```
@@ -664,7 +666,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
 | `signals.self_reaction_response` | bool | `false`（版の既定に従う） | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
 | `stamps.enabled` | bool | `true`（版の既定に従う） | 通知カードからMCSへスタンプを送る。カード通知・操作者（`stamps.operators`）・MCSアカウント（`mcs_account_user_id`）がそろったときだけ働く。ウィザードはカード通知と操作者があれば質問し、MCSアカウントが未設定の間はオンを明示できない（オフと既定のままは選べる）。[スタンプの仕様](../specs/stamp-management.md) |
-| `attachment_ocr.enabled` | bool | `false`（版の既定に従う） | 添付の画像・PDFの文字をこのMacで読み取る。`attachment_ocr.executable`（絶対パス）が必要で、ウィザードはオンにしたときに質問する。[添付の文字起こし](ATTACHMENT_OCR.md) |
+| `attachment_ocr.enabled` | bool | `false`（未設定は `false` と同じ） | 添付の画像・PDFの文字をこのMacで読み取る。`attachment_ocr.executable`（絶対パス）が必要で、ウィザードはオンにしたときに質問する。[添付の文字起こし](ATTACHMENT_OCR.md) |
 | `extract.patient_context.enabled` / `publication` | bool | `true` / `true`（版の既定に従う） | 患者コンテキストの作成 / 作成結果の限定閲覧。以前の名前 `extract.patient_context_nightly` だけがある設定では、ウィザードもその名前のまま読み書きする |
 | `extract.patient_state_context` | bool | `false`（版の既定に従う） | 同じ患者の以前の報告を新着の抽出の参考に渡す（効果は確認中） |
 | `extract.fewshot_select` | bool | `false` | 投稿の抽出に添える合成の例を、ルール抽出の候補に合うものだけに絞る（効果は確認中）。選んだ例は抽出の参考情報と一緒に保存し、結果の識別に含める。有効時は抽出の結果が変わり得る。真偽値以外は設定の誤りになる |
@@ -763,7 +765,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | Homebrew が未導入です | Homebrew 未導入 | `対処:` 行の Homebrew 公式インストールコマンドを実行（brew を使わないなら `--no-brew`） |
 | 実行できる Python 3.14 が見つかりません | `--no-brew` 等で brew が Python を入れられない | `brew install python@3.14`（brew があれば stage 1 が入れるので 要対処 にならない） |
 | `ディスク: <パス> の空きは N GB です（必要容量は約 N GB、モデルは…）` | 空き容量不足（必要容量は選択されたモデルで変わる） | 空きを作って再実行 |
-| `通信: <接続先> に接続できません` | clone・モデル DL に必要な通信ができない | ネットワーク・プロキシを確認し `curl -sSf -m 10 -r 0-0 -o /dev/null <URL>` で疎通確認 |
+| `通信: <接続先> に接続できません` | clone・モデル DL に必要な通信ができない | ネットワーク・プロキシを確認し、表示された `対処:` 行のコマンドで再確認する。モデル配信元（Hugging Face）は別のホスト（`*.hf.co` など）へ転送するため、`対処:` 行が転送先を示したときはそのホストへの接続も許可する（`curl -sS -m 10 -o /dev/null -w '%{http_code}\n' https://<転送先ホスト>/` で 000 以外の数字が出れば接続できています）。`-L` なしの `curl -sSf <URL>` は最初の転送を受け取った時点で成功するので、転送先の確認にはなりません |
 | `ポート8080が AI サーバー以外の処理に使用されています` | 別のプロセスが :8080 を使用 | `lsof -nP -iTCP:8080 -sTCP:LISTEN` で特定して停止、または自前 LLM なら `--no-llm` |
 | 既存の導入先は別のフォルダです | 別の checkout から導入済み | 旧 checkout の `install.sh` を使うか、切り替えるなら `./install.sh --force-repo`（§A-7） |
 | `常駐サービスは独自の HERMES_HOME（<パス>）に対応していません` | `~/.hermes` 以外を引数に指定 | 既定の `~/.hermes` を使うか `--no-services` を付ける |
