@@ -153,7 +153,7 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                     origins[:] = range(len(merged))
         except ValueError as exc:
             stopped = str(exc) == "patient_context_length_stop"
-            if not stopped and str(exc) != "patient_context_invalid_response":
+            if not stopped and str(exc) not in ("patient_context_invalid_response", "patient_context_prompt_capacity"):
                 raise
             replan = finer_or_gap()
             if replan is not None:

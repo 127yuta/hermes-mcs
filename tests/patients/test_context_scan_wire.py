@@ -1,4 +1,4 @@
-"""Synthetic: the sentence-reference scan wire (scan generation 4).
+"""Synthetic: the sentence-reference scan wire (scan generation 5).
 
 The model reads numbered sentences and names the ones each new fact covers, so its
 answer no longer copies the source; every answer is bounded, a stopped answer is
@@ -113,8 +113,8 @@ def test_known_and_repeated_items_are_counted_and_dropped():
     with_detail = [{'category': 'medication_management', 'subject': 'patient',
                     'evidence': units[2].strip(),
                     'details': [{'key': 'drug_name', 'value': '薬'}]}]
-    assert plan.known_units(with_detail, units) == [[2, 'medication_management', 'patient', ['drug_name']]]
-    assert '同組は未出detailのみ返す。' in plan.SCAN_INSTRUCTION
+    assert plan.known_units(with_detail, units) == [[2, 'medication_management', 'patient', [['drug_name', '薬']]]]
+    assert '同じkeyでも未出の値は返す。' in plan.SCAN_INSTRUCTION
     row = {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []}
     other = {'u': [0], 'category': 'living', 'subject': 'patient', 'details': []}
     quoted, _, echo, _, origin = plan.scan_answer({'new': [row, other, other]}, units, known)
@@ -125,6 +125,38 @@ def test_known_and_repeated_items_are_counted_and_dropped():
     quoted, _, echo, _, _ = plan.scan_answer(
         {'new': [{**row, 'category': 'care_team'}, novel]}, units, known)
     assert echo == 0 and len(quoted['patient_context']) == 2
+
+
+def test_known_values_distinguish_additions_from_echoes_for_the_same_key():
+    sentence = '本人の薬は一包化し、服薬カレンダーも使う。'
+    details = [{'key': 'support_method', 'value': value, 'evidence': sentence}
+               for value in ('一包化', '服薬カレンダー')]
+    item = {'category': 'medication_management', 'subject': 'patient', 'text': sentence,
+            'evidence': sentence, 'details': details[:1]}
+    calls = []
+
+    def answer(payload):
+        calls.append(payload['known'])
+        return {'new': [{'u': [0], 'category': item['category'], 'subject': 'patient',
+                         'details': [{'key': 'support_method', 'value': '服薬カレンダー'}]}]}
+
+    for known in (item, {**item, 'details': details[::-1]}):
+        saved = patient_context_scan.scan_source(_source(sentence, [known]), {}, 'w',
+                                                 answer_for=answer, clock=lambda: 1)
+        assert {d['value'] for fact in saved['facts'] for d in fact['details']} == {'一包化', '服薬カレンダー'}
+        assert saved.get('echo', 0) == len(known['details']) - 1
+    assert calls[0][0][3] == [['support_method', '一包化']]
+    assert calls[1][0][3] == [['support_method', '一包化'], ['support_method', '服薬カレンダー']]
+
+
+def test_oversize_scan_prompt_replans_but_never_drops_a_single_sentence():
+    def refuse(payload):
+        raise ValueError('patient_context_prompt_capacity')
+
+    saved = patient_context_scan.scan_source(_source(), {}, 'w', answer_for=refuse, clock=lambda: 1)
+    assert saved['split'] == 1 and not saved['complete']
+    with pytest.raises(ValueError, match='patient_context_prompt_capacity'):
+        patient_context_scan.scan_source(_source('合成の一文。'), {}, 'w', answer_for=refuse, clock=lambda: 1)
 
 
 def test_clipped_value_replans_and_marks_only_the_unsplittable_sentence():
