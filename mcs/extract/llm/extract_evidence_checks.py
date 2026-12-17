@@ -7,7 +7,7 @@ import clinical_values
 from extract_med_grounding import _med_name_spans, flat_text
 from extract_request_grounding import _direct_request_covers, _listed_request_covers
 from extract_validation_vocab import _MED_SUBJECTS
-from mcs_util import locate_quote_span
+from mcs_util import locate_quote_span, quote_ambiguous
 
 
 class EvidenceChecks:
@@ -40,10 +40,16 @@ class EvidenceChecks:
                 if item.get(k) and not self.grounded(item[k]):
                     del item[k]
 
-    def uncertain(self, item, key, *, nullable=False):
+    def uncertain(self, item, key, *, nullable=False, conflict=False):
+        """Remove a value the located quote does not confirm and keep the item
+        unverified. ``conflict`` says the source states the opposite polarity,
+        which a repair can be asked to follow; otherwise the value is open."""
         value = item.get(key)
         if value is not None:
-            self.miss(value)
+            if conflict:
+                self.conflict(key, value)
+            else:
+                self.attr(value)
         if nullable:
             item[key] = None
         else:
@@ -201,7 +207,7 @@ class EvidenceChecks:
         polarity = clinical_scope.source_polarity(self.body, start, assertion_end,
                                                   target_end=end, medication=not symptom)
         if polarity is not None and item.get("negated") is not None and item["negated"] != polarity:
-            self.uncertain(item, "negated")
+            self.uncertain(item, "negated", conflict=True)
         elif re.search(r"かもしれ|不明|疑い|ではない|ない(?:こと|わけ|訳)はない", tail):
             self.uncertain(item, "negated")
         if symptom:
@@ -216,13 +222,36 @@ class EvidenceChecks:
             elif status == "resolved" and (continuing or resolved is not True):
                 self.uncertain(item, "status")
 
-    def miss(self, q):
-        """Count an unlocated quote so the repair pass re-asks for it."""
-        self.ev_dropped += 1
+    def _note(self, bucket, value):
         if self.drops is not None:
-            lst = self.drops.setdefault("ev", [])
+            lst = self.drops.setdefault(bucket, [])
             if len(lst) < 5:
-                lst.append(str(q)[:60])
+                lst.append(str(value)[:60])
+
+    def miss(self, q):
+        """Count an unlocated quote so the repair pass re-asks for it: "ev_ambiguous"
+        when the body holds it more than once (a longer unique quote fixes it),
+        "ev" when the body does not hold it."""
+        self.ev_dropped += 1
+        ambiguous = isinstance(q, str) and self.body is not None and quote_ambiguous(self.body, q)
+        self._note("ev_ambiguous" if ambiguous else "ev", q)
+
+    def attr(self, value):
+        """Count a value the located quote does not confirm: an owner, time,
+        hedged polarity, dose or action the validator cannot settle from the
+        source, a request's paraphrased action or unnamed recipient. It stays
+        in the same evidence-drop count as before, but under "attr": the value
+        is removed or the item stays unverified, and no repair is asked for —
+        a re-ask cannot make the source state it, and the validator's own
+        reading of owner and time is not sure enough to correct the model."""
+        self.ev_dropped += 1
+        self._note("attr", value)
+
+    def conflict(self, key, value):
+        """Count a polarity the located quote states the other way. Same
+        evidence-drop count as before; a repair is asked to follow the source."""
+        self.ev_dropped += 1
+        self._note("conflict", f"{key}={value}")
 
     def drop_item(self, field: str, reason: str | None = None):
         self.items_dropped += 1
