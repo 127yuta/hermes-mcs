@@ -394,6 +394,8 @@ def llm_extract(body: str, *, context: str | None = None,
         piece_prior = extract_quality.protected_assertions(protected_prior, piece)
         protected_loss = extract_quality.protected_lost(piece_prior, v, body) if piece_prior else {}
         quality_repair_needed = bool(completeness or protected_loss)
+        # An unconfirmed attribute alone stays unverified; a re-ask cannot fix it.
+        repair_needed = extract_quality.repair_drops(drops)
 
         def _repair_proof(started_id, response):
             if not piece_prior:
@@ -408,7 +410,7 @@ def llm_extract(body: str, *, context: str | None = None,
                 note.get('finish_reason') == 'stop' and note.get('reused_response') is not True
                 for note in notes[call_start:]):
             bump('first_pass_evaluated_chunks')
-            bump('first_pass_accepted_chunks', int(v is not None and not drops and not thin
+            bump('first_pass_accepted_chunks', int(v is not None and not repair_needed and not thin
                                                    and not completeness and not protected_loss))
 
         quality_record = None
@@ -422,7 +424,7 @@ def llm_extract(body: str, *, context: str | None = None,
 
         quality_note("dispatch_unknown" if quality_status == "started" or not isinstance(piece_hints, dict)
                      else "pending" if completeness else "hint_gaps_resolved")
-        if d is not None and quality_status != "started" and (v is None or drops or thin or quality_repair_needed):
+        if d is not None and quality_status != "started" and (v is None or repair_needed or thin or quality_repair_needed):
             # Bounded repair: one re-ask showing the rejected output
             # and the concrete failures — converts a would-be failure
             # (or a lossy/under-complete extraction) into a clean one
@@ -436,6 +438,8 @@ def llm_extract(body: str, *, context: str | None = None,
                 hist = meta_out.setdefault("repair_issues", dict.fromkeys(extract_quality._ISSUE_KEYS, 0))
                 for code in extract_quality._ISSUE_KEYS[:6]:
                     hist[code] += len(drops.get(code) or [])
+                # Ambiguous quotes and stated conflicts were counted as ev before the split.
+                hist["ev"] += len(drops.get("ev_ambiguous") or []) + len(drops.get("conflict") or [])
                 hist["structure"] += int(v is None)
                 hist["completeness"] += len(completeness)
                 hist["thin"] += int(thin)
