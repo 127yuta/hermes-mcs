@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 from html import unescape
@@ -56,6 +58,10 @@ _KINDS = ("ack", "assign", "defer", "body", "prev", "next", "tasks",
 SUMMARY_COMMAND = "/mcs-summary"
 MCS_COMMAND = "/mcs"
 RESULT_POLL_S = 0.25
+# Slack can still send a private receipt after the Discord token window.
+# Allow a late collector to report expiry. This does not extend a write.
+STAMP_RECEIPT_S = 60 * 60
+STAMP_CHECKING = "⏳ スタンプを確認中です。1時間たっても結果が届かなければ、押し直さずにMCSで元の投稿を確認してください。"
 # the 📝 modal waits this long for the runner's form (prefill + roster)
 # before opening — trigger_id lives ~3s; a slow drain opens without it
 MODAL_OPEN_WAIT_S = 1.5
@@ -308,6 +314,7 @@ class Actions:
         self._active = False
         self._native_current = None
         self._followup_cursor = 0
+        self._pending_acks = Counter()
 
     def register(self):
         """Attach native Bolt handlers after scope lock and workspace bind."""
@@ -609,6 +616,13 @@ class Actions:
                 return
             clicker = await self._clicker_name(body["user"]) \
                 if kind in ("mytasks", "request", "digest") else ""
+            stamp_scope = None
+            if kind == "stamp_press":
+                pids = projects.context_projects(ctx)
+                if len(pids) != 1:
+                    await self._say(origin["channel_id"], user, ERR_JA["scope_mismatch"])
+                    return
+                stamp_scope = self._receipt_scope(origin, pids[0])
             env = envelopes.notification(
                 token, actor, origin,
                 projects.view_inputs(self._settings, kind, clicker))
@@ -621,7 +635,7 @@ class Actions:
                 await self._open_modal(body, env, token, actor, origin, ctx,
                                        kind, clicker)
                 return
-            await self._queue_followup(env, origin, actor, token, user, synced=synced)
+            await self._queue_followup(env, origin, actor, token, user, synced=synced, stamp_scope=stamp_scope)
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
 
@@ -672,14 +686,53 @@ class Actions:
             self._log("modal_open_failed", error=type(exc).__name__)
             await self._say(origin["channel_id"], user, "フォームを開けませんでした。")
 
-    async def _queue_followup(self, env, origin, actor, token, user, *, synced=True):
-        """A published view click — its answer reaches the clicker
-        through the followup sweep."""
-        self._reg.put_followup(env["command_id"], {
-            "kind": "action", "request_id": env["request_id"],
-            "origin": origin, "actor": actor, "token": token, "user": user})
-        if not synced:
-            await self._say(origin["channel_id"], user, UNCERTAIN_TEXT)
+    def _receipt_scope(self, origin, project_id):
+        return {"project_id": project_id, "route_epoch": routes.epoch_for_channel(
+            self._settings, origin["channel_id"])}
+
+    def _current_recipient(self, rec):
+        origin = rec["origin"]
+        return (origin.get("transport") == "slack"
+                and all(origin.get(key) == self._settings[key]
+                        for key in ("profile", "application_id", "team_id"))
+                and origin.get("channel_id") in routes.channel_ids(self._settings, "slack")
+                and rec["user"] in self._settings["allowed_user_ids"]
+                and rec["actor"] == f"slack:{self._settings['team_id']}:{rec['user']}")
+
+    def _receipt_current(self, rec):
+        pid = rec.get("project_id")
+        return (type(pid) is int and pid > 0 and self._allowed_pid(pid)
+                and "route_epoch" in rec
+                and rec["route_epoch"] == routes.epoch_for_channel(
+                    self._settings, rec["origin"]["channel_id"]))
+
+    @contextmanager
+    def _acknowledging(self, cid):
+        """Keep the durable result behind all in-flight acknowledgements for this command."""
+        self._pending_acks[cid] += 1
+        try:
+            yield
+        finally:
+            self._pending_acks[cid] -= 1
+            if not self._pending_acks[cid]:
+                del self._pending_acks[cid]
+
+    async def _queue_followup(self, env, origin, actor, token, user, *, synced=True, stamp_scope=None):
+        """A press, like a confirmed form, can retire its own button during delivery."""
+        record = {"kind": "stamp_press" if stamp_scope else "action", "request_id": env["request_id"],
+                  "origin": origin, "actor": actor, "token": token, "user": user, **(stamp_scope or {})}
+        with self._acknowledging(env["command_id"]):
+            self._reg.put_followup(env["command_id"], record,
+                                   expires=env["clicked_at"] + STAMP_RECEIPT_S if stamp_scope else None)
+            if stamp_scope:
+                async def authorized():
+                    return (await self._interactive(channel_id=origin["channel_id"])
+                            and self._current_recipient(record) and self._receipt_current(record))
+
+                await self._say(origin["channel_id"], user, STAMP_CHECKING if synced else UNCERTAIN_TEXT,
+                                authorized=authorized)
+            elif not synced:
+                await self._say(origin["channel_id"], user, UNCERTAIN_TEXT)
         await self.sweep_followups()
 
     async def _modal(self, ack, body, view):
@@ -854,22 +907,22 @@ class Actions:
                 return
             # before the publish: a publish error after the file landed still
             # owes the receipt (same order as LINE WORKS)
-            self._reg.put_followup(payload["command_id"], {
-                "kind": "human", "origin": origin, "actor": actor,
-                "token": pending["token"], "user": user,
-                "route_epoch": routes.epoch_for_channel(self._settings, origin["channel_id"]),
-                "project_id": payload["project_id"]})
-            if not await confirm.publish_confirmed(
-                    self._reg, confirm_id,
-                    lambda: self._publish_taken_confirm(confirm_id, payload),
-                    lambda: self._offload(envelopes.command_queued,
-                                              self._dirs["cmd_int"],
+            with self._acknowledging(payload["command_id"]):
+                self._reg.put_followup(payload["command_id"], {
+                    "kind": "human", "origin": origin, "actor": actor,
+                    "token": pending["token"], "user": user,
+                    **self._receipt_scope(origin, payload["project_id"])},
+                    expires=time.time() + STAMP_RECEIPT_S if payload.get("cmd") == "ops.mcs_reaction" else None)
+                if not await confirm.publish_confirmed(
+                        self._reg, confirm_id,
+                        lambda: self._publish_taken_confirm(confirm_id, payload),
+                        lambda: self._offload(envelopes.command_queued, self._dirs["cmd_int"],
                                               payload["command_id"]),
-                    on_queued=lambda: self._say(origin["channel_id"], user, UNCERTAIN_TEXT),
-                    on_failed=lambda: self._say(origin["channel_id"], user,
-                                                "送信に失敗しました。もう一度確定してください。")):
-                return
-            await self._say(origin["channel_id"], user, RECEIPT_TEXT)
+                        on_queued=lambda: self._say(origin["channel_id"], user, UNCERTAIN_TEXT),
+                        on_failed=lambda: self._say(origin["channel_id"], user,
+                                                    "送信に失敗しました。もう一度確定してください。")):
+                    return
+                await self._say(origin["channel_id"], user, RECEIPT_TEXT)
             await self.sweep_followups()
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
@@ -881,29 +934,20 @@ class Actions:
         self._followup_cursor, window = confirm.followup_window(
             self._reg, self._followup_cursor)
         for cid, rec in window:
-            if self._reg.followup(cid) is None:
+            if cid in self._pending_acks or self._reg.followup(cid) is not rec:
                 continue
             origin = rec["origin"]
-            if (origin.get("transport") != "slack"
-                    or any(origin.get(key) != self._settings[key]
-                           for key in ("profile", "application_id", "team_id"))
-                    or origin.get("channel_id") not in routes.channel_ids(self._settings, "slack")
-                    or rec["user"] not in self._settings["allowed_user_ids"]
-                    or rec["actor"] !=
-                    f"slack:{self._settings['team_id']}:{rec['user']}"):
-                self._reg.drop_followup(cid)
+            if not self._current_recipient(rec):
+                self._reg.drop_followup(cid, expected=rec)
                 continue
             channel = origin.get("channel_id")
             interactive = await self._interactive(
                 channel_id=channel if isinstance(channel, str) else None)
-            if rec["kind"] == "human" and "project_id" in rec:
-                # the applied mutation re-renders (and prunes) its card
-                # before the receipt is swept — pin current authority
-                # instead of the retired button token
-                epoch = routes.epoch_for_channel(self._settings, channel) if isinstance(channel, str) else None
-                allowed = (interactive
-                           and rec.get("route_epoch") == epoch
-                           and self._allowed_pid(rec["project_id"]))
+            receipt = rec["kind"] == "stamp_press" or (rec["kind"] == "human" and "project_id" in rec)
+            if receipt:
+                # A write can retire its button before the private receipt.
+                # The original recipient, route and patient must still be allowed.
+                allowed = interactive and self._receipt_current(rec)
             else:
                 # followups saved before route_epoch/project_id were
                 # recorded keep the token pin — but a route that went dead
@@ -918,11 +962,11 @@ class Actions:
                 if not (pinned and pinned.get("measurement_view") is True):
                     allowed = interactive and allowed
             if not allowed:
-                self._reg.drop_followup(cid)
+                self._reg.drop_followup(cid, expected=rec)
                 continue
             if rec["kind"] == "measurement_guard" and not self._measurement_guard_live(rec):
                 # checked after the origin/user pin: never answer an unverified origin
-                if self._reg.drop_followup(cid):
+                if self._reg.drop_followup(cid, expected=rec):
                     await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
                 continue
             result = await self._offload(
@@ -932,7 +976,7 @@ class Actions:
                                   and result.get("request_id") != rec["request_id"]) \
                     or followup_waiting(result):
                 continue
-            if not self._reg.drop_followup(cid):
+            if not self._reg.drop_followup(cid, expected=rec):
                 continue    # a concurrent sweep took it during the read
 
             async def followup_authorized():
@@ -940,12 +984,28 @@ class Actions:
                 # same authority immediately before every ephemeral send.
                 if not isinstance(channel, str) or not await self._interactive(channel_id=channel):
                     return False
-                if rec["kind"] == "human" and "project_id" in rec:
-                    epoch = routes.epoch_for_channel(self._settings, channel)
-                    return (rec.get("route_epoch") == epoch
-                            and self._allowed_pid(rec["project_id"]))
+                if time.time() >= rec["expires"] or not self._current_recipient(rec):
+                    return False
+                if receipt:
+                    return self._receipt_current(rec)
                 return bool(self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"]))
 
+            if rec["kind"] == "stamp_press":
+                # Never use the receipt pin to display a private view or untrusted text.
+                if (result.get("actor", rec["actor"]) != rec["actor"]
+                        or result.get("project_id", rec["project_id"]) != rec["project_id"]):
+                    continue
+                if (result.get("stamp_state") in ("confirmed", "unknown", "rejected")
+                        or result.get("outcome") == "rejected" or result.get("action") == "stamp_press"):
+                    answer = {key: result[key] for key in (
+                        "stamp_state", "stamp_error", "stamp_account_check", "stamp_op", "outcome", "error")
+                        if isinstance(result.get(key), str)}
+                    answer.update(action="stamp_press", stamp_reselect=result.get("stamp_reselect") is True)
+                    # A press already said 確認中. Close it even for an obsolete
+                    # target, which is otherwise silent on a stale menu selection.
+                    text = ja(answer) or ERR_JA["stamp_target_changed"]
+                    await self._say(channel, rec["user"], text, authorized=followup_authorized)
+                continue
             if rec["kind"] == "modal":
                 pending = self._reg.modal(rec["modal_id"])
                 if pending is None or pending["actor"] != rec["actor"]:

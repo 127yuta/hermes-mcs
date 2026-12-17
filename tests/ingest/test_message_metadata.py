@@ -647,11 +647,16 @@ def test_health_shadow_contains_safe_counts_without_message_ids(tmp_path, monkey
     shadow = {"mode": "shadow", "due": 5, "fetched": 1, "deferred": 3,
               "budget_s": 25, "elapsed_s": 5, "deferred_reasons": {"session_expired": 3},
               "errors": [{"message_id": 123, "kind": "session_expired"}],
-              "message_ids": [123], "project_id": 1}
+              "message_ids": [123], "project_id": 1, "reactions_changed": 2, "card_updates": 1,
+              "actors": {"due": 3, "fetched": 2, "complete": 1, "deferred": 1, "card_updates": 1,
+                         "name": "synthetic private", "errors": [{"message_id": 123, "kind": "http_error"}]}}
     health = health_report.build_health(db.db, {"errors": [], "metadata_shadow": shadow}, "ok")
     summary = health["metadata_shadow"]
     assert summary["error_count"] == 1
     assert summary["budget_s"] == 25 and summary["elapsed_s"] == 5
+    assert summary["reactions_changed"] == 2 and summary["card_updates"] == 1
+    assert summary["actors"] == {"due": 3, "fetched": 2, "complete": 1, "deferred": 1,
+                                 "error_count": 1, "card_updates": 1}
     assert "123" not in json.dumps(summary)
     assert not {"errors", "message_ids", "project_id"} & summary.keys()
     db.close()

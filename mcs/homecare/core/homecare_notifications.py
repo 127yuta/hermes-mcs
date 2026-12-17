@@ -9,7 +9,7 @@ import time
 import homecare_duties
 import homecare_links
 import homecare_records as records
-from homecare_store import audit, transaction
+from homecare_store import Conflict, audit, transaction
 from homecare_visits import SITE_TIME, site_today
 
 CATEGORIES = (
@@ -84,6 +84,23 @@ def project_scope_sql(column, allowed_projects):
     return f"({column} IS NULL OR {column} IN ({marks}))", tuple(allowed)
 
 
+def visible_threads_sql(actor, allowed_projects):
+    """Root messages visible in the feed, patient sheet and handover, with the same direct recipients."""
+    scope, args = project_scope_sql("m.project_id", allowed_projects)
+    clause = (
+        f"m.archived_at IS NULL AND m.parent_id IS NULL AND {scope} "
+        "AND (m.channel != 'direct' OR m.author_staff_id=? OR EXISTS("
+        "SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))"
+    )
+    return clause, (*args, actor, actor)
+
+
+UNACKED_MESSAGE_SQL = (
+    "m.author_staff_id != ? AND NOT EXISTS("
+    "SELECT 1 FROM tenant_message_acks ak WHERE ak.message_id=m.message_id AND ak.staff_id=?)"
+)
+
+
 def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=None):
     """Cross-fill and verify linked patient_id <-> project_id so MCS timeline and patient sheet stay unified."""
     if project_id is not None and allowed_projects is not None and project_id not in allowed_projects:
@@ -123,76 +140,88 @@ def current_duty_staff_ids(db, now=None):
     return homecare_duties.duty_staff_ids(db, dt.hour * 60 + dt.minute)
 
 
-_MENTION_BOUNDARY = re.compile(r"^(?:$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]|(?:さん|様|先生|氏|君)(?=$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]))")
+_MENTION_PUNCTUATION = r"\s、。,.!?！？:：;；/／()（）\[\]「」『』<>"
+_MENTION_PREFIX = re.compile(rf"[{_MENTION_PUNCTUATION}]")
+_MENTION_BOUNDARY = re.compile(rf"^(?:さん|様|先生|氏|君)?(?=$|[{_MENTION_PUNCTUATION}@＠])")
+_MENTION_GROUPS = {"全員": "all", "all": "all", "当番": "duty", "onduty": "duty"}
+_MENTION_WITH_ID = re.compile(r"^([^@\n]{1,60}?)（職員ID")
+_MENTION_ID = re.compile(r" ([1-9][0-9]{0,18})）")
 
 
-def parse_text_mention_tokens(db, text):
-    """Parse ordered unique ``(kind, value)`` mention tokens from non-quoted lines of ``text``."""
+def _mention_target(rest, names, candidates):
+    """Return one token and its length. A specified ID may never fall back to the name alone."""
+    qualified = _MENTION_WITH_ID.match(rest)
+    if qualified:
+        label = qualified.group(1)
+        identity = _MENTION_ID.match(rest, qualified.end())
+        if not identity:
+            raise records.InvalidFields(["mention_target"])
+        target = int(identity.group(1))
+        if label in names:
+            if target in names[label] and _MENTION_BOUNDARY.match(rest[identity.end():]):
+                return ("staff", target), identity.end()
+            raise records.InvalidFields(["mention_target"])
+        # A former name can include spaces and punctuation. Only treat the ID
+        # as a separate citation if that sentence names its own matching person.
+        parts = re.split(r"[。！？!?]", label)
+        if len(parts) == 1 or target not in names.get(parts[-1].strip(), ()):
+            raise records.InvalidFields(["mention_target"])
+    for token in candidates:
+        length = len(token)
+        group = _MENTION_GROUPS.get(token)
+        head = rest[:length]
+        if (head.lower() if group else head) != token or not _MENTION_BOUNDARY.match(rest[length:]):
+            continue
+        if rest.startswith("（職員ID", length):
+            raise records.InvalidFields(["mention_target"])
+        if group:
+            return (group, None), length
+        if len(names[token]) != 1:
+            raise records.InvalidFields(["mention_target"])
+        return ("staff", next(iter(names[token]))), length
+    if qualified:
+        raise records.InvalidFields(["mention_target"])
+    return None, 0
+
+
+def parse_text_mention_tokens(db, text, *, previous=False):
+    """Parse unique mentions. Old text can still be corrected after staff names or membership change."""
     raw = str(text or "")
     if "@" not in raw and "＠" not in raw:
         return []
-    # Strip quoted lines so quote-replies never re-mention previously quoted tokens.
-    active_lines = [
-        line for line in raw.splitlines()
-        if not line.lstrip().startswith((">", "＞"))
-    ]
-    if not active_lines:
-        return []
-    normalized = "\n".join(active_lines).replace("＠", "@")
+    normalized = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith((">", "＞")))
+    normalized = normalized.replace("＠", "@")
     if "@" not in normalized:
         return []
 
-    staff_rows = db.execute(
-        "SELECT staff_id, name FROM staff WHERE active=1 ORDER BY length(name) DESC, staff_id ASC"
-    ).fetchall()
-    # Build longest-first token table: (match_str, case_insensitive, target_kind, value)
-    candidates = [
-        ("全員", False, "all", None),
-        ("all", True, "all", None),
-        ("当番", False, "duty", None),
-        ("onduty", True, "duty", None),
-    ]
-    for r in staff_rows:
-        raw_name = r["name"].strip()
-        compact_name = "".join(raw_name.split())
-        if raw_name:
-            candidates.append((raw_name, False, "staff", r["staff_id"]))
-        if compact_name and compact_name != raw_name:
-            candidates.append((compact_name, False, "staff", r["staff_id"]))
-    candidates.sort(key=lambda item: len(item[0]), reverse=True)
-
+    names = {}
+    for row in db.execute("SELECT staff_id, name FROM staff WHERE active=1"):
+        name = row["name"].strip()
+        for alias in (name, "".join(name.split())):
+            if alias:
+                names.setdefault(alias, set()).add(row["staff_id"])
+    candidates = sorted(dict.fromkeys((*_MENTION_GROUPS, *names)), key=len, reverse=True)
     tokens = []
     pos = 0
-    length = len(normalized)
-    while pos < length:
-        at_idx = normalized.find("@", pos)
-        if at_idx < 0:
-            break
-        # Require start-of-string or whitespace/punctuation before '@' (avoid emails like a@b)
-        if at_idx > 0 and not re.match(r"[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>]", normalized[at_idx - 1]):
-            pos = at_idx + 1
+    while (marker := normalized.find("@", pos)) >= 0:
+        pos = marker + 1
+        if marker and not _MENTION_PREFIX.match(normalized[marker - 1]):
             continue
-        rest = normalized[at_idx + 1:]
-        matched_len = 0
-        for token, ci, kind, val in candidates:
-            tlen = len(token)
-            if len(rest) < tlen:
+        try:
+            token, length = _mention_target(normalized[pos:], names, candidates)
+        except records.InvalidFields:
+            if previous:
                 continue
-            head = rest[:tlen]
-            if (head.lower() == token if ci else head == token):
-                if _MENTION_BOUNDARY.match(rest[tlen:]):
-                    matched_len = tlen
-                    pair = (kind, val)
-                    if pair not in tokens:
-                        tokens.append(pair)
-                    break
-        pos = at_idx + 1 + matched_len
+            raise
+        if token and token not in tokens:
+            tokens.append(token)
+        pos += length
     return tokens
 
 
-def resolve_text_mention_sources(db, text, *, now=None):
+def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     """Resolve non-quoted mention tokens in ``text`` into per-source staff sets and ordered recipients."""
-    tokens = parse_text_mention_tokens(db, text)
+    tokens = parse_text_mention_tokens(db, text, previous=previous)
     if not tokens:
         return {
             "ordered": [],
@@ -239,14 +268,14 @@ def resolve_text_mention_sources(db, text, *, now=None):
     }
 
 
-def resolve_text_mentions(db, text, *, now=None):
+def resolve_text_mentions(db, text, *, now=None, previous=False):
     """Extract staff IDs mentioned in non-quoted lines of ``text`` via @氏名, @全員/@all, or @当番/@onduty.
 
     Uses longest-match positional scanning with token boundary checks so a shorter staff name never
     matches as a prefix of a longer staff name, and quoted lines (starting with ``>`` / ``＞``) never
     re-trigger mentions (such as a rotated ``@当番``).
     """
-    return resolve_text_mention_sources(db, text, now=now)["ordered"]
+    return resolve_text_mention_sources(db, text, now=now, previous=previous)["ordered"]
 
 
 def prefs(db, staff_id, *, now=None):
@@ -600,6 +629,29 @@ def _hydrate_notifications(db, rows, *, actor=None, now=None):
     return out
 
 
+# Start from this operator's saved IDs, including when the set is empty.
+_BOOKMARKED_NOTIFICATIONS = (
+    "notification_id IN (SELECT item_id FROM staff_bookmarks WHERE staff_id=? AND item_type='notification')"
+)
+
+
+def _inbox_ack_sql(actor):
+    """Require an intact original message. The calling inbox or write already scopes the project."""
+    visible, args = visible_threads_sql(actor, None)
+    return f"""
+        n.entity_type='tenant_message' AND n.title NOT LIKE '%…'
+        AND n.summary<>'' AND n.summary NOT LIKE '%…'
+        AND n.dedupe_key IN ('tmsg:'||n.entity_id||':mention', 'tmsg:'||n.entity_id||':broadcast')
+        AND EXISTS (
+          SELECT 1 FROM tenant_messages m
+           WHERE m.message_id=n.entity_id AND m.project_id IS n.project_id AND m.patient_id IS n.patient_id
+             AND m.created_at=n.created_at AND m.updated_at=m.created_at AND m.version=1
+             AND m.author_staff_id=n.actor_staff_id AND {visible} AND {UNACKED_MESSAGE_SQL}
+             AND NOT EXISTS (SELECT 1 FROM tenant_messages r WHERE r.parent_id=m.message_id)
+        )
+    """, (*args, actor, actor)
+
+
 def listing(
     db,
     *,
@@ -627,9 +679,7 @@ def listing(
         clauses.append("read_at IS NULL AND (snoozed_until IS NULL OR snoozed_until<=?)")
         args.append(now)
     if bookmarked_only:
-        clauses.append(
-            "EXISTS(SELECT 1 FROM staff_bookmarks bm WHERE bm.staff_id=? "
-            "AND bm.item_type='notification' AND bm.item_id=notification_id)")
+        clauses.append(_BOOKMARKED_NOTIFICATIONS)
         args.append(actor)
     if category:
         if category not in CATEGORIES:
@@ -640,12 +690,38 @@ def listing(
         clauses.append("notification_id<?")
         args.append(int(before))
     where = " AND ".join(clauses)
+    # Join only the selected page. Both records must have the exact same (already
+    # scoped) patient and project as the notification, including null identities.
+    can_ack, ack_args = _inbox_ack_sql(actor)
     rows = db.execute(
-        f"SELECT * FROM staff_notifications WHERE {where} ORDER BY notification_id DESC LIMIT ?",
-        (*args, limit + 1),
+        f"""
+        WITH inbox AS MATERIALIZED (
+          SELECT notification_id FROM staff_notifications WHERE {where} ORDER BY notification_id DESC LIMIT ?
+        )
+        SELECT n.*,
+               ({can_ack}) AS can_ack,
+               t.status AS task_status, t.version AS task_version, t.assignee_staff_id AS task_assignee,
+               CASE WHEN json_valid(t.checklist_json) THEN
+                 CASE WHEN json_type(t.checklist_json)='array' THEN json_array_length(t.checklist_json) END
+               END AS task_steps
+          FROM inbox JOIN staff_notifications n USING(notification_id)
+          LEFT JOIN tenant_tasks t ON n.entity_type='tenant_task' AND t.task_id=n.entity_id
+           AND t.project_id IS n.project_id AND t.patient_id IS n.patient_id AND t.updated_at<=n.created_at
+           AND n.title NOT LIKE '%…' AND t.status IN ('open','in_progress')
+         ORDER BY n.notification_id DESC
+        """, (*args, limit + 1, *ack_args),
     ).fetchall()
     has_more = len(rows) > limit
     items = _hydrate_notifications(db, rows[:limit], actor=actor, now=now)
+    for item in items:
+        item["can_ack"] = bool(item["can_ack"])
+        item["quick_task"] = {
+            "task_id": item["entity_id"], "version": item.pop("task_version"),
+            "status": item.pop("task_status"), "assignee_staff_id": item.pop("task_assignee"),
+            "checklist_total": item.pop("task_steps"),
+        }
+        if item["quick_task"]["status"] is None:
+            item["quick_task"] = None
     counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
     return {
         "items": items,
@@ -685,13 +761,11 @@ def unread_counts(db, *, actor, allowed_projects=None, now=None):
         f"AND snoozed_until>? AND {scope_sql}",
         (actor, now, *scope_args),
     ).fetchone()[0]
-    n_scope_sql, n_scope_args = project_scope_sql("n.project_id", allowed_projects)
     bookmarked = db.execute(
-        f"SELECT COUNT(*) FROM staff_notifications n "
-        f"JOIN staff_bookmarks bm ON bm.staff_id=n.recipient_staff_id "
-        f"AND bm.item_type='notification' AND bm.item_id=n.notification_id "
-        f"WHERE n.recipient_staff_id=? AND n.dismissed_at IS NULL AND {n_scope_sql}",
-        (actor, *n_scope_args),
+        f"SELECT COUNT(*) FROM staff_notifications "
+        f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql} "
+        f"AND {_BOOKMARKED_NOTIFICATIONS}",
+        (actor, *scope_args, actor),
     ).fetchone()[0]
     latest = db.execute(
         f"SELECT COALESCE(MAX(notification_id), 0) FROM staff_notifications "
@@ -784,6 +858,30 @@ def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_sno
         "quiet_active": in_quiet_hours(pref, now=now),
         "browser_notify": pref["browser_notify"],
     }
+
+
+def mark_entity_read_tx(db, *, actor, entity_type, entity_id, record, now, notification_id=None):
+    """For an inbox action, consume only its current notification. Keep detail-view behavior."""
+    if not db.in_transaction:
+        raise RuntimeError("notification write outside transaction")
+    where = "recipient_staff_id=? AND entity_type=? AND entity_id=?"
+    args = [now, actor, entity_type, entity_id]
+    if notification_id is not None:
+        if type(notification_id) is not int or notification_id <= 0:
+            raise records.InvalidFields(["notification_id"])
+        where += (" AND notification_id=? AND dismissed_at IS NULL AND project_id IS ?"
+                  " AND patient_id IS ? AND created_at>=? AND title NOT LIKE '%…'")
+        args.extend((notification_id, record["project_id"], record["patient_id"], record["updated_at"]))
+        if entity_type == "tenant_message":
+            can_ack, ack_args = _inbox_ack_sql(actor)
+            where += f" AND ({can_ack})"
+            args.extend(ack_args)
+    cursor = db.execute(
+        f"UPDATE staff_notifications AS n SET read_at=COALESCE(read_at, ?), snoozed_until=NULL WHERE {where}",
+        args,
+    )
+    if notification_id is not None and not cursor.rowcount:
+        raise Conflict("version_conflict")
 
 
 def mark_read_tx(db, notification_ids, *, actor, allowed_projects=None):
@@ -882,23 +980,33 @@ def dismiss(db, notification_id, *, actor, allowed_projects=None):
 def sync_overdue_tasks(db, *, today=None):
     """Emit at-most-once-per-day overdue notifications for open/in-progress tasks past their due date."""
     today = today or site_today()
-    probe = db.execute(
-        "SELECT 1 FROM tenant_tasks "
-        "WHERE status IN ('open', 'in_progress') AND due_date IS NOT NULL AND due_date<? LIMIT 1",
-        (today,),
-    ).fetchone()
-    if probe is None:
+    # Polls normally find nothing new. Check both current recipients (including a
+    # replacement assignee) before taking a writer lock, then recheck under it.
+    pending = """
+        WITH overdue AS (
+            SELECT task_id, title, due_date, due_time, priority, assignee_staff_id, created_by,
+                   patient_id, project_id, mcs_message_id, 'task_overdue:' || task_id || ':' || ? AS alert_key
+            FROM tenant_tasks
+            WHERE status IN ('open', 'in_progress') AND due_date IS NOT NULL AND due_date<?
+        )
+        SELECT t.*, p.name AS patient_name
+        FROM overdue t LEFT JOIN patients p ON p.patient_id=t.patient_id
+        WHERE EXISTS (
+            SELECT 1 FROM staff s LEFT JOIN staff_notification_prefs pref ON pref.staff_id=s.staff_id
+            WHERE s.staff_id IN (t.created_by, t.assignee_staff_id)
+              AND s.active=1 AND COALESCE(pref.task_overdue, ?)
+              AND NOT EXISTS (
+                  SELECT 1 FROM staff_notifications n
+                  WHERE n.recipient_staff_id=s.staff_id AND n.dedupe_key=t.alert_key
+              )
+        )
+    """
+    args = (today, today, DEFAULT_PREFS["task_overdue"])
+    if db.execute(pending + " LIMIT 1", args).fetchone() is None:
         return 0
     total = 0
     with transaction(db):
-        rows = db.execute(
-            "SELECT t.task_id, t.title, t.due_date, t.due_time, t.priority, "
-            "t.assignee_staff_id, t.created_by, t.patient_id, t.project_id, t.mcs_message_id, "
-            "p.name AS patient_name "
-            "FROM tenant_tasks t LEFT JOIN patients p ON p.patient_id=t.patient_id "
-            "WHERE t.status IN ('open', 'in_progress') AND t.due_date IS NOT NULL AND t.due_date<?",
-            (today,),
-        ).fetchall()
+        rows = db.execute(pending, args).fetchall()
         for row in rows:
             targets = [sid for sid in (row["assignee_staff_id"], row["created_by"]) if sid is not None]
             if not targets:
@@ -917,7 +1025,7 @@ def sync_overdue_tasks(db, *, today=None):
                 patient_id=row["patient_id"],
                 project_id=row["project_id"],
                 mcs_message_id=row["mcs_message_id"],
-                dedupe_key=f"task_overdue:{row['task_id']}:{today}",
+                dedupe_key=row["alert_key"],
             )
             total += len(created)
     return total
@@ -1279,134 +1387,121 @@ def sync_mcs_posts(
     return emitted
 
 
+def _open_task_rows(db, *, today, allowed_projects, limit, patient_id=None):
+    """Use one deadline and priority order for the shift and patient summaries."""
+    scope, args = project_scope_sql("t.project_id", allowed_projects)
+    fields, join = "t.detail, p.name AS patient_name, ", "LEFT JOIN patients p ON p.patient_id=t.patient_id "
+    if patient_id is not None:
+        scope += " AND t.patient_id=?"
+        args += (patient_id,)
+        fields, join = "", ""
+    rows = db.execute(
+        f"SELECT t.task_id, t.title, {fields}t.status, t.priority, t.assignee_staff_id, t.created_by, "
+        f"t.patient_id, t.project_id, t.mcs_message_id, t.due_date, t.due_time, t.version, t.updated_at, "
+        f"json_array_length(t.checklist_json) AS checklist_total, "
+        f"a.name AS assignee_name, c.name AS creator_name FROM tenant_tasks t "
+        f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
+        f"JOIN staff c ON c.staff_id=t.created_by {join}"
+        f"WHERE t.status IN ('open', 'in_progress') AND {scope} "
+        f"ORDER BY CASE WHEN t.due_date<? THEN 0 WHEN t.due_date=? THEN 1 "
+        f"WHEN t.priority='urgent' THEN 2 WHEN t.priority='high' THEN 3 ELSE 4 END, "
+        f"COALESCE(t.due_date, '9999-12-31'), t.updated_at DESC, t.task_id DESC LIMIT ?",
+        (*args, today, today, limit),
+    )
+    return [
+        {**dict(r), "overdue": bool(r["due_date"] and r["due_date"] < today),
+         "due_today": r["due_date"] == today}
+        for r in rows
+    ]
+
+
+def _brief_messages(db, where, args, *, actor, limit, handover=False):
+    """Use the same acknowledgement, status and reply evidence on both summaries."""
+    fields = join = order = ""
+    if handover:
+        fields = ("p.name AS patient_name, "
+                  "(SELECT COUNT(*) FROM tenant_message_acks a WHERE a.message_id=m.message_id) AS ack_count, ")
+        join = "LEFT JOIN patients p ON p.patient_id=m.patient_id "
+        order = "CASE m.priority WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, "
+    stamp = "m.created_at" if handover else "m.updated_at"
+    rows = db.execute(
+        f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, {fields}"
+        f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
+        f"m.author_staff_id, m.created_at, m.updated_at, s.name AS author_name, "
+        f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
+        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
+        f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id {join}"
+        f"WHERE {where} "
+        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
+        f"{order}{stamp} DESC, m.message_id DESC LIMIT ?",
+        (actor, *args, limit),
+    )
+    return [{**dict(r), "pinned": bool(r["pinned"]), "needs_resolution": bool(r["needs_resolution"]),
+             "acked_by_me": bool(r["acked_by_me"]), "resolved": r["resolved_at"] is not None}
+            for r in rows]
+
+
 def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     """Compact summary of open tasks and recent/unresolved tenant messages for one patient sheet."""
     records.require_actor(db, actor)
     today = today or site_today()
-    scope_sql, scope_args = project_scope_sql("m.project_id", allowed_projects)
-    msg_rows = db.execute(
-        f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
-        f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
-        f"m.author_staff_id, m.created_at, s.name AS author_name, "
-        f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
-        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
-        f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        f"WHERE m.archived_at IS NULL AND m.parent_id IS NULL AND m.patient_id=? AND {scope_sql} "
-        f"AND (m.channel != 'direct' OR m.author_staff_id=? "
-        f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?)) "
-        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, m.created_at DESC LIMIT 8",
-        (actor, int(patient_id), *scope_args, actor, actor),
-    ).fetchall()
-
-    t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
-    task_rows = db.execute(
-        f"SELECT t.task_id, t.title, t.status, t.priority, t.assignee_staff_id, t.due_date, t.due_time, "
-        f"t.project_id, t.mcs_message_id, t.version, a.name AS assignee_name, c.name AS creator_name "
-        f"FROM tenant_tasks t LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
-        f"JOIN staff c ON c.staff_id=t.created_by "
-        f"WHERE t.patient_id=? AND t.status IN ('open', 'in_progress') AND {t_scope_sql} "
-        f"ORDER BY CASE WHEN t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
-        f"              WHEN t.priority='urgent' THEN 1 ELSE 2 END, COALESCE(t.due_date, '9999-12-31'), t.task_id DESC LIMIT 10",
-        (int(patient_id), *t_scope_args, today),
-    ).fetchall()
-
+    visible, args = visible_threads_sql(actor, allowed_projects)
+    message_limit, task_limit = 8, 10
+    messages = _brief_messages(db, f"m.patient_id=? AND {visible}", (int(patient_id), *args),
+                               actor=actor, limit=message_limit + 1)
+    tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects,
+                            patient_id=int(patient_id), limit=task_limit + 1)
     return {
         "patient_id": int(patient_id),
-        "messages": [
-            {**dict(r), "pinned": bool(r["pinned"]), "needs_resolution": bool(r["needs_resolution"]),
-             "acked_by_me": bool(r["acked_by_me"])}
-            for r in msg_rows
-        ],
-        "tasks": [
-            {**dict(r), "overdue": bool(r["due_date"] and r["due_date"] < today),
-             "due_today": bool(r["due_date"] and r["due_date"] == today)}
-            for r in task_rows
-        ],
+        "messages": messages[:message_limit],
+        "more_messages": len(messages) > message_limit,
+        "tasks": tasks[:task_limit],
+        "more_tasks": len(tasks) > task_limit,
     }
 
 
-def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
+def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, overview=False):
     """Shift handover summary: unacknowledged/unresolved messages, due/overdue tasks, and recent MCS activity."""
     records.require_actor(db, actor)
     today = today or site_today()
     now = time.time()
     since = now - max(1, min(int(hours or 24), 168)) * 3600
 
-    m_scope_sql, m_scope_args = project_scope_sql("m.project_id", allowed_projects)
-    msg_where = (
-        f"m.archived_at IS NULL AND m.parent_id IS NULL AND {m_scope_sql} "
-        f"AND (m.pinned=1 OR (m.needs_resolution=1 AND m.resolved_at IS NULL) "
-        f"     OR m.priority IN ('important', 'urgent') OR m.created_at>=?) "
-        f"AND (m.channel != 'direct' OR m.author_staff_id=? "
-        f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?))"
-    )
+    msg_where, msg_args = visible_threads_sql(actor, allowed_projects)
+    # Today's counters link to the whole filtered feed. Only the shift view has a lookback window.
+    if not overview:
+        msg_where += (
+            " AND (m.pinned=1 OR (m.needs_resolution=1 AND m.resolved_at IS NULL) "
+            "OR m.priority IN ('important', 'urgent') OR m.created_at>=?)"
+        )
+        msg_args = (*msg_args, since)
     msg_agg = db.execute(
-        f"SELECT "
-        f"COALESCE(SUM(CASE WHEN m.author_staff_id != ? "
-        f"  AND NOT EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) "
-        f"  THEN 1 ELSE 0 END), 0) AS unacked_n, "
-        f"COALESCE(SUM(CASE WHEN m.needs_resolution=1 AND m.resolved_at IS NULL THEN 1 ELSE 0 END), 0) AS unres_n "
+        f"SELECT COUNT(*) AS total_n, COUNT(*) FILTER (WHERE {UNACKED_MESSAGE_SQL}) AS unacked_n, "
+        f"COUNT(*) FILTER (WHERE m.needs_resolution=1 AND m.resolved_at IS NULL) AS unres_n "
         f"FROM tenant_messages m WHERE {msg_where}",
-        (actor, actor, *m_scope_args, since, actor, actor),
+        (actor, actor, *msg_args),
     ).fetchone()
-    unacked_messages_total = int(msg_agg["unacked_n"] or 0)
-    unresolved_messages_total = int(msg_agg["unres_n"] or 0)
-
-    msg_rows = db.execute(
-        f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
-        f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
-        f"m.author_staff_id, m.created_at, s.name AS author_name, p.name AS patient_name, "
-        f"(SELECT COUNT(*) FROM tenant_message_acks a WHERE a.message_id=m.message_id) AS ack_count, "
-        f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me "
-        f"FROM tenant_messages m "
-        f"JOIN staff s ON s.staff_id=m.author_staff_id "
-        f"LEFT JOIN patients p ON p.patient_id=m.patient_id "
-        f"WHERE {msg_where} "
-        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
-        f"CASE m.priority WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, "
-        f"m.created_at DESC LIMIT 30",
-        (actor, *m_scope_args, since, actor, actor),
-    ).fetchall()
-    messages = [
-        {**dict(r), "pinned": bool(r["pinned"]), "needs_resolution": bool(r["needs_resolution"]),
-         "acked_by_me": bool(r["acked_by_me"])}
-        for r in msg_rows
-    ]
 
     t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
     task_agg = db.execute(
         f"SELECT COUNT(*) AS open_n, "
-        f"COALESCE(SUM(CASE WHEN t.due_date IS NOT NULL AND t.due_date<? THEN 1 ELSE 0 END), 0) AS overdue_n, "
+        f"COALESCE(SUM(CASE WHEN t.due_date<? THEN 1 ELSE 0 END), 0) AS overdue_n, "
         f"COALESCE(SUM(CASE WHEN t.due_date=? THEN 1 ELSE 0 END), 0) AS today_n "
         f"FROM tenant_tasks t WHERE t.status IN ('open', 'in_progress') AND {t_scope_sql}",
         (today, today, *t_scope_args),
     ).fetchone()
-    open_tasks_total = int(task_agg["open_n"] or 0)
-    overdue_count = int(task_agg["overdue_n"] or 0)
-    due_today_count = int(task_agg["today_n"] or 0)
+    counts = {
+        "unacked_messages": msg_agg["unacked_n"],
+        "unresolved_messages": msg_agg["unres_n"],
+        "overdue_tasks": task_agg["overdue_n"],
+        "due_today_tasks": task_agg["today_n"],
+        "open_tasks": task_agg["open_n"],
+    }
+    if overview:
+        return {"counts": counts}
 
-    task_rows = db.execute(
-        f"SELECT t.task_id, t.title, t.detail, t.status, t.priority, t.assignee_staff_id, t.created_by, "
-        f"t.patient_id, t.project_id, t.mcs_message_id, t.due_date, t.due_time, t.version, t.updated_at, "
-        f"a.name AS assignee_name, c.name AS creator_name, p.name AS patient_name "
-        f"FROM tenant_tasks t "
-        f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
-        f"JOIN staff c ON c.staff_id=t.created_by "
-        f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
-        f"WHERE t.status IN ('open', 'in_progress') AND {t_scope_sql} "
-        f"ORDER BY CASE WHEN t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
-        f"              WHEN t.due_date=? THEN 1 "
-        f"              WHEN t.priority='urgent' THEN 2 "
-        f"              WHEN t.priority='high' THEN 3 ELSE 4 END, "
-        f"COALESCE(t.due_date, '9999-12-31'), t.task_id DESC LIMIT 40",
-        (*t_scope_args, today, today),
-    ).fetchall()
-    tasks = []
-    for r in task_rows:
-        item = dict(r)
-        item["overdue"] = bool(r["due_date"] and r["due_date"] < today)
-        item["due_today"] = bool(r["due_date"] and r["due_date"] == today)
-        tasks.append(item)
+    messages = _brief_messages(db, msg_where, msg_args, actor=actor, limit=30, handover=True)
+    tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects, limit=40)
 
     n_scope_sql, n_scope_args = project_scope_sql("project_id", allowed_projects)
     mcs_agg = db.execute(
@@ -1441,11 +1536,8 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None):
         "hours": max(1, min(int(hours or 24), 168)),
         "duty_staff": duty_staff,
         "counts": {
-            "unacked_messages": unacked_messages_total,
-            "unresolved_messages": unresolved_messages_total,
-            "overdue_tasks": overdue_count,
-            "due_today_tasks": due_today_count,
-            "open_tasks": open_tasks_total,
+            **counts,
+            "messages": msg_agg["total_n"],
             "mcs_recent": mcs_recent_total,
             "mcs_unread": mcs_unread_total,
         },

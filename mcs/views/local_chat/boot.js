@@ -9,6 +9,7 @@ function closeOtherMenu(restore = false) {
 }
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+  if (helpSequence && document.querySelector(".help-bubble:popover-open")) return;
   if (closeOtherMenu(true)) return;
   if (compactHeader?.matches && $("message-form").contains(event.target)) {setSearchOpen(false); $("toggle-search").focus(); return;}
   if (document.body.classList.contains("list-open")) shell.openList(false);
@@ -61,6 +62,28 @@ function placeRecordTools() {
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
+// Keep a single scope picker and tab strip across changes of screen and width.
+const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
+function placeBoardControls() {
+  if (!wideBoard) return;
+  const mode = document.body.dataset.mode;
+  const head = $("page-head"), scope = $("hc-scope-bar"), actions = $("heading-actions");
+  const directory = document.body.dataset.directory;
+  const ledger = mode === "patients" && document.body.dataset.view !== "mcs";
+  const dock = mode === "today" || mode === "collab" || directory || (wideBoard.matches && ledger);
+  const active = document.activeElement;
+  if (dock) {
+    if (scope.parentNode !== head) $("refresh").before(scope);
+  } else if (scope.parentNode === head) $("site-header").append(scope);
+  if (wideBoard.matches && mode === "collab") {
+    if (actions.parentNode !== head) scope.before(actions);
+  } else if (actions.parentNode === head) $("read-only").before(actions);
+  if (document.activeElement !== active && (scope.contains(active) || actions.contains(active))) {
+    active.focus({preventScroll: true});
+  }
+}
+shell.placeBoardControls = placeBoardControls;
+wideBoard?.addEventListener?.("change", placeBoardControls);
 function showHeading(title, identity, display) {
   const dialog = el("dialog", null, "action-review", {"aria-labelledby": "full-heading", "aria-describedby": "full-identity"});
   const name = el("h2", title.textContent, null, {id: "full-heading"});
@@ -92,8 +115,9 @@ function recordHeading(title, identity) {
     if (!frame.offsetWidth) return;
     group.classList.remove("short-heading");
     const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
-    const wrapped = node => node.getBoundingClientRect().height > parseFloat(getComputedStyle(node).lineHeight) + 1;
-    const short = Boolean(tall && (wrapped(title) || wrapped(identity)));
+    const wrapped = (node, lines = 1) => node.getBoundingClientRect().height > lines * parseFloat(getComputedStyle(node).lineHeight) + 1;
+    const longSheetName = frame.id === "page-head" && !$("patient-edit").hidden && wrapped(title, 2);
+    const short = Boolean(longSheetName || tall && (wrapped(title) || wrapped(identity)));
     group.classList.toggle("short-heading", short);
     if (!short && document.activeElement === display) title.focus({preventScroll: true});
     display.hidden = !short;
@@ -207,7 +231,7 @@ $("clear-search").onclick = () => {
 };
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
-$("refresh").onclick = () => location.reload();
+$("refresh").onclick = () => leaveEditors(document.body, () => location.reload(), {reloading: true});
 function applyPatientFilters() {
   if (document.body.dataset.listKind !== "mcs") return;
   loadPatients();

@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 import uuid
 from mcs_contract import project_url
 from mcs_util import canonical, payload_hash, positive
@@ -52,9 +53,8 @@ def _stamp_enabled(cfg) -> bool:
         return False
 
 
-def _stamp_target(db, card, content):
-    """(latest shown post, the actor's own stamp as last observed or None) for
-    MCS's own stamp row, or None when the card shows no post to stamp."""
+def _stamp_observation(db, card, content):
+    """Return the latest shown post and its observed personal choice, if known."""
     import stamp_write
     from message_observations import get_message_metadata
     shown = [m for m in content.get("shown") or [] if positive(m)]
@@ -69,10 +69,60 @@ def _stamp_target(db, card, content):
         return None
     try:
         own = stamp_write._own(get_message_metadata(db, latest[0]))
-        mine = own["type"] if own["state"] == "observed" else None
-    except Exception:              # unknown is shown as unpressed; the press re-checks MCS state
-        mine = None
-    return latest[0], mine
+        return latest[0], own if own["state"] == "observed" else None
+    except sqlite3.Error:
+        raise  # in particular, honor the SQL deadline
+    except Exception:
+        return latest[0], None
+
+
+def _stamp_target(db, card, content):
+    """A menu with an unknown choice starts unselected. A press rechecks MCS."""
+    observed = _stamp_observation(db, card, content)
+    if observed is None:
+        return None
+    mid, own = observed
+    return mid, own["type"] if own else None
+
+
+def _spent_slack_menu(db, card, latest, token):
+    """Match only the menu on the currently displayed card, never its replacement."""
+    return (latest is not None and latest["state"] == "delivered" and card["delivery_state"] == "delivered"
+            and latest["render_rev"] == card["applied_render_rev"]
+            and db.execute(
+                "SELECT 1 FROM notification_action_tokens WHERE token=? AND card_id=? AND action='stamp_press' "
+                "AND need_manifest_id=? AND created_at=?",
+                (token, card["card_id"], latest["manifest_id"], latest["created_at"])).fetchone() is not None)
+
+
+def _slack_stamp_menu_changed(db, card, content, cfg, latest, now, spent_token):
+    """A self-only stamp can leave every displayed count and name unchanged.
+
+    Compare to this render's own menu selection, not a different page or
+    an earlier attempt. This also covers old cards without invalidating
+    every deployed fingerprint when the new code is installed.
+    """
+    if (card["transport"] != "slack" or card["kind"] != "thread" or latest is None
+            or not positive(card["project_id"]) or content.get("frozen") or not _stamp_enabled(cfg)):
+        return False
+    if spent_token and _spent_slack_menu(db, card, latest, spent_token):
+        return True
+    observed = _stamp_observation(db, card, content)
+    if observed is None or observed[1] is None:
+        return False
+    mid, own = observed
+    # Each of the five buttons was bound to the same post and prior choice.
+    row = db.execute(
+        "SELECT params FROM notification_action_tokens WHERE card_id=? AND action='stamp_press' "
+        "AND need_manifest_id=? AND created_at=? ORDER BY rowid DESC LIMIT 1",
+        (card["card_id"], latest["manifest_id"], latest["created_at"])).fetchone()
+    if row is not None:
+        previous = loads_dict(row[0]) or {}
+        return previous.get("message_id") == mid and "own" in previous and previous["own"] != own["type"]
+    # Maintenance removes expired tokens. Only a new observation since
+    # that render can require an edit; token expiry itself never does.
+    return (latest["created_at"] + action_tokens.TOKEN_WRITE_S <= now
+            and latest["created_at"] < own["observed_at"] <= now)
 
 
 def _action_rows(db, card, content, now, context=None,
@@ -234,8 +284,6 @@ def _render_gates(db, card_id, cfg):
         return None
     if _restore_hold_active(db, card_id=card_id):
         return None                        # post-restore freeze
-    if not _prior_parts_admit(db, card):
-        return None                        # a later sweep issues it
     return card
 
 
@@ -791,7 +839,7 @@ def _manual_attachment_hold_ready(db, card, latest, content, gens, cfg, now, wai
 
 
 def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candidate=False,
-                 _visible_providers=None):
+                 _visible_providers=None, spent_stamp_token=None):
     """Issue and append a spec inside the caller-owned transaction, returning its ID.
 
     Never open/close db or publish files; the caller publishes specs after commit.
@@ -800,6 +848,18 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     factual result lands, so issuance here never races an HTTP call."""
     card = _render_gates(db, card_id, cfg)
     if card is None:
+        return None
+    if not _prior_parts_admit(db, card):
+        # A refusal consumes a menu even when no stamp count changed. Record
+        # that presentation drift for the next sweep without releasing parts,
+        # superseding an attempt or scheduling another stamp operation.
+        if (spent_stamp_token and card["kind"] == "thread" and card["transport"] == "slack"
+                and positive(card["project_id"]) and _stamp_enabled(cfg)):
+            latest = latest_render(db, card_id)
+            if _spent_slack_menu(db, card, latest, spent_stamp_token):
+                spent_fp = hashlib.sha256(f"spent-menu:{latest['manifest_id']}".encode()).hexdigest()
+                db.execute("UPDATE notification_cards SET content_fp=? WHERE card_id=? AND content_fp IS NOT ?",
+                           (spent_fp, card_id, spent_fp))
         return None
     if card["delivery_state"] != "revoked" and quiet_thread_card(db, card):
         # Previously issued cards keep their delivery evidence; a sweep must not repost them.
@@ -927,6 +987,10 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
                     del gens["presentation_generation"]
                     del gens["content_fp"]
                     break
+    if not gens and op == "update" and _slack_stamp_menu_changed(
+            db, card, content, cfg, latest, now, spent_stamp_token):
+        gens["presentation_generation"] = card["presentation_generation"] + 1
+        render_gens.update(gens)
     # Old Slack parts were bounded before escaping, and can be definitively
     # rejected even when their source/card fingerprint has not changed.
     # Rebuild only a proven oversized failed plan; pending/unknown parts still

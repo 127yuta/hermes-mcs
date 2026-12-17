@@ -143,6 +143,33 @@ def _seed_scope_history(db, mixed):
             'payload_sha256,remote_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?)', parts)
 
 
+def test_incomplete_parts_share_the_later_history_of_one_destination(tmp_path):
+    store = make_ledger(tmp_path)
+    try:
+        db = store.db
+        _seed_scope_history(db, mixed=False)
+
+        def observe(db):
+            return notify_delivery_health.incomplete_parts_health(db, 100_000)
+
+        sparse, sparse_ops = _operations(db, observe)
+        assert sparse['total'] == 31 * 3
+        # The same 48 revisions now have six times as many unfinished parts. Only
+        # the first card has a matching receipt, and only in its last revision.
+        with db:
+            db.execute("UPDATE notification_render_parts SET state='unknown',payload_sha256=?,remote_id=NULL "
+                       "WHERE idx=0 AND delivery_id IN (SELECT delivery_id FROM notification_renders "
+                       "WHERE render_rev BETWEEN 4 AND 18)", ('a' * 64,))
+        before = db.total_changes
+        crowded, crowded_ops = _operations(db, observe)
+        assert crowded['by_state']['unknown'] == crowded['total'] == 31 * 18
+        assert crowded['cards'] == sparse['cards'] == 31
+        assert db.total_changes == before
+        assert crowded_ops < 4 * sparse_ops
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize('mixed', [False, True], ids=['same-scope', 'mixed-scopes'])
 def test_delivered_scope_index_preserves_results_and_reduces_vm_work(tmp_path, mixed):
     index = 'idx_nrenders_delivered_scope_rev'

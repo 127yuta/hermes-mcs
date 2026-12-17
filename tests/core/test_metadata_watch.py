@@ -156,6 +156,35 @@ def test_priority_posts_take_at_most_half_of_a_tick(led):
     assert pick(-1) == [3, 4, 5, 6, 7, 1, 2]
 
 
+def test_recent_threads_get_turns_without_consuming_the_backlog_or_the_other_group(led):
+    db = led.db
+    db.execute("INSERT INTO patients(project_id,patient_name,is_archived) VALUES(1,'合成',0)")
+    # In each group a long daily backlog used to precede every ten-minute post.
+    for mid in range(1, 17):
+        recent = (mid - 1) % 8 >= 5
+        _msg(db, mid, ts=NOW - (3600 if recent else 14 * DAY))
+        if mid != 16:  # ordinary first read
+            checked = NOW - (3000 if recent else 30 * 3600)
+            db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at)"
+                       " VALUES(?,'shadow','{}',?)", (mid, checked))
+    _sig(db, "open", "open", list(range(1, 9)))
+    db.commit()
+
+    def pick(limit):
+        rows = message_observations.metadata_watch_targets(db, limit=limit, now=NOW)
+        assert {r["due_total"] for r in rows} == {16}
+        return [r["message_id"] for r in rows]
+
+    assert pick(8) == [6, 7, 1, 2, 16, 14, 9, 10]
+    assert pick(-1) == [*range(1, 9), 16, *range(9, 16)]
+    # A new eligibility interval cannot bypass the six-hour error backoff.
+    db.execute("UPDATE message_metadata SET last_error='network_error' WHERE message_id=6")
+    db.commit()
+    rows = message_observations.metadata_watch_targets(db, limit=8, now=NOW)
+    assert {r["due_total"] for r in rows} == {15}
+    assert [r["message_id"] for r in rows] == [7, 8, 1, 2, 16, 14, 9, 10]
+
+
 @pytest.mark.parametrize("hour,cap", [(0, 8), (1, 24), (4, 24), (5, 8), (13, 8)])
 def test_tick_cap_is_larger_only_in_the_quiet_night_hours(hour, cap):
     from datetime import datetime

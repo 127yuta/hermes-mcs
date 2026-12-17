@@ -56,6 +56,25 @@ def test_snapshot_uses_private_independent_temporary_file(tmp_path, monkeypatch,
         ".snapshot.lock", "ledger-snapshot.db", "snapshot.tmp"]
 
 
+def test_copy_refuses_a_destination_that_did_not_leave_wal(tmp_path, monkeypatch):
+    source = tmp_path / "source.db"
+    ledger.Ledger(str(source)).close()
+    connect = sqlite3.connect
+
+    class StuckWal(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "PRAGMA journal_mode=DELETE":
+                return super().execute("SELECT 'wal'")
+            return super().execute(sql, *args)
+
+    def writer(*args, **kwargs):
+        return connect(*args, factory=StuckWal, **kwargs)
+
+    monkeypatch.setattr(snapshots.sqlite3, "connect", writer)
+    with pytest.raises(sqlite3.DatabaseError, match="snapshot_journal_mode"):
+        snapshots._prepare_snapshot(str(source), str(tmp_path / "private.tmp"), None)
+
+
 def test_mcs_db_validation_rejects_empty_sqlite(tmp_path):
     path = tmp_path / "empty.db"
     sqlite3.connect(path).close()

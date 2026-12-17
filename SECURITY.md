@@ -34,8 +34,10 @@
     出発地と訪問先の緯度・経度、時刻を決めた訪問の時刻の幅を openrouteservice（`https://api.openrouteservice.org`）へ送る。訪問は要求ごとの通し番号で区別し、氏名・台帳の ID・電話・注意事項・メモは送らない。
     宛先はこの2 host に固定し、proxy 無効・redirect 拒否（`mcs/homecare/core/homecare_route.py`）。
 - `health.heartbeat_url` を設定した場合だけ、未読収集の snapshot を取れた tick の health 書込み時に、その URL へ本文なし GET を1回送る。MCS は患者情報・患者件数・hostname・ファイルパスを足さない。運用者は URL 自体にもそれらを入れない。失敗は固定理由だけを `health.json` へ残す。送信先は明示した1 URLに限り、proxy 無効・redirect 拒否・短い timeout（`mcs/core/runtime/health_heartbeat.py`）。`http` は loopback のみで、通常の外部サービスは `https` を使う。URL の path/query は死活監視サービスの秘密になり得るため、ログ・設定変更 receipt・health へ URL を出さない
-- MCSスタンプの追加・変更・取消は、操作者1人とMCSアカウントを明示した場合だけ既定で有効（`stamps.enabled=false`で無効）。操作できるのはその操作者だけで、カードのスタンプ列の1回押し（理由は自動記録）またはフォームの確認画面を通して依頼する。
-  保存済みの承認・投稿の版・患者範囲を照合し、同じセッションの本人IDを再取得してから送る。
+- MCSスタンプの追加・変更・取消は、MCSアカウントと1人以上の操作者を明示した場合だけ既定で有効になる（`stamps.enabled=false`で無効）。
+  `stamps.operators`には最大20人を指定できる。従来の`stamps.operator`は1人用で、両方を同時には使えない。
+  操作できるのは該当する経路で許可された操作者だけで、カードのスタンプ列の1回押し（理由は自動記録）またはフォームの確認画面を通して依頼する。
+  保存済みの承認・投稿の版・患者範囲を照合し、同じセッションの`users/self`が返した本人IDと設定が一致した場合だけ送る。本人IDが取得できない場合、名簿や保存済みのIDで補わない。
   送信前に私有領域`data/stamp_operations/`へ記録を同期し、POSTは1回だけ試みる。
   結果不明はGETで照合し、自動再送しない。この記録を伴わない別配置へのDB復元では、古い操作を実行しない。
   スタンプは既読化や業務タスクの完了とは別に扱う。詳細は[スタンプ管理契約](docs/specs/stamp-management.md)を参照。

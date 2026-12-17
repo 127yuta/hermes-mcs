@@ -644,11 +644,11 @@ _READ_FIELDS = {
     "notifications": frozenset({"actor", "unread", "snoozed", "bookmarked", "category", "limit", "before"}),
     "notifications.poll": frozenset({"actor", "after_id", "initial"}),
     "notification-prefs": frozenset({"actor"}),
-    "handover": frozenset({"actor", "hours"}),
+    "handover": frozenset({"actor", "hours", "overview"}),
     "patient-collab": frozenset({"actor", "patient"}),
     "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
     "message": frozenset({"actor", "id"}),
-    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before"}),
+    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before", "overview"}),
     "task": frozenset({"actor", "id"}),
 }
 

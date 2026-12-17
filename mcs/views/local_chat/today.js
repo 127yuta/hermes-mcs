@@ -649,7 +649,9 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   const host = el("div", null, "hc-page hc-today");
   const queue = el("section", null, "today-queue");
   const heading = el("h3", "MCSの確認項目");
-  const toolbar = el("div", null, "today-toolbar", heading);
+  const toolbar = el("div", null, "today-toolbar",
+    el("div", null, "with-help", heading, actionHelp("MCSの確認項目",
+      "確認項目を選ぶと元の投稿や患者の記録が開きます。未取得の記録は件数に含まれません。")));
   const controls = el("div", null, "today-controls");
   host.append(queue);
   queue.append(toolbar, controls);
@@ -713,7 +715,7 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
       const title = notices.querySelector("h3");
       title.tabIndex = -1; title.focus(); title.scrollIntoView({block: "start"});
     };
-    controls.append(jump);
+    toolbar.append(jump);
     host.append(notices);
   }
   const list = el("div", null, "hc-card-list today-items");
@@ -876,13 +878,13 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   }
 
   // Patients whose fetch is not complete: their follow-ups may be missing, so they are listed apart, never as none.
-  const uncounted = el("section", null, "hc-card-list");
+  const uncounted = el("section", null, "hc-card-list today-uncounted");
   function showUncounted(rows) {
     uncounted.replaceChildren();
     if (!rows.length) return;
-    uncounted.append(el("h3", `流入を数えられていない患者 ${rows.length}人`));
+    uncounted.append(el("h3", `確認項目を集計できていない患者 ${rows.length}人`));
     for (const row of rows) {
-      const card = el("article", null, "card");
+      const card = el("article", null, "uncounted-patient");
       const title = el("button", patientIdentity(row.project_id, row), "text-button");
       title.onclick = () => openLinkedPatient(row.project_id);
       const chips = el("div", null, "chips");

@@ -201,8 +201,9 @@ def test_a_profile_without_id_never_posts(scene):
     request = _command(scene)
     _apply(scene, request)
     _drain(scene)
-    assert api.posts == []
+    assert api.posts == [] and not api.gets
     assert _receipt(scene, request)["stamp_error"] == "stamp_account_mismatch"
+    assert _receipt(scene, request)["stamp_account_check"] == "unverified"
 
 
 @pytest.mark.parametrize("roster", [
@@ -239,6 +240,7 @@ def test_a_profile_id_is_used_as_is_without_reading_the_roster(scene):
     _apply(scene, request)
     _drain(scene)
     assert api.posts == [] and _receipt(scene, request)["stamp_error"] == "stamp_account_mismatch"
+    assert _receipt(scene, request)["stamp_account_check"] == "mismatch"
 
 
 def test_empty_observation_is_selectable_but_unfetched_is_unknown(scene):

@@ -139,8 +139,8 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15), ("core", 16), ("core", 17), ("core", 18), ("core", 19), ("core", 20), ("core", 21), ("core", 22), ("core", 23), ("core", 24), ("core", 25), ("core", 26), ("core", 27), ("core", 28), ("core", 29), ("core", 30), ("core", 31), ("core", 32), ("core", 33), ("core", 34), ("core", 35), ("core", 36), ("core", 37), ("core", 38),
-        ("pharmacy", 1), ("pharmacy", 2), ("pharmacy", 3), ("pharmacy", 4), ("pharmacy", 5), ("pharmacy", 6), ("pharmacy", 7), ("pharmacy", 8), ("pharmacy", 9), ("pharmacy", 10), ("pharmacy", 11), ("pharmacy", 12), ("pharmacy", 13), ("pharmacy", 14), ("pharmacy", 15), ("pharmacy", 16), ("pharmacy", 17)]
+        (module, number) for module, last in (("core", 41), ("pharmacy", 17)) for number in range(1, last + 1)
+    ]
     again.close()
 
 
@@ -1135,6 +1135,7 @@ def test_homecare_link_audit_uses_the_ledger_id_parser_and_never_marks_rejection
 def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["homecare.js"][0] == "homecare.js"
     assert chat.FILES["clinical.js"][0] == "clinical.js"
+    assert chat.FILES["patient_profile.js"][0] == "patient_profile.js"
     assert chat.FILES["visit_memos.js"][0] == "visit_memos.js"
     assert chat.FILES["series.js"][0] == "series.js"
     assert chat.FILES["absences.js"][0] == "absences.js"
@@ -1157,7 +1158,7 @@ def test_register_script_is_served_and_never_builds_html():
     assert chat.FILES["meetings.js"][0] == "meetings.js"
     assert chat.FILES["record_forms.js"][0] == "record_forms.js"
     assert chat.FILES["schedule.js"][0] == "schedule.js"
-    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
+    js = "".join((chat.ASSETS / name).read_text() for name in ("homecare.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js", "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js", "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js"))
     assert "innerHTML" not in js and "localStorage" not in js and "sessionStorage" not in js
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
@@ -1284,6 +1285,38 @@ def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monk
     assert len([q for q in queries if "FROM visits" in q]) == 1  # one query for every patient
 
 
+def test_patient_choices_are_paged_scoped_and_include_no_clinical_or_contact_details(db):
+    actor = first_staff(db)["staff_id"]
+    ids = [patient(db, actor, name="同じ 氏名", kana="オナジ シメイ", caution_note="合成注意",
+                   status="ended" if i == 0 else "active")["patient_id"] for i in range(32)]
+    ordered = ids[1:] + ids[:1]
+
+    def choices(**params):
+        return homecare_api.read(db, "patients", {"choices": "1", **params},
+                                 registry=REGISTRY, mcs_patients=list)
+
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        page = choices(q="おなじ  ｼﾒｲ")
+    finally:
+        db.set_trace_callback(None)
+    assert page["more"] and [row["patient_id"] for row in page["items"]] == ordered[:30]
+    assert all(set(row) == {"patient_id", "name", "kana", "status"} for row in page["items"])
+    assert not any("FROM visits" in sql or "patient_mcs_links" in sql or "caution_note" in sql
+                   or "SELECT *" in sql for sql in queries)
+    tail = choices(q="同じ", offset="30")
+    assert not tail["more"] and [row["patient_id"] for row in tail["items"]] == ordered[30:]
+    assert choices(q=str(ids[0]))["items"] == tail["items"][-1:]
+    assert choices(id=str(ids[0]))["items"] == tail["items"][-1:]
+    assert choices(scope=f"person:{ids[-1]}", id=str(ids[0])) == {"items": [], "more": False}
+    assert choices(scope=f"person:{ids[0]}")["items"] == tail["items"][-1:]
+    assert choices(scope="mine", actor=actor)["items"] == []
+    for invalid in ({"q": "合" * 101}, {"offset": "-1"}, {"id": 2**63}, {"scope": "mine"}):
+        with pytest.raises(ValueError):
+            choices(**invalid)
+
+
 def test_api_lists_patients_not_participating_in_mcs(db):
     me = first_staff(db)
     linked_row = patient(db, me["staff_id"], name="合成 連携済み")
@@ -1295,6 +1328,9 @@ def test_api_lists_patients_not_participating_in_mcs(db):
     ids = {row["patient_id"] for row in rows}
     assert unlinked_row["patient_id"] in ids and linked_row["patient_id"] not in ids
     assert all(row["project_id"] is None for row in rows)
+    choices = homecare_api.read(db, "patients", {"link": "unlinked", "choices": "1"},
+                                registry=REGISTRY, mcs_patients=scope)["items"]
+    assert [item["patient_id"] for item in choices] == [unlinked_row["patient_id"]]
 
 
 def test_a_days_visits_carry_the_patients_caution_note(db):

@@ -4,6 +4,7 @@ Every body here is fully synthetic. The forbid examples are carried by this file
 on purpose (not read from the X1 corpus) so the block stays independently green.
 """
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,6 +14,16 @@ import clinical_dates
 import clinical_labs
 import clinical_medication_text
 import extract_validation
+
+
+def test_panel_pattern_is_stable_across_input_orders_and_prefers_longest_name():
+    names = sorted({name for group in clinical_labs._LAB_NAMES.values() for name in group})
+    for order in (names, reversed(names)):
+        assert clinical_labs._lab_name_pattern(order) == clinical_labs._LAB_SPELLINGS
+    panel = re.compile(clinical_labs._LAB_SPELLINGS)
+    for name in names:
+        assert panel.match(name + " 123").group() == name
+    assert not panel.fullmatch("txbil")
 
 
 def _validated(name, value, unit, body):

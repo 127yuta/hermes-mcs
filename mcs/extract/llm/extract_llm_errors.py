@@ -53,6 +53,7 @@ from extract_llm_source_contract import (
     REVIVE_MAX,
     REVIVE_PER_INPUT,
     TIMEOUT,
+    _CARRY_MARGIN_S,
     _EXTRACT_LEASE_S,
     _INFERENCE_VERSION,
     _PREPARE_HOLD_S,
@@ -441,6 +442,15 @@ def _claim(ledger, r, lease_s: float = _EXTRACT_LEASE_S, *, lease_for=None,
     once that binding changed, even under the same body hash."""
     if ledger.db.in_transaction:
         return None
+    # A competing worker often acquires the same candidate after selection.
+    # Only skip an unbound, same-body lease. This read can NEVER grant a
+    # claim. Replacements and all other cases still use the atomic CAS.
+    if ledger.db.execute(
+            "SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND project_id=? "
+            "AND message_id=? AND next_try>? AND CASE WHEN json_valid(payload) THEN "
+            "json_extract(payload,'$.hash')=? AND json_extract(payload,'$.binding') IS NULL END",
+            (r["project_id"], r["message_id"], time.time(), r["content_hash"])).fetchone():
+        return None
     ledger.db.execute("BEGIN IMMEDIATE")
     try:
         if not _source_writable(ledger.db, r):
@@ -564,6 +574,16 @@ def _release(ledger, r, lease: float | None):
         raise
 
 
+_RENEWABLE_CLAIM = (
+    "WHERE kind='extract_claim' AND project_id=? AND message_id=? "
+    "AND next_try=? "
+    "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.owner_token') END IS ? "
+    "AND EXISTS (SELECT 1 FROM messages m "
+    "WHERE m.message_id=fetch_jobs.message_id "
+    "AND m.project_id=fetch_jobs.project_id AND m.content_hash=?) AND next_try>?"
+)
+
+
 def _renew(ledger, r, lease: float) -> float | None:
     """Extend OUR lease on a carried result so the context units it
     waits through cannot outlive the claim; None when the lease was
@@ -575,18 +595,21 @@ def _renew(ledger, r, lease: float) -> float | None:
     now = time.time()
     # must outlast one 900 s context unit plus _CARRY_MARGIN_S, or the
     # next settle drops it; same length as a fresh claim
-    new = max(lease, now + _EXTRACT_LEASE_S + TIMEOUT + 30)
     token = r.get("_claim_token") if isinstance(r, dict) else None
+    owner = (r["project_id"], r["message_id"], lease, token, r["content_hash"])
+    # While the run lock is busy a resident may poll the same paid result
+    # many times per minute. With a full context window still covered, check
+    # the exact same owner/body fence without joining the writer queue.
+    if lease > now + _EXTRACT_LEASE_S + _CARRY_MARGIN_S:
+        if ledger.db.execute("SELECT 1 FROM fetch_jobs " + _RENEWABLE_CLAIM, (*owner, now)).fetchone() is None:
+            return None
+        now = time.time()
+        if now + _EXTRACT_LEASE_S + _CARRY_MARGIN_S < lease:
+            return lease
+    new = max(lease, now + _EXTRACT_LEASE_S + TIMEOUT + 30)
     try:
-        cur = ledger.db.execute(
-            "UPDATE fetch_jobs SET next_try=?, updated_at=? "
-            "WHERE kind='extract_claim' AND project_id=? AND message_id=? "
-            "AND next_try=? AND next_try>? "
-            "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.owner_token') END IS ? "
-            "AND EXISTS (SELECT 1 FROM messages m "
-            "WHERE m.message_id=fetch_jobs.message_id "
-            "AND m.project_id=fetch_jobs.project_id AND m.content_hash=?)",
-            (new, now, r["project_id"], r["message_id"], lease, now, token, r["content_hash"]))
+        cur = ledger.db.execute("UPDATE fetch_jobs SET next_try=?, updated_at=? " + _RENEWABLE_CLAIM,
+                                (new, now, *owner, now))
         ledger.db.commit()
     except BaseException:
         try:

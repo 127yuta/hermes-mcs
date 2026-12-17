@@ -33,6 +33,25 @@ function icon(name) {
   return svg;
 }
 
+// A tap, Enter or Space opens the same short note. Keep warnings and required fields outside it.
+let helpSequence = 0;
+function actionHelp(label, explanation) {
+  const note = el("span", explanation, "help-bubble", {role: "note"});
+  const attrs = {"aria-label": label + "の説明"};
+  if (typeof note.showPopover !== "function") {
+    return el("details", null, "inline-help", el("summary", null, "help-trigger", attrs, icon("help")), note);
+  }
+  note.id = "help-" + ++helpSequence;
+  note.popover = "auto";
+  const button = el("button", null, "help-trigger", {
+    type: "button", popovertarget: note.id, "aria-describedby": note.id, ...attrs,
+  }, icon("help"));
+  button.onblur = event => {
+    if (event.relatedTarget && note.matches(":popover-open")) note.hidePopover();
+  };
+  return el("span", null, "inline-help", button, note);
+}
+
 // A drawer may become a normal column on resize. Restore only the siblings we made inert.
 const activeDialogs = new Map();
 function setModal(panel, open) {
@@ -266,7 +285,7 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
     for (const tab of buttons) tab.tabIndex = tab === button ? 0 : -1;
   }
   strip.addEventListener("focusout", event => {
-    if (!strip.contains(event.relatedTarget)) setStop(selected);
+    if (!strip.contains(event.relatedTarget)) setStop(buttons.find(tab => tab.getAttribute("aria-selected") === "true") || selected);
   });
   strip.onkeydown = event => {
     const index = buttons.indexOf(event.target), end = buttons.length;
@@ -283,18 +302,29 @@ function tabs(items, current, onPick, {label = "表示の切替", controls = ""}
   return strip;
 }
 // Peer groups of related content. Panels stay in the DOM when hidden, so an unfinished form is not discarded by switching tabs.
-function tabbedPanels(items, initial) {
+let panelSequence = 0;
+function tabbedPanels(items, initial, {label = "表示の切替"} = {}) {
   const wrap = el("div", null, "tabbed-panels"), panels = new Map();
   let current = initial;
   const select = key => {
     current = key;
-    [...strip.children].forEach((button, index) => button.setAttribute("aria-selected", String(items[index][0] === key)));
+    [...strip.children].forEach((button, index) => {
+      const chosen = items[index][0] === key;
+      button.setAttribute("aria-selected", String(chosen));
+      button.tabIndex = chosen ? 0 : -1;
+    });
     for (const [name, panel] of panels) panel.hidden = name !== key;
   };
-  const strip = tabs(items.map(([key, label]) => [key, label]), initial, select);
+  const strip = tabs(items.map(([key, title]) => [key, title]), initial, select, {label});
   wrap.append(strip);
   for (const [key, , nodes] of items) {
     const panel = el("div", null, "tabbed-panel");
+    const button = strip.children[panels.size];
+    panel.id = "tab-panel-" + ++panelSequence;
+    button.id = panel.id + "-tab";
+    button.setAttribute("aria-controls", panel.id);
+    panel.setAttribute("aria-labelledby", button.id);
+    panel.reveal = () => select(key);
     panel.setAttribute("role", "tabpanel");
     panel.append(...nodes);
     panels.set(key, panel);

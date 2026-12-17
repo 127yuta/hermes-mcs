@@ -19,7 +19,7 @@ Tailscale専用HTTPSを使う場合は、配信元のMacの端末名とTailscale
 - 共通設定、導入時の選択、Anthropic・OpenAI・Jevの設定は各施設の `config.json` にまとめます。未使用の提供元の設定も引き継ぎます。旧形式は移行先の更新ツールがサービスの再開前に照合して移行します。移行中の保留や不一致があれば§7で状態を確認してください。
 - 更新終了後に認証情報を変更する場合は `~/.local/bin/mcs setup api-keys` を実行します。Jev・Anthropic・OpenAIにはMCSの `.env` を使います。通知先の認証情報は導入方式に応じた保存先を使います。
 - 抽出ワーカーは `--lane 1|2|3` の3本です。更新後は§6でサービス定義と起動を確認してください。手動更新では `mcs_setup.py services` で反映します。Hermesは使用中の全プロファイルのgateway、独立実行はhost、LINE WORKSは独立アダプターも確認してください。
-- スタンプを送らない環境でMCSアカウントと操作者1人を設定している場合は、`stamps.enabled=false` を明示してください。未完了または結果が不明な操作は `data/stamp_operations` の記録を保持し、照合後に扱います。
+- スタンプを送らない環境でMCSアカウントと1人以上の操作者を設定している場合は、`stamps.enabled=false` を明示してください。未完了または結果が不明な操作は `data/stamp_operations` の記録を保持し、照合後に扱います。
 - 患者コンテキストの生成と限定閲覧は省略時に有効です。運用方針に合わせて[利用ガイド](USER_GUIDE.md)で設定を確認してください。医薬品辞書を使う場合は、同ガイドの手順で運用者が利用条件を確認して有効にします。
 - CSDCの案内は既定で省略します。`mcs setup features` は案内の表示を変更します。専用ジョブの停止には `sdc.enabled=false` を指定します。接続と送信には[監視の登録と同意](SDC_SELF_MONITORING.md)が必要です。
 

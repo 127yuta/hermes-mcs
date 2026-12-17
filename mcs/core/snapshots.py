@@ -118,7 +118,7 @@ _SNAPSHOT_VALIDATION_CODE = (
     "except BaseException:\n"
     "    sys.exit(3)\n"
     "try:\n"
-    "    ok = valid_mcs_db(sys.argv[2], deadline=float(sys.argv[3]))\n"
+    "    ok = valid_mcs_db(sys.argv[2], deadline=float(sys.argv[3]), isolated_snapshot=True)\n"
     "except BaseException:\n"
     "    sys.exit(4)\n"
     "import time\n"
@@ -229,7 +229,11 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
                 finally:
                     dst.set_progress_handler(None, 0)
                 check_deadline()
-            dst.execute("PRAGMA journal_mode=DELETE")
+            # An immutable reader can report "delete" for a WAL database.
+            # Check the transition here, while the destination owns the file.
+            mode = dst.execute("PRAGMA journal_mode=DELETE").fetchone()
+            if not mode or mode[0] != "delete":
+                raise sqlite3.DatabaseError("snapshot_journal_mode")
         finally:
             dst.close()
     finally:

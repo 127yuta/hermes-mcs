@@ -172,6 +172,35 @@ def test_api_routes_list_serve_and_withdraw(db):
                           registry=REGISTRY, mcs_patients=[])
 
 
+def test_prune_before_first_upload_needs_no_directory(db):
+    root = files.root_for(db)
+    assert not root.exists()
+    assert files.prune_withdrawn(db, root) == 0
+    assert not root.exists()
+
+
+def test_prune_does_not_ignore_a_missing_store_with_live_files(db, tmp_path):
+    actor, patient = _setup(db)
+    files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    root.rename(tmp_path / "moved")
+    with pytest.raises(FileNotFoundError):
+        files.prune_withdrawn(db, root)
+
+
+def test_prune_refuses_a_symlinked_store(db, tmp_path):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    files.withdraw(db, written["file_id"], actor=actor)
+    root = files.root_for(db)
+    outside = tmp_path / "outside"
+    root.rename(outside)
+    root.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        files.prune_withdrawn(db, root, days=30, now=time.time() + 31 * 86400)
+    assert (outside / written["sha256"]).is_file()
+
+
 def test_prune_withdrawn_removes_old_content_but_keeps_live_references(db):
     actor, patient = _setup(db)
     written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)

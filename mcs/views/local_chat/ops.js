@@ -7,6 +7,8 @@
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {confirmed: "送信確認済み", unknown: "結果不明", rejected: "拒否", queued: "受理（送信待ち）"};
 const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",
+  stamp_account_mismatch: "MCSのログイン先と設定を照合できませんでした",
+  stamp_intent_expired: "操作の有効期限が切れました。必要なら最新の投稿から操作してください",
   stamp_target_invalid: "この投稿には送信できません", stamp_observation_required: "スタンプの観測が未確認のため送信できません",
   stamp_own_changed: "自分のスタンプの状態が変わっています。更新して確認してください",
   stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
@@ -118,7 +120,12 @@ function pollStampStatus(commandId, update) {
       const data = await api("hc/stamp-status", {id: commandId});
       if (data.state === "confirmed") {update(data.state, stampOutcomes.confirmed); return true;}
       if (data.state === "rejected") {
-        update(data.state, `${stampOutcomes.rejected}（${stampErrors[data.error] || "理由を判別できません"}）`);
+        let reason = stampErrors[data.error];
+        if (data.error === "stamp_account_mismatch") {
+          if (data.stamp_account_check === "unverified") reason = "本人IDを取得できません。MCSの元の投稿で操作してください";
+          if (data.stamp_account_check === "mismatch") reason = "ログイン中のMCSアカウントが設定と異なります";
+        }
+        update(data.state, `${stampOutcomes.rejected}（${reason || "理由を判別できません"}）`);
         return true;
       }
       if (data.state === "unknown") {

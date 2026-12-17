@@ -42,8 +42,24 @@ _SQLITE_ERROR_CODES = {name: code for name, code in vars(sqlite3).items()
                            name.startswith(primary + "_") for primary in _SQLITE_ERROR_PRIMARY))}
 
 
+_CONTENTION_STEPS = {
+    ("extract_llm_errors", "_claim"): "extract_claim",
+    ("extract_llm_errors", "_renew"): "extract_renew",
+    ("extract_llm_errors", "_release"): "extract_release",
+    ("extract_llm_errors", "_fail"): "extract_failure",
+    ("extract_llm_prepare", "_ensure_v1"): "extract_rules",
+    ("extract_llm_store", "_persist_chunks"): "extract_checkpoint",
+    ("extract_llm_store", "_commit_extraction_atomic"): "extract_commit",
+    ("extract_llm_selection", "_select_pending"): "extract_select",
+    ("attachment_inference", "run_pending"): "attachment_inference",
+    ("cloud_policy", "reserve"): "cloud_reserve",
+    ("cloud_usage_record", "record_result"): "cloud_result",
+    ("cloud_usage_record", "record_disposition_tx"): "cloud_disposition",
+}
+
+
 def _exception_observation(error):
-    """Expose only a fixed runtime reason or a matching standard SQLite error identity."""
+    """Expose only fixed failure codes and known SQLite contention steps."""
     record = {"class": type(error).__name__}
     if (type(error) is RuntimeError and len(error.args) == 1
             and type(error.args[0]) is str and error.args[0] in _RUNTIME_ERROR_CODES):
@@ -58,6 +74,16 @@ def _exception_observation(error):
             if (type(code) is int and type(name) is str
                     and _SQLITE_ERROR_CODES.get(name) == code):
                 record.update(sqlite_errorcode=code, sqlite_errorname=name)
+                if (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    # Keep only the innermost recognized step. Never serialize a
+                    # traceback, dynamic function name, path, SQL or arguments.
+                    tb = error.__traceback__
+                    while tb is not None:
+                        frame = tb.tb_frame
+                        step = _CONTENTION_STEPS.get((frame.f_globals.get("__name__"), frame.f_code.co_name))
+                        if step is not None:
+                            record["sqlite_step"] = step
+                        tb = tb.tb_next
         except Exception:
             pass  # Diagnostic metadata must never replace the original failure handling.
     return record

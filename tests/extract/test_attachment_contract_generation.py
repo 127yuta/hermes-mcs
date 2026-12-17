@@ -88,13 +88,15 @@ REVIEWED_HOLD_EPOCH = 2
 REVIEWED = {
     'attachment_extraction': 'df4f3185d2a9dd2779ba2900a0cad80d0f9f6cc4fac0e49cdafedec6b000d5b1',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
-    'attachment_inference': '24b4cc155dfe40c0c5858ebdd58437ca44ea683fb2f48ffac8a34d1c03aa2f5f',
+    # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
+    'attachment_inference': '37e405ed00f89f8a5e060595ad0bbbc6309cb62d77b542e7b1b49a5ef81798de',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
     'clinical_dates': 'f9ebb2830894df6de6dc00f914464417c78c880f9239380a531cee357b4946ed',
     'clinical_events': 'bf64390131c787281f364a742dc7687168baa3dc1a71cca6dce7036bde31e1ca',
-    'clinical_labs': 'ccff6f0b420eae99f3eefc4091128b401da151e907c3304f2c9269aa5b12a470',
+    # Same-length escaped literals have a stable order. They still match the same names and values.
+    'clinical_labs': '1d6b239a08b1ff1a7ee20b476b64b70ce3b10101182507ce11b3c9331bcbfcbf',
     'clinical_medication_text': 'c34407901d8aca1b5b4003221811dad8a3b3e2d2ddaac7457b19e51c1ad3cb43',
     'clinical_scope': '24678e32cb57b117a88977a88a00d0d8e37b365f2b30c42bdbe17f08f14f2b68',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',

@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "Slackの通知に、再取得したスタンプの件数と取り消しを早く反映する",
+  "summary": "スタンプを押した人の一覧を取得できないときも、MCSで件数や種類の変化を確認できれば、収集した回に配信済みのSlackカードを更新対象にします。変更のないカードは送り直しません。",
+  "upgrade": "追加操作は不要です。スタンプの再取得と表示への反映を両方有効にした環境に適用します。",
+  "details": [
+    "押した人を取得した投稿は、件数と押した人をまとめて反映します。対象外、取得失敗、件数上限などで一覧を取得できない場合も、確認できた件数を反映します。時間切れの場合は従来の巡回で確認します。",
+    "送信結果が不明なカードや復元直後の保留を解除しません。通知を止めた実行では、再取得した件数や押した人の保存だけを行います。既読化やMCSへの送信条件は変わりません。",
+    "稼働状況にスタンプ変化の件数、押した人の取得状況、カード更新計画の件数を追加しました。患者や投稿を識別する情報、押した人の氏名は含みません。"
+  ],
+  "refs": ["mcs/ingest/collection_stages.py", "mcs/core/ledger/ledger_capture.py", "mcs/notify/notify_cards.py", "mcs/ingest/health_report.py", "mcs/ingest/run_check.py", "tests/ingest/test_reaction_actors.py", "tests/ingest/test_message_metadata.py"]
+}

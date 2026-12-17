@@ -132,7 +132,8 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                         with writer_lock.capture_writer_refusal() as local_diagnostic:
                             stage_diagnostic = local_diagnostic
                             local = attachment_inference.run_pending(ledger, cfg, stage='local',
-                                deadline=min(deadline - 5, time.monotonic() + LOCAL_CALL_S), limit=1)
+                                deadline=min(deadline - 5, time.monotonic() + LOCAL_CALL_S), limit=1,
+                                **({"retry_failed_before": retry_failed_before} if retry_failed_before is not None else {}))
                     finally:
                         observed_reason = getattr(notes, 'defer_reason', None)
                         if reason_was_set:
@@ -146,14 +147,15 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                     result['local_deferred'] += local['deferred']
                     if local.get('paid_recovery_pending') is True:
                         result['paid_recovery_pending'] = True
-                    active['local'] = local['done'] > 0 and local['deferred'] == 0
-                    local_blocked |= local['deferred'] > 0
-                    if type(local['deferred']) is int and local['deferred'] > 0:
-                        for code, count in _local_defer_reasons(local, local_diagnostic).items():
-                            reasons[code] = reasons.get(code, 0) + count
-                        observed_code = attachment_inference_deferral.llm_reason(observed_reason)
-                        if observed_code is not None:
-                            observed[observed_code] = observed.get(observed_code, 0) + local['deferred']
+                    current = _local_defer_reasons(local, local_diagnostic)
+                    blocked = local['deferred'] - current.get('quality_paused', 0)
+                    active['local'] = local['done'] > 0 and blocked == 0
+                    local_blocked |= blocked > 0
+                    for code, count in current.items():
+                        reasons[code] = reasons.get(code, 0) + count
+                    observed_code = attachment_inference_deferral.llm_reason(observed_reason)
+                    if observed_code is not None and blocked > 0:
+                        observed[observed_code] = observed.get(observed_code, 0) + blocked
                 else:
                     with writer_lock.capture_writer_refusal() as ocr_diagnostic:
                         stage_diagnostic = ocr_diagnostic
@@ -296,7 +298,7 @@ def main():
     parser.add_argument("--run", action="store_true", required=True,
                         help="設定で有効にした添付OCRと保存済みページの解析を期限内で進める")
     parser.add_argument("--retry-errors", action="store_true",
-                        help="開始時点より古いOCR失敗を、この実行内で各添付1回だけ待機時間を省いて再処理する")
+                        help="開始前のOCR失敗と、同じ補正結果が続いて停止したページを1回ずつ再処理する")
     args = parser.parse_args()
     try:
         result = run(None, retry_errors=True) if args.retry_errors else run(None)

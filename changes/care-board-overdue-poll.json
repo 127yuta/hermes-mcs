@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "期限超過タスクの通知確認で書き込み待ちを削減",
+  "summary": "ケアボードで当日分の期限超過通知をすでに届けた場合や、通知を受け取る職員がいない場合は、ほかの職員の台帳更新を待たずに確認を終えます。担当変更や通知設定の変更後も、対象の職員ごとに1日1回の通知を維持します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "通知の候補を読み取りで絞り込み、通知が必要なときだけ書き込み処理に入り、対象者と通知履歴を再確認します。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_notifications.py", "tests/homecare/test_homecare_notifications.py"]
+}

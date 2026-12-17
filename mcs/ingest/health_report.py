@@ -222,11 +222,11 @@ def db_maintenance_ages(data: str, now: float) -> dict:
 
 def collection(result: dict) -> dict:
     """Collection verdict: a stalled history_head or an incomplete
-    unread fetch is 'incomplete'; coverage lag alone is information.
+    unread fetch or a deferred missing room is 'incomplete'; lag alone is information.
     --jobs-only runs collect nothing, so they carry the last full
     tick's verdict forward instead of resetting it to 'ok'."""
     keys = ("collection", "incomplete_projects", "coverage_lagging",
-            "coverage_stalled")
+            "coverage_stalled", "frontier_waiting")
     if result.get("jobs_only"):
         prev = prev_health()
         if prev.get("collection") in ("ok", "incomplete"):
@@ -238,7 +238,7 @@ def collection(result: dict) -> dict:
         result.get("incomplete") or [],
         {"count": len(gaps),
          "max_lag_s": max((g.get("lag_s") or 0 for g in gaps), default=0)},
-        stalled)))
+        stalled, result.get("frontier_waiting", 0))))
 
 
 # identity marker: a run that crashed before _config() has no backup evidence
@@ -1036,12 +1036,36 @@ def _stall_marks(db, cfg, now: float, checked: bool, remaining) -> tuple[dict, l
     return stall_marks, stalls, stall_check
 
 
+def _stamp_section(result: dict) -> dict:
+    """Only the collection-time proof state and counts. Neither authorizes a send."""
+    stamps = result.get("stamps")
+    if not isinstance(stamps, dict):
+        return {}
+    counts = {key: stamps[key] for key in (
+        "confirmed", "unknown", "rejected", "held", "account_unverified", "account_mismatch",
+        "intent_expired", "publish_pending", "publish_oldest_wait_s", "publish_failed", "publish_retry_repaired")
+        if type(stamps.get(key)) is int and stamps[key] >= 0}
+    check = result.get("collection_account_check")
+    if check in ("matched", "mismatch", "unverified"):
+        counts["collection_account_check"] = check
+    return {"stamp_delivery": counts}
+
+
 def _shadow_section(result: dict) -> dict:
     shadow = result.get("metadata_shadow") or {"mode": "off", "reason": "not_run"}
     shadow_health = {key: shadow[key] for key in (
         "mode", "reason", "due", "fetched", "published", "deferred", "budget_s", "elapsed_s",
         "interval_s", "backoff_s", "deferred_reasons") if key in shadow}
     shadow_health["error_count"] = len(shadow.get("errors") or [])
+    # Only counts, never the per-post errors or the identities of actors.
+    for key in ("reactions_changed", "card_updates", "card_refresh_deferred"):
+        if type(shadow.get(key)) is int:
+            shadow_health[key] = shadow[key]
+    actors = shadow.get("actors")
+    if isinstance(actors, dict):
+        counts = {key: actors[key] for key in ("due", "fetched", "complete", "deferred", "card_updates")
+                  if type(actors.get(key)) is int}
+        shadow_health["actors"] = {**counts, "error_count": len(actors.get("errors") or [])}
     return shadow_health
 
 
@@ -1330,6 +1354,7 @@ def build_health(db, result: dict, status: str,
         "extract_v2_coverage": coverage,
         "cards": notify["cards"],
         "metadata_shadow": shadow_health,
+        **_stamp_section(result),
         "attention": attention,
         "patient_context": patient_context_health(
             db, cfg if checked else None, now, source, seconds=remaining()),
