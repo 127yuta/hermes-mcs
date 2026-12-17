@@ -982,14 +982,14 @@ def _capture_body(payload=None):
     return seen, send
 
 
-def test_chat_pins_sampling_at_server_defaults_and_keeps_one_user_message():
+def test_chat_without_system_or_history_keeps_the_single_user_message_body():
+    # Penalties stay with the server's own defaults until a stage raises its generation with them.
     seen, send = _capture_body()
     local_llm.chat("synthetic prompt", request_fn=send)
     body, = seen
     assert body["messages"] == [{"role": "user", "content": "synthetic prompt"}]
     assert body["temperature"] == 0
-    assert body["presence_penalty"] == 0 and body["frequency_penalty"] == 0
-    assert body["repeat_penalty"] == 1.0 and body["dry_multiplier"] == 0
+    assert not {"presence_penalty", "frequency_penalty", "repeat_penalty", "dry_multiplier"} & set(body)
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
 
 

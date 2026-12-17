@@ -1089,13 +1089,6 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
         "model": model,
         "messages": messages,
         "temperature": 0,
-        # Penalties pinned at llama.cpp's own defaults: a server started with
-        # other sampling defaults must not penalize the verbatim source quotes
-        # every stage requires.
-        "presence_penalty": 0,
-        "frequency_penalty": 0,
-        "repeat_penalty": 1.0,
-        "dry_multiplier": 0,
         "chat_template_kwargs": {"enable_thinking": False},
         # No tools: the model cannot act, only answer.
     }
