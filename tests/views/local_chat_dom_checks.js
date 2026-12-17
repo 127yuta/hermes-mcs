@@ -4,7 +4,7 @@ const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:a
 class Element {
   constructor(tag) {this.tagName = tag; this.children = []; this.className = ""; this.textContent = ""; this.hidden = false; this.value = ""; this.scrollTop = 0; this.scrollHeight = 0; this.dataset = {}; this.isConnected = true; const names = new Set(); this.classList = {add: name => names.add(name), remove: name => names.delete(name), toggle: (name, on) => on ? names.add(name) : names.delete(name), contains: name => names.has(name)};}
   append(...nodes) {for (let node of nodes) {if (typeof node === "string") {const text = new Element("#text"); text.textContent = node; node = text;} if (node.tagName === "fragment") this.append(...node.children); else {if (node.parentNode) node.parentNode.children = node.parentNode.children.filter(x => x !== node); node.parentNode = this; this.children.push(node);}}}
-  prepend(node) {const items = node.tagName === "fragment" ? node.children : [node]; for (const item of items) item.parentNode = this; this.children.unshift(...items);}
+  prepend(...nodes) {const items = nodes.flatMap(node => node.tagName === "fragment" ? node.children : [node]); for (const item of items) item.parentNode = this; this.children.unshift(...items);}
   replaceChildren(...nodes) {this.children = []; this.append(...nodes);}
   get firstElementChild() {return this.children[0];}
   get lastElementChild() {return this.children[this.children.length - 1] || null;}
@@ -1312,10 +1312,12 @@ async function checkPatientRoomShortcut() {
       throw new Error("unexpected request " + kind);
     };
     byId("patient-filter").value = ""; byId("patient-station").value = "";
+    byId("patient-search").value = "";
     run("renderHcPatients")([person], true, "");
-    const shortcut = byId("patients").querySelector(".patient-room");
+    assert.equal(byId("patients").querySelector(".patient-room"), null);
+    assert.match(content(byId("patients").querySelector(".hc-patient")), /患者情報/);
     assert.deepEqual(calls, [], "rendering a patient never requests their posts");
-    const pending = shortcut.onclick();
+    const pending = open();
     assert.deepEqual(calls.map(([kind]) => kind).sort(), ["hc/sheet-timeline", "patients"]);
     const args = calls.find(([key]) => key === "hc/sheet-timeline")[1];
     assert.deepEqual([args.patient, args.project, args.shortcut], [8, 11, 1]);
@@ -1338,7 +1340,7 @@ async function checkPatientRoomShortcut() {
       nextList(listed); nextPage(changed); await invalid;
       assert.equal(run("state.project"), null);
       assert.equal(run('hashParams().has("project")'), false);
-      assert.match(content(byId("timeline-status")), /統合一覧で選び直す/);
+      assert.match(content(byId("timeline-status")), /患者一覧で選び直す/);
       assert.doesNotMatch(content(byId("patient-name")), /連携済み/);
     }
     const stale = open();
@@ -1373,6 +1375,58 @@ async function checkOpenMcsPatientSelection() {
   assert.equal(byId("patient-meta").textContent, "ID 22");
   assert.match(byId("timeline-status").textContent, /見つかりません/);
 
+  const cards = [p11, p22, p33].map(room => ({patient_id: room.project_id + 100, name: room.heading,
+    project_id: room.project_id, link_kind: "patient_room"}));
+  const card = run('mcsCard({project_id: 22, patient_name: "合成 二十二", kind: "patient_room"}, () => true, 122)');
+  const secondCard = run('mcsCard({project_id: 33, patient_name: "合成 三十三", kind: "patient_room"}, () => true, 133)');
+  const inside = name => button(name, "MCSの投稿・背景を開く").onclick();
+  const search = byId("patient-search");
+  search.value = "合成";
+  let resolveRoom;
+  sandbox.api = async (kind, params) => {
+    if (kind === "hc/sheet-timeline") return shortcut(params);
+    if (kind === "hc/participation") return {};
+    if (kind === "people") return {items: cards};
+    assert.equal(kind, "patients");
+    if (params.q === "22") return new Promise(resolve => {resolveRoom = resolve;});
+    return {items: [p33]};
+  };
+  await run('setMode("pharmacy")');
+  assert.equal(byId("patient-name").textContent, "患者一覧");
+  assert.equal(document.body.dataset.listKind, "unified");
+  const firstChoice = byId("patients").querySelector(".hc-patient");
+  const checking = inside(card);
+  await inside(secondCard);
+  assert.equal(run("state.project"), 33);
+  resolveRoom({items: [p22]}); await checking;
+  assert.equal(run("state.project"), 33);
+  assert.equal(byId("patients").querySelector(".hc-patient"), firstChoice, "keep one scoped directory in the room");
+  assert.equal(search.value, "合成");
+  assert.equal(run("hc.patient"), 133);
+  assert.ok(button(byId("heading-actions"), "患者情報へ戻る"));
+  assert.equal(byId("more-patients").hidden, true);
+  // A failed list must not hide a separately authorized exact room. A new search replaces it independently.
+  let badList;
+  const previous = sandbox.api;
+  sandbox.api = async (kind, params) => {
+    if (kind === "people") return new Promise((resolve, reject) => {badList = reject;});
+    if (kind === "patients") return {items: [p22]};
+    return previous(kind, params);
+  };
+  run("++hc.request");
+  const independent = inside(card);
+  badList(new Error("合成 一覧エラー"));
+  await independent;
+  assert.equal(run("state.project"), 22);
+  assert.match(content(byId("patients")), /患者一覧を読み込めません/);
+  assert.equal(byId("patient-name").textContent, p22.heading);
+  sandbox.api = previous;
+  await run('loadHcPatients({searchMode:"input"})');
+  assert.doesNotMatch(content(byId("patients")), /一覧エラー/);
+  assert.equal(run("state.project"), 22);
+  // The standalone MCS reader still pages separately and pins a direct exact match.
+  run('hc.enabled = false; state.lastProject = null');
+  document.body.dataset.listKind = "mcs";
   const filtered = {project_id: 44, heading: "合成 旧検索", message_count: 1};
   byId("patient-search").value = "旧検索";
   sandbox.api = async () => ({items: [filtered], next_cursor: "old-search-page"});
@@ -1389,9 +1443,7 @@ async function checkOpenMcsPatientSelection() {
     assert.equal(params.cursor, "all-patients-page", "an unfiltered page uses its own cursor");
     return {items: [p33], next_cursor: null};
   };
-  await run('setMode("pharmacy")');
-  const card = run('mcsCard({project_id: 22, patient_name: "合成 二十二", kind: "patient_room"}, () => true, 122)');
-  await button(card, "タイムラインを開く").onclick();
+  await run("openMcs(22)");
   assert.equal(byId("patient-search").value, "");
   assert.equal(run("state.project"), 22);
   assert.equal(run("state.openPatient.heading"), "合成 新二十二");
@@ -1411,11 +1463,10 @@ async function checkOpenMcsPatientSelection() {
     if (params.q === "33") return {items: [p33], next_cursor: null};
     return {items: [], next_cursor: null};
   };
-  const first = button(card, "タイムラインを開く").onclick();
+  const first = run("openMcs(22)");
   for (let i = 0; i < 20 && !answer22; i++) await Promise.resolve();
   assert.equal(typeof answer22, "function");
-  const secondCard = run('mcsCard({project_id: 33, patient_name: "合成 三十三", kind: "patient_room"}, () => true, 133)');
-  const second = button(secondCard, "タイムラインを開く").onclick();
+  const second = run("openMcs(33)");
   await second;
   assert.equal(run("state.project", sandbox), 33);
   answer22({items: [p22], next_cursor: null});
@@ -1430,7 +1481,7 @@ async function checkOpenMcsPatientSelection() {
     if (params.q === "22") return new Promise((resolve, reject) => {rejectOld = reject;});
     return {items: params.q ? [p33] : [p11], next_cursor: params.q ? null : "new-page"};
   };
-  const stale = button(card, "タイムラインを開く").onclick();
+  const stale = run("openMcs(22)");
   for (let i = 0; i < 20 && !rejectOld; i++) await Promise.resolve();
   assert.equal(typeof rejectOld, "function");
   assert.equal(byId("more-patients").hidden, true, "the sidebar opens with its linked selection");
@@ -1455,7 +1506,7 @@ async function checkOpenMcsPatientSelection() {
   };
   byId("patient-search").value = "旧検索";
   await run("loadPatients()");
-  const linked = button(card, "タイムラインを開く").onclick();
+  const linked = run("openMcs(22)");
   rejectList(new Error("合成 一覧エラー"));
   await linked;
   assert.equal(run("state.project"), 22);
@@ -1467,7 +1518,7 @@ async function checkOpenMcsPatientSelection() {
   assert.equal(byId("more-patients").hidden, true);
 
   // A newer successful search replaces both the error and cursor, even if an earlier list fails late.
-  const obsolete = button(card, "タイムラインを開く").onclick();
+  const obsolete = run("openMcs(22)");
   byId("patient-search").value = "三十三";
   sandbox.api = async (kind, params) => {
     assert.equal(params.q, "三十三"); assert.equal(params.cursor, null);
@@ -1657,9 +1708,11 @@ async function checkPatientSearchSelection() {
 
   sandbox.api = load;
   search.value = "切替前"; submit();
+  run("hc.enabled = true");
+  sandbox.api = async kind => kind === "people" ? {items: []} : {};
   await run('setMode("pharmacy")');
   answer({items: [patient(66)], next_cursor: "abandoned-page"}); await new Promise(setImmediate);
-  assert.equal(byId("patient-name").textContent, "患者情報");
+  assert.equal(byId("patient-name").textContent, "患者一覧");
   assert.doesNotMatch(content(rows), /合成 患者66/);
   assert.equal(more.hidden, true);
 }
@@ -1795,14 +1848,22 @@ async function checkScreenRegistryAndHash() {
   const extraKeys = navButtons.filter(node => node.className === "nav-extra").map(node => node.screenKey);
   assert.ok(!run('hcScreens.items["pharmacy.episode"]') || (overflow && extraKeys.includes("pharmacy.episode")), "module screens stay reachable");
   if (overflow) assert.deepEqual(overflow.querySelectorAll("button").map(node => node.screenKey), extraKeys);
-  assert.equal(byId("hc-patient-view").hidden, true);
+  const path = require("node:path");
+  const markup = fs.readFileSync(path.join(path.dirname(process.argv[2]), "index.html"), "utf8");
+  assert.doesNotMatch(markup, /hc-patient-view|統合一覧/);
 
   sandbox.location.hash = "#screen=missing";
   await run("restoreScreenFromHash()");
   assert.equal(run("hc.mode"), "today");
   assert.equal(params().get("screen"), "today");
   assert.equal(params().get("view"), null);
-  assert.deepEqual(byId("hc-patient-view").children.map(node => node.textContent), []);
+  for (const view of ["unified", "register", "mcs"]) {
+    sandbox.location.hash = "#screen=patients&view=" + view;
+    await run("restoreScreenFromHash()");
+    assert.equal(byId("patient-name").textContent, "患者一覧");
+    assert.equal(document.body.dataset.listKind, "unified");
+    assert.equal(params().get("view"), null);
+  }
 
   sandbox.location.hash = "#screen=visits&date=2026-12-02";
   await run("restoreScreenFromHash()");
@@ -1817,7 +1878,7 @@ async function checkScreenRegistryAndHash() {
   sandbox.location.hash = "#screen=patients&view=register&patient=12";
   await run("restoreScreenFromHash()");
   assert.equal(run("hc.mode"), "patients");
-  assert.equal(run("hc.patientView"), "register");
+  assert.equal(run("hc.patientView"), "unified");
   assert.equal(run("hc.patient"), 12);
   assert.equal(params().get("patient"), "12");
 
@@ -1849,7 +1910,7 @@ async function checkScreenRegistryAndHash() {
   await run("loadHcPatients()");
   await button(byId("patients"), "＋ 患者を登録").onclick();
   assert.equal(run("hc.mode"), "patients");
-  assert.equal(run("hc.patientView"), "register");
+  assert.equal(run("hc.patientView"), "unified");
   assert.equal(params().get("screen"), "patients");
   assert.equal(byId("patient-name").textContent, "新しい患者");
 
@@ -1911,7 +1972,7 @@ async function checkScreenRegistryAndHash() {
 
 async function checkBulkLinkReview() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
-  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.mode = "patients"; hc.patientView = "register"; hc.patientSection = "links"; hc.patients = []');
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.mode = "patients"; hc.patientView = "unified"; hc.patientSection = "links"; hc.patients = []');
   sandbox.api = async kind => {
     if (kind === "hc/link-candidates") return {
       patients: [{patient_id: 7, name: "合成 花子", kana: "ゴウセイ ハナコ", candidates: [
@@ -2278,7 +2339,7 @@ async function checkAbsenceCancelAndUndo() {
 }
 async function checkParticipationCard() {
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
-  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; hc.patientView = "register"; hc.patient = null');
+  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; hc.patientView = "unified"; hc.patient = null');
   const prior = sandbox.api;
   sandbox.api = async kind => {
     if (kind === "hc/participation") return {
@@ -4134,7 +4195,7 @@ async function checkGroupLinkScreens() {
   assert.match(content(run("mcsCard")(held, () => true)), /連携を保留/);
   run("mcsLink")(linkBox, {...ledger, mcs: {...held, decision_projects: undefined, restricted: true}}, async () => {});
   assert.match(content(linkBox), /この閲覧範囲では対応付けを変更できません/);
-  assert.doesNotMatch(content(linkBox), /11|22|対応付けを解除|タイムラインを開く/);
+  assert.doesNotMatch(content(linkBox), /11|22|対応付けを解除|タイムラインを開く|MCSの投稿・背景を開く/);
   run("mcsLink")(linkBox, {...ledger, mcs: held}, async () => {});
   assert.match(content(linkBox), /連携を保留/);
   assert.deepEqual(linkBox.querySelectorAll("button").map(node => node.textContent), ["対応付けを解除"]);
@@ -4621,7 +4682,7 @@ async function checkCooperationScreens() {
   const savedSetScreen = sandbox.setScreen, moves = [];
   sandbox.setScreen = (key, options) => {moves.push([key, options]);};
   button(main, "合成 花子").onclick();
-  assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {view: "register", patient: 1, tab: "edit", section: "cooperation"}]]));
+  assert.equal(JSON.stringify(moves), JSON.stringify([["patients", {patient: 1, tab: "edit", section: "cooperation"}]]));
   // A row outside the chosen patient range says so instead of offering a link that cannot open.
   run('hc.scope = "mine"; hc.scopeResolved = {patients: [], projects: []}');
   await run('showCooperationScreen({month: "2026-11"})'); await settle();
@@ -4752,7 +4813,8 @@ async function checkPatientDirectory() {
   const list = byId("patients"), filters = byId("directory-filter"), search = byId("patient-search");
   let late;
   const rows = [
-    {patient_id: 1, project_id: 101, project_ids: [101, 202], name: "合成 同名", kana: "ゴウセイ"},
+    {patient_id: 1, project_id: 101, project_ids: [101, 202], name: "合成 同名", kana: "ゴウセイ",
+      mcs_names: ["合成 表記ゆれ"], next_visit: {visit_date: "2026-12-21"}},
     {patient_id: 2, project_id: null, name: "合成 同名"},
     {patient_id: 3, project_id: 999, name: "合成 範囲外", mcs_state: "out_of_scope"},
     {patient_id: null, project_id: 104, name: "合成 MCSのみ"},
@@ -4773,13 +4835,13 @@ async function checkPatientDirectory() {
   const visible = () => list.querySelectorAll(".patient").filter(b => !b.hidden);
   assert.equal(visible().length, 4, "the latest search wins");
   assert.match(content(visible()[0]), /患者ID 1[\s\S]*MCS ID 101/);
+  assert.match(content(visible()[0]), /次回/);
   assert.match(content(visible()[1]), /患者ID 2[\s\S]*ケアボードのみ/);
   assert.match(content(visible()[2]), /MCS閲覧範囲外/);
   assert.doesNotMatch(content(list), /999/);
-  assert.match(content(visible()[3]), /MCS ID 104[\s\S]*MCSを開く/);
-  const shortcuts = list.querySelectorAll(".patient-room");
-  assert.equal(shortcuts.length, 1, "only an in-scope linked room has a second destination");
-  assert.match(shortcuts[0].getAttribute("aria-label"), /合成 同名（患者ID 1）.*MCS ID 101/);
+  assert.match(content(visible()[3]), /MCS ID 104[\s\S]*患者情報/);
+  assert.equal(list.querySelectorAll(".patient-room").length, 0, "no room shortcut on a directory row");
+  assert.ok(visible().every(button => content(button).includes("患者情報")));
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
   const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
   const ids = () => visible().map(b => b.dataset.patient);
@@ -4789,6 +4851,8 @@ async function checkPatientDirectory() {
   assert.deepEqual(ids(), ["1"]);
   preview("ｺﾞｳｾｲ ２０２");
   assert.deepEqual(ids(), ["1"], "search the second visible room as a complete id");
+  preview("表記 ２０２");
+  assert.deepEqual(ids(), ["1"], "the visible room name and ID find the same patient");
   preview("20");
   assert.deepEqual(ids(), [], "an id fragment is not a patient match");
   const partial = byId("partial-id");
@@ -4855,7 +4919,7 @@ async function checkPatientDirectory() {
     run("renderHcPatients")(many, true, "", {position: back});
     assert.equal(document.activeElement, byId("patient-name"));
     while (idle.length) idle.shift()();
-    assert.equal(document.activeElement, list.querySelector(".patient-room"));
+    assert.equal(document.activeElement, visible().find(item => item.dataset.patient === "153"));
     assert.equal(document.activeElement.scrollOptions.block, "center");
     assert.equal(run("hc.patient"), null, "focus does not reopen or select a patient");
     byId("patient-name").focus();
@@ -4878,29 +4942,25 @@ async function checkPatientDirectory() {
     scroll.scrollTop = 0;
     preview("");
 
-    const go = run("directoryDestination"), leave = () => {
-      run('hc.patientView = "unified"');
-      search.value = "合成 ７００";
-      go("patients", {view: "mcs", openRoom: true, project: 700, linked: {patient: 153}});
-      assert.equal(search.value, "");
-      run('hc.patientView = "mcs"');
-    };
-    const resume = () => go("patients", {view: "unified", directory: true});
-    const previous = run("state.project");
-    run("state.project = 700");
-    leave();
+    const go = run("patientListTransition");
+    const previous = run("state.project"), actor = run("hc.actor");
+    preview("合成 ７００");
+    run('hc.patient = 153');
+    assert.equal(go("patients", {openRoom: true}).keep, true, "a verified patient can keep the live directory");
+    run('hc.patientView = "mcs"; state.project = 700');
+    const resume = () => go("patients", {directory: true}).position;
     assert.equal(resume().patient, 153);
+    assert.equal(resume().project, 700);
     assert.equal(search.value, "合成 ７００");
-    leave(); search.value = "別の検索";
-    assert.equal(resume(), null);
+    preview("別の検索");
+    assert.equal(go("patients", {fromPatient: true}).keep, true);
     assert.equal(search.value, "別の検索");
-    leave();
-    const actor = run("hc.actor");
     run("hc.actor = 501");
-    assert.equal(resume(), null, "a different operator never inherits a return query");
-    assert.equal(search.value, "");
-    Object.assign(run("hc"), {actor, patientView: "unified"});
+    assert.equal(resume(), undefined, "a different operator cannot inherit the return target");
+    assert.equal(go("patients", {openRoom: true}).keep, undefined);
+    Object.assign(run("hc"), {actor, patientView: "unified", patient: null});
     run("state").project = previous;
+    search.value = "";
     delete document.body.dataset.directory;
   } finally {delete sandbox.requestIdleCallback;}
   const lookups = [];
@@ -5013,7 +5073,7 @@ async function checkPatientDirectory() {
   search.value = "あ".repeat(101);
   await run("loadHcPatients()");
   assert.equal(visible().length, 4, "the combined list accepts 101 characters");
-  run('hc.patientView = "register"');
+  run('hc.mode = "visits"');
   const queries = [];
   sandbox.api = async (kind, {q}) => {
     assert.equal(kind, "hc/patients");
@@ -5043,7 +5103,7 @@ async function checkPatientDirectory() {
   assert.deepEqual(queries, ["", search.value], "the API counts Unicode characters, not UTF-16 units");
   assert.match(content(list), /患者IDの全桁/);
   assert.doesNotMatch(content(list), /MCS ID/);
-  run('hc.patientView = "unified"');
+  run('hc.mode = "patients"; hc.patientView = "unified"');
   search.value = "";
 }
 async function checkPatientBoard() {
@@ -5205,6 +5265,10 @@ async function checkSheetPost(patient) {
   };
   try {
     await run('showHcPatient(1, "timeline")');
+    assert.ok(button(byId("heading-actions"), "患者情報"));
+    assert.ok(button(byId("heading-actions"), "MCS投稿"));
+    assert.ok(button(byId("patient-chips"), "患者背景"));
+    assert.ok(button(byId("patient-chips"), "投稿を検索"));
     const opener = button(timeline, "詳細・返信");
     opener.focus();
     await opener.onclick();
@@ -5214,7 +5278,7 @@ async function checkSheetPost(patient) {
     assert.match(content(detail), /照合済みの投稿/);
     assert.match(content(detail), /未取得の返信があります/);
     assert.match(content(detail), /保存済みの添付はありません/);
-    assert.ok(button(detail, "MCSタブで開く"));
+    assert.ok(button(detail, "MCSの詳細で開く"));
     run("closeDetail()");
     for (change of ["patient", "room", "source"]) {
       await opener.onclick();
@@ -5659,7 +5723,7 @@ function checkSheetPrescriptions() {
   assert.deepEqual(entries.map(item => item.open), [true, true, false]);
   assert.match(content(entries[0]), /処方ID 4[\s\S]*確定待ち[\s\S]*合成薬[\s\S]*説明の補足/);
   assert.equal(view.querySelectorAll("button").length, 1);
-  assert.equal(view.querySelector(".prescriptions").textContent, "患者情報で処方歴を開く");
+  assert.equal(view.querySelector(".prescriptions").textContent, "処方歴を開く");
 }
 function checkRegisterNavigation() {
   const run = code => vm.runInContext(code, sandbox);
@@ -5902,8 +5966,8 @@ async function checkPrescriptionRecipient() {
     {patient_id: 12, name: "合成 同名", kana: "ゴウセイ"}, {patient_id: 3, name: "合成 範囲外"}];
   const requests = [];
   try {
-    Object.assign(model, {enabled: true, mode: "patients", patientView: "register", patient: 1, actor: 4,
-      patientIdentity: source, patients: [], scope: "mine", scopeResolved: {patients: [1, 2, 12], projects: []}});
+    Object.assign(model, {enabled: true, mode: "patients", patientView: "unified", patient: 1, actor: 4,
+      patientIdentity: source, patients: [], people: [], scope: "mine", scopeResolved: {patients: [1, 2, 12], projects: []}});
     assert.match(run("rxPatient(1)[1]"), /合成 元.*患者ID 1/);
     sandbox.api = async (kind, args) => {
       requests.push([kind, args.q, args.scope, args.actor]);
@@ -5932,6 +5996,7 @@ async function checkPrescriptionRecipient() {
     assert.match(content(box), /患者の情報が変わりました/);
     assert.equal(box.querySelector("form"), null);
     assert.equal(model.patients.length, 0, "recipient lookup does not change the sidebar");
+    assert.equal(model.people.length, 0, "recipient lookup does not replace the shared patient directory");
     run("hcScreen()");
     assert.equal(run("rxPatient(1)[1]"), "患者ID 1", "leaving the chart drops its identity");
   } finally {

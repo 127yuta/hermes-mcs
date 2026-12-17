@@ -11,7 +11,7 @@ function acquisitionLabel(state) {
   return (typeof hc === "undefined" ? null : hc.vocabulary)?.acquisition_states?.[state] || acquisitionFallback[state] || state;
 }
 const shell = {
-  // Move the same list, search box and view switcher between the directory and the sidebar.
+  // Move the same patient list and its controls between the directory and the sidebar.
   placePatients(host = null) {
     if (!host && !document.body.dataset.directory) return;
     if (host) document.body.dataset.directory = "true";
@@ -227,7 +227,8 @@ globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
 globalThis.addEventListener?.("online", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
-const patientTitle = patient => patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
+const patientTitle = patient => patient.is_group && !patient.group_name && patient.patient_name
+  ? patient.patient_name : patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
 // The first ID opens the channel. Every action still names the exact source of the post.
 function channelIds(patient) {
   const ids = patient?.project_ids;
@@ -455,8 +456,8 @@ function patientUnavailable(title, message, project = null) {
 }
 function patientRoomUnavailable() {
   patientUnavailable("MCSの部屋を確認できません", "患者の紐付けや閲覧範囲が変わった可能性があります。");
-  const back = el("button", "統合一覧で選び直す", "text-button", {type: "button",
-    onclick: () => setScreen("patients", {view: "unified", directory: true})});
+  const back = el("button", "患者一覧で選び直す", "text-button", {type: "button",
+    onclick: () => setScreen("patients", {directory: true})});
   $("timeline-status").append(el("div", null, null, back));
 }
 // The primary read can fail or be superseded before this page is needed. Capture rejection now
@@ -479,21 +480,26 @@ function submitPatientSearch() {
   }
   return (state.onSearch || loadPatients)();
 }
-async function loadPatients(more = false, {project = null, selection = "single", linked = null, live = false} = {}) {
+function patientFilters() {
+  const standard = document.body.dataset.listKind === "unified" ? "name" : "activity";
+  const sort = $("patient-sort").value || standard, filter = $("patient-filter").value, station = $("patient-station").value.trim();
+  const count = [filter, station, sort !== standard].filter(Boolean).length;
+  $("filter-state").textContent = count ? String(count) : "";
+  $("reset-filters").disabled = !count;
+  return {sort, filter, station};
+}
+async function loadPatients(more = false, {project = null, selection = "single", live = false} = {}) {
   const fromSheet = document.body.classList.contains("list-open");
   const list = $("patients"), next = $("more-patients"), notice = $("directory-count");
   if (!more) {
     livePatientSearch.cancel();
-    state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
+    state.patientPage = {q: $("patient-search").value.trim(), ...patientFilters(), cursor: null};
     if (partialPatientId(state.patientPage.q)) state.patientPage.partial_id = 1;
     next.hidden = true;
   } else if (!state.patientPage.cursor || next.disabled) return;
   stopPatientListRead();
   const controller = globalThis.AbortController ? new AbortController() : null;
   const read = patientListRead = {controller, live, submitted: false};
-  const nFilters = [state.patientPage.filter, state.patientPage.station, state.patientPage.sort !== "activity"].filter(Boolean).length;
-  $("filter-state").textContent = nFilters ? String(nFilters) : "";
-  $("reset-filters").disabled = !nFilters;
   const request = ++state.patientRequest;
   const current = () => request === state.patientRequest && !controller?.signal.aborted && !closingSession;
   if (!state.project) loadSideStatus();
@@ -514,8 +520,6 @@ async function loadPatients(more = false, {project = null, selection = "single",
   next.disabled = more;
   const top = list.scrollTop;
   const follow = () => Math.abs(list.scrollTop - top) < 2 && !readerMoved(next);
-  // Start both reads on an explicit patient shortcut only. Never reuse the page on another selection.
-  const opening = linked && !state.project && pendingPage(readPatientRoom(linked));
   let rows, focused;
   try {
     const page = await api("patients", scopeParams(params), {signal: controller?.signal});
@@ -546,7 +550,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
     state.patients = [];
     state.patientListError = {error, retry: () => {
       $("patient-search").focus();
-      return loadPatients(false, {project, selection, linked, live});
+      return loadPatients(false, {project, selection, live});
     }};
   } finally {
     if (current()) {
@@ -561,22 +565,8 @@ async function loadPatients(more = false, {project = null, selection = "single",
     return patientList(rows, follow());
   }
   if (!state.project && project != null) {
-    try {
-      // Older servers and filtered lists use the separate exact lookup.
-      const patient = focused === undefined ? await rememberedPatient(project, () => current() && !state.project) : focused;
-      if (!current() || state.project) return;
-      const initial = opening ? await opening : null;
-      if (!current() || state.project || closingSession) return;
-      if (initial?.error) throw initial.error;
-      if (linked && (!initial?.page || !sameChannel(patient, linked) || !visibleChannel(patient) || !scopeAllowsPatient(linked.patient))) {
-        patientRoomUnavailable();
-      } else if (patient) return selectPatient(patient, {fresh: true, firstPage: initial?.page});
-      else patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
-    } catch (error) {
-      if (!current() || state.project) return;
-      patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
-      fail(error);
-    }
+    await openRoomTarget(project, {current, focused});
+    if (!current() || state.project) return;
   } else if (!state.project && (selection !== "none" || read.submitted)) {
     // Only the unfiltered, standalone reader starts on the first patient.
     // A page containing one result may still have more matches.
@@ -655,7 +645,27 @@ async function patientApi(kind, values, signal = patientReads?.controller.signal
     --reads.pending;
   }
 }
-function selectPatient(patient, {fresh = false, button = null, firstPage = null} = {}) {
+// A room lookup is independent of the shared directory's filter and selection.
+// A patient link must also validate both the room and the first page before showing either.
+async function openRoomTarget(project, {current, focused, linked, info} = {}) {
+  const opening = linked && pendingPage(readPatientRoom(linked));
+  try {
+    const patient = focused === undefined ? await rememberedPatient(project, current) : focused;
+    if (!current()) return;
+    const initial = opening ? await opening : null;
+    if (!current() || closingSession) return;
+    if (initial?.error) throw initial.error;
+    if (linked && (!initial?.page || !sameChannel(patient, linked) || !visibleChannel(patient) || !scopeAllowsPatient(linked.patient)) ||
+        info && !sameChannel(patient, info)) return patientRoomUnavailable();
+    if (!patient) return patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
+    return selectPatient(patient, {fresh: true, firstPage: initial?.page, linked, info});
+  } catch (error) {
+    if (!current() || state.project) return;
+    patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
+    fail(error);
+  }
+}
+function selectPatient(patient, {fresh = false, button = null, firstPage = null, linked = null, info = null} = {}) {
   startPatientReads();
   shell.openList(false);
   $("view-bar").hidden = false;
@@ -664,6 +674,15 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null}
     patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`, patient.last_complete_fetch != null && `最終取得 ${postTime(patient.last_complete_fetch)}`];
   state.countBox = el("span", null, "count-chips");
   const actions = [];
+  const shared = document.body.dataset.listKind === "unified";
+  if (shared) {
+    hc.patient = linked?.patient ?? null;
+    hc.infoProject = info?.project_id ?? null;
+    markPatient(hc.patient);
+    if (linked || info) actions.push(el("button", "患者情報へ戻る", "button", {type: "button",
+      onclick: () => linked ? openPatient(linked.patient) : openRoomInfo(info)}));
+    if (linked?.kind === "facility_group") actions.push(chip("施設で共有する部屋", "warn"));
+  }
   if (opsAvailable()) {
     const requestsButton = el("button", "依頼一覧", "chip chip-link");
     requestsButton.type = "button";
@@ -674,13 +693,18 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null}
   writeScreenHash({project: patient.project_id});
   state.panelPage = 0; closeDetail();
   if (button) selectPatientRow(button);
-  else patientList();
+  else if (!shared) patientList();
   const timeline = loadMain(firstPage);
   const context = loadPatientContext(patient.project_id, {side: wideRail?.matches !== false,
     firstPosts: !firstPage && patient.message_count >= 1000 ? timeline : null});
   loadSideStatus(context);
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
-  state.onSelect?.(patient.project_id);
+  if (!linked) state.onSelect?.(patient.project_id);
+  if (linked?.target === "context") togglePatientContext();
+  if (linked?.target === "search") {
+    setSearchOpen(true);
+    $("message-search").focus();
+  }
 }
 function fetchStateLabel(state) {
   const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
@@ -776,6 +800,7 @@ function restoreReadingAnchor(anchor) {
 // The counts and background can arrive independently. Preserve the reader's
 // position even when the page and the timeline exchange scrolling duties.
 function keepReadingPosition(change) {
+  if ($("patient-context").contains(document.activeElement)) return change();
   const timeline = $("timeline");
   const last = !timeline.hidden && timeline.lastElementChild;
   if (!last?.getBoundingClientRect) return change();
@@ -1423,7 +1448,9 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
       status.textContent = empty ? "保存済みの投稿はありません。" : "";
       tools.hidden = empty || (!cursor && !more && data.items.length < 2);
       older.hidden = !cursor;
-      if (!more) showLatestPost();
+      if (!more) {
+        if (!$("patient-context").contains(document.activeElement)) showLatestPost();
+      }
       else if (restore) restore();
       else if (lastAdded) focusPostStart(lastAdded);
       else (older.hidden ? $("jump-latest") : older).focus();
@@ -1480,9 +1507,9 @@ function detailTools(row, access, info, selected) {
   meds.onclick = () => showMeds(medsBody, row.message_id, access.request, 0, access);
   actions.append(files, meds);
   if (access.room) {
-    const jump = el("button", "MCSタブで開く", "text-button");
+    const jump = el("button", "MCSの詳細で開く", "text-button");
     jump.type = "button";
-    jump.onclick = () => access.current() && openLinkedMessage(row.project_id, row.message_id);
+    jump.onclick = () => access.current() && openLinkedMessage(row.project_id, row.message_id, {patient: hc.patient, room: access.room});
     actions.append(jump);
   }
   tools.append(actions, medsBody);

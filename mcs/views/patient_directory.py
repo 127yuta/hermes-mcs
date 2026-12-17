@@ -1,5 +1,6 @@
 """MCSの部屋と在宅台帳の患者を、人ごとに1行へ射影する。"""
 import homecare_links
+import homecare_visits
 import local_chat_view
 from patient_name_search import matches_patient, patient_name_key
 import patient_channels
@@ -101,6 +102,13 @@ def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False,
                 row["activity"] = {"latest_at": info["latest_at"], "message_count": info["message_count"]}
                 if sort == "waiting" or "waiting" in filters:
                     row["activity"]["waiting"] = info["_waiting"] if info["_waiting_known"] else None
+    # The schedule belongs to the care-board record, never to a room. Several
+    # residents can share one room and a held link can be reassigned later.
+    if any(row["ledger"] for row in rows):
+        visits = homecare_visits.next_planned(hc, homecare_visits.site_today())
+        for row in rows:
+            if row["patient_id"] in visits:
+                row["next_visit"] = {"visit_date": visits[row["patient_id"]]["visit_date"]}
     return {"snapshot": view.meta, "items": rows,
             "counts": {"total": len(rows), "both": sum(row["ledger"] and row["mcs"] for row in rows),
                        "ledger_only": sum(row["ledger"] and not row["mcs"] for row in rows),

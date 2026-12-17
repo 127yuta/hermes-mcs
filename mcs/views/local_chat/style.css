@@ -342,9 +342,7 @@ body[data-directory] .workspace { grid-column: 1 / -1; }
 .side-head { min-height: 32px; justify-content: space-between; padding: 0 4px; }
 #patient-count:not(:empty) { padding: 2px 7px; border-radius: 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); background: #dfe9ec; }
 .sheet-close, .patients-toggle { display: none; }
-.hc-patient-view { display: flex; align-items: stretch; gap: 2px; padding: 3px; border-radius: 8px; background: #e4edef; }
-.hc-patient-view button { flex: 1; padding: 5px 2px; min-height: 34px; border-radius: 6px; font-size: var(--fs-sm); font-weight: 550; color: var(--ink-2); }
-.hc-patient-view button.selected { background: var(--bg); color: var(--accent-ink); box-shadow: 0 1px 3px #102f3c26; font-weight: 700; }
+
 #patient-form { display: flex; align-items: center; gap: 8px; margin: 0; position: relative; }
 .patient-search-box { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; }
 #partial-id-option { display: flex; align-items: center; gap: 5px; min-height: 44px; cursor: pointer; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 550; }
@@ -353,7 +351,7 @@ body[data-directory] .workspace { grid-column: 1 / -1; }
 #patient-search { width: 100%; min-height: 44px; padding: 8px 46px 8px 12px; font-size: var(--fs-sm); }
 .search-submit { position: absolute; right: 1px; display: grid; place-items: center; height: 42px; width: 44px; border-radius: var(--radius-sm); color: var(--accent); }
 .search-submit:hover { background: var(--bg-hover); }
-body:not([data-list-kind="mcs"]) .patient-filters { display: none; }
+body:not([data-list-kind="mcs"], [data-list-kind="unified"]) .patient-filters { display: none; }
 .patient-filters { font-size: var(--fs-sm); }
 .patient-filters summary { display: flex; align-items: center; gap: 8px; min-height: var(--control); padding: 0 5px; color: var(--ink-2); font-weight: 550; border-radius: var(--radius-sm); }
 .patient-filters summary:hover { background: var(--bg-hover); }
@@ -469,7 +467,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 60; width: min(25rem, 100%); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); visibility: hidden; }
   body.list-open .sidebar { visibility: visible; box-shadow: 0 0 0 100vw #0d253763; }
   .sheet-close { display: inline-flex; }
-  .hc-patient-view button { min-height: 44px; }
   .scope-choice { min-width: 8rem; }
   #patient-search, input, textarea, select, .hc-scope select, .hc-actor select { font-size: 1rem; }
   .page-head { gap: 4px 9px; }

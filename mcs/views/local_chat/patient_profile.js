@@ -232,7 +232,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     if (!current()) return;
     // Condition IDs and versions may have changed. Never reopen the pre-save
     // form if the directory or sheet cannot be read after a successful write.
-    hcMain(el("p", "保存しました。患者シートを読み込んでいます。", "state-note", {role: "status"}));
+    hcMain(el("p", "保存しました。患者情報を読み込んでいます。", "state-note", {role: "status"}));
     hc.patient = scopeAllowsPatient(saved.patient_id) ? saved.patient_id : null;
     writeScreenHash();
     try {

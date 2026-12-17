@@ -97,7 +97,7 @@ function residentsPanel(facility, patients, reload) {
   body.append(summary, list);
   const rows = facility.residencies.map(stay => {
     const name = el("button", names(stay), "text-button resident-name", {type: "button",
-      "aria-label": `${names(stay)}（患者ID ${stay.patient_id}）の患者シートを開く`, onclick: () => openPatient(stay.patient_id)});
+      "aria-label": `${names(stay)}（患者ID ${stay.patient_id}）の患者情報を開く`, onclick: () => openPatient(stay.patient_id)});
     const head = el("div", null, "resident-heading", name, el("span", `患者ID ${stay.patient_id}`, "hc-quiet"));
     const future = stay.started_on > today;
     if (future) head.append(chip("入居予定"));

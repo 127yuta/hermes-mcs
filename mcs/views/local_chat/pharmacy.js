@@ -100,6 +100,6 @@ hc.modules.pharmacy = {
     } else {
       nodes.push(el("p", "取消しを除く処方の登録はありません。", "hc-quiet"));
     }
-    return card(part.label, nodes, {wide: true, actions: [go("prescriptions", "患者情報で処方歴を開く")]});
+    return card(part.label, nodes, {wide: true, actions: [go("prescriptions", "処方歴を開く")]});
   },
 };

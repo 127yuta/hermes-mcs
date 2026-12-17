@@ -432,7 +432,7 @@ function monthValue(date = new Date()) {
 // A patient name in the cross-patient tables opens that patient's register at the cooperation section, through the
 // same screen change as other patient links so the address and 更新 keep the register.
 function openCoopPatient(patientId) {
-  return setScreen("patients", {view: "register", patient: patientId, tab: "edit", section: "cooperation"});
+  return setScreen("patients", {patient: patientId, tab: "edit", section: "cooperation"});
 }
 // The lists cover the whole office (settlement totals must stay whole). A row outside the chosen patient range says so
 // and offers switching the range to 全体 before opening; access checks are unchanged.
@@ -508,10 +508,10 @@ async function showCooperationScreen(options = {}) {
   };
   if (!unlinked.items.length) unlinkedRows.body.append(emptyRow("患者未確定のMCS投稿はありません。", 4));
   const linkReview = el("button", "MCSとの対応付けを確認", "text-button"); linkReview.type = "button";
-  linkReview.onclick = () => setScreen("patients", {view: "register", section: "links"});
+  linkReview.onclick = () => setScreen("patients", {section: "links"});
   const unlinkedMore = historyPages(unlinkedRows.body, unlinked, unlinkedRow,
     offset => api("hc/pharmacy/cooperation/events/unlinked", {offset}), "以前の患者未確定の投稿を表示", current);
-  const unlinkedCard = card("患者未確定のMCS投稿", [el("p", "自動登録された患者は「患者情報」の「MCS の患者」で対応付けを確認してください。次の定期処理で案件に反映します。カルテや返信先の患者が異なる投稿と、施設の共用部屋の投稿は対象外です。", "hc-note"), unlinkedRows.table, unlinkedMore, linkReview], {wide: true});
+  const unlinkedCard = card("患者未確定のMCS投稿", [el("p", "自動登録された患者は「登録内容」の「MCS の患者」で対応付けを確認してください。次の定期処理で案件に反映します。カルテや返信先の患者が異なる投稿と、施設の共用部屋の投稿は対象外です。", "hc-note"), unlinkedRows.table, unlinkedMore, linkReview], {wide: true});
   const month = el("input"); month.type = "month"; month.value = options.month || monthValue(); month.setAttribute("aria-label", "対象月");
   const settlementBox = el("div");
   let settlementTurn = 0;

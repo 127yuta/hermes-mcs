@@ -375,10 +375,13 @@ class PatientChannelsTest(unittest.TestCase):
         db.execute("INSERT INTO visits(patient_id,kind,visit_date,created_at,updated_at) "
                    "VALUES(?,'pharmacy.home_visit',?,1,1)", (pid, day))
         for allowed in (None, {22}):
-            people = patient_directory.people(self.view, allowed, db)["items"]
+            with patch("homecare_visits.site_today", return_value=day):
+                people = patient_directory.people(self.view, allowed, db)["items"]
             unlinked, = [r for r in people if r["project_id"] == 22]
             self.assertIsNone(unlinked["patient_id"])
+            self.assertNotIn("next_visit", unlinked)
             ledger_row, = [r for r in people if r["patient_id"] == pid]
+            self.assertEqual(ledger_row["next_visit"], {"visit_date": day})
             self.assertEqual(ledger_row["mcs_state"], "in_scope" if allowed is None else "on_hold")
             tiles = patient_board.board(self.view, allowed, homecare_db=db, now=DAY + 3600)["items"]
             visits = {r["project_id"] for r in tiles if "次回訪問" in r["status"]}

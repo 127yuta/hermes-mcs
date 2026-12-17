@@ -990,7 +990,7 @@ async function openNotificationTarget(item) {
         onOpened: id => { opened = id === item.entity_id; }});
     } else if (item.patient_id) {
       await openPatient(item.patient_id);
-      opened = hc.mode === "patients" && hc.patientView === "register" && hc.patientIdentity?.patient_id === item.patient_id;
+      opened = hc.mode === "patients" && hc.patientView === "unified" && hc.patientIdentity?.patient_id === item.patient_id;
     }
   } catch {
     if (actor === hc.actor) showNotice("通知の詳細を開けませんでした。");

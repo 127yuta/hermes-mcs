@@ -293,13 +293,15 @@ $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
 $("refresh").onclick = () => leaveEditors(document.body, () => location.reload(), {reloading: true});
 function applyPatientFilters() {
-  if (document.body.dataset.listKind !== "mcs") return;
-  loadPatients();
+  const kind = document.body.dataset.listKind;
+  if (kind === "unified") loadHcPatients({searchMode: "input"});
+  else if (kind === "mcs") loadPatients(false, {selection: "none"});
+  else return;
   writeScreenHash();
 }
 for (const id of ["patient-sort", "patient-filter", "patient-station"]) $(id).onchange = applyPatientFilters;
 $("reset-filters").onclick = () => {
-  $("patient-sort").value = "activity";
+  $("patient-sort").value = document.body.dataset.listKind === "unified" ? "name" : "activity";
   $("patient-filter").value = ""; $("patient-station").value = "";
   applyPatientFilters();
   $("patient-sort").focus();
