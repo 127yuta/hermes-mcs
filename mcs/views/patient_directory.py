@@ -1,10 +1,12 @@
 """MCSの部屋と在宅台帳の患者を、人ごとに1行へ射影する。"""
 import homecare_links
+import local_chat_view
 from patient_name_search import matches_patient, patient_name_key
 import patient_channels
 
 
-def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False):
+def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False,
+           sort="name", filters=(), station=""):
     """Unified patient rows without joining the two databases.
 
     ``hc`` is a read-only home-care ledger connection. Rows carry no contact or clinical details;
@@ -12,6 +14,10 @@ def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False):
     """
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
+    filters = set(filters)
+    local_chat_view.validate_patient_filters(sort, filters, station)
+    if "mine" in filters and patient_ids is None:
+        raise ValueError("bad_scope")
     rooms = patient_channels.rooms(view.db, allowed)
     rooms_by_id = {row["project_id"]: row for row in rooms}
     links, paused, pairs = homecare_links.snapshot_pairs(hc, rooms, allowed=allowed)
@@ -61,11 +67,40 @@ def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False):
                      "name": name or f"MCS ID {room['project_id']}", "kana": "", "status": None,
                      "ledger": False, "mcs": True, "mcs_state": "in_scope",
                      **channel(project_id)})
+    if "unlinked" in filters:
+        rows = [row for row in rows if not row["ledger"]]
+    # A linked person can have a different name in either room. Never index a link
+    # whose name or ID is outside this request's authorized rooms.
+    for row in rows:
+        if row["mcs"]:
+            names = (rooms_by_id[pid]["patient_name"] for pid in row.get("project_ids", [row["project_id"]]))
+            aliases = list(dict.fromkeys(name for name in names if name and name != row["name"]))
+            if aliases:
+                row["mcs_names"] = aliases
     terms = [patient_name_key(term) for term in query.split()]
     if terms:
-        rows = [row for row in rows if matches_patient(row, terms, project_id=row["project_id"],
-                                                      project_ids=row.get("project_ids", ()), partial_id=partial_id)]
+        rows = [row for row in rows if matches_patient(
+            row, terms, project_id=row["project_id"], project_ids=row.get("project_ids", ()),
+            aliases=row.get("mcs_names", ()), partial_id=partial_id)]
     rows.sort(key=lambda row: (row["name"], row["patient_id"] or 0, row["project_id"] or 0))
+    needs_room = bool(station or filters - {"unlinked", "mine"})
+    if rows and (sort != "name" or needs_room):
+        activity = local_chat_view.directory_activity(view, allowed, rooms, pairs,
+                                                       sort=sort, filters=filters, station=station)
+        ranks = {}
+        for info in activity:
+            ranks[info["project_id"]] = (len(ranks), info)
+        if needs_room:
+            rows = [row for row in rows if row["project_id"] in ranks]
+        if sort != "name":
+            # People without an MCS room stay reachable after the ordered channels.
+            rows.sort(key=lambda row: ranks[row["project_id"]][0] if row["project_id"] in ranks else len(ranks))
+        for row in rows:
+            if row["project_id"] in ranks:
+                info = ranks[row["project_id"]][1]
+                row["activity"] = {"latest_at": info["latest_at"], "message_count": info["message_count"]}
+                if sort == "waiting" or "waiting" in filters:
+                    row["activity"]["waiting"] = info["_waiting"] if info["_waiting_known"] else None
     return {"snapshot": view.meta, "items": rows,
             "counts": {"total": len(rows), "both": sum(row["ledger"] and row["mcs"] for row in rows),
                        "ledger_only": sum(row["ledger"] and not row["mcs"] for row in rows),

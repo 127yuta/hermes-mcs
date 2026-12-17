@@ -18,9 +18,9 @@ def matches_identity(terms, names, ids, *, partial_id=False):
                or (partial_id and any(term in number for number in numbers)) for term in terms)
 
 
-def matches_patient(row, terms, *, project_id=None, project_ids=(), partial_id=False):
+def matches_patient(row, terms, *, project_id=None, project_ids=(), aliases=(), partial_id=False):
     """Search a care-board entry. Pickers and direct lookups keep exact ID matching."""
     if not terms:
         return True
     name = row["name"] + " " + (row["kana"] or "")
-    return matches_identity(terms, (name,), (row["patient_id"], project_id, *project_ids), partial_id=partial_id)
+    return matches_identity(terms, (name, *aliases), (row["patient_id"], project_id, *project_ids), partial_id=partial_id)

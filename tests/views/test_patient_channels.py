@@ -124,6 +124,47 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual([p["project_ids"] for p in page["items"]], [[11, 22]])
         self.assertEqual(live.call_args.args[1], [11, 22])
 
+    def test_single_directory_orders_paired_rooms_without_opening_posts(self):
+        with patch.object(chat, "directory_activity", side_effect=AssertionError):
+            regular = patient_directory.people(self.view, None, self.hc)
+        self.assertEqual(regular["counts"]["total"], 3)
+        with patch.object(chat, "_patient", side_effect=AssertionError):
+            rows = patient_directory.people(self.view, None, self.hc, sort="activity")["items"]
+        self.assertEqual([row["project_id"] for row in rows], [33, 11, 44])
+        self.assertEqual(rows[1]["activity"], {"latest_at": DAY + 27, "message_count": 55})
+        self.assertEqual(rows[1]["project_ids"], [11, 22])
+        for filters in (("summary_missing",), ("summary_stale",), ("waiting",)):
+            actual = patient_directory.people(self.view, {11, 22, 44}, self.hc, filters=filters, sort="waiting")
+            expected = chat.patients(self.view, {11, 22, 44}, filters=filters, sort="waiting", homecare_db=self.hc)
+            self.assertEqual([r["project_id"] for r in actual["items"]], [r["project_id"] for r in expected["items"]])
+        self.assertEqual(patient_directory.people(self.view, None, self.hc, station="合成 未登録")["items"], [])
+        unlinked = patient_directory.people(self.view, None, self.hc, filters=["unlinked"])["items"]
+        self.assertEqual([item["project_id"] for item in unlinked], [44])
+
+    def test_single_directory_uses_only_authorized_room_aliases_and_assigned_people(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "care.db"
+        registry = homecare_catalog.registry(["pharmacy"])
+        db = self.enterContext(closing(homecare_store.connect(path, registry.modules)))
+        homecare_mcs_import.sync(db, patient_channels.rooms(self.view.db, None), registry=registry, generation="fixture")
+        pid = patient_directory.people(self.view, None, db, query="22")["items"][0]["patient_id"]
+        with db:
+            db.execute("UPDATE patients SET name='合成 変更後',kana='' WHERE patient_id=?", (pid,))
+        query = urlencode({"q": "変更 アオ ２", "partial_id": "1", "sort": "activity", "filter": "mine"})
+        def read(allowed):
+            return server.response(self.snapshot, allowed, "people", query,
+                                   homecare_path=path, patient_ids={pid})["items"]
+
+        row, = read({11, 22})
+        self.assertEqual((row["patient_id"], row["mcs_names"]), (pid, ["合成 あお"]))
+        self.assertEqual(read({33}), [])
+        self.assertEqual(read(set()), [])
+        self.assertEqual(server.response(self.snapshot, {11, 22}, "people", "filter=mine", homecare_path=path,
+                                         patient_ids=set())["items"], [])
+        for args in ("filter=mine", "filter=unknown", "sort=unknown", "station=" + "x" * 121):
+            with self.assertRaises(ValueError):
+                server.response(self.snapshot, None, "people", args, homecare_path=path)
+
     def test_partial_search_cursor_cannot_resume_as_a_full_id(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = root / "ledger.db"

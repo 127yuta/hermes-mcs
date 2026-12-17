@@ -199,7 +199,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     page = int(hc.one_param(params, "page", "0"))
     role = hc.one_param(params, "role", "")
     since = hc.one_param(params, "since")
-    sort = hc.one_param(params, "sort", "activity")
+    default_sort = "name" if route == "people" else "activity"
+    sort = hc.one_param(params, "sort", default_sort)
     kinds = hc.one_param(params, "kinds")
     badge = hc.one_param(params, "badge")
     if badge is not None and (route != "followups" or badge not in ("counts", "page") or cursor
@@ -233,8 +234,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     filters = [part for part in filter_value.split(",") if part]
     if item is not None and route != "item":
         raise ValueError("bad_arguments")
-    if route != "patients" and sort != "activity" or kinds is not None and route != "followups" \
-            or (filter_value or station) and route != "patients":
+    if route not in ("patients", "people") and (sort != default_sort or filter_value or station) \
+            or kinds is not None and route != "followups":
         raise ValueError("bad_arguments")
     if route in ("sections", "drugs"):
         if project is not None or message is not None or cursor:
@@ -280,7 +281,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                     raise ValueError("bad_request")
                 import patient_directory
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
-                                                partial_id=partial_id == "1")
+                                                partial_id=partial_id == "1", sort=sort, filters=filters,
+                                                station=station)
         if route == "followups":
             import followup_items
             if badge == "counts":
@@ -856,7 +858,10 @@ class ChatHandler(BaseHTTPRequestHandler):
                     mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
                 mine = set(resolved["projects"])
                 projects = mine if projects is None else projects & mine
-            if "unlinked" in filter_values:
+                if route == "people":
+                    assigned = set(resolved["patients"])
+                    patients = assigned if patients is None else patients & assigned
+            if "unlinked" in filter_values and route != "people":
                 import homecare_links
                 rooms = hc.mcs_patients(self.server.snapshot, allowed)
                 candidates = {row["project_id"] for row in rooms}
