@@ -5,7 +5,7 @@
   "upgrade": "追加の設定は不要です。更新前に候補を開いていた場合は、画面を読み直してから対応付けてください。",
   "details": [
     "他の職員が一度対応付けてから解除した場合も、古い確認画面からは再登録できません。履歴は残ります。",
-    "患者シート、患者情報、表示範囲の絞り込みや職種別の参加状況にも、表示時に確認できた対応付けを使います。利用できなくなった部屋は候補から外します。"
+    "患者情報と登録内容、表示範囲の絞り込み、職種別の参加状況にも、表示時に確認できた対応付けを使います。利用できなくなった部屋は候補から外します。"
   ],
   "refs": ["mcs/homecare/core/homecare_links.py","mcs/homecare/core/homecare_api.py","mcs/core/patient_channels.py","mcs/views/local_chat/homecare.js","mcs/ops/local_chat/local_chat_homecare.py","mcs/homecare/core/homecare_participation.py","tests/homecare/test_mcs_patient_import.py","tests/views/local_chat_dom_checks.js"]
 }
