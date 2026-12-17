@@ -162,7 +162,8 @@ function snapshotNote() {
 globalThis.setInterval?.(snapshotNote, 60000);
 // The generation probe is the only periodic snapshot read: it carries no patient data and, when the generation is unchanged,
 // the server answers 304 without reading any patient's rows. A changed generation refreshes only the open snapshot-backed place.
-// The notification poll (notifications.js) is the other periodic read: every 15 s while the reader is active, less often when idle.
+// The notification poll (notifications.js) is the other periodic read, only while a signed-in staff member's notifications
+// are on: every 15 s while the reader is active, less often when idle or in the background.
 let pendingSnapshotGeneration = null, generationCheckBusy = false;
 async function generationProbe() {
   const headers = {};
