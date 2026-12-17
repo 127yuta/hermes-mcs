@@ -216,7 +216,15 @@ function clearSearchError(input = $("message-search")) {
     input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");
   }
 }
-for (const input of [$("message-search"), $("patient-search")]) input.oninput = () => clearSearchError(input);
+$("message-search").oninput = () => clearSearchError();
+// A Japanese IME can commit with compositionend and no further input event.
+function previewPatientSearch(event) {
+  const input = $("patient-search");
+  clearSearchError(input);
+  if (!event?.isComposing) return $("patients").querySelector(".directory-feedback")?.directory?.preview(input.value.trim());
+}
+$("patient-search").oninput = previewPatientSearch;
+$("patient-search").addEventListener("compositionend", previewPatientSearch);
 $("message-form").onsubmit = event => {
   event.preventDefault();
   state.query = $("message-search").value.trim();

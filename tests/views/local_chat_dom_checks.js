@@ -4246,7 +4246,7 @@ async function checkPatientDirectory() {
   const list = byId("patients"), filters = byId("directory-filter"), search = byId("patient-search");
   let late;
   const rows = [
-    {patient_id: 1, project_id: 101, name: "合成 同名", kana: "ゴウセイ"},
+    {patient_id: 1, project_id: 101, project_ids: [101, 202], name: "合成 同名", kana: "ゴウセイ"},
     {patient_id: 2, project_id: null, name: "合成 同名"},
     {patient_id: 3, project_id: 999, name: "合成 範囲外", mcs_state: "out_of_scope"},
     {patient_id: null, project_id: 104, name: "合成 MCSのみ"},
@@ -4275,9 +4275,31 @@ async function checkPatientDirectory() {
   assert.equal(shortcuts.length, 1, "only an in-scope linked room has a second destination");
   assert.match(shortcuts[0].getAttribute("aria-label"), /合成 同名（患者ID 1）.*MCS ID 101/);
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
+  const preview = (q, isComposing = false) => {search.value = q; return search.oninput({isComposing});};
+  const ids = () => visible().map(b => b.dataset.patient);
+  preview("ごうせい", true);
+  assert.equal(visible().length, 4, "IME composition leaves the list in place");
+  search.listeners.compositionend({type: "compositionend"});
+  assert.deepEqual(ids(), ["1"]);
+  preview("ｺﾞｳｾｲ ２０２");
+  assert.deepEqual(ids(), ["1"], "search the second visible room as a complete id");
+  preview("20");
+  assert.deepEqual(ids(), [], "an id fragment is not a patient match");
+  preview("999");
+  assert.deepEqual(ids(), [], "a hidden link is not a search key");
+  preview("104");
+  assert.deepEqual(ids(), [""], "a room without a local patient can still be found");
+  preview("同名");
+  assert.deepEqual(ids(), ["1", "2"]);
+  assert.match(content(byId("directory-count")), /一覧内.*2人/);
+  assert.equal(tabs.find(b => b.dataset.link === "both").firstElementChild.textContent, "1");
   tabs.find(b => b.dataset.link === "ledger").onclick();
   assert.equal(select.value, "ledger");
   assert.deepEqual(visible().map(b => b.dataset.patient), ["2"]);
+  preview("ごうせい");
+  assert.deepEqual(ids(), [], "editing a query must not discard the selected linkage filter");
+  await button(list, "検索を解除").onclick();
+  assert.deepEqual(ids(), ["2"]);
   select.value = "outside"; select.onchange();
   assert.deepEqual(visible().map(b => b.dataset.patient), ["3"]);
   assert.equal(tabs.find(b => b.dataset.link === "outside").getAttribute("aria-pressed"), "true");
@@ -4291,6 +4313,10 @@ async function checkPatientDirectory() {
     assert.equal(byId("patient-count").textContent, "153");
     assert.ok(visible().length > 0 && visible().length < 153, "paint the first rows before idle work");
     const filter = key => filters.querySelectorAll("button").find(b => b.dataset.link === key).onclick();
+    preview("７００");
+    while (idle.length) idle.shift()();
+    assert.deepEqual(ids(), ["153"], "find unmounted patients immediately and discard previous idle work");
+    preview("");
     filter("both");
     while (idle.length) idle.shift()();
     assert.deepEqual(visible().map(b => b.dataset.patient), ["153"], "filter includes rows not mounted yet");
@@ -4303,6 +4329,46 @@ async function checkPatientDirectory() {
     while (idle.length) idle.shift()();
     assert.equal(visible().length, initial, "an older render cannot append after a new search");
   } finally {delete sandbox.requestIdleCallback;}
+  const lookups = [];
+  const directoryApi = sandbox.api;
+  sandbox.api = async (kind, {q}) => {
+    lookups.push([kind, q]);
+    if (!q) return new Promise(resolve => {late = resolve;});
+    return {items: rows.slice(0, 1)};
+  };
+  search.value = "101"; await run("loadHcPatients()");
+  assert.deepEqual(ids(), ["1"]);
+  const broader = preview("同名");
+  preview("104"); late({items: rows}); await broader;
+  assert.deepEqual(ids(), [""], "the latest input wins even while the complete list is coming back");
+  preview("ごうせい"); preview("2"); preview("");
+  assert.deepEqual(ids(), ["1", "2", "3", ""]);
+  assert.deepEqual(lookups, [["people", "101"], ["people", ""]], "no requests for edits within a loaded list");
+  const submit = () => run('loadHcPatients({searchMode: "submit"})');
+  sandbox.api = async () => new Promise(resolve => {late = resolve;});
+  const choose = key => filters.querySelectorAll("button").find(b => b.dataset.link === key).onclick();
+  choose("ledger");
+  preview("同名");
+  const verified = submit();
+  assert.equal(list.getAttribute("aria-busy"), "true");
+  assert.deepEqual(ids(), ["2"], "a matching preview remains usable until verified");
+  preview("範囲外");
+  late({items: rows.slice(0, 2)}); await verified;
+  assert.deepEqual(ids(), [], "ignore an earlier confirmation after typing again");
+  choose("all");
+  assert.deepEqual(ids(), ["3"]);
+  choose("ledger");
+  const noMatch = submit();
+  late({items: rows.slice(2, 3)}); await noMatch;
+  assert.deepEqual(ids(), [], "server confirmation preserves a selected filter with no matches");
+  choose("all");
+  assert.deepEqual(ids(), ["3"]);
+  sandbox.api = async () => {throw new Error("合成の再検索失敗");};
+  await submit();
+  assert.equal(visible().length, 0);
+  assert.equal(filters.children.length, 0, "buttons for the previous list cannot restore rejected rows");
+  assert.match(content(list), /合成の再検索失敗/);
+  sandbox.api = directoryApi;
   search.value = "失敗"; await run("loadHcPatients()");
   assert.equal(visible().length, 0, "a failed search does not leave selectable stale patients");
   assert.match(content(list), /合成の取得失敗/);
@@ -4335,6 +4401,11 @@ async function checkPatientDirectory() {
   assert.equal(search.getAttribute("aria-invalid"), null);
   assert.equal(search.getAttribute("aria-describedby"), null);
   assert.equal(search.value, "");
+  preview("101");
+  assert.deepEqual(ids(), [], "the register never matches a room ID");
+  preview("１");
+  assert.deepEqual(ids(), ["1"]);
+  preview("");
   search.value = "葛".repeat(99) + "𠮷";
   await run("loadHcPatients()");
   assert.deepEqual(queries, ["", search.value], "the API counts Unicode characters, not UTF-16 units");
