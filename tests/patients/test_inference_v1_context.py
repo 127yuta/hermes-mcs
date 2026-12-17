@@ -274,7 +274,7 @@ def test_long_unbroken_paragraph_is_structured_and_can_be_selected_without_summa
     assert all(len(f['quote']) <= refresh.context_plan.SCAN_CHUNK for f in facts)
     assert all(f['reference_context']['span'] == [0,len(body)] for f in facts)
     reports = refresh.context_selection.summary_reports(facts)
-    assert reports and sum(len(json.dumps(r,ensure_ascii=False)) for r in reports) <= refresh.context_plan.MAX_PROMPT_CHARS-2000
+    assert reports and sum(len(json.dumps(r,ensure_ascii=False)) for r in reports) <= refresh.context_selection._summary_report_chars
     assert refresh.context_selection.summary_selection({'fact_ids':[reports[0]['id']]},reports)
 
 
