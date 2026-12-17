@@ -8,15 +8,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from homecare_content import MAX_SIZE, read_verified
 from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
 from homecare_store import audit, transaction
-from mcs_util import valid_hash
-from safe_io import read_regular_nofollow
 
 KINDS = {"directions": "行き方", "document": "書類", "other": "その他"}
 MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
 # Provisional ceilings until the owner decides (#649 preparation task): 10 MiB a file, 20 live files a patient.
-MAX_SIZE = 10 * 1024 * 1024
 MAX_PER_PATIENT = 20
 
 def root_for(db):
@@ -190,19 +188,6 @@ def add_tx(db, values, content, *, actor):
     audit(db, actor, "file.add", file_id, None,
           {"patient_id": patient_id, "kind": kind, "title": title, "format": fmt, "size": len(cleaned), "sha256": digest})
     return {"file_id": file_id, "format": fmt, "size": len(cleaned), "sha256": digest, "orientation": orientation}
-
-
-def read_verified(root, digest, size):
-    """Return only a regular file matching the recorded name, size and SHA-256."""
-    if not valid_hash(digest) or type(size) is not int or not 0 <= size <= MAX_SIZE:
-        raise ValueError("file_missing")
-    try:
-        content = read_regular_nofollow(root / digest, size, ValueError)
-    except (OSError, ValueError):
-        raise ValueError("file_missing") from None
-    if len(content) != size or hashlib.sha256(content).hexdigest() != digest:
-        raise ValueError("file_missing")
-    return content
 
 
 def _store(root, digest, data):
