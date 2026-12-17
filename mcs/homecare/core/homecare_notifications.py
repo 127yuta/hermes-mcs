@@ -122,8 +122,8 @@ def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=Non
         if linked_pid is not None:
             patient_id = linked_pid
     elif patient_id is not None and project_id is None:
-        project_id = next((row["project_id"] for row in homecare_links.current_rows(db)
-                           if row["patient_id"] == patient_id and row["kind"] == "patient_room"
+        project_id = next((row["project_id"] for row in homecare_links.current_rows(db, patient_id=patient_id)
+                           if row["kind"] == "patient_room"
                            and (allowed_projects is None or row["project_id"] in allowed_projects)), None)
     return patient_id, project_id
 

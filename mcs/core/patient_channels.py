@@ -30,6 +30,26 @@ def rooms(db, allowed, *, project=None):
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 
+def chart_index(rows):
+    """Index all candidate siblings, including duplicates that prevent a merge."""
+    result = defaultdict(list)
+    for row in rows:
+        if valid_id(row.get("karte_id")):
+            result[row["karte_id"]].append(row)
+    return result
+
+
+def related(scope, projects, *, index=None):
+    """Restrict a check to the selected IDs and their full in-scope charts, just like rooms(project=...)."""
+    selected = {pid: scope[pid] for pid in projects if pid in scope}
+    charts = {row["karte_id"] for row in selected.values() if valid_id(row.get("karte_id"))}
+    if charts:
+        peers = (row for key in charts for row in index.get(key, ())) if index is not None else (
+            row for row in scope.values() if row.get("karte_id") in charts)
+        selected.update((row["project_id"], row) for row in peers)
+    return selected.values()
+
+
 def inactive(row):
     """Explicitly archived or inaccessible rooms cannot be offered for a new staff decision."""
     return (bool(row.get("is_archived")) or row.get("fetch_state") == "forbidden"

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 
@@ -70,6 +71,23 @@ class ProfessionalTest(unittest.TestCase):
     def end(self, key, patient=None):
         return chat.answer(self.server, "POST", "patient-professional.end",
                            body={"patient": patient or self.patient, "id": key, "actor": self.actor})
+
+    def test_recent_activity_counts_each_post_once_even_with_missing_and_multiple_professions(self):
+        for mid, job in enumerate(("看護師", "看護師", "看護師, 介護支援専門員", "", None), 1):
+            self.post(mid, job=job)
+        self.post(6, job="除外", state="deleted")
+        self.post(7, project=22, job="別室")
+        now = int(time.time()) - 300
+        with self.source:
+            self.source.execute("UPDATE messages SET posted_at_ts=?", (now,))
+        self.post(8, job="期間外")
+        self.publish()
+        for scope, projects in (({11}, None), (None, [11])):
+            row, = chat.mcs_activity(self.server.snapshot, scope, projects, homecare_db=self.db)
+            self.assertEqual(row["posts"], 5)
+            self.assertEqual(set(row["professions"]), {"看護師", "介護支援専門員"})
+            self.assertTrue(row["profession_unknown_posts"])
+            self.assertNotIn("本文の固有マーカー", repr(row))
 
     def test_candidates_use_only_this_patients_visible_chat_metadata(self):
         self.post(1, job="看護助手")

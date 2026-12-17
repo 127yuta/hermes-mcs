@@ -10,6 +10,7 @@ import json
 import sqlite3
 
 import homecare_registry
+import patient_channels
 import homecare_links as links
 import homecare_records as records
 import homecare_store
@@ -629,10 +630,10 @@ def _read_linked(db, params, ctx):
     if params.get("preview") == "1":
         # Confirm the room without returning any other patient's ledger details.
         ids = _check_channel_scope(db, project, ctx.allowed)
-        links.require_available(db, ids, rooms=scope.values())
+        links.require_available(db, ids, rooms=patient_channels.related(scope, ids))
         return {**_room_preview(scope, project, kind, ids),
                 "in_use": bool(links.patients_of(db, project))}
-    if project in links.unavailable_sources(db, rooms=scope.values(), allowed={project}):
+    if project in links.unavailable_sources(db, rooms=patient_channels.related(scope, [project]), allowed={project}):
         return {"kind": kind, "patient": None, "patients": []}
     person = links.patient_of(db, project)
     return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
@@ -651,6 +652,7 @@ def _read_link_candidates(db, params, ctx):
         public = {key: room[key] for key in ("project_id", "project_ids", "patient_name", "project_type", "fetch_state")
                   if key in room}
         rooms.append({**public, "revision": preview["revision"]})
+    index = links.candidate_index(rooms, taken)
     history = links.history_heads(db)
     patients = []
     for row in records.patient_list(db):
@@ -658,7 +660,7 @@ def _read_link_candidates(db, params, ctx):
             continue
         patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"), "birth_date": row.get("birth_date"),
                          "expected_patient_version": row["version"], "expected_history": history.get(row["patient_id"], 0),
-                         "candidates": links.candidates(db, row["patient_id"], rooms, taken=taken)})
+                         "candidates": links.matching_rooms(row, index)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
     return {"patients": patients, "rooms": rooms}
 
@@ -831,11 +833,11 @@ def _room_preview(scope, project, kind, ids):
             **({"project_ids": ids} if len(ids) > 1 else {})}
 
 
-def _check_link(db, project, scope, allowed, request):
+def _check_link(db, project, scope, allowed, request, *, index=None):
     """Check both single and batch confirmations inside the link transaction."""
     kind = _link_kind(project, allowed, scope)
     ids = _check_channel_scope(db, project, allowed)
-    links.require_available(db, ids, rooms=scope.values())
+    links.require_available(db, ids, rooms=patient_channels.related(scope, ids, index=index))
     preview = _room_preview(scope, project, kind, ids)
     if "expected_room" in request and request["expected_room"] != preview["revision"]:
         raise homecare_store.Conflict("version_conflict")
@@ -844,11 +846,12 @@ def _check_link(db, project, scope, allowed, request):
 
 def _patient_channel(db, patient_id, scope, *, allowed=None):
     """Prefer the medical room when visible, otherwise an in-scope secondary room."""
-    rows = [row for row in links.reserved_rows(db) if row["patient_id"] == patient_id]
+    rows = links.reserved_rows(db, patient_id=patient_id)
     if not rows:
         return None, None, {"patient_name": None}
     projects = [row["project_id"] for row in rows]
-    held = links.unavailable_sources(db, rooms=scope.values(), allowed=allowed)
+    requested = set(projects) if allowed is None else set(projects).intersection(allowed)
+    held = links.unavailable_sources(db, rooms=patient_channels.related(scope, requested), allowed=requested)
     visible = [pid for pid in projects if pid in scope and pid not in held]
     paused = any(pid in held and (allowed is None or pid in allowed) for pid in projects)
     restricted = allowed is not None and not set(projects).issubset(allowed)
@@ -1655,6 +1658,7 @@ def _write_link_bulk(db, body, op, ctx):
         raise ValueError("bad_request")
     records.require_actor(db, actor)
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
+    index = patient_channels.chart_index(scope.values())
     results = []
     for item in rows:
         patient = project = None
@@ -1663,7 +1667,7 @@ def _write_link_bulk(db, body, op, ctx):
                 raise ValueError("bad_request")
             patient, project = _id(item.get("patient")), _id(item.get("project"))
             with transaction(db):
-                kind, reviewed = _check_link(db, project, scope, ctx.allowed, item)
+                kind, reviewed = _check_link(db, project, scope, ctx.allowed, item, index=index)
                 _check_patient_decision(db, patient, item)
                 links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind, reviewed=reviewed)
             results.append({"patient": patient, "project": project, "ok": True})

@@ -99,6 +99,10 @@ class PatientImport:
                 db.execute("PRAGMA busy_timeout=250")
                 counts = homecare_mcs_import.sync(db, rows, registry=registry, generation=generation,
                                                   allowed=server.allowed)
+            # An atomic publication during import must not associate the new data with the old file.
+            if signature != _snapshot_signature(server.snapshot, server.allowed):
+                raise sqlite3.OperationalError("publication_changed")
+            _remember_patients(signature, rows)
             self.signature = signature
             self.state = {"state": "ready", **counts}
         except (OSError, sqlite3.Error, ValueError, RuntimeError):
@@ -126,7 +130,23 @@ def channel_exclusions(path, *, view, allowed, project=None):
         rooms = patient_channels.rooms(view.db, allowed, project=project)
         scope = {row["project_id"] for row in rooms} if project is not None else allowed
         held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=scope)
-        return homecare_links.separate_projects(db, unavailable=held)
+        # All witnesses to this chart have already been included by rooms(project=...).
+        focus = tuple(scope) if project is not None and len(scope) <= 2 else ()
+        return homecare_links.separate_projects(db, unavailable=held, projects=focus)
+
+
+def _remember_patients(signature, rows):
+    """Prepare the existing scoped directory at publication time. Keep only the latest version for that path/scope."""
+    if signature is None:
+        return
+    prepared = [dict(row) for row in rows]
+    with _PATIENTS_CACHE_LOCK:
+        for key in list(_PATIENTS_CACHE):
+            if key[0] == signature[0] and key[-1] == signature[-1]:
+                del _PATIENTS_CACHE[key]
+        if len(_PATIENTS_CACHE) >= 32:
+            _PATIENTS_CACHE.clear()
+        _PATIENTS_CACHE[signature] = prepared
 
 
 def mcs_patients(snapshot, allowed):
@@ -144,11 +164,8 @@ def mcs_patients(snapshot, allowed):
         rows = local_chat_view.patient_names(view, allowed)
     finally:
         view.close()
-    if sig is not None:
-        with _PATIENTS_CACHE_LOCK:
-            if len(_PATIENTS_CACHE) >= 32:
-                _PATIENTS_CACHE.clear()
-            _PATIENTS_CACHE[sig] = [dict(row) for row in rows]
+    if sig is not None and sig == _snapshot_signature(snapshot, allowed):
+        _remember_patients(sig, rows)
     return rows
 
 
@@ -174,17 +191,14 @@ def mcs_activity(snapshot, allowed, project_ids=None, *, homecare_db=None):
             return list(activity.values())
         marks = ",".join("?" for _ in projects)
         count_params = [since, view.meta["generated_at"], *sorted(projects)]
-        counts = {row["project_id"]: row["posts"] for row in view.db.execute(
-            "SELECT project_id,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
-            "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id",
-            count_params)}
         professions, unknown = {}, set()
         for row in view.db.execute(
-                "SELECT project_id,profession FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
+                "SELECT project_id,profession,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
                 "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id,profession",
                 count_params):
             if row["project_id"] not in projects:
                 continue
+            activity[row["project_id"]]["posts"] += row["posts"]
             # One post may name several professions ("薬剤師, ケアマネジャー"); a post without one
             # leaves the room's mix unknown rather than narrowing it to the known ones.
             names = {" ".join(name.split()) for name in str(row["profession"] or "").split(",")}
@@ -193,7 +207,6 @@ def mcs_activity(snapshot, allowed, project_ids=None, *, homecare_db=None):
                 unknown.add(row["project_id"])
             professions.setdefault(row["project_id"], set()).update(names)
         for project_id, row in activity.items():
-            row["posts"] = counts.get(project_id, 0)
             row["professions"] = sorted(professions.get(project_id, ()))
             row["profession_unknown_posts"] = project_id in unknown
         return list(activity.values())
@@ -208,7 +221,9 @@ def professional_reader(db, snapshot, allowed, *, record_access=None):
         requested = set(projects) if allowed is None else set(projects).intersection(allowed)
         with closing(View(snapshot)) as view:
             # A new room can make a chart ambiguous even before that room is imported.
-            rooms = patient_channels.rooms(view.db, allowed)
+            by_id = {row["project_id"]: row for pid in requested
+                     for row in patient_channels.rooms(view.db, allowed, project=pid)}
+            rooms = by_id.values()
             eligible = {room["project_id"] for room in rooms
                         if room["project_id"] in requested and patient_channels.eligible(room)}
             held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)

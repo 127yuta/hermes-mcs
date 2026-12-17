@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者シートや他職種の候補を開くときの照合と、MCSの一括対応付けを高速化",
+  "summary": "MCSの患者情報を取り込むときに、閲覧範囲ごとに部屋の一覧を用意します。患者シートと他職種の候補を開くときは、その患者の部屋と同じカルテの部屋を照合します。",
+  "upgrade": "追加の設定は不要です。対応付けの履歴と保留中の判断は引き継ぎます。",
+  "details": [
+    "一括対応付けでは氏名とフリガナを探すための索引を一度作り、同姓同名の候補はすべて残します。保存前に患者ごとの変更と部屋の重複を再確認します。",
+    "患者一覧に表示する直近30日間の投稿件数と職種を一度に集計します。集計に投稿本文は使いません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_links.py","mcs/homecare/core/homecare_api.py","mcs/core/patient_channels.py","mcs/ops/local_chat/local_chat_homecare.py","mcs/homecare/core/homecare_professionals.py","mcs/homecare/core/homecare_notifications.py","tests/homecare/test_mcs_patient_import.py","tests/homecare/test_mcs_professionals.py"]
+}

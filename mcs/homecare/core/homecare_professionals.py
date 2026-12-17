@@ -40,7 +40,8 @@ def _latest_senders(posts, excluded):
 def candidates(db, patient_id, *, allowed, observe):
     """Offer one choice per observed sender and station within the patient's visible rooms."""
     patient = records.get(db, "patient", patient_id)
-    projects = links.personal_channels(links.current_rows(db), allowed=allowed).get(patient_id, [])
+    current = links.current_rows(db, patient_id=patient_id)
+    projects = links.personal_channels(current, allowed=allowed).get(patient_id, [])
     if not projects or observe is None:
         return {"projects": [], "items": []}
     staff = {normalize_sender_id(row[0]) for row in db.execute(

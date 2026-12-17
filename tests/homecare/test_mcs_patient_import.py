@@ -9,6 +9,7 @@ import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import homecare_api
 import homecare_catalog
@@ -24,6 +25,7 @@ import homecare_store
 import homecare_visits
 import ledger
 import local_chat_homecare
+import patient_channels
 
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -598,6 +600,74 @@ class PatientImportTest(unittest.TestCase):
             self.assertEqual(links.history(db, pid), before)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_patient_and_project_lookups_match_all_active_decisions_after_secondary_unlink(self):
+        staff = self.staff()
+        self.sync(room(11, "patient"), room(31, chart=92), room(41, chart=93))
+        first = links.patient_of(self.db, 11)
+        self.sync(room(11, "patient"), room(12), room(31, chart=92), room(41, chart=93))
+        two = [self.manual(staff, f"合成 入居{i}") for i in (1, 2)]
+        for resident in two:
+            links.link(self.db, resident, 51, actor=staff, kind="facility_group")
+
+        def compare():
+            current = links.current_rows(self.db)
+            for pid in [first, *two, links.patient_of(self.db, 31), None, 9999]:
+                expected = [row for row in current if row["patient_id"] == pid]
+                self.assertEqual(links.current_rows(self.db, patient_id=pid), expected)
+                self.assertEqual(links.projects_of(self.db, pid), [row["project_id"] for row in expected])
+                self.assertEqual(links.project_of(self.db, pid), links.current(self.db).get(pid))
+                for project in (11, 12, 31, 41, 51):
+                    self.assertEqual(links.reserved_rows(self.db, project=project, patient_id=pid),
+                                     [row for row in expected if row["project_id"] == project])
+
+        compare()
+        self.assertEqual(links.projects_of(self.db, first), [12, 11])
+        with self.assertRaises(homecare_store.Conflict):
+            links.link(self.db, two[0], 11, actor=staff)
+        with self.assertRaises(homecare_store.Conflict):
+            links.unlink(self.db, None, 11, actor=staff)
+        links.unlink(self.db, first, 12, actor=staff)
+        links.unlink(self.db, two[0], 51, actor=staff)
+        self.assertIsNone(links.patient_of(self.db, 11))
+        self.assertEqual(links.residents_of(self.db, 51), two[1:])
+        compare()
+
+    def test_bulk_name_index_preserves_collisions_kana_and_order_without_repeating_same_room(self):
+        staff = self.staff()
+        manual = records.create(self.db, "patient", {"name": "合成 青", "kana": "ゴウセイ アオ", "phone": "000"},
+                                actor=staff, registry=REGISTRY)["patient_id"]
+        rows = [room(31, name="ごうせい あお"), room(12, name="合成 青"), room(78, name="ゴウセイ アオ"),
+                room(88, "group", name="合成 青"), room(90, name="合成 青")]
+        links.link(self.db, self.manual(staff, "合成 別人"), 90, actor=staff)
+        answer = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+        candidate, = answer["patients"]
+        self.assertEqual(candidate["patient_id"], manual)
+        self.assertEqual([row["project_id"] for row in candidate["candidates"]], [31, 12, 78])
+        self.assertEqual(links.matching_rooms({"name": "合成 青", "kana": "合成 青"},
+                                              links.candidate_index(rows, {90})), [{"patient_name": "合成 青", "project_id": 12}])
+
+    def test_indexed_checks_keep_new_ambiguous_peers_without_adding_hidden_rooms(self):
+        pair = [room(11), room(22, "patient")]
+        self.sync(*pair)
+        staff, pid = self.staff(), links.patient_of(self.db, 11)
+        rows = [*pair, room(33), room(44, chart=99)]
+        scope = {row["project_id"]: row for row in rows}
+        for index in (None, patient_channels.chart_index(rows)):
+            self.assertEqual(set(row["project_id"] for row in patient_channels.related(scope, [11], index=index)),
+                             {11, 22, 33})
+        for route in ("patient", "sheet"):
+            def read(allowed):
+                return homecare_api.read(self.db, route, {"patient": str(pid)}, allowed=allowed,
+                                         registry=REGISTRY, mcs_patients=lambda: rows)["mcs"]
+            self.assertTrue(read(None)["on_hold"])
+            self.assertIsNone(read(None)["project_id"])
+            self.assertEqual(read({11, 22})["project_ids"], [11, 22])
+        links.unlink(self.db, pid, 11, actor=staff)
+        bulk = homecare_api.write(self.db, "link.bulk", {"actor": staff, "rows": [{"patient": pid, "project": 11}]},
+                                  registry=REGISTRY, mcs_patients=lambda: rows, allowed=None)
+        self.assertEqual(bulk["results"][0]["error"], "version_conflict")
+        self.assertFalse(links.projects_of(self.db, pid))
+
     def test_published_generation_is_imported_without_a_browser_and_failure_is_retried(self):
         source = self.root / "ledger.db"
         destination = self.root / "snapshots"
@@ -624,6 +694,13 @@ class PatientImportTest(unittest.TestCase):
             tick()
             self.assertEqual(watcher.state["created"], 1)
             self.assertIsNone(links.patient_of(self.db, 2))
+            with patch.object(local_chat_homecare, "View", side_effect=AssertionError("already prepared")):
+                warmed = local_chat_homecare.mcs_patients(server.snapshot, server.allowed)
+                self.assertEqual([r["project_id"] for r in warmed], [1])
+                warmed[0]["karte_id"] = 808
+                self.assertEqual(local_chat_homecare.mcs_patients(server.snapshot, server.allowed)[0]["karte_id"], 1)
+            other = local_chat_homecare.mcs_patients(server.snapshot, {2})
+            self.assertEqual([r["project_id"] for r in other], [2])
             with store.db:
                 store.db.execute("""INSERT INTO patients(project_id,karte_id,project_type,patient_name)
                                  VALUES(3,1,'patient','合成 新規')""")
@@ -631,6 +708,8 @@ class PatientImportTest(unittest.TestCase):
             tick()
             self.assertEqual(watcher.state, {"state": "ready", "created": 0, "rooms": 1, "deferred": 0})
             self.assertEqual(links.patient_of(self.db, 1), links.patient_of(self.db, 3))
+            self.assertEqual([r["project_id"] for r in local_chat_homecare.mcs_patients(server.snapshot, {1, 3})],
+                             [1, 3])
             with store.db:
                 store.db.execute("UPDATE patients SET karte_id=4 WHERE project_id=3")
             ledger.publish_snapshot(str(source), str(destination))
@@ -639,3 +718,4 @@ class PatientImportTest(unittest.TestCase):
             local_chat_homecare.refresh_import(server)
             self.assertIsNone(links.patient_of(self.db, 3))
             self.assertEqual(links.holds(self.db), {3: "identity_changed"})
+            self.assertEqual(local_chat_homecare.mcs_patients(server.snapshot, server.allowed)[1]["karte_id"], 4)

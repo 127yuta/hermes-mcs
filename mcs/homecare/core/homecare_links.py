@@ -3,6 +3,7 @@
 The links are kept as an append-only history and shared by every profession module."""
 from __future__ import annotations
 
+from collections import defaultdict
 import time
 
 import patient_channels
@@ -12,29 +13,38 @@ from homecare_store import Conflict, audit, transaction
 
 
 KINDS = ("patient_room", "facility_group")
+_ALL_PATIENTS = object()
 
 
 def _has_channels(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='patient_mcs_actions'").fetchone() is not None
 
 
-def _active(db, *, projects=()):
+def _active(db, *, projects=(), patient_id=_ALL_PATIENTS):
     """One active decision per patient. A read-only job may see a pre-import ledger."""
     source = "patient_mcs_actions" if _has_channels(db) else "patient_mcs_links"
-    where = "WHERE project_id IN (" + ",".join("?" for _ in projects) + ")" if projects else ""
+    filters, params = [], []
+    if patient_id is not _ALL_PATIENTS:
+        filters.append("patient_id=?")
+        params.append(patient_id)
+    if projects:
+        filters.append("project_id IN (" + ",".join("?" for _ in projects) + ")")
+        params.extend(projects)
+    where = "WHERE " + " AND ".join(filters) if filters else ""
     rows = db.execute(f"""WITH decisions AS (
         SELECT link_id,patient_id,project_id,action,kind FROM {source} {where})
         SELECT l.patient_id,l.project_id,l.action,l.kind FROM decisions l
         JOIN (SELECT patient_id,project_id,max(link_id) AS link_id FROM decisions
               GROUP BY patient_id,project_id) latest USING(link_id)
-        WHERE l.action='link'""", projects)
+        WHERE l.action='link'""", params)
     return source, [dict(row) for row in rows]
 
 
-def _channels(db):
+def _channels(db, *, projects=()):
     channels = {}
-    for row in db.execute("""SELECT a.project_id,b.project_id FROM mcs_patient_channels a
-                             JOIN mcs_patient_channels b USING(karte_id) ORDER BY b.project_type"""):
+    where = "WHERE a.project_id IN (" + ",".join("?" for _ in projects) + ")" if projects else ""
+    for row in db.execute(f"""SELECT a.project_id,b.project_id FROM mcs_patient_channels a
+                              JOIN mcs_patient_channels b USING(karte_id) {where} ORDER BY b.project_type""", projects):
         channels.setdefault(row[0], []).append(row[1])
     return channels
 
@@ -52,13 +62,13 @@ def require_available(db, projects, *, rooms=None):
         raise Conflict("version_conflict")
 
 
-def separate_projects(db, *, unavailable=None):
+def separate_projects(db, *, unavailable=None, projects=()):
     """Keep disputed sources and independent staff decisions out of inferred MCS pairs."""
     separate = set(holds(db) if unavailable is None else unavailable)
-    source, decisions = _active(db)
+    source, decisions = _active(db, projects=projects)
     if source == "patient_mcs_links":
         return {row["project_id"] for row in decisions}
-    channels = _channels(db)
+    channels = _channels(db, projects=projects)
     for project, ids in channels.items():
         if len(ids) == 1 or not separate.isdisjoint(ids):
             separate.add(project)
@@ -66,15 +76,18 @@ def separate_projects(db, *, unavailable=None):
     return separate
 
 
-def reserved_rows(db, *, project=None):
+def reserved_rows(db, *, project=None, patient_id=_ALL_PATIENTS):
     """A hold suspends access. The original staff decision still reserves the channel."""
     if project is not None:
         # Either side may be the historical anchor. Expand only the requested source.
-        _, active = _active(db, projects=channel_projects(db, project))
+        _, active = _active(db, projects=channel_projects(db, project), patient_id=patient_id)
         return [{**row, "project_id": project} for row in active]
-    source, active = _active(db)
+    source, active = _active(db, patient_id=patient_id)
     if source == "patient_mcs_links" or not active:
         return active
+    if patient_id is not _ALL_PATIENTS:
+        return [{**row, "project_id": pid}
+                for row in active for pid in channel_projects(db, row["project_id"])]
     channels = _channels(db)
     return [{**row, "project_id": project}
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
@@ -87,7 +100,12 @@ def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=No
         rooms = patient_channels.rooms(mcs_db, allowed, project=project)
     if rooms is not None and _has_channels(db):
         sql = "SELECT project_id,karte_id,project_type FROM mcs_patient_channels"
-        saved = db.execute(sql) if project is None else db.execute(sql + " WHERE project_id=?", (project,))
+        if project is not None:
+            saved = db.execute(sql + " WHERE project_id=?", (project,))
+        elif allowed is not None and len(allowed) <= 2:
+            saved = db.execute(sql + " WHERE project_id IN (" + ",".join("?" for _ in allowed) + ")", tuple(allowed))
+        else:
+            saved = db.execute(sql)
         known = {pid: (chart, kind) for pid, chart, kind in saved if allowed is None or pid in allowed}
         if known:
             held.update(patient_channels.discrepancies(known, rooms))
@@ -96,10 +114,10 @@ def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=No
     return held
 
 
-def current_rows(db, *, mcs_db=None, rooms=None, project=None, allowed=None):
+def current_rows(db, *, mcs_db=None, rooms=None, project=None, patient_id=_ALL_PATIENTS, allowed=None):
     """Usable sources, optionally checked against an MCS read newer than the last import."""
     held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed)
-    return [row for row in reserved_rows(db, project=project) if row["project_id"] not in held]
+    return [row for row in reserved_rows(db, project=project, patient_id=patient_id) if row["project_id"] not in held]
 
 
 def confirmed_sources(db, *, patient_id=None):
@@ -157,12 +175,12 @@ def personal_channels(rows, *, allowed=None):
 
 def link_of(db, patient_id):
     """The patient's preferred active link row, or None."""
-    return next((row for row in current_rows(db) if row["patient_id"] == patient_id), None)
+    return next(iter(current_rows(db, patient_id=patient_id)), None)
 
 
 def projects_of(db, patient_id):
     """All source rooms currently linked to a patient, medical first."""
-    return [row["project_id"] for row in current_rows(db) if row["patient_id"] == patient_id]
+    return [row["project_id"] for row in current_rows(db, patient_id=patient_id)]
 
 
 def channel_projects(db, project):
@@ -176,7 +194,8 @@ def channel_projects(db, project):
 
 
 def project_of(db, patient_id):
-    return current(db).get(patient_id)
+    row = link_of(db, patient_id)
+    return row["project_id"] if row else None
 
 
 def patients_of(db, project_id, *, kind=None, mcs_db=None):
@@ -214,17 +233,16 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
         raise Conflict("version_conflict")
     if confirm_current:
         # Keep the original anchor even if the medical side arrived second.
-        current = next((row for row in _active(db)[1] if row["patient_id"] == patient_id), None)
+        current = next(iter(_active(db, patient_id=patient_id)[1]), None)
         checked = confirmed_sources(db, patient_id=patient_id)
         if (not reviewed or kind != "patient_room" or not current or current["kind"] != kind
                 or current["project_id"] not in projects or all((patient_id, pid) in checked for pid in projects)):
             raise Conflict("version_conflict")
         _record(db, patient_id, current["project_id"], "link", actor, "MCSの対応付けを確認", kind, reviewed)
         return
-    rows = reserved_rows(db)
-    if any(row["patient_id"] == patient_id for row in rows):
+    if _active(db, patient_id=patient_id)[1]:
         raise Conflict("already_linked")
-    same_project = [row for row in rows if row["project_id"] == project_id]
+    _, same_project = _active(db, projects=projects)
     if kind == "patient_room" and same_project or kind == "facility_group" and any(row["kind"] != "facility_group" for row in same_project):
         raise Conflict("already_linked")
     _record(db, patient_id, project_id, "link", actor, reason, kind, reviewed)
@@ -242,10 +260,10 @@ def unlink_tx(db, patient_id, project_id, *, actor, reason=""):
         raise RuntimeError("link write outside transaction")
     _check(project_id, reason)
     require_actor(db, actor)
-    if not any(row["project_id"] == project_id and row["patient_id"] == patient_id for row in reserved_rows(db)):
+    active = next(iter(_active(db, patient_id=patient_id)[1]), None)
+    if not active or project_id not in channel_projects(db, active["project_id"]):
         raise Conflict("not_linked")
     # Undo the original decision even if the other side of the channel was selected.
-    active = next(row for row in _active(db)[1] if row["patient_id"] == patient_id)
     _record(db, patient_id, active["project_id"], "unlink", actor, reason, active["kind"])
 
 
@@ -300,19 +318,33 @@ def available_rooms(db, mcs_patients, taken):
     return rooms
 
 
+def candidate_index(rooms, taken):
+    """Fold each free room name once, retaining source order and all same-name candidates."""
+    result = defaultdict(list)
+    for position, row in enumerate(rooms):
+        if row["project_id"] in taken or not row.get("patient_name") or row.get("project_type") == "group":
+            continue
+        fields = {key: row[key] for key in ("project_id", "patient_name", "project_ids", "revision") if key in row}
+        result[patient_name_key(row["patient_name"])].append((position, fields))
+    return result
+
+
+def matching_rooms(patient, index):
+    """Name and kana can match different rooms or the same room. Keep the original order."""
+    names = {key for key in (patient_name_key(patient["name"]), patient_name_key(patient["kana"])) if key}
+    matches = (entry for name in names for entry in index.get(name, ()))
+    return [row for _, row in sorted(matches)]
+
+
 def candidates(db, patient_id, mcs_patients, *, taken=None):
     """MCS patient rooms whose patient name matches after folding; suggestions for a person to confirm.
 
     A facility group room is never suggested: linking one is a deliberate choice by its ID."""
     patient = get(db, "patient", patient_id)
-    names = {key for key in (patient_name_key(patient["name"]), patient_name_key(patient["kana"])) if key}
     if taken is None:
         taken = {row["project_id"] for row in current_rows(db)}
         mcs_patients = available_rooms(db, mcs_patients, taken)
-    return [{key: row[key] for key in ("project_id", "patient_name", "project_ids", "revision") if key in row}
-            for row in mcs_patients
-            if row["project_id"] not in taken and row.get("patient_name") and row.get("project_type") != "group"
-            and patient_name_key(row["patient_name"]) in names]
+    return matching_rooms(patient, candidate_index(mcs_patients, taken))
 
 
 def _check(project_id, reason):
