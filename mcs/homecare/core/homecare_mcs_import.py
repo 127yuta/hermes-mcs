@@ -23,35 +23,21 @@ def _usable_name(members):
 
 def _review_channels(db, rows, charts, *, registry, generation, allowed):
     """Suspend only observations in this launch's scope, without erasing the original registration."""
-    known, by_chart = {}, defaultdict(dict)
-    observed = {row["project_id"]: row for row in rows}
-    valid = {row["project_id"] for members in charts.values() for row in members}
-    ambiguous = defaultdict(set)
-    for row in rows:
-        if patient_channels.eligible(row) and row["project_id"] not in valid:
-            ambiguous[row.get("karte_id")].add(row["project_id"])
+    by_chart = defaultdict(dict)
     saved_rooms = db.execute(
         "SELECT project_id,karte_id,project_type,hold_reason,review_projects FROM mcs_patient_channels").fetchall()
+    known = {project: (chart, kind) for project, chart, kind, _, _ in saved_rooms}
+    issues = patient_channels.discrepancies(known, rows, identified=charts)
     for project, chart, kind, before, review in saved_rooms:
-        known[project] = (chart, kind)
         by_chart[chart][kind] = project
-        row = observed.get(project)
         if allowed is not None and project not in allowed:
             continue
-        witnesses = set(json.loads(review)) if review else set()
-        if allowed is not None and not witnesses.issubset(allowed):
+        reason, witnesses = issues.get(project, (None, ()))
+        required = set(json.loads(review)) if review else set()
+        if allowed is not None and not required.issubset(allowed):
             # A narrower view cannot clear a dispute by omitting one of its sources.
             reason = "ambiguous"
-            witnesses.update(ambiguous[chart])
-        elif row is None or not patient_channels.eligible(row):
-            reason = "inactive"
-        elif (row.get("karte_id"), row.get("project_type")) != (chart, kind):
-            reason = "identity_changed"
-        elif project not in valid:
-            reason = "ambiguous"
-            witnesses = ambiguous[chart]
-        else:
-            reason = None
+            witnesses = required.union(witnesses)
         pending = json.dumps(sorted(witnesses)) if reason == "ambiguous" else None
         if before == reason and review == pending:
             continue

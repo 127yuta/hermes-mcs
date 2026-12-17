@@ -552,6 +552,13 @@ def _read_patient(db, params, ctx):
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
     link, project, channel = _patient_channel(db, patient_id, scope, allowed=ctx.allowed)
     history = links.history(db, patient_id)
+    if (link and link["kind"] == "patient_room" and project in scope
+            and not channel.get("on_hold") and not channel.get("restricted")
+            and any(module.name == "pharmacy" for module in ctx.registry.modules)):
+        ids = links.channel_projects(db, project)
+        confirmed = links.confirmed_sources(db, patient_id=patient_id)
+        if all(pid in scope for pid in ids) and any((patient_id, pid) not in confirmed for pid in ids):
+            channel["confirm_revision"] = _room_preview(scope, project, link["kind"], ids)["revision"]
     # Keep the version pin for a stale write, never the hidden source or a staff note about it.
     history = [entry if (entry["project_id"] in scope or ctx.allowed is None and entry["link_id"] > 0)
                else {"link_id": entry["link_id"]} for entry in history]
@@ -782,7 +789,7 @@ def _check_link(db, project, scope, allowed, request):
     preview = _room_preview(scope, project, kind, ids)
     if "expected_room" in request and request["expected_room"] != preview["revision"]:
         raise homecare_store.Conflict("version_conflict")
-    return kind
+    return kind, ids if "expected_room" in request else ()
 
 
 def _patient_channel(db, patient_id, scope, *, allowed=None):
@@ -1550,7 +1557,11 @@ def _write_link(db, body, op, ctx):
     patient = _id(body.get("patient"))
     with transaction(db):
         if op == "link":
-            kind = _check_link(db, project, scope, ctx.allowed, body)
+            kind, reviewed = _check_link(db, project, scope, ctx.allowed, body)
+            confirm = body.get("confirm_current", False)
+            pins = {"expected_history", "expected_patient_version", "expected_room"}
+            if type(confirm) is not bool or confirm and not pins.issubset(body):
+                raise ValueError("bad_request")
         else:
             ids = _check_channel_scope(db, project, ctx.allowed)
             if "expected_projects" in body:
@@ -1564,7 +1575,8 @@ def _write_link(db, body, op, ctx):
         if "expected_history" in body:
             links.check_history(db, patient, body["expected_history"])
         if op == "link":
-            links.link_tx(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind)
+            links.link_tx(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind,
+                          reviewed=reviewed, confirm_current=confirm)
         else:
             links.unlink_tx(db, patient, project, actor=actor, reason=body.get("reason", ""))
     return {"ok": True}
@@ -1587,8 +1599,8 @@ def _write_link_bulk(db, body, op, ctx):
                 raise ValueError("bad_request")
             patient, project = _id(item.get("patient")), _id(item.get("project"))
             with transaction(db):
-                kind = _check_link(db, project, scope, ctx.allowed, item)
-                links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind)
+                kind, reviewed = _check_link(db, project, scope, ctx.allowed, item)
+                links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind, reviewed=reviewed)
             results.append({"patient": patient, "project": project, "ok": True})
         except homecare_store.Conflict as error:
             results.append({"patient": patient, "project": project, "ok": False, "error": str(error)})

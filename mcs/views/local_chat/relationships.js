@@ -67,6 +67,19 @@ function mcsLink(box, data, reload) {
       box.append(el("p", "この閲覧範囲では対応付けを変更できません。", "hc-quiet"), actions.box);
       return;
     }
+    if (mcs.confirm_revision && !mcs.on_hold && !shared) {
+      box.append(el("p", "在宅協力の案件に投稿を反映するには、患者名とMCS IDを確認してください。", "hc-quiet"));
+      const verify = el("button", "対応付けを確認", "button", {type: "button"});
+      verify.onclick = () => actions.submit({
+        op: "link", body: {...pins(), project: mcs.project_id, confirm_current: true, expected_room: mcs.confirm_revision},
+        review: {title: "在宅協力に使うMCSの部屋を確認", fields: [patientRef(patient), ["MCS ID", ids.join(" / ")],
+          ["部屋名", label], ["対象", ids.length === 2 ? "医療者側と患者側の両方" : "個人の部屋"]],
+          description: "次の定期処理から、確認した部屋の定型投稿をこの患者の在宅協力の記録や案件に反映します。患者未確定の投稿も対象です。",
+          accept: "この患者の部屋と確認"},
+        saved: "在宅協力に使うMCSの部屋を確認しました。",
+      });
+      actions.controls.append(verify);
+    }
     const undo = el("button", "対応付けを解除", "text-button", {type: "button"});
     undo.onclick = () => actions.submit({
       op: "unlink", body: {...pins(), project: mcs.project_id || ids[0], expected_projects: ids},

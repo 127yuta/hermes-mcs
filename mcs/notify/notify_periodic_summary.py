@@ -475,7 +475,7 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
     return "\n".join(lines)
 
 
-def _homecare_places(record, now):
+def _homecare_places(record, now, *, mcs_db=None):
     """The home-care context of the record's rooms, read-only, and whether a ledger that exists could not be read.
 
     No ledger file means the feature is not in use: no context and nothing to say. A locked ledger, an
@@ -488,7 +488,7 @@ def _homecare_places(record, now):
         return {}, state == "unreadable"
     try:
         return homecare_mcs_context.projects(
-            homecare, set(record_project_ids(record)), on_date=on_date), False
+            homecare, set(record_project_ids(record)), on_date=on_date, mcs_db=mcs_db), False
     except notify_homecare.READ_ERRORS:
         return {}, True
     finally:
@@ -589,7 +589,7 @@ def maybe_issue(ledger, cfg, now=None) -> int:
         record.update(morning_brief=_brief_from_snapshot(snap),
                       morning_brief_day=local_day.isoformat(), metrics=snap.get("metrics") or {})
     deliverable = _deliverable(record)
-    places, unread = _homecare_places(record, now)
+    places, unread = _homecare_places(record, now, mcs_db=db)
     if unread:
         record["homecare_unread"] = True
     target = notify_sender.target(cfg or {}, KIND)

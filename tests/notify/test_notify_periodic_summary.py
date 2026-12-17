@@ -1446,7 +1446,7 @@ def test_morning_brief_drops_an_archived_patients_action_rows(led, monkeypatch):
     import notify_morning_brief
     _patient(led, 1, name="合成 太郎")
     _late_task(led)
-    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day: ([{
+    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day, *, mcs_db: ([{
         "project_id": 1, "visit_time": "09:30", "place_kind": "patient_room",
         "absence_kind": None, "patient_id": 11}], "ok"))
     assert summary.maybe_issue(led, ON, now=MORNING) == 1

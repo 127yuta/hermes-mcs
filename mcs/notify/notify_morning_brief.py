@@ -92,10 +92,10 @@ def _ocr_counts(db, cfg):
             "queue_status": queue_status}
 
 
-def _visit_rows(day):
+def _visit_rows(day, *, mcs_db=None):
     def query(hc):
         by_patient = defaultdict(list)
-        for link in homecare_links.current_rows(hc):
+        for link in homecare_links.current_rows(hc, mcs_db=mcs_db):
             by_patient[link["patient_id"]].append(link)
         rows, seen = [], set()
 
@@ -222,7 +222,7 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
             signal_policy.resolved_thresholds(db)["expiry_ahead_days"])
         rx_today = sum(1 for _archived, end_day, _pid in rx_rows if end_day <= today_date)
     ocr = _ocr_counts(db, cfg)
-    visits, visit_state = _visit_rows(today)
+    visits, visit_state = _visit_rows(today, mcs_db=db)
     gaps = mcs_queries.coverage_gaps(db)
     held = db.execute("SELECT count(*) FROM notify_outbox WHERE state='failed' AND next_try IS NULL").fetchone()[0]
     metrics = {"open_tasks": len(tasks), "late_tasks": len(late), "stale_alerts": stale_count,

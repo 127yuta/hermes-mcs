@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "職員が確認したMCSの部屋だけを在宅協力の案件に反映",
+  "summary": "患者の自動登録と投稿の閲覧はそのまま使えます。在宅協力の定型投稿を記録や案件に反映するには、「患者情報」の「MCS の患者」で対応付けを確認してください。後から加わった部屋も確認が必要です。",
+  "upgrade": "更新時に在宅記録のデータベースに確認済みの部屋と投稿のカルテIDの記録欄を追加します。これまで職員が確認した部屋と案件は残ります。過去に記録していないカルテIDは補いません。",
+  "details": [
+    "投稿のカルテIDや返信先の患者が一致しないときは、以前の患者の案件を変更せず、投稿を患者未確定として残します。",
+    "本文の取得を待つ投稿が多いときも、別の部屋で取得が済んだ投稿を順に処理します。",
+    "朝の予定やまとめ通知でも、患者を確認できなくなった部屋を除いて訪問先を照合します。通知先、既読化、承認条件は変更しません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_links.py","mcs/homecare/core/migrations/0044_mcs_link_sources.sql","mcs/homecare/pharmacy/pharmacy_cooperation_import.py","mcs/homecare/pharmacy/migrations/0018_cooperation_source_chart.sql","mcs/views/local_chat/relationships.js","tests/homecare/test_mcs_cooperation_channels.py","tests/notify/test_morning_patient_channels.py"]
+}

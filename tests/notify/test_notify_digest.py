@@ -712,7 +712,7 @@ def test_morning_snapshot_visits_respect_scope_and_archive(led, monkeypatch):
     import notify_morning_brief
     for pid, archived in ((1, 0), (2, 0), (3, 1)):
         _patient(led, pid, archived=archived)
-    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day: ([
+    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day, *, mcs_db: ([
         {"project_id": pid, "visit_time": "09:00", "place_kind": "patient_room",
          "absence_kind": "hospital", "patient_id": pid + 10}
         for pid in (1, 2, 3)], "ok"))

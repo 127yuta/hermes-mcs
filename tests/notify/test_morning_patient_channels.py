@@ -75,6 +75,26 @@ class MorningChannelTest(unittest.TestCase):
         visit, = self.snapshot()["today_visits"]["items"]
         self.assertEqual(morning.visit_projects(visit), [11])
 
+    def test_morning_visit_scope_and_placements_use_the_collection_before_the_board_refreshes(self):
+        brief = summary._brief_from_snapshot(self.snapshot())
+        record = {"entries": [], "morning_brief": {"visits": brief["visits"]}}
+        self.assertEqual(set(summary._homecare_places(record, self.now, mcs_db=self.db)[0]), {11, 22})
+        with self.db:
+            self.db.execute("UPDATE patients SET karte_id=72 WHERE project_id=22")
+        visit, = self.snapshot()["today_visits"]["items"]
+        self.assertEqual(morning.visit_projects(visit), [11])
+        self.assertEqual(visit["counts"]["due"], 0)
+        self.assertEqual(self.snapshot({22})["today_visits"]["items"], [])
+        self.assertEqual(set(summary._homecare_places(record, self.now, mcs_db=self.db)[0]), {11})
+        self.assertEqual(notify_digest.scope_projects(self.db, notify_digest.parse_scope("home")), {11})
+        with self.db:
+            self.db.execute("UPDATE patients SET karte_id=71,patient_name='合成 別人' WHERE project_id=22")
+        self.assertEqual(self.snapshot()["today_visits"]["items"], [])
+        with self.db:
+            self.db.execute("UPDATE patients SET patient_name='合成 訪問' WHERE project_id=22")
+        visit, = self.snapshot()["today_visits"]["items"]
+        self.assertEqual(morning.visit_projects(visit), [11, 22])
+
     def test_stored_brief_refilters_the_source_counts_before_display_and_archive(self):
         brief = summary._brief_from_snapshot(self.snapshot())
         self.assertNotIn("patient_id", json.dumps(brief))

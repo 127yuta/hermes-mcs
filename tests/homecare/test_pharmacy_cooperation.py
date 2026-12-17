@@ -657,12 +657,14 @@ def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
     try:
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=15").fetchone() is not None
         assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=17").fetchone() is not None
+        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=18").fetchone() is not None
         enrollment = db.execute("SELECT * FROM pharmacy_cooperation_enrollments").fetchone()
         assert enrollment["status"] == "active" and enrollment["ended_on"] is None
         case = db.execute("SELECT * FROM pharmacy_cooperation_cases").fetchone()
         assert case["status"] == "reported" and case["service_category"] == "unknown"
         event = db.execute("SELECT * FROM pharmacy_cooperation_events WHERE message_id=501").fetchone()
         assert event["template_no"] == 4 and event["body_text"] == "合成の報告"
+        assert event["source_karte_id"] is None
         db.execute("INSERT INTO pharmacy_cooperation_events(patient_id,project_id,message_id,template_no,event_kind,match_state,"
                    "body_text,parsed_json,imported_at) VALUES(?,?,?,?,?,?,?,?,?)",
                    (row["patient_id"], 11, 502, 8, "direct_contact", "linked", "合成の直接連絡", "{}", now))
@@ -913,7 +915,8 @@ def test_a_snippet_template_waits_for_the_complete_body_behind_the_checkpoint(db
     assert first["last_message_id"] == 1 and first["imported"] == 0 and first["pending"] == 1
     pending = db.execute("SELECT * FROM pharmacy_cooperation_pending_messages").fetchall()
     assert [dict(item) for item in pending] == [
-        {"message_id": 1, "project_id": 11, "first_seen_at": 1700000000, "last_seen_at": 1700000000}]
+        {"message_id": 1, "project_id": 11, "first_seen_at": 1700000000, "last_seen_at": 1700000000,
+         "source_karte_id": None}]
     assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
 
     ledger.execute("UPDATE messages SET body_text=?,body_state='full' WHERE message_id=1", (REQUEST,))

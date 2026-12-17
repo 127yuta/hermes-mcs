@@ -3549,6 +3549,19 @@ async function checkGroupLinkScreens() {
   assert.equal(dialog.fields[1][1], "11 / 22");
   assert.deepEqual(posted[1], ["api/hc/unlink", {patient: 7, project: 11, expected_projects: [11, 22],
     expected_history: 14, expected_patient_version: 3, actor: 1}]);
+  const automatic = {kind: "patient_room", project_id: 11, project_ids: [11, 22], patient_name: "合成 検証", confirm_revision: "pair-rev"};
+  run("mcsLink")(linkBox, {...ledger, history: [{link_id: -7}], mcs: automatic}, async () => {});
+  const verify = linkBox.querySelectorAll("button").find(node => node.textContent === "対応付けを確認");
+  assert.match(content(linkBox), /在宅協力/);
+  sandbox.reviewAction = async review => {dialog = review; return false;};
+  verify.click(); await settle();
+  assert.equal(dialog.fields[1][1], "11 / 22");
+  assert.match(dialog.description, /患者未確定/);
+  assert.equal(posted.length, 2);
+  sandbox.reviewAction = async () => true;
+  verify.click(); await settle();
+  assert.deepEqual(posted[2], ["api/hc/link", {patient: 7, project: 11, confirm_current: true, expected_room: "pair-rev",
+    expected_history: -7, expected_patient_version: 3, actor: 1}]);
   sandbox.reviewAction = originalReview;
   // The linked state names the shared room as a group.
   run("mcsLink")(linkBox, {...ledger, mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}}, async () => {});

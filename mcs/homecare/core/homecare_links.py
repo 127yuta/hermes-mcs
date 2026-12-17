@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 
+import patient_channels
 from homecare_records import get, require_actor
 from patient_name_search import patient_name_key
 from homecare_store import Conflict, audit, transaction
@@ -72,10 +73,31 @@ def reserved_rows(db):
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
-def current_rows(db):
-    """Usable sources of active decisions, medical first."""
-    held = holds(db)
+def current_rows(db, *, mcs_db=None, rooms=None):
+    """Usable sources, optionally checked against an MCS read newer than the last import."""
+    held = set(holds(db))
+    if (mcs_db is not None or rooms is not None) and _has_channels(db):
+        known = {project: (chart, kind) for project, chart, kind in db.execute(
+            "SELECT project_id,karte_id,project_type FROM mcs_patient_channels")}
+        if known:
+            if rooms is None:
+                rooms = patient_channels.rooms(mcs_db, None)
+            held.update(patient_channels.discrepancies(known, rooms))
     return [row for row in reserved_rows(db) if row["project_id"] not in held]
+
+
+def confirmed_sources(db, *, patient_id=None):
+    """The exact patient / source pairs seen in the latest active staff confirmation."""
+    clause = "" if patient_id is None else "WHERE patient_id=?"
+    params = () if patient_id is None else (patient_id,)
+    extra = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='patient_mcs_link_sources'").fetchone()
+    join = "LEFT JOIN patient_mcs_link_sources s USING(link_id)" if extra else ""
+    rows = db.execute(f"""SELECT l.patient_id,l.project_id,{"s.project_id" if extra else "NULL"} FROM patient_mcs_links l
+        JOIN (SELECT max(link_id) AS link_id FROM patient_mcs_links {clause} GROUP BY patient_id) latest USING(link_id)
+        {join}
+        WHERE l.action='link' AND l.kind='patient_room'""", params)
+    return {(patient, project) for patient, original, extra in rows
+            for project in (original, extra) if project is not None}
 
 
 def current(db, *, allowed=None):
@@ -148,7 +170,8 @@ def patient_of(db, project_id):
     return patients[0] if len(patients) == 1 else None
 
 
-def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"):
+def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room",
+            reviewed=(), confirm_current=False):
     """The checked patient-MCS link inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("link write outside transaction")
@@ -157,14 +180,26 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
     get(db, "patient", patient_id)
     if kind not in KINDS:
         raise ValueError("bad_request")
-    require_available(db, channel_projects(db, project_id))
+    projects = channel_projects(db, project_id)
+    require_available(db, projects)
+    if reviewed and list(reviewed) != projects:
+        raise Conflict("version_conflict")
+    if confirm_current:
+        # Keep the original anchor even if the medical side arrived second.
+        current = next((row for row in _active(db)[1] if row["patient_id"] == patient_id), None)
+        checked = confirmed_sources(db, patient_id=patient_id)
+        if (not reviewed or kind != "patient_room" or not current or current["kind"] != kind
+                or current["project_id"] not in projects or all((patient_id, pid) in checked for pid in projects)):
+            raise Conflict("version_conflict")
+        _record(db, patient_id, current["project_id"], "link", actor, "MCSの対応付けを確認", kind, reviewed)
+        return
     rows = reserved_rows(db)
     if any(row["patient_id"] == patient_id for row in rows):
         raise Conflict("already_linked")
     same_project = [row for row in rows if row["project_id"] == project_id]
     if kind == "patient_room" and same_project or kind == "facility_group" and any(row["kind"] != "facility_group" for row in same_project):
         raise Conflict("already_linked")
-    _record(db, patient_id, project_id, "link", actor, reason, kind)
+    _record(db, patient_id, project_id, "link", actor, reason, kind, reviewed)
 
 
 def link(db, patient_id, project_id, *, actor, reason="", kind="patient_room"):
@@ -252,8 +287,12 @@ def _check(project_id, reason):
         raise ValueError("bad_reason")
 
 
-def _record(db, patient_id, project_id, action, actor, reason, kind):
+def _record(db, patient_id, project_id, action, actor, reason, kind, reviewed=()):
     cursor = db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,reason,actor_staff_id,at) "
                         "VALUES(?,?,?,?,?,?,?)", (patient_id, project_id, action, kind, reason.strip(), actor, time.time()))
-    audit(db, actor, f"patient.{action}_mcs", patient_id, None,
-          {"link_id": cursor.lastrowid, "project_id": project_id, "kind": kind, "reason": reason.strip()})
+    event = {"link_id": cursor.lastrowid, "project_id": project_id, "kind": kind, "reason": reason.strip()}
+    if len(reviewed) > 1:
+        db.executemany("INSERT INTO patient_mcs_link_sources(link_id,project_id) VALUES(?,?)",
+                       [(cursor.lastrowid, pid) for pid in reviewed if pid != project_id])
+        event["projects"] = list(reviewed)
+    audit(db, actor, f"patient.{action}_mcs", patient_id, None, event)

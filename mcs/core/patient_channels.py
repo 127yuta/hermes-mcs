@@ -58,6 +58,27 @@ def charts(rows):
     return identified, deferred
 
 
+def discrepancies(known, rows, *, identified=None):
+    """Compare saved (chart, room type) keys with one publication or collection pass."""
+    if identified is None:
+        identified, _ = charts(rows)
+    observed = {row["project_id"]: row for row in rows}
+    conflicts = defaultdict(set)
+    for row in rows:
+        if eligible(row) and row.get("karte_id") not in identified:
+            conflicts[row.get("karte_id")].add(row["project_id"])
+    issues = {}
+    for project, (chart, kind) in known.items():
+        row = observed.get(project)
+        if row is None or not eligible(row):
+            issues[project] = ("inactive", ())
+        elif (row.get("karte_id"), row.get("project_type")) != (chart, kind):
+            issues[project] = ("identity_changed", ())
+        elif chart in conflicts:
+            issues[project] = ("ambiguous", conflicts[chart])
+    return issues
+
+
 def pairs(rows, *, separate=()):
     """Map either room ID to the ordered pair. Never include IDs from outside the supplied scope."""
     result = {}

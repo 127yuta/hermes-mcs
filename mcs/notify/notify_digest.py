@@ -212,7 +212,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 try:
                     import homecare_scope
                     mine = set(homecare_scope.scope_projects(
-                        hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"])
+                        hc, "mine", actor=staff_id, mcs_projects=candidates, mcs_db=db)["projects"])
                 except notify_homecare.READ_ERRORS:
                     state = "unreadable"
                 finally:
@@ -234,7 +234,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 import homecare_scope
                 try:
                     resolved = homecare_scope.scope_projects(
-                        hc, "mine", actor=flt["staff"], mcs_projects=candidates)
+                        hc, "mine", actor=flt["staff"], mcs_projects=candidates, mcs_db=db)
                 except notify_homecare.READ_ERRORS:
                     narrow([])
                     if scope_meta is not None:
@@ -265,7 +265,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                     row[0] for row in db.execute("SELECT project_id FROM patients")}
                 try:
                     resolved = homecare_scope.scope_projects(
-                        hc, flt["homecare"][0], mcs_projects=candidates)
+                        hc, flt["homecare"][0], mcs_projects=candidates, mcs_db=db)
                 except notify_homecare.READ_ERRORS:
                     narrow([])
                     if scope_meta is not None:
