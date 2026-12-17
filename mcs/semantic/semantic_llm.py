@@ -473,9 +473,15 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
             # a smaller slot left less output room than the plan assumed
             pending[0:0] = chunks.split_part(part, chunks.facts_per_part(cap))
             continue
-        schema =chunks.part_schema(part, CLAIM_SECTIONS, CLAIM_KINDS, FACT_STATUSES, POLARITIES)
+        schema = chunks.part_schema(part, CLAIM_SECTIONS, CLAIM_KINDS, FACT_STATUSES, POLARITIES)
         key = chunks.part_key(model, prompt, cap, schema)
         stored = part_store.load(key) if part_store is not None else None
+        if stored is None and part_store is not None and format_repair:
+            # a format repair re-asks only the parts that never answered: a
+            # part the first pass already answered in form is reused as is
+            plain = prompt[:len(prompt) - len(suffix)]
+            stored = part_store.load(chunks.part_key(
+                model, plain, semantic_transport.summary_output_cap(local_llm_chars=len(plain)), schema))
         if stored is not None:
             answers.append((part, stored["claims"], stored["limitations"]))
             providers.extend(stored["providers"])

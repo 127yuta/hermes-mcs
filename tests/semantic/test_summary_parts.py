@@ -3,6 +3,8 @@ import json
 import re
 from types import SimpleNamespace
 
+import pytest
+
 import semantic_job_summary
 import semantic_llm
 import semantic_store
@@ -11,6 +13,13 @@ import semantic_transport
 from semantic_testkit import _seeded
 
 _BRIEF = re.compile(r"^(\d+)\. \[", re.M)
+
+
+@pytest.fixture(autouse=True)
+def _full_slot(monkeypatch):
+    """No smaller live slot reported by another test lowers the output room here."""
+    import local_llm
+    monkeypatch.setattr(local_llm, "_SLOT_CTX_SEEN", None)
 
 
 def _facts(count, drugs=None):
@@ -93,6 +102,10 @@ def test_answer_at_bound_reads_only_an_exact_bound_as_cut():
     assert chunks.answer_at_bound([{"text": "あ" * chunks.CLAIM_TEXT_MAX, "fact_refs": [0]}], [], part)
     assert chunks.answer_at_bound([{"text": "短い", "fact_refs": [0] * chunks.CLAIM_REFS_MAX}], [], part)
     assert chunks.answer_at_bound([claim], ["あ" * chunks.LIMITATION_TEXT_MAX], part)
+    # a part that cannot be split keeps its whole claims at the count bound
+    assert not chunks.answer_at_bound([claim] * (1 + chunks.CLAIMS_EXTRA), [], [0])
+    assert not chunks.answer_at_bound([claim] * chunks.CLAIMS_EXTRA, [], [])
+    assert chunks.answer_at_bound([{"text": "あ" * chunks.CLAIM_TEXT_MAX, "fact_refs": [0]}], [], [0])
     # the limitations count is exempt, and a longer value is not a grammar cut
     assert not chunks.answer_at_bound([claim], ["注記"] * chunks.LIMITATIONS_MAX, part)
     assert not chunks.answer_at_bound([{"text": "あ" * (chunks.CLAIM_TEXT_MAX + 1)}], [], part)
@@ -301,3 +314,31 @@ def test_the_fixed_instruction_goes_as_the_leading_system_message(monkeypatch, t
     assert messages[-1] == {"role": "user", "content": part}
     assert bodies[0]["response_format"]["json_schema"]["schema"] == schema
     assert bodies[0]["max_tokens"] == 1000
+
+
+def test_a_format_repair_re_asks_only_the_part_that_failed(tmp_path):
+    db, bundle = _bundle(tmp_path)
+    try:
+        store = chunks.PartStore(db, 1, 1, "synthetic-fp", "synthetic-policy",
+                                 bundle["members"][0]["revision"])
+        facts = _facts(20)
+        sent = []
+
+        def llm(prompt, max_tokens=None):
+            numbers = _numbers(prompt)
+            sent.append((numbers, "前回" in prompt))
+            if numbers[0] == 14 and "前回" not in prompt:
+                return '{"claims": "not a list", "limitations": []}'
+            return _answer(numbers)
+
+        error = {}
+        assert semantic_llm.summarize(llm, bundle, 1, facts, {}, return_reason=True, error_out=error,
+                                      part_store=store) == (None, "model")
+        assert error["code"] == "claims_not_list"
+        sent.clear()
+        summary = semantic_llm.summarize(llm, bundle, 1, facts, {}, format_repair=error["code"],
+                                         part_store=store)
+        assert sent == [(list(range(14, 20)), True)]
+        assert [c["fact_refs"] for c in summary["claims"]] == [[i] for i in range(20)]
+    finally:
+        db.close()
