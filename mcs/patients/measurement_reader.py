@@ -13,6 +13,7 @@ import measurement_timeline
 import semantic_policy
 from extraction_predicates import current_extract_pred, current_fact_pred
 from mcs_util import html_to_text
+from patient_artifact_scope import PATIENT_ARTIFACTS
 from patient_read_scope import patient_scope_valid as patient_scope_valid
 from site_time import JST
 
@@ -270,7 +271,7 @@ def _read_snapshot(db, project_id, cfg, *, checkpoint=None, message_id=None):
         return _unknown("scope_unavailable")
     scopes = [
         ("messages", "project_id=?" + (" AND message_id=?" if message_id else ""), mid_params, _MAX_MESSAGES),
-        ("artifacts", (f"message_id IN ({mid_scope})" if message_id else f"project_id=? OR message_id IN ({mid_scope})"),
+        ("artifacts", (f"message_id IN ({mid_scope})" if message_id else PATIENT_ARTIFACTS),
          (mid_params if message_id else (project_id, project_id)), _MAX_ROWS),
         # dependency_loss.read materializes only previous revisions, not the
         # latest revision of every unrelated message in this patient.
