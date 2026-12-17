@@ -346,7 +346,9 @@ def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
                 _append_finding(findings, "medication_detail_mismatch",
                                 fact_id, dimension, extracted=fact.get(dimension),
                                 assessed=choice)
-            if confidence < threshold:
+            # Only status and polarity are checked against the fact; a doubtful
+            # change_kind or speaker_basis is kept as detail but holds nothing.
+            if confidence < threshold and dimension in ("status", "polarity"):
                 _append_finding(findings, "medication_detail_low_confidence",
                                 fact_id, dimension, confidence=confidence)
 

@@ -173,6 +173,56 @@ def test_quantity_untraced_needs_quote():
     assert not any(f["code"] == "quantity_untraced" for f in findings)
 
 
+def _quantity_findings(quantity, quote):
+    """audit_code over one synthetic fact whose quote is the whole body."""
+    member = {"message_id": 1, "revision": "r1", "body_original": quote}
+    fact = {"fact_id": "fact_1_0", "kind": "medication_event",
+            "statement": "合成薬Aの用量", "quantity": quantity,
+            "evidence_refs": ["ev_1_0"], "validation_status": "candidate",
+            "_evidence": {"evidence_id": "ev_1_0", "message_id": 1,
+                          "revision_id": "r1", "start_codepoint": 0,
+                          "end_codepoint": len(quote), "quote": quote}}
+    return [f for f in semantic_audit_rules.audit_code(
+        {"members": [member]}, [fact], {"claims": [], "limitations": []})
+        if f["code"] == "quantity_untraced"]
+
+
+@pytest.mark.parametrize("quantity,quote", [
+    ("5 mg", "合成薬Aを5mgで開始"),
+    ("5mg", "合成薬Aを５ｍｇで開始"),
+    ("5MG", "合成薬Aを5mgで開始"),
+    ("1日 3回", "合成薬Aを1日3回内服"),
+    ("5.0mg", "合成薬Aを5mgで開始"),
+    ("5mg、1日3回", "合成薬Aを5mgで1日3回内服"),
+    ("5mg・10mg", "合成薬Aは5mg、合成薬Bは10mg"),
+])
+def test_quantity_notation_difference_still_traces(quantity, quote):
+    assert _quantity_findings(quantity, quote) == []
+
+
+@pytest.mark.parametrize("quantity", ["不明", "unknown", " 未記載 "])
+def test_quantity_placeholder_is_not_traced(quantity):
+    assert _quantity_findings(quantity, "合成薬Aを開始") == []
+
+
+@pytest.mark.parametrize("quantity,quote", [
+    ("10mg", "合成薬Aを5mgで開始"),
+    ("5mg", "合成薬Aを5gで開始"),
+    ("5mg、1日2回", "合成薬Aを5mgで1日3回内服"),
+    ("合成薬B 5mg", "合成薬Aを5mgで開始"),
+])
+def test_quantity_absent_from_quote_stays_untraced(quantity, quote):
+    assert _quantity_findings(quantity, quote) == [
+        {"code": "quantity_untraced", "fact": "fact_1_0"}]
+
+
+def test_untraced_quantity_holds_for_review_without_repair():
+    """The repair rewrites only the summary, so it cannot trace the fact's quantity."""
+    findings = [{"code": "quantity_untraced", "fact": "fact_1_0"}]
+    assert semantic_audit_rules.audit_status_for(findings, [], True, False) == "NEEDS_REVIEW"
+    assert semantic_audit_rules.audit_status_for(findings, [], True, True) == "NEEDS_REVIEW"
+
+
 @pytest.mark.parametrize("code", [
     "change_kind:choice_invalid", "change_kind:probabilities_invalid",
     "change_kind:unknown_type"])
