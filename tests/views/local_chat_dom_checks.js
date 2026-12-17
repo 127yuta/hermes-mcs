@@ -524,6 +524,54 @@ async function checkPostNavigation() {
     assert.match(document.getElementById("error").textContent, /患者と投稿を確認できません/);
   }
   sandbox.openDetail = realOpen;
+  await checkDetailCancellation();
+}
+async function checkDetailCancellation() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const previous = {api: sandbox.api, AbortController: sandbox.AbortController};
+  const row = {project_id: 101, message_id: 7, body_state: "full", body_text: "合成の本文", reply_count: 0,
+    stored_replies: 0, attachments: [], patient_context: []};
+  const first = run("openPostButton")(7), second = run("openPostButton")(8), pending = [];
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.api = (kind, params, {signal}) => new Promise(resolve => pending.push({kind, params, signal, resolve}));
+    const earlier = first.onclick(); await first.onclick();
+    assert.equal(pending.length, 1, "ignore a second press while verifying the same search result");
+    assert.equal(first.getAttribute("aria-busy"), "true");
+    const later = second.onclick();
+    assert.equal(first.textContent, "投稿を開く");
+    assert.equal(first.getAttribute("aria-disabled"), null);
+    assert.equal(pending[0].signal.aborted, true);
+    pending[0].resolve({message: row}); await earlier;
+    assert.equal(second.getAttribute("aria-busy"), "true", "a late response cannot end the newer lookup");
+    pending[1].resolve({message: {...row, message_id: 8}}); await later;
+    assert.equal(second.getAttribute("aria-expanded"), "true");
+    assert.equal(second.textContent, "投稿を開く");
+    assert.equal(byId("detail-replies").hidden, true);
+    assert.doesNotMatch(content(byId("detail-content")), /保存済みの返信はありません|投稿に記録された情報/);
+    assert.equal(pending.length, 2);
+    const origin = button(run("post")(row), "詳細・返信");
+    const loading = origin.onclick();
+    assert.equal(second.getAttribute("aria-expanded"), "false");
+    assert.equal(origin.getAttribute("aria-expanded"), "true");
+    run("closeDetail()");
+    assert.equal(pending[2].signal.aborted, true);
+    assert.equal(origin.getAttribute("aria-expanded"), "false");
+    pending[2].resolve({message: row}); await loading;
+    assert.equal(byId("detail-content").children.length, 0);
+    await run("openDetail")({...row, reply_count: 1}, {fromEvidence: true});
+    assert.match(content(byId("detail-content")), /未取得の返信があります/);
+    assert.equal(byId("detail-replies").hidden, false);
+    run("closeDetail()");
+    const typing = first.onclick();
+    run("stopPostSearch()");
+    assert.equal(pending[3].signal.aborted, true);
+    pending[3].resolve({message: row}); await typing;
+    assert.equal(byId("detail-content").children.length, 0);
+  } finally {
+    run("closeDetail()");
+    Object.assign(sandbox, previous);
+  }
 }
 async function checkSideStatus() {
   // いまの状況: up to five items per card, a short failure line, and nothing drawn for a patient no longer selected.

@@ -98,6 +98,7 @@ body[data-view="mcs"] main { background: var(--bg); }
 #timeline .post + .post, .sender-matches .post + .post { border-top: 1px solid var(--line); border-radius: 0; }
 .post:has(.chip-urgent) { border-inline-start: 3px solid var(--danger); }
 .post:hover { background: var(--bg-soft); }
+.post:has(.reply-link[aria-expanded="true"]) { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
 .post-content { flex: 1; min-width: 0; max-width: 860px; container: post / inline-size; }
 .post-heading { display: flex; align-items: baseline; gap: 0 6px; flex-wrap: wrap; line-height: 1.5; }
 .post-heading > * + *::before { content: "·"; margin-right: 6px; color: var(--muted); }

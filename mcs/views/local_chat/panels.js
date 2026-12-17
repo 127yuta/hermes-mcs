@@ -9,6 +9,7 @@ async function loadSections() {
 }
 const searchTab = "@search", requestsTab = "@requests";
 function stopPostSearch() {
+  stopPostLookup();
   livePostSearch.cancel();
   state.search?.controller?.abort();
   state.search = null;
@@ -164,16 +165,38 @@ function panelItem(item) {
   row.append(meta);
   return row;
 }
-// A close, a different patient or a newer navigation drops a late answer.
-async function openPost(project, message, hit = null) {
+// The current detail remains usable until a requested post is verified.
+// Cancelling this lookup must not disable an already open thread.
+function stopPostLookup() {
+  const pending = state.postLookup;
+  if (!pending) return;
+  state.postLookup = null;
+  pending.controller?.abort();
+  const {opener, label} = pending;
+  if (opener) {
+    opener.textContent = label;
+    opener.removeAttribute("aria-busy");
+    opener.removeAttribute("aria-disabled");
+  }
+}
+async function openPost(project, message, hit = null, opener = null) {
   const sourceId = hit?.project_id ?? project;
   if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
-  const nav = ++state.navRequest, detail = state.detailRequest;
-  const current = () => nav === state.navRequest && detail === state.detailRequest && inCurrentChannel(sourceId);
+  if (opener && state.postLookup?.opener === opener) return;
+  stopPostLookup();
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  const lookup = state.postLookup = {controller, opener, label: opener?.textContent};
+  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!opener || opener.isConnected);
+  if (opener) {
+    opener.setAttribute("aria-busy", "true");
+    opener.setAttribute("aria-disabled", "true");
+    opener.textContent = "読込中…";
+  }
   try {
-    const source = await readEvidence(sourceId, message, patientApi);
-    if (current()) return openDetail(source, {fromEvidence: true, hit});
+    const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
+    if (current()) return openDetail(source, {fromEvidence: true, hit, opener});
   } catch (error) {if (current()) fail(error);}
+  finally {if (state.postLookup === lookup) stopPostLookup();}
 }
 function openPostButton(message, hit = null) {
   const label = isOcrHit(hit) ? "添付を開く" : "投稿を開く";
@@ -182,9 +205,10 @@ function openPostButton(message, hit = null) {
   open.type = "button";
   open.setAttribute("aria-label", `${label}（投稿 ${message}${page}）`);
   open.setAttribute("aria-controls", "detail");
+  open.setAttribute("aria-expanded", "false");
   open.onclick = () => {
     open.focus({preventScroll: true});
-    return openPost(project, message, hit);
+    return openPost(project, message, hit, open);
   };
   return open;
 }

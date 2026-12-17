@@ -917,10 +917,10 @@ function showPatientTimeline(patientId, room, current, first) {
     return null;
   }
   // Details live on this timeline. Even a later page of attachments must go through the patient link.
-  async function readPost(kind, {project, message, cursor, section, page}) {
+  async function readPost(kind, {project, message, cursor, section, page}, signal) {
     const part = kind === "panel" ? section : kind;
     if (!linked(room) || !channelIds(room).includes(project)) throw new Error("患者の部屋を確認できません。");
-    const result = await patientApi("hc/sheet-post", scopeParams({patient: patientId, project, message, part, cursor, page}));
+    const result = await patientApi("hc/sheet-post", scopeParams({patient: patientId, project, message, part, cursor, page}), signal);
     if (result.patient_id !== patientId || !linked(result.mcs) || result.data?.project_id !== project) {
       throw new Error("患者と投稿元を照合できませんでした。タイムラインを開き直してください。");
     }

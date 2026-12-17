@@ -1,6 +1,6 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, postLookup: null, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
 const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "対象未確認"};
 const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
@@ -607,29 +607,39 @@ function syncDetail() {
   if (modal && !detail.contains(document.activeElement)) $("close-detail").focus({preventScroll: true});
 }
 detailSheet?.addEventListener?.("change", syncDetail);
-function closeDetail() {
+let detailReads = null;
+function resetDetail() {
   ++state.detailRequest;
+  stopPostLookup();
+  detailReads?.abort();
+  detailReads = null;
+  if (state.detailOpener?.getAttribute?.("aria-controls") === "detail") state.detailOpener.setAttribute("aria-expanded", "false");
+  $("detail-replies").hidden = true;
+  $("detail-replies").onclick = null;
+}
+function closeDetail() {
+  resetDetail();
   const hadFocus = $("detail").contains(document.activeElement);
   $("detail").classList.remove("open");
   syncDetail();
   $("close-detail").hidden = true;
-  $("detail-replies").hidden = true;
-  $("detail-replies").onclick = null;
   $("detail-title").textContent = "投稿の詳細";
   $("detail-position").textContent = "";
   $("detail-content").replaceChildren();
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
+  state.detailOpener = null;
 }
-function openItemPanel(node) {
+function openItemPanel(node, opener = null) {
+  resetDetail();
   const detail = $("detail");
-  if (!detail.contains(document.activeElement)) state.detailOpener = document.activeElement;
+  if (opener || !detail.contains(document.activeElement)) state.detailOpener = opener || document.activeElement;
+  if (state.detailOpener?.getAttribute?.("aria-controls") === "detail") state.detailOpener.setAttribute("aria-expanded", "true");
   detail.classList.add("open"); $("close-detail").hidden = false;
-  $("detail-replies").hidden = true; $("detail-replies").onclick = null;
   $("detail-content").replaceChildren(node);
   detail.scrollTop = 0;
   syncDetail();
   $("close-detail").focus({preventScroll: true});
-  return ++state.detailRequest;
+  return state.detailRequest;
 }
 // Only the selected patient's GETs belong to this lifetime. List paging, edits and screen-wide
 // reads stay independent. Keep the request counters too: a response can win the abort race.
@@ -1088,7 +1098,8 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed, sh
     button.type = "button";
     button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
     button.setAttribute("aria-controls", "detail");
-    button.onclick = () => openDetail(row, {sheet});
+    button.setAttribute("aria-expanded", "false");
+    button.onclick = () => openDetail(row, {sheet, opener: button});
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) footer.append(files);
@@ -1625,14 +1636,15 @@ async function readEvidence(project, message, read = api) {
   }
   return row;
 }
-async function openDetail(row, {fromEvidence = false, hit = null, sheet = null} = {}) {
+async function openDetail(row, {fromEvidence = false, hit = null, sheet = null, opener = null} = {}) {
   const project = row.project_id ?? state.project;
   const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project) : inCurrentChannel(project);
   if (!linked()) return;
-  const read = sheet ? sheet.read : patientApi;
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);
-  const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty"));
+  const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty", {role: "status"}), opener);
+  const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
+  const read = (kind, params) => (sheet ? sheet.read : patientApi)(kind, params, controller?.signal);
   const current = () => request === state.detailRequest && linked();
   const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
   const orphan = row.parent_id && row.parent_available === false;
@@ -1652,12 +1664,16 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null} 
     const access = {request, current, project, read, room: sheet?.room};
     original.append(post(source, true, access.room), detailTools(source, access, info, root === row.message_id));
     const selected = row.message_id !== root ? detailReply(row, access, info, true) : null;
-    const {thread, readReplies} = replySection({source, project, current, read, selected, selectedId: selected ? row.message_id : null,
+    // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.
+    const noReplies = !selected && !source.parent_id && source.stored_replies === 0 && source.reply_count === 0;
+    const replies = noReplies ? null : replySection({source, project, current, read, selected, selectedId: selected ? row.message_id : null,
       render: reply => detailReply(reply, access, info, false)});
-    content.replaceChildren(original, thread);
-    const jump = $("detail-replies");
-    jump.hidden = false;
-    jump.onclick = () => focusPostStart(selected || thread);
+    if (replies) {
+      content.replaceChildren(original, replies.thread);
+      const jump = $("detail-replies");
+      jump.hidden = false;
+      jump.onclick = () => focusPostStart(selected || replies.thread);
+    } else content.replaceChildren(original);
     const match = hit?.message_id === row.message_id ? hit : null;
     const target = selected || original;
     if (match?.source === "chat") {
@@ -1666,11 +1682,11 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null} 
       if (!mark) target.prepend(position);
       focusSearchTarget(position);
     } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
-    await Promise.all([readReplies(null, opening),
+    await Promise.all([replies?.readReplies(null, opening),
       showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, access)]);
     return current();
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {hit, sheet})));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {hit, sheet, opener})));
   }
 }
 function detailPosition(row, source = "") {
@@ -1769,11 +1785,16 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
   // The timeline, thread and evidence normally include the same scoped context.
   const readContext = async () => {
     if (!withContext) return;
-    if (Array.isArray(row.patient_context)) {info.append(contextSection(row)); return;}
+    if (Array.isArray(row.patient_context)) {
+      if (row.patient_context.length) info.append(contextSection(row));
+      return;
+    }
     const target = el("div"); info.append(target);
     try {
       const original = await readEvidence(source, row.message_id, read);
-      if (current()) target.append(contextSection(original));
+      if (!current()) return;
+      if (Array.isArray(original.patient_context) && !original.patient_context.length) target.remove();
+      else target.append(contextSection(original));
     } catch (error) {
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     }
