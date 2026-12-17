@@ -91,6 +91,10 @@ REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/notification-retire.preview": local_chat_notifications.preview,
                "api/ops/notification-retire.confirm": local_chat_notifications.confirm}
 _NO_BODY = object()
+# How long one patient-list read may run. The list reads only counts built ahead (under a second on a warm
+# generation), so a read still running after this is stuck behind a cold disk or a broken room; answering
+# read_timeout frees the socket instead of letting reloads pile more reads behind it.
+LIST_DEADLINE_S = 30
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
 
@@ -177,6 +181,44 @@ def _generation_meta(snapshot):
     return meta
 
 
+class _Flight:
+    """One running read and its outcome, shared by the identical reads that arrive while it runs."""
+
+    def __init__(self):
+        self.done, self.result, self.error = threading.Event(), None, None
+
+
+_FLIGHTS_LOCK = threading.Lock()
+_FLIGHTS: dict[tuple, _Flight] = {}
+
+
+def single_flight(key, compute, deadline):
+    """Run ``compute`` once for every identical read arriving while it runs; each waits until its own
+    ``deadline`` (monotonic) at most. The outcome is shared only while running: a finished or failed read
+    is never reused, so the next identical read computes again."""
+    with _FLIGHTS_LOCK:
+        flight = _FLIGHTS.get(key)
+        leader = flight is None
+        if leader:
+            flight = _FLIGHTS[key] = _Flight()
+    if leader:
+        try:
+            flight.result = compute()
+        except BaseException as error:
+            flight.error = error
+            raise
+        finally:
+            with _FLIGHTS_LOCK:
+                _FLIGHTS.pop(key, None)
+            flight.done.set()
+        return flight.result
+    if not flight.done.wait(max(0.0, deadline - time.monotonic())):
+        raise local_chat_view.ReadDeadline()
+    if flight.error is not None:
+        raise flight.error
+    return flight.result
+
+
 def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
@@ -240,8 +282,13 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     view = View(snapshot)
     try:
         if route == "patients":
-            return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
-                                             filters=filters, station=station)
+            # Reloads of the same list (same generation, arguments and resolved scope) share one read.
+            deadline = time.monotonic() + LIST_DEADLINE_S
+            key = ("patients", str(snapshot), view.meta["generation_id"], query,
+                   None if allowed is None else frozenset(allowed))
+            return single_flight(key, lambda: local_chat_view.patients(
+                view, allowed, query=text, cursor=cursor, sort=sort, filters=filters, station=station,
+                deadline=deadline), deadline)
         if route == "followups":
             return local_chat_view.followups(view, allowed, cursor=cursor,
                                              kinds=None if kinds is None else kinds.split(","))
@@ -851,6 +898,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         except OverflowError:
             # An id beyond SQLite's integer range names no room.
             self._error(400, "bad_request")
+        except local_chat_view.ReadDeadline:
+            # Nothing of a read stopped at its deadline is answered.
+            self._error(503, "read_timeout")
         except ProviderSettingsUnreadable:
             # The settings file exists but cannot be read: not the same as "not configured".
             self._error(503, "config_unreadable")
