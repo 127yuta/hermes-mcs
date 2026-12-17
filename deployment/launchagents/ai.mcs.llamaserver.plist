@@ -22,7 +22,6 @@ __MODEL_EXTRA_ARGS__
     <string>-ngl</string><string>99</string>
     <string>-c</string><string>49152</string>
     <string>-np</string><string>3</string>
-    <string>--spec-type</string><string>ngram-simple</string>
     <string>-fa</string><string>on</string>
     <string>-ctk</string><string>q4_0</string>
     <string>-ctv</string><string>q4_0</string>

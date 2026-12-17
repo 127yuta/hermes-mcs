@@ -924,6 +924,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0,
+        "presence_penalty": 0.0,
         "chat_template_kwargs": {"enable_thinking": False},
         # No tools: the model cannot act, only answer.
     }

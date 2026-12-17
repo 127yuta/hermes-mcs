@@ -1266,7 +1266,8 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
             (semantic_policy.JOB_KIND, pid, root)).fetchone():
         return False
     if empty:
-        if (attachment_mode != 'on' and (cfg.get('attachment_ocr') or {}).get('enabled') is not False
+        if (attachment_mode != 'on'
+                and (attachment_mode == 'invalid' or (cfg.get('attachment_ocr') or {}).get('enabled') is True)
                 and db.execute("SELECT 1 FROM attachments WHERE message_id=? AND state IS NOT 'withdrawn' LIMIT 1", (mid,)).fetchone()):
             return False
         if row['body_state'] != 'deleted':

@@ -152,6 +152,7 @@ def test_qwen4_plist_uses_engram_mtp_and_nonthinking_settings(tmp_path):
         "<string>--presence-penalty</string><string>1.5</string>",
     ):
         assert fragment in plist
+    assert "ngram-simple" not in plist
     assert "__MODEL_EXTRA_ARGS__" not in plist
 
 
