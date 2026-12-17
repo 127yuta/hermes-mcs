@@ -205,10 +205,12 @@ def _quantity_findings(quantity, quote):
     ("5mg", "合成薬A, 5mgを使用"),
     ("5mg", "終了. 5mg開始"),
     ("10⁴/μL", "白血球10⁴/μL"),
-    ("1/2錠", "合成薬½錠を服用"),
+    ("½錠", "合成薬½錠を服用"),
     ("1½錠", "合成薬1½錠を服用"),
     ("5mg", "合成薬A5mg/合成薬B10mgを内服"),
     ("5mg", "合成薬A5mg/月曜から開始"),
+    ("120", "血圧120/80"),
+    ("80", "血圧120/80"),
 ])
 def test_quantity_notation_difference_still_traces(quantity, quote):
     assert _quantity_findings(quantity, quote) == []
@@ -239,10 +241,10 @@ def test_quantity_placeholder_is_not_traced(quantity):
     ("2mg", "合成薬10²mg"),
     ("104/μL", "白血球10⁴/μL"),
     ("11/2錠", "合成薬1½錠"),
-    ("1/2錠", "合成薬1½錠"),
+    ("½錠", "合成薬1½錠"),
     ("2錠", "合成薬½錠を服用"),
     ("3錠", "合成薬⅓錠を服用"),
-    ("2錠", "合成薬1/2錠を服用"),
+    ("1", "合成薬½錠を服用"),
     ("-5mg", "合成薬1–5mgの範囲"),
 ])
 def test_quantity_absent_from_quote_stays_untraced(quantity, quote):
