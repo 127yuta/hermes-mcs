@@ -175,20 +175,20 @@ function openPostButton(message, hit = null) {
 const sideViews = [["signals", "未解消のシグナル"], ["replies", "連絡・返答の確認"]], sideLimit = 5;
 const wideRail = globalThis.matchMedia?.("(min-width: 1200px)");
 function loadSideStatus() {
-  const request = ++state.sideRequest, project = state.project, rail = $("side-status");
+  const request = ++state.sideRequest, project = state.project, rail = $("side-status"), signal = replaceRead("side");
   if (!project || (wideRail && !wideRail.matches)) {state.sideProject = null; rail.replaceChildren(); return Promise.resolve();}
   state.sideProject = project;
-  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project));
+  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project, signal));
   rail.replaceChildren(el("h2", "いまの状況"), ...cards.map(([box]) => box));
   return Promise.all(cards.map(([, loaded]) => loaded));
 }
-function sideCard(key, title, request, project) {
+function sideCard(key, title, request, project, signal = null) {
   const all = el("button", "すべて見る", "text-button"), body = el("div", null, "side-body");
   all.setAttribute("aria-label", `${title}をすべて見る`);
   all.onclick = () => showView(key);
   body.append(el("p", "読込中…", "side-note"));
   const current = () => request === state.sideRequest && project === state.project;
-  const loaded = api("panel", {project, section: key}).then(data => {
+  const loaded = api("panel", {project, section: key}, {signal}).then(data => {
     if (!current()) return;
     const view = data.panel, items = view.items || [];
     // Each item keeps its kind (the signal type or reply group) as a small heading.
@@ -231,14 +231,14 @@ function startRecordPage(target, label, follow) {
 }
 async function loadPanel(follow = false) {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, section = state.panel;
+  const request = ++state.mainRequest, project = state.project, section = state.panel, signal = replaceRead("main");
   const registered = section === "registered";
   const current = () => request === state.mainRequest && project === state.project;
   $("error").hidden = true;
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
-    const data = registered ? await api("registered", {project})
-      : await api("panel", {project, section, page: state.panelPage || null});
+    const data = registered ? await api("registered", {project}, {signal})
+      : await api("panel", {project, section, page: state.panelPage || null}, {signal});
     if (!current()) return;
     show(registered ? renderRegistered(data) : renderPanel(data.panel, page => {
       state.panelPage = page;
@@ -303,14 +303,14 @@ function addSourceResults(search, data) {
 }
 async function loadSearch() {
   if (!state.project) return;
-  const request = ++state.mainRequest, project = state.project, query = state.query, view = $("panel-view");
+  const request = ++state.mainRequest, project = state.project, query = state.query, view = $("panel-view"), signal = replaceRead("main");
   $("error").hidden = true;
   clearSearchError();
   state.search = null;
   view.replaceChildren(el("p", "検索中…", "empty"));
-  const sources = cursor => api("sources", {project, q: query, cursor});
+  const sources = (cursor, opts = {}) => api("sources", {project, q: query, cursor}, opts);
   try {
-    const [data, senders] = await Promise.all([sources(null), senderMatches(project, query)]);
+    const [data, senders] = await Promise.all([sources(null, {signal}), senderMatches(project, query, signal)]);
     if (request !== state.mainRequest) return;
     const search = searchResults(query, data, senders);
     addSourceResults(search, data);
@@ -352,13 +352,13 @@ function searchNotes(ranges) {
   if (earlier.length) lines.push(el("p", "これまでに検索した範囲の注記:", "state-note"), ...earlier.map(note => el("p", note, "state-note search-earlier")));
   return lines;
 }
-async function senderMatches(project, query) {
+async function senderMatches(project, query, signal = null) {
   // Sources search covers text only: posts whose sender name contains every search word come from api/senders.
   const box = el("section", null, "sender-matches"), list = el("div"), more = el("button", "続きを表示", "load-more");
   const feedback = el("div");
   more.setAttribute("aria-label", "投稿者名が一致する投稿の続きを表示");
   let cursor = null;
-  const read = () => api("senders", {project, q: query, cursor});
+  const read = (opts = {}) => api("senders", {project, q: query, cursor}, opts);
   const append = data => {
     const offset = list.children.length;
     list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));
@@ -367,7 +367,7 @@ async function senderMatches(project, query) {
     return list.children[offset] || (more.hidden ? box : more);
   };
   try {
-    append(await read());
+    append(await read({signal}));
     if (!list.children.length) return null;
   } catch (error) {return error.code === "bad_request" ? null : el("p", "投稿者名での検索はできませんでした。", "state-note");}
   listContinuation({more, feedback}, read, append, "投稿者名の一致を追加で読み込めませんでした。");
