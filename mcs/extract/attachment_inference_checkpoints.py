@@ -8,11 +8,16 @@ import attachment_ocr
 import attachment_extraction
 import attachment_feedback
 import extract_llm
+import extract_quality
 import extract_validation
-from mcs_util import payload_hash
+import inference_version
+from mcs_util import loads_dict, payload_hash, valid_hash
+from stats_math import finite_number
 
 KIND = 'attachment_inference_checkpoint_v1'
 SCHEMA = 'attachment-local-checkpoint/v1'
+REPAIR_KIND = 'attachment_local_repair_v1'
+REPAIR_LIMIT = 3
 
 
 def validated_leaf(value, source, piece):
@@ -53,6 +58,53 @@ def _identity(source, cfg):
         'source_binding': source['_source_binding'], 'contract': attachment_extraction.contract(),
         'plan': extract_llm.PLAN_VERSION, 'chunk_size': extract_llm._CHUNK_SIZE,
         'model': attachment_extraction.local_model(cfg)}
+
+
+def _repair_basis(source, cfg):
+    return payload_hash([_identity(source, cfg), source['_feedback_revision']])
+
+
+def repair_paused(db, source, cfg, *, retry_failed_before=None):
+    """Pause only three identical completed local repairs of this exact page."""
+    rows = db.execute(
+        "SELECT created_at, CASE WHEN typeof(content)='text' AND length(content)<=512 THEN content END "
+        "FROM artifacts WHERE kind=? AND project_id=? AND message_id=? AND artifact_id>? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END=? "
+        "ORDER BY artifact_id DESC LIMIT ?",
+        (REPAIR_KIND, source['project_id'], source['parent_message_id'], source['_feedback_revision'],
+         source['source_key'], REPAIR_LIMIT)).fetchall()
+    if len(rows) != REPAIR_LIMIT or not all(finite_number(row[0]) and row[0] >= 0 for row in rows):
+        return False
+    if retry_failed_before is not None and rows[0][0] < retry_failed_before:
+        return False
+    record = loads_dict(rows[0][1])
+    return (record is not None and valid_hash(record.get('outcome'))
+            and record.get('basis') == _repair_basis(source, cfg)
+            and all(row[1] == rows[0][1] for row in rows[1:]))
+
+
+def record_unresolved(ledger, source, cfg, document, meta, *, write):
+    """Keep only fingerprints. Interrupted, unknown and paid calls never count."""
+    proof = meta.get('_provider_evidence')
+    repairs = meta.get('repair_calls')
+    if (not isinstance(proof, dict) or proof.get('complete') is not True or proof.get('providers') != ['local']
+            or type(repairs) is not int or repairs < 1 or meta.get('_quality_hold')
+            or not extract_llm._response_has_required_fields(document)):
+        return False
+    exhausted = extract_quality.completeness_repair_exhausted(
+        {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION, 'integrity': meta})
+    if not exhausted or exhausted['chunks'] > repairs:
+        return False
+    record = {'basis': _repair_basis(source, cfg),
+              'outcome': payload_hash([document, meta['completeness']])}
+
+    def save():
+        with ledger.db:
+            ledger.artifact_add_tx(REPAIR_KIND, json.dumps(record), project_id=source['project_id'],
+                message_id=source['parent_message_id'], meta={'source_key': source['source_key']})
+        return True
+
+    return write(save)
 
 
 def local_checkpoints(ledger, source, cfg, *, write):

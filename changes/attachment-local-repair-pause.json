@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "補正しても同じ抜けが3回残るページの自動解析を止める",
+  "summary": "添付の文字認識後、同じ条件でローカル補正を完了しても同じ結果と抜けが3回続くと、そのページを保留し、次のページを処理します。原本や途中記録を残し、抜けのある結果は採用しません。",
+  "upgrade": "設定変更は不要です。過去の途中記録だけでは停止しません。停止後も --retry-errors で再処理でき、モデルや訂正内容が変わった場合も再開します。",
+  "details": [
+    "補正後の抜けと自動停止を、状態の保留理由に分けて表示します。時間切れや通信待ちは停止回数に含めません。追加記録に本文は保存しません。",
+    "取得範囲、使用モデル、検証条件、クラウドへの送信条件、原本の保持期間、既読化、通知の承認条件は変わりません。"
+  ],
+  "refs": ["mcs/extract/attachment_inference.py", "mcs/extract/attachment_inference_checkpoints.py", "mcs/ops/mcs_ocr.py", "tests/extract/test_attachment_inference.py", "docs/guides/ATTACHMENT_OCR.md"]
+}
