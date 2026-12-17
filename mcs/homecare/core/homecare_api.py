@@ -454,7 +454,10 @@ def _read_sheet_timeline(db, params, ctx):
     expected = _id(params["project"]) if "project" in params else None
     if cursor is not None and (not cursor or expected is None):
         raise ValueError("bad_request")
-    if cursor:
+    shortcut = "shortcut" in params
+    if shortcut and (params["shortcut"] != "1" or cursor is not None or expected is None):
+        raise ValueError("bad_request")
+    if cursor or shortcut:
         patient = {"patient_id": patient_id}
     else:
         row = records.get(db, "patient", patient_id)
@@ -468,6 +471,8 @@ def _read_sheet_timeline(db, params, ctx):
         if not project or expected is not None and project != expected:
             return missing
         timeline = render(channel, timeline=True, cursor=cursor)
+        if shortcut:
+            channel = {key: channel[key] for key in ("project_id", "project_ids", "kind") if key in channel}
         # The browser checks the envelope's generation before it accepts any part of an MCS response.
         return {"patient": patient, "mcs": channel, "timeline": timeline,
                 "snapshot": timeline["snapshot"], "warnings": timeline["warnings"]}

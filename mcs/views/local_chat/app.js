@@ -237,7 +237,7 @@ function inCurrentChannel(project) {
 }
 function visibleChannel(row) {
   const ids = channelIds(row);
-  return ids.length > 0 && ids.every(scopeAllowsProject);
+  return ids.length > 0 && ids.every(id => Number.isSafeInteger(id) && id > 0 && scopeAllowsProject(id));
 }
 function checkPatientRead(project, data) {
   // An import or a new hold can change the pair even when the primary ID stays the same.
@@ -397,7 +397,7 @@ function scopeParams(values = {}) {
 // current scope may open it. The lookup never consumes the sidebar's paging cursor.
 async function rememberedPatient(id = rememberedId(), current = () => true) {
   if (id == null || !scopeAllowsProject(id)) return null;
-  const listed = state.patients.find(row => channelIds(row).includes(id));
+  const listed = state.patients.find(row => visibleChannel(row) && channelIds(row).includes(id));
   if (listed) return listed;
   let cursor = null;
   do {
@@ -429,7 +429,13 @@ function patientUnavailable(title, message, project = null) {
   $("timeline-status").textContent = message;
   $("timeline-status").hidden = false;
 }
-async function loadPatients(more = false, {project = null, selection = "single"} = {}) {
+function patientRoomUnavailable() {
+  patientUnavailable("MCSの部屋を確認できません", "患者の紐付けや閲覧範囲が変わった可能性があります。");
+  const back = el("button", "統合一覧で選び直す", "text-button", {type: "button",
+    onclick: () => setScreen("patients", {view: "unified", directory: true})});
+  $("timeline-status").append(el("div", null, null, back));
+}
+async function loadPatients(more = false, {project = null, selection = "single", linked = null} = {}) {
   const fromSheet = document.body.classList.contains("list-open");
   const list = $("patients"), next = $("more-patients"), notice = $("directory-count");
   if (!more) {
@@ -459,6 +465,8 @@ async function loadPatients(more = false, {project = null, selection = "single"}
   next.disabled = more;
   const top = list.scrollTop;
   const follow = () => Math.abs(list.scrollTop - top) < 2 && !readerMoved(next);
+  // Start both reads on an explicit patient shortcut only. Never reuse the page on another selection.
+  const opening = linked && !state.project && readPatientRoom(linked).then(page => ({page}), error => ({error}));
   let rows, focused;
   try {
     const page = await api("patients", scopeParams(params));
@@ -488,7 +496,7 @@ async function loadPatients(more = false, {project = null, selection = "single"}
     state.patients = [];
     state.patientListError = {error, retry: () => {
       $("patient-search").focus();
-      return loadPatients(false, {project, selection});
+      return loadPatients(false, {project, selection, linked});
     }};
   } finally {
     if (current()) {
@@ -506,8 +514,13 @@ async function loadPatients(more = false, {project = null, selection = "single"}
       // Older servers and filtered lists use the separate exact lookup.
       const patient = focused === undefined ? await rememberedPatient(project, () => current() && !state.project) : focused;
       if (!current() || state.project) return;
-      if (patient) return selectPatient(patient, {fresh: true});
-      patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
+      const initial = opening ? await opening : null;
+      if (!current() || state.project || closingSession) return;
+      if (initial?.error) throw initial.error;
+      if (linked && (!initial?.page || !sameChannel(patient, linked) || !visibleChannel(patient) || !scopeAllowsPatient(linked.patient))) {
+        patientRoomUnavailable();
+      } else if (patient) return selectPatient(patient, {fresh: true, firstPage: initial?.page});
+      else patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
     } catch (error) {
       if (!current() || state.project) return;
       patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
@@ -561,7 +574,7 @@ function openItemPanel(node) {
   $("close-detail").focus({preventScroll: true});
   return ++state.detailRequest;
 }
-function selectPatient(patient, {fresh = false, button = null} = {}) {
+function selectPatient(patient, {fresh = false, button = null, firstPage = null} = {}) {
   shell.openList(false);
   $("view-bar").hidden = false;
   state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
@@ -581,7 +594,7 @@ function selectPatient(patient, {fresh = false, button = null} = {}) {
   state.panelPage = 0; closeDetail();
   if (button) selectPatientRow(button);
   else patientList();
-  loadMain();
+  loadMain(firstPage);
   const context = loadPatientContext(patient.project_id, {side: wideRail?.matches !== false});
   loadSideStatus(context);
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
@@ -1194,9 +1207,13 @@ function trackEarlierPage(panel, button, first) {
     };
   };
 }
+function timelineMatches(channel, data) {
+  const ids = channelIds(channel);
+  return sameChannel(channel, data) && Array.isArray(data.items) && data.items.every(row => ids.includes(row?.project_id));
+}
 // Both patient views read the same page of parent posts. Keep the cursor on this
 // view, never on a different patient or on a newly selected tab.
-function loadTimeline({room = null, current = () => true, readPage = null, readPost = null} = {}) {
+function loadTimeline({room = null, current = () => true, readPage = null, readPost = null, firstPage = null} = {}) {
   const project = room ? room.project_id : state.project;
   if (!project) return;
   const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
@@ -1224,11 +1241,12 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
     const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
     try {
-      const data = room ? await readPage(cursor) : await api("timeline", {project, cursor});
+      const initial = firstPage;
+      firstPage = null;
+      const data = initial || (room ? await readPage(cursor) : await api("timeline", {project, cursor}));
       if (!active()) return;
       const channel = room || currentChannel();
-      if (data.project_id !== project || !sameChannel(channel, data) ||
-          data.items.some(row => !channelIds(channel).includes(row.project_id))) {
+      if (data.project_id !== project || !timelineMatches(channel, data)) {
         throw new Error("選んだ患者の投稿か確認できませんでした。");
       }
       const fragment = document.createDocumentFragment();

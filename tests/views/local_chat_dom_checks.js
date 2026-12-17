@@ -1091,9 +1091,78 @@ async function checkMcsData() {
   assert.equal(texts(run("flagLines")({})), "@自分宛て: 状態不明|ピン留め: 状態不明|ブックマーク: 状態不明");
 }
 
+async function checkPatientRoomShortcut() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const previous = {api: sandbox.api, loadPatientContext: sandbox.loadPatientContext, loadSideStatus: sandbox.loadSideStatus,
+    loadCounts: sandbox.loadCounts, refreshNavBadges: sandbox.refreshNavBadges};
+  const calls = [], paired = {project_id: 11, project_ids: [11, 22]};
+  const person = {...paired, patient_id: 8, link_kind: "patient_room", name: "合成 氏名"};
+  const verified = {patient: {patient_id: 8}, mcs: {...paired, kind: "patient_room"},
+    timeline: {...paired, items: [], next_cursor: "second"}};
+  const listed = {items: [{...paired, heading: "合成 連携済み", message_count: 10}], next_cursor: null};
+  const open = () => run("openPatientRoom")(8, person);
+  try {
+    run('hc.enabled = true; hc.mode = "patients"; hc.patientView = "unified"; hc.scope = "all"; hc.patient = null; state.project = null');
+    for (const name of ["loadPatientContext", "loadSideStatus", "loadCounts", "refreshNavBadges"]) sandbox[name] = async () => {};
+    let nextList, nextPage;
+    sandbox.api = async (kind, params) => {
+      calls.push([kind, params]);
+      if (kind === "patients") return new Promise(resolve => {nextList = resolve;});
+      if (kind === "hc/sheet-timeline") return new Promise(resolve => {nextPage = resolve;});
+      if (kind === "timeline") return {...(params.project === 11 ? paired : {project_id: 33}), items: [], next_cursor: null};
+      throw new Error("unexpected request " + kind);
+    };
+    byId("patient-filter").value = ""; byId("patient-station").value = "";
+    run("renderHcPatients")([person], true, "");
+    const shortcut = byId("patients").querySelector(".patient-room");
+    assert.deepEqual(calls, [], "rendering a patient never requests their posts");
+    const pending = shortcut.onclick();
+    assert.deepEqual(calls.map(([kind]) => kind).sort(), ["hc/sheet-timeline", "patients"]);
+    const args = calls.find(([key]) => key === "hc/sheet-timeline")[1];
+    assert.deepEqual([args.patient, args.project, args.shortcut], [8, 11, 1]);
+    nextPage(verified);
+    await new Promise(setImmediate);
+    assert.equal(run("state.project"), null);
+    assert.equal(run('hashParams().has("project")'), false, "reloading while verifying must not bypass the link check");
+    nextList(listed); await pending;
+    assert.equal(run("state.project"), 11);
+    assert.equal(run('hashParams().get("project")'), "11");
+    assert.equal(calls.length, 2, "no extra first page after joint verification");
+    await byId("older").onclick();
+    assert.equal(calls[2][0], "timeline");
+    assert.equal(calls[2][1].cursor, "second", "a supplied first page is consumed exactly once");
+
+    for (const changed of [{...verified, patient: {patient_id: 9}}, {...verified, mcs: {project_id: null}},
+      {...verified, mcs: {...verified.mcs, kind: "facility_group"}}, {...verified, timeline: {project_id: 11, items: []}},
+      {...verified, timeline: {...paired, items: [{project_id: 33}]}}]) {
+      const invalid = open();
+      nextList(listed); nextPage(changed); await invalid;
+      assert.equal(run("state.project"), null);
+      assert.equal(run('hashParams().has("project")'), false);
+      assert.match(content(byId("timeline-status")), /統合一覧で選び直す/);
+      assert.doesNotMatch(content(byId("patient-name")), /連携済み/);
+    }
+    const stale = open();
+    nextList(listed); await new Promise(setImmediate);
+    const finish = nextPage;
+    const replacement = run("openMcs(33)");
+    nextList({items: [{project_id: 33, heading: "合成 次の患者", message_count: 1}], next_cursor: null});
+    await replacement; finish(verified); await stale;
+    assert.equal(run("state.project"), 33, "late link confirmation never reopens the previous patient");
+    assert.match(content(byId("patient-name")), /次の患者/);
+  } finally {Object.assign(sandbox, previous);}
+}
+
 async function checkOpenMcsPatientSelection() {
+  await checkPatientRoomShortcut();
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const p11 = {project_id: 11, heading: "合成 十一", message_count: 1}, p22 = {project_id: 22, heading: "合成 二十二", message_count: 1}, p33 = {project_id: 33, heading: "合成 三十三", message_count: 1};
+  const shortcut = ({patient, project, shortcut}) => {
+    assert.equal(shortcut, 1);
+    assert.equal(patient, project + 100);
+    return {patient: {patient_id: patient}, mcs: {project_id: project, kind: "patient_room"},
+      timeline: {project_id: project, items: [], next_cursor: null}};
+  };
   run("hc.enabled = true; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; state.project = 11; state.openPatient = null", sandbox);
   run("loadMain = async () => {}; loadPatientContext = async () => {}; loadSideStatus = async () => {}; loadCounts = async () => {}", sandbox);
   run("state.patients = [{project_id: 22, heading: '合成 旧二十二', message_count: 1}]", sandbox);
@@ -1110,6 +1179,7 @@ async function checkOpenMcsPatientSelection() {
   await run("loadPatients()");
   assert.match(content(byId("patients")), /旧検索/);
   sandbox.api = async (kind, params) => {
+    if (kind === "hc/sheet-timeline") return shortcut(params);
     if (kind === "brief") return {sections: []};
     if (kind === "hc/patients") return {items: []};
     if (params.q === "22" && !params.cursor) return {items: [], next_cursor: "next"};
@@ -1120,7 +1190,7 @@ async function checkOpenMcsPatientSelection() {
     return {items: [p33], next_cursor: null};
   };
   await run('setMode("pharmacy")');
-  const card = run('mcsCard({project_id: 22, patient_name: "合成 二十二"}, () => true)');
+  const card = run('mcsCard({project_id: 22, patient_name: "合成 二十二", kind: "patient_room"}, () => true, 122)');
   await button(card, "タイムラインを開く").onclick();
   assert.equal(byId("patient-search").value, "");
   assert.equal(run("state.project"), 22);
@@ -1135,6 +1205,7 @@ async function checkOpenMcsPatientSelection() {
 
   let answer22;
   sandbox.api = async (kind, params) => {
+    if (kind === "hc/sheet-timeline") return shortcut(params);
     if (kind === "brief") return {sections: []};
     if (params.q === "22") return new Promise(resolve => {answer22 = resolve;});
     if (params.q === "33") return {items: [p33], next_cursor: null};
@@ -1143,7 +1214,7 @@ async function checkOpenMcsPatientSelection() {
   const first = button(card, "タイムラインを開く").onclick();
   for (let i = 0; i < 20 && !answer22; i++) await Promise.resolve();
   assert.equal(typeof answer22, "function");
-  const secondCard = run('mcsCard({project_id: 33, patient_name: "合成 三十三"}, () => true)');
+  const secondCard = run('mcsCard({project_id: 33, patient_name: "合成 三十三", kind: "patient_room"}, () => true, 133)');
   const second = button(secondCard, "タイムラインを開く").onclick();
   await second;
   assert.equal(run("state.project", sandbox), 33);
@@ -1154,6 +1225,7 @@ async function checkOpenMcsPatientSelection() {
   // A later search owns the sidebar and selection even if the linked lookup then fails.
   let rejectOld;
   sandbox.api = async (kind, params) => {
+    if (kind === "hc/sheet-timeline") return shortcut(params);
     if (kind === "brief") return {sections: []};
     if (params.q === "22") return new Promise((resolve, reject) => {rejectOld = reject;});
     return {items: params.q ? [p33] : [p11], next_cursor: params.q ? null : "new-page"};
@@ -1177,6 +1249,7 @@ async function checkOpenMcsPatientSelection() {
   // The first-page request can fail while the individually authorized linked patient opens.
   let rejectList;
   sandbox.api = async (kind, params) => {
+    if (kind === "hc/sheet-timeline") return shortcut(params);
     if (params.q === "") return new Promise((resolve, reject) => {rejectList = reject;});
     return {items: params.q === "22" ? [p22] : [filtered], next_cursor: params.q === "22" ? null : "old-search-page"};
   };

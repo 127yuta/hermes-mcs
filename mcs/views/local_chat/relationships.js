@@ -62,7 +62,7 @@ function mcsLink(box, data, reload) {
     } else if (ids.length === 2) box.append(el("p", `医療者側（${ids[0]}）と患者側（${ids[1]}）の投稿をまとめて表示します。`, "hc-quiet"));
     if (shared) box.append(el("p", "ほかの入居者の投稿も、この患者のタイムラインに含まれます。", "hc-quiet"));
     if (mcs.patient_name) actions.controls.append(el("button", "MCS のタイムラインを開く", "button",
-      {type: "button", onclick: () => openMcs(mcs.project_id).catch(fail)}));
+      {type: "button", onclick: () => openPatientRoom(patient.patient_id, mcs).catch(fail)}));
     if (mcs.restricted) {
       box.append(el("p", "この閲覧範囲では対応付けを変更できません。", "hc-quiet"), actions.box);
       return;

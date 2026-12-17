@@ -91,7 +91,7 @@ function showPanelStart() {
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
   scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
-function loadMain() {
+function loadMain(firstPage = null) {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
   viewTabs();
@@ -99,7 +99,7 @@ function loadMain() {
   $("panel-view").hidden = timeline;
   if (timeline) {
     $("panel-view").replaceChildren();
-    loadTimeline();
+    loadTimeline({firstPage});
   }
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
   else if (state.panel) loadPanel();

@@ -501,12 +501,13 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
   // Only the combined directory supplies an in-scope room. Keep the shortcut separate from the sheet button.
   const entry = person => {
     const button = patientChoice(person, unified);
-    if (!unified || button.dataset.link !== "both" || !scopeAllowsProject(person.project_id)) return button;
+    if (!unified || button.dataset.link !== "both" || !visibleChannel(person)) return button;
     const room = person.link_kind === "facility_group" ? "MCS施設グループ" : "MCS";
     const open = el("button", null, "patient-room text-button", {
       type: "button", "aria-label": `${person.name}（患者ID ${person.patient_id}）の${room}を開く　${mcsIds(person)}`,
       onclick: () => {
-        const opening = openLinkedPatient(person.project_id);
+        if (!current()) return;
+        const opening = openPatientRoom(person.patient_id, person);
         $("patient-name").focus({preventScroll: true});
         return opening;
       },
@@ -1152,7 +1153,8 @@ function mcsCard(link, current, patientId, pending) {
   if (!ids.length || !ids.every(scopeAllowsProject)) return card("MCS のやりとり", [el("p", link.on_hold
     ? "MCSでこの患者の部屋を確認できないため、連携を保留しています。"
     : "MCS の患者と対応付けていないか、閲覧範囲の外です。", "hc-quiet")], {wide: true});
-  const open = el("button", "タイムラインを開く", "button"); open.type = "button"; open.onclick = () => openMcs(link.project_id).catch(fail);
+  const open = el("button", "タイムラインを開く", "button"); open.type = "button";
+  open.onclick = () => current() && openPatientRoom(patientId, link).catch(fail);
   const brief = el("div", null, "sheet-brief"); brief.append(el("p", "MCS の記録を読み込んでいます。", "state-note"));
   sheetBrief(brief, link, current, patientId, pending);
   const group = link.kind === "facility_group";
@@ -2377,10 +2379,12 @@ function setScreen(key, options = {}) {
   if (hc.enabled || hc.summary) renderScreenNav();
   renderPatientViewSwitch();
   if (options.item && hc.scope === "all") writeHashParams(new URLSearchParams({item: options.item}));
-  else if (!options.invalidTarget) writeScreenHash({project});
+  // A reload must not turn an unverified patient shortcut into an independent room link.
+  else if (!options.invalidTarget) writeScreenHash({project: options.linked ? null : project});
   let listed = Promise.resolve();
   if (kind === "mcs" && options.item) listed = loadNotification(options.item);
-  else if (kind === "mcs") listed = loadPatients(false, {project, selection: hc.enabled || options.invalidTarget ? "none" : "first"});
+  else if (kind === "mcs") listed = loadPatients(false, {project, linked: options.linked,
+    selection: hc.enabled || options.invalidTarget ? "none" : "first"});
   else if (kind === "hc" || kind === "unified") listed = loadHcPatients().catch(fail);
   const shown = definition.show({...options, project});
   return Promise.all([listed, shown]);
@@ -2433,10 +2437,23 @@ async function restoreScreenFromHash({sameTab = false} = {}) {
   }
   return setScreen(screen, options);
 }
-function openMcs(projectId) {
+function openPatientRoom(patient, room) {
+  return openMcs(room.project_id, {patient, project_id: room.project_id, project_ids: room.project_ids,
+    kind: room.link_kind || room.kind});
+}
+async function readPatientRoom(linked) {
+  // This is a patient shortcut, not an independent MCS room selection. The link may have changed.
+  if (!Number.isSafeInteger(linked.patient) || linked.patient <= 0 ||
+      !visibleChannel(linked) || !scopeAllowsPatient(linked.patient)) return null;
+  const data = await api("hc/sheet-timeline", scopeParams({patient: linked.patient, project: linked.project_id, shortcut: 1}));
+  if (data.patient?.patient_id !== linked.patient || !sameChannel(data.mcs, linked) ||
+      data.mcs.kind !== linked.kind || !timelineMatches(linked, data.timeline)) return null;
+  return data.timeline;
+}
+function openMcs(projectId, linked = null) {
   // Open the exact room on its timeline, even after a search or a different patient view.
   $("patient-search").value = ""; state.panel = "";
-  return setScreen("patients", {view: "mcs", project: projectId});
+  return setScreen("patients", {view: "mcs", project: projectId, linked});
 }
 // Opening a patient from elsewhere (the day board, the MCS heading) moves to the register with that patient selected.
 function openPatient(patientId) {

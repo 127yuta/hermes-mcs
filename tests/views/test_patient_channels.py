@@ -518,17 +518,28 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(set(first["patient"]), {"patient_id", "name", "kana", "birth_date", "status"})
         self.assertEqual(first["mcs"]["project_ids"], [11, 22])
         self.assertEqual(first["timeline"], chat.read(self.view, None, "timeline", 11))
+        shortcut = get(project=11, shortcut=1, scope=f"person:{patient}")
+        self.assertEqual(shortcut["patient"], {"patient_id": patient})
+        self.assertEqual(shortcut["mcs"], {"project_id": 11, "project_ids": [11, 22], "kind": "patient_room"})
+        self.assertEqual(shortcut["timeline"], first["timeline"])
         cursor = first["timeline"]["next_cursor"]
         self.assertTrue(cursor)
         more = get(project=11, cursor=cursor)
         self.assertEqual(more["patient"], {"patient_id": patient})
         self.assertEqual(more["timeline"], chat.read(self.view, None, "timeline", 11, cursor=cursor))
-        for result in (first, more):
+        for result in (first, shortcut, more):
             self.assertEqual(result["snapshot"], result["timeline"]["snapshot"])
             self.assertEqual(result["warnings"], result["timeline"]["warnings"])
             self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-timeline", "", None, result),
                              (None, [11, 22]))
         self.assertNotIn("timeline", get(project=33, cursor=cursor))
+        self.assertNotIn("timeline", get(project=33, shortcut=1))
+        for invalid in ({"shortcut": 1}, {"project": 11, "shortcut": 0},
+                        {"project": 11, "shortcut": 1, "cursor": cursor}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "bad_request"):
+                get(**invalid)
+        with self.assertRaisesRegex(ValueError, "bad_scope"):
+            get(project=11, shortcut=1, scope=f"person:{homecare_links.patient_of(db, 33)}")
         with self.assertRaisesRegex(ValueError, "bad_scope"):
             get(scope=f"person:{homecare_links.patient_of(db, 33)}")
         with self.assertRaisesRegex(ValueError, "bad_request"):
@@ -539,11 +550,14 @@ class PatientChannelsTest(unittest.TestCase):
             get(project=11, cursor=cursor)
         app.allowed = {22}
         self.assertNotIn("timeline", get(project=11, cursor=cursor))
+        self.assertNotIn("timeline", get(project=11, shortcut=1))
+        self.assertEqual(get(project=22, shortcut=1)["mcs"], {"project_id": 22, "kind": "patient_room"})
         self.assertEqual(get()["timeline"], chat.read(self.view, {22}, "timeline", 22))
         app.allowed = None
         actor = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=app.homecare_registry)
         homecare_links.unlink(db, patient, 11, actor=actor["staff_id"])
         detached = get(project=11, cursor=cursor)
+        self.assertNotIn("timeline", get(project=11, shortcut=1))
         self.assertIsNone(detached["mcs"]["project_id"])
         self.assertNotIn("timeline", detached)
         self.assertIsNone(local_chat_homecare.mcs_subject("GET", "sheet-timeline", "", None, detached))
