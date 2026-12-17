@@ -76,8 +76,12 @@ def _summary_rows(store):
 def _shown(store, cfg):
     scfg = semantic_policy.runtime_config(cfg)[0]
     fp = semantic_store.thread_bundle(store.db, 1, 1, [1])["source_fingerprint"]
-    return semantic_store.current_artifact(store.db, semantic_policy.KIND_SUMMARY, 1, fp,
-                                           semantic_policy.policy_fingerprint(scfg))
+    policy = semantic_policy.policy_fingerprint(scfg)
+    artifact = semantic_store.current_artifact(store.db, semantic_policy.KIND_SUMMARY, 1, fp, policy)
+    if artifact is None:
+        return None
+    return {**artifact, "artifact_id": semantic_store.current_row_id(
+        store.db, semantic_policy.KIND_SUMMARY, 1, fp, policy)}
 
 
 def test_an_earlier_generation_summary_stays_shown_until_its_replacement_is_written(store, monkeypatch):
@@ -97,6 +101,7 @@ def test_an_earlier_generation_summary_stays_shown_until_its_replacement_is_writ
     payload = json.loads(_job(store)["payload"])
     assert _job(store)["state"] == "pending"
     assert payload["execution_generation"] == semantic_runtime.execution_generation(scfg)
+    assert payload["reprocess_reasons"] == ["legacy_summary_generation"]
     assert _shown(store, cfg)["artifact_id"] == old_id      # nothing hidden while queued
 
     _drain(store, cfg)

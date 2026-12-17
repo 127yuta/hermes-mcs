@@ -159,7 +159,8 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
             format_repair_id = None
             try:
                 part_store = semantic_summary_chunks.PartStore(
-                    ledger, pid, mid, fp, policy, revision, guard)
+                    ledger, pid, mid, fp, policy, revision, guard,
+                    publication_mode=scfg["summary_mode"])
                 (summary, summary_reason), producer = _summarize_observed(
                     llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
                     deadline=deadline, return_reason=True,
