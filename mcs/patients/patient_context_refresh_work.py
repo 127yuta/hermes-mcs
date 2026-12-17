@@ -207,7 +207,8 @@ def _work_overview(u):
             meta["quality_audit_status"] = "SKIPPED"
         else:
             meta.pop("quality_audit_status", None)
-        meta["quality_schedule_key"] = patient_context_refresh_state._digest([cfg, u.quality_identity["assessment"]["code"]])
+        meta["quality_schedule_key"] = patient_context_refresh_state._quality_schedule_key(
+            cfg, u.quality_identity["assessment"])
     if not facts:
         u.local_route()
     summary = (repaired["summary"] if same and quality_required and repaired is not None

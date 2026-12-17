@@ -228,7 +228,7 @@ def test_an_unrelated_release_keeps_the_published_pass_without_rechecks(world, m
         _unrelated_release(monkeypatch)
         assert state._quality_assessment(policy) == assessment
         assert state._source_quality_hold_key(db.db, 1, config, source, 'a' * 64) == hold
-        assert meta['quality_schedule_key'] == state._digest([config, state._quality_assessment_code()])
+        assert meta['quality_schedule_key'] == state._quality_schedule_key(config)
         _, again, overview = _captured(db, config, route, state._quality_assessment(policy))
         assert again['identity']['audit_key'] == captured['identity']['audit_key']
         assert overview['identity']['audit_key'] == summary['identity']['audit_key'] == meta['quality_audit_key']
@@ -247,12 +247,31 @@ def test_a_qa_version_bump_withholds_as_unchecked_and_keeps_the_old_pass(world, 
         _, meta = state._latest(db.db, context.KIND, 1)
         rows = _quality_rows(db)
         monkeypatch.setattr(quality_identity, 'QA_VERSION', quality_identity.QA_VERSION + 1)
-        assert meta['quality_schedule_key'] != state._digest([config, state._quality_assessment_code()])
+        assert meta['quality_schedule_key'] != state._quality_schedule_key(config)
         assert state._source_quality_hold_key(db.db, 1, config, source, 'a' * 64) != hold
         snapshot, _, pending = context._pending(db.db, 1, config, route=route)
         # Recheck pending, never "complete with nothing found"; old receipts stay for audit.
         assert snapshot['unfinished'] is True and any(pending.values())
         assert _quality_rows(db) == rows
+
+
+def test_a_policy_fingerprint_change_without_config_or_code_change_schedules_recheck(world, monkeypatch):
+    _, path, config = world
+    with closing(Ledger(str(path))) as db:
+        _complete_context(db, config)
+        route, policy = _route(config), semantic_policy.semantic_config(config, key_present=True)[0]
+        source, _, _ = _captured(db, config, route, state._quality_assessment(policy))
+        hold = state._source_quality_hold_key(db.db, 1, config, source, 'a' * 64)
+        _, meta = state._latest(db.db, context.KIND, 1)
+        code_before = state._quality_assessment_code_for_config(config)
+        real_fp = semantic_policy.policy_fingerprint
+        monkeypatch.setattr(semantic_policy, 'policy_fingerprint',
+                            lambda scfg: real_fp(scfg)[:-1] + ('0' if real_fp(scfg)[-1] != '0' else '1'))
+        assert state._quality_assessment_code_for_config(config) == code_before
+        assert meta['quality_schedule_key'] != state._quality_schedule_key(config)
+        assert state._source_quality_hold_key(db.db, 1, config, source, 'a' * 64) != hold
+        snapshot, _, pending = context._pending(db.db, 1, config, route=route)
+        assert snapshot['unfinished'] is True and pending['A'] is True
 
 
 def test_pass_receipts_and_state_agree_on_the_code(world):
