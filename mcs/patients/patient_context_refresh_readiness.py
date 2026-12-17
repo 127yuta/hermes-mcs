@@ -1073,14 +1073,18 @@ def status_keys(db):
         "SELECT COALESCE(is_archived,0)!=0,project_id FROM patients ORDER BY 1,2")]
 
 
-def count_status(db, cfg, patients, counts, archived, *, deadline=None):
+def count_status(db, cfg, patients, counts, archived, *, deadline=None, interruptible=True):
     """Add the work-state increments of ``patients`` (``status_keys`` items) in order; returns how many were counted.
 
     The counted patients are always a prefix of ``patients``, so a caller can resume
     after the last one. With a ``deadline`` (``time.monotonic()``) the count stops
-    between patients once it passes; a patient still being read then is left
-    uncounted. Only an SQLite interrupt after the deadline stops it early; any
-    other error is raised."""
+    between patients once it passes; on a connection whose statements an SQLite
+    interrupt may cut short at the deadline (``interruptible``), a patient still
+    being read then is left uncounted. A caller whose connection has no such
+    interrupt passes ``interruptible=False``: every read that returns is whole,
+    so the patient read across the deadline is counted and a resumed count always
+    moves on, however long one patient takes. Only an SQLite interrupt after the
+    deadline stops it early; any other error is raised."""
     from types import SimpleNamespace
     cloud_scan = _cloud_scan_for(SimpleNamespace(db=db), cfg)
 
@@ -1098,7 +1102,7 @@ def count_status(db, cfg, patients, counts, archived, *, deadline=None):
             if not expired() or "interrupt" not in str(exc).lower():
                 raise
             break
-        if expired():
+        if interruptible and expired():
             break  # a read that ran past the deadline may have been cut short inside
         target = archived if is_archived else counts
         archived["patients"] += int(is_archived)
@@ -1266,8 +1270,10 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
             (semantic_policy.JOB_KIND, pid, root)).fetchone():
         return False
     if empty:
-        if (attachment_mode != 'on'
-                and (attachment_mode == 'invalid' or (cfg.get('attachment_ocr') or {}).get('enabled') is True)
+        # The attachment coverage mode is the single OCR contract: 'on' waits
+        # through the coverage itself, unset or disabled OCR ('off') never
+        # produces attachment text, and only an invalid setting stays pending.
+        if (attachment_mode == 'invalid'
                 and db.execute("SELECT 1 FROM attachments WHERE message_id=? AND state IS NOT 'withdrawn' LIMIT 1", (mid,)).fetchone()):
             return False
         if row['body_state'] != 'deleted':
