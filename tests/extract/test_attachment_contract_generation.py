@@ -132,9 +132,9 @@ REVIEWED = {
 # An edit of one is classified like an edit of a bound source.
 PINNED = {
     # Penalties pinned at llama.cpp's defaults (the deployed server sets none) and an optional
-    # history that no extraction request passes: the sampling the model runs with and the stored
-    # outputs are unchanged.
-    ('local_llm', 'chat'): 'bab0f458cc43afff37ad231903c5aa8d47d22ee1a1a60e314c96c9d30b5f2386',
+    # system part and history that no extraction request passes: the sampling the model runs with,
+    # the messages it receives and the stored outputs are unchanged.
+    ('local_llm', 'chat'): '9ad7b82a553d4f8434d72fabac6dc422b95727ae50bda4a7309d55a29ee24326',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '1231cd7d809cf8d8e947acd01e3340785929f3ef5f338abe5b0f275fd12172fa',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
