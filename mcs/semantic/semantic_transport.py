@@ -704,8 +704,9 @@ LLM_SUMMARY_MAX_TOKENS = 2048
 # facts, summary, repairs all end in "JSON:"): the server's json_object
 # grammar removes prose-wrapped/unterminated replies that have no
 # parseable summary. Same probe/cooldown/degrade ladder as
-# extract_llm, minus the schema rung; a rejected format degrades to
-# plain for one retry and re-probes after the cooldown.
+# extract_llm; the facts prompts have no schema rung, while the summary
+# starts at its json_schema (_SUMMARY_FMT_CACHE). A rejected format
+# degrades one rung for the retry and re-probes after the cooldown.
 _FMT_MODE = None      # legacy newest verdict mirror: None=unprobed | "object" | "plain"
 _FMT_TS = 0.0
 _FMT_CACHE = {}
@@ -812,12 +813,10 @@ def _summary_target() -> bool:
 # budget. The prompt is remembered (1 = start at the long ceiling,
 # 2 = even that stopped on length: fail fast without a model call), so
 # later attempts spend the long call only once. The retry ceiling is
-# reduced to what the deployed 16384-token slot can hold, using the
-# server-reported prompt tokens when available and a conservative
-# one-token-per-character fallback when they are not.
+# reduced to what one slot can hold (local_llm.output_room: the
+# server-reported prompt tokens when available, a conservative
+# one-token-per-character fallback when they are not).
 LLM_LONG_MAX_TOKENS = 8192
-LOCAL_SLOT_TOKENS = 16384
-LOCAL_TOKEN_RESERVE = 256
 _LONG_PATH = os.path.join(HOME, "data", "semantic_long_output.json")
 _LONG_MAX = 500
 # A long-ceiling call is deferred when its remaining budget is too
@@ -830,20 +829,28 @@ LONG_MIN_CALL_S = 620.0
 _TURN_MIN_CALL_S = 60.0
 
 
-def _long_key(model: str, prompt: str) -> str:
+def _long_key(model: str, prompt: str, variant: str | None = None) -> str:
+    """Mark key of one request. ``variant`` names what else decides its output
+    length (budget, output form, meaning generation); without one the key keeps
+    its original spelling, so facts marks stay byte-identical."""
     import hashlib
-    return hashlib.sha256(f"{model}\0{prompt}".encode("utf-8")).hexdigest()
+    text = f"{model}\0{prompt}" if variant is None else f"{model}\0{prompt}\0{variant}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _long_output_budget(prompt: str, response: dict | None) -> int:
-    """Output tokens a long retry may use inside one deployed slot."""
-    usage = response.get("usage") if isinstance(response, dict) else None
-    prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
-    if type(prompt_tokens) is not int or prompt_tokens < 0:
-        # Worst case for CJK-dense text, not a tokenizer measurement.
-        prompt_tokens = len(prompt)
-    return max(0, min(LLM_LONG_MAX_TOKENS,
-                      LOCAL_SLOT_TOKENS - prompt_tokens - LOCAL_TOKEN_RESERVE))
+def _summary_long_variant(max_tokens: int, schema) -> str | None:
+    """Budget and output-form identity of a summary request's length mark.
+
+    Generation 1 keeps the original key. From generation 2 on a mark names the
+    meaning generation, the output ceiling and the schema, so a mark left by
+    an earlier budget or form never stops the corrected request."""
+    import semantic_summary_chunks
+    generation = semantic_summary_chunks.summary_meaning_generation()
+    if generation == 1:
+        return None
+    from mcs_util import payload_hash
+    form = "none" if schema is None else payload_hash(schema)[:16]
+    return f"summary-meaning:{generation}|cap:{max_tokens}|schema:{form}"
 
 
 def _long_marks() -> dict:
@@ -963,11 +970,13 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     # the probe spends the caller's budget, never adds to it: the
     # runtime sized ``timeout`` to the job deadline (absolute)
     call_deadline = time.monotonic() + timeout
-    key = _long_key(model, prompt)
-    level = _long_marks().get(key, 0)
     summary_target = _summary_target()
     if summary_target:
         max_tokens = min(max_tokens, LLM_SUMMARY_MAX_TOKENS)
+    key = _long_key(model, prompt, _summary_long_variant(max_tokens, _SUMMARY_RESPONSE_SCHEMA)
+                    if summary_target else None)
+    level = _long_marks().get(key, 0)
+    if summary_target:
         if level:
             if level < 2:
                 _long_mark(key, 2)
@@ -1102,7 +1111,10 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                 _long_mark(key, level)
             else:
                 level += 1
-                long_ceiling = _long_output_budget(prompt, response)
+                usage = response.get("usage")
+                long_ceiling = local_llm.output_room(
+                    usage.get("prompt_tokens") if isinstance(usage, dict) else None,
+                    local_llm.message_chars(prompt), LLM_LONG_MAX_TOKENS)
                 if level == 1 and long_ceiling <= max_tokens:
                     # The retry cannot add output room inside this slot. Treat it
                     # as the already-exhausted ceiling so later runs do not keep
