@@ -301,10 +301,13 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             jev_client=None, llm_fn=None, max_jobs: int = 4,
             cfg_path: str | None = None, run_lock_fd=None,
             lane: str | None = None, cloud_only: bool = False,
-            prioritize_patients: bool = False, start_by: float | None = None) -> dict:
+            prioritize_patients: bool = False, start_by: float | None = None,
+            yield_to_extraction: bool = False) -> dict:
     """Drain due semantic jobs inside the tick's remaining budget.
     start_by, when given, ends the window for starting jobs earlier than
     ``deadline``, which still bounds each started job's transports and commit.
+    yield_to_extraction (the resident's own extraction could still select work)
+    leaves notification-free jobs to a later pass (``_class_scope``).
     OFF returns before any job creation, external calls, or auto-drain
     (AT-053) — the projection-invalidation maintenance can still run
     first. The caller's shared run lock is held by
@@ -639,8 +642,10 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             raise _CloudSelectionIncomplete("run_lock_lost") from e
     try:
         cursor_arg = {'held_after': held_after} if held_after is not None else {}
+        local_selector = prioritize_patients or yield_to_extraction
         selector = (select_cloud if cloud_only else
-                    partial(_select_due, prioritize_patients=True) if prioritize_patients else _select_due)
+                    partial(_select_due, prioritize_patients=prioritize_patients,
+                            yield_to_extraction=yield_to_extraction) if local_selector else _select_due)
         first_batch = selector(ledger, lane, kinds, qc_active, max_jobs, long_defers,
                                   **cursor_arg)
     except _CloudSelectionIncomplete as error:
@@ -692,7 +697,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     for job, cohort_name, mutation in _refill_due(
             ledger, lane, live_kinds, qc_active, max_jobs, long_defers,
             first_batch, selected, out, deadline, consumed_turns, held_after,
-            selector=selector if cloud_only or prioritize_patients else None, freed=freed):
+            selector=selector if cloud_only or local_selector else None, freed=freed):
         if start_by is not None and time.monotonic() >= start_by:
             out["start_window_closed"] = True
             break

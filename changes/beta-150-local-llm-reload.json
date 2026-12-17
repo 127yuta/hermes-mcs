@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "Qwen4の内蔵MTPとAIサーバー設定の反映、抽出優先の意味解析順を修正",
+  "summary": "Qwen4を使うMacで、後続の --spec-type ngram-simple が内蔵MTP（draft-mtp）を上書きしていた問題を直しました。install.sh が稼働中のため反映を見送ったAIサーバーの起動設定は、モデルが変わらなければ毎日の定期再起動で読み込まれます。常駐のローカルAIは、抽出の残りがある間は通知対象にならない意味解析を後回しにして抽出を先に進めます。",
+  "upgrade": "Qwen4を使うMacでは、次回の ./install.sh または更新適用で ai.mcs.llamaserver.plist の --spec-type が draft-mtp だけになります。AIサーバーが起動中（モデル一覧に応答する状態）の場合は処理の有無にかかわらず再起動を見送ります。モデルが変わらなければ、毎日の定期再起動（llamacpp_restart_if_idle.sh）が処理の無いときに新しい設定で読み込み直し、読み込みに失敗した場合は記録を残して次回の定期実行で読み込み直します。モデルが変わる場合や稼働中のモデルを確認できない場合は従来の設定のまま再起動するため、表示される手順（bootout の後、ジョブが外れるのを最大60秒待って bootstrap）で反映してから install.sh を再実行し、設定の local_llm.model をそろえてください。Qwen4以外では plist は変わりません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "Qwen4 の plist で後続の --spec-type ngram-simple が draft-mtp を上書きしていた問題を修正しました。Qwen4 以外のモデルの plist は従来と同じ内容です。",
+    "毎日04:00の定期再起動（llamacpp_restart_if_idle）は、data/.llama-reload-pending（本人所有・単一リンク・他者書込み不可）があり、稼働中のモデルが更新後の定義と同じときだけ、ai.mcs.llamaserver を bootout と bootstrap で読み込み直し、成功したら記録を消します。bootout の後は、ジョブが外れるのを最大300秒待ってから bootstrap します。300秒を過ぎた場合と bootstrap に失敗した場合は記録を残して非0で終わり、次回の定期実行で読み込み直します。300秒を過ぎた場合は、AIサーバーが次回の実行まで止まったままになり得ることをログと出力に明記します。",
+    "install.sh が AIサーバーの再起動を見送ったときに表示する手動コマンドは、古いジョブが外れるのを最大60秒待ってから読み込み直します。これにより、読み込み直しが拒否されて AIサーバーが翌朝まで止まったままになる問題を防ぎます。モデルが変わる場合は、定期再起動では反映しないことと、反映後に install.sh を再実行して設定の AIモデル名をそろえることを案内します。",
+    "Qwen4 に必要な llama.cpp 1.1.1 以降を確認できない場合（版を確認できない独自ビルドを含む）の停止・事前確認の案内に、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選ぶ方法を加えました。",
+    "常駐の意味解析ドレインは、自分のレーンの抽出が投稿を保存し、まだ選べる残りがある間、通知対象にならない意味解析（初回履歴・再処理と、到着ジョブの上に再登録された静かな行）を後回しにし、抽出を先に進めます。導入初日に限らず、既存環境の再抽出のバックログでも同じです。新着として通知する投稿の意味解析と品質確認は待たせません。抽出が何も保存しなかった回は後回しにしません。抽出が続いていても各レーンで2時間に1回は従来の順序で処理するため、長い初回導入や再抽出の間も意味解析は止まらず、semantic_backlog_stalled（意味チェックの6時間以上の停止）の誤った警報は出ません。抽出が尽きると従来の順序に戻ります。"
+  ],
+  "refs": [
+    "deployment/install/runtime.sh",
+    "deployment/launchagents/ai.mcs.llamaserver.plist",
+    "deployment/scripts/llamacpp_restart_if_idle.sh",
+    "install.sh",
+    "mcs/extract/llm/extract_llm.py",
+    "mcs/extract/llm/extract_llm_resident.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_due_selection.py"
+  ]
+}
