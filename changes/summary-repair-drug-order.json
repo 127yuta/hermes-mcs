@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "同じ薬の事実をまとめた要約でもクラウド修復の記録を保持",
+  "summary": "同じ薬の記載が別の薬の記載を挟んでいるときも、クラウドで修復した要約をローカルモデルの変更後に再利用できるようにしました。",
+  "upgrade": "追加操作は不要です。要約の生成方法や承認条件は変わりません。",
+  "details": ["記録された順序で依頼文を再現し、事実番号の重複や欠落、範囲外の番号、元の依頼文との不一致は引き続き拒否します。"],
+  "refs": ["mcs/semantic/semantic_summary_stages.py", "tests/semantic/test_backend_audit_semantic_context.py"]
+}
