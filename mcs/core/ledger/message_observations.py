@@ -38,20 +38,26 @@ def metadata_watch_targets(db, limit=None, *, now=None):
     """Every post — thread root and reply alike — due for a stamp
         re-read, at most ``limit`` (default metadata_tick_cap; -1 all):
         unacked cards and open pharmacist requests first for up to half
-        the limit, then never-read posts, then the most overdue, and only
-        then the rest of the priority posts, so a busy unacked thread
-        never keeps ordinary posts from their first read. Stamps keep arriving after a post is
-        written, mostly while the thread is active, so the interval
+        the limit, then ordinary posts, then any remaining priority posts.
+        Within each group serve never-read posts first. Give part of a
+        busy tick to posts waiting the most multiples of their thread's
+        interval, then take the longest overdue in absolute time. This
+        keeps an old backlog from consuming every read of an active thread
+        without letting busy threads starve older posts. The interval
         follows the thread's newest post (METADATA_REFRESH_TIERS): a new
         reply brings the whole thread back to short intervals. Unacked
-        delivered cards and open pharmacist requests are re-read at least
-        every 30 minutes while their thread saw a post inside
+        delivered cards and open pharmacist requests become eligible
+        after at most 30 minutes while their thread saw a post inside
         METADATA_PRIORITY_FORCE_WINDOW_S; past that window they follow the
         normal tiers. Failures back off."""
     from signal_policy import resolved_thresholds
     now = time.time() if now is None else now
     limit = metadata_tick_cap(now) if limit is None else limit
     priority_share = (limit + 1) // 2 if limit >= 0 else 2**62
+    # At most half of either group's guaranteed share. Compare against
+    # the original tier: priority shortens eligibility for seven days but
+    # must not make every week-old thread as urgent as today's posts.
+    activity_share = max(0, limit // 4)
     tiers = " ".join(f"WHEN ?-act.last<{age} THEN {iv}"
                      for age, iv in METADATA_REFRESH_TIERS)
     return db.execute(f"""
@@ -118,21 +124,28 @@ def metadata_watch_targets(db, limit=None, *, now=None):
           ready AS (
             SELECT *, COUNT(*) OVER() AS due_total,
                    ROW_NUMBER() OVER (PARTITION BY priority ORDER BY checked_at IS NOT NULL,
-                     COALESCE(checked_at+iv,iv), message_id) AS share_rank
+                     1.0*(?-checked_at) / CASE WHEN last_error IS NULL THEN COALESCE(tier,iv)
+                                              ELSE ? END DESC,
+                     COALESCE(checked_at+iv,iv), message_id) AS activity_rank
             FROM due
             WHERE iv IS NOT NULL
               AND (checked_at IS NULL OR checked_at<=? -
-                   CASE WHEN last_error IS NULL THEN iv ELSE ? END))
-          SELECT message_id,project_id,parent_id,due_total FROM ready
-          ORDER BY CASE WHEN NOT priority THEN 1 WHEN share_rank<=? THEN 0 ELSE 2 END,
-                   checked_at IS NOT NULL, COALESCE(checked_at+iv,iv), message_id
+                   CASE WHEN last_error IS NULL THEN iv ELSE ? END)),
+          ranked AS (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY priority ORDER BY
+                     checked_at IS NOT NULL, activity_rank>?,
+                     COALESCE(checked_at+iv,iv), message_id) AS share_rank
+            FROM ready)
+          SELECT message_id,project_id,parent_id,due_total FROM ranked
+          ORDER BY CASE WHEN NOT priority THEN 1 WHEN share_rank<=? THEN 0 ELSE 2 END, share_rank
           LIMIT ?
         """, (now - resolved_thresholds(db)["fyi_max_age_d"] * 86400,
           now, *[now] * len(METADATA_REFRESH_TIERS), now,
           now, METADATA_PRIORITY_FORCE_WINDOW_S,
           METADATA_SHADOW_INTERVAL_S, METADATA_SHADOW_INTERVAL_S,
           METADATA_REFRESH_TIERS[-1][1],
-          now, METADATA_SHADOW_BACKOFF_S, priority_share, limit)).fetchall()
+          now, METADATA_SHADOW_BACKOFF_S, now, METADATA_SHADOW_BACKOFF_S,
+          activity_share, priority_share, limit)).fetchall()
 
 
 def observation_timestamp(value):
