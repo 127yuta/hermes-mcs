@@ -452,12 +452,15 @@ def test_direct_mentions_never_pick_the_first_of_multiple_staff(db):
     assert homecare_messages.detail(db, mid, actor=second)["body"] == sent["body"]
 
 
-@pytest.mark.parametrize(("prefix", "rename"), [("合成", False), ("合成", True), ("全員", True), ("当番", False)])
-def test_stale_qualified_mention_cannot_expand_direct_audience_on_edit(db, prefix, rename):
+@pytest.mark.parametrize(("label", "rename"), [
+    ("合成 旧名", False), ("合成 旧名", True), ("全員 旧名", True), ("当番 旧名", False),
+    ("合成 旧名！", False), ("合成 元。担当", True), ("全員 旧名？", True),
+])
+def test_stale_qualified_mention_cannot_expand_direct_audience_on_edit(db, label, rename):
     actor, outsider, _, _ = _setup_tenant(db)
     short = staff(db, actor, name="合成")["staff_id"]
-    original = staff(db, actor, name=prefix + " 旧名")["staff_id"]
-    text = f"@{prefix} 旧名（職員ID {original}） 確認"
+    original = staff(db, actor, name=label)["staff_id"]
+    text = f"@{label}（職員ID {original}） 確認"
     sent = homecare_messages.create(db, {"channel": "direct", "body": text}, actor=actor)
     mid = sent["message_id"]
     with homecare_store.transaction(db):

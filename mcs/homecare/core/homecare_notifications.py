@@ -151,15 +151,21 @@ _MENTION_ID = re.compile(r" ([1-9][0-9]{0,18})）")
 def _mention_target(rest, names, candidates):
     """Return one token and its length. A specified ID may never fall back to the name alone."""
     qualified = _MENTION_WITH_ID.match(rest)
-    # Spaces can be part of a former staff name. Never substitute its shorter
-    # prefix (including @全員). A later sentence can cite an unrelated ID.
-    if qualified and (qualified.group(1) in names or not re.search(r"[。！？!?]", qualified.group(1))):
+    if qualified:
+        label = qualified.group(1)
         identity = _MENTION_ID.match(rest, qualified.end())
-        if identity and _MENTION_BOUNDARY.match(rest[identity.end():]):
-            target = int(identity.group(1))
-            if target in names.get(qualified.group(1), ()):
+        if not identity:
+            raise records.InvalidFields(["mention_target"])
+        target = int(identity.group(1))
+        if label in names:
+            if target in names[label] and _MENTION_BOUNDARY.match(rest[identity.end():]):
                 return ("staff", target), identity.end()
-        raise records.InvalidFields(["mention_target"])
+            raise records.InvalidFields(["mention_target"])
+        # A former name can include spaces and punctuation. Only treat the ID
+        # as a separate citation if that sentence names its own matching person.
+        parts = re.split(r"[。！？!?]", label)
+        if len(parts) == 1 or target not in names.get(parts[-1].strip(), ()):
+            raise records.InvalidFields(["mention_target"])
     for token in candidates:
         length = len(token)
         group = _MENTION_GROUPS.get(token)

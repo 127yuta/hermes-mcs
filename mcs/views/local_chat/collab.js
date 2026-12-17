@@ -170,7 +170,10 @@ function textMentions(line, matcher) {
     const ids = matcher.named.get(name);
     const all = !key && /^(?:全員|all)$/i.test(name), duty = !key && /^(?:当番|onduty)$/i.test(name);
     // An obsolete full name must not look like a shorter valid recipient or group.
-    const stale = !key && /^[^@＠\n。！？!?]{1,60}（職員ID/u.test(line.slice(match.index + prefix.length + 1));
+    const qualified = !key && /^([^@＠\n]{1,60}?)（職員ID(?: ([1-9][0-9]{0,18})）)?/u.exec(
+      line.slice(match.index + prefix.length + 1));
+    const parts = qualified && qualified[1].split(/[。！？!?]/);
+    const stale = qualified && (parts.length === 1 || !matcher.named.get(parts.at(-1).trim())?.has(Number(qualified[2])));
     const ambiguous = stale || (!all && !duty && (key ? !ids?.has(Number(key)) : ids?.size !== 1));
     const me = !ambiguous && (all || (duty ? notifState.onDuty : key ? Number(key) === hc.actor : ids?.has(hc.actor)));
     found.push({start: match.index + prefix.length, token, all, duty, ambiguous, me});
