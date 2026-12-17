@@ -4472,10 +4472,46 @@ async function checkPatientChannel() {
     sandbox.api = async () => ({...room, project_ids: [101, 103], items: [post(88, 103)]});
     await run("loadTimeline()");
     assert.doesNotMatch(content(timeline), /合成記録 88/);
+    await checkParallelSheetBrief();
   } finally {
     run("closeDetail()");
     Object.assign(run("state"), previous);
   }
+}
+async function checkParallelSheetBrief() {
+  const run = code => vm.runInContext(code, sandbox);
+  const box = run('el("div")');
+  const link = {project_id: 11, project_ids: [11, 22], since: 123, kind: "patient_room"};
+  const card = {title: "合成 前回からの変化", key: "changes", items: [], page: 0, pages: 2};
+  const data = {sections: [card], since: 123, project_ids: [11, 22], snapshot: {generation_id: "a"}};
+  const answer = {patient_id: 3, mcs: link, data};
+  const apiCalls = [];
+  let generation = "a";
+  sandbox.api = async (kind, params) => {
+    apiCalls.push([kind, params.patient, params.project, params.section, params.page]);
+    return {...answer, data: {snapshot: {generation_id: generation}, project_ids: [11, 22], section: params.section,
+      panel: {...card, title: "合成 続き", page: params.page}}};
+  };
+  const show = (value, current = () => true) => run("sheetBrief")(box, link, current, 3,
+    {project: 11, result: Promise.resolve(value)});
+  await show(answer);
+  assert.deepEqual(apiCalls, [], "consume the overlapping read exactly once");
+  assert.match(content(box), /合成 前回からの変化/);
+  await button(box, "次のページ").onclick();
+  assert.match(content(box), /合成 続き/);
+  generation = "b";
+  await button(box, "前のページ").onclick();
+  assert.match(content(box), /記録の続きを確認できません/);
+  assert.deepEqual(apiCalls, [["hc/sheet-brief", 3, 11, "changes", 1], ["hc/sheet-brief", 3, 11, "changes", 0]]);
+  for (const invalid of [null, {...answer, patient_id: 4}, {...answer, mcs: {...link, project_ids: [11, 33]}},
+    {...answer, mcs: {...link, since: 456}}, {...answer, data: {...data, since: 456}},
+    {...answer, data: {...data, project_ids: [11, 33]}}]) {
+    await show(invalid);
+    assert.match(content(box), /記録を確認できません/);
+    assert.doesNotMatch(content(box), /合成 前回からの変化/);
+  }
+  await show(answer, () => false);
+  assert.doesNotMatch(content(box), /合成 前回からの変化/);
 }
 async function checkModulePatientTab() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");

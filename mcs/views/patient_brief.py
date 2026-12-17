@@ -11,17 +11,33 @@ VISIT_SECTIONS = ("previsit", "changes", "background", "replies")
 ITEM_KEYS = ("group", "text", "quotes", "source", "message_id")
 
 
+def prepare_reader():
+    """Load source validators when the care board starts, without opening records or running a model."""
+    import extract_llm  # noqa: F401
+    import intervention_schedule  # noqa: F401
+    import mcs_signals  # noqa: F401
+    import patient_context_refresh  # noqa: F401
+
+
 def section(db, project_id, key, *, cfg, now, since=None, role="", page=0) -> dict:
     """One card view (notify_views projection) reduced to plain, patient-scoped fields."""
+    return _sections(db, project_id, (key,), cfg=cfg, now=now, since=since, role=role, page=page)[0]
+
+
+def _sections(db, project_id, keys, *, cfg, now, since, role, page=0):
     from patient_context_view import first_changes_baseline
-    if key not in notify_views.CONTEXT_SECTIONS or key == "measurements":
+    if any(key not in notify_views.CONTEXT_SECTIONS or key == "measurements" for key in keys):
         raise ValueError("unknown_section")
     if role not in notify_views.CONTEXT_ROLES or type(page) is not int or not 0 <= page <= 100000:
         raise ValueError("bad_arguments")
     baseline = first_changes_baseline(now) if since is None else since
-    result = notify_views.patient_context_list(
-        db, project_id, key, cfg=cfg, since=baseline, now=now, role=role, page=page,
+    cards = notify_views.patient_visit_cards(
+        db, project_id, keys, cfg=cfg, since=baseline, now=now, role=role, page=page,
         first_view=since is None, keep_message_id=True, since_label="前回の訪問")
+    return [_card(project_id, key, card) for key, card in zip(keys, cards, strict=True)]
+
+
+def _card(project_id, key, result):
     # An attachment OCR record links to the post that carries the attachment.
     items = [{**{k: item.get(k) for k in ITEM_KEYS}, "message_id": item.get("message_id") or item.get("parent_message_id")}
              for item in result.get("items") or [] if item.get("project_id", project_id) == project_id]
@@ -71,6 +87,6 @@ def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SE
         raise ValueError("unknown_project")
     now = view.meta["generated_at"]
     return {"project_id": project_id, "snapshot": view.meta, "read_only": True,
-            "since": since, "sections": [section(view.db, project_id, key, cfg=cfg, now=now, since=since, role=role)
-                                         for key in sections],
+            "since": since, "sections": _sections(view.db, project_id, tuple(sections), cfg=cfg, now=now,
+                                                  since=since, role=role),
             "signals": open_signals(view.db, project_id)}

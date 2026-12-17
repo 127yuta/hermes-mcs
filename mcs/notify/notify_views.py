@@ -221,17 +221,36 @@ def _measurement_list(db, project_id, measurement):
             "items": rows, "notes": [], "empty": note, "page": 0, "pages": 1}
 
 
+def patient_visit_cards(db, project_id, sections, *, cfg, **options):
+    """Read one visit's cards together. Discard checked sources before another patient or request."""
+    from patient_read_scope import read_snapshot
+
+    if len(sections) == 1:
+        return [patient_context_list(db, project_id, sections[0], cfg=cfg, **options)]
+    with read_snapshot(db, "patient_visit_cards", "patient_context_read_changed"):
+        sources = {}
+        return [_patient_context_list(db, project_id, key, cfg=cfg, sources=sources, **options)
+                for key in sections]
+
+
 def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", page=0, first_view=False,
                           intervention_history=False, intervention_cursor=None, keep_message_id=False,
-                          since_label="前回の表示依頼"):
+                          since_label="前回の表示依頼", sources=None):
     """Private patient-context views as source-bound rows: each row keeps the original
     quotes and one compact source line (when · who · which post); consecutive items of
     one post in one group share that line. Every row carries project_id so the
     transports' scope filter keeps them."""
     import patient_context_view as views
-    ev = {"coverage": {}} if section == "care_events" else views.evidence(db, project_id, cfg=cfg)
-    care = views.care_events(db, project_id, cfg=cfg) if section in (
-        "background", "timeline", "previsit") else None
+
+    def read(reader):
+        if sources is None:
+            return reader(db, project_id, cfg=cfg)
+        if reader not in sources:
+            sources[reader] = reader(db, project_id, cfg=cfg)
+        return sources[reader]
+
+    ev = {"coverage": {}} if section == "care_events" else read(views.evidence)
+    care = read(views.care_events) if section in ("background", "timeline", "previsit") else None
     rows, head = [], []
     year = datetime.fromtimestamp(now, JST).year if isinstance(now, (int, float)) else None
 

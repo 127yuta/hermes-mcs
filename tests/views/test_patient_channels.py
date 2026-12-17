@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -12,7 +13,9 @@ import attachment_ocr
 import homecare_catalog
 import homecare_links
 import homecare_mcs_import
+import homecare_records
 import homecare_store
+import homecare_visits
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import ledger
 import local_chat_homecare
@@ -21,9 +24,11 @@ import mcs_local_chat as server
 import mcs_view
 import office_report
 import patient_board
+import patient_brief
 import patient_channels
 import patient_channel_view
 from patient_context import extract_context
+import patient_context_view
 import patient_day_marks
 import patient_directory
 import patient_search
@@ -336,6 +341,67 @@ class PatientChannelsTest(unittest.TestCase):
             self.assertEqual(chat.source_search(self.view, {11}, 11, "検索対象 資料:添付")["items"], [])
             answer = chat.read(self.view, None, "attachments", 11, message_id=hit["message_id"])
             self.assertEqual((answer["project_id"], answer["items"][0]["name"]), (22, "合成資料.pdf"))
+
+    def test_brief_reads_sources_once_per_room_and_rechecks_each_request(self):
+        view = self.view
+        before = view.db.total_changes
+        for project in (11, 22):
+            for since in (None, DAY):
+                expected = [patient_brief.section(view.db, project, key, cfg={}, now=view.meta["generated_at"],
+                                                  since=since) for key in patient_brief.VISIT_SECTIONS]
+                with patch.object(patient_context_view, "evidence", wraps=patient_context_view.evidence) as sources, \
+                        patch.object(patient_context_view, "care_events", wraps=patient_context_view.care_events) as care:
+                    for _ in range(2):
+                        visit = patient_brief.visit_brief(view, project, cfg={}, since=since)
+                        self.assertEqual(visit["sections"], expected)
+                    self.assertEqual(sources.call_count, 2)
+                    self.assertEqual(care.call_count, 2)
+        self.assertEqual(view.db.total_changes, before)
+
+    def test_parallel_sheet_cards_resolve_patient_last_visit_and_authorized_rooms_together(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        registry = homecare_catalog.registry(["pharmacy"])
+        app = SimpleNamespace(homecare=root / "care.db", homecare_registry=registry,
+                              snapshot=self.snapshot, allowed=None)
+        db = self.enterContext(closing(homecare_store.connect(app.homecare, registry.modules)))
+        homecare_mcs_import.sync(db, patient_channels.rooms(self.view.db, None),
+                                 registry=registry, generation="synthetic")
+        patient = homecare_links.patient_of(db, 11)
+        query = f"patient={patient}&project=11"
+
+        def cards(params=query):
+            return local_chat_homecare.answer(app, "GET", "sheet-brief", params)
+
+        self.assertIsNone(cards()["data"]["since"])
+        staff = homecare_records.create(db, "staff", {"name": "合成 職員",
+                                        "qualifications": ["pharmacy.pharmacist"]}, actor=None, registry=registry)
+        homecare_visits.create(db, registry, {"patient_id": patient, "kind": "pharmacy.home_visit",
+                               "staff_id": staff["staff_id"], "visit_date": "2026-11-02", "status": "done"},
+                               actor=staff["staff_id"])
+        sheet = local_chat_homecare.answer(app, "GET", "sheet", f"patient={patient}")
+        result = cards()
+        since = sheet["mcs"]["since"]
+        self.assertIsInstance(since, int)
+        self.assertEqual(result["mcs"], sheet["mcs"])
+        self.assertEqual(result["patient_id"], patient)
+        self.assertEqual(result["data"], chat.brief(self.view, None, 11, since=since))
+        self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-brief", query, None, result), (None, [11, 22]))
+        for section in ("background", "signals"):
+            follow = cards(query + f"&section={section}&page=0")
+            self.assertEqual(follow["data"], chat.panel(self.view, None, 11, section,
+                                                       since=None if section == "signals" else since))
+        for bad in (f"patient={patient}&project=33", f"patient={patient}&project=22", query + "&section=background",
+                    query + "&section=changes&page=-1", query + "&section=meds&page=1", query + "&since=0",
+                    query + "&section=previsit&page=100001", query + "&project=33"):
+            with self.subTest(query=bad), self.assertRaises(ValueError):
+                cards(bad)
+        app.allowed = {22}
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            cards()
+        restricted = cards(f"patient={patient}&project=22")
+        self.assertNotIn("project_ids", restricted["mcs"])
+        self.assertEqual(restricted["data"], chat.brief(self.view, {22}, 22, since=since))
+        self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-brief", "", None, restricted), (22, [22]))
 
     def test_context_brief_and_patient_panels_show_both_sources_in_one_patient_scope(self):
         data = chat.read(self.view, None, "context", 22)

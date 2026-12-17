@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "患者シートの基本情報とMCSの記録を並行して表示",
+  "summary": "患者一覧から患者シートを開くと、選んだ患者の基本情報と対応するMCSの記録を並行して取得します。投稿が多くても、基本情報が届き次第、連絡先や予定を確認できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "同じ部屋の複数の欄で使う投稿や経過は、患者シートを開くたびに一度だけ照合します。起動時に読み込むのは照合に必要なプログラムです。新たな推論や外部への送信はありません。",
+    "患者、閲覧できる部屋、前回の訪問日時が食い違うときは、記録を表示せずに再読込を案内します。ページを送るときも部屋の対応付けと記録の更新を確認します。",
+    "長い患者一覧では、対応ブラウザーが画面外の行の描画を後回しにします。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_api.py","mcs/notify/notify_views.py","mcs/ops/local_chat/local_chat_homecare.py","mcs/ops/mcs_local_chat.py","mcs/views/local_chat/homecare.css","mcs/views/local_chat/homecare.js","mcs/views/patient_brief.py","tests/views/local_chat_dom_checks.js","tests/views/test_patient_channels.py"]
+}

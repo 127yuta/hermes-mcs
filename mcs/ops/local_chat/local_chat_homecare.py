@@ -214,16 +214,46 @@ def mcs_activity(snapshot, allowed, project_ids=None, *, homecare_db=None):
         view.close()
 
 
+def _related_rooms(view, allowed, projects):
+    """Include every visible witness that could make an existing chart ambiguous."""
+    by_id = {row["project_id"]: row for pid in projects
+             for row in patient_channels.rooms(view.db, allowed, project=pid)}
+    return by_id.values()
+
+
+def sheet_reader(snapshot, allowed):
+    """Pin the published room identities and the sheet's MCS cards to one read-only view."""
+    @contextmanager
+    def read(projects):
+        with closing(View(snapshot)) as view:
+            def render(link, section, page):
+                from patient_brief import VISIT_SECTIONS
+                project, since = link["project_id"], link["since"]
+                ids = tuple(link.get("project_ids", [project]))
+                if allowed is not None and not set(ids).issubset(allowed):
+                    raise ValueError("project_not_allowed")
+                # A held or independently linked sibling must never widen a single-room sheet.
+                scope = frozenset(ids)
+                if patient_channels.view_projects(view, scope, project) != ids:
+                    raise ValueError("project_not_allowed")
+                if section is None:
+                    return local_chat_view.brief(view, scope, project, since=since)
+                if section not in (*VISIT_SECTIONS, "signals"):
+                    raise ValueError("bad_arguments")
+                return local_chat_view.panel(view, scope, project, section, page=page,
+                                             since=None if section == "signals" else since)
+
+            yield _related_rooms(view, allowed, projects), render
+    return read
+
+
 def professional_reader(db, snapshot, allowed, *, record_access=None):
     """Open a single publication for the patient's visible rooms, without reading message bodies."""
     @contextmanager
     def read(projects):
         requested = set(projects) if allowed is None else set(projects).intersection(allowed)
         with closing(View(snapshot)) as view:
-            # A new room can make a chart ambiguous even before that room is imported.
-            by_id = {row["project_id"]: row for pid in requested
-                     for row in patient_channels.rooms(view.db, allowed, project=pid)}
-            rooms = by_id.values()
+            rooms = _related_rooms(view, allowed, requested)
             eligible = {room["project_id"] for room in rooms
                         if room["project_id"] in requested and patient_channels.eligible(room)}
             held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)
@@ -713,7 +743,7 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patient-organizations":
         ids = list(dict.fromkeys(_ids(result.get("professionals"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("patient", "sheet"):
+    if method == "GET" and route in ("patient", "sheet", "sheet-brief"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
         channel = result.get("mcs") or {}
@@ -783,6 +813,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "sheet-brief": frozenset({"patient", "project", "section", "page"}),
     "professional-candidates": frozenset({"patient"}),
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
@@ -833,6 +864,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                     except (OSError, sqlite3.Error, ValueError):
                         due_snoozes = None
             return homecare_api.read(db, route, params, registry=registry,
+                                     sheet_reader=sheet_reader(server.snapshot, server.allowed),
                                      professional_posts=professional_reader(db, server.snapshot, server.allowed),
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),

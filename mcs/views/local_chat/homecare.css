@@ -407,7 +407,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }
 .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 4px 14px; margin: 0; min-width: 0; padding: 7px 14px; border: none; border-radius: 0; }
-.directory #patients > :is(.hc-patient, .linked-patient) { border-bottom: 1px solid var(--line); }
+/* Keep offscreen rows searchable and keyboard accessible while the list moves into the sidebar. */
+.directory #patients > :is(.hc-patient, .linked-patient) {
+  border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-block-size: auto 3.45rem;
+}
+.directory #patients > .hc-patient { contain-intrinsic-block-size: auto 2.55rem; }
+.sidebar #patients .hc-patient { content-visibility: auto; contain-intrinsic-block-size: auto 4.5rem; }
 .directory #patients > :is(.hc-patient, .linked-patient):nth-last-child(1 of .hc-patient, .linked-patient) { border-bottom: none; }
 .directory :is(.hc-patient, .patient-room):focus-visible { outline-offset: -3px; }
 .sidebar .linked-patient { display: contents; }
@@ -437,6 +442,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   }
 }
 @container patient-directory (max-width: 42rem) {
+  .directory #patients > .linked-patient { contain-intrinsic-block-size: auto 3.8rem; }
   .directory .patient-browser { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
   .directory .hc-patient-view, .directory #patient-form { grid-column: 1 / -1; }
   .directory-actions .button { padding-inline: 10px; }
@@ -450,6 +456,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .directory .patient-room { flex-direction: column; min-width: 3.5rem; max-width: 4.25rem; padding: 4px; gap: 1px; font-size: var(--fs-xs); }
 }
 @container patient-directory (max-width: 22.5rem) {
+  .directory #patients > .linked-patient { contain-intrinsic-block-size: auto 4.8rem; }
   .directory-actions .button { padding-inline: 7px; }
   .directory-filter select { padding-inline: 4px; }
 }

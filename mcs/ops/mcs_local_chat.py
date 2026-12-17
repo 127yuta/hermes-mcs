@@ -421,6 +421,8 @@ class ChatServer(ThreadingHTTPServer):
         self.command_inbox = None if command_inbox is None else Path(command_inbox)
         self.live_ledger = None if live_ledger is None else Path(live_ledger)
         if self.homecare is not None:
+            import patient_brief
+            patient_brief.prepare_reader()
             homecare_store.connect(self.homecare, self.homecare_registry.modules).close()
         if resident:
             self.address_family = socket.AF_UNIX

@@ -91,7 +91,8 @@ def _empty_list(*_args, **_kwargs):
 
 
 def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list,
-         followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None, professional_posts=None):
+         followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None,
+         professional_posts=None, sheet_reader=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
     ``followup_items(ids)`` the follow-up item ids inside it."""
@@ -112,7 +113,7 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
-                                            professional_posts=professional_posts)
+                                            professional_posts=professional_posts, sheet_reader=sheet_reader)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
@@ -432,6 +433,28 @@ def _read_days(db, params, ctx):
 
 def _read_sheet(db, params, ctx):
     return sheet(db, _id(params.get("patient")), registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
+
+
+def _read_sheet_brief(db, params, ctx):
+    """Resolve the link and last visit again, independently of the basic sheet's response."""
+    patient_id, project = _id(params.get("patient")), _id(params.get("project"))
+    if ctx.sheet_reader is None or ("section" in params) != ("page" in params):
+        raise ValueError("bad_request")
+    rows = links.reserved_rows(db, patient_id=patient_id)
+    projects = [row["project_id"] for row in rows]
+    if project not in projects or ctx.allowed is not None and project not in ctx.allowed:
+        raise ValueError("project_not_allowed")
+    with ctx.sheet_reader(projects) as (rooms, render):
+        channel = _sheet_channel(db, patient_id, rooms, visits.done(db, patient_id, limit=1), ctx.allowed)
+        if channel.get("project_id") != project:
+            raise ValueError("project_not_allowed")
+        page = params.get("page")
+        if page is not None:
+            if not page.isascii() or not page.isdigit() or len(page) > 6:
+                raise ValueError("bad_request")
+            page = int(page)
+        return {"patient_id": patient_id, "mcs": channel,
+                "data": render(channel, params.get("section"), page)}
 
 
 def _read_meta(db, params, ctx):
@@ -783,6 +806,7 @@ READS = {
     "visits": homecare_registry.read(_read_visits),
     "days": homecare_registry.read(_read_days),
     "sheet": homecare_registry.read(_read_sheet),
+    "sheet-brief": homecare_registry.read(_read_sheet_brief),
     "meta": homecare_registry.read(_read_meta),
     "staff": homecare_registry.read(_read_staff),
     "identity-candidates": homecare_registry.read(_read_identity_candidates),
@@ -1926,6 +1950,17 @@ WRITES = {
 
 
 
+def _sheet_channel(db, patient_id, rooms, recent, allowed):
+    """Use only the verified rooms and count changes from the last visit that took place."""
+    scope = {row["project_id"]: row for row in rooms}
+    link, project, channel = _patient_channel(db, patient_id, scope, allowed=allowed)
+    channel.pop("decision_projects", None)  # Historical IDs are only for the unlink confirmation.
+    if project not in scope and not channel.get("on_hold"):
+        return {"project_id": None, "patient_name": None, "since": None, "kind": None}
+    return {"project_id": project, "since": visits.started_at(recent[0]) if recent else None,
+            **_link_shape(db, link), **channel}
+
+
 def sheet(db, patient_id, *, registry, mcs_patients, today=None, allowed=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
@@ -1935,12 +1970,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None, allowed=None):
                "keypersons": homecare_keypersons.for_patient(db, patient_id),
                "conditions": homecare_conditions.for_patient(db, patient_id),
                "allergies": homecare_conditions.allergies_for_patient(db, patient_id)}
-    scope = {row["project_id"]: row for row in mcs_patients()}
-    link, project, channel = _patient_channel(db, patient_id, scope, allowed=allowed)
-    channel.pop("decision_projects", None)  # Historical IDs are only for the unlink confirmation.
     recent = visits.done(db, patient_id)
-    # 前回から変わったこと on the sheet means since the last visit that took place.
-    since = visits.started_at(recent[0]) if recent else None
     return {"patient": patient, "team": team.current(db, patient_id),
             "professionals": homecare_professionals.active(db, patient_id, allowed=allowed),
             "profile_sections": homecare_profiles.on_sheet(db, patient_id),
@@ -1951,10 +1981,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None, allowed=None):
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},
-            "mcs": {"project_id": project, "since": since,
-                    **_link_shape(db, link), **channel}
-            if project in scope or channel.get("on_hold")
-            else {"project_id": None, "patient_name": None, "since": None, "kind": None}}
+            "mcs": _sheet_channel(db, patient_id, mcs_patients(), recent, allowed)}
 
 
 def error_body(exc):
