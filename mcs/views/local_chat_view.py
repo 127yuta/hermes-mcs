@@ -73,13 +73,17 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station=""):
+def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", focus=None):
     """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     if sort not in ("activity", "waiting", "name"):
         raise ValueError("bad_arguments")
     filters = set(filters or ())
+    if focus is not None:
+        require_project(focus, allowed)
+        if query or cursor or filters or station:
+            raise ValueError("bad_arguments")
     if not filters <= {"waiting", "mine", "unlinked", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
     settings = _settings()
@@ -168,7 +172,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     scope = None if allowed is None else sorted(allowed)
     sql += _patient_filter(view.db, scope, "" if pairs else query, params)
     if pairs:
-        sql = patient_channel_view.paired_list(sql, params, pairs, query)
+        sql = patient_channel_view.paired_list(view.db, sql, params, pairs, query)
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
@@ -190,16 +194,28 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
     page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query, sorted(filters), station],
                       60, cursor, key_fields=key_fields, ascending=ascending)
-    ids = [pid for row in page["items"] for pid in pairs.get(row["project_id"], (row["project_id"],))]
+    # A direct jump can target a room beyond page one. Reuse this scope and projection without
+    # inserting a row into the sorted result or changing its cursor.
+    rows, pinned = page["items"], None
+    if focus is not None and page["next_cursor"]:
+        key = pairs.get(focus, (focus,))[0]
+        if all(row["project_id"] != key for row in rows):
+            extra = view.db.execute(sql + " AND _key=?", [*params, key]).fetchone()
+            if extra is not None:
+                pinned = dict(extra)
+                rows = [*rows, pinned]
+    ids = [pid for row in rows for pid in pairs.get(row["project_id"], (row["project_id"],))]
     if not has_message_stats:
         counts = dict(view.db.execute(
             "SELECT project_id,count(*) FROM messages WHERE project_id IN ("
             + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
-        for row in page["items"]:
+        for row in rows:
             row["message_count"] = sum(counts.get(pid, 0) for pid in pairs.get(row["project_id"], (row["project_id"],)))
     signals = _signal_counts(view)
     _preload_reply_rows(view, ids, settings[0])
     page["items"] = [_patient(view, row, signals, settings, pairs) for row in page["items"]]
+    if focus is not None:
+        page["focused"] = _patient(view, pinned, signals, settings, pairs) if pinned is not None else None
     return {"snapshot": view.meta, **page}
 
 

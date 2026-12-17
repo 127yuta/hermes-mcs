@@ -1,16 +1,13 @@
 """Project MCS source rooms into one patient list entry before filtering or paging."""
-import json
-
 from patient_channels import ROOM_TYPES
 from patient_name_search import patient_name_key
+import scope_temp
 
 
-def paired_list(sql, params, pairs, query):
+def paired_list(db, sql, params, pairs, query):
     """Join only the pre-authorized room pairs. Keep incomplete coverage and unknown counts visible."""
-    params.append(json.dumps([ids for project, ids in pairs.items() if project == ids[0]]))
-    sql = f"""WITH source AS MATERIALIZED ({sql}),
-        pairs AS (SELECT json_extract(value,'$[0]') AS medical,json_extract(value,'$[1]') AS patient
-                  FROM json_each(?))
+    table = scope_temp.channel_table(db, pairs)
+    sql = f"""WITH source AS MATERIALIZED ({sql})
         SELECT p.project_id,CASE WHEN NULLIF(trim(p.patient_name,' '||char(9,10,13,12288)),'') IS NULL
                                  THEN s.patient_name ELSE p.patient_name END AS patient_name,
             CASE WHEN s.project_id IS NOT NULL AND s.fetch_state IS NOT 'complete'
@@ -29,9 +26,9 @@ def paired_list(sql, params, pairs, query):
             p._waiting+COALESCE(s._waiting,0) AS _waiting,
             p._summary_seen OR COALESCE(s._summary_seen,0) AS _summary_seen,
             p._summary_current AND COALESCE(s._summary_current,1) AS _summary_current
-        FROM source p LEFT JOIN pairs ON p.project_id=pairs.medical
+        FROM source p LEFT JOIN {table} pairs ON p.project_id=pairs.medical
         LEFT JOIN source s ON s.project_id=pairs.patient
-        WHERE p.project_id NOT IN (SELECT patient FROM pairs)"""
+        WHERE p.project_id NOT IN (SELECT patient FROM {table})"""
     for term in query.split():
         folded = patient_name_key(term)
         sql += """ AND (instr(mcs_patient_name(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?

@@ -19,3 +19,13 @@ def project_table(db: sqlite3.Connection, projects) -> str:
     db.execute("CREATE TEMP TABLE " + name + "(project_id INTEGER PRIMARY KEY)")
     db.executemany("INSERT INTO " + name + "(project_id) VALUES(?)", ((project,) for project in ids))
     return "temp." + name
+
+
+def channel_table(db: sqlite3.Connection, pairs) -> str:
+    """Index the visible medical/patient pairs once per connection and exact set of pairing decisions."""
+    rows = sorted(ids for project, ids in pairs.items() if project == ids[0])
+    name = "scope_channels_" + payload_hash(rows)[:24]
+    if not db.execute("SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name=?", (name,)).fetchone():
+        db.execute("CREATE TEMP TABLE " + name + "(medical INTEGER PRIMARY KEY,patient INTEGER NOT NULL UNIQUE)")
+        db.executemany("INSERT INTO temp." + name + "(medical,patient) VALUES(?,?)", rows)
+    return "temp." + name

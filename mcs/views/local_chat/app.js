@@ -421,6 +421,9 @@ async function loadPatients(more = false, {project = null, selection = "single"}
   const params = {...state.patientPage};
   if (!params.filter) delete params.filter;
   if (!params.station) delete params.station;
+  if (!more && project != null && !params.q && !params.filter && !params.station && scopeAllowsProject(project)) {
+    params.focus = project;
+  }
   list.setAttribute("aria-busy", "true");
   const previous = !more && list.querySelector(".patient");
   notice.textContent = previous ? "検索中…　前の一覧を表示しています。" : "";
@@ -432,12 +435,18 @@ async function loadPatients(more = false, {project = null, selection = "single"}
   next.disabled = more;
   const top = list.scrollTop;
   const follow = () => Math.abs(list.scrollTop - top) < 2 && !readerMoved(next);
-  let rows;
+  let rows, focused;
   try {
     const page = await api("patients", scopeParams(params));
     if (!current()) return;
     if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
     rows = page.items.filter(row => scopeAllowsProject(row.project_id));
+    if (params.focus != null && Object.hasOwn(page, "focused")) {
+      focused = rows.find(row => channelIds(row).includes(project)) || page.focused;
+      if (focused && (!channelIds(focused).includes(project) || !channelIds(focused).every(scopeAllowsProject))) {
+        focused = null;
+      }
+    }
     state.patientListError = null;
     state.patients = more ? state.patients.concat(rows) : rows;
     state.patientPage.cursor = page.next_cursor;
@@ -470,9 +479,10 @@ async function loadPatients(more = false, {project = null, selection = "single"}
   }
   if (!state.project && project != null) {
     try {
-      const patient = await rememberedPatient(project, () => current() && !state.project);
+      // Older servers and filtered lists use the separate exact lookup.
+      const patient = focused === undefined ? await rememberedPatient(project, () => current() && !state.project) : focused;
       if (!current() || state.project) return;
-      if (patient) return selectPatient(patient);
+      if (patient) return selectPatient(patient, {fresh: true});
       patientUnavailable("患者が見つかりません", "指定された患者は閲覧範囲に見つかりませんでした。範囲を確かめるか、一覧から患者を選んでください。", project);
     } catch (error) {
       if (!current() || state.project) return;
@@ -487,7 +497,7 @@ async function loadPatients(more = false, {project = null, selection = "single"}
     const first = selection === "first" && !filtered && rows?.length;
     const stillSearching = params.q === $("patient-search").value.trim() &&
       (!fromSheet || document.body.classList.contains("list-open"));
-    if (stillSearching && (single || first)) return selectPatient(rows[0]);
+    if (stillSearching && (single || first)) return selectPatient(rows[0], {fresh: true});
     if (!$("panel-view").querySelector(".board-panel")) {
       const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
       const empty = filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。";
@@ -527,7 +537,7 @@ function openItemPanel(node) {
   $("close-detail").focus({preventScroll: true});
   return ++state.detailRequest;
 }
-function selectPatient(patient) {
+function selectPatient(patient, {fresh = false} = {}) {
   shell.openList(false);
   $("view-bar").hidden = false;
   state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
@@ -544,7 +554,9 @@ function selectPatient(patient) {
   }
   shell.heading(patientTitle(patient), meta.filter(Boolean).join(" · "), [...(patient.is_archived ? [chip("アーカイブ", "muted")] : []), ...fetchChips(patient), state.countBox, ...mcsRoomLink(patient.mcs_url)], actions, mcsIds(patient));
   writeScreenHash({project: patient.project_id});
-  state.panelPage = 0; closeDetail(); patientList(); loadPatientContext(patient.project_id); loadSideStatus(); loadCounts(); loadMain();
+  state.panelPage = 0; closeDetail(); patientList(); loadMain();
+  loadPatientContext(patient.project_id); loadSideStatus();
+  loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   state.onSelect?.(patient.project_id);
 }
 function fetchStateLabel(state) {
@@ -658,12 +670,12 @@ function keepReadingPosition(change) {
 function replacePatientInfo(target, ...nodes) {
   keepReadingPosition(() => target.replaceChildren(...nodes));
 }
-async function loadCounts() {
+async function loadCounts(initial = null) {
   // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
   const request = ++state.countRequest, project = state.project, box = state.countBox;
   const current = () => request === state.countRequest && project === state.project && box.isConnected;
   try {
-    const data = await api("counts", {project});
+    const data = initial || await api("counts", {project});
     if (current()) replacePatientInfo(box, ...countChips(data));
   } catch {
     if (current()) replacePatientInfo(box, countChip(`未解消シグナル ${acquisitionLabel("fetch_failed")}`, "muted", "signals"), countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies"));

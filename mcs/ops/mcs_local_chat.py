@@ -200,6 +200,12 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     item_id = hc.one_param(params, "id")
     scope = hc.one_param(params, "scope", "all")
     actor = hc.one_param(params, "actor", "")
+    focus = hc.one_param(params, "focus")
+    if focus is not None:
+        if (route != "patients" or project is not None or message is not None or text or cursor or filter_value
+                or station or not focus.isascii() or not focus.isdigit() or len(focus) > 19 or not 0 < int(focus) < 2**63):
+            raise ValueError("bad_arguments")
+        focus = int(focus)
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
@@ -249,7 +255,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return local_chat_view.review_posts(view, allowed, project, messages)
         if route == "patients":
             return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
-                                             filters=filters, station=station)
+                                             filters=filters, station=station, focus=focus)
         if route == "followups":
             return local_chat_view.followups(view, allowed, cursor=cursor,
                                              kinds=None if kinds is None else kinds.split(","))
@@ -321,6 +327,8 @@ def read_subject(route, query, result=None):
     if route in ("patients", "followups", "board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
+        if route == "patients" and result.get("focused"):
+            rows.append(result["focused"])
         projects = [pid for row in rows for pid in row.get("project_ids", [row["project_id"]]) if pid is not None]
         return None, list(dict.fromkeys(projects)), searched
     if route == "item":

@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 import attachment_ocr
 import homecare_catalog
@@ -106,6 +107,61 @@ class PatientChannelsTest(unittest.TestCase):
         second, = chat.patients(self.view, {22})["items"]
         self.assertEqual((second["project_id"], second["message_count"]), (22, 28))
         self.assertNotIn("project_ids", second)
+
+    def test_direct_jump_uses_one_response_preserving_page_scope_and_access_record(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "ledger.db"
+        with closing(ledger.Ledger(str(path))) as store, store.db as db:
+            db.executemany("""INSERT INTO patients(project_id,patient_name,project_type,karte_id,fetch_state)
+                              VALUES(?,?,?,?,'complete')""",
+                           [(2 * chart - offset, f"合成 {chart:03d}", role, chart)
+                            for chart in range(1, 64) for offset, role in ((1, "medical"), (0, "patient"))])
+        snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+
+        def read(allowed=None, **params):
+            return server.response(snapshot, allowed, "patients", urlencode(params))
+
+        page = read()
+        self.assertEqual(len(page["items"]), 60)
+        self.assertNotIn("focused", page)
+        self.assertIsNotNone(page["next_cursor"])
+        rest = read(cursor=page["next_cursor"])
+        self.assertEqual([row["project_id"] for row in rest["items"]], [5, 3, 1])
+        answer = read(focus=2)
+        _, logged, searched = server.read_subject("patients", "focus=2", answer)
+        self.assertEqual(logged, [pid for row in page["items"] for pid in row["project_ids"]] + [1, 2])
+        self.assertFalse(searched)
+        self.assertEqual(answer.pop("focused"), rest["items"][-1])
+        self.assertEqual(answer, page)
+        for target in (125, 126, 999):
+            self.assertEqual(read(focus=target), {**page, "focused": None})
+        restricted = read(set(range(2, 127)), focus=2)
+        self.assertEqual(restricted["focused"]["project_id"], 2)
+        self.assertNotIn("project_ids", restricted["focused"])
+        self.assertNotIn(1, server.read_subject("patients", "focus=2", restricted)[1])
+
+    def test_direct_jump_rejects_unauthorized_or_conflicting_targets(self):
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            server.response(self.snapshot, {11}, "patients", "focus=22")
+        for query in ("focus=11&filter=waiting", "focus=11&station=abc", "q=22&focus=11", "focus=1&focus=2",
+                      "focus=1&cursor=wrong", "focus=0", "focus=１", "focus=-1", "focus=9223372036854775808",
+                      "focus=1&project=11", "focus=22&message=1", "focus="):
+            with self.subTest(query=query), self.assertRaisesRegex(ValueError, "bad_arguments"):
+                server.response(self.snapshot, None, "patients", query)
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            server.response(self.snapshot, None, "timeline", "project=11&focus=22")
+
+    def test_pair_index_only_contains_the_authorized_pairs_for_each_read(self):
+        with closing(mcs_view.View(self.snapshot)) as view:
+            scoped = chat.patients(view, {11, 22}, focus=22)
+            self.assertEqual(scoped["items"][0]["project_ids"], [11, 22])
+            self.assertIsNone(scoped["focused"])
+            view.separate_projects = {11}
+            split = chat.patients(view, {11, 22}, focus=22)
+            self.assertEqual({row["project_id"] for row in split["items"]}, {11, 22})
+            self.assertTrue(all("project_ids" not in row for row in split["items"]))
+            view.separate_projects = set()
+            self.assertEqual(chat.patients(view, {11, 22}, focus=11), scoped)
 
     def test_one_people_entry_per_chart_and_one_mark_per_kind(self):
         people = patient_directory.people(self.view, None, self.hc)

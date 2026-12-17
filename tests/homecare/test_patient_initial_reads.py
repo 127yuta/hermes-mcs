@@ -60,6 +60,16 @@ class PatientInitialReadsTest(unittest.TestCase):
         core = self.read("patient", {**params, "register": "1"})["register"]
         self.assertEqual(set(core), {key for key in pages if "/" not in key})
 
+    def test_visits_tab_only_prepares_the_selected_patients_visits(self):
+        patient, other = self.patients
+        params = {"patient": str(patient)}
+        single = self.read("patient", params)
+        result = self.read("patient", {**params, "visits": "1", "patient_id": str(other)})
+        pages = result.pop("register")
+        self.assertEqual(single, result)
+        self.assertEqual(pages, {"visits": {"params": params, "data": self.read("visits", params)}})
+        self.assertNotIn(f"合成 訪問{other}", json.dumps(pages, ensure_ascii=False))
+
     def test_directory_limits_personal_data_without_changing_matches_or_pagination(self):
         for patient in range(33):
             homecare_records.create(self.db, "patient", {"name": f"合成 追加{patient}", "phone": "000"},

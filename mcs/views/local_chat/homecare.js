@@ -720,9 +720,10 @@ function showPatientTimeline(patientId, room, current) {
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "") {
+  const params = {patient: patientId};
+  if (["profile", "edit", "visits"].includes(tab)) params[tab === "edit" ? "register" : tab] = "1";
   const [data, schema] = await Promise.all([
-    api(tab === "sheet" ? "hc/sheet" : "hc/patient",
-      {patient: patientId, ...(tab === "profile" ? {profile: "1"} : tab === "edit" ? {register: "1"} : {})}),
+    api(tab === "sheet" ? "hc/sheet" : "hc/patient", params),
     tab === "profile" ? loadProfileFields() : null,
   ]);
   if (!current()) return;
@@ -735,7 +736,7 @@ async function drawPatient(patientId, tab, current, section = "") {
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "sheet" ? sheetView(data, current)
        : tab === "profile" ? patientEditor(data.patient, schema, current, section)
-       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
+       : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務", registerReader(data.register)).card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);

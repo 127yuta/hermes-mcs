@@ -571,9 +571,11 @@ def _read_patients(db, params, ctx):
                       for row in eligible]}
 
 
-def _register_sections(db, ctx, patient_id):
-    """Only the sections mounted by the patient information tab, scoped to one confirmed patient."""
+def _register_sections(db, ctx, patient_id, *, visits_only=False):
+    """Only the sections mounted by the chosen tab, scoped to one confirmed patient."""
     patient = {"patient": str(patient_id)}
+    if visits_only:
+        return homecare_registry.initial_reads(db, ctx, READS, {"visits": patient})
     requests = {key: patient for key in ("visits", "patient-preferences", "external-visits", "meetings", "series")}
     requests["organizations"] = {}
     requests["patient-organizations"] = {**patient, "professionals": "1"}
@@ -608,7 +610,9 @@ def _read_patient(db, params, ctx):
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
     if params.get("profile") == "1":
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
-    sections = _register_sections(db, ctx, patient_id) if params.get("register") == "1" else None
+    sections = None
+    if params.get("register") == "1" or params.get("visits") == "1":
+        sections = _register_sections(db, ctx, patient_id, visits_only=params.get("register") != "1")
     return {"patient": row,
             **({"register": sections} if sections is not None else {}),
             "mcs": {"project_id": project, **_link_shape(db, link), **channel},

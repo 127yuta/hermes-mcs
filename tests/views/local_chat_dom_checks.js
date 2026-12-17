@@ -1230,6 +1230,37 @@ async function checkOpenMcsPatientSelection() {
   sandbox.api = async () => ({items: [p11], next_cursor: null});
   await run("loadPatients()");
   assert.equal(run("state.project"), 11);
+
+  const reads = [], counts = [];
+  sandbox.loadCounts = row => {counts.push(row?.project_id || null);};
+  const pair = {...p11, project_ids: [11, 22], open_signals: {state: "confirmed", count: 0}, replies: {}};
+  sandbox.api = async (kind, params) => {
+    if (kind === "brief") return {sections: []};
+    reads.push([kind, params.focus || null, params.cursor || null]);
+    if (params.cursor) return {items: [pair], next_cursor: null};
+    return {items: [p33], focused: pair, next_cursor: "all-2"};
+  };
+  await run("openMcs(22)");
+  assert.deepEqual(reads, [["patients", 22, null]]);
+  assert.deepEqual(counts, [11], "use the counts on the freshly authorized row");
+  assert.equal(run("state.project"), 11);
+  assert.equal(run("state.patients.length"), 1);
+  assert.match(content(byId("patients")), /合成 十一/);
+  await byId("more-patients").onclick();
+  assert.deepEqual(reads[1], ["patients", null, "all-2"]);
+  assert.equal(run("state.patients.length"), 2);
+  assert.equal(content(byId("patients")).match(/合成 十一/g).length, 1);
+  run("selectPatient(state.patients[1])");
+  assert.deepEqual(counts, [11, null], "picking a saved row later needs fresh counts");
+
+  for (const focused of [p33, null, {...p11, project_ids: [22, 11]}]) {
+    let calls = 0;
+    sandbox.api = async () => {calls++; return {items: [p11], focused, next_cursor: null};};
+    await run("openMcs(22)");
+    assert.equal(calls, 1);
+    assert.equal(run("state.project"), null);
+    assert.equal(byId("patient-name").textContent, "患者が見つかりません");
+  }
 }
 
 async function checkPatientSearchSelection() {
