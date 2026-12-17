@@ -43,7 +43,7 @@ OpenAIの用途別設定は施設の `config.json` の `provider_settings.openai
 
 用途別のprofileはCLIでも変更できます。たとえば `cloud-llm providers --patient-context-profile sol62-high` はOpenAIの患者コンテキスト用profileを変更します。OpenAIには `--backlog-profile`・`--patient-context-profile`・`--quality-repair-profile` を使い、`--openai-` から始まる同名の引数も使えます。Anthropicには `--anthropic-backlog-profile`・`--anthropic-patient-context-profile`・`--anthropic-quality-repair-profile` を使います。値は各提供元で定義されたprofile名に限ります。
 指定しなかった用途・提供元・利用先の選択・予算・キーは保持します。設定画面またはCLIで保存してください。Anthropicの用途別profileは設定がなくても既定値で有効です。profileを設定した場合は指定した用途だけが置き換わり、省略した用途は既存の設定を保ち、設定がない用途だけ既定値を使います。
-患者コンテキストのprofileを変えると、以前クラウドで作成した患者scanは現在の契約と一致しなくなります。対象患者のscanを新しいprofileでやり直すため、その処理に費用がかかります。ただし `-s` の有無だけが違うprofileへの切り替えでは、再利用の判定に使うモデルと推論強度が変わらないため、作成済みのscanをそのまま使います。切り替えた時点で処理中の作業は、患者コンテキストでは元のprofile（スキーマなし）のまま続きます。ほかの用途では契約の変更として終わり、次の処理から新しいprofileを使います。既存の記録は削除せず、新しい処理にも日額・月額などの費用上限を適用します。
+患者コンテキストのprofileを変えると、以前クラウドで作成した患者scanは現在の契約と一致しなくなります。対象患者のscanを新しいprofileでやり直すため、その処理に費用がかかります。ただし `-s` の有無だけが違うprofileへの切り替えでは、再利用の判定に使うモデルと推論強度が変わらないため、作成済みのscanをそのまま使います。切り替えた時点で処理中の作業は、患者コンテキスト（分割して送る品質修復を含む）では同じモデル・推論強度の契約のまま続き、残りの送信にスキーマを付けるかどうかは切り替え後のprofileに従います。スキーマの有無で回答の形式と検証は変わらず、どちらの回答も同じローカルの検証を通るため、1つの作業の中で混在しても結果は同じ扱いです。ほかの用途では契約の変更として終わり、次の処理から新しいprofileを使います。既存の記録は削除せず、新しい処理にも日額・月額などの費用上限を適用します。
 
 `cloud_llm.provider` は `anthropic`、`openai`、`auto` から選びます。省略時は `auto` です。
 `auto` は `provider_order` の順に、キーが登録され、施設の確認（[外部AI送信の施設確認](COMPLIANCE.md)）で許可された提供元を選びます。既定の順はAnthropic、OpenAIです。確認の記録が無い既存環境は、キーのある最初の提供元を選びます。
