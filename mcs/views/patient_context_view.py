@@ -321,6 +321,16 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
+def participant_posts(db, project_id, *, source_details=False):
+    """Observed sender metadata only. A removed post is never a source for either view."""
+    extra = ",sender_type,posted_at_ts" if source_details else ""
+    order = "posted_at_ts" if source_details else "posted_at"
+    return db.execute(
+        f"SELECT sender_id,sender_name,profession,organization,posted_at,message_id{extra} FROM messages "
+        "WHERE project_id=? AND sender_name IS NOT NULL AND sender_name != '' "
+        f"AND body_state IS NOT 'deleted' ORDER BY {order} DESC,message_id DESC", (project_id,))
+
+
 def participants(db, project_id) -> dict:
     """関係者・事業者: every poster observed in this patient's room, taken from the posts' own
     sender metadata (profession, name, organization). It lists who has written here, newest
@@ -328,10 +338,7 @@ def participants(db, project_id) -> dict:
     # One row per poster (sender_id when MCS gave one, else the written name) and organization:
     # same-named people with different ids stay apart, a name whose profession changed shows
     # its latest post's profession, deleted posts are not evidence of anyone.
-    rows = db.execute(
-        "SELECT sender_id, sender_name, profession, organization, posted_at, message_id FROM messages "
-        "WHERE project_id=? AND sender_name IS NOT NULL AND sender_name != '' "
-        "AND body_state IS NOT 'deleted' ORDER BY posted_at DESC, message_id DESC", (project_id,))
+    rows = participant_posts(db, project_id)
     items, by_key = [], {}
     for sender_id, name, profession, organization, posted_at, mid in rows:
         key = (sender_id if sender_id is not None else name, organization or "")

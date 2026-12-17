@@ -44,22 +44,145 @@ function relatedOrganization(patient, row, today, reload) {
   controls.append(period, end); box.append(action);
   return box;
 }
-function organizationSection(patient, current) {
+function professionalSummary(contacts) {
+  const names = new Set(), repeated = new Set();
+  for (const person of contacts) {
+    const name = directoryKey(person.name);
+    if (names.has(name)) repeated.add(name);
+    names.add(name);
+  }
+  return kv(contacts.map(person => {
+    const id = repeated.has(directoryKey(person.name)) ? " ・ MCS送信者ID " + person.sender_id : "";
+    return [person.profession || "職種未取得", person.name + "（" + person.organization + "）" + id];
+  }));
+}
+
+function professionalEntry(patient, row, reload) {
+  const candidate = Boolean(row.revision), role = row.profession || "職種未取得";
+  const title = el("strong", row.name), detail = el("span", row.organization);
+  const identity = "MCS送信者ID " + row.sender_id;
+  const seen = candidate ? "所属の記録 " + shortDate(row.observed_at) : "";
+  const info = el("div", null, "professional-person",
+    el("div", null, "professional-name", title, chip(role)), detail,
+    el("span", [identity, seen].filter(Boolean).join(" ・ "), "hc-quiet"));
+  const label = candidate ? "紐付ける" : "紐付けを解除";
+  const actions = recordActions(row.name + "の紐付け", reload);
+  const button = el("button", label, candidate ? "button" : "text-button",
+    {type: "button", "aria-label": row.name + "（" + row.organization + "、" + identity + "）" + (candidate ? "を" : "の") + label});
+  const fields = [patientRef(patient), ["氏名", row.name], ["職種", role], ["所属", row.organization],
+    ["MCS送信者ID", row.sender_id]];
+  button.onclick = () => actions.submit(candidate ? {
+    op: "patient-professional.link", body: {patient: patient.patient_id, revision: row.revision},
+    verify: ({record}) => record?.patient_id === patient.patient_id && Number.isSafeInteger(record.professional_id) && record.professional_id > 0,
+    review: {title: "連携する他職種を確認", fields: [...fields, ["所属の記録", postTime(row.observed_at)]],
+      description: "投稿時の所属です。現在もこの患者に関わる方か確認してください。", accept: "この患者に紐付ける"},
+    staleNotice: "患者情報、所属、または紐付けが変わりました。候補を読み直してください。",
+    saved: row.name + "をこの患者に紐付けました。",
+  } : {
+    op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id},
+    verify: data => data.done === true,
+    review: {title: "他職種の紐付けを解除", fields,
+      description: "この患者との紐付けを解除します。ほかの患者との関係やMCSの投稿は残ります。", accept: "紐付けを解除"},
+    saved: row.name + "の紐付けを解除しました。",
+  });
+  actions.controls.append(info, button);
+  return el("li", null, "professional-entry", actions.box);
+}
+
+function professionalContacts(patient, mcs, current, reload) {
+  const canChoose = mcs?.project_id && mcs.kind === "patient_room";
+  const list = el("ul", null, "professional-list");
+  const toggle = el("button", "MCSの所属から選ぶ", "button",
+    {type: "button", hidden: !canChoose, "aria-expanded": "false"});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・所属・職種で絞り込み", "aria-label": "他職種の候補を絞り込み"});
+  const panel = el("div", null, "professional-picker", {hidden: true});
+  const heading = el("h4", "連携する他職種", "", {tabIndex: -1});
+  const box = el("div", null, "professional-contacts", {hidden: true},
+    el("div", null, "professional-tools", heading, toggle), list, panel);
+  let turn = 0;
+  async function refresh() {
+    if (!(await reload(true)) || !current()) return;
+    if (!panel.hidden) await choose();
+    else heading.focus();
+  }
+  async function choose() {
+    const read = ++turn;
+    panel.replaceChildren(el("p", "MCSの所属を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const result = await api("hc/professional-candidates", {patient: patient.patient_id}).catch(() => null);
+    if (read !== turn || !current() || panel.hidden) return;
+    if (!Array.isArray(result?.items) || !Array.isArray(result.projects)) {
+      panel.replaceChildren(readProblem("MCSの所属を取得できませんでした。", null, choose));
+      return;
+    }
+    if (result.items.length && (result.patient_version !== patient.version ||
+        result.projects.some(id => !channelIds(mcs).includes(id)))) {
+      panel.replaceChildren(readProblem("患者情報かMCSの部屋が変わりました。患者情報を更新してください。",
+        null, () => showHcPatient(patient.patient_id, "edit", "organizations")));
+      return;
+    }
+    const unlisted = result.projects.length ? "新しい候補はありません。所属と送信者IDを確認できた投稿者が対象です。" :
+      "この患者の個人の部屋を確認できませんでした。MCSの対応付けと閲覧範囲を確認してください。";
+    if (!result.items.length) {
+      panel.replaceChildren(el("p", unlisted, "hc-quiet", {role: "status"}));
+      toggle.focus();
+      return;
+    }
+    const count = el("span", null, "hc-quiet", {role: "status"});
+    const rows = el("ul", null, "professional-list"), more = el("button", "続きを表示", "text-button", {type: "button"});
+    const render = () => {
+      const key = directoryKey(search.value);
+      const matches = result.items.filter(row => [row.name, row.organization, row.profession]
+        .some(label => directoryKey(label).includes(key)));
+      count.textContent = matches.length ? "候補 " + matches.length + "件" : "一致する候補はありません。";
+      rows.replaceChildren();
+      let start = 0;
+      function next() {
+        const chunk = matches.slice(start, start + 10);
+        rows.append(...chunk.map(row => professionalEntry(patient, row, refresh)));
+        start += chunk.length;
+        more.hidden = start >= matches.length;
+      }
+      more.onclick = () => {const index = start; next(); rows.children[index]?.querySelector("button")?.focus();};
+      next();
+    };
+    search.oninput = render;
+    panel.replaceChildren(el("p", "MCSの投稿時の所属です。現在の関係を確認し、一人ずつ選んでください。", "hc-quiet"),
+      el("label", null, "hc-field", search), count, rows, more);
+    render();
+    search.focus();
+  }
+  toggle.onclick = () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    toggle.textContent = panel.hidden ? "MCSの所属から選ぶ" : "候補を閉じる";
+    if (panel.hidden) {turn++; search.value = ""; panel.replaceChildren();}
+    else choose();
+  };
+  return {box, show(contacts) {
+    box.hidden = !contacts.length && !canChoose;
+    list.replaceChildren(...contacts.map(row => professionalEntry(patient, row, refresh)));
+  }};
+}
+
+function organizationSection(patient, current, mcs) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
+  const professionals = professionalContacts(patient, mcs, current, reload);
   let turn = 0, links = null;
   const add = adder("＋ 関係機関を紐付け", () => organizationEditor(patient,
     {links: () => links, close: add.close, reload, current}));
-  async function reload() {
+  async function reload(fromProfessional = false) {
     const read = ++turn;
     add.button.disabled = true;
-    const data = await api("hc/patient-organizations", {patient: patient.patient_id}).catch(() => null);
+    const data = await api("hc/patient-organizations", {patient: patient.patient_id, professionals: 1}).catch(() => null);
     if (read !== turn || !current()) return;
     links = data?.items || null;
     if (!links) {
+      professionals.box.hidden = true;
       body.replaceChildren(readProblem("関係機関を読み込めませんでした。", null, reload));
       return;
     }
     add.button.disabled = false;
+    professionals.show(data.professionals || []);
     const today = siteToday(), sections = [];
     for (const state of ["現在", "開始予定", "終了"]) {
       const entries = links.filter(row => relationState(row, today) === state);
@@ -73,12 +196,12 @@ function organizationSection(patient, current) {
       }
     }
     body.replaceChildren(...sections);
-    if (read > 1 && add.area.hidden) add.button.focus();
+    if (!fromProfessional && read > 1 && add.area.hidden) add.button.focus();
     else add.area.querySelector('[name="relation"]')?.dispatchEvent(new Event("change"));
     return links;
   }
   reload();
-  return card("関係機関", [add.area, body], {wide: true, actions: [add.button]});
+  return card("関係機関", [add.area, body, professionals.box], {wide: true, actions: [add.button]});
 }
 
 // A directory entry may have been stored even if its response never reached this browser.

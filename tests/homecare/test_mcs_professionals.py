@@ -1,0 +1,247 @@
+"""Patient-scoped MCS professional choices, using synthetic snapshots only."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+from access_log import AccessLogError
+import homecare_api
+import homecare_catalog
+import homecare_identities
+import homecare_links as links
+import homecare_mcs_import
+import homecare_records as records
+import homecare_store
+import ledger
+import local_chat_homecare as chat
+import patient_channels
+import patient_context_view
+import self_identity
+
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+class ProfessionalTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.root / "source.db"
+        self.source = self.enterContext(closing(ledger.Ledger(str(self.path)))).db
+        self.server = SimpleNamespace(homecare=self.root / "data" / "care.db", homecare_registry=REGISTRY,
+                                      allowed=None, route_settings=None, tailnet_host=None)
+        self.db = self.enterContext(closing(homecare_store.connect(self.server.homecare, REGISTRY.modules)))
+        self.actor = records.create(self.db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
+        with self.source:
+            self.source.executemany("INSERT INTO patients(project_id,karte_id,project_type,patient_name,fetch_state) "
+                                    "VALUES(?,?,?,?,'complete')",
+                                    [(11, 71, "medical", "合成 あお"), (22, 71, "patient", "合成 あお"),
+                                     (33, 72, "medical", "合成 みどり"), (44, None, "group", "合成 グループ")])
+        homecare_mcs_import.sync(self.db, patient_channels.rooms(self.source, None),
+                                 registry=REGISTRY, generation="synthetic")
+        self.patient = links.patient_of(self.db, 11)
+        self.other = links.patient_of(self.db, 33)
+
+    def post(self, mid, project=11, sender=51, *, name="合成 みず", org="合成 訪問室", job="看護師",
+             kind="staff", state="full", parent=None):
+        with self.source:
+            self.source.execute(
+                "INSERT INTO messages(message_id,project_id,sender_id,sender_type,sender_name,profession,"
+                "organization,posted_at_ts,posted_at,body_state,body_text,parent_id,content_hash) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,'本文の固有マーカー',?,?)",
+                (mid, project, sender, kind, name, job, org, 1700000000 + mid, f"2026-01-{mid:02d}",
+                 state, parent, f"{mid:064x}"))
+
+    def publish(self):
+        self.server.snapshot = ledger.publish_snapshot(str(self.path), str(self.root / "snapshots"))
+
+    def read(self, route="professional-candidates", patient=None, extra=""):
+        return chat.answer(self.server, "GET", route, query=f"patient={patient or self.patient}{extra}")
+
+    def linked(self, patient=None):
+        return self.read("patient-organizations", patient, "&professionals=1")["professionals"]
+
+    def save(self, choice, patient=None, *, record_access=None, **extra):
+        body = {"patient": patient or self.patient, "revision": choice["revision"], "actor": self.actor, **extra}
+        return chat.answer(self.server, "POST", "patient-professional.link", body=body,
+                           record_access=record_access)["record"]
+
+    def end(self, key, patient=None):
+        return chat.answer(self.server, "POST", "patient-professional.end",
+                           body={"patient": patient or self.patient, "id": key, "actor": self.actor})
+
+    def test_candidates_use_only_this_patients_visible_chat_metadata(self):
+        self.post(1, job="看護助手")
+        self.post(2, 22, parent=1)
+        self.post(3, sender=52, org="合成 相談室, 合成 在宅室, 合成 相談室", job="介護支援専門員")
+        self.post(4, sender=53, state="deleted")
+        self.post(5, sender=None)
+        self.post(6, sender=55, org="")
+        self.post(7, sender=56, kind="family")
+        self.post(8, 33, 57, name="合成 別人")
+        self.post(9, 44, 58)
+        self.post(10, sender=2**61 + 1, job=None)
+        self.post(11, 22, org=None, parent=2)
+        self.publish()
+        result = self.read()
+        self.assertEqual(result["projects"], [11, 22])
+        self.assertEqual(chat.mcs_subject("GET", "professional-candidates", "", None, result), (None, [11, 22]))
+        self.assertNotIn("本文の固有マーカー", repr(result))
+        self.assertNotIn("合成 別人", repr(result))
+        rows = result["items"]
+        self.assertEqual([(r["sender_id"], r["organization"]) for r in rows],
+                         [(str(2**61 + 1), "合成 訪問室"), ("52", "合成 在宅室"),
+                          ("52", "合成 相談室"), ("51", "合成 訪問室")])
+        self.assertEqual((rows[-1]["profession"], rows[-1]["project_id"]), ("看護師", 22))
+        self.assertEqual(rows[-1]["observed_at"], 1700000002)
+        self.assertEqual(len({r["revision"] for r in rows}), len(rows))
+        self.assertEqual(self.linked(), [])
+        self.assertEqual(patient_context_view.participants(self.source, 22)["items"][0]["name"], "合成 みず")
+        self.server.allowed = {11, 33}
+        narrow = self.read()
+        self.assertEqual(narrow["projects"], [11])
+        self.assertEqual(narrow["items"][-1]["profession"], "看護助手")
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(rows[-1])
+        self.server.allowed = {33}
+        self.assertEqual(self.read(), {"projects": [], "items": []})
+        self.assertEqual(self.read(patient=self.other)["items"][0]["sender_id"], "57")
+
+    def test_selected_contacts_are_patient_specific_and_never_create_staff_or_shared_entries(self):
+        self.post(1)
+        self.post(2, 22, 52, name="合成 そら")
+        self.post(3, 33, 51)
+        self.publish()
+        first, second = self.read()["items"]
+        with self.assertRaisesRegex(ValueError, "actor_required"):
+            self.save(first, actor=None)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(first, patient=self.other)
+        with self.assertRaises(AccessLogError):
+            self.save(first, record_access=lambda _: False)
+        self.assertEqual(self.linked(), [])
+        accessed = []
+        record = self.save(first, record_access=lambda p: accessed.append(p) or True,
+                           name="無効な上書き", organization="無効な上書き")
+        self.assertEqual(accessed, [11, 22])
+        self.assertEqual(record["patient_id"], self.patient)
+        self.assertEqual(self.linked()[0]["name"], "合成 そら")
+        self.assertEqual(self.linked(self.other), [])
+        self.assertEqual(self.read("sheet")["professionals"], self.linked())
+        self.assertNotIn("professionals", self.read("patient-organizations"))
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(first)
+        choice, = self.read()["items"]
+        self.assertEqual(choice["sender_id"], second["sender_id"])
+        self.save(choice)
+        self.assertEqual(len(self.linked()), 2)
+        self.assertEqual(self.read()["items"], [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM staff").fetchone()[0], 1)
+        for table in ("organizations", "organization_contacts", "patient_organizations", "care_team"):
+            self.assertEqual(self.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        key = record["professional_id"]
+        with self.assertRaises(homecare_store.Conflict):
+            self.end(key, self.other)
+        self.server.allowed = {11}
+        self.assertEqual([p["sender_id"] for p in self.linked()], ["51"])
+        with self.assertRaises(homecare_store.Conflict):
+            self.end(key)
+        self.server.allowed = None
+        self.assertTrue(self.end(key)["done"])
+        with self.assertRaises(homecare_store.Conflict):
+            self.end(key)
+        with self.assertRaises(homecare_store.Conflict):
+            self.save(first)
+        refreshed, = self.read()["items"]
+        self.assertNotEqual(self.save(refreshed)["professional_id"], key)
+        self.assertEqual([r[0] for r in self.db.execute("SELECT kind FROM audit_events WHERE kind LIKE "
+                         "'patient_professional.%' ORDER BY rowid")],
+                         ["patient_professional.link", "patient_professional.link",
+                          "patient_professional.end", "patient_professional.link"])
+
+    def test_only_external_contacts_are_offered_and_a_group_cannot_identify_a_patient(self):
+        for sender in (51, 52, 53, 54):
+            self.post(sender - 50, sender=sender)
+        self.post(5, 44, 55)
+        with self.source:
+            self_identity.record_station_staff(self.source, [{"staff_id": 51, "is_self": True}, {"staff_id": 52}])
+        homecare_identities.create(self.db, self.actor, "mcs_sender", "53", actor=self.actor)
+        self.publish()
+        self.assertEqual([row["sender_id"] for row in self.read()["items"]], ["54"])
+        shared = records.create(self.db, "patient", {"name": "合成 入居者", "phone": "000"},
+                                actor=self.actor, registry=REGISTRY)["patient_id"]
+        links.link(self.db, shared, 44, actor=self.actor, kind="facility_group")
+        self.assertEqual(self.read(patient=shared), {"projects": [], "items": []})
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            chat.answer(self.server, "GET", "professional-candidates", query="project=33")
+        with self.assertRaises(ValueError) as extra:
+            self.read(extra="&project=33")
+        self.assertEqual(homecare_api.error_body(extra.exception), {"error": "bad_request"})
+
+    def test_patient_update_changed_station_or_reused_room_invalidates_a_review(self):
+        self.post(1)
+        self.publish()
+        initial, = self.read()["items"]
+        self.post(2, 22, org="合成 新しい所属")
+        self.publish()
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(initial)
+        new, = self.read()["items"]
+        self.assertEqual(new["organization"], "合成 新しい所属")
+        records.update(self.db, "patient", self.patient, {"name": "合成 訂正", "phone": "000"},
+                       expected_version=1, actor=self.actor, registry=REGISTRY)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(new)
+        data = self.read()
+        self.assertEqual(data["patient_version"], 2)
+        choice, = data["items"]
+        links.unlink(self.db, self.patient, 22, actor=self.actor)
+        links.link(self.db, self.patient, 11, actor=self.actor)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(choice)
+        choice, = self.read()["items"]
+        with self.source:
+            self.source.execute("UPDATE patients SET karte_id=99 WHERE project_id=22")
+        self.publish()
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.save(choice)
+        self.assertEqual(self.read()["projects"], [11])
+        with self.source:
+            self.source.execute("UPDATE patients SET is_archived=1 WHERE project_id=11")
+        self.publish()
+        self.assertEqual(self.read()["items"], [])
+        self.assertEqual(self.linked(), [])
+
+    def test_same_sender_can_be_selected_for_two_stations_and_other_patients_independently(self):
+        self.post(1, org="合成 甲, 合成 乙")
+        self.post(2, 33, org="合成 甲")
+        self.publish()
+        self.save(self.read()["items"][0])
+        self.save(self.read()["items"][0])
+        choice, = self.read(patient=self.other)["items"]
+        self.save(choice, self.other)
+        self.assertEqual(len(self.linked()), 2)
+        self.assertEqual(len(self.linked(self.other)), 1)
+        self.assertEqual(chat.mcs_subject("GET", "patient-organizations", "", None,
+                                          {"professionals": self.linked()}), (None, [11]))
+        self.end(self.linked()[0]["professional_id"])
+        self.assertEqual(len(self.linked()), 1)
+        self.assertEqual(len(self.linked(self.other)), 1)
+        self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_simultaneous_confirmations_save_once(self):
+        self.post(1)
+        self.publish()
+        choice, = self.read()["items"]
+
+        def confirm(_):
+            try:
+                self.save(choice)
+                return "saved"
+            except homecare_store.Conflict as exc:
+                return str(exc)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(confirm, range(2))), ["saved", "version_conflict"])
+        self.assertEqual(len(self.linked()), 1)

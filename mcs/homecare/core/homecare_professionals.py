@@ -1,0 +1,105 @@
+"""Staff-selected external professionals from each patient's own MCS conversations."""
+import time
+
+import homecare_links as links
+import homecare_records as records
+from homecare_store import Conflict, audit, transaction
+from mcs_util import payload_hash, positive, valid_hash
+from self_identity import normalize_sender_id
+
+
+def active(db, patient_id, *, allowed):
+    """The contacts explicitly chosen for this patient, including their recorded affiliation."""
+    rows = db.execute(
+        "SELECT professional_id,project_id,name,profession,organization,CAST(sender_id AS TEXT) AS sender_id "
+        "FROM patient_professionals WHERE patient_id=? AND ended_at IS NULL "
+        "ORDER BY organization,name,professional_id", (patient_id,))
+    return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
+
+
+def _text(value):
+    return " ".join(value.split()) if isinstance(value, str) and "\x00" not in value else ""
+
+
+def _latest_senders(posts, excluded):
+    """Use the latest post with an affiliation for each sender, across both rooms."""
+    latest = {}
+    for row in posts:
+        sender, kind = row["sender_id"], _text(row["sender_type"])
+        if (not positive(sender) or sender in excluded
+                or kind.casefold() in {"patient", "family", "relative", "system", "bot", "患者", "家族"}
+                or not _text(row["sender_name"]) or not _text(row["organization"])):
+            continue
+        previous = latest.get((sender, kind))
+        if previous is None or (row["posted_at_ts"] or 0, row["message_id"]) > (
+                previous["posted_at_ts"] or 0, previous["message_id"]):
+            latest[sender, kind] = row
+    return latest
+
+
+def candidates(db, patient_id, *, allowed, observe):
+    """Offer one choice per observed sender and station within the patient's visible rooms."""
+    patient = records.get(db, "patient", patient_id)
+    projects = links.personal_channels(links.current_rows(db), allowed=allowed).get(patient_id, [])
+    if not projects or observe is None:
+        return {"projects": [], "items": []}
+    staff = {normalize_sender_id(row[0]) for row in db.execute(
+        "SELECT external_id FROM staff_identities WHERE kind='mcs_sender' AND ended_at IS NULL")}
+    with observe(projects) as (visible, posts, own):
+        latest = _latest_senders(posts, staff.union(own))
+    existing = {tuple(row) for row in db.execute(
+        "SELECT sender_id,sender_type,organization FROM patient_professionals "
+        "WHERE patient_id=? AND ended_at IS NULL", (patient_id,))}
+    # Pin the patient, room decision and history of contact changes. An old dialog cannot
+    # restore a removed contact or confirm a different person after a re-link.
+    revision = db.execute("SELECT max(professional_id),count(ended_at) FROM patient_professionals "
+                          "WHERE patient_id=?", (patient_id,)).fetchone()
+    state = [patient_id, patient["version"], links.history(db, patient_id)[0]["link_id"], visible, list(revision)]
+    choices = []
+    for (sender, kind), row in latest.items():
+        name = _text(row["sender_name"])
+        if row["project_id"] not in visible:
+            continue
+        # mcs_payload.organization joins stations with a comma and a space.
+        for org in dict.fromkeys(_text(value) for value in (row["organization"] or "").split(", ")):
+            if not org or (sender, kind, org) in existing:
+                continue
+            item = {"name": name, "profession": _text(row["profession"]), "organization": org,
+                    "sender_id": str(sender), "project_id": row["project_id"], "observed_at": row["posted_at_ts"]}
+            choices.append({**item, "sender_type": kind, "revision": payload_hash([state, kind, item])})
+    choices.sort(key=lambda item: (-(item["observed_at"] or 0), item["organization"], item["name"], item["sender_id"]))
+    return {"projects": visible, "items": choices, "patient_version": patient["version"]}
+
+
+def link(db, patient_id, revision, *, actor, allowed, observe):
+    """Re-resolve the selected contact. No client-supplied name or station becomes a record."""
+    if not valid_hash(revision):
+        raise ValueError("bad_request")
+    with transaction(db):
+        records.require_actor(db, actor)
+        options = candidates(db, patient_id, allowed=allowed, observe=observe)
+        choice = next((item for item in options["items"] if item["revision"] == revision), None)
+        if choice is None:
+            raise Conflict("version_conflict")
+        key = db.execute(
+            "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
+            "organization,linked_by,linked_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (patient_id, choice["project_id"], int(choice["sender_id"]), choice["sender_type"], choice["name"],
+             choice["profession"], choice["organization"], actor, time.time())).lastrowid
+        audit(db, actor, "patient_professional.link", key, None,
+              {"patient_id": patient_id, "project_id": choice["project_id"]})
+        return {"professional_id": key, "patient_id": patient_id}
+
+
+def end(db, patient_id, professional_id, *, actor, allowed):
+    """End only this selected relationship and retain its audit history."""
+    with transaction(db):
+        records.require_actor(db, actor)
+        row = db.execute("SELECT project_id FROM patient_professionals "
+                         "WHERE patient_id=? AND professional_id=? AND ended_at IS NULL",
+                         (patient_id, professional_id)).fetchone()
+        if row is None or allowed is not None and row[0] not in allowed:
+            raise Conflict("version_conflict")
+        db.execute("UPDATE patient_professionals SET ended_at=?,ended_by=? WHERE professional_id=?",
+                   (time.time(), actor, professional_id))
+        audit(db, actor, "patient_professional.end", professional_id, {"patient_id": patient_id}, None)

@@ -1025,7 +1025,9 @@ function sheetView(data, current) {
   ]}));
   const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
     : el("p", "事業所の担当未登録", "hc-quiet");
-  overview.append(card("担当と連携", [team], {actions: [
+  const teamNotes = [team];
+  if (data.professionals?.length) teamNotes.push(el("h4", "連携する他職種"), professionalSummary(data.professionals));
+  overview.append(card("担当と連携", teamNotes, {actions: [
     go("team", "担当職員"), go("organizations", "関係機関"),
     actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
   ]}));
@@ -1233,7 +1235,7 @@ function registerView(patientId, data, current) {
   }, {groups: PATIENT_GROUPS, compare: (record, draft, active) =>
     compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
-  const organizations = organizationSection(data.patient, current);
+  const organizations = organizationSection(data.patient, current, data.mcs);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
   const visits = patientVisitSection(data.patient, current, "訪問");
   const reloadVisits = visits.reload;

@@ -5,7 +5,7 @@ import hmac
 import json
 from pathlib import Path
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 import threading
 import time
 from datetime import datetime, timedelta
@@ -17,6 +17,7 @@ import homecare_api
 import homecare_links
 import homecare_mcs_import
 import patient_channels
+from patient_context_view import participant_posts
 import homecare_notifications
 import homecare_outputs
 import homecare_devices
@@ -191,6 +192,27 @@ def mcs_activity(snapshot, allowed, project_ids=None):
         return list(activity.values())
     finally:
         view.close()
+
+
+def professional_reader(db, snapshot, allowed, *, record_access=None):
+    """Open a single publication for the patient's visible rooms, without reading message bodies."""
+    @contextmanager
+    def read(projects):
+        requested = set(projects) if allowed is None else set(projects).intersection(allowed)
+        with closing(View(snapshot)) as view:
+            rooms = patient_channels.rooms(view.db, requested)
+            eligible = {room["project_id"] for room in rooms if patient_channels.eligible(room)}
+            current = {link["project_id"] for link in homecare_links.current_rows(db, rooms=rooms)
+                       if link["kind"] == "patient_room"}
+            visible = [pid for pid in projects if pid in eligible and pid in current]
+            for project in visible:
+                if record_access and not record_access(project):
+                    raise AccessLogError("access_log_unavailable")
+            own_id, colleagues = view._identity()
+            posts = ({**row, "project_id": project} for project in visible
+                     for row in participant_posts(view.db, project, source_details=True))
+            yield visible, posts, colleagues.union((own_id,))
+    return read
 
 
 def room_posts_reader(db, snapshot, allowed, *, record_access=None):
@@ -654,14 +676,18 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patients":
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
-    if method == "GET" and route == "participation":
+    if method == "GET" and route in ("participation", "professional-candidates"):
         ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
+        return (None, ids) if ids else None
+    if method == "GET" and route == "patient-organizations":
+        ids = list(dict.fromkeys(_ids(result.get("professionals"))))
         return (None, ids) if ids else None
     if method == "GET" and route in ("patient", "sheet"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
         channel = result.get("mcs") or {}
         ids = _ids([channel], channels=True) + _ids(result.get("candidates"), channels=True)
+        ids += _ids(result.get("professionals"))
         if route == "patient":
             ids += _ids(result.get("history"))
         ids = list(dict.fromkeys(ids))
@@ -724,6 +750,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "professional-candidates": frozenset({"patient"}),
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
     "notifications": frozenset({"actor", "unread", "snoozed", "bookmarked", "category", "limit", "before"}),
@@ -773,6 +800,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                     except (OSError, sqlite3.Error, ValueError):
                         due_snoozes = None
             return homecare_api.read(db, route, params, registry=registry,
+                                     professional_posts=professional_reader(db, server.snapshot, server.allowed),
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,
@@ -783,6 +811,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
         resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
         result = homecare_api.write(
             db, route, body, registry=registry, allowed=server.allowed,
+            professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
             mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
             route_settings=server.route_settings, followup_items=items,
             actor_context={"staff_id": session_member, "resident": resident,

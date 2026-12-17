@@ -50,6 +50,7 @@ import homecare_messages
 import homecare_monthly
 import homecare_notifications
 import homecare_organizations
+import homecare_professionals
 import homecare_post_suggestions as post_suggestions
 import homecare_preferences
 import homecare_proposals as proposals
@@ -88,7 +89,7 @@ def _empty_list(*_args, **_kwargs):
 
 
 def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list,
-         followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None):
+         followup_items=_no_items, mcs_activity=_empty_list, allowed=None, due_snoozes=None, professional_posts=None):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
     ``followup_items(ids)`` the follow-up item ids inside it."""
@@ -108,7 +109,8 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
         if spec is not None:
             ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
-                                            mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes)
+                                            mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes,
+                                            professional_posts=professional_posts)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
@@ -239,7 +241,16 @@ def _read_organization(db, params, ctx):
 
 
 def _read_patient_organizations(db, params, ctx):
-    return {"items": homecare_organizations.of_patient(db, _id(params.get("patient")))}
+    patient_id = _id(params.get("patient"))
+    result = {"items": homecare_organizations.of_patient(db, patient_id)}
+    if params.get("professionals") == "1":
+        result["professionals"] = homecare_professionals.active(db, patient_id, allowed=ctx.allowed)
+    return result
+
+
+def _read_professional_candidates(db, params, ctx):
+    return homecare_professionals.candidates(db, _id(params.get("patient")), allowed=ctx.allowed,
+                                             observe=ctx.professional_posts)
 
 
 def _read_monthly_review(db, params, ctx):
@@ -714,6 +725,7 @@ READS = {
     "organizations": homecare_registry.read(_read_organizations),
     "organization": homecare_registry.read(_read_organization),
     "patient-organizations": homecare_registry.read(_read_patient_organizations),
+    "professional-candidates": homecare_registry.read(_read_professional_candidates),
     "monthly-review": homecare_registry.read(_read_monthly_review),
     "handover-changed": homecare_registry.read(_read_handover_changed),
     "recipient-schedule-stale": homecare_registry.read(_read_recipient_schedule_stale),
@@ -850,7 +862,7 @@ def _round_answer(db, registry, record):
 
 
 def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items,
-          actor_context=None, room_posts=None):
+          actor_context=None, room_posts=None, professional_posts=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -862,7 +874,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if spec is not None:
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
                                         route_settings=route_settings, followup_items=followup_items,
-                                        actor_context=actor_context, room_posts=room_posts)
+                                        actor_context=actor_context, room_posts=room_posts,
+                                        professional_posts=professional_posts)
         return spec["handler"](db, body, op, ctx)
     module, _, sub_op = op.partition("/")
     if sub_op:
@@ -1071,6 +1084,15 @@ def _write_organization_contact_create(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
         return {"record": homecare_organizations.add_contact_tx(db, body.get("values"), actor=actor)}
+
+
+def _write_patient_professional(db, body, op, ctx):
+    patient = _id(body.get("patient"))
+    if op == "patient-professional.link":
+        return {"record": homecare_professionals.link(db, patient, body.get("revision"), actor=body.get("actor"),
+                                                       allowed=ctx.allowed, observe=ctx.professional_posts)}
+    homecare_professionals.end(db, patient, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed)
+    return {"done": True}
 
 
 def _write_patient_organization_link(db, body, op, ctx):
@@ -1758,6 +1780,8 @@ WRITES = {
     "organization-contact.create": homecare_registry.write(_write_organization_contact_create),
     "patient-organization.link": homecare_registry.write(_write_patient_organization_link),
     "patient-organization.end": homecare_registry.write(_write_patient_organization_end),
+    "patient-professional.link": homecare_registry.write(_write_patient_professional),
+    "patient-professional.end": homecare_registry.write(_write_patient_professional),
     "monthly-review.mark": homecare_registry.write(_write_monthly_review_mark),
     "handover.record": homecare_registry.write(_write_handover_record),
     "handover.reverse": homecare_registry.write(_write_handover_reverse),
@@ -1867,6 +1891,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None, allowed=None):
     # 前回から変わったこと on the sheet means since the last visit that took place.
     since = visits.started_at(recent[0]) if recent else None
     return {"patient": patient, "team": team.current(db, patient_id),
+            "professionals": homecare_professionals.active(db, patient_id, allowed=allowed),
             "profile_sections": homecare_profiles.on_sheet(db, patient_id),
             "files": homecare_files.of_patient(db, patient_id),
             "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,

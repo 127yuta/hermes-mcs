@@ -737,6 +737,16 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .organization-entry .record-actions, .org-choice { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: end; justify-content: space-between; }
 .organization-entry .record-actions { align-items: center; }
 .organization-note { white-space: pre-wrap; }
+.professional-contacts { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; min-width: 0; }
+.professional-tools, .professional-name, .professional-entry .record-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.professional-tools, .professional-entry .record-actions { justify-content: space-between; }
+.professional-tools h4, .professional-picker p { margin: 0; }
+.professional-list { margin: 0; padding: 0; list-style: none; }
+.professional-entry { padding-block: 12px; overflow-wrap: anywhere; }
+.professional-entry + .professional-entry { border-top: 1px solid var(--line); }
+.professional-person { display: grid; gap: 4px; flex: 1 1 15em; min-width: 0; }
+.professional-picker { margin-top: 12px; border-radius: var(--radius); background: var(--bg); padding: 12px; }
+.professional-picker .hc-field { margin-block: 10px; }
 .organization-editor, .organization-editor .record-actions, .org-choice, .org-choice .hc-field { min-inline-size: 0; overflow-wrap: anywhere; }
 .organization-editor .record-actions, .organization-new:not(:empty), .org-dates { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .org-dates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14em), 1fr)); }

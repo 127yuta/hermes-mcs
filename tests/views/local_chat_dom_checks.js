@@ -1507,6 +1507,72 @@ async function checkBulkLinkReview() {
 }
 
 // Individual preferences and a shared end date must survive the form/confirmation boundary.
+async function checkMcsProfessionals() {
+  const run = code => vm.runInContext(code, sandbox);
+  const priorReview = sandbox.reviewAction, priorApi = sandbox.api, priorFetch = sandbox.fetch;
+  const patient = {name: "合成 患者", patient_id: 7, version: 2};
+  const mcs = {kind: "patient_room", project_id: 11, project_ids: [11, 22]};
+  const first = {name: "合成 そら", profession: "看護師", organization: "合成 訪問室", sender_id: "51",
+    observed_at: 1764900001, revision: "choice-one"};
+  const second = {...first, organization: "合成 相談室", sender_id: "52", revision: "choice-two"};
+  const data = {projects: [11, 22], patient_version: 2, items: [first, second]};
+  let reads = 0, dialog, accept = false, linked = [], source = data;
+  const posts = [];
+  try {
+    run("hc.actor = 1");
+    sandbox.api = async (route, params) => {
+      assert.equal(params.patient, 7);
+      if (route === "hc/patient-organizations") {
+        assert.equal(params.professionals, 1);
+        return {items: [], professionals: linked};
+      }
+      assert.equal(route, "hc/professional-candidates"); reads++;
+      return source;
+    };
+    sandbox.reviewAction = async review => {dialog = review; return accept;};
+    sandbox.fetch = async (route, options) => {
+      posts.push([route, JSON.parse(options.body)]);
+      if (route.endsWith(".link")) {
+        linked = [{...second, revision: null, professional_id: 41}];
+        source = {...data, items: [first]};
+        return reply({record: {patient_id: 7, professional_id: 41}});
+      }
+      linked = []; source = data;
+      return reply({done: true});
+    };
+    const section = run("organizationSection")(patient, () => true, mcs); await settle();
+    assert.equal(reads, 0, "only read posts when the operator opens the choices");
+    button(section, "MCSの所属から選ぶ").click(); await settle();
+    assert.equal(reads, 1);
+    const picker = section.querySelector(".professional-picker");
+    assert.match(content(picker), /候補 2件/);
+    const field = picker.querySelector("input");
+    field.value = "相談"; field.oninput();
+    assert.match(content(picker), /候補 1件/); assert.doesNotMatch(content(picker), /合成 訪問室/);
+    button(picker, "紐付ける").click(); await settle();
+    assert.equal(posts.length, 0);
+    assert.match(dialog.fields[0][1], /患者ID 7/);
+    assert.deepEqual(Array.from(dialog.fields[3]), ["所属", second.organization]);
+    accept = true; button(picker, "紐付ける").click(); await settle();
+    assert.deepEqual(posts[0], ["api/hc/patient-professional.link", {patient: 7, revision: "choice-two", actor: 1}]);
+    assert.match(content(section), /MCS送信者ID 52/);
+    const summary = content(run("professionalSummary")([first, second]));
+    assert.match(summary, /MCS送信者ID 51/); assert.match(summary, /MCS送信者ID 52/);
+    assert.doesNotMatch(content(run("professionalSummary")([first])), /送信者ID/);
+    button(section, "候補を閉じる").click();
+    button(section, "紐付けを解除").click(); await settle();
+    assert.deepEqual(posts[1], ["api/hc/patient-professional.end", {patient: 7, id: 41, actor: 1}]);
+    source = {...data, patient_version: 3};
+    button(section, "MCSの所属から選ぶ").click(); await settle();
+    assert.match(content(picker), /患者情報を更新/);
+    assert.equal(button(picker, "紐付ける"), null);
+    const group = run("organizationSection")(patient, () => true, {project_id: 33, kind: "facility_group"});
+    await settle(); assert.equal(group.querySelector(".professional-contacts").hidden, true);
+  } finally {
+    sandbox.reviewAction = priorReview; sandbox.api = priorApi; sandbox.fetch = priorFetch;
+  }
+}
+
 async function checkPatientOrganizations() {
   const run = code => vm.runInContext(code, sandbox);
   const patient = {name: "合成 患者", patient_id: 7}, today = "2026-12-10";
@@ -6793,6 +6859,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
+  await checkMcsProfessionals();
   await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkPatientChannel(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   checkNotificationOperationsScreen();
