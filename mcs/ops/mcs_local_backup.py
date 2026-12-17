@@ -30,9 +30,11 @@ import _mcs_path  # noqa: E402,F401
 import backup_evidence  # noqa: E402
 from backup_names import backup_class  # noqa: E402
 import held_restore  # noqa: E402
+import homecare_files  # noqa: E402
 from llm_availability import disk_floor_mb  # noqa: E402
 import local_backup  # noqa: E402
-from mcs_util import file_sha256, has_sqlite_sidecars, valid_hash  # noqa: E402
+from mcs_util import file_sha256, has_sqlite_sidecars  # noqa: E402
+from safe_io import publish_new_bytes  # noqa: E402
 
 _NAME = re.compile(r"(?:ledger|homecare)-\d{8}\.db(?:\.xz)?"
                    r"|(?:preupdate|patient-context-reset)-[0-9A-Za-z_-]+\.db"
@@ -139,24 +141,17 @@ def _restore_files(db_path: Path, target: Path) -> dict:
         return {"files_restored": 0, "files_missing": 0}
     restored = missing = 0
     dest_dir = target / "homecare_files"
-    for row in rows:
-        sha, size = row[0], row[1]
-        if not valid_hash(sha):
-            missing += 1  # never a path part: a malformed name could leave either folder
-            continue
-        source = store / sha
-        dest = dest_dir / sha
-        if dest.exists():
-            continue
-        if not source.is_file() or source.stat().st_size != size:
-            missing += 1
+    placed = set()
+    for sha, size in rows:
+        if sha in placed:
             continue
         try:
-            dest_dir.mkdir(mode=0o700, exist_ok=True)  # only a real copy creates the folder
-            shutil.copyfile(source, dest)
-            os.chmod(dest, 0o600)
+            content = homecare_files.read_verified(store, sha, size)
+            dest_dir.mkdir(mode=0o700, exist_ok=True)
+            publish_new_bytes(dest_dir / sha, content)
+            placed.add(sha)
             restored += 1
-        except OSError:
+        except (OSError, ValueError):
             missing += 1
     return {"files_restored": restored, "files_missing": missing}
 
