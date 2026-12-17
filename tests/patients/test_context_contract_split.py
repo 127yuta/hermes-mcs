@@ -59,7 +59,7 @@ REVIEWED = {
              # Generation 2: the answer names numbered sentences and returns only new facts, the
              # fixed part is a system message, schemas are bounded and a stopped chunk is halved
              # by sentences down to one sentence, recorded as a gap. Stored scans change.
-             2: '6e7889b60a2b3895f13c72b747a8573e2bfb078e9562a3017cce3a8508f0637e'},
+             2: 'f4354c0e4a834d5a76d801c7cbfae068221194df35af44eae3677e9247794386'},
     # Summary reports keep the same 12400-character budget as their own value.
     'summary': {1: '23a15cfd8be65f738225e2856dbdebe4ec6eb6642389c796b1bda85661a47ffc'},
 }

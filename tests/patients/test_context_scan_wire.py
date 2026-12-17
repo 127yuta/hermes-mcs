@@ -121,6 +121,16 @@ def test_known_and_repeated_items_are_counted_and_dropped():
     assert echo == 0 and len(quoted['patient_context']) == 2
 
 
+def test_known_item_quoting_part_of_a_sentence_is_an_echo_of_that_sentence():
+    units = plan.scan_units(BODY)
+    # Rule-extracted evidence is often a fragment of the sentence the model is told is known.
+    fragment = {'category': 'living', 'evidence': '階段に手すりがない', 'details': []}
+    assert plan.known_units([fragment], units) == [[1, 'living']]
+    row = {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []}
+    quoted, _, echo, _, _ = plan.scan_answer({'new': [row]}, units, [fragment])
+    assert echo == 1 and quoted == {'patient_context': []}
+
+
 def test_value_at_its_limit_is_left_out_and_counted():
     units = plan.scan_units(BODY)
     full = 'x' * 24
@@ -229,6 +239,30 @@ def test_a_stopping_answer_splits_to_single_sentences_and_records_gaps():
     assert saved['dropped']['truncated'] == sentences
     assert saved['facts'] == []
     assert all(len(json.loads(user)['units']) == 1 for _, user in requests[-sentences:])
+
+
+def test_numbered_short_lines_over_the_input_budget_are_split_not_failed():
+    body = '合。\n' * 900
+    assert len(plan.scan_wire(_payload(plan.scan_chunks(body)[0]))[2]) > plan.MAX_PROMPT_CHARS
+    sent = []
+
+    def bounded(payload):
+        # What ``_ask`` refuses before sending: the whole request over the input budget.
+        if len(plan.scan_wire(payload)[2]) > plan.MAX_PROMPT_CHARS:
+            raise ValueError('patient_context_prompt_capacity')
+        sent.append(len(payload['units']))
+        return {'new': []}
+
+    saved = {}
+    for _ in range(64):
+        saved = patient_context_scan.scan_source(_source(body), saved, 'w', answer_for=bounded,
+                                                 clock=lambda: 1)
+        if saved['complete']:
+            break
+    else:
+        pytest.fail('a numbered chunk over the input budget never finished')
+    assert saved['split'] >= 1 and sum(sent) == len(plan.scan_units(body))
+    assert 'dropped' not in saved
 
 
 def test_capped_answer_is_replanned_finer_before_anything_is_kept():

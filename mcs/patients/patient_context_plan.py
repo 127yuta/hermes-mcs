@@ -141,16 +141,25 @@ def scan_chunks(body, split=0):
 
 def known_units(items, units):
     """``[sentence, category]`` pairs of the already-found items inside this chunk."""
+    return [list(pair) for pair in sorted(_known_details(items, units))]
+
+
+def _known_details(items, units):
+    """``{(first sentence, category): detail pairs}`` of the already-found items in this chunk.
+
+    The pair is what the request names as known, also for an item quoting part of a sentence."""
     starts = list(accumulate(map(len, units), initial=0))
     chunk = "".join(units)
-    known = set()
+    known = {}
     for item in items:
         span = locate_quote_span(chunk, item.get("evidence"))
         if span is None:
             continue
         index = max(i for i, start in enumerate(starts[:len(units)]) if start <= span[0])
-        known.add((index, item["category"]))
-    return [list(pair) for pair in sorted(known)]
+        known.setdefault((index, item["category"]), set()).update(
+            (detail.get("key"), detail.get("value")) for detail in item.get("details") or []
+            if isinstance(detail, dict))
+    return known
 
 
 def scan_wire(payload):
@@ -174,19 +183,14 @@ def scan_answer(answer, units, known_items):
     item of a wrong shape becomes ``None`` (an invalid item for the shared checks).
     ``capped`` says the answer reached its item cap, a stopped answer. A detail value
     at its length limit may be cut by the grammar, so that detail is left out and
-    counted in ``cut``. ``echo`` counts returned items that restate an already-found
-    item (same category and quote, no new detail) or repeat one, which are dropped;
+    counted in ``cut``. ``echo`` counts returned items that restate a known pair (same
+    first sentence and category, no new detail) or repeat one, which are dropped;
     ``origin`` maps each kept item to its index in the answer."""
     raw = answer.get("new") if isinstance(answer, dict) else None
     if not isinstance(answer, dict) or set(answer) != {"new"} or not isinstance(raw, list):
         return {"invalid": answer}, False, 0, 0, []
     capped = len(raw) >= answer_item_cap(len(units))
-    known = {}
-    for item in known_items:
-        if isinstance(item.get("evidence"), str):
-            known.setdefault((item["category"], item["evidence"].strip()), set()).update(
-                (detail.get("key"), detail.get("value")) for detail in item.get("details") or []
-                if isinstance(detail, dict))
+    known = _known_details(known_items, units)
     items, origin, seen, echo, cut = [], [], set(), 0, 0
     for index, row in enumerate(raw):
         item, dropped = _answer_item(row, units)
@@ -194,7 +198,7 @@ def scan_answer(answer, units, known_items):
         if item is not None:
             pairs = {(detail["key"], detail["value"]) for detail in item["details"]}
             key = json.dumps(item, ensure_ascii=False, sort_keys=True)
-            restated = (item["category"], item["evidence"])
+            restated = (row["u"][0], item["category"])
             if restated in known and pairs <= known[restated] or key in seen:
                 echo += 1
                 continue

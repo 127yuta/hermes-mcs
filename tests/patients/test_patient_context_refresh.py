@@ -2503,30 +2503,28 @@ def test_reopened_scan_failure_is_not_reopened_by_an_audit_hold(runtime, monkeyp
     assert 'lane' not in result, result
 
 
-def test_scan_acceptance_keeps_the_pre_f_contract_for_supported_answers():
+def test_scan_acceptance_and_repair_name_the_models_own_items():
     import patient_context_scan
     body = '合成の管理者が服薬を支援。'
-    reference = {'token': 'S1', 'key': 'medication_manager', 'value': '合成の管理者',
-                 'drug_names': [], 'project_id': 1, 'message_id': 1, 'content_hash': 'a' * 64,
-                 'fingerprint': 'b' * 64, 'parent_fingerprint': 'c' * 64, 'posted_at_ts': 1}
-    detail = {'key': 'medication_manager', 'value': '合成の管理者', 'evidence': body,
-              'refers_to': reference}
-    item = {'category': 'medication_management', 'text': body, 'evidence': body,
-            'subject': 'patient', 'details': [detail]}
     source = {'body_text': body, 'items': [], 'content_hash': 'x', 'project_id': 1,
               'message_id': 1, 'source': 'test'}
+    supported = {'u': [0], 'category': 'medication_management', 'subject': 'patient',
+                 'details': [{'key': 'medication_manager', 'value': '合成の管理者'}]}
     result = patient_context_scan.scan_source(
-        source, {}, 'w', answer_for=lambda payload: {'patient_context': [item]}, clock=lambda: 1)
+        source, {}, 'w', answer_for=lambda payload: {'new': [supported]}, clock=lambda: 1)
     assert result['complete'] and 'dropped' not in result
-    assert result['facts'][0]['details'][0]['refers_to'] == reference
+    assert result['facts'][0]['details'][0]['value'] == '合成の管理者'
 
-    missing_subject = dict(item)
-    missing_subject.pop('subject')
+    # The repeat is dropped before the checks, so the refused item is named by its index
+    # in the model's own answer, not in the restored list.
+    unsupported = {'u': [0], 'category': 'living', 'subject': 'patient',
+                   'details': [{'key': 'value', 'value': '原文に無い値'}]}
     answers = []
     def answer(payload):
         answers.append(payload)
-        return {'patient_context': [item] if 'rejected' in payload else [missing_subject]}
+        return {'new': [supported] if 'rejected' in payload else [supported, supported, unsupported]}
     result = patient_context_scan.scan_source(source, {}, 'w', answer_for=answer, clock=lambda: 1)
     assert len(answers) == 2 and answers[1]['rejected'] == [
-        {'index': 0, 'reason': 'not_verbatim_or_invalid'}]
-    assert result['complete'] and 'dropped' not in result and result['repairs'] == 1
+        {'index': 2, 'reason': 'details_not_in_quote'}]
+    assert result['complete'] and result['repairs'] == 1
+    assert [fact['category'] for fact in result['facts']] == ['medication_management']
