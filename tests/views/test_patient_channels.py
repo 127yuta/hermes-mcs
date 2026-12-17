@@ -5,12 +5,16 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import attachment_ocr
 import homecare_catalog
+import homecare_links
 import homecare_mcs_import
 import homecare_store
 from inference_version import CURRENT_VERSION, VERSION_KEY
 import ledger
+import local_chat_homecare
 import local_chat_view as chat
 import mcs_local_chat as server
 import mcs_view
@@ -63,6 +67,17 @@ class PatientChannelsTest(unittest.TestCase):
                                       VALUES(?,?,'urgent',?,?,3,?,?,?)""",
                                    (str(mid) * 32, f"urgent:{mid}", pid, mid, DAY + 10, DAY + 10, DAY + 10))
                 db.execute("INSERT INTO attachments(message_id,name,state) VALUES(2,'合成添付.pdf','failed')")
+                db.execute("""INSERT INTO attachments(attachment_id,message_id,name,state,sha256,bytes,downloaded_at)
+                              VALUES(2,4,'合成資料.pdf','downloaded',?,32,1)""", ("a" * 64,))
+                text = "合成添付の検索対象"
+                pages = [{"page": 1, "engine": "pdf_text", "text": text, "text_hash": attachment_ocr._hash(text)}]
+                document = {"schema": attachment_ocr.SCHEMA, "runtime_contract": attachment_ocr.RUNTIME_CONTRACT,
+                            "engine": "yomitoku", "engine_version": attachment_ocr.ENGINE_VERSION,
+                            "state": "complete", "attachment_id": 2, "input_sha256": "a" * 64,
+                            "input_bytes": 32, "pages": pages,
+                            "text_hash": attachment_ocr._hash(json.dumps(pages, ensure_ascii=False, sort_keys=True))}
+                store.artifact_add_tx(attachment_ocr.KIND, json.dumps(document), project_id=22, message_id=4,
+                                      meta={"attachment_id": 2})
                 db.execute("UPDATE messages SET first_seen=posted_at_ts,updated_seen=posted_at_ts")
                 patient_day_marks.sync(db, now=DAY + 3600)
             cls.snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
@@ -143,6 +158,19 @@ class PatientChannelsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
             self.view.read("requests", project=11, cursor=first["next_cursor"])
 
+    def test_visit_post_reader_includes_only_visible_individual_rooms_and_logs_each_once(self):
+        pid = homecare_links.patient_of(self.hc, 22)
+        for allowed, expected in ((None, [11, 22]), ({22}, [22]), ({11}, [11]), ({33}, [])):
+            recorded = []
+            read = local_chat_homecare.room_posts_reader(
+                self.hc, self.snapshot, allowed, record_access=lambda room: recorded.append(room) is None)
+            page = read(pid, "2026-11-03", "2026-11-03")
+            self.assertEqual(page["state"], "ok" if expected else "missing")
+            self.assertEqual({row["project_id"] for row in page["posts"]}, set(expected))
+            self.assertEqual(len(page["posts"]), 27 * len(expected))
+            self.assertEqual(read(pid, "2026-11-03", "2026-11-03"), page)
+            self.assertEqual(recorded, expected)
+
     def test_source_search_and_sender_pages_do_not_cross_scope(self):
         for kind in ("senders", "search"):
             hits = chat.read(self.view, None, kind, 11, query="合成")["items"]
@@ -170,6 +198,17 @@ class PatientChannelsTest(unittest.TestCase):
         last = patient_channel_view.combined_panel((11, 22), panels, "確認", page=1)
         self.assertEqual(last["notes"], ["患者側　共通", "患者側　一部取得"])
         self.assertEqual(last["empty"], "患者側　判定中")
+
+    def test_ocr_search_opens_the_attachment_in_its_own_room(self):
+        cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
+        with patch.object(chat, "_settings", return_value=(cfg, None)):
+            hit, = chat.source_search(self.view, None, 11, "検索対象 資料:添付")["items"]
+            self.assertEqual((hit["project_id"], hit["room_kind"], hit["message_id"], hit["page"]),
+                             (22, "patient", 4, 1))
+            self.assertNotIn("source_ref", hit)
+            self.assertEqual(chat.source_search(self.view, {11}, 11, "検索対象 資料:添付")["items"], [])
+            answer = chat.read(self.view, None, "attachments", 11, message_id=hit["message_id"])
+            self.assertEqual((answer["project_id"], answer["items"][0]["name"]), (22, "合成資料.pdf"))
 
     def test_context_brief_and_patient_panels_show_both_sources_in_one_patient_scope(self):
         data = chat.read(self.view, None, "context", 22)

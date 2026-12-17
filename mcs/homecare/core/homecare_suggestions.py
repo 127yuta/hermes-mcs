@@ -53,11 +53,16 @@ def _row(db, suggestion_id):
     return row
 
 
-def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, before=None):
+def pending(db, *, patient_id=None, kind=None, limit=100, patient_ids=None, before=None, allowed_projects=None):
     """Open candidates for the board; rows older than the retention guide stay in the ledger but leave the list."""
     query = ("SELECT s.*, p.name AS patient_name, p.version AS patient_version "
              "FROM suggestions s LEFT JOIN patients p USING(patient_id) WHERE s.status='pending' AND s.created_at>=?")
     args = [time.time() - RETENTION_DAYS * 86400]
+    if allowed_projects is not None:
+        # Filter before pagination. Neither the original evidence nor a post-based dedupe key may escape.
+        query += (" AND (json_extract(s.evidence_json,'$.project_id') IS NULL OR "
+                  "json_extract(s.evidence_json,'$.project_id') IN (SELECT value FROM json_each(?)))")
+        args.append(json.dumps(sorted(allowed_projects)))
     if patient_id is not None:
         query += " AND s.patient_id=?"
         args.append(patient_id)

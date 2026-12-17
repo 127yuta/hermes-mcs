@@ -168,27 +168,29 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
     def read_posts(patient_id, since, until):
         nonlocal projects
         if projects is None:
-            projects = homecare_links.personal_projects(homecare_links.current_rows(db))
-        project = projects.get(patient_id)
-        if project is None or allowed is not None and project not in allowed:
+            projects = homecare_links.personal_channels(homecare_links.current_rows(db), allowed=allowed)
+        channel = projects.get(patient_id)
+        if not channel:
             return {"state": "missing", "posts": []}
-        if record_access and project not in recorded:
-            if not record_access(project):
-                raise AccessLogError("access_log_unavailable")
-            recorded.add(project)
+        for project in channel:
+            if record_access and project not in recorded:
+                if not record_access(project):
+                    raise AccessLogError("access_log_unavailable")
+                recorded.add(project)
         try:
             start = datetime.fromisoformat(since).replace(tzinfo=SITE_TIME)
             end = datetime.fromisoformat(until).replace(tzinfo=SITE_TIME) + timedelta(days=1)
-            local_chat_view.require_project(project, allowed)
             view = View(snapshot)
             try:
                 # Restrict before paging. A busy room can have hundreds of *newer* posts.
+                marks = ",".join("?" for _ in channel)
                 incomplete = view.db.execute(
-                    "SELECT 1 FROM messages WHERE project_id=? AND parent_id IS NULL AND posted_at_ts IS NULL "
-                    "AND body_state!='deleted' LIMIT 1", (project,)).fetchone() is not None
+                    f"SELECT 1 FROM messages WHERE project_id IN ({marks}) AND parent_id IS NULL AND posted_at_ts IS NULL "
+                    "AND body_state!='deleted' LIMIT 1", channel).fetchone() is not None
                 posts, cursor = [], None
                 for _ in range(10):
-                    page = view.read("timeline", project=project, since=int(start.timestamp()),
+                    page = view.read("timeline", project=channel[0], since=int(start.timestamp()),
+                                     channel_projects=tuple(channel) if len(channel) > 1 else (),
                                      until=int(end.timestamp()) - 1, cursor=cursor)
                     for item in page["items"]:
                         if item.get("body_state") == "deleted":
@@ -197,7 +199,7 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
                             incomplete = True
                             continue
                         day = datetime.fromtimestamp(item["posted_at_ts"], SITE_TIME).date().isoformat()
-                        posts.append({"id": item["message_id"], "date": day,
+                        posts.append({"id": item["message_id"], "project_id": item["project_id"], "date": day,
                                       "text": item.get("body_text") or "", "author": item.get("sender_name") or ""})
                     cursor = page.get("next_cursor")
                     if not cursor:

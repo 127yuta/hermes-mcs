@@ -26,8 +26,8 @@ def sync(db, rows, *, registry, generation):
     Existing people can be identified only by a prior link. A matching name on a manually
     entered patient is a reason to wait for staff confirmation, never to merge records.
     """
-    charts = list(patient_channels.charts(rows))
-    result = {"created": 0, "rooms": 0, "deferred": 0}
+    charts, deferred = patient_channels.charts(rows)
+    result = {"created": 0, "rooms": 0, "deferred": deferred}
     if not charts:
         return result
     with homecare_store.transaction(db):
@@ -43,7 +43,7 @@ def sync(db, rows, *, registry, generation):
                WHERE NOT EXISTS (SELECT 1 FROM mcs_patient_channels c WHERE c.registered_patient_id=p.patient_id)
                  AND NOT EXISTS (SELECT 1 FROM patient_mcs_links l WHERE l.patient_id=p.patient_id AND l.action='link')""")
                         for value in row if value}
-        for karte_id, members in charts:
+        for karte_id, members in charts.items():
             previous = by_chart[karte_id]
             if any((row["project_id"] in known and known[row["project_id"]] != (karte_id, row["project_type"]))
                    or previous.get(row["project_type"], row["project_id"]) != row["project_id"] for row in members):

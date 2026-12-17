@@ -37,14 +37,23 @@ def current_rows(db):
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
-def current(db):
-    """One preferred project per patient, for opening their chart."""
-    return {row["patient_id"]: row["project_id"] for row in reversed(current_rows(db))}
+def current(db, *, allowed=None):
+    """One preferred visible project per patient. A hidden link is still a link."""
+    result = {}
+    for row in current_rows(db):
+        patient, project = row["patient_id"], row["project_id"]
+        if result.setdefault(patient, None) is None and (allowed is None or project in allowed):
+            result[patient] = project
+    return result
 
 
-def personal_projects(rows):
-    """The preferred individual room per patient, excluding shared facilities."""
-    return {row["patient_id"]: row["project_id"] for row in reversed(rows) if row["kind"] == "patient_room"}
+def personal_channels(rows, *, allowed=None):
+    """Visible individual source rooms per patient, excluding shared facilities."""
+    channels = {}
+    for row in rows:
+        if row["kind"] == "patient_room" and (allowed is None or row["project_id"] in allowed):
+            channels.setdefault(row["patient_id"], []).append(row["project_id"])
+    return channels
 
 
 def link_of(db, patient_id):

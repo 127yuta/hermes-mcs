@@ -25,7 +25,7 @@ def _dates_in(text):
 def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None):
     """Build suggestions for past planned visits from room posts.
 
-    room_posts(patient_id, since, until) → {"state": "ok"|"partial"|"missing", "posts": [{"id","date","text","author"}]}.
+    room_posts(patient_id, since, until) returns a coverage state and posts with their source project_id.
     Returns counts and the suggestions created. Never writes visits itself.
     """
     words = tuple(registry.report_words)
@@ -33,7 +33,7 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
     with transaction(db):
         # Words in a shared facility room cannot identify the resident who received a visit.
         active = homecare_links.current_rows(db)
-        links = homecare_links.personal_projects(active)
+        links = homecare_links.personal_channels(active)
         shared = {row["patient_id"] for row in active if row["kind"] == "facility_group"}
         overdue = [row for row in db.execute(
             "SELECT * FROM visits WHERE status='planned' AND visit_date<? ORDER BY visit_date", (upto_day,))
@@ -53,6 +53,10 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
                 if result.get("state") != "partial":
                     continue
             for post in result.get("posts", []):
+                # A legacy single-room reader may omit the source. A dual channel must never guess it.
+                project = post.get("project_id", links[pid][0] if len(links[pid]) == 1 else None)
+                if type(project) is not int or project not in links[pid]:
+                    continue
                 text = post.get("text") or ""
                 if words and not any(word in text for word in words):
                     continue  # 自分の職種の記載と読めないものは候補にしない
@@ -72,7 +76,7 @@ def generate(db, registry, *, upto_day, room_posts, actor=None, patient_ids=None
                     {"op": op, "body": {"id": visit["visit_id"], "values": value,
                                         "expected_version": visit["version"]}},
                     {"post_id": post.get("id"), "post_date": post.get("date"), "visit_id": visit["visit_id"],
-                     "project_id": links[pid]},
+                     "project_id": project},
                     dedupe, mechanism="rules", actor=actor)
                 if not outcome["reused"]:
                     made += 1

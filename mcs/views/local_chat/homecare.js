@@ -418,9 +418,9 @@ function showOffice(options = {}) {
 // One renderer for the directory and its compact sidebar. The register deliberately
 // exposes only the existence of a link. Only the unified response supplies a visible room ID.
 const DIRECTORY_STATES = {both: "連携済み", ledger: "ケアボードのみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外"};
-function directoryState(person, unified) {
+function directoryState(person) {
   if (person.patient_id == null) return "mcs";
-  if (unified && person.mcs_state === "out_of_scope") return "outside";
+  if (person.mcs_state === "out_of_scope") return "outside";
   return person.project_id == null ? "ledger" : "both";
 }
 function patientChoice(person, unified) {
@@ -428,7 +428,7 @@ function patientChoice(person, unified) {
   const button = el("button", null, "patient hc-patient" + (picked ? " selected" : ""));
   button.type = "button";
   button.dataset.patient = id == null ? "" : String(id);
-  button.dataset.link = directoryState(person, unified);
+  button.dataset.link = directoryState(person);
   button.setAttribute("aria-current", picked ? "page" : "false");
   const label = el("span", null, "patient-label", el("span", person.name, "patient-title"));
   if (person.kana) label.append(el("small", person.kana));
@@ -562,7 +562,7 @@ async function loadHcPatients() {
     if (imported?.state === "unavailable") {
       $("patients").prepend(el("p", "MCSからの患者登録を確認できません。自動で再試行します。", "state-note", {role: "status"}));
     } else if (imported?.deferred && hc.scope === "all" && !q) {
-      $("patients").prepend(el("p", `MCSからの自動登録を${imported.deferred}件保留しています。氏名と対応付けを確認してください。`, "state-note", {role: "status"}));
+      $("patients").prepend(el("p", `MCSからの自動登録を${imported.deferred}件保留しています。カルテID、氏名、対応付けを確認してください。`, "state-note", {role: "status"}));
     }
     return true;
   } catch (error) {

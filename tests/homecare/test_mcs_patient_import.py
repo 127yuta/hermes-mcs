@@ -20,6 +20,7 @@ import homecare_participation
 import homecare_records as records
 import homecare_scope
 import homecare_store
+import homecare_visits
 import ledger
 import local_chat_homecare
 
@@ -124,9 +125,11 @@ class PatientImportTest(unittest.TestCase):
             links.link(self.db, self.manual(staff, "合成 別人"), 2, actor=staff)
 
     def test_unusable_ambiguous_and_archived_rooms_are_not_new_active_patients(self):
-        self.sync(room(1, "group"), room(2, "other"), room(3, chart=0), room(4, chart=None),
-                  room(5, chart=1, is_archived=1), room(6, chart=2, name=" "), room(7, chart=3, name="仮" * 61),
-                  room(8, chart=4), room(9, chart=4), room(10, chart=5), room(11, "patient", 5, "合成 別人"))
+        result = self.sync(room(1, "group"), room(2, "other"), room(3, chart=0), room(4, chart=None),
+                           room(5, chart=1, is_archived=1), room(6, chart=2, name=" "), room(7, chart=3, name="仮" * 61),
+                           room(8, chart=4), room(9, chart=4), room(10, chart=5), room(11, "patient", 5, "合成 別人"),
+                           room(12, chart=6, fetch_reason="access_revoked"), room(13, chart=7, fetch_state="forbidden"))
+        self.assertEqual(result, {"created": 0, "rooms": 0, "deferred": 6})
         self.assertEqual(records.patient_list(self.db), [])
         self.sync(room(1), room(2, "patient"))
         self.assertEqual(self.sync(room(1, chart=91))["deferred"], 1)
@@ -169,6 +172,64 @@ class PatientImportTest(unittest.TestCase):
         self.assertEqual(len(records.patient_list(self.db)), 1)
         self.assertEqual(len(links.current_rows(self.db)), 2)
         self.assertEqual(self.db.execute("SELECT count(*) FROM audit_events").fetchone()[0], 3)
+
+    def test_history_and_directory_do_not_expose_a_restricted_room(self):
+        rows = [room(11), room(22, "patient")]
+        self.sync(*rows)
+        pid = links.patient_of(self.db, 22)
+
+        def read(route, allowed, **params):
+            return homecare_api.read(self.db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rows)
+
+        for allowed, visible in (({22}, 22), (set(), None)):
+            answer = read("patient", allowed, patient=str(pid))
+            self.assertEqual(answer["mcs"]["project_id"], visible)
+            self.assertNotIn("project_ids", answer["mcs"])
+            self.assertEqual(answer["history"], [{"link_id": -pid}])
+            self.assertEqual(answer["candidates"], [])
+            logged = local_chat_homecare.mcs_subject("GET", "patient", "", None, answer)
+            self.assertEqual(logged, (22, [22]) if visible else None)
+            self.assertEqual(read("sheet", allowed, patient=str(pid))["mcs"]["project_id"], visible)
+            patient, = read("patients", allowed)["items"]
+            self.assertEqual(patient["project_id"], visible)
+            self.assertEqual(read("patients", allowed, link="unlinked")["items"], [])
+        self.assertEqual(links.history(self.db, pid)[0]["project_id"], 11)
+        self.assertEqual(read("patients", set())["items"][0]["mcs_state"], "out_of_scope")
+
+    def test_visit_suggestions_use_each_original_source_and_require_a_visible_staff_decision(self):
+        self.sync(room(11), room(22, "patient"))
+        actor = records.create(self.db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                               actor=None, registry=REGISTRY)["staff_id"]
+        pid = links.patient_of(self.db, 11)
+        day = "2026-01-01"
+        with homecare_store.transaction(self.db):
+            visit = homecare_visits.create_tx(self.db, REGISTRY, {"patient_id": pid, "visit_date": day,
+                                               "kind": "pharmacy.home_visit", "staff_id": actor}, actor=actor)
+        posts = [{"project_id": project, "date": day, "text": "合成 薬剤師が訪問し実施", "id": mid}
+                 for mid, project in enumerate((11, 22, 33, None), 1)]
+
+        def write(route, allowed=None, **fields):
+            return homecare_api.write(self.db, route, {"actor": actor, **fields}, registry=REGISTRY, allowed=allowed,
+                                      mcs_patients=list, room_posts=lambda *_: {"state": "ok", "posts": posts})
+
+        def read(allowed):
+            return homecare_api.read(self.db, "suggestions", {}, registry=REGISTRY, allowed=allowed,
+                                     mcs_patients=list)["items"]
+
+        self.assertEqual(write("visit-suggestions.generate", upto_day="2026-01-02")["made"], 2)
+        self.assertEqual(write("visit-suggestions.generate", upto_day="2026-01-02")["made"], 0)
+        self.assertEqual(read(set()), [])
+        self.assertEqual({row["evidence"]["project_id"] for row in read(None)}, {11, 22})
+        item, = read({22})
+        self.assertTrue(item["source_current"])
+        self.assertEqual((item["evidence"]["project_id"], item["evidence"]["post_id"]), (22, 2))
+        params = {"id": item["suggestion_id"], "expected_version": item["version"]}
+        for op in ("suggestion.accept", "suggestion.reject"):
+            with self.assertRaises(homecare_store.Conflict):
+                write(op, {11}, reason="other", **params)
+        self.assertEqual(homecare_visits.visit(self.db, visit["visit_id"])["status"], "planned")
+        write("suggestion.accept", {22}, **params)
+        self.assertEqual(homecare_visits.visit(self.db, visit["visit_id"])["status"], "done")
 
     def test_old_database_retains_the_latest_staff_decision(self):
         folder = self.root / "old"

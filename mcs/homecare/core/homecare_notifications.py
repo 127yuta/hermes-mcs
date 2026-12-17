@@ -1129,7 +1129,7 @@ def sync_mcs_posts(
 
     - Tracks per-project ``(first_seen, message_id)`` cursors when ``project_baselines`` / ``first_seen``
       are supplied, so catch-up posts with older external IDs and scope-widening restarts never miss alerts.
-    - Uses ``homecare_links.personal_projects`` (``kind='patient_room'``) to attach individual ``patient_id``;
+    - Uses each individual source in ``homecare_links.current_rows`` (``kind='patient_room'``) to attach ``patient_id``;
       facility group rooms never attribute posts to one resident even when only one resident is linked.
     - Advances per-scope urgent follow-up paging cursors so >100 older open urgent items never block new promotions.
     """

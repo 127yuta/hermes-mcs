@@ -92,6 +92,10 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
     ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
     ``followup_items(ids)`` the follow-up item ids inside it."""
+    def visible_rooms():
+        rooms = mcs_patients()
+        return rooms if allowed is None else [row for row in rooms if row["project_id"] in allowed]
+
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
         viewer = params.get("actor")
@@ -102,14 +106,14 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
     with read_snapshot(db):
         spec = READS.get(route)
         if spec is not None:
-            ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients,
+            ctx = homecare_registry.context(registry=registry, mcs_patients=visible_rooms,
                                             identity_candidates=identity_candidates, followup_items=followup_items,
                                             mcs_activity=mcs_activity, allowed=allowed, due_snoozes=due_snoozes)
             return spec["handler"](db, params, ctx)
         module, _, sub_route = route.partition("/")
         if sub_route:
             return registry.module(module).api.read(db, sub_route, params, registry=registry,
-                                                    mcs_patients=mcs_patients)
+                                                    mcs_patients=visible_rooms)
         raise ValueError("bad_request")
 
 
@@ -150,9 +154,10 @@ def _read_suggestions(db, params, ctx):
     scope, actor = _ledger_scope(params)
     ids = homecare_scope.visit_filter(db, scope, actor=actor)
     items = suggestions.pending(db, patient_id=_id(patient) if patient else None, patient_ids=ids,
+                                allowed_projects=ctx.allowed,
                                 before=_id(params["before"]) if params.get("before") else None,
                                 kind=params.get("kind") or None, limit=101)
-    current = links.personal_projects(links.current_rows(db))
+    current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
     for item in items:
         if item["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
             item["source_current"] = _current_visit_source(item["patient_id"], item["evidence"], current)
@@ -163,7 +168,7 @@ def _read_suggestions(db, params, ctx):
 
 def _current_visit_source(patient_id, evidence, current):
     return (isinstance(evidence, dict) and patient_id in current
-            and type(evidence.get("project_id")) is int and current[patient_id] == evidence["project_id"]
+            and type(evidence.get("project_id")) is int and evidence["project_id"] in current[patient_id]
             and type(evidence.get("visit_id")) is int and evidence["visit_id"] > 0
             and type(evidence.get("post_id")) is int and evidence["post_id"] > 0)
 
@@ -522,11 +527,7 @@ def _read_notices(db, params, ctx):
 def _read_patients(db, params, ctx):
     choices = params.get("choices") == "1"
     unlinked = params.get("link") == "unlinked"
-    linked = links.current(db) if unlinked or not choices else {}
-    if not choices and ctx.allowed is not None:
-        for link in links.current_rows(db):
-            if link["project_id"] in ctx.allowed and linked[link["patient_id"]] not in ctx.allowed:
-                linked[link["patient_id"]] = link["project_id"]
+    linked = links.current(db, allowed=ctx.allowed) if unlinked or not choices else {}
     patient_id = _id(params["id"]) if choices and "id" in params else None
     visible = None
     if params.get("scope", "all") != "all":
@@ -538,7 +539,9 @@ def _read_patients(db, params, ctx):
     if choices:
         return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
     upcoming = visits.next_planned(db, visits.site_today())
-    return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
+    return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"]),
+                       **({"mcs_state": "out_of_scope"}
+                          if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
                       for row in eligible]}
 
 
@@ -546,7 +549,11 @@ def _read_patient(db, params, ctx):
     patient_id = _id(params.get("patient"))
     row = records.get(db, "patient", patient_id)
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
-    link, project, channel = _patient_channel(db, patient_id, scope)
+    link, project, channel = _patient_channel(db, patient_id, scope, allowed=ctx.allowed)
+    history = links.history(db, patient_id)
+    # Keep the version pin for a stale write, never the hidden source or a staff note about it.
+    history = [entry if (entry["project_id"] in scope or ctx.allowed is None and entry["link_id"] > 0)
+               else {"link_id": entry["link_id"]} for entry in history]
     row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
@@ -556,10 +563,10 @@ def _read_patient(db, params, ctx):
     return {"patient": row,
             "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
                     **_link_shape(db, link), **channel},
-            "history": links.history(db, patient_id),
+            "history": history,
             "team": team.current(db, patient_id),
             "absences": homecare_absences.for_patient(db, patient_id),
-            "candidates": [] if project else links.candidates(db, patient_id, scope.values())}
+            "candidates": [] if link else links.candidates(db, patient_id, scope.values())}
 
 
 def _read_profile_fields(db, params, ctx):
@@ -758,13 +765,18 @@ def _room_preview(room, kind):
     return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest()}
 
 
-def _patient_channel(db, patient_id, scope):
+def _patient_channel(db, patient_id, scope, *, allowed=None):
     """Prefer the medical room when visible, otherwise an in-scope secondary room."""
     rows = [row for row in links.current_rows(db) if row["patient_id"] == patient_id]
     visible = [row["project_id"] for row in rows if row["project_id"] in scope]
     link = rows[0] if rows else None
+    if link and not visible and (allowed is not None or len(rows) > 1):
+        return link, None, {"out_of_scope": True}
     project = visible[0] if visible else link and link["project_id"]
-    return link, project, {"project_ids": visible} if len(visible) > 1 else {}
+    channel = {"project_ids": visible} if len(visible) > 1 else {}
+    if allowed is not None and any(row["project_id"] not in allowed for row in rows):
+        channel["restricted"] = True
+    return link, project, channel
 
 
 def _check_channel_scope(db, project, allowed):
@@ -877,8 +889,13 @@ def _write_visit_suggestions_generate(db, body, op, ctx):
                                          actor=actor, patient_ids=patients)
 
 
-def _check_suggestion_patient(db, body, actor, row):
+def _check_suggestion_patient(db, body, actor, row, allowed):
     records.require_actor(db, actor)
+    if allowed is not None:
+        evidence = json.loads(row["evidence_json"])
+        project = evidence.get("project_id") if isinstance(evidence, dict) else None
+        if project is not None and (type(project) is not int or project not in allowed):
+            raise homecare_store.Conflict("version_conflict")
     patient = row["patient_id"]
     _check_proposal_scope(db, body, [patient])
     if body.get("patient_version") is not None:
@@ -909,7 +926,7 @@ def _write_suggestion_accept(db, body, op, ctx):
         target_body.update(overrides)
     target_body["actor"] = actor
     with transaction(db):
-        _check_suggestion_patient(db, body, actor, row)
+        _check_suggestion_patient(db, body, actor, row, ctx.allowed)
         if target_op == "visit.update" and row["patient_id"] is not None:
             visit = visits.visit(db, _id(target_body.get("id")))
             if visit["patient_id"] != row["patient_id"]:
@@ -919,12 +936,11 @@ def _write_suggestion_accept(db, body, op, ctx):
             if not isinstance(values, dict) or values.get("patient_id") != row["patient_id"]:
                 raise records.InvalidFields(["patient_id"])
         if row["kind"] in (post_suggestions.KIND_DONE, post_suggestions.KIND_CANCEL):
-            current = links.personal_projects(links.current_rows(db))
+            current = links.personal_channels(links.current_rows(db), allowed=ctx.allowed)
             evidence = json.loads(row["evidence_json"])
             if (not _current_visit_source(row["patient_id"], evidence, current) or target_op != "visit.update"
                     or evidence.get("visit_id") != target_body.get("id")
-                    or target_body.get("expected_version") != payload["body"].get("expected_version")
-                    or ctx.allowed is not None and evidence["project_id"] not in ctx.allowed):
+                    or target_body.get("expected_version") != payload["body"].get("expected_version")):
                 raise homecare_store.Conflict("version_conflict")
         result = write(db, target_op, target_body, registry=ctx.registry, allowed=ctx.allowed,
                        mcs_patients=ctx.mcs_patients, route_settings=ctx.route_settings,
@@ -944,10 +960,11 @@ def _write_suggestion_accept(db, body, op, ctx):
 def _write_suggestion_reject(db, body, op, ctx):
     actor = body.get("actor")
     with transaction(db):
-        row = db.execute("SELECT patient_id FROM suggestions WHERE suggestion_id=?", (_id(body.get("id")),)).fetchone()
+        row = db.execute("SELECT patient_id,evidence_json FROM suggestions WHERE suggestion_id=?",
+                         (_id(body.get("id")),)).fetchone()
         if row is None:
             raise ValueError("not_found")
-        _check_suggestion_patient(db, body, actor, row)
+        _check_suggestion_patient(db, body, actor, row, ctx.allowed)
         decided = suggestions.decide_tx(db, _id(body.get("id")), "rejected",
                                         expected_version=body.get("expected_version"), actor=actor,
                                         reason=body.get("reason") or "", note=body.get("note") or "")

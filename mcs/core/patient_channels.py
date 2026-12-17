@@ -8,41 +8,56 @@ from patient_name_search import patient_name_key
 ROOM_TYPES = ("medical", "patient")
 
 
-def rooms(db, allowed):
+def rooms(db, allowed, *, project=None):
     """Only in-scope records. Older snapshots without chart IDs still show individual rooms."""
     columns = {row[1] for row in db.execute("PRAGMA table_info(patients)")}
     fields = ",".join(name if name in columns else f"NULL AS {name}" for name in (
         "project_type", "karte_id", "is_archived", "fetch_state", "fetch_reason"))
     sql = f"SELECT project_id,patient_name,{fields} FROM patients"
-    if allowed is not None and len(allowed) <= 2:
+    if project is not None:
+        if "karte_id" not in columns or allowed is not None and project not in allowed:
+            return []
+        sql += " WHERE karte_id=(SELECT karte_id FROM patients WHERE project_id=?)"
+        rows = db.execute(sql + " ORDER BY project_id", (project,))
+    elif allowed is not None and len(allowed) <= 2:
         return [dict(row) for row in db.execute(
             sql + " WHERE project_id IN (" + ",".join("?" for _ in allowed) + ") ORDER BY project_id",
             tuple(allowed))]
-    rows = db.execute(sql + " ORDER BY project_id")
+    else:
+        rows = db.execute(sql + " ORDER BY project_id")
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 
 def charts(rows):
-    """Yield unambiguous current charts, medical room first. A name is never a join key."""
+    """Return unambiguous current charts (medical first) and the number awaiting identification."""
     candidates = defaultdict(list)
+    deferred = 0
     for row in rows:
-        if (row.get("project_type") in ROOM_TYPES and row.get("is_archived") == 0
-                and row.get("fetch_state") != "forbidden"
-                and row.get("fetch_reason") not in ("forbidden", "permission_denied", "access_revoked")
-                and valid_id(row.get("karte_id")) and valid_id(row.get("project_id"))):
-            candidates[row["karte_id"]].append(row)
+        if (row.get("project_type") not in ROOM_TYPES or row.get("is_archived") != 0
+                or row.get("fetch_state") == "forbidden"
+                or row.get("fetch_reason") in ("forbidden", "permission_denied", "access_revoked")):
+            continue
+        if not valid_id(row.get("karte_id")) or not valid_id(row.get("project_id")):
+            deferred += 1
+            continue
+        candidates[row["karte_id"]].append(row)
+    identified = {}
     for karte_id, members in candidates.items():
         kinds = {row["project_type"] for row in members}
         names = {patient_name_key(row["patient_name"]) for row in members
                  if isinstance(row.get("patient_name"), str) and row["patient_name"].strip()}
-        if len(kinds) == len(members) and len(names) <= 1:
-            yield karte_id, sorted(members, key=lambda row: ROOM_TYPES.index(row["project_type"]))
+        if len(kinds) != len(members) or len(names) > 1:
+            deferred += 1
+            continue
+        identified[karte_id] = sorted(members, key=lambda row: ROOM_TYPES.index(row["project_type"]))
+    return identified, deferred
 
 
 def pairs(rows):
     """Map either room ID to the ordered pair. Never include IDs from outside the supplied scope."""
     result = {}
-    for _, members in charts(rows):
+    identified, _ = charts(rows)
+    for members in identified.values():
         if len(members) == 2:
             ids = tuple(row["project_id"] for row in members)
             result.update(dict.fromkeys(ids, ids))
@@ -51,7 +66,7 @@ def pairs(rows):
 
 def projects(db, allowed, project):
     """The visible source rooms of this channel, or just the requested room."""
-    return pairs(rooms(db, allowed)).get(project, (project,))
+    return pairs(rooms(db, allowed, project=project)).get(project, (project,))
 
 
 def valid_pair(db, project, ids):
