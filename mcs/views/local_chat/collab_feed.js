@@ -121,6 +121,13 @@ function feedQuery(isTask) {
     bookmarked: s.msgBookmarkedOnly ? "1" : null};
 }
 
+function feedIdentity(cls, name, label) {
+  // Ellipsize long names only. The distinguishing ID stays visible in a narrow row.
+  if (!name || !label?.startsWith(name) || label === name) return el("span", label, cls);
+  return el("span", null, cls + " feed-identity", {title: label},
+    el("span", name), el("span", label.slice(name.length)));
+}
+
 function feedRowContent(item, isTask, staffName) {
   const time = isTask ? item.due_date ? dayLabel(item.due_date) + (item.due_time ? " " + item.due_time : "") : ""
     : notifTime(item.updated_at || item.created_at);
@@ -135,7 +142,10 @@ function feedRowContent(item, isTask, staffName) {
     else if (item.due_today) meta.append(chip("本日締切", "planned"));
     if (item.priority === "urgent" || item.priority === "high") meta.append(chip(TASK_PRIORITIES[item.priority], "warn"));
     info.append(el("span", TASK_STATUSES[item.status]));
-    if (item.checklist_total) info.append(el("span", "手順 " + item.checklist_done + "/" + item.checklist_total));
+    if (item.checklist_total) {
+      const steps = item.checklist_done == null ? item.checklist_total + "件" : item.checklist_done + "/" + item.checklist_total;
+      info.append(el("span", "手順 " + steps));
+    }
   } else {
     if (item.priority && item.priority !== "normal") meta.append(chip(MSG_PRIORITIES[item.priority], "warn"));
     if (item.channel === "direct") meta.append(chip("個別", "planned"));
@@ -144,10 +154,11 @@ function feedRowContent(item, isTask, staffName) {
     if (!item.acked_by_me && item.author_staff_id !== hc.actor) info.append(el("span", "未確認", "feed-pending"));
     if (!item.patient_name && item.channel !== "direct") info.append(el("span", MSG_CHANNELS[item.channel]));
   }
-  meta.append(el("span", author, "feed-author"));
+  meta.append(feedIdentity("feed-author", isTask ? item.assignee_name : item.author_name, author));
   if (time) meta.append(el("span", time, "feed-time"));
-  if (item.patient_name) info.append(el("span", item.patient_name + "（台帳ID " + item.patient_id + "）", "feed-patient"));
-  const replies = isTask ? item.comments?.length : item.replies?.length;
+  if (item.patient_name) info.append(feedIdentity("feed-patient", item.patient_name,
+    ledgerIdentity(item.patient_name, item.patient_id)));
+  const replies = isTask ? item.comments?.length ?? item.comment_count : item.replies?.length ?? item.reply_count;
   if (replies) info.append(el("span", (isTask ? "メモ " : "返信 ") + replies, "feed-replies"));
   const subject = item.title || item.body || item.detail;
   const heading = el("span", null, "feed-heading", el("strong", subject, "feed-subject"));
@@ -156,13 +167,16 @@ function feedRowContent(item, isTask, staffName) {
   return [meta, heading, info];
 }
 
-function mountCollabFeed(container, section) {
+function mountCollabFeed(container, section, patient = null) {
   const isTask = section === "tasks";
   const kind = isTask ? "task" : "message";
   const label = isTask ? "タスク" : "メッセージ";
   const actor = hc.actor;
   const itemId = item => item[kind + "_id"];
-  const matches = isTask ? taskMatchesActiveFilters : messageMatchesActiveFilters;
+  // A patient filter belongs to this screen and operator only. Never put names in route history.
+  const inScope = row => !patient || row?.patient_id === patient.patient_id;
+  const filtersMatch = isTask ? taskMatchesActiveFilters : messageMatchesActiveFilters;
+  const matches = item => inScope(item) && filtersMatch(item);
   const list = el("div", null, "collab-list");
   const index = el("div", null, "feed-index", {role: "group", "aria-label": label + "一覧"});
   const notice = el("div", null, "feed-notice", {role: "status"});
@@ -185,17 +199,29 @@ function mountCollabFeed(container, section) {
     collabState.focusId = id;
     writeScreenHash();
   }
-  const composer = buildComposer(kind, {onCreated: item => {
+  const onCreated = item => {
     if (!active()) return;
     setTarget(null);
     load({reset: true, created: item && itemId(item)});
-  }});
+  };
+  const composer = patient ? patientComposeAction(isTask, patient, onCreated) : buildComposer(kind, {onCreated});
   const controls = feedControls(isTask, composer, () => {
     if (!active()) return;
     setTarget(null);
     controls.sync();
     load({reset: true});
   });
+  if (patient) {
+    const name = ledgerIdentity(patient.name, patient.patient_id);
+    const release = el("button", null, "chip chip-info feed-scope", {
+      type: "button", "aria-label": name + " の絞り込みを解除", title: "この患者の絞り込みを解除",
+      onclick: () => {
+        if (!active()) return;
+        setScreen("collab", {section});
+      },
+    }, icon("patients"), el("span", name), icon("close"));
+    controls.bar.querySelector(".feed-groups").prepend(release);
+  }
   const draftKey = id => actor + "/" + kind + "/" + id;
   const drafts = collabState.entryDrafts;
   const openThreads = new Map();
@@ -340,7 +366,7 @@ function mountCollabFeed(container, section) {
   async function refreshCounts() {
     const req = ++countRequest;
     try {
-      const data = await api("hc/tasks", {actor, overview: "1"});
+      const data = await api("hc/tasks", {actor, overview: "1", ...(patient && {patient: patient.patient_id})});
       if (active() && countRequest === req) controls.showCounts(data.counts);
     } catch {
       if (active() && countRequest === req) controls.showCounts(null);
@@ -359,7 +385,7 @@ function mountCollabFeed(container, section) {
     try {
       const item = record || (await api("hc/" + kind, {actor, id})).record;
       if (!current()) return;
-      if (!item || itemId(item) !== id) throw new Error("更新後の内容を取得できませんでした。");
+      if (!item || itemId(item) !== id || !inScope(item)) throw new Error("更新後の内容を取得できませんでした。");
       if (selection === id) rememberEntry();
       if (!matches(item) && !row.outside) {
         remove(id);
@@ -397,10 +423,12 @@ function mountCollabFeed(container, section) {
     } else if (spinner) container.prepend(spinner);
     try {
       const params = {actor, ...feedQuery(isTask)};
+      if (patient) params.patient = patient.patient_id;
       if (append) params.before = before;
       const data = await api("hc/" + section, params, {signal});
       if (!current()) return;
       const page = data.items || [];
+      if (!page.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
       const target = !append && focus && !page.some(item => itemId(item) === focus);
       let linked = null;
       if (target) {
@@ -410,7 +438,7 @@ function mountCollabFeed(container, section) {
           // Never substitute the first visible record for an inaccessible notification target.
         }
         if (!current()) return;
-        if (linked && itemId(linked) !== focus) linked = null;
+        if (linked && (itemId(linked) !== focus || !inScope(linked))) linked = null;
       }
       if (background && isUserEditingInsideList(container)) return;
       const previous = selection;

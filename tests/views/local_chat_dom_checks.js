@@ -6112,9 +6112,11 @@ async function checkTenantCollabAndNotifications() {
       }
       if (kind === "hc/patient-collab") {
         if (Number(params.actor) === 1) {
-          return {tasks: [], messages: [{message_id: 901, title: "職員1だけの秘密の個別連絡", body: "本文", author_name: "合成花子", created_at: 1800000000, acked_by_me: false, reply_count: 0}]};
+          return {patient_id: 77, tasks: [], messages: [{patient_id: 77, message_id: 901, channel: "direct",
+            title: "職員1だけの秘密の個別連絡", body: "本文", author_name: "合成花子", author_staff_id: 2,
+            created_at: 1800000000, acked_by_me: false, reply_count: 0}]};
         }
-        return {tasks: [], messages: []};
+        return {patient_id: 77, tasks: [], messages: []};
       }
       return {items: []};
     };
@@ -6154,7 +6156,7 @@ async function checkTenantCollabAndNotifications() {
       "newer draft typed while task.comment POST was pending is preserved",
     );
 
-    const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, null, () => true)');
+    const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, () => true)');
     await new Promise(r => setImmediate(r));
     assert.ok(pWidget.classList.contains("actor-restricted"));
     assert.match(content(pWidget), /職員1だけの秘密の個別連絡/);
@@ -6162,8 +6164,72 @@ async function checkTenantCollabAndNotifications() {
     pWidget.refreshActor();
     assert.doesNotMatch(content(pWidget), /職員1だけの秘密の個別連絡/, "previous operator contents clear immediately on switch");
     await new Promise(r => setImmediate(r));
-    assert.match(content(pWidget), /この患者に紐づく未完了のタスクやテナント内連絡はありません/);
+    assert.match(content(pWidget), /メッセージ・未完了タスクなし/);
     run("hc.actor = 1");
+
+    // A mismatched patient must never appear in either summary or scoped feed.
+    const previousBriefAPI = sandbox.api;
+    const previousBriefPost = sandbox.hcPost;
+    let badPatient = true, posted = 0;
+    const sample = {...baseMsg, patient_id: 77, patient_name: "同名", author_staff_id: 2, message_id: 991};
+    const checked = {task_id: 497, patient_id: 77, title: "手順を確認", status: "open",
+      priority: "normal", version: 1, checklist_total: 2, assignee_staff_id: 1, assignee_name: "合成太郎"};
+    let listPatient;
+    sandbox.api = async (route, params) => {
+      if (route === "hc/patient-collab") return {patient_id: 77, more_tasks: true, tasks: [checked],
+        messages: [badPatient ? {...sample, patient_id: 78} : sample]};
+      if (route === "hc/messages") {
+        listPatient = params.patient;
+        return {items: [badPatient ? {...sample, patient_id: 78} : sample], active_staff_count: 2};
+      }
+      return previousBriefAPI(route, params);
+    };
+    sandbox.hcPost = async (op, body, options) => {
+      posted++;
+      assert.equal(op, "message.ack");
+      const record = {message_id: 991, staff_id: 1, acked_at: 1800000000};
+      assert.equal(body.message_id, record.message_id);
+      assert.ok(options.verify({record}));
+      for (const wrong of [{message_id: 992}, {staff_id: 2}, {acked_at: null}]) {
+        assert.equal(options.verify({record: {...record, ...wrong}}), false);
+      }
+      throw Object.assign(new Error("保存結果が不明です"), {code: "outcome_unknown"});
+    };
+    pWidget.refreshActor();
+    await new Promise(r => setImmediate(r));
+    assert.ok(pWidget.querySelector(".read-problem"));
+    assert.equal(pWidget.querySelector(".brief-row"), null);
+    badPatient = false;
+    pWidget.refreshActor();
+    await new Promise(r => setImmediate(r));
+    const summaryRows = pWidget.querySelectorAll(".brief-row");
+    assert.equal(summaryRows.length, 2);
+    assert.match(content(pWidget), /手順 2件/);
+    assert.doesNotMatch(content(pWidget), /undefined/);
+    assert.equal(summaryRows[1].querySelector(".brief-action"), null, "a checklist opens before completion");
+    const confirmBtn = summaryRows[0].querySelector(".brief-action");
+    await confirmBtn.onclick();
+    await confirmBtn.onclick();
+    assert.equal(posted, 1, "an unknown result requires a read instead of another write");
+    assert.equal(confirmBtn.disabled, true);
+    assert.match(content(summaryRows[0]), /保存結果が不明です[\s\S]*再読み込み/);
+    badPatient = true;
+    await summaryRows[0].querySelector(".feed-row").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(listPatient, 77);
+    assert.ok(panelView.querySelector(".feed-scope"));
+    assert.equal(panelView.querySelector(".feed-row"), null);
+    assert.match(content(panelView), /一覧の患者を照合できませんでした/);
+    badPatient = false;
+    await panelView.querySelector(".feed-notice").querySelector("button").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.ok(panelView.querySelector(".feed-row"));
+    panelView.querySelector(".feed-scope").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(listPatient, undefined);
+    assert.equal(panelView.querySelector(".feed-scope"), null);
+    sandbox.api = previousBriefAPI;
+    sandbox.hcPost = previousBriefPost;
 
     // An initial-load poll-sync from a newly opened sibling tab (`isInitial: true`) must NOT advance
     // an already-initialized tab's delivery cursor, and instead triggers delivery from the existing cursor.

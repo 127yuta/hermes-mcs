@@ -1312,9 +1312,30 @@ def _open_task_rows(db, *, today, allowed_projects, limit, patient_id=None):
     ]
 
 
-def _brief_message(row):
-    return {**dict(row), "pinned": bool(row["pinned"]), "needs_resolution": bool(row["needs_resolution"]),
-            "acked_by_me": bool(row["acked_by_me"]), "resolved": row["resolved_at"] is not None}
+def _brief_messages(db, where, args, *, actor, limit, handover=False):
+    """Use the same acknowledgement, status and reply evidence on both summaries."""
+    fields = join = order = ""
+    if handover:
+        fields = ("p.name AS patient_name, "
+                  "(SELECT COUNT(*) FROM tenant_message_acks a WHERE a.message_id=m.message_id) AS ack_count, ")
+        join = "LEFT JOIN patients p ON p.patient_id=m.patient_id "
+        order = "CASE m.priority WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, "
+    stamp = "m.created_at" if handover else "m.updated_at"
+    rows = db.execute(
+        f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, {fields}"
+        f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
+        f"m.author_staff_id, m.created_at, m.updated_at, s.name AS author_name, "
+        f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
+        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
+        f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id {join}"
+        f"WHERE {where} "
+        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
+        f"{order}{stamp} DESC, m.message_id DESC LIMIT ?",
+        (actor, *args, limit),
+    )
+    return [{**dict(r), "pinned": bool(r["pinned"]), "needs_resolution": bool(r["needs_resolution"]),
+             "acked_by_me": bool(r["acked_by_me"]), "resolved": r["resolved_at"] is not None}
+            for r in rows]
 
 
 def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
@@ -1323,24 +1344,14 @@ def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     today = today or site_today()
     visible, args = visible_threads_sql(actor, allowed_projects)
     message_limit, task_limit = 8, 10
-    msg_rows = db.execute(
-        f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
-        f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
-        f"m.author_staff_id, m.created_at, m.updated_at, s.name AS author_name, "
-        f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
-        f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
-        f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        f"WHERE m.patient_id=? AND {visible} "
-        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
-        f"m.updated_at DESC, m.message_id DESC LIMIT ?",
-        (actor, int(patient_id), *args, message_limit + 1),
-    ).fetchall()
+    messages = _brief_messages(db, f"m.patient_id=? AND {visible}", (int(patient_id), *args),
+                               actor=actor, limit=message_limit + 1)
     tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects,
                             patient_id=int(patient_id), limit=task_limit + 1)
     return {
         "patient_id": int(patient_id),
-        "messages": [_brief_message(row) for row in msg_rows[:message_limit]],
-        "more_messages": len(msg_rows) > message_limit,
+        "messages": messages[:message_limit],
+        "more_messages": len(messages) > message_limit,
         "tasks": tasks[:task_limit],
         "more_tasks": len(tasks) > task_limit,
     }
@@ -1386,22 +1397,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
     if overview:
         return {"counts": counts}
 
-    msg_rows = db.execute(
-        f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
-        f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
-        f"m.author_staff_id, m.created_at, s.name AS author_name, p.name AS patient_name, "
-        f"(SELECT COUNT(*) FROM tenant_message_acks a WHERE a.message_id=m.message_id) AS ack_count, "
-        f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me "
-        f"FROM tenant_messages m "
-        f"JOIN staff s ON s.staff_id=m.author_staff_id "
-        f"LEFT JOIN patients p ON p.patient_id=m.patient_id "
-        f"WHERE {msg_where} "
-        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
-        f"CASE m.priority WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, "
-        f"m.created_at DESC, m.message_id DESC LIMIT 30",
-        (actor, *msg_args),
-    ).fetchall()
-    messages = [_brief_message(row) for row in msg_rows]
+    messages = _brief_messages(db, msg_where, msg_args, actor=actor, limit=30, handover=True)
     tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects, limit=40)
 
     n_scope_sql, n_scope_args = project_scope_sql("project_id", allowed_projects)

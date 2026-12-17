@@ -665,19 +665,8 @@ function patientHeading(patient, tab, projectId = null) {
     return;
   }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
-  if (typeof openQuickMessageDialog === "function" && typeof notifEnabled === "function" && notifEnabled()) {
-    chips.push(
-      el("button", "テナント内連絡", "chip chip-info", {
-        type: "button",
-        title: "この患者について事業所内で連絡する",
-        onclick: () => openQuickMessageDialog({channel: "patient", patientId: patient.patient_id, patientName: patient.name, projectId}),
-      }),
-      el("button", "タスク追加", "chip chip-planned", {
-        type: "button",
-        title: "この患者のタスクを割り当てる",
-        onclick: () => openQuickTaskDialog({patientId: patient.patient_id, patientName: patient.name, projectId}),
-      }),
-    );
+  if (tab !== "sheet" && typeof patientComposeAction === "function" && notifEnabled()) {
+    chips.push(patientComposeAction(false, patient), patientComposeAction(true, patient));
   }
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
   if (tab === "sheet" && hc.enabled && !hc.readOnly) {
@@ -991,8 +980,12 @@ function historyCard(patientId, current) {
       if (current() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
     }
   };
-  box.append(el("button", "変更の履歴を読む", "text-button", {type: "button", onclick: show}));
-  return card(title, [box]);
+  const button = el("button", null, "text-button", {type: "button", onclick: () => {
+    button.hidden = true;
+    show();
+  }}, icon("list"), el("span", "履歴を読む"));
+  box.classList.add("sheet-history");
+  return card(title, [box], {actions: [button]});
 }
 
 function sheetView(data, current) {
@@ -1004,33 +997,43 @@ function sheetView(data, current) {
   const go = (section, label) => el("button", label, "text-button",
     {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
-  overview.append(card("連絡と訪問先", [
-    contact.some(([, value]) => value) ? kv(contact) : el("p", "連絡先・訪問先は台帳に登録されていません。", "hc-quiet"),
-  ], {actions: [go("basic", "台帳を開く")]}));
-  const visits = [el("h4", "次の予定")];
-  data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
-  if (!data.next_visits.length) visits.push(el("p", "登録されている予定はありません。", "hc-quiet"));
-  visits.push(el("h4", "最近の実施"));
-  for (const visit of data.recent_visits) visits.push(visitItem(visit));
-  if (!data.recent_visits.length) visits.push(el("p", "実施の記録はまだありません。", "hc-quiet"));
-  overview.append(card("訪問", visits));
-  const assigned = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
-    : el("p", "事業所の担当は未登録です。訪問担当は訪問ごとに表示します。", "hc-quiet");
-  overview.append(card("担当と連携", [
-    el("div", null, "sheet-people",
-      el("div", null, "", el("h4", "この事業所のケアチーム"), assigned, go("team", "担当職員を確認")),
-      el("div", null, "", el("h4", "主治医・訪問看護・ケアマネなど"), go("organizations", "関係機関を開く"))),
-  ]));
-  grid.append(overview);
-  for (const [name, part] of Object.entries(data.modules)) {
-    if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part, go));
+  const contacts = contact.some(([, value]) => value) ? [kv(contact)] : [];
+  overview.append(card("連絡と訪問先", contacts, {actions: [
+    !contacts.length ? chip("未登録", "muted") : null, go("basic", "台帳を開く"),
+  ].filter(Boolean)}));
+  const visits = [];
+  if (data.next_visits.length) {
+    visits.push(el("h4", "次の予定"));
+    data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
   }
-  grid.append(filesCard(patient, data.files, data.file_rules, current));
-  grid.append(historyCard(patient.patient_id, current));
+  if (data.recent_visits.length) {
+    visits.push(el("h4", "最近の実施"));
+    for (const visit of data.recent_visits) visits.push(visitItem(visit));
+  }
+  const missing = [!data.next_visits.length && "予定", !data.recent_visits.length && "実施記録"].filter(Boolean);
+  overview.append(card("訪問", visits, {actions: [
+    ...(missing.length ? [chip(missing.join("・") + "なし", "muted")] : []),
+    el("button", "訪問・業務", "text-button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "visits")}),
+  ]}));
+  const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
+    : el("p", "事業所の担当未登録", "hc-quiet");
+  overview.append(card("担当と連携", [team], {actions: [
+    go("team", "担当職員"), go("organizations", "関係機関"),
+    actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
+  ]}));
+  grid.append(overview);
   if (typeof patientCollabCard === "function") {
-    const collab = patientCollabCard(patient, data.mcs, current);
+    const collab = patientCollabCard(patient, current);
     if (collab) grid.append(collab);
   }
+  const related = el("div", null, "sheet-related");
+  for (const [name, part] of Object.entries(data.modules)) {
+    if (hc.modules[name]?.sheet) related.append(hc.modules[name].sheet(part, go));
+  }
+  const tools = el("div", null, "sheet-tools",
+    filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  related.append(tools);
+  grid.append(related);
   grid.append(mcsCard(data.mcs, current));
   return grid;
 }

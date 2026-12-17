@@ -412,6 +412,17 @@ def test_patient_summary_limits_and_task_counters_respect_the_patient_and_scope(
     handover = homecare_notifications.handover_summary(db, actor=me)
     assert handover["counts"]["messages"] == 9 and handover["counts"]["open_tasks"] == 12
     assert handover["tasks"][0]["task_id"] == task["task_id"]
+    mid = brief["messages"][0]["message_id"]
+    homecare_messages.create(db, {"parent_id": mid, "body": "追加の合成返信"}, actor=author)
+    homecare_messages.ack(db, mid, actor=me)
+    refreshed = homecare_notifications.patient_brief(db, pid, actor=me)
+    shift = homecare_notifications.handover_summary(db, actor=me)
+    current = next(row for row in refreshed["messages"] if row["message_id"] == mid)
+    recent = next(row for row in shift["messages"] if row["message_id"] == mid)
+    assert current["patient_id"] == recent["patient_id"] == pid
+    assert current["reply_count"] == recent["reply_count"] == recent["ack_count"] == 1
+    assert current["updated_at"] == recent["updated_at"] >= recent["created_at"]
+    assert current["acked_by_me"] and recent["acked_by_me"]
     query = f"actor={me}&patient={pid}&overview=1"
     for scope, visible in [(set(), 0), ({101}, 1)]:
         counts = homecare_api.read(db, "tasks", hc._read_params("tasks", query),

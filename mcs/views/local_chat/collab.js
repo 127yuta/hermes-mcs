@@ -276,14 +276,14 @@ function showCollab(options = {}) {
 
   const body = el("div", null, "collab-body");
   hcMain(body);
-  renderCollabBody(body);
+  renderCollabBody(body, options.patientFilter);
 }
 
-function renderCollabBody(container) {
+function renderCollabBody(container, patientFilter = null) {
   if (!container || !container.isConnected) return;
   collabState.reloadList = null;
   if (collabState.tab === "notifications") mountNotificationsTab(container);
-  else if (["messages", "tasks"].includes(collabState.tab)) mountCollabFeed(container, collabState.tab);
+  else if (["messages", "tasks"].includes(collabState.tab)) mountCollabFeed(container, collabState.tab, patientFilter);
   else if (collabState.tab === "handover") mountHandoverTab(container);
 }
 
@@ -584,7 +584,7 @@ function collabRecordLinks(item) {
     }
   };
   if (item.patient_name && item.patient_id) {
-    add(item.patient_name + "（台帳ID " + item.patient_id + "）", "patients", "info",
+    add(ledgerIdentity(item.patient_name, item.patient_id), "patients", "info",
       scopeAllowsPatient(item.patient_id), () => openPatient(item.patient_id));
   }
   if (item.project_id) {
@@ -694,18 +694,19 @@ function buildMessageCard(msg, handlers) {
       onclick: async () => {
         setButtonBusy(ackBtn, true);
         try {
-          await hcPost("message.ack", {message_id: msg.message_id, note: ""}, {quiet: true});
-          notifState.pollEtag = "";
-          broadcastNotifSync();
-          pollNotifications({force: true});
+          const actor = hc.actor;
+          await acknowledgeCollab(msg.message_id);
+          if (actor !== hc.actor) return;
+          collabChanged();
           await reloadCard();
         } catch (err) {
           status.textContent = err.message || "記録できませんでした";
           setButtonBusy(ackBtn, false);
+          if (err.code === "outcome_unknown") ackBtn.disabled = true;
         }
       },
     });
-  actionRow.append(ackBtn);
+  if (msg.author_staff_id !== hc.actor) actionRow.append(ackBtn);
 
   if (msg.needs_resolution || msg.resolved) {
     const resBtn = el("button", null, msg.resolved ? "text-button" : "button",
@@ -1047,13 +1048,16 @@ function buildTaskCard(task, handlers) {
     if (btn) setButtonBusy(btn, true);
     statusLine.textContent = "更新しています…";
     try {
-      const res = await hcPost("task.update", {task_id: task.task_id, values: {...patch, version: task.version}}, {quiet: true});
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
+      const actor = hc.actor;
+      const res = await updateCollabTask(task, patch);
+      if (actor !== hc.actor) return;
+      collabChanged();
       await patchCard(res?.record || null, {refreshCounts: true});
     } catch (err) {
-      if (btn) setButtonBusy(btn, false);
+      if (btn) {
+        setButtonBusy(btn, false);
+        if (err.code === "outcome_unknown") btn.disabled = true;
+      }
       statusLine.textContent = err.message || `${label}できませんでした`;
     }
   };
@@ -1172,311 +1176,251 @@ function buildTaskCard(task, handlers) {
 }
 
 
-// ---------- Tab 4: Shift Handover Summary ----------
+// Patient and shift summaries use the same list/actions as the full feeds.
+function patientComposeAction(isTask, patient, onCreated) {
+  // The server resolves a current personal room from this patient. A shared
+  // facility room is never attached to a new private patient note implicitly.
+  const {patient_id: patientId, name: patientName} = patient;
+  const title = ledgerIdentity(patientName, patientId) + (isTask ? " にタスクを追加" : " について事業所内で連絡");
+  return el("button", null, "button brief-create", {
+    type: "button", title,
+    onclick: () => {
+      const preset = {patientId, patientName, onCreated};
+      if (isTask) openQuickTaskDialog(preset);
+      else openQuickMessageDialog({...preset, channel: "patient"});
+    },
+  }, icon(isTask ? "task" : "chat"), el("span", isTask ? "タスク追加" : "連絡する"));
+}
 
-function mountHandoverTab(container) {
-  const toolbar = el("div", null, "collab-toolbar");
-  const hoursWrap = el("div", null, "chips");
-  const hourBtns = new Map();
-  for (const h of [12, 24, 48, 72]) {
-    const btn = el("button", `直近 ${h}時間`, collabState.handoverHours === h ? "chip chip-info" : "chip chip-muted", {
-      type: "button", "aria-pressed": String(collabState.handoverHours === h),
-      onclick: () => {
-        if (collabState.handoverHours === h) return;
-        collabState.handoverHours = h;
-        for (const [val, b] of hourBtns.entries()) {
-          const active = val === h;
-          b.className = active ? "chip chip-info" : "chip chip-muted";
-          b.setAttribute("aria-pressed", String(active));
-        }
-        loadHandover();
-      },
-    });
-    hourBtns.set(h, btn);
-    hoursWrap.append(btn);
+function openBriefFeed(section, patient, id = null) {
+  if (section === "tasks") resetTaskFilters("all");
+  else resetMessageFilters();
+  const patientFilter = patient ? {name: patient.name, patient_id: patient.patient_id} : null;
+  return setScreen("collab", {section, id, patientFilter});
+}
+
+async function acknowledgeCollab(messageId) {
+  const actor = hc.actor;
+  return hcPost("message.ack", {message_id: messageId, note: ""}, {quiet: true,
+    verify: data => data?.record?.message_id === messageId && data.record.staff_id === actor
+      && Number.isFinite(data.record.acked_at) && data.record.acked_at > 0});
+}
+
+async function updateCollabTask(task, changes) {
+  return hcPost("task.update", {task_id: task.task_id, values: {...changes, version: task.version}}, {quiet: true,
+    verify: data => data?.record?.task_id === task.task_id && data.record.version === task.version + 1
+      && (!changes.status || data.record.status === changes.status)});
+}
+
+function collabChanged() {
+  notifState.pollEtag = "";
+  broadcastNotifSync();
+  return pollNotifications({force: true});
+}
+
+function briefRow(item, section, {patient, actor, staffName, refresh}) {
+  const isTask = section === "tasks";
+  const id = isTask ? item.task_id : item.message_id;
+  const row = el("div", null, "brief-row", {role: "group", "aria-labelledby": "brief-" + section + "-" + id});
+  const live = () => row.isConnected && hc.actor === actor;
+  const open = () => live() && openBriefFeed(section, patient, id);
+  const body = el("button", null, "feed-row", {type: "button", onclick: open},
+    feedRowContent(item, isTask, staffName), el("span", "を開く", "sr-only"));
+  body.querySelector(".feed-subject").id = "brief-" + section + "-" + id;
+  row.append(body);
+  const status = el("div", null, "brief-status", {role: "status"});
+  const pending = isTask ? item.checklist_total === 0 && Number.isSafeInteger(item.version)
+    : item.acked_by_me === false && item.author_staff_id && item.author_staff_id !== actor;
+  if (pending) {
+    const label = isTask ? "完了" : "確認";
+    const action = el("button", null, "button brief-action", {type: "button",
+      title: isTask ? "完了にする" : "確認済みにする"}, icon("check"), el("span", label));
+    action.onclick = async () => {
+      if (!live() || action.disabled) return;
+      setButtonBusy(action, true);
+      status.replaceChildren();
+      try {
+        if (isTask) await updateCollabTask(item, {status: "done"});
+        else await acknowledgeCollab(id);
+      } catch (err) {
+        if (!live()) return;
+        setButtonBusy(action, false);
+        action.disabled = ["outcome_unknown", "version_conflict", "not_found"].includes(err.code);
+        status.replaceChildren(el("span", err.message || "記録できませんでした。"),
+          el("button", "再読み込み", "text-button", {type: "button", onclick: () => refresh()}));
+        return;
+      }
+      if (hc.actor === actor) collabChanged();
+      if (live()) refresh({section, id});
+    };
+    row.append(action, status);
+  } else if (isTask || !item.acked_by_me) {
+    body.classList.add("has-chevron");
+    body.append(icon("chevron"));
+  } else {
+    row.append(el("span", null, "brief-confirmed", icon("check"), el("span", "確認済み")));
   }
-  const quickMsg = el("button", "引き継ぎ連絡を書く", "button", {
-    type: "button",
-    onclick: () => openQuickMessageDialog({channel: "general", defaultTitle: "シフト引き継ぎ", onCreated: () => loadHandover()}),
-  });
-  toolbar.append(hoursWrap, quickMsg);
+  row.dataset.itemId = id;
+  return row;
+}
 
-  const content = el("div", null, "collab-handover-grid");
+function briefSection(section, data, context) {
+  const task = section === "tasks";
+  const items = data[section];
+  const total = data.counts?.[task ? "open_tasks" : "messages"];
+  const count = total > items.length ? items.length + "/" + total :
+    String(items.length) + (data["more_" + section] ? "+" : "");
+  const title = task ? "未完了タスク" : "メッセージ";
+  const head = el("div", null, "brief-head", el("h3", null, "", icon(task ? "task" : "chat"),
+    el("span", title), el("span", String(count), "feed-count")));
+  if (data.counts) {
+    const c = data.counts;
+    const badges = task ? [["期限超過", c.overdue_tasks], ["本日", c.due_today_tasks]]
+      : [["未解決", c.unresolved_messages], ["未確認", c.unacked_messages]];
+    for (const [label, n] of badges) if (n) head.append(chip(label + " " + n, "warn"));
+  }
+  head.append(el("button", null, "text-button", {
+    type: "button", "aria-label": title + "をすべて開く",
+    title: context.patient ? "この患者の" + title + "を表示" : "期間を絞らずに" + title + "を表示",
+    onclick: () => openBriefFeed(section, context.patient),
+  }, el("span", "すべて"), icon("chevron")));
+  const body = el("section", null, "brief-section", head);
+  body.dataset.section = section;
+  if (!items.length) body.append(el("p", "該当なし", "hc-quiet"));
+  for (const item of items) body.append(briefRow(item, section, context));
+  return body;
+}
+
+function focusBriefItem(root, action) {
+  if (!action || document.activeElement !== document.body) return;
+  const section = root.querySelector('[data-section="' + action.section + '"]');
+  const target = section?.querySelector('[data-item-id="' + action.id + '"] .feed-row') ||
+    section?.querySelector(".feed-row") || section?.querySelector(".text-button") || root.querySelector("button");
+  target?.focus({preventScroll: true});
+}
+
+// ---------- Shift handover ----------
+function mountHandoverTab(container) {
+  const actor = hc.actor;
+  let selected = "messages";
+  const hours = el("select", null, "brief-hours", {"aria-label": "引き継ぎの期間"});
+  for (const h of [12, 24, 48, 72]) hours.append(new Option("直近" + h + "時間", String(h)));
+  hours.value = String(collabState.handoverHours);
+  hours.onchange = () => {
+    collabState.handoverHours = Number(hours.value);
+    loadHandover();
+  };
+  const compose = el("button", null, "button button-primary", {
+    type: "button", onclick: () => openQuickMessageDialog({channel: "general", defaultTitle: "シフト引き継ぎ",
+      onCreated: () => {selected = "messages"; loadHandover();}}),
+  }, icon("chat"), el("span", "引き継ぎを書く"));
+  const duty = el("span", null, "brief-duty");
+  const toolbar = el("div", null, "brief-toolbar", hours,
+    actionHelp("引き継ぎの対象", "期間内のメッセージとMCSの受信通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
+    duty, compose);
+  const content = el("div", null, "shift-board");
   container.replaceChildren(toolbar, content);
 
-  async function loadHandover() {
-    if (!content.isConnected) return;
+  async function loadHandover(action) {
+    if (!content.isConnected || actor !== hc.actor) return;
     const {req, signal} = beginCollabListFetch();
-    let progressBar = null;
-    if (content.querySelectorAll(".card").length > 0) {
-      progressBar = buildRevalidateBar("引き継ぎサマリーを更新しています…");
-      content.prepend(progressBar);
-    } else {
-      content.replaceChildren(buildLoadingSkeleton(3, {label: "引き継ぎ情報をまとめています…"}));
+    const current = () => req === collabState.request && content.isConnected && hc.actor === actor;
+    const duration = collabState.handoverHours;
+    const keep = content.dataset.hours === String(duration) && content.querySelector(".brief-section");
+    const progress = keep ? buildRevalidateBar("引き継ぎを更新しています…") : null;
+    if (progress) content.prepend(progress);
+    else {
+      duty.textContent = "";
+      content.replaceChildren(buildLoadingSkeleton(3, {label: "引き継ぎを読み込んでいます…"}));
     }
     try {
-      const data = await api("hc/handover", {actor: hc.actor, hours: collabState.handoverHours}, {signal});
-      if (req !== collabState.request || !content.isConnected) return;
-      progressBar?.remove();
-      const c = data.counts || {};
-      const dutyNames = (data.duty_staff || []).map(s => s.name).join("、");
-      const statsStrip = el("div", null, "collab-summary-strip",
-        dutyNames ? chip(`現在の当番: ${dutyNames}`, "info") : null,
-        chip(`未解決の相談 ${c.unresolved_messages || 0}件`, c.unresolved_messages ? "warn" : "done"),
-        chip(`未確認の重要連絡 ${c.unacked_messages || 0}件`, c.unacked_messages ? "warn" : "done"),
-        chip(`期限超過タスク ${c.overdue_tasks || 0}件`, c.overdue_tasks ? "warn" : "done"),
-        chip(`本日締切タスク ${c.due_today_tasks || 0}件`, c.due_today_tasks ? "info" : "muted"),
-        chip(`MCS新着 ${c.mcs_recent || 0}件（未読 ${c.mcs_unread || 0}）`, c.mcs_unread ? "planned" : "muted"),
-      );
-
-      const msgSec = el("section", null, "card", el("div", null, "card-head", el("h3", "重要・未解決・直近のテナント内連絡")));
-      if (!(data.messages || []).length) {
-        msgSec.append(el("p", "この期間の重要なテナント内連絡はありません。", "hc-quiet"));
-      } else {
-        for (const m of data.messages) {
-          const unresolved = m.needs_resolution && !m.resolved_at;
-          const ackChip = m.acked_by_me ? chip("確認済み", "done") : chip("未確認", "warn");
-          let ackBtn = null;
-          if (!m.acked_by_me) {
-            ackBtn = el("button", null, "button", el("span", "確認済みにする"), {
-              type: "button",
-              onclick: async () => {
-                setButtonBusy(ackBtn, true);
-                try {
-                  await hcPost("message.ack", {message_id: m.message_id, note: ""}, {quiet: true});
-                  notifState.pollEtag = "";
-                  broadcastNotifSync();
-                  pollNotifications({force: true});
-                  replaceNodeInPlace(ackChip, chip("確認済み", "done"));
-                  ackBtn.remove();
-                } catch {
-                  setButtonBusy(ackBtn, false);
-                }
-              },
-            });
-          }
-          const row = el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                unresolved ? chip("未解決の相談", "warn") : null,
-                m.pinned ? chip("ピン留め", "info") : null,
-                m.priority !== "normal" ? chip(MSG_PRIORITIES[m.priority], "warn") : null,
-                m.patient_name ? chip(m.patient_name, "muted") : null,
-                ackChip,
-              ),
-              el("strong", m.title || m.body.slice(0, 60)),
-              el("p", `${m.author_name} · ${notifTime(m.created_at)} — ${m.body.slice(0, 120)}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              ackBtn,
-              el("button", "開く", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "messages", id: m.message_id}),
-              }),
-            ),
-          );
-          msgSec.append(row);
-        }
+      const data = await api("hc/handover", {actor, hours: duration}, {signal});
+      if (!current()) return;
+      const c = data.counts;
+      if (data.hours !== duration || !Array.isArray(data.mcs_recent) || !c ||
+          ![c.messages, c.open_tasks, c.mcs_recent].every(Number.isSafeInteger)) throw new Error();
+      const context = {actor, staffName: collabStaffNames(), refresh: loadHandover};
+      const people = data.duty_staff.map(s => context.staffName(s.staff_id, s.name));
+      duty.textContent = people.length ? "当番　" + people.join("、") : "";
+      const choose = el("div", null, "brief-choices", {role: "group", "aria-label": "引き継ぎの種類"});
+      const grid = el("div", null, "brief-columns");
+      const switchSection = key => {
+        selected = key;
+        grid.dataset.selected = key;
+        for (const button of choose.children) button.setAttribute("aria-pressed", String(button.dataset.key === key));
+      };
+      for (const [key, label, count] of [["messages", "連絡", c.messages], ["tasks", "タスク", c.open_tasks], ["mcs", "MCS", c.mcs_recent]]) {
+        const button = el("button", null, "", {type: "button", onclick: () => switchSection(key)},
+          el("span", label), el("span", String(count), "feed-count"));
+        button.dataset.key = key;
+        choose.append(button);
       }
-
-      const taskSec = el("section", null, "card", el("div", null, "card-head", el("h3", "未完了・要対応タスク")));
-      if (!(data.tasks || []).length) {
-        taskSec.append(el("p", "未完了のタスクはありません。", "hc-quiet"));
-      } else {
-        for (const t of data.tasks) {
-          let rowNode = null;
-          const doneBtn = el("button", null, "button", el("span", "完了"), {
-            type: "button",
-            onclick: async () => {
-              setButtonBusy(doneBtn, true);
-              try {
-                await hcPost("task.update", {task_id: t.task_id, values: {status: "done", version: t.version}}, {quiet: true});
-                notifState.pollEtag = "";
-                broadcastNotifSync();
-                pollNotifications({force: true});
-                animateRemoveNode(rowNode, () => {
-                  if (!taskSec.querySelectorAll(".collab-handover-row").length) {
-                    taskSec.append(el("p", "未完了のタスクはありません。", "hc-quiet"));
-                  }
-                });
-              } catch {
-                setButtonBusy(doneBtn, false);
-              }
-            },
-          });
-          rowNode = el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                t.overdue ? chip("期限超過", "warn") : t.due_today ? chip("本日締切", "info") : chip(TASK_STATUSES[t.status], "muted"),
-                t.patient_name ? chip(t.patient_name, "muted") : null,
-                t.due_date ? chip(dayLabel(t.due_date), t.overdue ? "warn" : "muted") : null,
-              ),
-              el("strong", t.title),
-              el("p", `担当: ${t.assignee_name || "未割当"} / 依頼: ${t.creator_name}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              doneBtn,
-              el("button", "開く", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "tasks", id: t.task_id}),
-              }),
-            ),
-          );
-          taskSec.append(rowNode);
-        }
+      const mcs = el("section", null, "brief-section",
+        el("div", null, "brief-head", el("h3", null, "", icon("bell"), el("span", "MCS受信"),
+          el("span", String(c.mcs_recent), "feed-count")), c.mcs_unread ? chip("未読 " + c.mcs_unread, "info") : null));
+      mcs.dataset.section = "mcs";
+      if (!data.mcs_recent.length) mcs.append(el("p", "期間内の受信通知なし", "hc-quiet"));
+      for (const item of data.mcs_recent) {
+        mcs.append(buildNotificationCard(item, {compact: true, onChanged: () => loadHandover()}));
       }
-
-      const mcsSec = el("section", null, "card", el("div", null, "card-head", el("h3", "直近のMCS受信")));
-      if (!(data.mcs_recent || []).length) {
-        mcsSec.append(el("p", "この期間の新しいMCS受信通知はありません。", "hc-quiet"));
-      } else {
-        for (const n of data.mcs_recent) {
-          mcsSec.append(buildNotificationCard(n, {compact: true, onChanged: () => loadHandover()}));
-        }
+      if (c.mcs_recent > data.mcs_recent.length) {
+        mcs.append(el("button", "通知をすべて開く", "text-button", {type: "button",
+          onclick: () => showCollab({section: "notifications"})}));
       }
-
-      content.replaceChildren(statsStrip, msgSec, taskSec, mcsSec);
+      grid.append(briefSection("messages", data, context),
+        el("div", null, "brief-side", briefSection("tasks", data, context), mcs));
+      switchSection(selected);
+      content.dataset.hours = duration;
+      content.replaceChildren(choose, grid);
+      focusBriefItem(content, action);
     } catch (err) {
-      progressBar?.remove();
-      if (err?.name === "AbortError") return;
-      if (req !== collabState.request || !content.isConnected) return;
-      content.replaceChildren(el("div", null, "read-problem", el("p", "引き継ぎ情報を読み込めませんでした。")));
+      if (!current() || err?.name === "AbortError") return;
+      duty.textContent = "";
+      content.replaceChildren(readProblem("引き継ぎを読み込めませんでした。", null, () => loadHandover()));
+    } finally {
+      progress?.remove();
     }
   }
-
   collabState.reloadList = () => loadHandover();
   loadHandover();
 }
 
-// ---------- Embedded widgets for Patient Sheet and Today Screen ----------
+// ---------- Patient sheet and today ----------
 
-function patientCollabCard(patient, mcsLink, current) {
+function patientCollabCard(patient, current) {
   if (!hc.enabled || hc.readOnly || !patient?.patient_id) return null;
   const body = el("div", null, "sheet-collab-body");
-  const projectId = mcsLink?.project_id || null;
   let loadSeq = 0;
-  const load = async () => {
+  const load = async action => {
     const seq = ++loadSeq;
-    const reqActor = hc.actor;
-    if (!notifEnabled() || !reqActor) {
-      body.replaceChildren(el("p", "画面上部で操作者を選択すると、この患者のテナント内連絡とタスクを表示します。", "hc-quiet"));
+    const actor = hc.actor;
+    if (!notifEnabled()) {
+      body.replaceChildren(operatorPrompt());
       return;
     }
-    body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "テナント内連絡とタスクを確認しています…"}));
+    const active = () => seq === loadSeq && hc.actor === actor && current() && body.isConnected;
+    body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "連絡とタスクを読み込んでいます…"}));
     try {
-      const data = await api("hc/patient-collab", {actor: reqActor, patient: patient.patient_id});
-      if (seq !== loadSeq || hc.actor !== reqActor || !current() || !body.isConnected) return;
-      const tasks = data.tasks || [], msgs = data.messages || [];
-      if (!tasks.length && !msgs.length) {
-        body.replaceChildren(el("p", "この患者に紐づく未完了のタスクやテナント内連絡はありません。", "hc-quiet"));
-        return;
+      const data = await api("hc/patient-collab", {actor, patient: patient.patient_id});
+      if (!active()) return;
+      if (data.patient_id !== patient.patient_id ||
+          ![data.messages, data.tasks].every(items => Array.isArray(items) && items.every(item => item.patient_id === patient.patient_id))) {
+        throw new Error("患者を照合できませんでした。");
       }
-      const nodes = [];
-      if (tasks.length) {
-        nodes.push(el("h4", `未完了タスク ${tasks.length}件`));
-        for (const t of tasks) {
-          let rowNode = null;
-          const doneBtn = el("button", null, "button", el("span", "完了"), {
-            type: "button",
-            onclick: async () => {
-              setButtonBusy(doneBtn, true);
-              try {
-                await hcPost("task.update", {task_id: t.task_id, values: {status: "done", version: t.version}}, {quiet: true});
-                notifState.pollEtag = "";
-                broadcastNotifSync();
-                pollNotifications({force: true});
-                animateRemoveNode(rowNode, load);
-              } catch {
-                setButtonBusy(doneBtn, false);
-              }
-            },
-          });
-          rowNode = el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                t.overdue ? chip("期限超過", "warn") : t.due_today ? chip("本日締切", "info") : chip(TASK_STATUSES[t.status], "muted"),
-                t.due_date ? chip(dayLabel(t.due_date), t.overdue ? "warn" : "muted") : null,
-              ),
-              el("strong", t.title),
-              el("p", `担当: ${t.assignee_name || "未割当"}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              doneBtn,
-              el("button", "詳細", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "tasks", id: t.task_id}),
-              }),
-            ),
-          );
-          nodes.push(rowNode);
-        }
-      }
-      if (msgs.length) {
-        nodes.push(el("h4", `最近のテナント内連絡 ${msgs.length}件`));
-        for (const m of msgs) {
-          const unresolved = m.needs_resolution && !m.resolved_at;
-          const ackChip = m.acked_by_me ? chip("確認済み", "done") : chip("未確認", "warn");
-          let ackBtn = null;
-          if (!m.acked_by_me) {
-            ackBtn = el("button", null, "button", el("span", "確認"), {
-              type: "button",
-              onclick: async () => {
-                setButtonBusy(ackBtn, true);
-                try {
-                  await hcPost("message.ack", {message_id: m.message_id, note: ""}, {quiet: true});
-                  notifState.pollEtag = "";
-                  broadcastNotifSync();
-                  pollNotifications({force: true});
-                  replaceNodeInPlace(ackChip, chip("確認済み", "done"));
-                  ackBtn.remove();
-                } catch {
-                  setButtonBusy(ackBtn, false);
-                }
-              },
-            });
-          }
-          nodes.push(el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                unresolved ? chip("未解決の相談", "warn") : null,
-                m.pinned ? chip("ピン留め", "info") : null,
-                ackChip,
-              ),
-              el("strong", m.title || m.body.slice(0, 60)),
-              el("p", `${m.author_name} · ${notifTime(m.created_at)}${m.reply_count ? ` · 返信 ${m.reply_count}` : ""}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              ackBtn,
-              el("button", "開く", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "messages", id: m.message_id}),
-              }),
-            ),
-          ));
-        }
-      }
-      body.replaceChildren(...nodes);
-    } catch {
-      if (seq === loadSeq && hc.actor === reqActor && current() && body.isConnected) {
-        body.replaceChildren(el("p", "テナント内連絡・タスクを読み込めませんでした。", "hc-quiet"));
-      }
+      const context = {patient, actor, staffName: collabStaffNames(), refresh: load};
+      const sections = ["messages", "tasks"].filter(key => data[key].length);
+      if (sections.length) body.replaceChildren(...sections.map(key => briefSection(key, data, context)));
+      else body.replaceChildren(el("p", "メッセージ・未完了タスクなし", "hc-quiet"));
+      focusBriefItem(widget, action);
+    } catch (err) {
+      if (active()) body.replaceChildren(readProblem("連絡とタスクを読み込めませんでした。", err, () => load()));
     }
   };
-  const actions = [
-    el("button", "＋ テナント内連絡", "button", {
-      type: "button",
-      onclick: () => openQuickMessageDialog({channel: "patient", patientId: patient.patient_id, patientName: patient.name, projectId, onCreated: load}),
-    }),
-    el("button", "＋ タスク追加", "button", {
-      type: "button",
-      onclick: () => openQuickTaskDialog({patientId: patient.patient_id, patientName: patient.name, projectId, onCreated: load}),
-    }),
-  ];
-  const widget = card("この患者のテナント内連絡・タスク", [body], {wide: true, actions});
-  widget.classList.add("actor-restricted");
+  const actions = [false, true].map(task => patientComposeAction(task, patient, () => load()));
+  const widget = card("連絡・タスク", [body], {wide: true, actions});
+  widget.classList.add("actor-restricted", "sheet-collab");
   widget.refreshActor = () => {
-    const active = notifEnabled();
-    for (const btn of actions) btn.hidden = !active;
+    for (const btn of actions) btn.hidden = !notifEnabled();
     load();
   };
   widget.refreshActor();
