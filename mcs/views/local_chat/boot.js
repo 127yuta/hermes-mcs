@@ -115,8 +115,9 @@ function recordHeading(title, identity) {
     if (!frame.offsetWidth) return;
     group.classList.remove("short-heading");
     const tall = identity.textContent && frame.scrollHeight > innerHeight * .26;
-    const wrapped = node => node.getBoundingClientRect().height > parseFloat(getComputedStyle(node).lineHeight) + 1;
-    const short = Boolean(tall && (wrapped(title) || wrapped(identity)));
+    const wrapped = (node, lines = 1) => node.getBoundingClientRect().height > lines * parseFloat(getComputedStyle(node).lineHeight) + 1;
+    const longSheetName = frame.id === "page-head" && !$("patient-edit").hidden && wrapped(title, 2);
+    const short = Boolean(longSheetName || tall && (wrapped(title) || wrapped(identity)));
     group.classList.toggle("short-heading", short);
     if (!short && document.activeElement === display) title.focus({preventScroll: true});
     display.hidden = !short;
