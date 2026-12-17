@@ -238,6 +238,9 @@ def create_tx(db, kind, values, *, actor, registry):
     else:
         values = dict(values)
         keypersons = values.pop("keypersons", None)
+        profile = values.pop("profile", {})
+        if not isinstance(profile, dict):
+            raise InvalidFields(["profile"])
         initial_conditions = values.pop("initial_conditions", [])
         if not isinstance(initial_conditions, list):
             raise InvalidFields(["initial_conditions"])
@@ -263,6 +266,9 @@ def create_tx(db, kind, values, *, actor, registry):
         if initial_conditions:
             import homecare_conditions
             homecare_conditions.register_initial_tx(db, created_id, initial_conditions, actor=actor)
+        if profile:
+            import homecare_profiles
+            homecare_profiles.save_tx(db, created_id, profile, actor=actor)
     created = get(db, kind, created_id)
     audit(db, created_id if first else actor, f"{kind}.create", created_id, None, created)
     return created
@@ -301,12 +307,25 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         _set_qualifications(db, record_id, codes)
         table, key = "staff", "staff_id"
     else:
+        values = dict(values)
+        changes = values.pop("condition_changes", [])
+        profile = values.pop("profile", {})
+        if not isinstance(changes, list):
+            raise InvalidFields(["condition_changes"])
+        if not isinstance(profile, dict):
+            raise InvalidFields(["profile"])
         row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values)
         table, key = "patients", "patient_id"
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons
             if not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, record_id)):
                 raise InvalidFields(["preferred_contact"])
+        if changes:
+            import homecare_conditions
+            homecare_conditions.edit_patient_tx(db, record_id, changes, actor=actor)
+        if profile:
+            import homecare_profiles
+            homecare_profiles.save_tx(db, record_id, profile, actor=actor)
     db.execute(f"UPDATE {table} SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
                f"WHERE {key}=? AND version=?", (*row.values(), time.time(), record_id, expected_version))
     if kind == "staff":

@@ -25,6 +25,7 @@ import homecare_mcs_context
 import homecare_identities
 import homecare_keypersons
 import homecare_conditions
+import homecare_profiles
 import homecare_notices
 import homecare_files
 import homecare_settings
@@ -540,6 +541,8 @@ def _read_patient(db, params, ctx):
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
+    if params.get("profile") == "1":
+        row["profile"] = homecare_profiles.for_patient(db, patient_id)
     return {"patient": row,
             "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
                     **_link_shape(db, link)},
@@ -547,6 +550,10 @@ def _read_patient(db, params, ctx):
             "team": team.current(db, patient_id),
             "absences": homecare_absences.for_patient(db, patient_id),
             "candidates": [] if project else links.candidates(db, patient_id, scope.values())}
+
+
+def _read_profile_fields(db, params, ctx):
+    return {"pages": homecare_profiles.PAGES}
 
 
 def _read_linked(db, params, ctx):
@@ -709,6 +716,7 @@ READS = {
     "notices": homecare_registry.read(_read_notices),
     "patients": homecare_registry.read(_read_patients),
     "patient": homecare_registry.read(_read_patient),
+    "patient-profile-fields": homecare_registry.read(_read_profile_fields),
     "linked": homecare_registry.read(_read_linked),
     "link-candidates": homecare_registry.read(_read_link_candidates),
     "notifications": homecare_registry.read(_read_notifications),
@@ -1762,6 +1770,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     # 前回から変わったこと on the sheet means since the last visit that took place.
     since = visits.started_at(recent[0]) if recent else None
     return {"patient": patient, "team": team.current(db, patient_id),
+            "profile_sections": homecare_profiles.on_sheet(db, patient_id),
             "files": homecare_files.of_patient(db, patient_id),
             "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,
                            "max_bytes": homecare_files.MAX_SIZE, "limit": homecare_files.MAX_PER_PATIENT},

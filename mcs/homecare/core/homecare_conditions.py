@@ -94,29 +94,67 @@ def create_condition(db, patient_id, values, *, actor):
 
 
 def register_initial_tx(db, patient_id, entries, *, actor):
-    """Register the new patient's sourced names and, only if chosen, one current primary."""
+    """Only new sourced names are allowed during registration."""
+    _save_entries_tx(db, patient_id, entries, actor=actor, initial=True)
+
+
+def edit_patient_tx(db, patient_id, entries, *, actor):
+    """Add or edit named conditions from the sheet. Only explicitly supplied rows change."""
+    _save_entries_tx(db, patient_id, entries, actor=actor, initial=False)
+
+
+def _save_entries_tx(db, patient_id, entries, *, actor, initial):
+    if not db.in_transaction:
+        raise RuntimeError("condition batch outside transaction")
+    field = "initial_conditions" if initial else "condition_changes"
     if len(entries) > 30:
-        raise records.InvalidFields(["initial_conditions"])
-    selected = None
+        raise records.InvalidFields([field])
+    previous = None if initial else primary(db, patient_id)
+    selected, unmark = None, False
+    seen = set()
     for index, entry in enumerate(entries, start=1):
         if not isinstance(entry, dict):
-            raise records.InvalidFields(["initial_conditions"])
+            raise records.InvalidFields([field])
         values = dict(entry)
-        choose = values.pop("primary", False)
         try:
+            before = None
+            if not initial and "condition_id" in values:
+                condition_id = records.record_id(values.pop("condition_id"))
+                if condition_id in seen:
+                    raise records.InvalidFields(["name"])
+                seen.add(condition_id)
+                before = _require_condition(db, condition_id)
+                if before["patient_id"] != patient_id:
+                    raise ValueError("not_found")
+                version = values.pop("expected_version", None)
+                if type(version) is not int or before["version"] != version or before["ended_on"]:
+                    raise homecare_store.Conflict("version_conflict")
+            was_primary = bool(before and before["primary_flag"])
+            choose = values.pop("primary", was_primary)
             if type(choose) is not bool or choose and (selected or values.get("ended_on")):
                 raise records.InvalidFields(["primary"])
-            created = create_condition_tx(db, patient_id, values, actor=actor)
+            if before is None:
+                saved = create_condition_tx(db, patient_id, values, actor=actor)
+            else:
+                saved = update_condition_tx(db, condition_id, values, expected_version=version, actor=actor) if values else before
+                if was_primary and not choose:
+                    unmark = True
+            if choose:
+                selected = saved
         except records.InvalidFields as exc:
             # The patient, contact and condition editors all have a field named 'name'.
-            error = records.InvalidFields(["initial_condition_" + field for field in exc.fields])
+            prefix = "initial_condition_" if initial else "condition_"
+            error = records.InvalidFields([prefix + key for key in exc.fields])
             error.batch_index = index
             raise error from exc
-        if choose:
-            selected = created
-    if selected:
-        set_primary_tx(db, patient_id, selected["condition_id"], actor=actor,
-                       expected_primary={}, expected_version=selected["version"])
+    if selected and previous and selected["condition_id"] == previous["condition_id"]:
+        return
+    if selected and previous and not unmark:
+        # A primary added by another operator cannot be replaced by a stale sheet.
+        raise homecare_store.Conflict("version_conflict")
+    if selected or unmark and primary(db, patient_id):
+        set_primary_tx(db, patient_id, selected["condition_id"] if selected else None, actor=actor,
+                       expected_version=selected["version"] if selected else None)
 
 
 def _require_condition(db, condition_id):

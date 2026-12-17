@@ -1,0 +1,168 @@
+"""Patient sheet edits, clinical records, field definitions and migration."""
+import dataclasses
+import json
+import shutil
+
+import pytest
+
+import homecare_api
+import homecare_conditions
+import homecare_modules
+import homecare_records as records
+import homecare_store
+import homecare_testkit as kit
+import pharmacy_module
+
+
+@pytest.fixture
+def db(tmp_path):
+    conn = kit.connect(tmp_path / "homecare.db")
+    yield conn
+    conn.close()
+
+
+def _write(db, op, actor, **body):
+    return homecare_api.write(db, op, {"actor": actor, **body}, registry=kit.REGISTRY,
+                              allowed=None, mcs_patients=set())
+
+
+def _read(db, route, **params):
+    return homecare_api.read(db, route, params, registry=kit.REGISTRY, mcs_patients=list)
+
+
+def _registration():
+    return {"name": "合成 初回", "phone": "000", "keypersons": [{"name": "合成 家族"}],
+            "initial_conditions": [{"name": "合成 主病名", "source": "doctor_document", "primary": True}]}
+
+
+def _patient(db, pid):
+    return _read(db, "patient", patient=pid, profile="1")["patient"]
+
+
+def test_registration_keeps_reported_information_separate_from_clinical_records(db):
+    actor = kit.first_staff(db)["staff_id"]
+    fields = {"received_date": "2028-02-29", "received_time": "12:30", "requester": "合成依頼元",
+              "allergy": "none", "reaction": "unknown", "reported_condition": "合成 疑い",
+              "other_conditions": "合成 疾患乙", "procedures": ["port", "dialysis"], "care": "care3",
+              "course": "合成 経過", "documents": ["summary", "insurance"], "needed_time": "10:00"}
+    result = _write(db, "patient.create", actor, values=_registration() | {"profile": fields})
+    pid = result["record"]["patient_id"]
+    assert _patient(db, pid)["profile"] == fields
+    assert "profile" not in result["record"]
+    assert "profile" not in _read(db, "patient", patient=pid)["patient"]
+    assert all("profile" not in row for row in _read(db, "patients")["items"])
+    assert homecare_conditions.primary(db, pid)["name"] == "合成 主病名"
+    assert len(homecare_conditions.for_patient(db, pid)) == 1
+    assert homecare_conditions.allergies_for_patient(db, pid) == {"items": [], "none": {}}
+    sections = _read(db, "sheet", patient=pid)["profile_sections"]
+    glance = {item["key"]: item["text"] for section in sections for item in section["items"]}
+    assert glance.keys() == fields.keys()
+    assert glance["reported_condition"] == "合成 疑い"
+    assert glance["reaction"] == "不明" and glance["allergy"] == "なし"
+    assert glance["procedures"] == "CVポート・透析"
+
+
+def test_refused_initial_answers_roll_back_the_whole_registration(db):
+    actor = kit.first_staff(db)["staff_id"]
+    before = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    for values in (None, [], {"untrusted_key": "x"}, {"received_date": "2026-02-29"},
+                   {"received_time": "24:00"}, {"needed_time": "2:1"}, {"reported_age": "-1"},
+                   {"mobile": 123}, {"cm_fax": "---"}, {"care": "nope"}, {"course": "あ" * 1001},
+                   {"preparations": ["unknown", "sterile"]}, {"procedures": ["port", "port"]}, {"support": [False]},
+                   {"allergy": "none", "allergy_details": "合成"}, {"reaction": "none", "reaction_details": "合成"},
+                   {"rx_start": "2026-12-20", "rx_end": "2026-12-19"}, {"discharge_rx": "no", "rx_end": "2026-12-19"},
+                   {"remaining_until": "none", "remaining_date": "2026-12-20"},
+                   {"reply_status": "pending", "replied_time": "10:00"}):
+        with pytest.raises(records.InvalidFields) as error:
+            _write(db, "patient.create", actor, values=_registration() | {"profile": values})
+        assert all(key.startswith("profile") for key in error.value.fields)
+        assert "untrusted_key" not in str(homecare_api.error_body(error.value))
+    for table in ("patients", "patient_keypersons", "patient_conditions", "patient_profiles"):
+        assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == before
+
+
+def test_update_checks_actor_patient_and_optimistic_lock_and_preserves_omitted_fields(db):
+    actor = kit.first_staff(db)["staff_id"]
+    other = kit.staff(db, actor)["staff_id"]
+    pid, unrelated = (kit.patient(db, actor)["patient_id"] for _ in range(2))
+    values = {"course": "合成初回", "requester": "合成依頼元", "procedures": ["iv"], "allergy_details": "確認中"}
+    row = _write(db, "patient.update", actor, id=pid, expected_version=1, values={"profile": values})["record"]
+    params = {"id": pid, "expected_version": row["version"],
+              "values": {"name": "合成 変更", "profile": {"course": "合成追記", "procedures": [],
+                                                   "allergy": "none", "allergy_details": ""}}}
+    with pytest.raises(ValueError, match="actor_required"):
+        _write(db, "patient.update", None, **params)
+    with pytest.raises(records.InvalidFields):
+        _write(db, "patient.update", other, **(params | {"values": {"profile": {"allergy": "none"}}}))
+    assert _patient(db, unrelated)["profile"] == {}
+    updated = _write(db, "patient.update", other, **params)["record"]
+    assert updated["version"] == 3 and updated["name"] == "合成 変更"
+    expected = {"course": "合成追記", "requester": "合成依頼元", "allergy": "none"}
+    assert _patient(db, pid)["profile"] == expected
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "patient.update", actor, **params)
+    event = db.execute("SELECT * FROM audit_events WHERE kind='patient.profile' ORDER BY rowid DESC").fetchone()
+    assert json.loads(event["before_json"]) == values and json.loads(event["after_json"]) == expected
+    assert event["actor_staff_id"] == other and event["entity_id"] == pid
+    _write(db, "patient.update", actor, id=pid, expected_version=3, values={"profile": dict.fromkeys(expected, "")})
+    assert not _read(db, "sheet", patient=pid)["profile_sections"]
+
+
+def test_sheet_changes_check_each_condition_and_commit_together(db):
+    actor = kit.first_staff(db)["staff_id"]
+    pid, unrelated = (_write(db, "patient.create", actor, values=_registration())["record"]["patient_id"] for _ in range(2))
+    first = homecare_conditions.primary(db, pid)
+    before = _patient(db, pid)
+    previous = {"condition_id": first["condition_id"], "expected_version": first["version"],
+                "primary": False, "ended_on": "2026-12-12"}
+    addition = {"name": "合成 疾患乙", "source": "prescription", "primary": True}
+    params = {"name": "合成 変更", "profile": {"course": "合成 経過"}, "condition_changes": [previous, addition]}
+    for changes, error in [
+        ({"condition_changes": [addition]}, homecare_store.Conflict),
+        ({"condition_changes": [previous, previous]}, records.InvalidFields),
+        ({"condition_changes": [previous | {"expected_version": 123}]}, homecare_store.Conflict),
+        ({"condition_changes": [previous | {"condition_id": homecare_conditions.primary(db, unrelated)["condition_id"]}]},
+         ValueError),
+        ({"profile": {"allergy": "none", "allergy_details": "合成"}}, records.InvalidFields),
+    ]:
+        with pytest.raises(error):
+            _write(db, "patient.update", actor, id=pid, expected_version=1, values=params | changes)
+        assert _patient(db, pid) == before
+    _write(db, "patient.update", actor, id=pid, expected_version=1, values=params)
+    after = _patient(db, pid)
+    assert after["version"] == 2 and after["profile"] == params["profile"]
+    second, past = after["conditions"]
+    assert second["primary_flag"] and second["name"] == addition["name"]
+    assert past["ended_on"] == "2026-12-12" and not past["primary_flag"]
+    stale = {"condition_id": second["condition_id"], "expected_version": second["version"], "name": "合成修正"}
+    homecare_conditions.update_condition(db, second["condition_id"], {"note": "先の更新"},
+                                         expected_version=second["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        _write(db, "patient.update", actor, id=pid, expected_version=2, values={"condition_changes": [stale]})
+
+
+def test_profile_choices_and_schema_migrate_without_replacing_existing_records(tmp_path):
+    folder = tmp_path / "old"
+    folder.mkdir()
+    for migration in sorted(homecare_modules.CORE.migrations.glob("*.sql"))[:38]:
+        shutil.copy(migration, folder / migration.name)
+    path = tmp_path / "homecare.db"
+    old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
+    db = homecare_store.connect(path, [old, pharmacy_module.MODULE])
+    actor = kit.first_staff(db)["staff_id"]
+    pid = kit.patient(db, actor)["patient_id"]
+    db.close()
+    db = kit.connect(path)
+    try:
+        pages = _read(db, "patient-profile-fields")["pages"]
+        fields = [field for page in pages for group in page["groups"] for row in group["rows"] for field in row]
+        keys = {field["key"]: field for field in fields}
+        assert len(keys) == len(fields) == 109 and len(pages) == 6
+        assert len(keys["procedures"]["options"]) == 16 and len(keys["care"]["options"]) == 10
+        assert _patient(db, pid)["profile"] == {}
+        _write(db, "patient.update", actor, id=pid, expected_version=1, values={"profile": {"care": "care2"}})
+        assert _patient(db, pid)["profile"] == {"care": "care2"}
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+    finally:
+        db.close()
