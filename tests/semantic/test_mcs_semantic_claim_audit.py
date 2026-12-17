@@ -195,6 +195,8 @@ def _quantity_findings(quantity, quote):
     ("5.0mg", "合成薬Aを5mgで開始"),
     ("5mg、1日3回", "合成薬Aを5mgで1日3回内服"),
     ("5mg・10mg", "合成薬Aは5mg、合成薬Bは10mg"),
+    ("5mg/1日3回", "合成薬Aを5mgで1日3回内服"),
+    ("2錠 1日3回", "合成薬Aを2錠、1日3回"),
 ])
 def test_quantity_notation_difference_still_traces(quantity, quote):
     assert _quantity_findings(quantity, quote) == []
@@ -210,6 +212,9 @@ def test_quantity_placeholder_is_not_traced(quantity):
     ("5mg", "合成薬Aを5gで開始"),
     ("5mg、1日2回", "合成薬Aを5mgで1日3回内服"),
     ("合成薬B 5mg", "合成薬Aを5mgで開始"),
+    ("1,500mL", "合成薬Aを1日1回500mL"),
+    ("1,200kcal", "合成薬Aを1日200kcal"),
+    ("5mg/日", "合成薬Aを5mgで開始する日"),
 ])
 def test_quantity_absent_from_quote_stays_untraced(quantity, quote):
     assert _quantity_findings(quantity, quote) == [
