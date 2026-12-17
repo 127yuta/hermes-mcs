@@ -187,7 +187,7 @@ def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=
                       else provider_settings.read)
             for attempt in range(3):
                 try:
-                    state = reader(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                    state = reader(root, model_owners=owners, jev_model=semantic_jev.default_model())
                     break
                 except ValueError as error:
                     if str(error) not in _TRANSIENT_PROVIDER_READ or attempt == 2 or not wait:
@@ -204,7 +204,7 @@ def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=
                 raise ValueError("provider_settings_invalid")
             return provider_settings.execution_view(state["common"], state["providers"],
                 selected_provider=selected["provider"] if provider is None else provider,
-                model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+                model_owners=owners, jev_model=semantic_jev.default_model())
         except (OSError, ValueError, TypeError, RecursionError) as error:
             raise ProviderSettingsUnreadable("provider_settings_unreadable") from error
     try:

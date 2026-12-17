@@ -44,7 +44,7 @@ def _jev_window_check(retryable: bool = False, *, config_path=None):
             import cloud_policy
             import semantic_jev
             owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
-            state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
+            state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.default_model())
             if state["mode"] != "split":
                 raise ValueError("provider_settings_unverified")
             until = state["providers"]["jev"].get("until")

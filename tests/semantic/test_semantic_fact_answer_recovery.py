@@ -217,11 +217,11 @@ def _assessment(db, scfg, *, meta_change):
     meta = {VERSION_KEY: CURRENT_VERSION, "fingerprint": bundle["source_fingerprint"],
             "policy_fingerprint": semantic_policy.policy_fingerprint(scfg),
             "schema": semantic_drain.SCHEMA_VERSION, "technical_status": "complete",
-            "model": jev.JEV_MODEL, "registry": jev.REGISTRY_VERSION}
+            "model": jev.default_model(), "registry": jev.REGISTRY_VERSION}
     meta_change(meta)
     verdicts = {name: {"noul": 0.9, "verdict": "MATCH"} for name in jev.active_propositions(scfg)}
     db.artifact_add(semantic_drain.KIND_ASSESS, json.dumps({"target_message_id": 1, "verdicts": verdicts}),
-                    project_id=1, message_id=1, model=jev.JEV_MODEL, meta=meta)
+                    project_id=1, message_id=1, model=jev.default_model(), meta=meta)
     return bundle["source_fingerprint"], meta.get("policy_fingerprint")
 
 

@@ -52,7 +52,7 @@ def source_case(identity=IDENTITY, *, extra=False, source_input_key="7" * 64, as
     keys = {**identity, "source_input_key": source_input_key, "assessment": assessment,
             "question_keys": {fid: key for item in pages for fid, key in item["question_keys"].items()},
             "passing_choices": {fid: value for item in pages for fid, value in item["passing_choices"].items()}}
-    wire = {"model": semantic_jev.JEV_MODEL, "state": page["state"], "questions": page["questions"]}
+    wire = {"model": semantic_jev.default_model(), "state": page["state"], "questions": page["questions"]}
     return keys, wire, page["fact_ids"]
 
 
@@ -619,7 +619,7 @@ def test_source_problem_checks_the_entire_denominator_in_bounded_pages(tmp_path,
         last = next(page for page in pages if fid in page['fact_ids'])
         qids = [qid for qid, target in zip(last['questions'], last['state']['target']['facts'])
                 if target['fact']['id'] == fid]
-        wire = {'model': semantic_jev.JEV_MODEL, 'state': last['state'], 'questions': last['questions']}
+        wire = {'model': semantic_jev.default_model(), 'state': last['state'], 'questions': last['questions']}
         ticket = reserve_source(db, identity, wire, qids)
         if state == 'invalid_exhausted':
             finish_source(db, ticket, identity, invalid=[fid])

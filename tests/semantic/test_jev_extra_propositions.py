@@ -139,7 +139,7 @@ def test_proposition_quality_report_counts_only_current_active_rows(runtime):
     content['verdicts']['E01'] = {'noul': 0.9, 'verdict': 'MATCH'}
     meta['policy_fingerprint'] = semantic_policy.policy_fingerprint(wider)
     led.artifact_add(semantic_drain.KIND_ASSESS, json.dumps(content), project_id=1,
-                     message_id=1, model=jev.JEV_MODEL, meta=meta)
+                     message_id=1, model=jev.default_model(), meta=meta)
     report = semantic_drain.proposition_quality_report(led, 1, on)
     assert report['messages'] == 0 and report['superseded'] == 1
 

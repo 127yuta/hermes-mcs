@@ -120,7 +120,7 @@ def cloud(runtime, monkeypatch):
             assert choice in options
             answers[qid] = {"type": "choice", "choice": choice, "confidence": 1.0,
                             "probabilities": {option: float(option == choice) for option in options}}
-        return 200, {}, json.dumps({"model": semantic_jev.JEV_MODEL, "answers": answers,
+        return 200, {}, json.dumps({"model": semantic_jev.default_model(), "answers": answers,
                                     "usage": {"input_tokens": 1, "output_tokens": 1}}).encode()
     monkeypatch.setattr(semantic_jev, "JevClient", lambda **kwargs: original_jev_client(post_fn=post, **kwargs))
     led.synthetic_jev_requests = jev_requests
@@ -363,7 +363,7 @@ def source_repair(runtime, cloud, monkeypatch):
                 'probabilities':{option:float(option == choice) for option in options}}
         if target['id'] == 'source_coverage' and qa_fault == 'invalid':
             answers = {}
-        return 200, {}, json.dumps({'model':_source_repair_jev.JEV_MODEL, 'answers':answers,
+        return 200, {}, json.dumps({'model':_source_repair_jev.default_model(), 'answers':answers,
                                    'usage':{'input_tokens':1,'output_tokens':1}}).encode()
     monkeypatch.setattr(_source_repair_jev, 'JevClient', lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=judge, **kwargs))
     body = _REPAIR_HOME + '合成の申し送りです。' * 310 + _REPAIR_BED

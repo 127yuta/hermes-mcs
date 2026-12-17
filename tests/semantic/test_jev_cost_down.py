@@ -209,7 +209,7 @@ def test_medication_detail_real_answer_validation_retries_only_the_bad_dimension
                        for key,question in questions.items()}
             if len(posts) == 1:
                 answers['status']['choice'] = 'synthetic_invalid'
-            return 200,{},json.dumps({'model':jev.JEV_MODEL,'answers':answers,
+            return 200,{},json.dumps({'model':jev.default_model(),'answers':answers,
                         'usage':{'input_tokens':1,'output_tokens':1}}).encode()
         def reserve(body,timeout):
             reservations.append(list(body['questions']))

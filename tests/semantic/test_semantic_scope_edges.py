@@ -18,7 +18,7 @@ def test_jev_question_ids_are_correlation_only():
             "Evaluate only state.target.text.", {"a": "A", "b": "B"}),
     }
     raw = {
-        "model": jev.JEV_MODEL,
+        "model": jev.default_model(),
         "usage": {"input_tokens": 1, "output_tokens": 1},
         "answers": {
             "renamed-target-check": {"type": "noul", "noul": 0.9},
@@ -28,7 +28,7 @@ def test_jev_question_ids_are_correlation_only():
             },
         },
     }
-    out = jev.validate_answers(raw, questions, jev.JEV_MODEL)
+    out = jev.validate_answers(raw, questions, jev.default_model())
     assert out["answers"]["renamed-target-check"]["noul"] == 0.9
     assert out["answers"]["choice-after-rename"]["choice"] == "b"
     assert all("state.target.text" in q["instructions"]

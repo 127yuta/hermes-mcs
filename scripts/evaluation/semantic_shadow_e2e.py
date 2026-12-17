@@ -76,7 +76,7 @@ def main() -> int:
         import semantic_jev as jev
         key = jev.api_key()
         if key:
-            context = jev.live_client(key, operation="semantic_shadow_e2e", model=jev.JEV_MODEL)
+            context = jev.live_client(key, operation="semantic_shadow_e2e", model=jev.default_model())
         else:
             print("warning: TYPESAFE_API_KEY unset — audit stages will be INCOMPLETE", file=sys.stderr)
 

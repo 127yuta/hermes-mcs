@@ -616,7 +616,7 @@ def test_unknown_source_quality_waits_while_the_next_source_is_audited(runtime, 
             choice = 'supports' if 'supports' in options else 'complete' if 'complete' in options else 'omission_ok'
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                             'probabilities': {option: float(option == choice) for option in options}}
-        return 200, {}, json.dumps({'model': semantic_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': semantic_jev.default_model(), 'answers': answers,
                                     'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     monkeypatch.setattr(semantic_jev, 'JevClient', lambda **kwargs: _SOURCE_REPAIR_JEV(post_fn=post, **kwargs))
 
@@ -690,7 +690,7 @@ def test_unanswered_source_question_is_asked_once_more_after_six_hours(runtime, 
             choice = 'supports' if 'supports' in options else 'complete' if 'complete' in options else 'omission_ok'
             answers[qid] = {'type': 'choice', 'choice': choice, 'confidence': 1.0,
                             'probabilities': {option: float(option == choice) for option in options}}
-        return 200, {}, json.dumps({'model': semantic_jev.JEV_MODEL, 'answers': answers,
+        return 200, {}, json.dumps({'model': semantic_jev.default_model(), 'answers': answers,
                                     'usage': {'input_tokens': 1, 'output_tokens': 1}}).encode()
     timeouts = []
     real_client = _SOURCE_REPAIR_JEV
