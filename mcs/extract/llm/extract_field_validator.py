@@ -244,7 +244,7 @@ class Validator(EvidenceChecks):
                                 self.uncertain(item, key, nullable=key == "dose")
                                 self.drop_reason(f"meds[{index}].{key}が本文の明示値を拾えていません。薬剤を含む同じ文の用量・頻度を確認してください。")
                             elif value is not None and not matches:
-                                self.uncertain(item, key, nullable=key == "dose")
+                                self.uncertain(item, key, nullable=key == "dose", conflict=True)
                         meds.append({**item, "normalized": clinical_medication_text.medication_surface(item["name"])})
                         continue
                     attribute_source = clinical_medication_text.medication_attribute_source(
@@ -269,7 +269,7 @@ class Validator(EvidenceChecks):
                                 and item["action"] != source_action:
                             # The target's affirmative source action is known, but
                             # the model's different action remains unverified.
-                            self.attr(item["action"])
+                            self.conflict("action", item["action"])
                             item["unverified"] = True
                         else:
                             self.uncertain(item, "negated")
@@ -485,7 +485,7 @@ class Validator(EvidenceChecks):
                 if inner is not None:
                     item["condition"] = quote[inner[0]:inner[1]]
                 elif cond:
-                    self.attr(cond)
+                    self.miss(cond)
                     item["unverified"] = True
                 elif phase == "conditional":
                     item["unverified"] = True
@@ -507,7 +507,7 @@ class Validator(EvidenceChecks):
                     if due in dates:
                         item["due"] = due
                     else:
-                        self.attr(due)
+                        self.miss(due)
                         item["unverified"] = True
             reqs.append(item)
         out["requests"] = reqs
