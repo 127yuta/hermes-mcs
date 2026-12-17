@@ -1284,47 +1284,65 @@ def sync_mcs_posts(
     return emitted
 
 
+def _open_task_rows(db, *, today, allowed_projects, limit, patient_id=None):
+    """Use one deadline and priority order for the shift and patient summaries."""
+    scope, args = project_scope_sql("t.project_id", allowed_projects)
+    fields, join = "t.detail, p.name AS patient_name, ", "LEFT JOIN patients p ON p.patient_id=t.patient_id "
+    if patient_id is not None:
+        scope += " AND t.patient_id=?"
+        args += (patient_id,)
+        fields, join = "", ""
+    rows = db.execute(
+        f"SELECT t.task_id, t.title, {fields}t.status, t.priority, t.assignee_staff_id, t.created_by, "
+        f"t.patient_id, t.project_id, t.mcs_message_id, t.due_date, t.due_time, t.version, t.updated_at, "
+        f"json_array_length(t.checklist_json) AS checklist_total, "
+        f"a.name AS assignee_name, c.name AS creator_name FROM tenant_tasks t "
+        f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
+        f"JOIN staff c ON c.staff_id=t.created_by {join}"
+        f"WHERE t.status IN ('open', 'in_progress') AND {scope} "
+        f"ORDER BY CASE WHEN t.due_date<? THEN 0 WHEN t.due_date=? THEN 1 "
+        f"WHEN t.priority='urgent' THEN 2 WHEN t.priority='high' THEN 3 ELSE 4 END, "
+        f"COALESCE(t.due_date, '9999-12-31'), t.updated_at DESC, t.task_id DESC LIMIT ?",
+        (*args, today, today, limit),
+    )
+    return [
+        {**dict(r), "overdue": bool(r["due_date"] and r["due_date"] < today),
+         "due_today": r["due_date"] == today}
+        for r in rows
+    ]
+
+
+def _brief_message(row):
+    return {**dict(row), "pinned": bool(row["pinned"]), "needs_resolution": bool(row["needs_resolution"]),
+            "acked_by_me": bool(row["acked_by_me"]), "resolved": row["resolved_at"] is not None}
+
+
 def patient_brief(db, patient_id, *, actor, allowed_projects=None, today=None):
     """Compact summary of open tasks and recent/unresolved tenant messages for one patient sheet."""
     records.require_actor(db, actor)
     today = today or site_today()
     visible, args = visible_threads_sql(actor, allowed_projects)
+    message_limit, task_limit = 8, 10
     msg_rows = db.execute(
         f"SELECT m.message_id, m.channel, m.patient_id, m.project_id, m.mcs_message_id, "
         f"m.title, m.body, m.priority, m.pinned, m.needs_resolution, m.resolved_at, "
-        f"m.author_staff_id, m.created_at, s.name AS author_name, "
+        f"m.author_staff_id, m.created_at, m.updated_at, s.name AS author_name, "
         f"EXISTS(SELECT 1 FROM tenant_message_acks a WHERE a.message_id=m.message_id AND a.staff_id=?) AS acked_by_me, "
         f"(SELECT COUNT(*) FROM tenant_messages r WHERE r.parent_id=m.message_id AND r.archived_at IS NULL) AS reply_count "
         f"FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
         f"WHERE m.patient_id=? AND {visible} "
-        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, m.created_at DESC LIMIT 8",
-        (actor, int(patient_id), *args),
+        f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
+        f"m.updated_at DESC, m.message_id DESC LIMIT ?",
+        (actor, int(patient_id), *args, message_limit + 1),
     ).fetchall()
-
-    t_scope_sql, t_scope_args = project_scope_sql("t.project_id", allowed_projects)
-    task_rows = db.execute(
-        f"SELECT t.task_id, t.title, t.status, t.priority, t.assignee_staff_id, t.due_date, t.due_time, "
-        f"t.project_id, t.mcs_message_id, t.version, a.name AS assignee_name, c.name AS creator_name "
-        f"FROM tenant_tasks t LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
-        f"JOIN staff c ON c.staff_id=t.created_by "
-        f"WHERE t.patient_id=? AND t.status IN ('open', 'in_progress') AND {t_scope_sql} "
-        f"ORDER BY CASE WHEN t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
-        f"              WHEN t.priority='urgent' THEN 1 ELSE 2 END, COALESCE(t.due_date, '9999-12-31'), t.task_id DESC LIMIT 10",
-        (int(patient_id), *t_scope_args, today),
-    ).fetchall()
-
+    tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects,
+                            patient_id=int(patient_id), limit=task_limit + 1)
     return {
         "patient_id": int(patient_id),
-        "messages": [
-            {**dict(r), "pinned": bool(r["pinned"]), "needs_resolution": bool(r["needs_resolution"]),
-             "acked_by_me": bool(r["acked_by_me"])}
-            for r in msg_rows
-        ],
-        "tasks": [
-            {**dict(r), "overdue": bool(r["due_date"] and r["due_date"] < today),
-             "due_today": bool(r["due_date"] and r["due_date"] == today)}
-            for r in task_rows
-        ],
+        "messages": [_brief_message(row) for row in msg_rows[:message_limit]],
+        "more_messages": len(msg_rows) > message_limit,
+        "tasks": tasks[:task_limit],
+        "more_tasks": len(tasks) > task_limit,
     }
 
 
@@ -1344,8 +1362,8 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
         )
         msg_args = (*msg_args, since)
     msg_agg = db.execute(
-        f"SELECT COALESCE(SUM(CASE WHEN {UNACKED_MESSAGE_SQL} THEN 1 ELSE 0 END), 0) AS unacked_n, "
-        f"COALESCE(SUM(CASE WHEN m.needs_resolution=1 AND m.resolved_at IS NULL THEN 1 ELSE 0 END), 0) AS unres_n "
+        f"SELECT COUNT(*) AS total_n, COUNT(*) FILTER (WHERE {UNACKED_MESSAGE_SQL}) AS unacked_n, "
+        f"COUNT(*) FILTER (WHERE m.needs_resolution=1 AND m.resolved_at IS NULL) AS unres_n "
         f"FROM tenant_messages m WHERE {msg_where}",
         (actor, actor, *msg_args),
     ).fetchone()
@@ -1380,37 +1398,11 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
         f"WHERE {msg_where} "
         f"ORDER BY (m.needs_resolution=1 AND m.resolved_at IS NULL) DESC, m.pinned DESC, "
         f"CASE m.priority WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 ELSE 2 END, "
-        f"m.created_at DESC LIMIT 30",
+        f"m.created_at DESC, m.message_id DESC LIMIT 30",
         (actor, *msg_args),
     ).fetchall()
-    messages = [
-        {**dict(r), "pinned": bool(r["pinned"]), "needs_resolution": bool(r["needs_resolution"]),
-         "acked_by_me": bool(r["acked_by_me"])}
-        for r in msg_rows
-    ]
-
-    task_rows = db.execute(
-        f"SELECT t.task_id, t.title, t.detail, t.status, t.priority, t.assignee_staff_id, t.created_by, "
-        f"t.patient_id, t.project_id, t.mcs_message_id, t.due_date, t.due_time, t.version, t.updated_at, "
-        f"a.name AS assignee_name, c.name AS creator_name, p.name AS patient_name "
-        f"FROM tenant_tasks t "
-        f"LEFT JOIN staff a ON a.staff_id=t.assignee_staff_id "
-        f"JOIN staff c ON c.staff_id=t.created_by "
-        f"LEFT JOIN patients p ON p.patient_id=t.patient_id "
-        f"WHERE t.status IN ('open', 'in_progress') AND {t_scope_sql} "
-        f"ORDER BY CASE WHEN t.due_date IS NOT NULL AND t.due_date<? THEN 0 "
-        f"              WHEN t.due_date=? THEN 1 "
-        f"              WHEN t.priority='urgent' THEN 2 "
-        f"              WHEN t.priority='high' THEN 3 ELSE 4 END, "
-        f"COALESCE(t.due_date, '9999-12-31'), t.task_id DESC LIMIT 40",
-        (*t_scope_args, today, today),
-    ).fetchall()
-    tasks = []
-    for r in task_rows:
-        item = dict(r)
-        item["overdue"] = bool(r["due_date"] and r["due_date"] < today)
-        item["due_today"] = bool(r["due_date"] and r["due_date"] == today)
-        tasks.append(item)
+    messages = [_brief_message(row) for row in msg_rows]
+    tasks = _open_task_rows(db, today=today, allowed_projects=allowed_projects, limit=40)
 
     n_scope_sql, n_scope_args = project_scope_sql("project_id", allowed_projects)
     mcs_agg = db.execute(
@@ -1446,6 +1438,7 @@ def handover_summary(db, *, actor, today=None, hours=24, allowed_projects=None, 
         "duty_staff": duty_staff,
         "counts": {
             **counts,
+            "messages": msg_agg["total_n"],
             "mcs_recent": mcs_recent_total,
             "mcs_unread": mcs_unread_total,
         },

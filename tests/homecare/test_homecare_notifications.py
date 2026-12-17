@@ -390,6 +390,42 @@ def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient
     assert [m["message_id"] for m in brief["messages"]] == [src_msg["message_id"]]
 
 
+def test_patient_summary_limits_and_task_counters_respect_the_patient_and_scope(db):
+    author, me, other, pid = _setup_tenant(db)
+    homecare_links.link(db, pid, 101, actor=author)
+    homecare_tasks.create(db, {"title": "共通タスク", "assignee_staff_id": me}, actor=other)
+    for i in range(10):
+        if i < 8:
+            homecare_messages.create(db, {"channel": "patient", "patient_id": pid, "body": f"合成 {i}"}, actor=author)
+        homecare_tasks.create(db, {"title": f"合成 {i}", "patient_id": pid}, actor=author)
+    short = homecare_notifications.patient_brief(db, pid, actor=me)
+    assert not short["more_tasks"] and not short["more_messages"]
+    homecare_messages.create(db, {"channel": "patient", "patient_id": pid, "body": "追加の連絡"}, actor=author)
+    task = homecare_tasks.create(db, {"title": "追加のタスク", "priority": "urgent", "patient_id": pid,
+                                     "assignee_staff_id": me, "checklist": ["手順1", "手順2"]}, actor=author)
+    homecare_tasks.comment(db, task["task_id"], "合成の経過記録", actor=me)
+    brief = homecare_notifications.patient_brief(db, pid, actor=me)
+    assert len(brief["messages"]) == 8 and brief["more_messages"]
+    assert len(brief["tasks"]) == 10 and brief["more_tasks"]
+    assert brief["tasks"][0]["checklist_total"] == 2
+    assert brief["tasks"][0]["created_by"] == author
+    handover = homecare_notifications.handover_summary(db, actor=me)
+    assert handover["counts"]["messages"] == 9 and handover["counts"]["open_tasks"] == 12
+    assert handover["tasks"][0]["task_id"] == task["task_id"]
+    query = f"actor={me}&patient={pid}&overview=1"
+    for scope, visible in [(set(), 0), ({101}, 1)]:
+        counts = homecare_api.read(db, "tasks", hc._read_params("tasks", query),
+                                   registry=REGISTRY, allowed=scope, mcs_patients=lambda: [])
+        assert counts == {"counts": {"mine_open": visible, "unassigned_open": 10 * visible,
+                                     "overdue": 0, "due_today": 0, "total_open": 11 * visible}}
+        assert hc.mcs_subject("GET", "tasks", query, None, counts) is None
+        filtered = homecare_tasks.listing(db, actor=me, patient_id=pid, query="該当なし", allowed_projects=scope)
+        assert filtered["items"] == [] and filtered["counts"] == counts["counts"]
+    page = homecare_tasks.listing(db, actor=me, patient_id=pid, allowed_projects={101})
+    assert len(page["items"]) == 1 and page["items"][0]["comment_count"] == len(page["items"][0]["comments"]) == 1
+    assert homecare_tasks.listing(db, actor=me)["counts"]["mine_open"] == 2
+
+
 def test_board_overview_counts_visible_threads_without_sending_patient_or_post_details(db):
     author, viewer, other, patient_id = _setup_tenant(db)
     homecare_links.link(db, patient_id, 101, actor=author)

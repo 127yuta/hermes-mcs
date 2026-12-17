@@ -648,7 +648,7 @@ _READ_FIELDS = {
     "patient-collab": frozenset({"actor", "patient"}),
     "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
     "message": frozenset({"actor", "id"}),
-    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before"}),
+    "tasks": frozenset({"actor", "view", "status", "patient", "project", "bookmarked", "q", "limit", "before", "overview"}),
     "task": frozenset({"actor", "id"}),
 }
 

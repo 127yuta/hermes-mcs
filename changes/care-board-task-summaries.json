@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者のタスクとメッセージの続き、タスクの件数を確認しやすくする",
+  "summary": "患者シートでタスクとメッセージの続きがあるか分かるようにしました。タスクの件数は患者やMCSの部屋を指定するとその範囲に絞ります。件数の再取得では経過メモや本文を読みません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "患者シートと引き継ぎは期限超過、本日締切、緊急、優先度の高いタスクの順に並べ、手順の数も取得します。患者シートのメッセージは未解決とピン留めを優先し、返信などで更新された順に取得します。",
+    "タスク一覧では経過メモを一度だけ取得し、本文と件数を合わせました。職員や閲覧できる部屋の制限は変わりません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_tasks.py", "mcs/homecare/core/homecare_notifications.py", "mcs/views/local_chat/collab_feed.js", "tests/homecare/test_homecare_notifications.py"]
+}

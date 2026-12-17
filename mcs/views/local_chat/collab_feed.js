@@ -340,7 +340,7 @@ function mountCollabFeed(container, section) {
   async function refreshCounts() {
     const req = ++countRequest;
     try {
-      const data = await api("hc/tasks", {actor, view: "mine", status: "active", limit: 1});
+      const data = await api("hc/tasks", {actor, overview: "1"});
       if (active() && countRequest === req) controls.showCounts(data.counts);
     } catch {
       if (active() && countRequest === req) controls.showCounts(null);

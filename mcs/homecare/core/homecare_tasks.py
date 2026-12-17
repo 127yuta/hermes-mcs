@@ -118,25 +118,20 @@ def _parse_checklist(raw_json):
         return []
 
 
-def _hydrate(db, rows, *, actor, today, include_comments=False, allowed_projects=None):
+def _hydrate(db, rows, *, actor, today, allowed_projects=None):
     if not rows:
         return []
     task_ids = [r["task_id"] for r in rows]
     marks = ",".join("?" for _ in task_ids)
-    comment_counts = dict(db.execute(
-        f"SELECT task_id, COUNT(*) FROM tenant_task_comments WHERE task_id IN ({marks}) GROUP BY task_id",
-        tuple(task_ids),
-    ))
     saved = notifications.bookmarked_ids(db, actor, "task", task_ids)
     comments_map = {}
-    if include_comments:
-        for row in db.execute(
-            f"SELECT c.*, s.name AS author_name FROM tenant_task_comments c "
-            f"JOIN staff s ON s.staff_id=c.author_staff_id "
-            f"WHERE c.task_id IN ({marks}) ORDER BY c.comment_id ASC",
-            tuple(task_ids),
-        ):
-            comments_map.setdefault(row["task_id"], []).append(dict(row))
+    for row in db.execute(
+        f"SELECT c.*, s.name AS author_name FROM tenant_task_comments c "
+        f"JOIN staff s ON s.staff_id=c.author_staff_id "
+        f"WHERE c.task_id IN ({marks}) ORDER BY c.comment_id ASC",
+        tuple(task_ids),
+    ):
+        comments_map.setdefault(row["task_id"], []).append(dict(row))
 
     source_msg_ids = {r["source_message_id"] for r in rows if r["source_message_id"] is not None}
     source_titles = {}
@@ -172,6 +167,7 @@ def _hydrate(db, rows, *, actor, today, include_comments=False, allowed_projects
         checklist = _parse_checklist(r["checklist_json"])
         done_checks = sum(1 for item in checklist if item.get("done"))
         src_mid = r["source_message_id"] if r["source_message_id"] in visible_source_ids else None
+        comments = comments_map.get(tid, [])
         item = {
             **dict(r),
             "source_message_id": src_mid,
@@ -182,11 +178,10 @@ def _hydrate(db, rows, *, actor, today, include_comments=False, allowed_projects
             "checklist_done": done_checks,
             "checklist_total": len(checklist),
             "source_message_label": source_titles.get(src_mid) if src_mid else None,
-            "comment_count": int(comment_counts.get(tid, 0)),
+            "comment_count": len(comments),
+            "comments": comments,
         }
         item.pop("checklist_json", None)
-        if include_comments:
-            item["comments"] = comments_map.get(tid, [])
         out.append(item)
     return out
 
@@ -363,7 +358,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 created_at=now,
             )
     return _hydrate(
-        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
+        db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
 
 def create(db, values, *, actor, allowed_projects=None):
@@ -552,7 +547,7 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
             )
 
     return _hydrate(
-        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
+        db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
 
 def update(db, task_id, values, *, actor, allowed_projects=None):
@@ -592,7 +587,7 @@ def toggle_check_tx(db, task_id, item_id, done, *, actor, version, allowed_proje
     audit(db, actor, "tenant_task.checklist", task_id, None, {"item_id": item_id, "done": done})
     row = _fetch_row(db, task_id)
     return _hydrate(
-        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
+        db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
 
 def toggle_check(db, task_id, item_id, done, *, actor, version, allowed_projects=None):
@@ -686,7 +681,7 @@ def detail(db, task_id, *, actor, allowed_projects=None):
                        and row["project_id"] not in allowed_projects):
         raise ValueError("not_found")
     return _hydrate(
-        db, [row], actor=actor, today=site_today(), include_comments=True, allowed_projects=allowed_projects)[0]
+        db, [row], actor=actor, today=site_today(), allowed_projects=allowed_projects)[0]
 
 
 def listing(
@@ -703,6 +698,7 @@ def listing(
     before=None,
     today=None,
     allowed_projects=None,
+    overview=False,
 ):
     """List tenant tasks matching filters along with summary counts and keyset continuation cursor."""
     records.require_actor(db, actor)
@@ -714,6 +710,28 @@ def listing(
         raise ValueError("bad_request")
 
     scope_sql, scope_args = notifications.project_scope_sql("t.project_id", allowed_projects)
+    if patient_id is not None:
+        scope_sql += " AND t.patient_id=?"
+        scope_args += (int(patient_id),)
+    if project_id is not None:
+        if allowed_projects is not None and int(project_id) not in allowed_projects:
+            raise ValueError("project_not_allowed")
+        scope_sql += " AND t.project_id=?"
+        scope_args += (int(project_id),)
+
+    # The toolbar counts all open work in this scope, independently of view,
+    # status, free text, bookmarks or the current page.
+    counts = dict(db.execute(
+        f"SELECT COUNT(*) FILTER (WHERE t.assignee_staff_id=?) AS mine_open, "
+        f"COUNT(*) FILTER (WHERE t.assignee_staff_id IS NULL) AS unassigned_open, "
+        f"COUNT(*) FILTER (WHERE t.due_date<?) AS overdue, "
+        f"COUNT(*) FILTER (WHERE t.due_date=?) AS due_today, COUNT(*) AS total_open "
+        f"FROM tenant_tasks t WHERE t.status IN ('open','in_progress') AND {scope_sql}",
+        (actor, today, today, *scope_args),
+    ).fetchone())
+    if overview:
+        return {"counts": counts}
+
     clauses = [scope_sql]
     args = list(scope_args)
     if status == "active":
@@ -737,14 +755,6 @@ def listing(
         clauses.append("t.status IN ('open', 'in_progress') AND t.due_date=?")
         args.append(today)
 
-    if patient_id is not None:
-        clauses.append("t.patient_id=?")
-        args.append(int(patient_id))
-    if project_id is not None:
-        if allowed_projects is not None and int(project_id) not in allowed_projects:
-            raise ValueError("project_not_allowed")
-        clauses.append("t.project_id=?")
-        args.append(int(project_id))
     if bookmarked_only:
         clauses.append(
             "EXISTS(SELECT 1 FROM staff_bookmarks bm WHERE bm.staff_id=? "
@@ -841,28 +851,10 @@ def listing(
         for r in page_raw
     ]
 
-    c_scope_sql, c_scope_args = notifications.project_scope_sql("project_id", allowed_projects)
-    counts = {
-        "mine_open": db.execute(
-            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND assignee_staff_id=? AND {c_scope_sql}",
-            (actor, *c_scope_args)).fetchone()[0],
-        "unassigned_open": db.execute(
-            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND assignee_staff_id IS NULL AND {c_scope_sql}",
-            c_scope_args).fetchone()[0],
-        "overdue": db.execute(
-            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND due_date IS NOT NULL AND due_date<? AND {c_scope_sql}",
-            (today, *c_scope_args)).fetchone()[0],
-        "due_today": db.execute(
-            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND due_date=? AND {c_scope_sql}",
-            (today, *c_scope_args)).fetchone()[0],
-        "total_open": db.execute(
-            f"SELECT COUNT(*) FROM tenant_tasks WHERE status IN ('open','in_progress') AND {c_scope_sql}",
-            c_scope_args).fetchone()[0],
-    }
     return {
         "today": today,
         "counts": counts,
         "next_before": next_cursor,
         "items": _hydrate(
-            db, clean_rows, actor=actor, today=today, include_comments=True, allowed_projects=allowed_projects),
+            db, clean_rows, actor=actor, today=today, allowed_projects=allowed_projects),
     }
