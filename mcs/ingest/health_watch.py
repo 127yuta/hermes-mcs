@@ -34,7 +34,7 @@ import safe_io  # noqa: E402
 import writer_lock  # noqa: E402
 
 from health_policy import (CARD_STALL_S, HEALTH_REL, STATUS_MAX_BYTES, RUN_GRACE_S,
-                           WATCH_STATUS_REL, freshness_deadline)
+                           WATCH_STATUS_REL, freshness_deadline, human_wait_counts)
 from mcs_util import (HOME, CONF_PATH, ProviderSettingsUnreadable, _load_config, alert_only_config,
                       load_config)
 
@@ -276,7 +276,9 @@ def _part_measurement(notify: dict, now: float) -> dict:
     parts_unknown = measurement == 'unknown'
     if parts_unknown:
         tracking = None
-    parts_active = parts_unknown or (bool(tracking['total'] or tracking['unknown'])
+    # parts that only wait for a person past a day are shown, not new work (human_wait)
+    waiting, unknown_waiting = human_wait_counts(parts) if tracking else (0, 0)
+    parts_active = parts_unknown or (bool(tracking['total'] - waiting or tracking['unknown'] - unknown_waiting)
                                      if tracking else bool(part_total))
     return {"parts": parts, "tracking": tracking, "tracking_present": tracking_present,
             "part_total": part_total, "measurement": measurement, "measured": measured,
