@@ -415,6 +415,10 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
     # signed in to another MCS account: the same doctor bucket, but no first collection clears it
     (["account_mismatch"], False, False),
     (["unread: session_expired", "account_mismatch"], False, False),
+    (["account_mismatch"], True, False),
+    # past the bounded scan the remaining codes are unknown, so nothing is waited on
+    (["unread: session_expired"] * 256 + ["account_mismatch"], False, False),
+    (["unread: session_expired"] * 257, False, False),
 ])
 def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, fetched, waiting):
     report = _pre_login_doctor(tmp_path, errors, fetched=fetched)

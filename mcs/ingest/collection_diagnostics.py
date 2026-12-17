@@ -211,8 +211,9 @@ def login_codes(errors) -> frozenset | None:
     """The fixed codes of the bounded producer errors in the authentication category.
 
     session_expired and account_mismatch share that category, but only the
-    first needs a sign-in. None when ``errors`` is not a list; never the text."""
-    if not isinstance(errors, list):
+    first needs a sign-in. None when ``errors`` is not a list or longer than the bounded
+    scan, whose unread tail could hold any code; never the text."""
+    if not isinstance(errors, list) or len(errors) > MAX_ERRORS:
         return None
     codes = set()
     for error in errors[:MAX_ERRORS]:
