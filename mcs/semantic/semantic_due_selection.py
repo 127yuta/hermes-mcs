@@ -1063,6 +1063,8 @@ def _cloud_selection_page(db, kinds, max_jobs, settings, semantic_scope, exclude
                 if stale or job_id in excluded:
                     if stale:
                         progress['restated'].pop(job_id)
+                    else:
+                        pending.append(rank)
                     if from_pending:
                         pending_pos += 1
                     else:

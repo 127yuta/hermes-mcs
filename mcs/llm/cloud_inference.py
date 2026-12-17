@@ -205,7 +205,7 @@ def _history_shape(ledger, cfg, *, route, purpose, project_id, unit_key, message
 
     A unit that already reached the cloud resumes the shape its paid work belongs to:
     ``('pinned', pin)`` when the newest reproducible reservation was written by a
-    contract-pinned unit, ``('unpinned',)`` when an unpinned unit wrote it. Rows that
+    contract-pinned unit, ``('unpinned', recorded_selection)`` when an unpinned unit wrote it. Rows that
     reproduce under no current shape belong to a rebound or superseded input -- the
     guard judges their reuse as before -- so the unit is new work and None is returned.
     Only the scope the row's own binding reproduces is used, so adoption keeps exactly
@@ -588,9 +588,14 @@ class CloudInferenceUnit:
                         pass   # naming the stop never changes the refusal
                 if (not denied and history_selection is None and dict(chosen) != dict(self.selection)
                         and chosen["provider"] == self.selection["provider"]):
-                    self.selection = chosen
-                    self.model = chosen["model"]
-                    self.contract = cloud_provider_contract(selection=chosen)
+                    contract_keys = ("provider", "profile", "model", "effort", "max_tokens", "structured_output")
+                    same_contract = all(chosen.get(k) == self.selection.get(k) for k in contract_keys)
+                    if same_contract:
+                        self.selection = chosen
+                    elif inference:
+                        # self.client and the request body were built for self.selection; a changed
+                        # model/effort/max_tokens/profile must start a fresh unit instead of mutating in place.
+                        raise CloudObservationIncomplete("cloud_profile_changed")
                 if not denied and inference:
                     try:
                         waiting = (not cloud_backlog.owner_alive() or time.monotonic() >= deadline

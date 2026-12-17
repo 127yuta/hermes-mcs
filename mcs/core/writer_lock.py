@@ -269,7 +269,7 @@ def restart_intent_active(data_dir: str | None = None, *, now: float | None = No
     now = time.time() if now is None else now
     if (type(now) not in (int, float)
             or type(row.get("helper_pid")) is not int or row["helper_pid"] <= 0
-            or type(row.get("helper_started_at")) is not int
+            or type(row.get("helper_started_at")) not in (int, float)
             or not 0 < row["helper_started_at"] <= now
             or type(row.get("not_after")) not in (int, float)
             or not now < row["not_after"]

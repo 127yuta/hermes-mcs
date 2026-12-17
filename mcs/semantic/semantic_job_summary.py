@@ -236,16 +236,19 @@ def _prepare_target(run, mid, facts):
     ledger, scfg, pid, fp, policy = run.ledger, run.scfg, run.pid, run.fp, run.policy
     members = run.members
     existing = current_artifact(ledger.db, KIND_SUMMARY, mid, fp, policy, include_model=True)
-    prev_audit = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
+    raw_prev_audit = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
+    prev_audit = raw_prev_audit
     if existing and existing["meta"].get("publication_mode") != scfg["summary_mode"]:
         existing = None
         prev_audit = None
     superseded = False
+    superseded_summary_id = None
     if existing is not None and not semantic_summary_chunks.row_current(existing["meta"]):
         # A summary of an earlier meaning generation stays the current, shown
         # result until its replacement is written. It is regenerated, never
         # re-audited or reused, and its audit and spent repairs belong to it.
         superseded = True
+        superseded_summary_id = semantic_store.current_row_id(ledger.db, KIND_SUMMARY, mid, fp, policy)
         existing = None
         prev_audit = None
     revision = members[mid]["revision"]
@@ -286,10 +289,11 @@ def _prepare_target(run, mid, facts):
         run.incomplete = True
         return STOP, None
     empty_reason = {}
-    recovered, empty_reserved = (None, False) if superseded else _empty_repair_candidate(
+    recovered, empty_reserved = _empty_repair_candidate(
         ledger.db, pid, mid, fp, policy, members[mid]['revision'], scfg['summary_mode'], facts,
         reason_out=empty_reason, fact_kind=_fact_kind(scfg), bundle=run.bundle,
-        generation=functools.partial(runtime.execution_generation, scfg))
+        generation=functools.partial(runtime.execution_generation, scfg),
+        min_repair_id=superseded_summary_id)
     if empty_reserved and recovered is None:
         _why(run.diagnostics, _fixed_stop_reason(empty_reason.get('code'), 'empty_repair_unverified'))
         run.held_empty_targets.add(mid)
@@ -342,8 +346,8 @@ def _prepare_target(run, mid, facts):
     repaired = _generation_repair_spent(ledger.db, mid, fp, policy, prev_audit)
     summary["_facts"] = facts   # evidence context for the Jev audit
     return None, TargetAudit(run, mid, facts, revision, summary, producer, repaired,
-                             prev_audit=prev_audit, pass_unverified=pass_unverified,
-                             recovered=recovered)
+                             prev_audit=prev_audit, prior_audit=raw_prev_audit,
+                             pass_unverified=pass_unverified, recovered=recovered)
 
 
 def _record_summary_unavailable(run, mid, summary_reason, summary_error, *, keep_shown=False):

@@ -34,7 +34,7 @@ class TargetAudit:
     """The audit state of one target's summary across its initial audit and one repair."""
 
     def __init__(self, run, mid, facts, revision, summary, producer, repaired, *,
-                 prev_audit, pass_unverified, recovered):
+                 prev_audit, pass_unverified, recovered, prior_audit=None):
         self.mid = mid
         self.facts = facts
         self.revision = revision
@@ -42,6 +42,7 @@ class TargetAudit:
         self.producer = producer
         self.repaired = repaired
         self.prev_audit = prev_audit
+        self.prior_audit = prev_audit if prior_audit is None else prior_audit
         self.pass_unverified = pass_unverified
         self.recovered = recovered
         self.audit_client = run.jev_client
@@ -148,9 +149,9 @@ def _prior_audit_bound(run, t):
     if prior_row is None:
         return True
     try:
-        return (t.prev_audit is not None
-                and strict_json(prior_row['content']) == t.prev_audit['content']
-                and strict_json(prior_row['meta']) == t.prev_audit['meta'])
+        return (t.prior_audit is not None
+                and strict_json(prior_row['content']) == t.prior_audit['content']
+                and strict_json(prior_row['meta']) == t.prior_audit['meta'])
     except (ValueError, TypeError, RecursionError):
         return False
 
@@ -338,11 +339,13 @@ def _repair(run, t):
         if not empty_repair:
             _write_result(ledger, pid, mid, repair_pending, fp, members,
                           "PENDING", policy, scfg["summary_mode"], model=jev.model_in_use(scfg))
+        import semantic_summary_chunks
         repair_id = ledger.artifact_add_tx(
             KIND_REPAIR, json.dumps({"target_message_id": mid}),
             project_id=pid, message_id=mid, model=semantic_transport.llm_model(),
             meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "repair_count": 1,
-                  **({'empty_repair': True} if empty_repair else {})})
+                  **({'empty_repair': True} if empty_repair else {}),
+                  **semantic_summary_chunks.generation_meta()})
     t.repaired = True
     if empty_repair:
         t.empty_repair_id = repair_id

@@ -69,7 +69,8 @@ def _with_unfetched_values(db, targets, now, indexes):
     return sorted(targets + added, key=lambda t: (t["project_id"], t["dataset"], t["item_id"] or 0))
 
 
-def registered_data(db, scope, project_id, limit, *, unfetched_items=False):
+def registered_data(db, scope, project_id, limit, *, unfetched_items=False,
+                    excluded_project_ids=()):
     """Read optional registered clinical data separately from chat and memo reports.
 
     ``unfetched_items`` (for a reader that shows each item's state) also lists every item of the validated
@@ -83,11 +84,19 @@ def registered_data(db, scope, project_id, limit, *, unfetched_items=False):
         return None
     from project_metadata_view import get_project_metadata
 
-    params = [project_id] if project_id is not None else []
+    params = []
+    extra = ""
+    if project_id is not None:
+        extra += " AND project_id=?"
+        params.append(project_id)
+    excluded = sorted({pid for pid in (excluded_project_ids or ())
+                       if type(pid) is int and pid > 0})
+    if excluded:
+        extra += f" AND project_id NOT IN ({','.join('?' * len(excluded))})"
+        params.extend(excluded)
     sql = """WITH clinical AS (
         SELECT project_id,karte_id FROM patients WHERE project_type='medical'
-        AND typeof(karte_id)='integer' AND karte_id>0""" + (
-        " AND project_id=?" if project_id is not None else "") + """
+        AND typeof(karte_id)='integer' AND karte_id>0""" + extra + """
         ), targets AS (
         SELECT project_id,'medication_periods' AS dataset,NULL AS item_id FROM clinical
         UNION ALL SELECT project_id,'observation_items',NULL FROM clinical

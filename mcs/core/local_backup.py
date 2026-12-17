@@ -840,23 +840,44 @@ def _referenced_file_hashes(db_path):
             return known
     except (OSError, ValueError, UnicodeDecodeError):
         pass
+    probe_tmp = None
     try:
-        probe = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+        probe_path = db_path
+        if str(db_path).endswith(COMPRESS_SUFFIX):
+            pfd, probe_tmp = tempfile.mkstemp(prefix="probe-", dir=os.path.dirname(sidecar))
+            try:
+                with lzma.open(db_path, "rb") as src, os.fdopen(pfd, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except BaseException:
+                with suppress(OSError):
+                    os.unlink(probe_tmp)
+                probe_tmp = None
+                raise
+            probe_path = probe_tmp
+        probe = sqlite3.connect(f"{Path(probe_path).resolve().as_uri()}?mode=ro", uri=True)
         try:
             rows = probe.execute("SELECT sha256,size FROM patient_files").fetchall()
         finally:
             probe.close()
-    except sqlite3.Error:
+    except (OSError, lzma.LZMAError, sqlite3.Error):
         return None
+    finally:
+        if probe_tmp is not None:
+            with suppress(OSError):
+                os.unlink(probe_tmp)
     referenced = {sha: size for sha, size in rows if valid_hash(sha) and type(size) is int and size >= 0}
+    tmp = None
     try:
         fd, tmp = tempfile.mkstemp(prefix="files-", dir=os.path.dirname(sidecar))
         with os.fdopen(fd, "w", encoding="ascii") as handle:
             for sha, size in sorted(referenced.items()):
                 handle.write(f"{sha} {size}\n")
         os.replace(tmp, sidecar)
+        tmp = None
     except OSError:
-        pass
+        if tmp is not None:
+            with suppress(OSError):
+                os.unlink(tmp)
     return referenced
 
 
@@ -1066,6 +1087,13 @@ def marker_matches(path: str, st: os.stat_result | None = None) -> bool:
     return sig is not None and _read_ok_marker(path) == sig
 
 
+def _has_files_sidecar(path: str) -> bool:
+    candidates = [path + ".files"]
+    if path.endswith(COMPRESS_SUFFIX):
+        candidates.append(path[:-len(COMPRESS_SUFFIX)] + ".files")
+    return any(os.path.isfile(c) and not os.path.islink(c) for c in candidates)
+
+
 def homecare_copy_status():
     """Read only the owned daily ledger copy and manifest names. A list is no proof that every file was copied."""
     copies = [path for path in _daily_backups("homecare_daily", "homecare")
@@ -1073,8 +1101,9 @@ def homecare_copy_status():
     if not copies:
         return {"last_backup": None, "days_with_content": 0, "copy_state": "missing"}
     last = copies[-1]
-    manifests = sum(1 for path in copies if os.path.isfile(path + ".files") and not os.path.islink(path + ".files"))
-    return {"last_backup": os.path.basename(last).removeprefix("homecare-").removesuffix(".db"),
+    manifests = sum(1 for path in copies if _has_files_sidecar(path))
+    last_name = os.path.basename(last).removesuffix(COMPRESS_SUFFIX)
+    return {"last_backup": last_name.removeprefix("homecare-").removesuffix(".db"),
             "copy_state": "verified" if marker_matches(last) else "unverified", "days_with_content": manifests}
 
 

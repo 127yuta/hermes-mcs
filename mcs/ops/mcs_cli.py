@@ -16,7 +16,7 @@ import _mcs_path  # noqa: E402, F401
 from cli_args import JapaneseArgumentParser as _JapaneseParser  # noqa: E402
 import mcs_runtime  # noqa: E402
 from update_policy import release_tag  # noqa: E402
-from mcs_util import HOME, load_config  # noqa: E402
+from mcs_util import HOME, ProviderSettingsUnreadable, load_config  # noqa: E402
 
 
 # Keep the first page short enough to scan by purpose. The same data supplies
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
     if not os.environ.get("MCS_LIFECYCLE_PINNED"):
         try:
             python = mcs_runtime.python_executable(load_config())
-        except ValueError:
+        except (ValueError, ProviderSettingsUnreadable):
             python = sys.executable  # doctor must explain an invalid mode
         if os.path.abspath(python) != os.path.abspath(sys.executable):
             if not os.access(python, os.X_OK):
