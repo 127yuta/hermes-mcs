@@ -1,6 +1,7 @@
 """Import in-scope MCS charts and their source channels into the care-board register."""
 
 from collections import defaultdict
+import json
 import time
 
 import homecare_links
@@ -20,25 +21,64 @@ def _usable_name(members):
     return None
 
 
-def sync(db, rows, *, registry, generation):
-    """Persist one source mapping per room, never reassign a room or restore a dismissed link.
+def _review_channels(db, rows, charts, *, registry, generation, allowed):
+    """Suspend only observations in this launch's scope, without erasing the original registration."""
+    known, by_chart = {}, defaultdict(dict)
+    observed = {row["project_id"]: row for row in rows}
+    valid = {row["project_id"] for members in charts.values() for row in members}
+    ambiguous = defaultdict(set)
+    for row in rows:
+        if patient_channels.eligible(row) and row["project_id"] not in valid:
+            ambiguous[row.get("karte_id")].add(row["project_id"])
+    saved_rooms = db.execute(
+        "SELECT project_id,karte_id,project_type,hold_reason,review_projects FROM mcs_patient_channels").fetchall()
+    for project, chart, kind, before, review in saved_rooms:
+        known[project] = (chart, kind)
+        by_chart[chart][kind] = project
+        row = observed.get(project)
+        if allowed is not None and project not in allowed:
+            continue
+        witnesses = set(json.loads(review)) if review else set()
+        if allowed is not None and not witnesses.issubset(allowed):
+            # A narrower view cannot clear a dispute by omitting one of its sources.
+            reason = "ambiguous"
+            witnesses.update(ambiguous[chart])
+        elif row is None or not patient_channels.eligible(row):
+            reason = "inactive"
+        elif (row.get("karte_id"), row.get("project_type")) != (chart, kind):
+            reason = "identity_changed"
+        elif project not in valid:
+            reason = "ambiguous"
+            witnesses = ambiguous[chart]
+        else:
+            reason = None
+        pending = json.dumps(sorted(witnesses)) if reason == "ambiguous" else None
+        if before == reason and review == pending:
+            continue
+        db.execute("UPDATE mcs_patient_channels SET hold_reason=?,review_projects=? WHERE project_id=?",
+                   (reason, pending, project))
+        homecare_store.system_audit(db, registry, "core.import", "import.mcs_channel.review", project,
+                                    {"hold": before}, {"hold": reason}, source={"generation": generation})
+    return known, by_chart
+
+
+def sync(db, rows, *, registry, generation, allowed=None):
+    """Apply a complete published snapshot within the launch scope, without reassigning a room.
 
     Existing people can be identified only by a prior link. A matching name on a manually
     entered patient is a reason to wait for staff confirmation, never to merge records.
     """
+    rows = list(rows) if allowed is None else [row for row in rows if row["project_id"] in allowed]
     charts, deferred = patient_channels.charts(rows)
     result = {"created": 0, "rooms": 0, "deferred": deferred}
-    if not charts:
-        return result
     with homecare_store.transaction(db):
-        known = {}
-        by_chart = defaultdict(dict)
-        for row in db.execute("SELECT project_id,karte_id,project_type FROM mcs_patient_channels"):
-            known[row["project_id"]] = (row["karte_id"], row["project_type"])
-            by_chart[row["karte_id"]][row["project_type"]] = row["project_id"]
+        known, by_chart = _review_channels(db, rows, charts, registry=registry, generation=generation, allowed=allowed)
+        if not charts:
+            return result
+        held = homecare_links.holds(db)
         history = {row[0] for row in db.execute("SELECT DISTINCT project_id FROM patient_mcs_links")}
         active = defaultdict(list)
-        for row in homecare_links.current_rows(db):
+        for row in homecare_links.reserved_rows(db):
             active[row["project_id"]].append(row)
         manual_names = {patient_name_key(value) for row in db.execute(
             """SELECT p.name,p.kana FROM patients p
@@ -53,12 +93,19 @@ def sync(db, rows, *, registry, generation):
                 continue
             new = [row for row in members if row["project_id"] not in known]
             ids = set(previous.values()) | {row["project_id"] for row in members}
+            if (any(row["project_id"] in held for row in members)
+                    or new and (not held.keys().isdisjoint(ids) or allowed is not None and not ids.issubset(allowed))):
+                # A new sibling cannot be validated against a hidden or disputed room.
+                result["deferred"] += 1
+                continue
             linked = [row for project in ids for row in active.get(project, ())]
             needs_patient = not linked and ids.isdisjoint(history)
             if not new and not needs_patient:
                 continue
             if (len({row["patient_id"] for row in linked}) > 1
+                    or linked and any(project in history and not active.get(project) for project in ids)
                     or any(row["kind"] != "patient_room" for row in linked)):
+                # Older ledgers may have an independent unlink for the other side.
                 result["deferred"] += 1
                 continue
             source = {"generation": generation, "karte_id": karte_id, "projects": sorted(ids)}

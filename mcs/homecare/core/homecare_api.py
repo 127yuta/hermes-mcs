@@ -418,7 +418,7 @@ def _read_days(db, params, ctx):
 
 
 def _read_sheet(db, params, ctx):
-    return sheet(db, _id(params.get("patient")), registry=ctx.registry, mcs_patients=ctx.mcs_patients)
+    return sheet(db, _id(params.get("patient")), registry=ctx.registry, mcs_patients=ctx.mcs_patients, allowed=ctx.allowed)
 
 
 def _read_meta(db, params, ctx):
@@ -539,8 +539,9 @@ def _read_patients(db, params, ctx):
     if choices:
         return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
     upcoming = visits.next_planned(db, visits.site_today())
+    paused = links.held_patients(db, allowed=ctx.allowed)
     return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"]),
-                       **({"mcs_state": "out_of_scope"}
+                       **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
                           if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
                       for row in eligible]}
 
@@ -580,6 +581,7 @@ def _read_linked(db, params, ctx):
     if params.get("preview") == "1":
         # Confirm the room without returning any other patient's ledger details.
         ids = _check_channel_scope(db, project, ctx.allowed)
+        links.require_available(db, ids)
         return {**_room_preview(scope, project, kind, ids),
                 "in_use": bool(links.patients_of(db, project))}
     person = links.patient_of(db, project)
@@ -589,7 +591,7 @@ def _read_linked(db, params, ctx):
 
 def _read_link_candidates(db, params, ctx):
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
-    active = links.current_rows(db)
+    active = links.reserved_rows(db)
     linked = {row["patient_id"] for row in active}
     taken = {row["project_id"] for row in active}
     rooms = []
@@ -609,7 +611,8 @@ def _read_link_candidates(db, params, ctx):
 
 def _read_participation(db, params, ctx):
     projects = homecare_participation.measured_project_ids(db)
-    return homecare_participation.participation(db, ctx.mcs_activity(project_ids=projects), today=visits.site_today())
+    return homecare_participation.participation(db, ctx.mcs_activity(project_ids=projects), today=visits.site_today(),
+                                              allowed=ctx.allowed)
 
 
 def _opt_int(params, name):
@@ -784,18 +787,27 @@ def _check_link(db, project, scope, allowed, request):
 
 def _patient_channel(db, patient_id, scope, *, allowed=None):
     """Prefer the medical room when visible, otherwise an in-scope secondary room."""
-    rows = [row for row in links.current_rows(db) if row["patient_id"] == patient_id]
-    visible = [row["project_id"] for row in rows if row["project_id"] in scope]
-    link = rows[0] if rows else None
-    if link and not visible and (allowed is not None or len(rows) > 1):
-        return link, None, {"patient_name": None, "out_of_scope": True}
-    project = visible[0] if visible else link and link["project_id"]
+    rows = [row for row in links.reserved_rows(db) if row["patient_id"] == patient_id]
+    if not rows:
+        return None, None, {"patient_name": None}
+    projects = [row["project_id"] for row in rows]
+    held = links.holds(db)
+    visible = [pid for pid in projects if pid in scope and pid not in held]
+    paused = any(pid in held and (allowed is None or pid in allowed) for pid in projects)
+    restricted = allowed is not None and not set(projects).issubset(allowed)
+    if not visible and not paused and (allowed is not None or len(rows) > 1):
+        return rows[0], None, {"patient_name": None, "out_of_scope": True}
+    project = visible[0] if visible else None if paused else projects[0]
     channel = {"patient_name": scope[project]["patient_name"] if visible else None}
     if len(visible) > 1:
         channel.update(project_ids=visible, patient_name=links.channel_name(scope, visible))
-    if allowed is not None and any(row["project_id"] not in allowed for row in rows):
+    if paused:
+        channel["on_hold"] = True
+        if not restricted:
+            channel["decision_projects"] = projects
+    if restricted:
         channel["restricted"] = True
-    return link, project, channel
+    return rows[0], project, channel
 
 
 def _check_channel_scope(db, project, allowed):
@@ -1540,7 +1552,11 @@ def _write_link(db, body, op, ctx):
         if op == "link":
             kind = _check_link(db, project, scope, ctx.allowed, body)
         else:
-            _check_channel_scope(db, project, ctx.allowed)
+            ids = _check_channel_scope(db, project, ctx.allowed)
+            if "expected_projects" in body:
+                expected = body["expected_projects"]
+                if expected != ids or any(type(item) is not int for item in expected):
+                    raise homecare_store.Conflict("version_conflict")
         if "expected_patient_version" in body:
             version = body["expected_patient_version"]
             if type(version) is not int or records.get(db, "patient", patient)["version"] != version:
@@ -1823,7 +1839,7 @@ WRITES = {
 
 
 
-def sheet(db, patient_id, *, registry, mcs_patients, today=None):
+def sheet(db, patient_id, *, registry, mcs_patients, today=None, allowed=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)
@@ -1833,7 +1849,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
                "conditions": homecare_conditions.for_patient(db, patient_id),
                "allergies": homecare_conditions.allergies_for_patient(db, patient_id)}
     scope = {row["project_id"]: row for row in mcs_patients()}
-    link, project, channel = _patient_channel(db, patient_id, scope)
+    link, project, channel = _patient_channel(db, patient_id, scope, allowed=allowed)
+    channel.pop("decision_projects", None)  # Historical IDs are only for the unlink confirmation.
     recent = visits.done(db, patient_id)
     # 前回から変わったこと on the sheet means since the last visit that took place.
     since = visits.started_at(recent[0]) if recent else None
@@ -1848,7 +1865,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},
             "mcs": {"project_id": project, "since": since,
                     **_link_shape(db, link), **channel}
-            if project in scope else {"project_id": None, "patient_name": None, "since": None, "kind": None}}
+            if project in scope or channel.get("on_hold")
+            else {"project_id": None, "patient_name": None, "since": None, "kind": None}}
 
 
 def error_body(exc):

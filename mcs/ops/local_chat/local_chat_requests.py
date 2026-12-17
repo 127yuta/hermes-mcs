@@ -2,6 +2,7 @@
 import sqlite3
 from urllib.parse import parse_qs
 
+import local_chat_homecare
 import mcs_requests
 import patient_channels
 import request_build
@@ -357,8 +358,10 @@ def read(handler, query):
     status = (parts.get("status") or [None])[0] or None
     cursor = (parts.get("cursor") or [None])[0] or None
     try:
+        local_chat_homecare.refresh_import(handler.server)
         with handler._view() as view:
-            projects = patient_channels.projects(view.db, handler.server.allowed, project)
+            view.separate_projects = local_chat_homecare.channel_exclusions(getattr(handler.server, "homecare", None))
+            projects = patient_channels.view_projects(view, handler.server.allowed, project)
             result = view.read("requests", project=project, status=status, cursor=cursor,
                                **({"channel_projects": projects} if len(projects) > 1 else {}))
     except ValueError as exc:

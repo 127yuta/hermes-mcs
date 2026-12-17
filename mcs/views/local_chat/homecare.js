@@ -417,10 +417,11 @@ function showOffice(options = {}) {
 
 // One renderer for the directory and its compact sidebar. The register deliberately
 // exposes only the existence of a link. Only the unified response supplies a visible room ID.
-const DIRECTORY_STATES = {both: "連携済み", ledger: "ケアボードのみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外"};
+const DIRECTORY_STATES = {both: "連携済み", ledger: "ケアボードのみ", mcs: "MCSのみ", outside: "MCS閲覧範囲外", held: "MCS連携保留"};
 function directoryState(person) {
   if (person.patient_id == null) return "mcs";
   if (person.mcs_state === "out_of_scope") return "outside";
+  if (person.mcs_state === "on_hold") return "held";
   return person.project_id == null ? "ledger" : "both";
 }
 function patientChoice(person, unified) {
@@ -1047,12 +1048,15 @@ function sheetView(data, current) {
 // A facility group room is shared by its residents: it is never drawn as one person's own room.
 const groupLabel = residents => `施設グループ（入居者${residents}名）`;
 function mcsCard(link, current) {
-  if (!link.project_id) return card("MCS のやりとり", [el("p", "MCS の患者と対応付けていないか、閲覧範囲の外です。", "hc-quiet")], {wide: true});
+  if (!link.project_id) return card("MCS のやりとり", [el("p", link.on_hold
+    ? "MCSでこの患者の部屋を確認できないため、連携を保留しています。"
+    : "MCS の患者と対応付けていないか、閲覧範囲の外です。", "hc-quiet")], {wide: true});
   const open = el("button", "タイムラインを開く", "button"); open.type = "button"; open.onclick = () => openMcs(link.project_id).catch(fail);
   const brief = el("div", null, "sheet-brief"); brief.append(el("p", "MCS の記録を読み込んでいます。", "state-note"));
   sheetBrief(brief, link, current);
   const group = link.kind === "facility_group";
   const notice = group ? [el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note")] : [];
+  if (link.on_hold) notice.push(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します。", "state-note"));
   return card(`MCS のやりとり · ${link.patient_name}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
 }
 async function sheetBrief(box, link, current) {
@@ -2258,11 +2262,11 @@ async function showLinkedPharmacyPatient(projectId) {
   if (!hc.enabled) return;
   // Only the latest selection draws its chip, even when the same patient is selected twice in a row.
   const request = ++hc.linkRequest;
+  if (state.project === projectId) $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
   try {
     const data = await api("hc/linked", {project: projectId});
     const patients = data.patients || (data.patient ? [data.patient] : []);
     if (request !== hc.linkRequest || !patients.length || state.project !== projectId) return;
-    $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
     if (data.kind === "facility_group") {
       // One chip for the whole group, however many residents share the room.
       const chip = el("span", groupLabel(patients.length), "chip chip-info hc-linked");

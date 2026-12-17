@@ -83,7 +83,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     if not filters <= {"waiting", "mine", "unlinked", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
     settings = _settings()
-    pairs = patient_channels.pairs(patient_channels.rooms(view.db, allowed))
+    pairs = patient_channels.pairs(patient_channels.rooms(view.db, allowed), separate=getattr(view, "separate_projects", ()))
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))
@@ -432,12 +432,12 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     if kind == "context":
         if query or cursor or message_id is not None:
             raise ValueError("bad_arguments")
-        projects = patient_channels.projects(view.db, allowed, project)
+        projects = patient_channels.view_projects(view, allowed, project)
         records = [_context(view, pid) for pid in projects]
         return records[0] if len(projects) == 1 else patient_channel_view.combined_context(projects, records)
     if kind not in ("timeline", "search", "thread", "senders", "attachments", "evidence"):
         raise ValueError("unknown_view")
-    projects = patient_channels.projects(view.db, allowed, project)
+    projects = patient_channels.view_projects(view, allowed, project)
     if kind in ("attachments", "evidence", "thread"):
         project = patient_channels.message_project(view.db, projects, project, message_id)
     if kind == "attachments" and view._require_message(project, message_id)["body_state"] == "deleted":
@@ -764,7 +764,7 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
     if (section == "meds") != (message_id is not None) or since is not None and section not in CONTEXT_PANELS:
         raise ValueError("bad_arguments")
     cfg, now = load_config(), view.meta["generated_at"]
-    projects = patient_channels.projects(view.db, allowed, project)
+    projects = patient_channels.view_projects(view, allowed, project)
     extra = {}
     if section == "meds":
         project = patient_channels.message_project(view.db, projects, project, message_id)
@@ -808,7 +808,7 @@ def brief(view, allowed, project, *, since=None):
     import patient_brief
 
     require_project(project, allowed)
-    projects = patient_channels.projects(view.db, allowed, project)
+    projects = patient_channels.view_projects(view, allowed, project)
     cfg = load_config()
     records = [patient_brief.visit_brief(view, pid, cfg=cfg, since=since) for pid in projects]
     sections = [[*record["sections"], record["signals"]] for record in records]
@@ -829,7 +829,7 @@ def _signals(view, project):
 def counts(view, allowed, project):
     """Heading counts of one patient: open signals and request replies, each with whether it is confirmed."""
     require_project(project, allowed)
-    projects = patient_channels.projects(view.db, allowed, project)
+    projects = patient_channels.view_projects(view, allowed, project)
     return {"snapshot": view.meta, **_channel_counts(view, projects, _signal_counts(view), _settings())}
 
 
@@ -956,7 +956,7 @@ def registered(view, allowed, project):
               "collection_reason": "config_missing" if config_state == "missing" else None,
               "config_state": config_state}
     # Only the authorized medical room has chart-level datasets.
-    projects = patient_channels.projects(view.db, allowed, project)
+    projects = patient_channels.view_projects(view, allowed, project)
     if len(projects) > 1:
         config["project_id"] = projects[0]
     data = registered_data(view.db, "detail", projects[0], None, unfetched_items=True)
@@ -1031,7 +1031,7 @@ def source_search(view, allowed, project, query, *, cursor=None):
             position = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")))
         except (ValueError, UnicodeError, binascii.Error, RecursionError):
             raise ValueError("search_cursor_invalid") from None
-    projects = patient_channels.projects(view.db, allowed, project)
+    projects = patient_channels.view_projects(view, allowed, project)
     channel = {"project_ids": list(projects)} if len(projects) > 1 else {}
     group = (project_identity(view.db, project) or {}).get("group") is True
     try:

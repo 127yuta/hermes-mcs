@@ -11,7 +11,7 @@ def measured_project_ids(db):
                    if row["kind"] == "patient_room" and type(row["project_id"]) is int})
 
 
-def participation(db, mcs_rows, *, today):
+def participation(db, mcs_rows, *, today, allowed=None):
     """Patients without an MCS link and linked patients whose recent posts have one recorded profession.
 
     Only metadata is read. A shared facility group room cannot attribute posts to one resident,
@@ -22,7 +22,8 @@ def participation(db, mcs_rows, *, today):
     patients = [dict(row) for row in db.execute(
         "SELECT patient_id,name,kana FROM patients WHERE status='active' ORDER BY kana,name,patient_id")]
     current = {}
-    for row in links.current_rows(db):
+    held = links.holds(db)
+    for row in links.reserved_rows(db):
         current.setdefault(row["patient_id"], []).append(row)
 
     unlinked = []
@@ -46,8 +47,13 @@ def participation(db, mcs_rows, *, today):
         if channel[0]["kind"] != "patient_room":
             unmeasured["shared_room"] += 1
             continue
-        visible = [activities[row["project_id"]] for row in channel if row["project_id"] in activities]
+        visible = [activities[row["project_id"]] for row in channel
+                   if row["project_id"] in activities and row["project_id"] not in held
+                   and (allowed is None or row["project_id"] in allowed)]
         measured.update(item["project_id"] for item in visible)
+        if any(row["project_id"] in held and (allowed is None or row["project_id"] in allowed) for row in channel):
+            unmeasured["incomplete"] += 1
+            continue
         if len(visible) != len(channel):
             unmeasured["out_of_scope"] += 1
             continue

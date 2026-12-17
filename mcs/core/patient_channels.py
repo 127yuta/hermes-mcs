@@ -28,14 +28,19 @@ def rooms(db, allowed, *, project=None):
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 
+def eligible(row):
+    """Rooms eligible for automatic registration and shared clinical context."""
+    return (row.get("project_type") in ROOM_TYPES and row.get("is_archived") == 0
+            and row.get("fetch_state") != "forbidden"
+            and row.get("fetch_reason") not in ("forbidden", "permission_denied", "access_revoked"))
+
+
 def charts(rows):
     """Return unambiguous current charts (medical first) and the number awaiting identification."""
     candidates = defaultdict(list)
     deferred = 0
     for row in rows:
-        if (row.get("project_type") not in ROOM_TYPES or row.get("is_archived") != 0
-                or row.get("fetch_state") == "forbidden"
-                or row.get("fetch_reason") in ("forbidden", "permission_denied", "access_revoked")):
+        if not eligible(row):
             continue
         if not valid_id(row.get("karte_id")) or not valid_id(row.get("project_id")):
             deferred += 1
@@ -53,20 +58,26 @@ def charts(rows):
     return identified, deferred
 
 
-def pairs(rows):
+def pairs(rows, *, separate=()):
     """Map either room ID to the ordered pair. Never include IDs from outside the supplied scope."""
     result = {}
     identified, _ = charts(rows)
     for members in identified.values():
         if len(members) == 2:
             ids = tuple(row["project_id"] for row in members)
-            result.update(dict.fromkeys(ids, ids))
+            if all(pid not in separate for pid in ids):
+                result.update(dict.fromkeys(ids, ids))
     return result
 
 
-def projects(db, allowed, project):
+def projects(db, allowed, project, *, separate=()):
     """The visible source rooms of this channel, or just the requested room."""
-    return pairs(rooms(db, allowed, project=project)).get(project, (project,))
+    return pairs(rooms(db, allowed, project=project), separate=separate).get(project, (project,))
+
+
+def view_projects(view, allowed, project):
+    """Respect care-board holds when opening any part of a patient channel."""
+    return projects(view.db, allowed, project, separate=getattr(view, "separate_projects", ()))
 
 
 def valid_pair(db, project, ids):

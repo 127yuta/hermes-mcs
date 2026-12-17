@@ -3489,6 +3489,9 @@ async function checkGroupLinkScreens() {
   sandbox.api = async () => ({kind: "patient_room", patient: residents[0], patients: [residents[0]]});
   await run("showLinkedPharmacyPatient(13)");
   assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["患者情報　合成 入居者1"]);
+  sandbox.api = async () => ({kind: "patient_room", patient: null, patients: []});
+  await run("showLinkedPharmacyPatient(13)");
+  assert.equal(chips.querySelectorAll(".hc-linked").length, 0, "an unresolved room cannot retain its former patient's shortcut");
   // A resident's sheet shows a shared room's brief under a notice that other residents' posts are in it.
   sandbox.api = async () => ({sections: []});
   const shared = content(run('mcsCard({project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}, () => true)'));
@@ -3532,6 +3535,20 @@ async function checkGroupLinkScreens() {
   assert.equal(dialog.fields[1][1], "11 / 22");
   assert.equal(dialog.fields[3][1], "医療者側と患者側の両方");
   assert.equal(posted.length, 1, "cancelling the paired preview writes nothing");
+  const held = {kind: "patient_room", project_id: null, patient_name: null, on_hold: true, decision_projects: [11, 22]};
+  assert.equal(run('directoryState({patient_id: 7, mcs_state: "on_hold"})'), "held");
+  assert.match(content(run("mcsCard")(held, () => true)), /連携を保留/);
+  run("mcsLink")(linkBox, {...ledger, mcs: {...held, decision_projects: undefined, restricted: true}}, async () => {});
+  assert.match(content(linkBox), /この閲覧範囲では対応付けを変更できません/);
+  assert.doesNotMatch(content(linkBox), /11|22|対応付けを解除|タイムラインを開く/);
+  run("mcsLink")(linkBox, {...ledger, mcs: held}, async () => {});
+  assert.match(content(linkBox), /連携を保留/);
+  assert.deepEqual(linkBox.querySelectorAll("button").map(node => node.textContent), ["対応付けを解除"]);
+  sandbox.reviewAction = async review => {dialog = review; return true;};
+  linkBox.querySelector(".text-button").click(); await settle();
+  assert.equal(dialog.fields[1][1], "11 / 22");
+  assert.deepEqual(posted[1], ["api/hc/unlink", {patient: 7, project: 11, expected_projects: [11, 22],
+    expected_history: 14, expected_patient_version: 3, actor: 1}]);
   sandbox.reviewAction = originalReview;
   // The linked state names the shared room as a group.
   run("mcsLink")(linkBox, {...ledger, mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}}, async () => {});

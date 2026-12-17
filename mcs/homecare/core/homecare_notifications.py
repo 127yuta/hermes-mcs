@@ -106,6 +106,8 @@ def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=Non
     if project_id is not None and allowed_projects is not None and project_id not in allowed_projects:
         raise ValueError("project_not_allowed")
     if patient_id is not None and project_id is not None:
+        if project_id in homecare_links.holds(db):
+            raise records.InvalidFields(["project_id"])
         linked_pid = homecare_links.patient_of(db, project_id)
         if linked_pid is not None and linked_pid != patient_id:
             raise records.InvalidFields(["project_id"])

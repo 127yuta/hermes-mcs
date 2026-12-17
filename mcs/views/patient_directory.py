@@ -14,7 +14,8 @@ def people(view, allowed, hc, *, query="", patient_ids=None):
         raise ValueError("bad_query")
     rooms = patient_channels.rooms(view.db, allowed)
     rooms_by_id = {row["project_id"]: row for row in rooms}
-    pairs = patient_channels.pairs(rooms)
+    pairs = patient_channels.pairs(rooms, separate=homecare_links.separate_projects(hc))
+    paused = homecare_links.held_patients(hc, allowed=allowed)
     by_patient = {}
     for link in homecare_links.current_rows(hc):
         pid = link["patient_id"]
@@ -46,7 +47,8 @@ def people(view, allowed, hc, *, query="", patient_ids=None):
                      "link_kind": link["kind"] if room is not None else None,
                      "name": patient["name"], "kana": patient["kana"], "status": patient["status"],
                      "ledger": True, "mcs": room is not None,
-                     "mcs_state": "in_scope" if room is not None else ("out_of_scope" if project_id is not None else "missing"),
+                     "mcs_state": "in_scope" if room is not None else "on_hold" if patient["patient_id"] in paused
+                     else "out_of_scope" if project_id is not None else "missing",
                      **channel(project_id)})
     for room in rooms:
         # Only the all-patients view can include rooms without a ledger patient.

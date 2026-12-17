@@ -36,7 +36,11 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
         import scope_temp
         sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
     patients = [dict(row) for row in view.db.execute(sql + " ORDER BY patient_name,project_id", params)]
-    pairs = patient_channels.pairs(patients)
+    separate = getattr(view, "separate_projects", ())
+    if homecare_db is not None:
+        import homecare_links
+        separate = homecare_links.separate_projects(homecare_db)
+    pairs = patient_channels.pairs(patients, separate=separate)
 
     def primary(project_id):
         return pairs[project_id][0] if project_id in pairs else project_id
@@ -79,7 +83,6 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
                 mark["ref_count"] += len(refs)
                 mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
     if homecare_db is not None and patients:
-        import homecare_links
         links = {}
         for row in homecare_links.current_rows(homecare_db):
             if patient_ids is not None and row["patient_id"] not in patient_ids:

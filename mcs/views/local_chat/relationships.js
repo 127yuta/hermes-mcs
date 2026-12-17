@@ -52,11 +52,14 @@ function mcsLink(box, data, reload) {
     box.append(el("p", "対応付けたMCSの部屋は閲覧範囲外です。", "hc-quiet"));
     return;
   }
-  if (mcs.project_id) {
+  if (mcs.project_id || mcs.on_hold) {
     const label = mcs.patient_name || "名称を確認できない部屋";
-    const ids = channelIds(mcs);
-    box.append(el("p", `${label}（${mcsIds(mcs)}）${shared ? `を${groupLabel(mcs.residents)}として` : "と"}対応付けています。`));
-    if (ids.length === 2) box.append(el("p", `医療者側（${ids[0]}）と患者側（${ids[1]}）の投稿をまとめて表示します。`, "hc-quiet"));
+    const ids = mcs.decision_projects || channelIds(mcs);
+    if (mcs.project_id) box.append(el("p", `${label}（${mcsIds(mcs)}）${shared ? `を${groupLabel(mcs.residents)}として` : "と"}対応付けています。`));
+    if (mcs.on_hold) {
+      box.append(el("p", mcs.project_id ? "もう一方の部屋は患者を確認できないため、連携を保留しています。" :
+        "MCSでこの患者の部屋を確認できないため、連携を保留しています。", "hc-quiet"));
+    } else if (ids.length === 2) box.append(el("p", `医療者側（${ids[0]}）と患者側（${ids[1]}）の投稿をまとめて表示します。`, "hc-quiet"));
     if (shared) box.append(el("p", "ほかの入居者の投稿も、この患者のタイムラインに含まれます。", "hc-quiet"));
     if (mcs.patient_name) actions.controls.append(el("button", "MCS のタイムラインを開く", "button",
       {type: "button", onclick: () => openMcs(mcs.project_id).catch(fail)}));
@@ -66,7 +69,7 @@ function mcsLink(box, data, reload) {
     }
     const undo = el("button", "対応付けを解除", "text-button", {type: "button"});
     undo.onclick = () => actions.submit({
-      op: "unlink", body: {...pins(), project: mcs.project_id},
+      op: "unlink", body: {...pins(), project: mcs.project_id || ids[0], expected_projects: ids},
       review: {title: "MCS の対応付けを解除", fields: [patientRef(patient), ["MCS ID", ids.join(" / ")],
         ["部屋名", label], ["種類", shared ? groupLabel(mcs.residents) : "個人の部屋"]],
         description: (shared ? "ほかの入居者の対応付けは残ります。" :

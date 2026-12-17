@@ -13,6 +13,7 @@ import unittest
 import homecare_api
 import homecare_catalog
 import homecare_links as links
+import homecare_mcs_context
 import homecare_mcs_import
 import homecare_modules
 import homecare_notifications
@@ -227,6 +228,157 @@ class PatientImportTest(unittest.TestCase):
         self.assertEqual(self.sync(room(1, chart=91))["deferred"], 1)
         self.assertEqual(len(records.patient_list(self.db)), 1)
 
+    def test_changed_chart_suspends_only_that_source_and_keeps_the_original_decision(self):
+        rows = [room(11), room(22, "patient"), room(33, chart=91, name="合成 別人")]
+        self.sync(*rows)
+        first, other = (links.patient_of(self.db, project) for project in (11, 33))
+        original = links.history(self.db, first)
+        changed = [rows[0], room(22, "patient", 91, "合成 別人"), rows[2]]
+        self.assertEqual(self.sync(*changed), {"created": 0, "rooms": 0, "deferred": 1})
+        self.sync(*changed)
+        self.assertEqual(links.holds(self.db), {22: "identity_changed"})
+        self.assertEqual(links.projects_of(self.db, first), [11])
+        self.assertEqual(links.projects_of(self.db, other), [33])
+        self.assertIsNone(links.patient_of(self.db, 22))
+        self.assertEqual(homecare_mcs_context.projects(self.db, [22], on_date="2026-01-01"), {})
+        self.assertEqual(homecare_scope.scope_projects(self.db, f"person:{first}")["projects"], {11})
+        measured = [{**changed[0], "fetch_state": "complete", "history_floor": -1, "posts": 3,
+                     "professions": ["合成 職種"]}]
+        activity = homecare_participation.participation(self.db, measured, today="2026-01-01")
+        self.assertEqual(activity["narrow"], [])
+        self.assertEqual(activity["unmeasured"]["incomplete"], 1)
+        self.assertEqual(homecare_notifications.resolve_patient_and_project(self.db, None, 22), (None, 22))
+        with self.assertRaises(records.InvalidFields):
+            homecare_notifications.resolve_patient_and_project(self.db, first, 22)
+
+        def read(route, allowed=None, **params):
+            return homecare_api.read(self.db, route, params, registry=REGISTRY, allowed=allowed,
+                                     mcs_patients=lambda: changed)
+
+        self.assertIsNone(read("linked", project="22")["patient"])
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            read("linked", project="22", preview="1")
+        channel = read("patient", patient=str(first))["mcs"]
+        self.assertEqual((channel["project_id"], channel["decision_projects"]), (11, [11, 22]))
+        self.assertTrue(channel["on_hold"])
+        self.assertNotIn("project_ids", channel)
+        for route in ("sheet", "patient"):
+            channel = read(route, {11}, patient=str(first))["mcs"]
+            self.assertEqual(channel["project_id"], 11)
+            self.assertTrue(channel["restricted"])
+            self.assertNotIn("on_hold", channel)
+            self.assertNotIn("decision_projects", channel)
+        limited = read("patient", {22}, patient=str(first))["mcs"]
+        self.assertIsNone(limited["project_id"])
+        self.assertTrue(limited["restricted"] and limited["on_hold"])
+        self.assertNotIn("decision_projects", limited)
+        self.assertTrue(read("patient", set(), patient=str(first))["mcs"]["out_of_scope"])
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 0, "deferred": 0})
+        self.assertEqual(links.holds(self.db), {})
+        self.assertEqual(links.history(self.db, first), original)
+        self.assertEqual(links.patient_of(self.db, 22), first)
+        self.assertEqual(len(records.patient_list(self.db)), 2)
+        self.assertEqual(self.db.execute(
+            "SELECT count(*) FROM audit_events WHERE kind='import.mcs_channel.review'").fetchone()[0], 2)
+
+    def test_inactive_missing_or_changed_only_source_is_reserved_until_recovery_or_manual_unlink(self):
+        self.sync(room(1))
+        pid = links.patient_of(self.db, 1)
+        actor = self.staff()
+        other = self.manual(actor, "合成 別人")
+        for rows in ([], [room(1, is_archived=1)], [room(1, fetch_state="forbidden")],
+                     [room(1, fetch_reason="access_revoked")], [room(1, "patient")], [room(1, chart=None)]):
+            with self.subTest(rows=rows):
+                self.sync(*rows)
+                self.assertEqual(links.current(self.db), {pid: None})
+                self.assertEqual(links.current_rows(self.db), [])
+                self.assertEqual(links.available_rooms(self.db, rows, set()), [])
+                with self.assertRaises(homecare_store.Conflict):
+                    links.link(self.db, other, 1, actor=actor)
+                with self.assertRaises(homecare_store.Conflict):
+                    links.link(self.db, pid, 2, actor=actor)
+                self.assertEqual(self.sync(room(1))["created"], 0)
+                self.assertEqual(links.patient_of(self.db, 1), pid)
+        self.sync(room(1, "group"))
+        reply = homecare_api.read(self.db, "patient", {"patient": str(pid)}, registry=REGISTRY,
+                                  mcs_patients=lambda: [room(1, "group")])
+        self.assertTrue(reply["mcs"]["on_hold"])
+        self.assertIsNone(reply["mcs"]["project_id"])
+        self.assertEqual(reply["candidates"], [])
+        links.unlink(self.db, pid, 1, actor=actor)
+        self.sync(room(1))
+        self.assertIsNone(links.patient_of(self.db, 1))
+        self.assertEqual(len(records.patient_list(self.db)), 2)
+
+    def test_a_restricted_snapshot_cannot_clear_a_name_conflict_or_retire_hidden_rooms(self):
+        rows = [room(1), room(2, "patient")]
+        self.sync(*rows)
+        pid = links.patient_of(self.db, 1)
+
+        def restricted():
+            return homecare_mcs_import.sync(self.db, rows[:1], registry=REGISTRY, generation="partial", allowed={1})
+
+        restricted()
+        self.assertEqual(links.projects_of(self.db, pid), [1, 2])
+        self.sync(rows[0], room(2, "patient", name="合成 別人"))
+        self.assertEqual(links.holds(self.db), {1: "ambiguous", 2: "ambiguous"})
+        self.assertEqual(restricted()["deferred"], 1)
+        self.assertEqual(links.projects_of(self.db, pid), [])
+        result = homecare_mcs_import.sync(self.db, rows, registry=REGISTRY, generation="both", allowed={1, 2})
+        self.assertEqual(result, {"created": 0, "rooms": 0, "deferred": 0})
+        self.assertEqual(links.projects_of(self.db, pid), [1, 2])
+        # A duplicate of the same room type may never have been registered.
+        self.sync(*rows, room(3))
+        homecare_mcs_import.sync(self.db, rows, registry=REGISTRY, generation="pair", allowed={1, 2})
+        self.assertEqual(links.projects_of(self.db, pid), [])
+        self.sync(*rows)
+        self.assertEqual(links.projects_of(self.db, pid), [1, 2])
+
+    def test_migration_never_overrides_a_second_staff_decision_or_an_independent_unlink(self):
+        staff = self.staff()
+        first, second = self.manual(staff, "合成 あお"), self.manual(staff, "合成 あか")
+        links.link(self.db, first, 11, actor=staff)
+        links.link(self.db, second, 22, actor=staff)
+        rows = [room(11), room(22, "patient")]
+        for expected in (second, None):
+            if expected is None:
+                links.unlink(self.db, second, 22, actor=staff)
+            self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 0, "deferred": 1})
+            self.assertEqual(links.patient_of(self.db, 11), first)
+            self.assertEqual(links.patient_of(self.db, 22), expected)
+            self.assertIn(11, links.separate_projects(self.db))
+        links.unlink(self.db, first, 11, actor=staff)
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 2, "deferred": 0})
+        self.assertEqual(links.current_rows(self.db), [])
+        links.link(self.db, first, 22, actor=staff)
+        self.assertEqual(links.projects_of(self.db, first), [11, 22])
+
+    def test_replacing_a_disputed_medical_room_cannot_regroup_the_patient_room(self):
+        self.sync(room(11), room(22, "patient"))
+        pid = links.patient_of(self.db, 11)
+        self.sync(room(11, chart=91), room(22, "patient"), room(33))
+        self.assertEqual(links.projects_of(self.db, pid), [22])
+        self.assertTrue({11, 22}.issubset(links.separate_projects(self.db)))
+        self.assertIsNone(links.patient_of(self.db, 33))
+
+    def test_unlink_rejects_a_new_room_added_after_staff_review(self):
+        self.sync(room(22, "patient"))
+        actor = self.staff()
+        pid = links.patient_of(self.db, 22)
+        old = links.history(self.db, pid)[0]["link_id"]
+        self.sync(room(11), room(22, "patient"))
+
+        def unlink(ids):
+            return homecare_api.write(self.db, "unlink", {"patient": pid, "actor": actor, "project": 22,
+                                      "expected_projects": ids, "expected_history": old},
+                                      registry=REGISTRY, allowed=None, mcs_patients=list)
+        for stale in ([22], [22, 11], [11.0, 22], None):
+            with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                unlink(stale)
+        self.assertEqual(links.projects_of(self.db, pid), [11, 22])
+        self.assertTrue(unlink([11, 22])["ok"])
+        self.assertEqual(links.projects_of(self.db, pid), [])
+
     def test_sheet_participation_and_manual_changes_respect_both_sources_and_launch_scope(self):
         rows = [room(1), room(2, "patient")]
         self.sync(*rows)
@@ -346,6 +498,33 @@ class PatientImportTest(unittest.TestCase):
             self.assertIsNone(links.patient_of(db, 2))
             self.assertEqual(len(records.patient_list(db)), 2)
 
+    def test_previous_channel_schema_keeps_an_automatic_patient_and_their_history(self):
+        folder = self.root / "before_holds"
+        folder.mkdir()
+        for path in sorted(homecare_modules.CORE.migrations.glob("*.sql"))[:42]:
+            shutil.copyfile(path, folder / path.name)
+        path = self.root / "previous.db"
+        old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
+        with closing(homecare_store.connect(path, [old])) as db:
+            actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
+            pid = records.create(db, "patient", {"name": "合成 花子", "phone": "000"},
+                                 actor=actor, registry=REGISTRY)["patient_id"]
+            db.executemany("INSERT INTO mcs_patient_channels VALUES(?,90,?,?,1.0)",
+                           [(1, "medical", pid), (2, "patient", None)])
+            before = links.history(db, pid)
+        with closing(homecare_store.connect_readonly(path)) as db:
+            self.assertEqual(links.projects_of(db, pid), [1, 2])
+            self.assertEqual(links.separate_projects(db), set())
+        with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
+            self.assertEqual(links.holds(db), {})
+            self.assertEqual(links.history(db, pid), before)
+            self.assertEqual(links.projects_of(db, pid), [1, 2])
+            homecare_mcs_import.sync(db, [room(1, chart=91), room(2, "patient")],
+                                     registry=REGISTRY, generation="after")
+            self.assertEqual(links.projects_of(db, pid), [2])
+            self.assertEqual(links.history(db, pid), before)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
     def test_published_generation_is_imported_without_a_browser_and_failure_is_retried(self):
         source = self.root / "ledger.db"
         destination = self.root / "snapshots"
@@ -379,3 +558,11 @@ class PatientImportTest(unittest.TestCase):
             tick()
             self.assertEqual(watcher.state, {"state": "ready", "created": 0, "rooms": 1, "deferred": 0})
             self.assertEqual(links.patient_of(self.db, 1), links.patient_of(self.db, 3))
+            with store.db:
+                store.db.execute("UPDATE patients SET karte_id=4 WHERE project_id=3")
+            ledger.publish_snapshot(str(source), str(destination))
+            # A request issued before the five-second tick cannot use the superseded link.
+            server.patient_import = watcher
+            local_chat_homecare.refresh_import(server)
+            self.assertIsNone(links.patient_of(self.db, 3))
+            self.assertEqual(links.holds(self.db), {3: "identity_changed"})

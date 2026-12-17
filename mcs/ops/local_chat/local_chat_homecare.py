@@ -59,37 +59,70 @@ class PatientImport:
     def __init__(self, server):
         self.server = server
         self.signature = None
+        self.lock = threading.Lock()
         self.recheck = threading.Event()
         self.next_check = 0
         self.state = {"state": "waiting"}
 
-    def refresh(self):
+    def refresh(self, *, on_request=False):
+        """A new publication can precede the next background tick. Check before combining the stores."""
         server = self.server
         if server.homecare is None or server.read_only:
             return
-        now = time.monotonic()
-        if now < self.next_check:
+        if not on_request and time.monotonic() < self.next_check:
             return
-        self.next_check = now + 5
+        if not self.lock.acquire(blocking=on_request):
+            return
+        try:
+            self._sync(on_request)
+        finally:
+            self.lock.release()
+
+    def _sync(self, on_request):
+        server = self.server
+        if not on_request:
+            self.next_check = time.monotonic() + 5
+        published = False
         try:
             signature = _snapshot_signature(server.snapshot, server.allowed)
-            if signature == self.signature and not self.recheck.is_set():
+            if signature == self.signature and (on_request or not self.recheck.is_set()):
                 return
             self.recheck.clear()
             with closing(View(server.snapshot)) as view:
+                published = True
                 rows = patient_channels.rooms(view.db, server.allowed)
                 generation = view.meta["generation_id"]
             registry = server.homecare_registry
             with closing(homecare_store.connect(server.homecare, registry.modules)) as db:
                 # A busy ledger must not make a listener unresponsive. Retry on the next pass.
                 db.execute("PRAGMA busy_timeout=250")
-                counts = homecare_mcs_import.sync(db, rows, registry=registry, generation=generation)
+                counts = homecare_mcs_import.sync(db, rows, registry=registry, generation=generation,
+                                                  allowed=server.allowed)
             self.signature = signature
             self.state = {"state": "ready", **counts}
         except (OSError, sqlite3.Error, ValueError, RuntimeError):
             # Never expose an exception, source path, chart ID or patient in service logs.
             self.signature = None
             self.state = {"state": "unavailable"}
+            # The local register also operates before the first MCS publication.
+            # Never combine a newer, readable snapshot with an older association.
+            if on_request and published:
+                raise sqlite3.OperationalError("patient_import_unavailable") from None
+
+
+def refresh_import(server):
+    """Check an installed watcher before a request combines patient and MCS records."""
+    watcher = getattr(server, "patient_import", None)
+    if watcher is not None:
+        watcher.refresh(on_request=True)
+
+
+def channel_exclusions(path):
+    """Consult the same decisions for the native MCS reader and the care-board directory."""
+    if path is None:
+        return set()
+    with closing(homecare_store.connect_readonly(path)) as db, homecare_store.read_snapshot(db):
+        return homecare_links.separate_projects(db)
 
 
 def mcs_patients(snapshot, allowed):
@@ -299,6 +332,7 @@ def _ids(rows, *, channels=False):
             projects.append(project)
         if channels:
             projects.extend(pid for pid in row.get("project_ids") or () if _homecare_id(pid) is not None)
+            projects.extend(pid for pid in row.get("decision_projects") or () if _homecare_id(pid) is not None)
     return projects
 
 
@@ -911,6 +945,8 @@ def handle(handler, method, route, query=None, body=None):
     allowed = handler.server.allowed
     subject = None
     try:
+        if not route.startswith("session."):
+            refresh_import(handler.server)
         if method == "POST" and route in ("link", "unlink", "link.bulk"):
             # Record both source rooms before any mutation. An unavailable log blocks the write.
             subject = _link_subject(handler.server, mcs_subject(method, route, query, body, None))

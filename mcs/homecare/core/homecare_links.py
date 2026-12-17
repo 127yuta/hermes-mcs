@@ -13,10 +13,13 @@ from homecare_store import Conflict, audit, transaction
 KINDS = ("patient_room", "facility_group")
 
 
+def _has_channels(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='patient_mcs_actions'").fetchone() is not None
+
+
 def _active(db):
     """One active decision per patient. A read-only job may see a pre-import ledger."""
-    source = "patient_mcs_actions" if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='view' AND name='patient_mcs_actions'").fetchone() else "patient_mcs_links"
+    source = "patient_mcs_actions" if _has_channels(db) else "patient_mcs_links"
     rows = db.execute(f"""SELECT l.patient_id,l.project_id,l.action,l.kind FROM {source} l
         JOIN (SELECT patient_id,project_id,max(link_id) AS link_id FROM {source}
               GROUP BY patient_id,project_id) latest USING(link_id)
@@ -32,8 +35,35 @@ def _channels(db):
     return channels
 
 
-def current_rows(db):
-    """Expand an active decision to both rooms of the chart, medical first."""
+def holds(db):
+    """Unavailable source rooms, retaining compatibility with older read-only ledgers."""
+    if not any(row[1] == "hold_reason" for row in db.execute("PRAGMA table_info(mcs_patient_channels)")):
+        return {}
+    return dict(db.execute("SELECT project_id,hold_reason FROM mcs_patient_channels WHERE hold_reason IS NOT NULL"))
+
+
+def require_available(db, projects):
+    """Neither a preview nor a staff decision may attach an unresolved source."""
+    if not holds(db).keys().isdisjoint(projects):
+        raise Conflict("version_conflict")
+
+
+def separate_projects(db):
+    """Keep disputed sources and independent staff decisions out of inferred MCS pairs."""
+    separate = set(holds(db))
+    source, decisions = _active(db)
+    if source == "patient_mcs_links":
+        return {row["project_id"] for row in decisions}
+    channels = _channels(db)
+    for project, ids in channels.items():
+        if len(ids) == 1 or not separate.isdisjoint(ids):
+            separate.add(project)
+    separate.update(row["project_id"] for row in decisions if row["project_id"] not in channels)
+    return separate
+
+
+def reserved_rows(db):
+    """A hold suspends access. The original staff decision still reserves the channel."""
     source, active = _active(db)
     if source == "patient_mcs_links" or not active:
         return active
@@ -42,14 +72,30 @@ def current_rows(db):
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
+def current_rows(db):
+    """Usable sources of active decisions, medical first."""
+    held = holds(db)
+    return [row for row in reserved_rows(db) if row["project_id"] not in held]
+
+
 def current(db, *, allowed=None):
     """One preferred visible project per patient. A hidden link is still a link."""
     result = {}
-    for row in current_rows(db):
+    held = holds(db)
+    for row in reserved_rows(db):
         patient, project = row["patient_id"], row["project_id"]
-        if result.setdefault(patient, None) is None and (allowed is None or project in allowed):
+        if result.setdefault(patient, None) is None and project not in held and (allowed is None or project in allowed):
             result[patient] = project
     return result
+
+
+def held_patients(db, *, allowed=None):
+    """People with a suspended source in scope. Never identify a hidden room."""
+    held = holds(db)
+    if not held:
+        return set()
+    return {row["patient_id"] for row in reserved_rows(db)
+            if row["project_id"] in held and (allowed is None or row["project_id"] in allowed)}
 
 
 def personal_channels(rows, *, allowed=None):
@@ -73,6 +119,8 @@ def projects_of(db, patient_id):
 
 def channel_projects(db, project):
     """The registered source IDs even when a channel has been manually disconnected."""
+    if not _has_channels(db):
+        return [project]
     return [row[0] for row in db.execute(
         "SELECT project_id FROM mcs_patient_channels WHERE karte_id="
         "(SELECT karte_id FROM mcs_patient_channels WHERE project_id=?) ORDER BY project_type",
@@ -109,7 +157,8 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
     get(db, "patient", patient_id)
     if kind not in KINDS:
         raise ValueError("bad_request")
-    rows = current_rows(db)
+    require_available(db, channel_projects(db, project_id))
+    rows = reserved_rows(db)
     if any(row["patient_id"] == patient_id for row in rows):
         raise Conflict("already_linked")
     same_project = [row for row in rows if row["project_id"] == project_id]
@@ -130,7 +179,7 @@ def unlink_tx(db, patient_id, project_id, *, actor, reason=""):
         raise RuntimeError("link write outside transaction")
     _check(project_id, reason)
     require_actor(db, actor)
-    if project_id not in projects_of(db, patient_id):
+    if not any(row["project_id"] == project_id and row["patient_id"] == patient_id for row in reserved_rows(db)):
         raise Conflict("not_linked")
     # Undo the original decision even if the other side of the channel was selected.
     active = next(row for row in _active(db)[1] if row["patient_id"] == patient_id)
@@ -169,10 +218,11 @@ def available_rooms(db, mcs_patients, taken):
     """Offer each free, fully visible personal channel once for staff confirmation."""
     scope = {row["project_id"]: row for row in mcs_patients if row.get("project_type") != "group"}
     channels = _channels(db)
+    held = holds(db)
     rooms = []
     for project, row in scope.items():
         ids = channels.get(project, [project])
-        if project != ids[0] or any(pid not in scope or pid in taken for pid in ids):
+        if project != ids[0] or any(pid not in scope or pid in taken or pid in held for pid in ids):
             continue
         if len(ids) > 1:
             row = {**row, "project_ids": ids, "patient_name": channel_name(scope, ids)}

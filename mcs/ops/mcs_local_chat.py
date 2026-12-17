@@ -239,6 +239,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         local_chat_view.require_project(project, allowed)
     view = View(snapshot)
     try:
+        if route in ROOM_ROUTES or route == "patients":
+            view.separate_projects = hc.channel_exclusions(homecare_path)
         if route == "patients":
             return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
                                              filters=filters, station=station)
@@ -835,6 +837,8 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _mcs(self, route, query):
         try:
+            if route in ROOM_ROUTES or route in SCOPED_VIEWS:
+                hc.refresh_import(self.server)
             allowed, patients = self._read_scope(route, query, self.server.allowed)
             result = response(self.server.snapshot, allowed, route, query,
                               homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,

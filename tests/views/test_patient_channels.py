@@ -124,6 +124,36 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual({(r["project_id"], r["message_id"]) for r in mark["refs"]}, {(11, 1), (22, 2)})
         self.assertEqual(server.read_subject("board", "", board), (None, [11, 22], False))
 
+    def test_a_changed_chart_does_not_silently_join_the_other_patient(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "care.db"
+            registry = homecare_catalog.registry(["pharmacy"])
+            with closing(homecare_store.connect(path, registry.modules)) as db:
+                rows = patient_channels.rooms(self.view.db, None)
+                before = [{**r, "karte_id": 72} if r["project_id"] == 22 else r for r in rows]
+                homecare_mcs_import.sync(db, before, registry=registry, generation="before")
+                homecare_mcs_import.sync(db, rows, registry=registry, generation="after")
+                self.assertEqual(homecare_links.holds(db), {22: "identity_changed"})
+
+            def read(route, query=""):
+                return server.response(self.snapshot, None, route, query, homecare_path=path)
+
+            for route in ("patients", "board", "people"):
+                items = read(route)["items"]
+                self.assertEqual({row["project_id"] for row in items}, {11, 22, 33, 44})
+                self.assertFalse(any("project_ids" in row for row in items))
+            raw, = read("people", "q=22")["items"]
+            self.assertIsNone(raw["patient_id"])
+            for route in ("timeline", "search", "senders", "sources", "context", "counts", "brief", "registered"):
+                params = "project=11" + ("&q=合成" if route in ("search", "senders", "sources") else "")
+                answer = read(route, params)
+                self.assertNotIn("project_ids", answer)
+                for item in answer.get("items", []):
+                    self.assertNotEqual(item.get("project_id"), 22)
+            with self.assertRaisesRegex(ValueError, "message_not_found"):
+                read("thread", "project=11&message=2")
+            self.assertEqual(read("thread", "project=22&message=2")["items"][0]["message_id"], 55)
+
     def test_one_timeline_with_source_bound_replies_and_attachments(self):
         page = chat.read(self.view, None, "timeline", 22)
         self.assertEqual(server.read_subject("timeline", "project=22", page), (22, [11, 22], False))
