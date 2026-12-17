@@ -76,6 +76,9 @@ def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
                            for m in members), key=lambda x: x["message_id"]),
         "model": model,
         "local_model": _LEGACY_FINGERPRINT_LOCAL_MODEL,
+        # The summary literals are frozen generation-1 compatibility tokens:
+        # later summary meaning generations (semantic_summary_chunks) never
+        # enter this identity, so raising one keeps every stored input current.
         "prompts": [semantic_llm._FACT_PROMPT, semantic_llm._SUMMARY_PROMPT,
                     semantic_llm._REPAIR_SUFFIX, *_fact_v2_fingerprint_prompts()],
         "registry": jev.REGISTRY_VERSION,
