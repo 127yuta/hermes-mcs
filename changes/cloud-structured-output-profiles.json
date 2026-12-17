@@ -2,7 +2,7 @@
   "category": "added",
   "meaning_contract": "unchanged",
   "title": "クラウドへローカルと同じJSONスキーマを送るprofileを追加",
-  "summary": "名前の末尾に -s が付くクラウドのprofileを選ぶと、患者コンテキストのscan・要約と意味解析の要約で、ローカルと同じJSONスキーマを構造化出力としてクラウドへ送ります。モデル・推論強度・契約は -s のないprofileと同じで、作成済みの結果はそのまま使います。既定のprofileは変わらず、選ぶまで送る内容は従来どおりです。",
+  "summary": "名前の末尾に -s が付くクラウドのprofileを選ぶと、患者コンテキストのscan・要約と意味解析の要約で、ローカルと同じJSONスキーマを構造化出力としてクラウドへ送ります。モデルと推論強度は -s のないprofileと同じで、作成済みの結果はそのまま使います。切り替えた時点で処理中の作業は、患者コンテキストでは元のprofileのまま続き、ほかの用途では終わって次の処理から新しいprofileを使います。既定のprofileは変わらず、選ぶまで送る内容は従来どおりです。",
   "upgrade": "追加の操作は不要です。使う場合は所有者が settings plan/apply（設定画面またはCLI）で用途ごとに -s のprofileを選びます。反映には gateway（独立実行環境では常駐プロセス）と抽出ワーカーの再起動が必要です。mcs/semantic/semantic_candidate.py の _MODULES に入る anthropic_client と openai_client の PROFILE_DEFINITIONS に項目を足したため、意味解析の候補指紋が変わります。事実の解釈は変わりませんが、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
   "details": [
     "追加したprofile: Anthropic の haiku-medium-s・sonnet-medium-s・sonnet-high-s、OpenAI の luna-medium-s・sol62-medium-s・sol62-high-s。それぞれ -s のないprofileと同じ (モデル, 推論強度) と要求の契約を使う。過去の (モデル, 推論強度) の組はどれも残し、公開済みの結果の表示と再利用は変わらない。",
