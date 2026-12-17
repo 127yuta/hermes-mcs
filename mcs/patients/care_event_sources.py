@@ -7,6 +7,7 @@ import inference_dependency_loss
 import initial_import_state
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred
 from mcs_util import html_to_text, loads_dict, valid_hash
+from patient_artifact_scope import PATIENT_ARTIFACTS
 
 _BODY_LIMIT = 20000
 _HTML_LIMIT = 80000
@@ -39,7 +40,7 @@ def _resource_preflight(db, project_id, *, patient_only=False):
         ("fetch_jobs", "project_id=?", (("payload", _META_LIMIT),)),
         ("message_revisions", "message_id IN (SELECT message_id FROM messages WHERE project_id=?)",
          (("content_hash", _HTML_LIMIT),)),
-        ("artifacts", "(project_id=? OR message_id IN (SELECT message_id FROM messages WHERE project_id=?))",
+        ("artifacts", PATIENT_ARTIFACTS,
          (("meta", _META_LIMIT), ("content", _ARTIFACT_LIMIT), ("model", _HTML_LIMIT))),
     )
     for table, scope, columns in scopes:
