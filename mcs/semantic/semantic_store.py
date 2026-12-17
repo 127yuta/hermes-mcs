@@ -1236,6 +1236,15 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
 
     audit = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
     summary = current_artifact(ledger.db, KIND_SUMMARY, mid, fp, policy)
+
+    def generation_state(state):
+        """A finished summary of an earlier summary meaning generation stays
+        usable (legacy_*) and is queued again; only this generation's is current."""
+        import semantic_summary_chunks
+        if semantic_summary_chunks.row_current(summary['meta']):
+            return state
+        return 'legacy_skipped' if state == 'current_skipped' else 'legacy_passed'
+
     if audit and summary and audit['content'].get('status') == 'SKIPPED':
         import semantic_send_gate
         if (member is not None and semantic_send_gate.verified_skipped_summary_current(
@@ -1243,9 +1252,9 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
                 bundle=bundle, fact_source=scfg.get('fact_source'))):
             if scfg.get('fact_source') != 'canonical':
                 if current_artifact(ledger.db, KIND_FACTS, mid, fp) is not None:
-                    return 'current_skipped'
+                    return generation_state('current_skipped')
             elif v4.current_skipped(ledger.db, pid, mid, fp, policy, member):
-                return 'current_skipped'
+                return generation_state('current_skipped')
         return legacy_usable_state() or 'held'
     if audit and summary and audit['content'].get('status') == 'PASS':
         import semantic_send_gate
@@ -1255,9 +1264,9 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
             return legacy_usable_state() or 'held'
         if scfg.get('fact_source') != 'canonical':
             if current_artifact(ledger.db, KIND_FACTS, mid, fp) is not None:
-                return 'current'
+                return generation_state('current')
         if semantic_send_gate.canonical_projection_verified(ledger.db, pid, mid, fp, policy):
-            return 'current'
+            return generation_state('current')
     legacy = legacy_usable_state()
     if legacy is not None:
         return legacy

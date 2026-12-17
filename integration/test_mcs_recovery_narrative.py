@@ -384,7 +384,8 @@ class _Narrative:
                               range(3)]}).encode()
             n.sends.append(body)
             n.tokens.append(body.get("admission_token"))
-            text = _narrative_llm()(body["messages"][0]["content"])
+            # the whole prompt: a summary's fixed instruction comes as its own system message
+            text = _narrative_llm()("".join(m["content"] for m in body["messages"]))
             return 200, {}, json.dumps({"choices": [{
                 "message": {"content": text},
                 "finish_reason": "stop"}]}).encode()
