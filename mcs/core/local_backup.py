@@ -26,7 +26,7 @@ from pathlib import Path
 from time import monotonic
 
 from backup_names import BACKUP_CLASSES, backup_class
-import homecare_files
+import homecare_content
 from homecare_store import FOUNDATION as HOMECARE_FOUNDATION, default_path as homecare_default_path
 from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
@@ -893,7 +893,7 @@ def _copy_one_file(sha, size, deadline):
     if not os.path.isfile(source):
         return "missing_source"
     try:
-        content = homecare_files.read_verified(Path(HOMECARE_FILES_DIR), sha, size)
+        content = homecare_content.read_verified(Path(HOMECARE_FILES_DIR), sha, size)
         atomic_write(dest, lambda out: out.write(content), mode=0o600, tmp_prefix="copy-", binary=True)
         return "copied"
     except (OSError, ValueError):

@@ -30,7 +30,7 @@ import _mcs_path  # noqa: E402,F401
 import backup_evidence  # noqa: E402
 from backup_names import backup_class  # noqa: E402
 import held_restore  # noqa: E402
-import homecare_files  # noqa: E402
+import homecare_content  # noqa: E402
 from llm_availability import disk_floor_mb  # noqa: E402
 import local_backup  # noqa: E402
 from mcs_util import file_sha256, has_sqlite_sidecars  # noqa: E402
@@ -146,7 +146,7 @@ def _restore_files(db_path: Path, target: Path) -> dict:
         if sha in placed:
             continue
         try:
-            content = homecare_files.read_verified(store, sha, size)
+            content = homecare_content.read_verified(store, sha, size)
             dest_dir.mkdir(mode=0o700, exist_ok=True)
             publish_new_bytes(dest_dir / sha, content)
             placed.add(sha)
