@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "ケアボードの拒否の記録に、拒否した経路の種別を残す",
+  "summary": "常駐のケアボードが職員セッションのない要求などを拒否したときの閲覧記録（access_log の op=denied）に、拒否した経路の種別（画面 page・API api・画面の部品 static）を残すようにしました。どの画面や部品から拒否が出ているかを、URL・患者・検索語を残さずに見分けられます。",
+  "upgrade": "ケアボードの常駐サーバー（ai.mcs.local-chat）の再起動後に反映されます。設定の変更は不要です。以前の記録は変わりません。",
+  "details": [
+    "種別は記録の channel 欄に page・api・static のいずれかで入ります。理由のコード（kind）は従来どおりです。URL の経路そのもの・患者ID・クエリは残しません。",
+    "同じログイン・同じ理由の拒否を60秒に1回にまとめる処理は、経路の種別ごとに数えます。",
+    "対象は職員セッションの確認（session_required）、Tailscale のログインの確認（header_invalid・login_not_allowed）、端末の承認（device_not_approved）の拒否です。登録・パスキーの失敗の記録は従来どおり種別を持ちません。"
+  ],
+  "refs": [
+    "mcs/ops/mcs_local_chat.py",
+    "tests/views/test_local_chat_ops.py"
+  ]
+}

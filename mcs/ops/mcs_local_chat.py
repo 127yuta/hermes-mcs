@@ -371,16 +371,24 @@ def read_subject(route, query, result=None):
     return project, [] if project is None else [project], searched
 
 
+def route_surface(route):
+    """``static``, ``api`` or ``page``: the kind of path a request asked for, never the path or its query."""
+    if route and (route in FILES or route in local_chat_assets.BUNDLES):   # FILES[""] is the page itself
+        return "static"
+    return "api" if route.startswith("api/") else "page"
+
+
 class DenialRecords:
-    """Which refusals of one launch still go to the access log: one per login and reason in each window."""
+    """Which refusals of one launch still go to the access log: one per login, reason and kind of path
+    (``surface``) in each window."""
 
     def __init__(self):
         self._lock, self._recorded = threading.Lock(), {}
 
-    def due(self, login, reason, now=None):
+    def due(self, login, reason, now=None, *, surface=None):
         now = time.monotonic() if now is None else now
         with self._lock:
-            last = self._recorded.get((login, reason))
+            last = self._recorded.get((login, reason, surface))
             if last is not None and now - last < DENIED_RECORD_WINDOW_S:
                 return False
             if len(self._recorded) >= DENIED_RECORD_KEYS:
@@ -389,13 +397,13 @@ class DenialRecords:
                 if len(self._recorded) >= DENIED_RECORD_KEYS:
                     # More distinct refused logins within one window than the table holds: stay bounded.
                     return False
-            self._recorded[(login, reason)] = now
+            self._recorded[(login, reason, surface)] = now
             return True
 
-    def forget(self, login, reason):
+    def forget(self, login, reason, *, surface=None):
         """The record was not written after all: the next refusal tries again."""
         with self._lock:
-            self._recorded.pop((login, reason), None)
+            self._recorded.pop((login, reason, surface), None)
 
 
 class ChatServer(ThreadingHTTPServer):
@@ -599,16 +607,19 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _denied(self, login, reason):
-        """A security audit of a refused resident request: no patient data, only the fixed reason."""
-        if getattr(self.server, "access_log_dir", None) is None or not self.server.denials.due(login, reason):
+    def _denied(self, login, reason, route=None):
+        """A security audit of a refused resident request: no patient data, only the fixed reason and, when
+        the refused ``route`` is known, its kind (``route_surface``) in the record's channel."""
+        surface = None if route is None else route_surface(route)
+        if (getattr(self.server, "access_log_dir", None) is None
+                or not self.server.denials.due(login, reason, surface=surface)):
             return
         try:
             access_log.record(self.server.access_log_dir, via="local_chat",
                               actor=f"tailscale:{login}" if login else "tailscale:unknown",
-                              op="denied", kind=reason, outcome="denied")
+                              channel=surface, op="denied", kind=reason, outcome="denied")
         except (access_log.AccessLogError, OSError, ValueError):
-            self.server.denials.forget(login, reason)
+            self.server.denials.forget(login, reason, surface=surface)
 
     def _peer_login(self):
         if getattr(self.server, "https_identity", None):
@@ -671,7 +682,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 return None
             self.login = self._peer_login()
             if not self.login:
-                self._denied(None, "header_invalid")
+                self._denied(None, "header_invalid", route)
                 self._send(403)
                 return None
             # Only direct TLS can supply the verified node needed for explicit device grants.
@@ -681,7 +692,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             if (peer and (not identity or self.server.read_only
                           or peer.personal_owner and self.login != restricted)
                     or not peer and restricted is not None and self.login != restricted):
-                self._denied(self.login, "login_not_allowed")
+                self._denied(self.login, "login_not_allowed", route)
                 self._send(403)
                 return None
             try:
@@ -693,7 +704,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 else:
                     self.user = hc.session_user(self.server, hc.session_cookie(header), self.login)
             except ValueError:
-                self._denied(self.login, "device_not_approved")
+                self._denied(self.login, "device_not_approved", route)
                 self._send(403, DEVICE_REFUSED, headers=(("X-MCS-Session", "required"),))
                 return None
             except (OSError, sqlite3.Error, RuntimeError):
@@ -702,7 +713,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             # Only the sign-in flow can answer without an active staff session.
             auth_exchange = write and peer and route in passkeys.ROUTES and not self.server.read_only
             if self.user is None and route not in UNAUTHENTICATED_ROUTES and not auth_exchange:
-                self._denied(self.login, "session_required")
+                self._denied(self.login, "session_required", route)
                 # The fixed URL of a viewer or personal workspace carries no code, and a browser opening the
                 # bookmark can enroll even after its cookie expired: both open the code entry. Keep the
                 # non-HTML response and the owner-local readiness probe compatible.
