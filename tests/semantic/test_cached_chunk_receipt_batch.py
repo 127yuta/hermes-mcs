@@ -1,4 +1,5 @@
 """Saved semantic chunks batch real synthetic receipts without sharing stale proof."""
+import artifact_content
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -191,7 +192,7 @@ def test_mixed_bad_receipts_preserve_the_single_candidate_decisions(dataset, mon
 def test_batch_does_not_relax_chunk_source_provider_or_contract_checks(dataset, monkeypatch, damage):
     data = dataset(2)
     row = data.chunks[1]
-    meta, content = json.loads(row["meta"]), json.loads(row["content"])
+    meta, content = json.loads(row["meta"]), json.loads(artifact_content.text(row["content"]))
     if damage == "generation":
         meta["generation"] = "old-generation"
     elif damage == "source_quote":

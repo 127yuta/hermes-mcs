@@ -3,6 +3,7 @@ import semantic_notice
 import semantic_send_gate
 import semantic_drain
 import semantic_policy
+import artifact_content
 import json
 import time
 
@@ -135,7 +136,7 @@ def test_fact_source_switch_holds_old_notice_and_rechecks_receipts(
             assert out["done"] == 1
             current = db.artifacts("semantic_summary", message_id=1)[-1]
             assert json.loads(current["meta"])["policy_fingerprint"] != json.loads(old["meta"])["policy_fingerprint"]
-            assert "mandatory_facts" not in json.loads(current["content"])
+            assert "mandatory_facts" not in json.loads(artifact_content.text(current["content"]))
             assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='semantic_coverage' "
                                  "AND message_id=1").fetchone()[0] == 2
             assert db.db.execute("SELECT COUNT(*) FROM notify_outbox WHERE kind='semantic_notice' "

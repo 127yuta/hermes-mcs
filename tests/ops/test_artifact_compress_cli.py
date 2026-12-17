@@ -21,6 +21,8 @@ def _text(i):
 @pytest.fixture
 def root(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    # Rows start as TEXT, as written before compression; each test enables the kind it needs.
+    monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset())
     led = make_ledger(tmp_path, data_dir=True)
     try:
         for i in range(3):

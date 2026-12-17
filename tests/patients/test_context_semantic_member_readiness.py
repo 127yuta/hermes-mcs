@@ -1,4 +1,5 @@
 """Current member proofs may progress while another thread member waits."""
+import artifact_content
 import json
 import time
 
@@ -119,7 +120,7 @@ def test_root_wait_does_not_release_stale_or_unverified_member(runtime, damage):
                                (json.dumps(meta), audit['artifact_id']))
         else:
             status = 'NEEDS_REVIEW' if damage == 'audit_failed' else 'PENDING'
-            summary = json.loads(led.artifacts(semantic_policy.KIND_SUMMARY, message_id=1)[-1]['content'])
+            summary = json.loads(artifact_content.text(led.artifacts(semantic_policy.KIND_SUMMARY, message_id=1)[-1]['content']))
             summary['audit_status'] = status
             bundle = semantic_store.thread_bundle(led.db, 1, 1, [1])
             result = {'summary': summary, 'findings': [{'code': 'support_contradicted'

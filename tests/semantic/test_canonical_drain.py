@@ -9,6 +9,7 @@ import semantic_drain
 import semantic_policy
 import semantic_store
 import semantic_transport
+import artifact_content
 import json
 import time
 
@@ -28,7 +29,7 @@ def _summary_doc(db, mid):
         "SELECT content FROM artifacts WHERE kind=? AND message_id=? "
         "ORDER BY artifact_id DESC LIMIT 1",
         (KIND_SUMMARY, mid)).fetchone()
-    return json.loads(row["content"]) if row else None
+    return json.loads(artifact_content.text(row["content"])) if row else None
 
 
 def _artifacts(db, kind, mid):
@@ -480,7 +481,7 @@ def test_canonical_switch_reaudits_summary_and_renders_new_facts(tmp_path):
         current = _artifacts(db, KIND_SUMMARY, 1)[-1]
         assert any("要約器" in prompt for prompt in calls)
         assert _meta(current)["policy_fingerprint"] != _meta(old)["policy_fingerprint"]
-        summary = json.loads(current["content"])
+        summary = json.loads(artifact_content.text(current["content"]))
         assert any("合成記録を希望" in line for line in summary["mandatory_facts"])
         assert summary["mandatory_fact_ids"]
     finally:

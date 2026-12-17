@@ -46,7 +46,8 @@ def test_small_incompressible_nul_and_other_kinds_stay_text(enabled):
     assert stored is random_like or artifact_content.decode(stored) == random_like
 
 
-def test_nothing_is_compressed_while_no_kind_is_enabled():
+def test_nothing_is_compressed_while_no_kind_is_enabled(monkeypatch):
+    monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset())
     assert artifact_content.encode(KIND, _text()) == _text()
 
 
@@ -201,7 +202,8 @@ def test_migration_skips_a_row_rewritten_concurrently_and_leaves_unreadable_rows
         led.close()
 
 
-def test_migration_refuses_kinds_this_version_does_not_write_compressed(tmp_path):
+def test_migration_refuses_kinds_this_version_does_not_write_compressed(tmp_path, monkeypatch):
+    monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset())
     led = make_ledger(tmp_path)
     try:
         for kinds in ([KIND], [], ["", KIND], [KIND, KIND]):
