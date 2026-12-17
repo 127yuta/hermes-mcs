@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 import json
 import re
+import sqlite3
 import time
 
 import homecare_duties
@@ -20,6 +21,8 @@ SEVERITIES = ("info", "normal", "important", "urgent")
 ENTITY_TYPES = ("mcs_message", "tenant_message", "tenant_task", "patient")
 BOOKMARK_TYPES = ("notification", "message", "task")
 MAX_SNOOZE_SECONDS = 14 * 86400
+_TITLE_LIMIT = 160
+_SUMMARY_LIMIT = 400
 
 # Non-PHI fixed titles used for OS/browser notifications so lock screens never leak patient details.
 OS_TITLES = {
@@ -66,11 +69,24 @@ PREF_BOOL_FIELDS = (
 PREF_FIELDS = (*PREF_BOOL_FIELDS, "quiet_start", "quiet_end")
 
 
+def _compact(text):
+    return " ".join(str(text or "").split())
+
+
 def _clip(text, limit):
-    cleaned = " ".join(str(text or "").split())
+    cleaned = _compact(text)
     if len(cleaned) <= limit:
         return cleaned
     return cleaned[: limit - 1] + "…"
+
+
+def message_preview(heading, body, *, author_name, patient_name, channel, needs_resolution):
+    """Build the full text before the notification limits are applied."""
+    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【テナント内連絡】")
+    if needs_resolution:
+        prefix = f"【要返答】{prefix}"
+    title = f"{prefix}{heading}" if heading else f"{prefix}{author_name}からの連絡"
+    return title, f"{author_name}: {body}"
 
 
 def project_scope_sql(column, allowed_projects):
@@ -407,10 +423,10 @@ def emit_tx(
         raise RuntimeError("notification emit outside transaction")
     if category not in CATEGORIES or severity not in SEVERITIES or entity_type not in ENTITY_TYPES:
         raise ValueError("bad_request")
-    clean_title = _clip(title, 160)
+    clean_title = _clip(title, _TITLE_LIMIT)
     if not clean_title:
         raise ValueError("bad_request")
-    clean_summary = _clip(summary, 400)
+    clean_summary = _clip(summary, _SUMMARY_LIMIT)
     safe_os_title = _clip(os_title or OS_TITLES[category], 80)
     clean_key = _clip(dedupe_key, 200)
     if not clean_key:
@@ -635,12 +651,24 @@ _BOOKMARKED_NOTIFICATIONS = (
 )
 
 
-def _inbox_ack_sql(actor):
+def _full_message_preview(title, summary, heading, body, author_name, patient_name, channel, needs_resolution):
+    full_title, full_summary = message_preview(
+        heading, body, author_name=author_name, patient_name=patient_name,
+        channel=channel, needs_resolution=needs_resolution)
+    return title == _compact(full_title) and summary == _compact(full_summary)
+
+
+def _inbox_ack_sql(db, actor):
     """Require an intact original message. The calling inbox or write already scopes the project."""
+    # An ellipsis can be literal even at the limit. Only ambiguous previews need
+    # the source text. SQLite length() and LIKE stop at an embedded NUL.
+    try:
+        db.execute("SELECT mcs_full_message_preview('', '', '', '', '', NULL, '', 0)").fetchone()
+    except sqlite3.OperationalError:
+        db.create_function("mcs_full_message_preview", 8, _full_message_preview, deterministic=True)
     visible, args = visible_threads_sql(actor, None)
     return f"""
-        n.entity_type='tenant_message' AND n.title NOT LIKE '%…'
-        AND n.summary<>'' AND n.summary NOT LIKE '%…'
+        n.entity_type='tenant_message' AND n.summary<>''
         AND n.dedupe_key IN ('tmsg:'||n.entity_id||':mention', 'tmsg:'||n.entity_id||':broadcast')
         AND EXISTS (
           SELECT 1 FROM tenant_messages m
@@ -648,6 +676,13 @@ def _inbox_ack_sql(actor):
              AND m.created_at=n.created_at AND m.updated_at=m.created_at AND m.version=1
              AND m.author_staff_id=n.actor_staff_id AND {visible} AND {UNACKED_MESSAGE_SQL}
              AND NOT EXISTS (SELECT 1 FROM tenant_messages r WHERE r.parent_id=m.message_id)
+             AND CASE WHEN instr(n.title, char(0)) OR instr(n.summary, char(0)) THEN 0
+                      WHEN (length(n.title)={_TITLE_LIMIT} AND n.title LIKE '%…')
+                        OR (length(n.summary)={_SUMMARY_LIMIT} AND n.summary LIKE '%…')
+                      THEN mcs_full_message_preview(n.title, n.summary, m.title, m.body,
+                          (SELECT name FROM staff WHERE staff_id=m.author_staff_id),
+                          (SELECT name FROM patients WHERE patient_id=m.patient_id), m.channel, m.needs_resolution)
+                      ELSE 1 END
         )
     """, (*args, actor, actor)
 
@@ -692,7 +727,7 @@ def listing(
     where = " AND ".join(clauses)
     # Join only the selected page. Both records must have the exact same (already
     # scoped) patient and project as the notification, including null identities.
-    can_ack, ack_args = _inbox_ack_sql(actor)
+    can_ack, ack_args = _inbox_ack_sql(db, actor)
     rows = db.execute(
         f"""
         WITH inbox AS MATERIALIZED (
@@ -870,12 +905,14 @@ def mark_entity_read_tx(db, *, actor, entity_type, entity_id, record, now, notif
         if type(notification_id) is not int or notification_id <= 0:
             raise records.InvalidFields(["notification_id"])
         where += (" AND notification_id=? AND dismissed_at IS NULL AND project_id IS ?"
-                  " AND patient_id IS ? AND created_at>=? AND title NOT LIKE '%…'")
+                  " AND patient_id IS ? AND created_at>=?")
         args.extend((notification_id, record["project_id"], record["patient_id"], record["updated_at"]))
         if entity_type == "tenant_message":
-            can_ack, ack_args = _inbox_ack_sql(actor)
+            can_ack, ack_args = _inbox_ack_sql(db, actor)
             where += f" AND ({can_ack})"
             args.extend(ack_args)
+        else:
+            where += " AND title NOT LIKE '%…'"
     cursor = db.execute(
         f"UPDATE staff_notifications AS n SET read_at=COALESCE(read_at, ?), snoozed_until=NULL WHERE {where}",
         args,

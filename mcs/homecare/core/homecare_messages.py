@@ -354,11 +354,10 @@ def create_tx(db, values, *, actor, allowed_projects=None):
     if patient_id is not None:
         prow = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
         patient_name = prow["name"] if prow else None
-    prefix = f"【{patient_name}】" if patient_name else ("【個別】" if channel == "direct" else "【テナント内連絡】")
-    if needs_resolution:
-        prefix = f"【要返答】{prefix}"
     heading = title or (parent["title"] if parent is not None and parent["title"] else "")
-    notif_title = f"{prefix}{heading}" if heading else f"{prefix}{author_name}からの連絡"
+    notif_title, notif_summary = notifications.message_preview(
+        heading, body, author_name=author_name, patient_name=patient_name,
+        channel=channel, needs_resolution=needs_resolution)
     if parent_id is not None:
         notif_title = f"返信: {notif_title}"
     severity = "urgent" if priority == "urgent" else ("important" if (priority == "important" or needs_resolution) else "normal")
@@ -387,7 +386,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 category="mention",
                 severity="important" if severity == "normal" else severity,
                 title=notif_title,
-                summary=f"{author_name}: {body}",
+                summary=notif_summary,
                 entity_type="tenant_message",
                 entity_id=target_entity_id,
                 patient_id=patient_id,
@@ -404,7 +403,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 category="mention" if channel == "direct" else "message",
                 severity=severity,
                 title=notif_title,
-                summary=f"{author_name}: {body}",
+                summary=notif_summary,
                 entity_type="tenant_message",
                 entity_id=target_entity_id,
                 patient_id=patient_id,
@@ -423,7 +422,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                 category="mention",
                 severity="urgent" if priority == "urgent" else "important",
                 title=notif_title,
-                summary=f"{author_name}: {body}",
+                summary=notif_summary,
                 entity_type="tenant_message",
                 entity_id=message_id,
                 patient_id=patient_id,
@@ -443,7 +442,7 @@ def create_tx(db, values, *, actor, allowed_projects=None):
                     category="message",
                     severity=severity,
                     title=notif_title,
-                    summary=f"{author_name}: {body}",
+                    summary=notif_summary,
                     entity_type="tenant_message",
                     entity_id=message_id,
                     patient_id=patient_id,

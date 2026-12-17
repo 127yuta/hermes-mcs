@@ -165,6 +165,54 @@ def test_inbox_ack_requires_the_original_visible_unmodified_message(db):
                if item["entity_id"] == mid)
 
 
+def test_inbox_ack_distinguishes_literal_ellipsis_from_identical_clipped_text(db):
+    author, me, other, _pid = _setup_tenant(db)
+    ctx = SimpleNamespace(allowed=None)
+    pid = patient(db, author, name="合" * 39)["patient_id"]
+
+    def send(title, body, **extra):
+        msg = homecare_api._write_message_create(
+            db, {"actor": author, "values": {"title": title, "body": body, **extra}},
+            "message.create", ctx)["record"]
+        notice = homecare_api._read_notifications(db, {"actor": str(me)}, ctx)["items"][0]
+        assert notice["entity_id"] == msg["message_id"]
+        return notice
+
+    def ack(notice):
+        return homecare_api._write_message_ack(
+            db, {"actor": me, "message_id": notice["entity_id"], "notification_id": notice["notification_id"]},
+            "message.ack", ctx)["record"]
+
+    # Include the patient prefix and sender's name. Whitespace is folded before clipping.
+    title = "件" * 118 + "…"
+    body = "合成\n　" + "あ" * (400 - len("合成管理者A: 合成 …")) + "…"
+    full = send(title, body, channel="patient", patient_id=pid)
+    assert (len(full["title"]), len(full["summary"])) == (160, 400)
+    for subject, text in ((title + "続", body), (title, body + "続")):
+        clipped = send(subject, text, channel="patient", patient_id=pid)
+        assert (clipped["title"], clipped["summary"]) == (full["title"], full["summary"])
+        assert not clipped["can_ack"]
+        with pytest.raises(homecare_store.Conflict):
+            ack(clipped)
+
+    # SQLite length() stops at NUL even when the rest of the preview was clipped.
+    hidden = send("合成連絡", "前\0" + "あ" * 401)
+    assert not hidden["can_ack"]
+    with pytest.raises(homecare_store.Conflict):
+        ack(hidden)
+
+    short = send("合成連絡…", "本文")
+    direct = send("個別連絡", "確認中…", channel="direct", mentions=[me])
+    for notice in (full, short, direct):
+        assert notice["can_ack"]
+        assert ack(notice)["staff_id"] == me
+    items = homecare_notifications.listing(db, actor=me)["items"]
+    assert not any(item["can_ack"] for item in items)
+    assert {item["notification_id"] for item in items if item["read"]} == {
+        full["notification_id"], short["notification_id"], direct["notification_id"]}
+    assert not any(item["read"] for item in homecare_notifications.listing(db, actor=other)["items"])
+
+
 def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
     author, me, _other, pid = _setup_tenant(db)
     ctx = SimpleNamespace(allowed=None)
@@ -181,6 +229,10 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
 
     ready, original = assign("合成の割当", [])
     task, steps = assign("手順がある割当", ["合成の手順"])
+    long_task, clipped = assign("長" * 160, [])
+    assert not clipped["quick_task"]
+    with pytest.raises(homecare_store.Conflict):
+        update(long_task, clipped)
     assert original["quick_task"] == {
         "task_id": ready, "assignee_staff_id": me, "status": "open", "version": 1, "checklist_total": 0}
     assert steps["quick_task"]["checklist_total"] == 1
@@ -206,7 +258,7 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
     assert update(ready, original)["status"] == "done"
     notices = homecare_notifications.listing(db, actor=me)["items"]
     assert not any(item["quick_task"] for item in notices)
-    assert [item["notification_id"] for item in notices if not item["read"]] == [reminder]
+    assert [item["notification_id"] for item in notices if not item["read"]] == [reminder, clipped["notification_id"]]
 
 
 def test_inbox_first_page_and_unread_work_do_not_grow_with_read_history(db):
