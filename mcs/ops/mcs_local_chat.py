@@ -591,7 +591,13 @@ class ChatHandler(BaseHTTPRequestHandler):
                 or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
                 or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
                 or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
-            self._send(403)
+            if not resident and host in ([f"localhost:{self.server.server_port}"], ["localhost"]):
+                self._send(
+                    403,
+                    f"localhost ではなく 127.0.0.1 の URL（http://{local}/<専用トークン>/）をそのまま開いてください。\n".encode(),
+                )
+            else:
+                self._send(403)
             return None
         if len(self.path) > 8192:
             self._send(414)
@@ -700,6 +706,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
+                "snapshot_ready": not hc.snapshot_unpublished(getattr(self.server, "snapshot", None)),
                 "login": "shared" if self.device_policy and self.device_policy.shared else self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 
@@ -1017,11 +1024,20 @@ def main(argv=None):
     if args.project and any(pid <= 0 for pid in args.project) or not 0 <= args.port <= 65535:
         parser.guidance_error("プロジェクトIDは1以上の整数、ポート番号は0〜65535で指定してください。")
     snapshot_ready = True
+    first_day = False
     try:
         view = View(args.snapshot)
         view.close()
     except (ValueError, OSError, sqlite3.Error):
+        first_day = hc.snapshot_unpublished(args.snapshot)
         if not args.tailnet_host:
+            if first_day:
+                parser.exit(
+                    2,
+                    "初回収集のスナップショットがまだ作成されていません。"
+                    "収集完了後に起動するか、Tailscale固定URL（mcs setup accounts）の常駐ケアボードを使ってください。"
+                    "公開済みのスナップショットを開けないため、サーバーは起動していません。\n",
+                )
             parser.exit(2, "公開済みのスナップショットを開けないため、サーバーは起動していません。\n")
         # Resident enrollment and the staff register do not depend on the first
         # collection snapshot. Every MCS read still fails closed with 503 until
@@ -1059,13 +1075,17 @@ def main(argv=None):
             return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
-            if not snapshot_ready:
+            if first_day:
                 print("初回収集のsnapshotができるまでMCSの閲覧APIは503を返しますが、職員登録は進められます。", flush=True)
+            elif not snapshot_ready:
+                print("公開済みのスナップショットを開けないため、MCSの閲覧APIは503を返します。"
+                      "スナップショットの再公開・更新を確認してください。職員登録と在宅台帳は使えます。", flush=True)
             print(f"  tailscale serve --bg unix:{server.socket_path}", flush=True)
             print(f"職員は登録リンク（mcs setup remote-enroll）で {server.url} へ登録してください。"
                   "セッションを持つ職員だけが使えます。", flush=True)
         else:
-            print("この Mac で次の専用 URL を開いてください。この URL は共有しないでください。", flush=True)
+            print("この Mac で次の専用 URL を開いてください（localhost ではなく 127.0.0.1 の URL をそのまま開いてください）。"
+                  "この URL は共有しないでください。", flush=True)
             print(server.url, flush=True)
         try:
             server.serve_forever()

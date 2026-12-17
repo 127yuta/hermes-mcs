@@ -464,9 +464,11 @@ def test_proven_empty_readiness_retains_source_and_attachment_guards(runtime, mo
     if source == 'no_rows':
         with led.db:
             led.db.execute('DELETE FROM messages WHERE project_id=1')
-    cfg = {'semantic': {**CFG['semantic'], 'mode': mode}}
-    def ready():
-        return patient_context_refresh_readiness._inference_ready(led, 1, cfg, deadline=clock.mono + 600)
+    # OCR enabled: an unwithdrawn attachment of an empty body is pending source evidence.
+    cfg = {'semantic': {**CFG['semantic'], 'mode': mode},
+           'attachment_ocr': {'enabled': True, 'executable': '/synthetic/ocr'}}
+    def ready(config=cfg):
+        return patient_context_refresh_readiness._inference_ready(led, 1, config, deadline=clock.mono + 600)
     assert ready()
     with led.db:
         led.db.execute("UPDATE patients SET fetch_state='pending',history_floor=NULL WHERE project_id=1")
@@ -478,6 +480,11 @@ def test_proven_empty_readiness_retains_source_and_attachment_guards(runtime, mo
         with led.db:
             led.db.execute("INSERT INTO attachments(message_id,file_id,state) VALUES(1,'synthetic','pending')")
         assert not ready()
+        # OCR not configured (default disabled): no attachment text will ever arrive, so it is not waited on.
+        assert ready({'semantic': cfg['semantic']})
+        assert ready({'semantic': cfg['semantic'], 'attachment_ocr': {'enabled': False}})
+        # An invalid OCR setting is unknown, not disabled: the attachment stays pending.
+        assert not ready({'semantic': cfg['semantic'], 'attachment_ocr': {'enabled': 'yes'}})
         with led.db:
             led.db.execute("UPDATE attachments SET state='withdrawn' WHERE message_id=1")
         assert ready()

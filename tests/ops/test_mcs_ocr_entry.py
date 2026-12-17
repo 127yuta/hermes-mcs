@@ -809,6 +809,8 @@ def test_a_run_refused_before_the_drain_keeps_the_last_aggregate_until_it_is_sta
 
 
 def test_a_refusal_after_the_drain_started_still_replaces_the_aggregate(tmp_path, monkeypatch):
+    import ocr_health
+    cfg = {"attachment_ocr": {"enabled": True, "executable": "/synthetic/yomitoku"}}
     monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_ocr.sys, "argv", ["mcs_ocr", "--run"])
     monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"reason": "writer_blocked"})
@@ -818,7 +820,11 @@ def test_a_refusal_after_the_drain_started_still_replaces_the_aggregate(tmp_path
     monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"local_done": 1, "local_deferred": 0,
                                                      "reason": "restart_yield"})
     mcs_ocr.main()
-    assert mcs_ocr.json.loads(status.read_text())["local_done"] == 1
+    written = mcs_ocr.json.loads(status.read_text())
+    assert written["local_done"] == 1
+    # A drain that yielded to a gateway restart is a wait, not a corrupt status file.
+    report = ocr_health.attachment_ocr_health(str(tmp_path), cfg, written["at"] + 1)
+    assert (report["state"], report["reason"]) == ("deferred", "attachment_ocr_processing_deferred")
 
 
 @pytest.mark.parametrize("timing,deferred", [({}, False), ({"defer_reason": "disk_low"}, True)])

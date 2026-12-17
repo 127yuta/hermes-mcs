@@ -130,6 +130,10 @@ def test_health_producer_includes_ocr_failure_and_degrades(tmp_path, monkeypatch
 
 def test_live_watcher_detects_missing_then_failure_then_recovery_with_dedup(tmp_path):
     _health(tmp_path)
+    # An install whose watcher already recorded a verdict: no first-write wait
+    # (a new install's first OCR drain is held in test_bugfix_notify).
+    (tmp_path / health_watch.STATE_REL).write_text(json.dumps(
+        {"last": {"status": "ok", "health_at": 990, "evidence_at": 990}}))
     missing = health_watch.evaluate(str(tmp_path), 1000, cfg=CFG)
     assert missing["status"] == "degraded" and missing["alert"]
     assert missing["attachment_ocr"]["state"] == "unknown"

@@ -688,6 +688,20 @@ def test_system_status_returns_counts_and_operational_lines_without_patient_name
     assert len(answer["operation"]["lines"]) == len(set(answer["operation"]["lines"]))
 
 
+def test_system_status_keeps_operation_records_when_the_snapshot_cannot_be_opened(env, tmp_path):
+    now = time.time()
+    (env.server.access_log_dir / "health.json").write_text(json.dumps({
+        "at": now, "overall": "ok", "unread_at": now, "collection": "incomplete",
+        "notify": {"pending": 3, "oldest_age_s": 10}}))
+    env.server.snapshot = str(tmp_path / "not-published.db")
+    status, raw = call(env.server, "GET", "/api/ops/system.status", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200 and answer["snapshot_error"] == "snapshot_unavailable"
+    assert "snapshot" not in answer and "patients" not in answer
+    assert answer["operation"]["queues"]["notify"]["pending"] == 3
+    assert "homecare_files" in answer
+
+
 def test_closing_history_fortnight_keeps_days_after_many_versions_and_scopes_ids(env):
     db = sqlite3.connect(env.live)
     db.executemany(

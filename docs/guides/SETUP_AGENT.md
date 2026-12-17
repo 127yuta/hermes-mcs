@@ -91,17 +91,18 @@ TYPESAFE_API_KEY・LINE WORKS の Client Secret / Bot Secret / Private Key**。
 - 質問の日本語を先に読み、必要なら下の「設定項目」で設定キーを確認できます。
 - Enter は既存の値を保持します。既存値がなければ表示された既定値を使います。
   必須項目に既定値がなければ、入力するまで先へ進みません。
-- はい／いいえの質問は `はい`・`いいえ` または `y`・`n` で回答できます。
+- はい／いいえの質問は `1`（はい）・`2`（いいえ）、または `はい`・`いいえ`・`y`・`n` で回答できます。
   選択式の質問は表示された番号でも、`hermes` など従来の値でも回答できます。
 - 複数のIDは半角カンマで区切ります。ユーザー名・チャンネル名とIDは別物です。
   接続先IDの取得手順は本書のPhase 4、[導入ガイド](INSTALLATION.md)、
   [LINE WORKS](LINEWORKS.md) の該当する導入手順を参照してください。
 - パスワードとトークンは本人の端末で非表示入力します。AIとの会話へ貼り付けません。
 - Jev・Anthropic・OpenAIのキーは `mcs setup api-keys` の「1」、利用先と予算は「5」で設定できます。初期設定では、OpenAIの用途別モデルと推論度を保存前に表示します。利用先の設定では、API別・合計の上限を保存前に、用途別モデルと推論度を保存後に表示します。本文と文脈の送信先、費用、保持条件を利用者に確認してもらいます。
-- 外部Jev APIへ本文を送る追加解析は、`auto`が既定です。このMCSの`.env`に
-  キーが登録され、modeが未指定なら`assist`を使います。対象範囲と上限も
-  未指定なら全対象・1日10000要求です。明示した`off`・対象範囲・低い上限は
-  保持し、キーがない場合は送信しません。`semantic.judge=local` を明示すると、同じ設問形の確認をローカルLLMで行いTypeSafeへは送りません（実モデルでの同等性は未確認の opt-in）。ただし新規導入では施設の確認記録（Phase 7 の
+- 意味解析（`semantic.mode`）はウィザード上の `auto`（「未指定に戻す」＝設定ファイルに `semantic.mode` を書かない）が既定です。
+  未指定時は Jev キーの有無にかかわらず、このMacのローカルAIで `mode="assist"` が動きます。
+  外部Jev API（`semantic.judge=jev`）への品質確認送信は、このMCSの `.env` に `TYPESAFE_API_KEY` が登録され、
+  かつ施設の確認記録（Phase 7 の 7-2）が揃うまでスキップされます（対象範囲と上限が未指定なら全対象・1日10000要求。明示した `off`・対象範囲・低い上限は保持）。
+  `semantic.judge=local` を明示すると、同じ設問形の確認をローカルLLMで行いTypeSafeへは送りません（実モデルでの同等性は未確認の opt-in）。新規導入では施設の確認記録（Phase 7 の
   7-2）を済ませるまで、キーがあっても Jev・Anthropic・OpenAI へは送信しません。
 
 OpenAI・Anthropicへの新規クラウド送信は、患者コンテキストの作成・更新と同じコンテキストの品質修復、およびownerが開いた`semantic_backlog` window内の意味解析backlog送信に限ります。意味解析ではrealtime laneと、対象threadのいずれかのmemberが新着・通知・編集から10分以内のものはcloudへ送らず、facts抽出は専用backlog worker、summary生成はwindow内のbacklog処理が送ります。添付OCRへの新規送信は行わず、過去の課金済み回答と送信結果不明の回復・保留は維持します。保存前に対象・モデル・予算と送る情報を確認します。AnthropicとOpenAIを合わせた費用上限の既定値は1日40ドル・1か月360ドルです。
@@ -518,7 +519,7 @@ Linuxのsystemd候補は実機適用・検証済みとは報告しません。
 ~/.local/bin/mcs setup postinstall
 ```
 
-このコマンドは `check --require-accounts --offline` と `doctor --probe services --probe data --share` を最長10分、60秒間隔で繰り返し、連続2回正常なら exit 0 で終わる。失敗時は `~/.mcs/data/postinstall-watch/agent-repair-brief.md` に、秘密値を貼らずに修正へ戻るためのAIエージェント向け依頼を保存する。失敗が出た場合はセッションを閉じず、briefの失敗内容と `mcs setup check` の対処行に従って修正し、`mcs setup postinstall` を再実行する。修正が実データ・稼働サービス・外部送信へ及ぶ場合は、既存の明示承認の範囲だけで行う。
+このコマンドは `check --require-accounts --offline` と `doctor --probe services --probe data --share` を最長10分、60秒間隔で繰り返し、連続2回正常なら exit 0 で終わる。収集の警告が時間切れ・先送り（初回取込の積み残し）だけなら正常と数える。初回収集がまだ記録を書いていない間（`data/health.json` 未作成など）と、警告に取得未完了の区分が含まれていても確認が必要な理由が無い間は「初回収集の完了待ち」と表示し、期限まで修正依頼を作らずに待つ（正常とは数えない）。収集の警告に自動では解消しない取得未完了の理由（`window_stalled` など）が含まれる場合は待たずに失敗とし、修正依頼にその理由コードを書く。`services` は、Hermes 形態の macOS ではローカルAIの常駐なしなどの警告を合格扱いにし、standalone では本体の常駐ホストが未導入・停止中でも警告になるため正常だけを合格とする。失敗時は `~/.mcs/data/postinstall-watch/agent-repair-brief.md` に、秘密値を貼らずに修正へ戻るためのAIエージェント向け依頼を保存する。失敗が出た場合はセッションを閉じず、briefの失敗内容と `mcs setup check` の対処行に従って修正し、`mcs setup postinstall` を再実行する。修正が実データ・稼働サービス・外部送信へ及ぶ場合は、既存の明示承認の範囲だけで行う。
 
 短く確認するときは `--once`、待つ時間や間隔は `--duration`・`--interval`・`--stable` で変えられる。exit 0 になるまでセットアップ完了とは報告しない。
 

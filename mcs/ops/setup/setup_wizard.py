@@ -212,25 +212,25 @@ WIZARD = [
          "公開済みscope snapshotからプロジェクトを解決（通常はオフ）", _lineworks_on),
     ]),
     ("Slackの接続先と操作できる人", [
-        ("notify.slack.profile", "req", None,
-         "この接続先を区別する名前（プロファイル名。例: mcs）", _slack_connect_on),
+        ("notify.slack.profile", "req", "default",
+         "この接続先を区別する名前（プロファイル名。通常はdefault）", _slack_connect_on),
         ("notify.slack.application_id", "req", None,
-         "Slack アプリID", _slack_connect_on),
+         "Slack アプリID（Aで始まるID）", _slack_connect_on),
         ("notify.slack.team_id", "req", None,
-         "Slack ワークスペース（team）ID", _slack_connect_on),
+         "Slack ワークスペース（team）ID（Tで始まるID）", _slack_connect_on),
         ("notify.slack.channel_id", "opt", None,
-         "カードの投稿先チャンネルID（カードを使わないときは、患者情報かまとめ配信の送り先のチャンネルID。"
+         "カードの投稿先チャンネルID（CまたはGで始まるID。カードを使わないときは、患者情報かまとめ配信の送り先のチャンネルID。"
          "新規作成は空欄）", _slack_connect_on),
         ("notify.slack.allowed_user_ids", "reqcsv", None,
-         "操作を許可するSlackユーザーID・カンマ区切り（作成したチャンネルへ招待）", _slack_connect_on),
-        ("notify.slack.project_ids_auto", "bool", False,
-         "公開済みscope snapshotからプロジェクトを解決", lambda cfg: cfg.get("runtime_mode") == "standalone" and _slack_on(cfg)),
+         "操作を許可するSlackユーザーID・カンマ区切り（Uで始まるID。作成したチャンネルへ招待）", _slack_connect_on),
+        ("notify.slack.project_ids_auto", "bool", True,
+         "公開済みscope snapshotからプロジェクトを自動解決（初回導入時は推奨）", lambda cfg: cfg.get("runtime_mode") == "standalone" and _slack_on(cfg)),
         ("notify.slack.project_ids", "intlist", [],
-         "閲覧・操作を許可するMCSプロジェクトID・カンマ区切り（自動解決がオフなら必須）", lambda cfg: cfg.get("runtime_mode") == "standalone" and _slack_on(cfg)),
+         "閲覧・操作を許可するMCSプロジェクトID・カンマ区切り（自動解決がオンなら空欄可）", lambda cfg: cfg.get("runtime_mode") == "standalone" and _slack_on(cfg)),
     ]),
     ("Discordの接続先と操作できる人", [
-        ("notify.discord.profile", "req", None,
-         "この接続先を区別する名前（プロファイル名。例: mcs）", _discord_on),
+        ("notify.discord.profile", "req", "default",
+         "この接続先を区別する名前（プロファイル名。通常はdefault）", _discord_on),
         ("notify.discord.application_id", "req", None,
          "Discord アプリケーションID", _discord_on),
         ("notify.discord.guild_id", "req", None,
@@ -241,10 +241,10 @@ WIZARD = [
          "操作を許可するDiscordユーザーID・カンマ区切り", lambda cfg: cfg.get("runtime_mode") == "standalone" and _discord_on(cfg)),
         ("notify.discord.allowed_role_ids", "csv", None,
          "操作を許可するDiscordロールID（@everyone不可・空欄可）", lambda cfg: cfg.get("runtime_mode") == "standalone" and _discord_on(cfg)),
-        ("notify.discord.project_ids_auto", "bool", False,
-         "公開済みscope snapshotからプロジェクトを解決", lambda cfg: cfg.get("runtime_mode") == "standalone" and _discord_on(cfg)),
+        ("notify.discord.project_ids_auto", "bool", True,
+         "公開済みscope snapshotからプロジェクトを自動解決（初回導入時は推奨）", lambda cfg: cfg.get("runtime_mode") == "standalone" and _discord_on(cfg)),
         ("notify.discord.project_ids", "intlist", [],
-         "閲覧・操作を許可するMCSプロジェクトID・カンマ区切り（自動解決がオフなら必須）", lambda cfg: cfg.get("runtime_mode") == "standalone" and _discord_on(cfg)),
+         "閲覧・操作を許可するMCSプロジェクトID・カンマ区切り（自動解決がオンなら空欄可）", lambda cfg: cfg.get("runtime_mode") == "standalone" and _discord_on(cfg)),
         ("notify.operator", "opt", None,
          "運用者の Discord ユーザーID（空欄可）", _discord_on),
     ]),
@@ -561,7 +561,7 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     signals.notify are valid only together with it), plus the earlier items it
     must agree with, so nothing that depends on items asked later is rejected
     here. The full validation before saving still covers the other combinations."""
-    from mcs_config import validate_config
+    from mcs_config import entry_problems, validate_config
     unanswered = value is UNSET or value is None
     if key == "stamps.enabled" and value is True and has_key(cfg, key):
         # Only an explicit true needs the account id; the unset default and false are always accepted.
@@ -595,7 +595,13 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
             set_key(probe, earlier, get_key(cfg, earlier))
     if not unanswered:
         set_key(probe, key, value)
-    for error in validate_config(probe)[0]:
+    # A new answer must also avoid the common ID mistakes an existing config only
+    # warns about; keeping the current value (Enter) leaves them warnings. Only the
+    # answered item's own mistakes count: an earlier item copied into the probe keeps
+    # its existing value, which stays a warning there.
+    kept = not unanswered and has_key(cfg, key) and value == get_key(cfg, key)
+    entries = [] if kept else [e for e in entry_problems(probe) if e.startswith(key + ":")]
+    for error in validate_config(probe)[0] + entries:
         if error == f"必須の設定項目がありません: {key}":
             return "必須項目です。値を入力してください。"
         if error.startswith(key + ":"):
@@ -886,6 +892,10 @@ def wizard(cfg: dict):
                         or (transport == "discord" and channel.isdecimal()
                             and any(c != "0" for c in channel))):
                     default = channel
+        if key in ("notify.slack.project_ids_auto", "notify.discord.project_ids_auto") \
+                and current is None and get_key(cfg, f"notify.{key.split('.')[1]}.project_ids"):
+            # An existing list of project ids stays the scope unless the user widens it.
+            default = False
         if key in FEATURES:
             _tell(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
         ask_options = {"allow_back": True}

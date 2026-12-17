@@ -98,6 +98,14 @@ _JEV_DRAIN_IDLE_S = 60.0
 # uses the idle lane instead of one job per turn.
 _IDLE_SEMANTIC_MAX_JOBS = 8
 _IDLE_SEMANTIC_BUDGET_S = 600.0
+# The longest a lane holds notification-free semantic jobs back for its own
+# extraction backlog (owner C-8, option A) before one pass drains in the normal
+# order again. Kept well inside the 6 h semantic_backlog_stalled window
+# (backlog_health.BACKLOG_STALL_S), so a long extraction backlog still finishes
+# semantic jobs and the health check never reads the intended wait as a stall.
+# Lower-case on purpose: the candidate meaning witness hashes upper-case module
+# names, and a drain order is not meaning (semantic_due_selection does the same).
+_quiet_semantic_hold_max_s = 2 * 3600.0
 
 
 def _jev_only_semantic(cfg) -> bool:
@@ -137,9 +145,12 @@ def _extraction_idle(report: dict) -> bool:
             and type(report.get("selected")) is int and report["selected"] == 0)
 
 
-def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S, *, idle_drain=False):
+def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S, *, idle_drain=False,
+                         yield_to_extraction=False):
     """Serve the oldest semantic/QC work: one job, or a bounded drain when it
-    needs Jev alone or (``idle_drain``) the extraction turn found nothing."""
+    needs Jev alone or (``idle_drain``) the extraction turn found nothing.
+    ``yield_to_extraction`` leaves notification-free jobs while this lane's
+    extraction is draining work it can still select (``semantic_due_selection._class_scope``)."""
     import semantic_drain
     cfg = load_config()
     jev_only = _jev_only_semantic(cfg)
@@ -176,7 +187,7 @@ def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S, *, idl
             ledger, cfg, result, deadline, max_jobs=max_jobs,
             start_by=start_by,
             cfg_path=CONF_PATH, run_lock_fd=lock_fd, lane="backlog",
-            prioritize_patients=True)
+            prioritize_patients=True, yield_to_extraction=yield_to_extraction)
         out["errors"] = result["errors"]
         return out
     finally:
@@ -744,6 +755,8 @@ def _main() -> int:
             # Start fairness only after a semantic pass has actually worked.
             # Waiting or an expired priority window must not reset it.
             semantic_has_worked = False
+            # Last pass that could select notification-free semantic jobs (process start counts).
+            quiet_semantic_drained_at = time.monotonic()
             semantic_recent_turns = 0
             approved_recent_turns = 0
             context_turns = 0
@@ -753,10 +766,8 @@ def _main() -> int:
             extraction_share = _ContextScanShare(time.monotonic(), cap=_EXTRACTION_SHARE_FLOOR)
             lane2_scan_ready = extract_llm_call_context._SLOT_OVERRIDE != local_llm.LANES[2]
 
-            def lane2_extraction_floor(adm) -> bool:
-                """Whether lane 2 must spend its next pass boundary on extraction."""
-                if args.lane != 2 or not args.semantic:
-                    return False
+            def extraction_available(adm) -> bool:
+                """Whether this lane's extraction turn could select work now (probe)."""
                 def available_extraction():
                     free = disk_free_mb(led.db)
                     return (not circuit_open_s(led.db)
@@ -764,8 +775,14 @@ def _main() -> int:
                             and _extraction_pending(
                                 led, recent_only=False,
                                 admitted_ids=adm, shard=shard))
+                return _probe(led, available_extraction)
+
+            def lane2_extraction_floor(adm) -> bool:
+                """Whether lane 2 must spend its next pass boundary on extraction."""
+                if args.lane != 2 or not args.semantic:
+                    return False
                 return (extraction_share.allow_scan(time.monotonic())
-                        and _probe(led, available_extraction))
+                        and extraction_available(adm))
             semantic_archive_turn = False
             context_state = writer_lock.updater_state()
             carry: list = []   # finished results waiting for the run lock
@@ -787,12 +804,14 @@ def _main() -> int:
                 print(json.dumps({"carry_waiting": True, "carried": len(carry), "lane": args.lane,
                                   "pid": os.getpid(), "ts": time.time()}), flush=True)
 
-            def semantic_pass(wait_s=_SEMANTIC_LOCK_WAIT_S, idle_drain=False):
+            def semantic_pass(wait_s=_SEMANTIC_LOCK_WAIT_S, idle_drain=False,
+                              yield_to_extraction=False):
                 # One background semantic/QC pass, logged; it reports whether semantic work ran.
-                nonlocal semantic_has_worked, semantic_first_until
+                nonlocal semantic_has_worked, semantic_first_until, quiet_semantic_drained_at
                 started = time.monotonic()
-                sem = (_background_semantic(led, stop, wait_s, idle_drain=True) if idle_drain
-                       else _background_semantic(led, stop, wait_s))
+                options = {**({"idle_drain": True} if idle_drain else {}),
+                           **({"yield_to_extraction": True} if yield_to_extraction else {})}
+                sem = _background_semantic(led, stop, wait_s, **options)
                 llm_availability.record_semantic_turn(
                     os.path.join(HOME, "data", llm_availability.SEMANTIC_TURNS_NAME),
                     sem.get("skipped") == "lock_busy")
@@ -802,6 +821,10 @@ def _main() -> int:
                                  ensure_ascii=False), flush=True)
                 jobs = [m for m in sem.get("job_metrics") or [] if m.get("kind") == "semantic"]
                 ran = any(m.get("status") in _SEMANTIC_WORK for m in jobs)
+                if not yield_to_extraction and ran:
+                    # Only a released pass that ran a semantic job restarts the hold:
+                    # a QC-only, empty or lock-busy pass left the held history waiting.
+                    quiet_semantic_drained_at = started
                 # Only a finished job or a saved stage (``progressed``) opens or extends the
                 # semantic-first window; a short, failed or erroring job and a busy lock did
                 # no semantic work, and narrowing extraction for them only idles it. Any job
@@ -1079,11 +1102,25 @@ def _main() -> int:
                         # extract and finished no patient context drains several
                         # semantic jobs instead; a windowed (recent_only/approved)
                         # turn selecting nothing says nothing of the wider queue.
+                        # While this lane's extraction is draining a backlog (it
+                        # committed rows and can still select more), notification-
+                        # free semantic jobs wait for it; notifiable arrivals do not
+                        # (owner C-8, option A). A turn that committed nothing keeps
+                        # the old order: a row selected every pass but never bound
+                        # (prepare_source_unbindable) must not hold them forever,
+                        # and the full-selection probe is spent only on progress.
+                        # Nor does a long backlog: after _quiet_semantic_hold_max_s
+                        # one pass drains in the normal order again.
+                        extraction_left = _extraction_left(r, pass_limit)
+                        hold_quiet = (time.monotonic() - quiet_semantic_drained_at
+                                      < _quiet_semantic_hold_max_s)
                         sem, ran_semantic = semantic_pass(
-                            _RESIDENT_WRITE_WAIT_S if context_done or _extraction_left(r, pass_limit)
+                            _RESIDENT_WRITE_WAIT_S if context_done or extraction_left
                             else _SEMANTIC_LOCK_WAIT_S,
                             idle_drain=(window is None and not context_done
-                                        and _extraction_idle(r)))
+                                        and _extraction_idle(r)),
+                            yield_to_extraction=(hold_quiet and extraction_left
+                                                 and extraction_available(adm)))
                         if sem.get("run_lock_lost") in ("held", "updated"):
                             # an updater ran mid-transport: exit so launchd /
                             # the standalone host respawns this resident on

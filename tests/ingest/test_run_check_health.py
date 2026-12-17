@@ -487,6 +487,29 @@ def test_health_write_survives_a_watchdog_deadline_mid_observation(tmp_path, mon
     db.close()
 
 
+def test_skipped_collection_health_keeps_last_unread_time(tmp_path, monkeypatch):
+    """A tick that skipped collection on a mismatched MCS account did not
+    collect unread: unread_at must stay put so outage_since() still sees
+    the gap and the catch-up runs once the right account is back."""
+    import session_recovery
+    db = _ledger(tmp_path)
+    monkeypatch.setattr(health_report, 'HEALTH_FILE',
+                        str(tmp_path / "health.json"))
+    try:
+        run_check._write_health(db, {"errors": [], "notify": {}}, "ok")
+        first = json.loads((tmp_path / "health.json").read_text())
+        assert first["unread_at"] == first["at"]
+        run_check._write_health(
+            db, {"errors": ["account_mismatch"], "notify": {},
+                 "collection_skipped": "account_mismatch"}, "partial")
+        skipped = json.loads((tmp_path / "health.json").read_text())
+        assert skipped["unread_at"] == first["unread_at"]
+        later = first["unread_at"] + session_recovery.OUTAGE_CATCHUP_S + 60
+        assert session_recovery.outage_since(later) == first["unread_at"]
+    finally:
+        db.close()
+
+
 def test_jobs_only_health_keeps_last_unread_time(tmp_path, monkeypatch):
     """A --jobs-only deep run refreshes `at` but not `unread_at`, so the
     health watcher still sees a stopped unread check as stale."""

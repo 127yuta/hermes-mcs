@@ -25,6 +25,10 @@ from tailnet_client import owner_login, response, run as _run
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 # How long a just-(re)started workspace may take to answer before it is not published.
 POLL_S, POLLS = 0.5, 40
+# Direct HTTPS listens only after the certificate is issued: wait past that bound.
+# Each TLS probe may itself take up to 8 s, so the wait is a time budget, not only a count.
+HTTPS_WAIT_S = tailnet_https.CERT_TIMEOUT_S + 40
+HTTPS_POLLS = int(HTTPS_WAIT_S / POLL_S)
 # A path no page uses: the resident workspace answers it with its fixed unregistered-login refusal.
 # The answer carries no clinical data and is also the only route owner-local probes may reach.
 PROBE_PATH = "/mcs-setup-probe"
@@ -124,11 +128,15 @@ def workspace_answers(socket_path, host, *, connection=UnixHTTPConnection, viewe
 
 
 def _workspace_listening(socket_path, host, viewer=None):
-    for attempt in range(POLLS):
+    tls = viewer == "personal-https"
+    polls = HTTPS_POLLS if tls else POLLS
+    deadline = time.monotonic() + HTTPS_WAIT_S if tls else None
+    for attempt in range(polls):
         if workspace_answers(socket_path, host, viewer=viewer):
             return True
-        if attempt + 1 < POLLS:
-            time.sleep(POLL_S)
+        if attempt + 1 >= polls or (deadline is not None and time.monotonic() + POLL_S >= deadline):
+            break
+        time.sleep(POLL_S)
     return False
 
 
@@ -349,7 +357,7 @@ def _direct_ready(cli, host, socket_path, current):
     if not workspace_answers(socket_path, host, viewer="personal-https"):
         print("専用IPでの待ち受けとHTTPS証明書を確認できません。")
         print("初回は証明書の発行に時間がかかります。少し待ってから次を実行してください。")
-        print("  mcs setup remote --url")
+        print("  mcs setup accounts  （固定URLの表示だけなら mcs setup remote --url）")
         return None
     return local
 
@@ -492,8 +500,8 @@ def command(args, *, services) -> int:
     if viewer == "personal" and not direct and device_login(host) is None:
         print("このMacのTailscaleアカウントを確認できません。個人用の設定は変更していません。")
         return 1
-    if viewer and (args.route_settings or current.get("route_settings")):
-        print("閲覧専用の画面とTailscale専用HTTPSの画面では訪問ルートを使えません。現在の設定は変更していません。")
+    if viewer and not direct and (args.route_settings or current.get("route_settings")):
+        print("閲覧専用の画面では訪問ルートを使えません。現在の設定は変更していません。")
         return 1
     local = None
     if direct:

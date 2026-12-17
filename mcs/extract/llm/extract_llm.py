@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCS LLM extraction — the extract_llm layer via local llama.cpp (Qwen3.5-9B).
+"""MCS LLM extraction — the extract_llm layer via local llama.cpp (Qwen GGUF).
 
 Adds what rule extraction (extract_v1) cannot: dose-less medication names,
 negated symptoms ("食欲低下なし"), request targets by profession, and a

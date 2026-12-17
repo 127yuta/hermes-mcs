@@ -683,12 +683,15 @@ def report_problem(error):
              'slack_setup_invite_unverified', 'slack_setup_gateway_unavailable',
              'slack_setup_receipt_pending', 'slack_setup_credentials_or_scope_required',
              'slack_setup_profile_conflict', 'slack_setup_binding_mismatch',
-             'slack_setup_not_ready_or_config_changed'}
+             'slack_setup_not_ready_or_config_changed', 'slack_setup_worker_pending'}
     if code not in known:
         code = 'slack_setup_unverified'
     print('Slackのチャンネル準備は未完了です（' + code + '）。既存の患者情報先は保持しています。')
     if code == 'slack_setup_scope_required':
         print('Slackアプリにgroups:write・groups:readを許可して再インストールし、設定を確認してください。')
+    elif code in ('slack_setup_worker_pending', 'slack_setup_not_ready_or_config_changed'):
+        print('Slack接続の準備または設定反映が完了していません。トークン・操作許可ユーザーID・対象プロジェクト設定と、'
+              '常駐接続サービスの稼働（mcs setup check）を確認してから mcs setup slack-channels を再実行してください。')
     elif code in ('slack_setup_create_unverified', 'slack_setup_unverified', 'slack_setup_name_conflict'):
         print('作成結果を確認できないときは、作成を繰り返さず、まずSlackで同名のチャンネルがあるか確認してください。')
         print('保留中の準備記録を退避する場合だけ、次の手順を使います。記録は削除しません。')
