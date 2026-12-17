@@ -48,11 +48,14 @@ def _save(path, record):
                  mode=0o600)
 
 
-def _slice(ledger, kinds, decode_rows, after_id):
-    """Run batches on one locked ledger for up to SLICE_SECONDS."""
+def _slice(ledger, kinds, decode_rows, after_id, deadline):
+    """Run batches on one locked ledger for up to SLICE_SECONDS, never starting one past ``deadline``."""
     totals = dict.fromkeys(("rewritten", "kept", "conflict", "unreadable", "bytes_before", "bytes_after"), 0)
-    until = time.monotonic() + SLICE_SECONDS
+    until = min(time.monotonic() + SLICE_SECONDS, deadline)
     while True:
+        if time.monotonic() >= deadline:
+            # the lock came after the command's time limit: rewrite nothing more
+            return totals, after_id, False
         batch = artifact_content.migrate_batch(ledger.db, kinds, decode_rows=decode_rows, after_id=after_id)
         for key in totals:
             totals[key] += batch[key]
@@ -92,7 +95,8 @@ def apply(kinds, decode_rows, *, reason, after_id, max_seconds):
     try:
         while time.monotonic() < deadline:
             result = locked_command.run_locked(
-                lambda ledger: _slice(ledger, kinds, decode_rows, record["next_after_id"]))
+                lambda ledger: _slice(ledger, kinds, decode_rows, record["next_after_id"], deadline),
+                wait_s=max(0.0, deadline - time.monotonic()))
             if result is None:
                 status = "lock_busy"
                 break

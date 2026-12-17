@@ -95,3 +95,27 @@ def test_busy_writer_lock_stops_with_a_resumable_record(root, capsys, monkeypatc
     code, out = _run(capsys, "--apply", "--confirm-human", "--reason", "合成の待機")
     assert code == 0 and out["status"] == "lock_busy" and out["next_after_id"] == 0
     assert [kind for kind, _ in _contents(root)] == ["text"] * 3
+
+
+def test_a_lock_taken_after_the_time_limit_rewrites_nothing(root, capsys, monkeypatch):
+    # The lock wait is bounded by the time left, and a lock that only comes after the limit
+    # starts no batch: the rows stay as they were and the record says time_limit.
+    import time as real_time
+    from types import SimpleNamespace
+    monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset({KIND}))
+    clock = [1000.0]
+    monkeypatch.setattr(mcs_artifact_compress, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], time=real_time.time, sleep=lambda seconds: None))
+    real_run_locked = mcs_artifact_compress.locked_command.run_locked
+    waits = []
+
+    def late(work, **kwargs):
+        waits.append(kwargs["wait_s"])
+        clock[0] += 3600  # another writer held run.lock past the limit
+        return real_run_locked(work, **kwargs)
+    monkeypatch.setattr(mcs_artifact_compress.locked_command, "run_locked", late)
+    code, out = _run(capsys, "--apply", "--confirm-human", "--reason", "合成の期限", "--max-seconds", "5")
+    assert code == 0 and out["status"] == "time_limit" and out["next_after_id"] == 0
+    assert waits == [5.0]
+    assert out["totals"]["rewritten"] == 0
+    assert [kind for kind, _ in _contents(root)] == ["text"] * 3
