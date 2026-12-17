@@ -98,7 +98,7 @@ CALL_SECONDS = 300
 # edit that keeps that output keeps the generation, so stored scans and overviews
 # stay current across releases. tests/patients/test_context_contract_split.py
 # makes every edit of the bound modules state which of the two it is.
-SCAN_GENERATION = 4
+SCAN_GENERATION = 5
 SUMMARY_GENERATION = 1
 
 # Failure-retry handling generation, raised by hand when retry semantics change.
