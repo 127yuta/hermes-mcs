@@ -12,6 +12,7 @@ import sys
 import time
 from types import SimpleNamespace
 
+import artifact_content
 import backlog_health
 import cloud_backlog_codes
 from cli_args import JapaneseArgumentParser, print_guidance
@@ -408,7 +409,7 @@ def _jev(ledger, cfg, start, now):
     def read():
         points, done = [], 0
         for (raw,) in ledger.each(ledger.window("content", "semantic_drain_run", start)):
-            run = _json_object(raw) or {}
+            run = _json_object(artifact_content.text(raw)) or {}
             done += _count(run.get("done")) or 0
             left = _count(run.get("left"))  # None: a scoped drain that did not count the backlog
             if left is not None:

@@ -886,3 +886,57 @@ def test_known_nonidentity_exceptions_do_not_spread_to_real_names_or_unknown_sou
     assert result.returncode == 1
     name = {"short_person": "p", "unknown_role_column": "patient", "clinical_metadata": "oral"}[origin]
     assert name not in result.stdout + result.stderr
+
+
+def _insert_compressed(db_path, document=None, *, raw=None):
+    import artifact_content
+    from ledger import Ledger
+
+    if raw is None:
+        text = json.dumps({**document, "padding": ["合成の詰め物"] * 200}, ensure_ascii=False)
+        raw = artifact_content._compress(text)
+        assert artifact_content.is_encoded(raw)
+    led = Ledger(str(db_path))
+    try:
+        with led.db:
+            led.db.execute("INSERT INTO artifacts(kind,content,meta) VALUES('semantic_facts',?,'{}')", (raw,))
+    finally:
+        led.close()
+
+
+@pytest.mark.parametrize("document", [
+    {"actor": "oral"}, {"dismissed_by": "oral"}, {"facts": [{"sender_name": "oral"}]},
+])
+def test_names_inside_compressed_analysis_results_are_rejected(tmp_path, snapshot, document):
+    db_path, _ = snapshot
+    _insert_compressed(db_path, document)
+    db = sqlite3.connect(db_path)
+    try:
+        assert "oral" in _denylist(db)
+    finally:
+        db.close()
+    card = clean_card()
+    card["current_shape"] = "oral"
+    card_path = tmp_path / "compressed.json"
+    card_path.write_text(json.dumps(card), encoding="utf-8")
+    result = run_cli(card_path, db_path)
+    assert result.returncode == 1
+    assert "denylist:" in result.stdout
+    assert "oral" not in result.stdout + result.stderr
+
+
+def test_unreadable_compressed_analysis_result_fails_closed(tmp_path, snapshot):
+    import artifact_content
+
+    db_path, _ = snapshot
+    _insert_compressed(db_path, raw=artifact_content.MAGIC + b"0000002000" + b"not a zlib stream")
+    db = sqlite3.connect(db_path)
+    try:
+        with pytest.raises((ValueError, sqlite3.Error)):
+            _denylist(db)
+    finally:
+        db.close()
+    card_path = tmp_path / "clean.json"
+    card_path.write_text(json.dumps(clean_card()), encoding="utf-8")
+    result = run_cli(card_path, db_path)
+    assert result.returncode == 1 and result.stdout == ""

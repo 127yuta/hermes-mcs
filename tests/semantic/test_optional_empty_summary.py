@@ -5,6 +5,7 @@ import semantic_job_audit
 import semantic_job_promotion
 import semantic_job_summary
 import semantic_summary_stages
+import artifact_content
 import json
 import time
 
@@ -103,7 +104,7 @@ def test_first_empty_candidate_gets_one_repair_and_real_audit(tmp_path, monkeypa
         assert len(db.artifacts('semantic_repair', message_id=1)) == 1
         audit = db.artifacts('semantic_audit', message_id=1)[-1]
         assert json.loads(audit['content'])['status'] == 'PASS'
-        assert json.loads(db.artifacts('semantic_summary', message_id=1)[-1]['content'])['claims']
+        assert json.loads(artifact_content.text(db.artifacts('semantic_summary', message_id=1)[-1]['content']))['claims']
     finally:
         db.close()
 
@@ -192,7 +193,7 @@ def _assert_empty_settled(db, mid=1):
     content = json.loads(audit["content"])
     assert content["status"] == "NEEDS_REVIEW" and content["findings"] == _EMPTY_SETTLED
     assert json.loads(audit["meta"])["repair_count"] == 1
-    summary = json.loads(db.artifacts("semantic_summary", message_id=mid)[-1]["content"])
+    summary = json.loads(artifact_content.text(db.artifacts("semantic_summary", message_id=mid)[-1]["content"]))
     assert summary["claims"] == []
     assert semantic_render.EMPTY_SUMMARY_LIMITATION in summary["code_limitations"]
 
@@ -249,8 +250,11 @@ def test_unverified_empty_does_not_overwrite_prior_negative(tmp_path, monkeypatc
                                jev_client=_FakeJev(), llm_fn=_llm)
         before = db.artifacts("semantic_audit", message_id=1)[-1]
         assert "claim_contradicts" in before["content"]
-        db.db.execute("UPDATE artifacts SET content=json_set(content,'$.claims',json('[]')) "
-                      "WHERE kind='semantic_summary' AND message_id=1")
+        for artifact_id, stored in db.db.execute("SELECT artifact_id,content FROM artifacts "
+                                                 "WHERE kind='semantic_summary' AND message_id=1").fetchall():
+            doc = dict(json.loads(artifact_content.text(stored)), claims=[])
+            db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                          (json.dumps(doc, ensure_ascii=False, separators=(",", ":")), artifact_id))
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
         db.db.commit()
         semantic_drain.run_due(db, _cfg("assist", budget=0, loop_mode="off"),
@@ -728,8 +732,8 @@ def test_oversize_repair_preserves_negative_pair_after_restart(tmp_path, monkeyp
         run()
         before_summary, latest_summary = db.artifacts("semantic_summary", message_id=1)
         before_audit, latest_audit = db.artifacts("semantic_audit", message_id=1)
-        before_content = json.loads(before_summary["content"])
-        content = json.loads(latest_summary["content"])
+        before_content = json.loads(artifact_content.text(before_summary["content"]))
+        content = json.loads(artifact_content.text(latest_summary["content"]))
         audit_content = json.loads(latest_audit["content"])
         before_meta, meta = json.loads(before_audit["meta"]), json.loads(latest_audit["meta"])
         proof = json.loads(latest_summary["meta"])["provider_provenance"]
@@ -872,9 +876,8 @@ def test_empty_repair_candidate_survives_interrupted_audit(
         assert summary_calls == [False, True]
         # The repair itself must survive the interrupted audit in persistent
         # storage; the original pair above remains unchanged.
-        assert db.db.execute(
-            "SELECT 1 FROM artifacts WHERE project_id=1 AND message_id=1 AND content LIKE ?",
-            (f"%{marker}%",)).fetchone()
+        assert any(marker in (artifact_content.text(stored) or "") for (stored,) in db.db.execute(
+            "SELECT content FROM artifacts WHERE project_id=1 AND message_id=1").fetchall())
         during_notices = sibling_notices()
         assert len(during_notices) <= 1
         assert not before_notices or during_notices == before_notices
@@ -883,7 +886,7 @@ def test_empty_repair_candidate_survives_interrupted_audit(
         retry()
         run(cfg)
         current_audit = json.loads(db.artifacts("semantic_audit", message_id=1)[-1]["content"])
-        current_summary = json.loads(db.artifacts("semantic_summary", message_id=1)[-1]["content"])
+        current_summary = json.loads(artifact_content.text(db.artifacts("semantic_summary", message_id=1)[-1]["content"]))
         assert current_audit["status"] == "PASS"
         assert current_summary["claims"] and current_summary["limitations"] == [marker]
         assert summary_calls == [False, True]
@@ -1228,7 +1231,7 @@ def test_crash_during_empty_repair_audit_reaudits_after_restart(interrupted_empt
     audit = state.db.artifacts("semantic_audit", message_id=1)[-1]
     summary = state.db.artifacts("semantic_summary", message_id=1)[-1]
     assert json.loads(audit["content"])["status"] == "PASS"
-    assert json.loads(summary["content"])["limitations"] == ["synthetic-interrupted-repair"]
+    assert json.loads(artifact_content.text(summary["content"]))["limitations"] == ["synthetic-interrupted-repair"]
     assert json.loads(audit["meta"])["summary_artifact_id"] == summary["artifact_id"]
 
 
@@ -1319,7 +1322,7 @@ def test_evaluated_negative_verdict_stopped_before_commit_commits_needs_review(i
     assert audit_meta["summary_artifact_id"] == summary["artifact_id"]
     assert audit_meta["repair_count"] == 1
     assert [answer["choice"] for answer in audit_meta["claim_audit"].values()] == ["contradicts"]
-    assert json.loads(summary["content"])["claims"] == json.loads(candidate["content"])["claims"]
+    assert json.loads(artifact_content.text(summary["content"]))["claims"] == json.loads(artifact_content.text(candidate["content"]))["claims"]
     assert state.db.job_state("semantic", 1, 1) == "done"
     audits = len(state.db.artifacts("semantic_audit", message_id=1))
     state.retry()
@@ -1493,7 +1496,7 @@ def test_negative_answer_before_a_stop_resumes_audit_to_needs_review(interrupted
                                          second: {"choice": "supports", "confidence": 0.9}}
     assert audit_meta["summary_artifact_id"] == summary["artifact_id"]
     assert audit_meta["repair_count"] == 1
-    assert [claim["claim_id"] for claim in json.loads(summary["content"])["claims"]] == [first, second]
+    assert [claim["claim_id"] for claim in json.loads(artifact_content.text(summary["content"]))["claims"]] == [first, second]
     audits = len(state.db.artifacts("semantic_audit", message_id=1))
     state.retry()
     state.run(client=resumed, max_questions_per_request=1)
@@ -1786,7 +1789,7 @@ def test_positive_answer_observed_before_a_stop_is_audited_again(interrupted_emp
     summary = state.db.artifacts("semantic_summary", message_id=1)[-1]
     assert json.loads(audit["content"])["status"] == "PASS"
     assert json.loads(audit["meta"])["summary_artifact_id"] == summary["artifact_id"]
-    assert json.loads(summary["content"])["limitations"] == ["synthetic-interrupted-repair"]
+    assert json.loads(artifact_content.text(summary["content"]))["limitations"] == ["synthetic-interrupted-repair"]
 
 
 def test_answer_observed_before_a_stale_stop_is_not_recorded(interrupted_empty_repair):
@@ -1865,7 +1868,7 @@ def test_held_prior_pair_releases_empty_repair_reservation(interrupted_empty_rep
     summary = state.db.artifacts("semantic_summary", message_id=1)[-1]
     assert json.loads(audit["meta"])["summary_artifact_id"] == summary["artifact_id"]
     assert json.loads(audit["content"])["status"] == "PASS"
-    assert json.loads(summary["content"])["limitations"] == ["synthetic-interrupted-repair"]
+    assert json.loads(artifact_content.text(summary["content"]))["limitations"] == ["synthetic-interrupted-repair"]
 
 
 @pytest.mark.parametrize("change,released", [
@@ -1991,7 +1994,7 @@ def test_fact_rewrite_frees_recorded_negative_to_ordinary_path(interrupted_empty
         with state.db.db:
             semantic_publication._hold_derivatives(state.db, 1, 1, meta["fingerprint"], "synthetic_hold")
     facts = state.db.artifacts("semantic_facts", message_id=1)[-1]
-    content = json.loads(facts["content"])
+    content = json.loads(artifact_content.text(facts["content"]))
     content["facts"][0]["statement"] += "（合成の書き換え）"
     state.db.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
                         "SELECT kind,project_id,message_id,?,model,meta,created_at FROM artifacts "
@@ -2019,7 +2022,7 @@ def test_fact_rewrite_frees_recorded_negative_to_ordinary_path(interrupted_empty
     summary = state.db.artifacts("semantic_summary", message_id=1)[-1]
     audit_meta = json.loads(audit["meta"])
     assert audit_meta["summary_artifact_id"] == summary["artifact_id"] > candidate["artifact_id"]
-    assert json.loads(summary["content"]).get("limitations") != ["synthetic-interrupted-repair"]
+    assert json.loads(artifact_content.text(summary["content"])).get("limitations") != ["synthetic-interrupted-repair"]
     # the PASS comes from the fresh audit of the new summary, never from the record
     assert json.loads(audit["content"])["status"] == "PASS"
     assert audit_meta["claim_audit"] != meta["partial_answers"]["answers"]
@@ -2053,7 +2056,7 @@ def test_empty_repair_rejects_corrupt_resume(interrupted_empty_repair, corruptio
         row = (state.old_summary if corruption == "prior_summary" else
                state.old_audit if corruption == "prior_audit" else
                marker if corruption.startswith("marker_") else candidate)
-        content, meta = json.loads(row["content"]), json.loads(row["meta"])
+        content, meta = json.loads(artifact_content.text(row["content"])), json.loads(row["meta"])
         if corruption == "binding":
             meta["claim_input_binding"] = "invalid"
         elif corruption == "candidate_content":

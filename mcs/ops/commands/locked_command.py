@@ -37,9 +37,19 @@ def apply_locked(req: dict, *, under_lock=None):
     reloaded under the lock). Callers validate ``req`` before calling, so a malformed
     request never opens a writer.
     """
+    import mcs_requests
+    return run_locked(lambda ledger, **options: mcs_requests.apply_command(ledger, req, **options),
+                      under_lock=under_lock)
+
+
+def run_locked(work, *, under_lock=None):
+    """Return ``work(ledger, **options)`` run on the live ledger under ``run.lock``, or None while busy.
+
+    The lock, the update/restore holds and ``under_lock`` are checked exactly as for
+    ``apply_locked``; the lock is released when ``work`` returns, so a long operation
+    calls this once per short unit of work."""
     from writer_lock import code_stamp
     from ledger import Ledger
-    import mcs_requests
     import notify_spool
     expected_code = code_stamp()
     path = ledger_path()
@@ -57,6 +67,6 @@ def apply_locked(req: dict, *, under_lock=None):
             raise ValueError("restore_in_progress")
         options = under_lock() if under_lock is not None else {}
         with closing(Ledger(str(path))) as ledger:
-            return mcs_requests.apply_command(ledger, req, **options)
+            return work(ledger, **options)
     finally:
         os.close(lock_fd)

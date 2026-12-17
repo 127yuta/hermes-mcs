@@ -5,6 +5,7 @@ import json
 import math
 import sqlite3
 
+import artifact_content
 from mcs_util import loads_dict
 from semantic_policy import (JOB_KIND, QC_JOB_KIND, KIND_DRAIN_RUN,
                              primary_verdicts_consumed, runtime_config)
@@ -261,7 +262,7 @@ def _rates(db, cfg, projects, now, checkpoint):
             (KIND_DRAIN_RUN, now - RATE_WINDOW_S, now)):
         checkpoint()
         seen_records = True
-        record = loads_dict(row["content"])
+        record = loads_dict(artifact_content.json_text(row["content"]))
         obs = record.get("observation") if record else None
         metrics = record.get("job_metrics") if record else None
         if (not isinstance(obs, dict) or type(obs.get("version")) is not int

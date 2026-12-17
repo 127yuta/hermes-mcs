@@ -34,6 +34,7 @@ import export_schema
 import update_discovery
 import asyncio
 import hashlib
+import artifact_content
 import json
 import os
 import re
@@ -748,7 +749,7 @@ def _run_narrative(tmp_path, *, reply_cards=True):
             diagnostics = []
             for row in led.db.execute(
                     "SELECT kind,content,meta FROM artifacts WHERE message_id=3"):
-                content, meta = json.loads(row["content"]), json.loads(row["meta"] or "{}")
+                content, meta = json.loads(artifact_content.text(row["content"])), json.loads(row["meta"] or "{}")
                 content = content if isinstance(content, dict) else {}
                 diagnostics.append({"kind": row["kind"],
                                     "status": content.get("status"),

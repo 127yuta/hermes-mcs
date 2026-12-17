@@ -2,6 +2,7 @@
 import semantic_summary_stages
 import semantic_audit
 import semantic_transport
+import artifact_content
 import json
 import time
 
@@ -234,7 +235,7 @@ def test_length_stop_becomes_terminal_output_overlong(tmp_path):
         assert out['done'] == 1
         summaries = db.artifacts('semantic_summary', message_id=1)
         assert len(summaries) == 1
-        assert json.loads(summaries[0]['content'])['claims'] == []
+        assert json.loads(artifact_content.text(summaries[0]['content']))['claims'] == []
         audits = db.artifacts('semantic_audit', message_id=1)
         audit = json.loads(audits[-1]['content'])
         assert audit['status'] == 'NEEDS_REVIEW'

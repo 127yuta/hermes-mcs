@@ -10,6 +10,7 @@ import json
 import time
 
 from mcs_util import loads_dict, payload_hash, positive, strict_json
+import artifact_content
 import semantic_policy
 import semantic_render
 import semantic_store
@@ -252,7 +253,7 @@ def record_notice_plan_tx(ledger, pid, root, mid, fp, policy,
                             (pid, mid)).fetchone()
     if row is not None:
         try:
-            stored = strict_json(row["content"])
+            stored = strict_json(artifact_content.json_text(row["content"]))
             if isinstance(stored, dict) and stored == summary_clean:
                 summary_receipt = {"summary_artifact_id": row["artifact_id"],
                                    "summary_hash": payload_hash(stored)}
