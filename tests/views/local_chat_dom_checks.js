@@ -4945,6 +4945,10 @@ async function checkPatientDirectory() {
     run("renderHcPatients")(many, true, "");
     assert.equal(byId("patient-count").textContent, "153");
     assert.ok(visible().length > 0 && visible().length < 153, "paint the first rows before idle work");
+    const batch = visible().length;
+    idle.shift()({timeRemaining: () => 0});
+    assert.equal(visible().length, batch * 2, "yield to input when the idle period is over");
+    assert.equal(idle.length, 1);
     const filter = key => filters.querySelectorAll("button").find(b => b.dataset.link === key).onclick();
     preview("７００");
     while (idle.length) idle.shift()();
@@ -5003,6 +5007,7 @@ async function checkPatientDirectory() {
     const resume = () => go("patients", {directory: true}).position;
     assert.equal(resume().patient, 153);
     assert.equal(resume().project, 700);
+    assert.equal(resume().indexed, true);
     assert.equal(search.value, "合成 ７００");
     preview("別の検索");
     assert.equal(go("patients", {fromPatient: true}).keep, true);
@@ -5030,6 +5035,29 @@ async function checkPatientDirectory() {
   preview("ごうせい"); preview("2"); preview("");
   assert.deepEqual(ids(), ["1", "2", "3", ""]);
   assert.deepEqual(lookups, [["people", "101"], ["people", ""]], "no requests for edits within a loaded list");
+  {
+    const position = {patient: 1, project: 101, indexed: true, filter: "both"};
+    document.body.dataset.directory = "true";
+    byId("patient-name").focus();
+    preview("同名");
+    const refreshing = run("loadHcPatients")({position});
+    assert.equal(visible().length, 0, "no previous rows before the scoped read completes");
+    late({items: rows}); await refreshing;
+    assert.deepEqual(ids(), ["1"]);
+    assert.equal(document.activeElement, visible()[0]);
+    preview("表記");
+    assert.deepEqual(ids(), ["1"]);
+    assert.deepEqual(lookups.slice(2), [["people", ""]], "a return refreshes the index once, the next edit stays local");
+    byId("patient-name").focus();
+    const editing = run("loadHcPatients")({position});
+    search.value = "同名";
+    late({items: rows.slice(1)}); await editing;
+    assert.deepEqual(ids(), [], "the old row cannot survive a change in access");
+    assert.equal(document.activeElement, byId("patient-name"));
+    delete document.body.dataset.directory;
+    search.value = "";
+    run("renderHcPatients")(rows, true, "");
+  }
   const submit = () => run('loadHcPatients({searchMode: "submit"})');
   // A verified preview should not discard the complete, already scoped list or replace a focused row.
   {

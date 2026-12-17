@@ -482,9 +482,18 @@ function directoryActions(compact = false) {
 }
 const LEDGER_SEARCH_LIMIT = 100;
 const DIRECTORY_CHUNK = 48;
+// Keep the first paint small. Between frames, use spare time for more than one
+// chunk so returning to a patient near the end doesn't cost one frame per chunk.
 function continuePatientRows(next) {
-  if (typeof requestIdleCallback === "function") requestIdleCallback(next, {timeout: 150});
-  else setTimeout(next, 16);
+  function resume(deadline) {
+    const until = batchNow() + 6;
+    do {
+      if (!next()) return;
+    } while (batchNow() < until && (!deadline || deadline.timeRemaining() > 2));
+    continuePatientRows(next);
+  }
+  if (typeof requestIdleCallback === "function") requestIdleCallback(resume, {timeout: 150});
+  else setTimeout(resume, 16);
 }
 function patientDirectoryIndex(rows, unified) {
   // Only names and IDs already visible in this directory, never a hidden link.
@@ -509,7 +518,8 @@ function patientListTransition(screen, options) {
     return {keep: !$("patients").getAttribute("aria-busy") && directory.matches($("patient-search").value.trim())};
   }
   if (options.patient != null || options.project != null || options.section || options.newPatient || options.item) return {};
-  return {position: {patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project, filter: directory.filter()}};
+  return {position: {patient: hc.patient, project: hc.patient == null ? hc.infoProject : state.project,
+    filter: directory.filter(), indexed: directory.indexed}};
 }
 function returnToDirectoryRow(target) {
   // A reader may already have started typing or scrolling while the next batch was being drawn.
@@ -540,7 +550,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const empty = el("div", null, "empty directory-feedback");
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
-  const directory = {request: hc.request, preview, confirm, current, unified, filter: () => pick.value || "all",
+  const directory = {request: hc.request, preview, confirm, current, unified, indexed: !!index, filter: () => pick.value || "all",
     sameReader: () => actor === hc.actor && source === state.generation && !pendingSnapshotGeneration,
     matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
@@ -585,18 +595,17 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
       empty.before(...items);
       mounted.push(...items);
       if (turn === 1 && !document.body.dataset.directory && !listSheet?.matches &&
-          !$("patients").scrollTop && items.some(item => item.getAttribute("aria-current") === "page")) {
+          items.some(item => item.getAttribute("aria-current") === "page") && !$("patients").scrollTop) {
         revealSidebarPatient();
       }
-      if (position && turn === 1 && typed === query && $("patient-search").value.trim() === query) {
+      if (position && turn === 1 && directory.matches($("patient-search").value.trim())) {
         const row = people.findIndex(person => person.patient_id === position.patient &&
           (position.project == null ? position.patient != null : person.project_id === position.project));
         if (row >= 0) returnToDirectoryRow(items[row]);
       }
-      if (mounted.length >= visible) return;
-      continuePatientRows(next);
+      return mounted.length < visible;
     }
-    if (mounted.length < visible) next();
+    if (mounted.length < visible && next()) continuePatientRows(next);
     updateCount(which);
     empty.hidden = visible > 0;
     if (!visible) {
@@ -680,7 +689,10 @@ async function readPatientRows({unified = false, q = "", partialId = false, onIm
 }
 async function loadHcPatients({searchMode, position = null} = {}) {
   const unified = hc.enabled && hc.mode === "patients";
-  const search = $("patient-search"), q = searchMode === "input" ? "" : search.value.trim();
+  const search = $("patient-search"), initial = search.value.trim(), initialPartial = partialPatientId(initial);
+  // Returning to an indexed directory refreshes that same scoped list once.
+  // Apply the current text locally instead of needing a second GET on the next edit.
+  const q = searchMode === "input" || position?.indexed ? "" : initial;
   const partialId = partialPatientId(q);
   const queryChanged = () => search.value.trim() !== q || partialPatientId(q) !== partialId;
   const active = searchMode && $("patients").querySelector(".directory-feedback")?.directory;
@@ -720,7 +732,9 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
-      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || position?.filter, position});
+      const unchanged = typed === initial && partialPatientId(typed) === initialPartial;
+      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || position?.filter,
+        position: unchanged ? position : null});
     }
     $("patients").querySelector(".directory-import")?.remove();
     if (imported?.state === "unavailable") {

@@ -438,6 +438,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .directory #patients .sidebar-more { display: none; }
 .directory .hc-patient { grid-template-columns: minmax(0, 1fr) minmax(9em, .6fr) minmax(0, .95fr) auto; align-items: center; gap: 4px 14px; margin: 0; min-width: 0; padding: 7px 14px; border: none; border-radius: 0; }
 /* Keep offscreen rows searchable and keyboard accessible while the list moves into the sidebar. */
+.sidebar #patients > .hc-patient { content-visibility: auto; contain-intrinsic-block-size: auto 5.75rem; }
 .directory #patients > .hc-patient {
   border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-block-size: auto 2.85rem;
 }
