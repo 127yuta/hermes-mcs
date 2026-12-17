@@ -464,7 +464,7 @@ def test_prompt_concat_handles_percent_body(monkeypatch):
     monkeypatch.setattr(extract_llm_provider, '_opener_request', extract_llm._opener_request)
     assert extract_llm.llm_extract("SpO2 97% 低下を認める") == {"symptoms": []}
     sent = json.loads(captured["req"].data.decode())
-    assert "SpO2 97% 低下" in sent["messages"][-1]["content"]
+    assert "SpO2 97% 低下" in sent["messages"][1]["content"]
 
 
 def test_merge_preserves_explicit_empty_required_fields():
