@@ -572,6 +572,31 @@ def noncurrent_detail(body: str, evidence: str, value: str, *, key=None, subject
     return bool(verdicts) and all(verdicts)
 
 
+def _resolve_contained_text(value: str, quote: str) -> str | None:
+    """Resolve *value* to its verbatim substring in *quote*, verbatim first or under NFKC/dash/whitespace folding."""
+    if value in quote:
+        return value
+    from mcs_util import fold_dashes, fold_map
+    for hay, raw_needle in ((quote, value), (fold_dashes(quote), fold_dashes(value))):
+        flat, starts, ends = fold_map(hay)
+        needle = fold_map(raw_needle)[0]
+        if not needle:
+            continue
+        surfaces = set()
+        pos = flat.find(needle)
+        while pos >= 0:
+            end = pos + len(needle)
+            if ((pos == 0 or starts[pos - 1] != starts[pos])
+                    and (end == len(starts) or starts[end] != starts[end - 1])):
+                surfaces.add(quote[starts[pos]:ends[end - 1]])
+            pos = flat.find(needle, pos + 1)
+        if len(surfaces) == 1:
+            return next(iter(surfaces))
+        if len(surfaces) > 1:
+            return None
+    return None
+
+
 def detail_items(items, body: str, parent_span, category=None, subject=None) -> list[dict]:
     """Keep each raw attribute only inside its parent's unique source quote, category and drug owner."""
     if not isinstance(items, list) or not isinstance(body, str) or parent_span is None:
@@ -582,15 +607,18 @@ def detail_items(items, body: str, parent_span, category=None, subject=None) -> 
                 or item["key"] not in DETAIL_KEYS or not isinstance(item.get("value"), str)
                 or not item["value"].strip() or not isinstance(item.get("evidence"), str)):
             continue
-        span = locate_quote_span(body, item["evidence"])
-        if (span is None or span[0] < parent_span[0] or span[1] > parent_span[1]
-                or item["value"] not in body[span[0]:span[1]]):
+        span = locate_quote_span(body, item["evidence"], dashes=True)
+        if span is None or span[0] < parent_span[0] or span[1] > parent_span[1]:
+            continue
+        quote_text = body[span[0]:span[1]]
+        resolved_value = _resolve_contained_text(item["value"], quote_text)
+        if resolved_value is None:
             continue
         if category is not None and item["key"] in _DRUG_ONLY_KEYS and category != "medication_management":
             continue
-        if subject in ("patient", "unspecified") and _other_persons_drug(body, span, item["value"]):
+        if subject in ("patient", "unspecified") and _other_persons_drug(body, span, resolved_value):
             continue
-        clean = {"key": item["key"], "value": item["value"], "evidence": body[span[0]:span[1]]}
+        clean = {"key": item["key"], "value": resolved_value, "evidence": quote_text}
         reference = reference_item(item.get("refers_to"))
         if reference is not None and reference["key"] == clean["key"]:
             clean["refers_to"] = reference
@@ -794,12 +822,16 @@ def context_items(doc, body: str) -> list[dict]:
         text, quote = item.get("text"), item.get("evidence")
         if not isinstance(text, str) or not isinstance(quote, str) or not text.strip():
             continue
-        span = locate_quote_span(body, quote)
-        if span is None or text not in body[span[0]:span[1]]:
+        span = locate_quote_span(body, quote, dashes=True)
+        if span is None:
+            continue
+        quote_text = body[span[0]:span[1]]
+        resolved_text = _resolve_contained_text(text, quote_text)
+        if resolved_text is None:
             continue
         if item.get("subject") not in ("patient", "family", "other", "unspecified"):
             continue
-        clean = {**item, "evidence": body[span[0]:span[1]]}
+        clean = {**item, "text": resolved_text, "evidence": quote_text}
         if "details" in item:
             clean["details"] = detail_items(item["details"], body, span, item["category"], item["subject"])
         result.append(clean)

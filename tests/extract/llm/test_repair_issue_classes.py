@@ -43,6 +43,13 @@ def test_every_prompt_example_quote_locates_once(examples):
         assert not drops.get("ev") and not drops.get("ev_ambiguous"), (name, drops)
 
 
+def test_every_current_prompt_example_validates_with_zero_drops():
+    for name, body, doc in _examples(extract_llm_prompts._PROMPT_EXAMPLES):
+        out, drops = _validate(doc, body)
+        assert out is not None and drops == {}, (name, drops)
+        assert not extract_quality.repair_drops(drops), (name, drops)
+
+
 @pytest.mark.parametrize("body,doc,attrs", [
     # a paraphrased action and a recipient the quote does not name
     ("看護師さんへ、明日の訪問時に血圧を測ってください。",
@@ -109,10 +116,77 @@ def test_absent_quote_stays_a_missing_quote():
 
 
 def test_missing_medication_subject_asks_only_for_schema_values():
+    import extract_schema
+    enum_values = extract_schema.SCHEMA["schema"]["properties"]["meds"]["items"]["properties"]["subject"]["enum"]
     out, drops = _validate({"symptoms": [], "meds": [{"name": "合成薬A", "status": "current", "negated": False,
                                                       "evidence": "合成薬Aを内服中"}]}, "合成薬Aを内服中。")
     reasons = [reason for reason in drops.get("reasons", []) if "subject" in reason]
-    assert reasons and all("unknown" not in reason for reason in reasons)
+    assert reasons and all("/".join(enum_values) in reason for reason in reasons)
+
+
+def test_unknown_conditional_and_null_negated_stay_unverified_without_drops():
+    med_body = "発熱時は合成薬Aを内服してください。"
+    out, drops = _validate(
+        {"symptoms": [], "meds": [{"name": "合成薬A", "status": "conditional", "subject": "unknown",
+                                   "negated": None, "evidence": med_body}]}, med_body)
+    assert drops == {} and out is not None
+    assert out["meds"][0]["status"] == "conditional" and out["meds"][0]["subject"] == "unknown"
+    assert out["meds"][0]["negated"] is None and out["meds"][0]["unverified"] is True
+
+    sym_body = "合成花子さんは昨夜から発熱の疑いがあります。"
+    out2, drops2 = _validate(
+        {"symptoms": [{"text": "発熱", "subject": "unknown", "status": "unknown",
+                       "negated": None, "evidence": "発熱の疑いがあります"}]}, sym_body)
+    assert drops2 == {} and out2 is not None
+    assert out2["symptoms"][0]["negated"] is None and out2["symptoms"][0]["unverified"] is True
+
+
+def test_dash_and_width_normalization_work_in_validator_and_patient_context():
+    import patient_context
+
+    body = "体温37〜38度、合成薬Ａ５ｍｇを使用。"
+    out, drops = _validate({
+        "symptoms": [{"text": "発熱", "subject": "patient", "status": "new", "negated": False,
+                      "evidence": "体温37~38度"}],
+        "patient_context": [{"category": "observations", "text": "体温37~38度",
+                             "evidence": "体温37~38度", "subject": "patient"}],
+    }, body)
+    assert out is not None and not drops.get("ev") and not drops.get("items")
+    assert out["symptoms"][0]["evidence"] == "体温37〜38度"
+    assert out["patient_context"][0]["evidence"] == "体温37〜38度"
+    assert out["patient_context"][0]["text"] == "体温37〜38度"
+
+    other_body = "娘の薬は５錠です。"
+    other_items = patient_context.context_items({
+        "patient_context": [{
+            "category": "medication_management",
+            "text": "娘の薬は5錠です。",
+            "evidence": "娘の薬は5錠です。",
+            "subject": "patient",
+            "details": [{"key": "actual_dose", "value": "5錠", "evidence": "娘の薬は5錠です。"}],
+        }]
+    }, other_body)
+    assert len(other_items) == 1
+    assert other_items[0]["text"] == other_body
+    assert other_items[0]["details"] == []
+
+    past_body = "先月まで合成Ａが薬を管理していました。"
+    past_items = patient_context.context_items({
+        "patient_context": [{
+            "category": "medication_management",
+            "text": "合成Aが薬を管理",
+            "evidence": past_body,
+            "subject": "patient",
+            "details": [{"key": "medication_manager", "value": "合成A", "evidence": past_body}],
+        }]
+    }, past_body)
+    assert len(past_items) == 1
+    assert past_items[0]["text"] == "合成Ａが薬を管理"
+    assert past_items[0]["details"] == [{"key": "medication_manager", "value": "合成Ａ", "evidence": past_body}]
+    assert patient_context.noncurrent_detail(
+        past_body, past_body, past_items[0]["details"][0]["value"],
+        key="medication_manager", subject="patient",
+    ) is True
 
 
 def test_attribute_only_first_answer_is_saved_without_a_repair_call(db, monkeypatch):

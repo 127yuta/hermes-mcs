@@ -79,15 +79,54 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
 
 
 _range_mark_re = re.compile(r"[〜～∼˜~−‐‑‒–—―]")
-_non_digit_gap_re = re.compile(r"(?<![0-9])\s+|\s+(?![0-9])")
+
+
+def _preserve_scripts(text: str) -> str:
+    """Keep superscript/subscript/fraction semantics distinct from adjacent digits across NFKC."""
+    out = []
+    for ch in text:
+        decomp = unicodedata.decomposition(ch)
+        if decomp.startswith("<super> "):
+            out.append("^" + unicodedata.normalize("NFKC", ch))
+        elif decomp.startswith("<sub> "):
+            out.append("_" + unicodedata.normalize("NFKC", ch))
+        elif decomp.startswith("<fraction> "):
+            if out and unicodedata.normalize("NFKC", out[-1])[-1:].isdigit():
+                out.append(" ")
+            out.append(unicodedata.normalize("NFKC", ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _mask_scripts(text: str) -> str:
+    """Blank out superscript/subscript/mixed-fraction runs before NFKC numeric extraction."""
+    out = _preserve_scripts(text)
+    out = re.sub(r"[0-9０-９]*[\^_][0-9+\-]+", " ", out)
+    return re.sub(r"[0-9０-９]+\s+[0-9]+/[0-9]+", " ", out)
 
 
 def _compact(text: str) -> str:
-    """NFKC, case-folded spelling for a literal trace, keeping digit-separating spaces."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
+    """NFKC, case-folded spelling for a literal trace, keeping digit- and Latin-word-separating spaces."""
+    folded = unicodedata.normalize("NFKC", _preserve_scripts(text)).casefold()
     folded = folded.replace("\u00b5", "\u03bc")
     folded = _range_mark_re.sub("-", folded)
-    return _non_digit_gap_re.sub("", folded)
+    parts = []
+    in_space = False
+    for ch in folded:
+        if ch.isspace():
+            in_space = True
+            continue
+        if in_space and parts:
+            prev = parts[-1]
+            same_digits = prev.isascii() and prev.isdigit() and ch.isascii() and ch.isdigit()
+            same_latin = ((prev.isascii() and prev.isalpha()) or prev == "\u03bc") \
+                and ((ch.isascii() and ch.isalpha()) or ch == "\u03bc")
+            if same_digits or same_latin:
+                parts.append(" ")
+        in_space = False
+        parts.append(ch)
+    return "".join(parts)
 
 
 def _bounded_literal_match(needle: str, haystack: str) -> bool:
@@ -97,7 +136,7 @@ def _bounded_literal_match(needle: str, haystack: str) -> bool:
     first, last = needle[0], needle[-1]
     left = ""
     if "0" <= first <= "9":
-        left = r"(?<![0-9.,+\-])"
+        left = r"(?<![0-9^_])(?<![0-9][.,])"
     elif "a" <= first <= "z":
         left = r"(?<![a-z])"
     right = ""
@@ -129,7 +168,7 @@ def _quantity_traced(quantity, quote) -> bool:
     if not isinstance(quote, str):
         return False
     target = _compact(quote)
-    sources = extract_quantities(quote)
+    sources = extract_quantities(_mask_scripts(quote))
 
     def traced(part: str) -> bool:
         compact = _compact(part)
@@ -137,7 +176,7 @@ def _quantity_traced(quantity, quote) -> bool:
             return False
         if _bounded_literal_match(compact, target):
             return True
-        wanted = extract_quantities(part)
+        wanted = extract_quantities(_mask_scripts(part))
         if not wanted or not all(any(_compatible(item, source) for source in sources)
                                  for item in wanted):
             return False
@@ -151,7 +190,7 @@ def _quantity_traced(quantity, quote) -> bool:
         return True
     # A comma between digits is a thousands separator (1,500mL), not a list.
     parts = [part for part in re.split(r"(?<![0-9]),|,(?![0-9])|[、・;/\s]+",
-                                       unicodedata.normalize("NFKC", quantity).strip()) if part]
+                                       unicodedata.normalize("NFKC", _preserve_scripts(quantity)).strip()) if part]
     # Each part must be a quantity of its own: a bare number or a lone unit
     # (the 日 of 5mg/日, the mL of mg/mL) found anywhere in the quote proves nothing.
     return len(parts) > 1 and all(
