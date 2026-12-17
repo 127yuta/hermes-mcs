@@ -42,8 +42,8 @@ class EvidenceChecks:
 
     def uncertain(self, item, key, *, nullable=False, conflict=False):
         """Remove a value the located quote does not confirm and keep the item
-        unverified. ``conflict`` says the source states another value, which a
-        repair can be asked to follow; otherwise the source leaves it open."""
+        unverified. ``conflict`` says the source states the opposite polarity,
+        which a repair can be asked to follow; otherwise the value is open."""
         value = item.get(key)
         if value is not None:
             if conflict:
@@ -192,18 +192,16 @@ class EvidenceChecks:
         subject, period = clinical_scope.source_axes(self.body, start, end)
         if (item.get("subject") is not None and subject in _MED_SUBJECTS
                 and item["subject"] != subject):
-            self.uncertain(item, "subject", conflict=True)
+            self.uncertain(item, "subject")
         elif subject == "unknown":
             self.uncertain(item, "subject")
         status = item.get("status")
-        stated = (period == "past" and status not in (None, "past", "resolved")
-                  or period == "planned" and status not in (None, "planned") and not symptom)
-        incompatible = (stated
+        incompatible = ((period == "past" and status not in (None, "past", "resolved"))
                         or period == "unknown" and status is not None
                         or period in ("planned", "conditional") and status is not None
                         and (symptom or status != "planned"))
         if incompatible:
-            self.uncertain(item, "status", conflict=stated)
+            self.uncertain(item, "status")
         tail = self.body[end:assertion_end]
         # The same source-bound polarity helper is also used by context views.
         polarity = clinical_scope.source_polarity(self.body, start, assertion_end,
@@ -216,13 +214,13 @@ class EvidenceChecks:
             resolved = clinical_scope.source_resolution(self.body, start, assertion_end, target_end=end)
             continuing = clinical_scope.target_continuing(self.body, end, assertion_end)
             if status in ("new", "ongoing") and resolved is True:
-                self.uncertain(item, "status", conflict=True)
+                self.uncertain(item, "status")
             elif (status == "past" and period == "current" and polarity is False and resolved is None
                   and clinical_scope.source_current(self.body, start, end, assertion_end)):
                 # An explicitly current, present, unresolved assertion of the same owner contradicts "past".
-                self.uncertain(item, "status", conflict=True)
+                self.uncertain(item, "status")
             elif status == "resolved" and (continuing or resolved is not True):
-                self.uncertain(item, "status", conflict=bool(continuing))
+                self.uncertain(item, "status")
 
     def _note(self, bucket, value):
         if self.drops is not None:
@@ -239,19 +237,19 @@ class EvidenceChecks:
         self._note("ev_ambiguous" if ambiguous else "ev", q)
 
     def attr(self, value):
-        """Count a value the located quote leaves open (an owner, time or
-        polarity the source does not state, a request's paraphrased action or
-        unnamed recipient). It stays in the same evidence-drop count as before,
-        but under "attr": the value is removed or the item stays unverified,
-        and no repair is asked for, since a re-ask cannot make the source
-        state what it does not state."""
+        """Count a value the located quote does not confirm: an owner, time,
+        hedged polarity, dose or action the validator cannot settle from the
+        source, a request's paraphrased action or unnamed recipient. It stays
+        in the same evidence-drop count as before, but under "attr": the value
+        is removed or the item stays unverified, and no repair is asked for —
+        a re-ask cannot make the source state it, and the validator's own
+        reading of owner and time is not sure enough to correct the model."""
         self.ev_dropped += 1
         self._note("attr", value)
 
     def conflict(self, key, value):
-        """Count a value the located quote states otherwise (another owner,
-        time, polarity or action). Same evidence-drop count as before; a repair
-        is asked to follow the source."""
+        """Count a polarity the located quote states the other way. Same
+        evidence-drop count as before; a repair is asked to follow the source."""
         self.ev_dropped += 1
         self._note("conflict", f"{key}={value}")
 
