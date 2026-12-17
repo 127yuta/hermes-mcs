@@ -375,9 +375,21 @@ def staff_list(db):
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
 
 
-def patient_list(db, *, query=""):
+def patient_rows(db, *, query="", choices=False, patient_id=None):
+    """Iterate in directory order. A picker never needs contact or clinical details."""
     if not isinstance(query, str) or len(query) > 100:
         raise ValueError("bad_query")
-    rows = db.execute("SELECT * FROM patients ORDER BY status='ended', kana, name, patient_id").fetchall()
+    if patient_id is not None and patient_id >= 2**63:
+        raise ValueError("bad_request")
+    columns = "patient_id, name, kana, status" if choices else "*"
+    clause = " WHERE patient_id=?" if patient_id is not None else ""
+    rows = db.execute(f"SELECT {columns} FROM patients{clause} ORDER BY status='ended', kana, name, patient_id",
+                      (patient_id,) if patient_id is not None else ())
     terms = [patient_name_key(term) for term in query.split()]
-    return [strip_legacy_keyperson(dict(row)) for row in rows if matches_patient(row, terms)]
+    for row in rows:
+        if matches_patient(row, terms):
+            yield strip_legacy_keyperson(dict(row))
+
+
+def patient_list(db, *, query=""):
+    return list(patient_rows(db, query=query))

@@ -1285,6 +1285,38 @@ def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monk
     assert len([q for q in queries if "FROM visits" in q]) == 1  # one query for every patient
 
 
+def test_patient_choices_are_paged_scoped_and_include_no_clinical_or_contact_details(db):
+    actor = first_staff(db)["staff_id"]
+    ids = [patient(db, actor, name="同じ 氏名", kana="オナジ シメイ", caution_note="合成注意",
+                   status="ended" if i == 0 else "active")["patient_id"] for i in range(32)]
+    ordered = ids[1:] + ids[:1]
+
+    def choices(**params):
+        return homecare_api.read(db, "patients", {"choices": "1", **params},
+                                 registry=REGISTRY, mcs_patients=list)
+
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        page = choices(q="おなじ  ｼﾒｲ")
+    finally:
+        db.set_trace_callback(None)
+    assert page["more"] and [row["patient_id"] for row in page["items"]] == ordered[:30]
+    assert all(set(row) == {"patient_id", "name", "kana", "status"} for row in page["items"])
+    assert not any("FROM visits" in sql or "patient_mcs_links" in sql or "caution_note" in sql
+                   or "SELECT *" in sql for sql in queries)
+    tail = choices(q="同じ", offset="30")
+    assert not tail["more"] and [row["patient_id"] for row in tail["items"]] == ordered[30:]
+    assert choices(q=str(ids[0]))["items"] == tail["items"][-1:]
+    assert choices(id=str(ids[0]))["items"] == tail["items"][-1:]
+    assert choices(scope=f"person:{ids[-1]}", id=str(ids[0])) == {"items": [], "more": False}
+    assert choices(scope=f"person:{ids[0]}")["items"] == tail["items"][-1:]
+    assert choices(scope="mine", actor=actor)["items"] == []
+    for invalid in ({"q": "合" * 101}, {"offset": "-1"}, {"id": 2**63}, {"scope": "mine"}):
+        with pytest.raises(ValueError):
+            choices(**invalid)
+
+
 def test_api_lists_patients_not_participating_in_mcs(db):
     me = first_staff(db)
     linked_row = patient(db, me["staff_id"], name="合成 連携済み")
@@ -1296,6 +1328,9 @@ def test_api_lists_patients_not_participating_in_mcs(db):
     ids = {row["patient_id"] for row in rows}
     assert unlinked_row["patient_id"] in ids and linked_row["patient_id"] not in ids
     assert all(row["project_id"] is None for row in rows)
+    choices = homecare_api.read(db, "patients", {"link": "unlinked", "choices": "1"},
+                                registry=REGISTRY, mcs_patients=scope)["items"]
+    assert [item["patient_id"] for item in choices] == [unlinked_row["patient_id"]]
 
 
 def test_a_days_visits_carry_the_patients_caution_note(db):

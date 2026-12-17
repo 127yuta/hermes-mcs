@@ -5,6 +5,7 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 from __future__ import annotations
 
 import hashlib
+from itertools import islice
 import json
 
 import homecare_registry
@@ -519,16 +520,22 @@ def _read_notices(db, params, ctx):
 
 
 def _read_patients(db, params, ctx):
-    linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
-    rows = records.patient_list(db, query=params.get("q", ""))
+    choices = params.get("choices") == "1"
+    unlinked = params.get("link") == "unlinked"
+    linked = links.current(db) if unlinked or not choices else {}
+    patient_id = _id(params["id"]) if choices and "id" in params else None
+    visible = None
     if params.get("scope", "all") != "all":
         scope, actor = _ledger_scope(params)
-        patients = homecare_scope.scope_patients(db, scope, actor=actor)
-        rows = [row for row in rows if row["patient_id"] in patients]
-    if params.get("link") == "unlinked":
-        rows = [row for row in rows if row["patient_id"] not in linked]
+        visible = homecare_scope.scope_patients(db, scope, actor=actor)
+    rows = records.patient_rows(db, query=params.get("q", ""), choices=choices, patient_id=patient_id)
+    eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
+                and (not unlinked or row["patient_id"] not in linked))
+    if choices:
+        return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
+    upcoming = visits.next_planned(db, visits.site_today())
     return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
-                      for row in rows]}
+                      for row in eligible]}
 
 
 def _read_patient(db, params, ctx):

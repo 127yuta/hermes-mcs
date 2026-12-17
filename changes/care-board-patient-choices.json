@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "関連患者の候補を30人ずつ取得",
+  "summary": "患者を選ぶための一覧は、氏名・フリガナ・台帳ID・利用状態に絞って取得できます。電話番号・住所・注意事項や訪問予定は候補に含めません。",
+  "upgrade": "追加操作は不要です。従来の患者一覧の項目は変わりません。",
+  "details": [
+    "患者一覧と同じ並び順と検索条件を使います。対象範囲・未連携の絞り込みはページ分割より先に適用します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_records.py",
+    "tests/homecare/test_homecare.py"
+  ]
+}
