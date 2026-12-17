@@ -13,14 +13,14 @@ import mcs_util
 WAIT_SECONDS = 180.0
 
 
-def wait_writer(lock_path: str, marker_path: str, expected_code: int) -> int | None:
-    """Take run.lock for one human-confirmed CLI command, waiting up to WAIT_SECONDS; None while busy."""
+def wait_writer(lock_path: str, marker_path: str, expected_code: int, wait_s: float = WAIT_SECONDS) -> int | None:
+    """Take run.lock for one human-confirmed CLI command, waiting up to ``wait_s``; None while busy."""
     import sys
     from writer_lock import acquire_run_lock, wait_run_lock
     lock_fd = acquire_run_lock(lock_path)
     if lock_fd is None:
-        print(f"ほかの保存処理の終了を最大{int(WAIT_SECONDS)}秒待ちます…", file=sys.stderr, flush=True)
-        lock_fd = wait_run_lock(lock_path, wait_s=WAIT_SECONDS, expected_code_stamp=expected_code,
+        print(f"ほかの保存処理の終了を最大{int(wait_s)}秒待ちます…", file=sys.stderr, flush=True)
+        lock_fd = wait_run_lock(lock_path, wait_s=wait_s, expected_code_stamp=expected_code,
                                 marker_path=marker_path)
     return lock_fd
 
@@ -42,12 +42,12 @@ def apply_locked(req: dict, *, under_lock=None):
                       under_lock=under_lock)
 
 
-def run_locked(work, *, under_lock=None):
+def run_locked(work, *, under_lock=None, wait_s=WAIT_SECONDS):
     """Return ``work(ledger, **options)`` run on the live ledger under ``run.lock``, or None while busy.
 
     The lock, the update/restore holds and ``under_lock`` are checked exactly as for
     ``apply_locked``; the lock is released when ``work`` returns, so a long operation
-    calls this once per short unit of work."""
+    calls this once per short unit of work and bounds the lock wait with ``wait_s``."""
     from writer_lock import code_stamp
     from ledger import Ledger
     import notify_spool
@@ -57,7 +57,7 @@ def run_locked(work, *, under_lock=None):
         raise ValueError("ledger_unavailable")
     lock_path = str(path.parent / "run.lock")
     marker = path.parent / "update_in_progress.marker"
-    lock_fd = wait_writer(lock_path, str(marker), expected_code)
+    lock_fd = wait_writer(lock_path, str(marker), expected_code, wait_s)
     if lock_fd is None:
         return None
     try:
