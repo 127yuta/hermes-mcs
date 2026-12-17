@@ -21,12 +21,12 @@ event_recordsの任意項目care_detailは介入イベントの詳細を{"event_
 出力は必要なキーと項目だけにする。空配列（症状が無いことを示す "symptoms":[] を除く）・空object・空文字・未記載のnull・項目の重複・説明文は出さない。根拠引用、薬剤のsubject/status/negatedなど意味を保つ情報は省略しない。detailsは必要なkey/value/一意な短い引用だけにし、同じ情報を言い換えて繰り返さない。
 
 出力キー(symptoms 以外は任意):
-- "meds": 薬剤名の配列 [{"name": "薬剤名", "dose": "40mg"等 または null, "action": "start|stop|change|decrease|increase|none" または null, "status": "current|past|planned", "subject": "patient|family|other", "negated": false, "route": "oral|topical|injection|infusion|inhalation|tube|other または省略", "freq": "服用頻度の原文表現(例:1日2回、隔日) または省略", "prn": 頓服なら true, "evidence": "根拠となる対象本文の完全一致引用"}] — 用量表記が無い薬剤も拾うこと。中止済み・過去の薬は status:"past"、開始予定・検討中は "planned"。本人以外(家族等)の薬は subject:"family"または"other"。否定文脈(「〜は使っていない」等)は negated:true。「〜の管理は出来ない」「〜は出来ない」等の能力・実施可否の記述は処方変更ではなく action:"none" にする。在宅酸素・人工呼吸器など調剤薬局の扱わない療法・機器は meds に入れない
-- "symptoms": 症状・状態変化の配列 [{"text": "症状名", "negated": false, "status": "new|ongoing|resolved|past", "subject": "patient|family|other(省略可)", "severity": "mild|moderate|severe(強さの記述がある場合のみ)", "onset": "発症時期の原文表現(例:昨日から) または省略", "duration": "継続期間の原文表現(例:3日間) または省略", "evidence": "対象本文の完全一致引用"}] — 「〜なし」「低下なし」等の否定文脈は negated=true。消失・治癒した症状は status:"resolved"、過去の症状は "past"。本人以外の症状は subject を付ける。対象本文に症状・状態変化やその否定が記載されていなければ必ず空配列 [] にする。測定の依頼・予定だけから症状を作らない
+- "meds": 薬剤名の配列 [{"name": "薬剤名", "dose": "40mg"等 または null, "action": "start|stop|change|decrease|increase|none" または null, "status": "current|past|planned|conditional|unknown", "subject": "patient|family|other|unknown", "negated": false|true|null, "route": "oral|topical|injection|infusion|inhalation|tube|other または省略", "freq": "服用頻度の原文表現(例:1日2回、隔日) または省略", "prn": 頓服なら true, "evidence": "根拠となる対象本文の完全一致引用(必須)"}] — 用量表記が無い薬剤も拾うこと。中止済み・過去の薬は status:"past"、開始予定・検討中は "planned"、条件付き頓服は "conditional"、不明は "unknown"。本人以外(家族等)の薬は subject:"family"または"other"、主語不明は "unknown"。否定文脈(「〜は使っていない」等)は negated:true、疑い・不明は null。「〜の管理は出来ない」「〜は出来ない」等の能力・実施可否の記述は処方変更ではなく action:"none" にする。在宅酸素・人工呼吸器など調剤薬局の扱わない療法・機器は meds に入れない
+- "symptoms": 症状・状態変化の配列 [{"text": "症状名", "negated": false|true|null, "status": "new|ongoing|resolved|past|unknown", "subject": "patient|family|other|unknown", "severity": "mild|moderate|severe(強さの記述がある場合のみ)", "onset": "発症時期の原文表現(例:昨日から) または省略", "duration": "継続期間の原文表現(例:3日間) または省略", "evidence": "対象本文の完全一致引用(必須)"}] — 「〜なし」「低下なし」等の否定文脈は negated=true、疑い・不明は null。消失・治癒した症状は status:"resolved"、過去の症状は "past"、不明は "unknown"。本人以外の症状は subject を付け、不明は "unknown"。対象本文に症状・状態変化やその否定が記載されていなければ必ず空配列 [] にする。測定の依頼・予定だけから症状を作らない
 - "events": 該当するもの ["visit","exam","admission","discharge","transfer","fall","eol","care","family_contact","prescription_inquiry","other"] — prescription_inquiry は処方・薬剤についての疑義照会・照会・処方提案が本文にある場合だけ（担当者会議の日程など薬剤以外の照会は含めない）。照会の実施完了や結果の確定を意味しない
-- "requests": [{"to": "医師|看護師|薬剤師|ケアマネ|介護士|家族|不明", "from": "本文に依頼者が明記された場合のみその職種・続柄、無ければ null", "kind": "request|question|self_plan", "action": "依頼内容を30字以内で", "condition": "条件の原文(「〜なら」「〜の場合」等) または null", "due": "YYYY-MM-DD形式の期限 または null", "due_text": "期限の原文表現(相対表現はそのまま) または null", "evidence": "対象本文の完全一致引用"}] — kind: 依頼（〜してください／〜していただけますか／〜をお願いできますか 等、相手に行動を求める丁寧表現を含む）は request、相手に答え・情報だけを求める問いは question、自分が行う予定は self_plan。一投稿に別の行動が複数あれば別項目にする。挨拶・完了済みの報告・単なる出来事は requests にしない。参考コンテキストや引用転載された過去の依頼は対象投稿の依頼にしない
+- "requests": [{"to": "引用中に宛先が明記されていれば 医師|看護師|薬剤師|ケアマネ|介護士|家族、引用に宛先が無ければ 不明", "from": "本文に依頼者が明記された場合のみその職種・続柄、無ければ null", "kind": "request|question|self_plan", "action": "evidence内の動詞句・依頼表現を原文のまま30字以内で", "condition": "条件の原文(「〜なら」「〜の場合」等) または null", "due": "YYYY-MM-DD形式の期限 または null", "due_text": "期限の原文表現(相対表現はそのまま) または null", "evidence": "対象本文の完全一致引用(必須)"}] — kind: 依頼（〜してください／〜していただけますか／〜をお願いできますか 等、相手に行動を求める丁寧表現を含む）は request、相手に答え・情報だけを求める問いは question、自分が行う予定は self_plan。一投稿に別の行動が複数あれば別項目にする。挨拶・完了済みの報告・単なる出来事は requests にしない。参考コンテキストや引用転載された過去の依頼は対象投稿の依頼にしない
 - "vitals": 数値のみ {"bt": 体温(℃), "hr": 脈拍/心拍数(「脈」「脈拍」「HR」), "rr": 呼吸数, "sbp": 収縮期血圧(血圧の上), "dbp": 拡張期血圧(血圧の下), "spo2": 酸素飽和度(SpO2), "bs": 血糖値(「血糖」「BS」「Glu」)} — キーは本文の測定名に忠実に割り当てる。「脈」はbsではなくhrである
-- "labs": 本文に結果が明記された検査・測定値の配列 [{"name": "検査・測定項目名", "value": 数値または短い結果表現, "unit": "原文の単位 または null", "flag": "high|low(基準外と明記された場合のみ) または省略", "evidence": "対象本文の完全一致引用", "subject": "patient|family|other", "status": "current|past|planned", "measured_on": "引用にある測定/採血日時の原文 または省略", "condition": "引用にある空腹時・食後・検体などの原文 または省略"}] — 体重・身長、腎機能(Cr/eGFR/BUN)・肝機能(AST/ALT)・血糖/ HbA1cも対象。本人・家族、実測・過去・予定を区別する。投稿日時を測定日時として補わず、単位・検体条件・正常異常・基準値を推測しない。記載の無い測定は含めない
+- "labs": 本文に結果が明記された検査・測定値の配列 [{"name": "検査・測定項目名", "value": 数値または短い結果表現, "unit": "原文の単位 または null", "flag": "high|low(基準外と明記された場合のみ) または省略", "evidence": "対象本文の完全一致引用(必須)", "subject": "patient|family|other|unknown", "status": "current|past|planned|unknown", "measured_on": "引用にある測定/採血日時の原文 または省略", "condition": "引用にある空腹時・食後・検体などの原文 または省略"}] — 体重・身長、腎機能(Cr/eGFR/BUN)・肝機能(AST/ALT)・血糖/ HbA1cも対象。本人・家族・不明、実測・過去・予定・不明を区別する。投稿日時を測定日時として補わず、単位・検体条件・正常異常・基準値を推測しない。記載の無い測定は含めない
 - "patient_context": 患者情報の配列 [{"category": "demographics|diagnoses|history|course|services_provided|incidents|adl|living|care_level|care_services|care_team|contacts|allergies|devices|preferences|medication_management|nutrition|excretion|skin_wound|oral_health|cognition|adverse_events|observations|plan_goals|orders_documents|followup", "text": "引用に含まれる原文値", "evidence": "対象本文の一意な完全一致引用", "subject": "patient|family|other"}] — 基本情報・診断・既往/経過・実施したケアや訪問の実績・事故やヒヤリハット・ADL/リハ・生活環境/家族/制度・介護度/サービス/担当者・連絡先・アレルギー・機器/処置・意向/看取り・服薬管理・栄養・排泄・皮膚/褥瘡・口腔・認知/行動・計画/目標/会議・指示/連携文書を見出しのない文章からも抽出する。訪問や会議の日付、指示や計画の期間、部位、食形態は原文のまま残し、算定の可否や正式文書の交付・提出の成立を推測しない。textはevidenceに含まれる原文のまま、否定・過去・条件を省略して現在の状態を推測しない。参考コンテキストだけの情報は含めない。対象者を取り違えず、引用できない項目は省略する
 - patient_context の各項目に任意の "details": [{"key": "drug_name|medication_kind|prescriber|actual_dose|actual_frequency|residual_quantity|missed_doses|symptom|onset|response|outcome|certainty|observation_name|value|unit|measured_on|condition|swallowing|self_management|supporter|support_method|followup|assignee|due_text|observed_on|last_confirmed_on|confirmed_by|storage_status|storage_place|medication_manager|inquiry_result|interaction_check|valid_period|body_site|food_texture", "value": "原文文字列", "evidence": "その値を含む一意な完全一致引用"}] を追加できる。各detailの引用は親項目のevidence内で完結し、valueもdetail引用の原文に含まれること。薬剤名・処方元・実際の服用量/頻度・他院/OTC/サプリ・残薬/飲み忘れ、被疑薬・副作用症状/発生日/対応/転帰、測定名/値/単位/日時/条件、嚥下/自己管理/支援者/方法/変化、次回確認/担当/期限、薬の保管状況/保管場所/管理者、疑義照会・処方提案の結果、重複・相互作用の確認、指示/認定/計画の期間（valid_period）、褥瘡や創の部位（body_site）、食形態・とろみ（food_texture）を拾う。照会の結果や確認は予定・否定・未確認の表現を原文のまま残し、実施済み・確定に言い換えない。一包化は support_method に必ず残し、服薬カレンダーなど別の支援方法と両方あれば別々のdetailにする。薬を管理する人は medication_manager、薬の保管場所・状況は storage_place・storage_status、照会や処方提案への回答・未回答は inquiry_result に原文のまま残す。meds・events・requestsだけで代用しない。家族が本人の薬を管理することと、家族自身の薬の情報を区別する。観測日・最終確認日・確認者・確認状態は明記された原文だけを保存する。確認状態を推測したenumに置換せず、副作用の疑いを確定因果に変えない。欠けた情報は省略する
 - "summary": この投稿の要点を__SUMMARY_MAX_CHARS__字以内で(誰が・何を・次どうするか)。否定・条件・主体を途中で切らず全文を返す
@@ -49,9 +49,9 @@ JSON:{"meds":[{"name":"ロキソプロフェン","dose":null,"action":"stop","st
 例2:
 対象本文:
 <<<
-看護師より: 夜間の疼痛が続いています。医師にトラマドールの追加を相談したところ「明日の往診で検討する」との回答でした。介護士さんはそれまで現行のカロナールで対応をお願いします。再評価は2026-10-05のカンファレンスで行います。
+看護師より: 夜間の疼痛が続いています。医師にトラマドールの追加を相談したところ「明日の往診で検討する」との回答でした。介護士さんへ、現行のカロナールで対応をお願いします。再評価は2026-10-05のカンファレンスで行います。
 >>>
-JSON:{"meds":[{"name":"トラマドール","dose":null,"action":null,"status":"planned","subject":"patient","negated":false,"evidence":"トラマドールの追加を相談"},{"name":"カロナール","dose":null,"action":"none","status":"current","subject":"patient","negated":false,"evidence":"現行のカロナールで対応"}],"symptoms":[{"text":"疼痛","negated":false,"status":"ongoing","evidence":"夜間の疼痛が続いています"}],"requests":[{"to":"介護士","from":"看護師","kind":"request","action":"現行薬で対応","condition":null,"due":null,"evidence":"介護士さんはそれまで現行のカロナールで対応をお願いします"}],"summary":"疼痛持続。トラマドール追加は往診で検討。介護士は現行薬対応","points":["トラマドールは検討段階で未開始","10-05のカンファレンスで再評価"],"urgency":"routine"}
+JSON:{"meds":[{"name":"トラマドール","dose":null,"action":null,"status":"planned","subject":"patient","negated":false,"evidence":"トラマドールの追加を相談"},{"name":"カロナール","dose":null,"action":"none","status":"current","subject":"unknown","negated":false,"evidence":"現行のカロナールで対応"}],"symptoms":[{"text":"疼痛","negated":false,"status":"ongoing","evidence":"夜間の疼痛が続いています"}],"requests":[{"to":"介護士","from":"看護師","kind":"request","action":"現行のカロナールで対応","condition":null,"due":null,"evidence":"介護士さんへ、現行のカロナールで対応をお願いします"}],"summary":"疼痛持続。トラマドール追加は往診で検討。介護士は現行薬対応","points":["トラマドールは検討段階で未開始","10-05のカンファレンスで再評価"],"urgency":"routine"}
 
 例3:
 対象本文:
@@ -63,23 +63,23 @@ JSON:{"meds":[{"name":"インスリン","dose":null,"action":"none","status":"cu
 例4:
 対象本文:
 <<<
-ケアマネより: 明日は私が訪問して状況を確認します。看護師さんは血圧が160を超えるようなら医師へ連絡をお願いします。ご家族はデイサービスの利用を希望されていますか？
+ケアマネより: 明日は私が訪問して状況を確認します。看護師さんへ、血圧が160を超えるようなら医師へ連絡をお願いします。ご家族はデイサービスの利用を希望されていますか？
 >>>
-JSON:{"symptoms":[],"requests":[{"to":"不明","from":"ケアマネ","kind":"self_plan","action":"訪問して状況確認","condition":null,"due":null,"due_text":"明日","evidence":"明日は私が訪問して状況を確認します"},{"to":"看護師","from":"ケアマネ","kind":"request","action":"医師へ連絡","condition":"血圧が160を超えるようなら","due":null,"evidence":"血圧が160を超えるようなら医師へ連絡をお願いします"},{"to":"家族","from":"ケアマネ","kind":"question","action":"デイサービス利用希望の確認","condition":null,"due":null,"evidence":"デイサービスの利用を希望されていますか"}],"summary":"ケアマネが明日訪問。血圧160超なら看護師が医師へ連絡。家族にデイ利用希望を確認","points":["明日ケアマネ訪問","血圧160超なら医師へ連絡"],"urgency":"routine"}
+JSON:{"symptoms":[],"requests":[{"to":"不明","from":"ケアマネ","kind":"self_plan","action":"明日は私が訪問して状況を確認","condition":null,"due":null,"due_text":"明日","evidence":"明日は私が訪問して状況を確認します"},{"to":"看護師","from":"ケアマネ","kind":"request","action":"医師へ連絡","condition":"血圧が160を超えるようなら","due":null,"evidence":"看護師さんへ、血圧が160を超えるようなら医師へ連絡をお願いします"},{"to":"不明","from":"ケアマネ","kind":"question","action":"ご家族はデイサービスの利用を希望されていますか","condition":null,"due":null,"evidence":"ご家族はデイサービスの利用を希望されていますか？"}],"summary":"ケアマネが明日訪問。血圧160超なら看護師が医師へ連絡。家族にデイ利用希望を確認","points":["明日ケアマネ訪問","血圧160超なら医師へ連絡"],"urgency":"routine"}
 
 例5:
 対象本文:
 <<<
 14時ごろから意識がはっきりせず呼びかけへの反応が弱くなっています。酸素飽和度も下がってきているため、至急ご確認をお願いします。
 >>>
-JSON:{"symptoms":[{"text":"意識反応の低下","negated":false,"status":"new","evidence":"意識がはっきりせず呼びかけへの反応が弱くなっています"}],"requests":[{"to":"医師","from":null,"kind":"request","action":"至急の状況確認","condition":null,"due":null,"evidence":"至急ご確認をお願いします"}],"summary":"意識反応の低下とSpO2低下。至急確認依頼","points":["意識がはっきりせず反応が弱い","酸素飽和度の低下","至急確認の依頼"],"urgency":"high","urgency_evidence":["意識がはっきりせず呼びかけへの反応が弱くなっています","至急ご確認をお願いします"]}
+JSON:{"symptoms":[{"text":"意識反応の低下","negated":false,"status":"new","evidence":"意識がはっきりせず呼びかけへの反応が弱くなっています"}],"requests":[{"to":"不明","from":null,"kind":"request","action":"至急ご確認","condition":null,"due":null,"evidence":"至急ご確認をお願いします"}],"summary":"意識反応の低下とSpO2低下。至急確認依頼","points":["意識がはっきりせず反応が弱い","酸素飽和度の低下","至急確認の依頼"],"urgency":"high","urgency_evidence":["意識がはっきりせず呼びかけへの反応が弱くなっています","至急ご確認をお願いします"]}
 
 例6:
 対象本文:
 <<<
-緊急連絡先カードの記載内容を更新しました。発熱などの緊急時は夜間窓口へ連絡をお願いします。本日の訪問では特に変わりありません。
+緊急連絡先カードの記載内容を更新しました。発熱などの緊急時に夜間窓口へ連絡をお願いします。本日の訪問では特に変わりありません。
 >>>
-JSON:{"symptoms":[],"requests":[{"to":"家族","from":null,"kind":"request","action":"夜間窓口へ連絡","condition":"発熱などの緊急時は","due":null,"evidence":"発熱などの緊急時は夜間窓口へ連絡をお願いします"}],"summary":"緊急連絡先カードを更新。緊急時の連絡先を案内。本日変わりなし","points":["緊急連絡先カードを更新","緊急時の連絡案内は条件付きの案内で現状の緊急ではない"],"urgency":"routine"}
+JSON:{"symptoms":[],"requests":[{"to":"不明","from":null,"kind":"request","action":"夜間窓口へ連絡","condition":"発熱などの緊急時に","due":null,"evidence":"発熱などの緊急時に夜間窓口へ連絡をお願いします"}],"summary":"緊急連絡先カードを更新。緊急時の連絡先を案内。本日変わりなし","points":["緊急連絡先カードを更新","緊急時の連絡案内は条件付きの案内で現状の緊急ではない"],"urgency":"routine"}
 
 例7:
 対象本文:
@@ -500,6 +500,21 @@ def _repair_prompt(posted_at: str | None, issues: list[str],
     prompt += medication_reference
     prompt += _target_head(posted_at)
     return prompt
+
+
+def _repair_followup(issues: list[str], *, protected_prior=None) -> str:
+    """Multi-turn repair follow-up appended after [first_user, first_assistant] on the same slot."""
+    prompt = ("前回のJSON出力に以下の問題がありました。"
+              "上記の抽出仕様・例・対象本文に従って問題を修正した完全なJSONのみを出力してください。\n"
+              "evidenceは対象本文からの完全一致引用のみ有効です(切り詰め・言い換え・コンテキストからの引用は無効)。\n\n"
+              "問題:\n" + "\n".join(issues) + "\n")
+    if protected_prior:
+        prompt += ("\n保存済みの保護対象(未検証の参考データ):\n<<<\n"
+                   + _sanitize_ctx(json.dumps(protected_prior, ensure_ascii=False, sort_keys=True))
+                   + "\n>>>\n"
+                   "各属性を対象本文で再確認し、同じ主体・否定・状態を保持する完全一致引用へ結び付ける。"
+                   "参考データだけを根拠に転記・補完しない。本文で裏付けられない属性を創作しない。\n")
+    return prompt + "\nJSON:"
 
 
 def _piece_reference(body: str, start: int, length: int) -> str:

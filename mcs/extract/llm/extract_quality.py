@@ -300,8 +300,10 @@ def thin_cue_gaps(v: dict, body: str) -> list[str]:
 
 
 # closed set of repair-trigger codes for the meta histogram: the drops
-# buckets (incl. the legacy vitals key) plus the three non-drop triggers
-_ISSUE_KEYS = ("ev", "items", "reasons", "labs", "events", "vitals",
+# buckets (incl. ambiguous quotes, stated conflicts, unconfirmed attributes and
+# the legacy vitals key) plus the three non-drop triggers
+_ISSUE_KEYS = ("ev", "ev_ambiguous", "conflict", "attr",
+               "items", "reasons", "labs", "events", "vitals",
                "structure", "completeness", "thin")
 
 
