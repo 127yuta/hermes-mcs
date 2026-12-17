@@ -4393,6 +4393,45 @@ async function checkPatientProfile() {
     conditions: [{patient_id: 9, condition_id: 5, version: 3, name: "合成病名", primary_flag: 1, source: "doctor_document"}],
     profile: {course: "合成経過", preparations: ["sterile"]}};
   for (const [key] of run("PATIENT_FORM")) if (!Object.hasOwn(patient, key)) patient[key] = "";
+  const conditions = run("patientConditionsEditor")(patient);
+  const original = conditions.node.querySelector('[name="condition-primary"]');
+  const previousEvent = sandbox.Event;
+  try {
+    sandbox.Event = Event;
+    conditions.node.dispatchEvent = event => {assert.equal(event.type, "change");};
+    const draft = () => {
+      conditions.node.querySelectorAll("button").find(button => content(button).includes("病名・疾患名を追加")).onclick();
+      const row = conditions.node.querySelector(".initial-condition-rows").lastElementChild;
+      const primary = row.querySelector('[name="condition-primary"]');
+      primary.checked = true;
+      primary.onchange();
+      return {primary, remove: () => row.lastElementChild.onclick()};
+    };
+    const first = draft(), second = draft();
+    assert.equal(original.checked, false);
+    second.remove();
+    assert.equal(first.primary.checked, true);
+    first.remove();
+    assert.equal(original.checked, true);
+    const values = {};
+    assert.equal(conditions.collect(null, values).length, 0);
+    assert.equal(values.condition_changes, undefined, "no implicit demotion on save");
+    const third = draft(), fourth = draft();
+    third.remove(); fourth.remove();
+    assert.equal(original.checked, true);
+    original.checked = false;
+    original.onchange();
+    draft().remove();
+    assert.equal(original.checked, false, "explicit clearing survives a discarded draft");
+    original.checked = true;
+    original.onchange();
+    const last = draft();
+    conditions.node.querySelector('[name="condition-ended_on"]').value = "2026-12-01";
+    last.remove();
+    assert.equal(original.checked, false, "a past condition cannot become primary");
+  } finally {
+    sandbox.Event = previousEvent;
+  }
   const site = run("hc"), prior = {enabled: site.enabled, readOnly: site.readOnly, patientIdentity: site.patientIdentity};
   const oldApi = sandbox.api, open = sandbox.openPatientTab;
   const pages = ["basic", "clinical", "medication", "living", "team", "request"].map(key => ({

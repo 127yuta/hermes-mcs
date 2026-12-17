@@ -18,6 +18,7 @@ function patientConditionsEditor(patient = null) {
   const saved = new Map(), existing = patient?.conditions || [];
   const past = existing.filter(row => row.ended_on);
   const previous = existing.find(row => row.primary_flag && !row.ended_on);
+  const primaryOrder = new Set();
   let submitted = [];
   const input = (line, key) => line.querySelector(`[name="condition-${key}"]`);
   const problem = (line, key, text) => ({
@@ -48,10 +49,12 @@ function patientConditionsEditor(patient = null) {
       fields.append(wrapper);
     }
     const primary = input(line, "primary");
+    if (primary.checked) primaryOrder.add(line);
     primary.onchange = () => {
-      if (primary.checked) {
-        for (const other of rows.children) if (other !== line) input(other, "primary").checked = false;
-      }
+      if (!primary.checked) return primaryOrder.clear();
+      primaryOrder.delete(line);
+      primaryOrder.add(line);
+      for (const other of rows.children) if (other !== line) input(other, "primary").checked = false;
     };
     rows.append(line);
     if (row) {
@@ -63,7 +66,13 @@ function patientConditionsEditor(patient = null) {
     const drop = el("button", null, "text-button", {type: "button"}, icon("close"), el("span", "外す"));
     drop.onclick = () => {
       const next = line.nextElementSibling;
+      primaryOrder.delete(line);
       line.remove();
+      // Discarding a draft must also undo its implicit change to the existing primary.
+      if (primary.checked) {
+        const restore = [...primaryOrder].reverse().find(other => !input(other, "ended_on").value);
+        if (restore) input(restore, "primary").checked = true;
+      }
       renumber();
       node.dispatchEvent(new Event("change", {bubbles: true}));
       (next ? input(next, "name") : add).focus();
