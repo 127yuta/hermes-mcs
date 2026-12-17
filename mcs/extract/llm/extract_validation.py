@@ -78,8 +78,11 @@ def validate(d: dict, body: str | None = None,
     evidence remain unverified candidates under the compatibility contract.
 
     `drops`, when given, collects bounded failure detail for the repair
-    pass: {"ev": [rejected quotes], "items": [fields with dropped
-    items]} — capped so a pathological output can't blow memory.
+    pass: {"ev": [quotes the body does not hold], "ev_ambiguous": [quotes
+    it holds more than once], "attr": [values a located quote does not
+    confirm; never repaired], "items": [fields with dropped items]} —
+    capped so a pathological output can't blow memory. "attr" values are
+    counted in "_evidence_dropped" as before.
 
     `ctx` (the prompt carried thread/summary context) enables the lift
     guard: a med dose/freq or symptom onset/duration absent from the
@@ -253,7 +256,7 @@ def validate_piece(document, piece, body, drops=None, ctx=False, references=None
         for reason, values in global_drops.items():
             # No substring of an exactly repeated core can become globally unique.
             # Keep the rejection/counters, but do not ask for an impossible quote.
-            if reason == "ev":
+            if reason in ("ev", "ev_ambiguous"):
                 continue
             if reason == "items":
                 values = [field for field in values if field not in ("patient_context", "reply")]

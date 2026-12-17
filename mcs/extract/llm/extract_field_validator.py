@@ -180,7 +180,7 @@ class Validator(EvidenceChecks):
             self.ev(item, m)
             quote = item.get("evidence")
             if sj is None and quote is not None:
-                self.drop_reason(f"meds[{index}].subjectが未記載です。本文の服用者をpatient/family/other/unknownで確認してください。")
+                self.drop_reason(f"meds[{index}].subjectが未記載です。本文の服用者をpatient/family/otherで確認してください。")
             if quote is not None:
                 flat_quote = flat_text(quote)
                 mentions = list(re.finditer(re.escape(flat_text(item["name"])), flat_quote))
@@ -206,7 +206,7 @@ class Validator(EvidenceChecks):
                         self.drops["reasons"].append(f"meds[{index}].subjectと引用の対象者が一致しません。原文の服用者を確認してください。")
                 if missing_name and re.search(r"同薬|同剤|当該薬|その薬|あの薬|上記", quote):
                     # Preserve a possible stop/reference, without confirming an unproved identity.
-                    self.miss(quote)
+                    self.attr(quote)
                     item["unverified"] = True
                 elif missing_name:
                     self.drop_item("meds", f"meds[{index}].evidenceにnameが含まれていません。"
@@ -269,7 +269,7 @@ class Validator(EvidenceChecks):
                                 and item["action"] != source_action:
                             # The target's affirmative source action is known, but
                             # the model's different action remains unverified.
-                            self.miss(item["action"])
+                            self.attr(item["action"])
                             item["unverified"] = True
                         else:
                             self.uncertain(item, "negated")
@@ -485,7 +485,7 @@ class Validator(EvidenceChecks):
                 if inner is not None:
                     item["condition"] = quote[inner[0]:inner[1]]
                 elif cond:
-                    self.miss(cond)
+                    self.attr(cond)
                     item["unverified"] = True
                 elif phase == "conditional":
                     item["unverified"] = True
@@ -507,7 +507,7 @@ class Validator(EvidenceChecks):
                     if due in dates:
                         item["due"] = due
                     else:
-                        self.miss(due)
+                        self.attr(due)
                         item["unverified"] = True
             reqs.append(item)
         out["requests"] = reqs

@@ -661,6 +661,20 @@ def locate_quote_span(body: str, quote: str) -> tuple[int, int] | None:
     return fold_find(body, quote)
 
 
+def quote_ambiguous(body: str, quote: str) -> bool:
+    """True when ``locate_quote_span`` refuses ``quote`` because ``body``
+    holds it more than once (verbatim, or after its folding) — the quote
+    is there, but only a longer quote can name one place."""
+    if not body or not isinstance(quote, str) or not quote.strip():
+        return False
+    first = body.find(quote)
+    if first >= 0:
+        return body.find(quote, first + 1) >= 0
+    flat, needle = fold_map(body)[0], fold_map(quote)[0]
+    start = flat.find(needle) if needle else -1
+    return start >= 0 and flat.find(needle, start + 1) >= 0
+
+
 def search_fold(text):
     """Search key: NFKC + casefold + whitespace removed (None stays None)."""
     if not isinstance(text, str):

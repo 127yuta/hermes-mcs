@@ -1,0 +1,111 @@
+"""Repair asks only for what a re-ask can fix: an unconfirmed attribute stays unverified without
+a repair, a quote the body holds twice asks for a unique quote (fully synthetic)."""
+import json
+import re
+
+import pytest
+
+import extract_llm
+import extract_llm_prompts
+import extract_quality
+import extract_validation
+from extract_testkit import _message
+from test_extraction_review import db
+from test_llm_research_p4_call_breakdown import _fake_backend
+
+__all__ = ["db"]
+
+SUSPECTED = "合成花子さんは昨夜から発熱の疑いがあります。"
+SUSPECTED_DOC = {"symptoms": [{"text": "発熱", "subject": "patient", "status": "new", "negated": False,
+                               "evidence": "発熱の疑いがあります"}], "summary": "発熱の疑い"}
+
+
+def _validate(doc, body):
+    drops = {}
+    out = extract_validation.validate(doc, body, drops)
+    return out, drops
+
+
+def _examples(text):
+    for block in re.split(r"(?m)^(?=例\d+:\n)", text)[1:]:
+        name = block.split(":", 1)[0]
+        body = block.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        yield name, body, json.loads(block.split("\nJSON:", 1)[1])
+
+
+@pytest.mark.parametrize("examples", ["_PROMPT_EXAMPLES", "_GEN12_PROMPT_EXAMPLES"])
+def test_every_prompt_example_quote_locates_once(examples):
+    for name, body, doc in _examples(getattr(extract_llm_prompts, examples)):
+        out, drops = _validate(doc, body)
+        assert out is not None, name
+        assert not drops.get("ev") and not drops.get("ev_ambiguous"), (name, drops)
+
+
+def test_prompt_examples_with_paraphrased_requests_need_no_repair():
+    # The shown answers paraphrase a request's action and name its recipient; the
+    # validator keeps those requests unverified, and the re-ask used to follow.
+    examples = {name: (body, doc) for name, body, doc in _examples(extract_llm_prompts._PROMPT_EXAMPLES)}
+    for name in ("例4", "例5", "例6"):
+        out, drops = _validate(*examples[name])
+        assert drops.get("attr") and out["_evidence_dropped"] == len(drops["attr"]), name
+        assert not extract_quality.repair_drops(drops), (name, drops)
+        assert extract_quality.repair_issues(drops, out) == [], name
+
+
+@pytest.mark.parametrize("body,doc,attrs", [
+    # a paraphrased action and a recipient the quote does not name
+    ("看護師さんへ、明日の訪問時に血圧を測ってください。",
+     {"requests": [{"to": "看護師", "action": "血圧測定の依頼", "kind": "request",
+                    "evidence": "明日の訪問時に血圧を測ってください"}]},
+     ["血圧測定の依頼", "看護師"]),
+    # a sentence led by the patient's name, and a suspicion
+    (SUSPECTED, SUSPECTED_DOC, ["patient", "False"]),
+])
+def test_attribute_only_mismatch_is_attr_not_a_quote_failure(body, doc, attrs):
+    out, drops = _validate(doc, body)
+    assert drops == {"attr": attrs}
+    # the stored count is the one it always was; the item keeps its quote, unverified
+    assert out["_evidence_dropped"] == len(attrs)
+    item = (out.get("requests") or out.get("symptoms"))[0]
+    assert item["evidence"] in body and item["unverified"] is True
+    assert not extract_quality.repair_drops(drops)
+    assert extract_quality.repair_issues(drops, out) == []
+
+
+def test_duplicate_quote_is_ambiguous_and_asks_for_a_unique_quote():
+    body = "夕方に発熱あり。本日の訪問では発熱あり。"
+    out, drops = _validate({"symptoms": [{"text": "発熱", "subject": "patient", "status": "new",
+                                          "negated": False, "evidence": "発熱あり"}]}, body)
+    assert drops == {"ev_ambiguous": ["発熱あり"]}
+    assert out["_evidence_dropped"] == 1 and "evidence" not in out["symptoms"][0]
+    assert extract_quality.repair_drops(drops)
+    (issue,) = extract_quality.repair_issues(drops, out)
+    assert "発熱あり" in issue and "複数箇所" in issue and "一意" in issue
+
+
+def test_absent_quote_stays_a_missing_quote():
+    out, drops = _validate({"symptoms": [{"text": "咳", "subject": "patient", "status": "new",
+                                          "negated": False, "evidence": "咳が続いています"}]}, "夕方に発熱あり。")
+    assert drops == {"ev": ["咳が続いています"]}
+    (issue,) = extract_quality.repair_issues(drops, out)
+    assert "一致しません" in issue and "複数箇所" not in issue
+
+
+def test_missing_medication_subject_asks_only_for_schema_values():
+    out, drops = _validate({"symptoms": [], "meds": [{"name": "合成薬A", "status": "current", "negated": False,
+                                                      "evidence": "合成薬Aを内服中"}]}, "合成薬Aを内服中。")
+    reasons = [reason for reason in drops.get("reasons", []) if "subject" in reason]
+    assert reasons and all("unknown" not in reason for reason in reasons)
+
+
+def test_attribute_only_first_answer_is_saved_without_a_repair_call(db, monkeypatch):
+    db.save_messages([_message(body=SUSPECTED)])
+    reply = {"status": 200, "text": json.dumps(SUSPECTED_DOC, ensure_ascii=False), "finish_reason": "stop"}
+    calls = _fake_backend(monkeypatch, lambda piece, prompt: reply)
+    res = extract_llm.run_pending(db, limit=1, budget_s=200)
+    assert res["done"] == 1 and len(calls) == 1 and "前回出力" not in calls[0]
+    assert not res["llm_calls"]["repair_calls"]
+    assert res["llm_calls"]["first_pass_accepted_chunks"] == 1
+    content = json.loads(db.db.execute("SELECT content FROM artifacts WHERE kind='extract_llm'").fetchone()[0])
+    (symptom,) = content["symptoms"]
+    assert symptom["evidence"] == "発熱の疑いがあります" and symptom["unverified"] is True
