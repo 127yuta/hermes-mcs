@@ -1,6 +1,11 @@
 "use strict";
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
-const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: null, project: null, lastProject: null, sections: [["", "タイムライン"]], query: "", panel: "", panelPage: 0, generation: null, snapshotReady: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
+const INITIAL_SNAPSHOT_NOTE = "初回のMCS収集が完了すると、ここにMCSの投稿や確認項目が表示されます（在宅台帳の患者登録や訪問予定はそのまま使えます）。";
+function initialSnapshotPending() {
+  const ready = typeof hc !== "undefined" && typeof hc.snapshotReady === "boolean" ? hc.snapshotReady : state.snapshotReady;
+  return ready === false && !state.generation;
+}
 const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "対象未確認"};
 const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
@@ -89,10 +94,20 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
-  if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。"), {code: data.error});
+  if (!reply.ok) {
+    const pending = initialSnapshotPending() && (data.error === "snapshot_unavailable" || data.error === "closing_unavailable");
+    const message = pending ? INITIAL_SNAPSHOT_NOTE : (errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。");
+    throw Object.assign(new Error(message), {code: data.error, initialSnapshotPending: pending});
+  }
+  if (kind === "session" && typeof data.snapshot_ready === "boolean") {
+    state.snapshotReady = data.snapshot_ready;
+    if (typeof hc !== "undefined") hc.snapshotReady = data.snapshot_ready;
+  }
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
+  state.snapshotReady = true;
+  if (typeof hc !== "undefined") hc.snapshotReady = true;
   if (Array.isArray(data.warnings)) state.snapshotWarnings = data.warnings;
   snapshotNote();
   return data;
@@ -195,7 +210,10 @@ async function checkSnapshotGeneration() {
   const initial = state.generation, screen = hc.view;
   try {
     // A staff member can be working only in the ledger, with no snapshot open yet.
-    if (!initial) {await checkResidentSession(); return;}
+    if (!initial) {
+      const wasPending = initialSnapshotPending();
+      if (!await checkResidentSession() || !wasPending || state.snapshotReady !== true) return;
+    }
     const latest = await generationProbe();
     if (state.generation !== initial) return;
     if (!latest || latest.generation_id === initial) {pendingSnapshot(null); return;}
@@ -308,7 +326,8 @@ function patientList(added = null, follow = false) {
   }
   if (state.patientListError) {
     const {error, retry} = state.patientListError;
-    list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
+    if (error?.initialSnapshotPending) list.append(el("div", null, "empty", el("p", INITIAL_SNAPSHOT_NOTE)));
+    else list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
   } else if (!list.children.length) {
     const empty = el("div", null, "empty");
     empty.append(el("p", q ? "該当する患者はいません。氏名の一部かMCS IDの全桁で検索してください。" : "該当する患者はいません。"));
@@ -469,7 +488,8 @@ async function loadPatients(more = false, {project = null, selection = "single"}
       (!fromSheet || document.body.classList.contains("list-open"));
     if (stillSearching && (single || first)) return selectPatient(rows[0]);
     if (!$("panel-view").querySelector(".board-panel")) {
-      const issue = state.patientListError && "患者一覧を取得できませんでした。" + (state.patientListError.error.message || "");
+      const issue = state.patientListError && (state.patientListError.error?.initialSnapshotPending ? INITIAL_SNAPSHOT_NOTE
+        : "患者一覧を取得できませんでした。" + (state.patientListError.error.message || ""));
       const empty = filtered ? "該当する患者はいません。条件を変えて検索してください。" : "閲覧範囲に保存済みの患者がいません。";
       patientUnavailable("患者タイムライン", issue || (rows?.length ? "一覧で氏名とMCS IDを確認し、患者を選んでください。" : empty));
     }

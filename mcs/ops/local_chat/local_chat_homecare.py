@@ -45,6 +45,8 @@ _PATIENTS_CACHE: dict[tuple, list[dict]] = {}
 
 
 def mcs_patients(snapshot, allowed):
+    if not snapshot or not Path(snapshot).is_file():
+        return []
     sig = None
     try:
         resolved = Path(snapshot).resolve()
@@ -73,10 +75,14 @@ def mcs_patients(snapshot, allowed):
 
 def mcs_activity(snapshot, allowed, project_ids=None):
     """Metadata-only recent posting activity of the requested in-scope MCS rooms, never post bodies."""
+    requested = None if project_ids is None else {project for project in project_ids if type(project) is int}
+    if requested is not None and not requested:
+        return []
+    if not snapshot or not Path(snapshot).is_file():
+        return []
     view = View(snapshot)
     try:
         since = view.meta["generated_at"] - 30 * 86400
-        requested = None if project_ids is None else {project for project in project_ids if type(project) is int}
         rows = view.db.execute(
             "SELECT project_id,patient_name,project_type,fetch_state,history_floor FROM patients ORDER BY project_id").fetchall()
         visible = [dict(row) for row in rows
@@ -171,6 +177,8 @@ def room_posts_reader(db, snapshot, allowed, *, record_access=None):
 
 def identity_candidates(snapshot):
     """Observed external staff ids the administrator may copy into a verified identity."""
+    if not snapshot or not Path(snapshot).is_file():
+        return []
     view = View(snapshot)
     try:
         import homecare_identities

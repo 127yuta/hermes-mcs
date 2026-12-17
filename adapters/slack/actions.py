@@ -15,6 +15,7 @@ import uuid
 
 from adapters.common import projects, routes
 from adapters.common import commands, confirm, envelopes, paths, registry
+from adapters.common.mcs_api import deny
 from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query, valid_due)
@@ -57,6 +58,7 @@ _KINDS = ("ack", "assign", "defer", "body", "prev", "next", "tasks",
           "stamp_press", *MODAL_ACTIONS)
 SUMMARY_COMMAND = "/mcs-summary"
 MCS_COMMAND = "/mcs"
+SLASH_WRONG_CHANNEL_TEXT = "このコマンドは患者通知用の指定チャンネルでのみ実行できます。"
 RESULT_POLL_S = 0.25
 # Slack can still send a private receipt after the Discord token window.
 # Allow a late collector to report expiry. This does not extend a write.
@@ -334,10 +336,29 @@ class Actions:
 
     def _slash_scope_ok(self, body):
         """A flat slash payload from the configured team, app, user and channel while active."""
-        return (self._active and body.get("team_id") == self._settings["team_id"]
+        return (self._active and not body.get("bot_id")
+                and body.get("team_id") == self._settings["team_id"]
                 and body.get("api_app_id") == self._settings["application_id"]
                 and body.get("user_id") in self._settings["allowed_user_ids"]
                 and body.get("channel_id") in routes.channel_ids(self._settings, "slack"))
+
+    def _slash_denial(self, body) -> str | None:
+        """Refusal code for an authenticated human slash call outside user or channel scope."""
+        uid = body.get("user_id")
+        cid = body.get("channel_id")
+        if (not self._active or body.get("bot_id")
+                or body.get("team_id") != self._settings["team_id"]
+                or body.get("api_app_id") != self._settings["application_id"]
+                or not isinstance(uid, str) or not uid
+                or not isinstance(cid, str) or not cid):
+            return None
+        in_channel = cid in routes.channel_ids(self._settings, "slack")
+        in_users = uid in self._settings["allowed_user_ids"]
+        if in_channel and not in_users:
+            return "user_not_allowed"
+        if in_users and not in_channel:
+            return "chat_not_allowed"
+        return None
 
     async def _slash_current(self, channel_id=None):
         """Live authority for a slash answer, re-read at every use."""
@@ -350,7 +371,13 @@ class Actions:
     async def _command(self, ack, body):
         try:
             await ack()
-            if not self._slash_scope_ok(body) or not await self._slash_current(body["channel_id"]):
+            if not self._slash_scope_ok(body):
+                denial = self._slash_denial(body)
+                if denial is not None and await self._slash_current(body["channel_id"]):
+                    await self._say(body["channel_id"], body["user_id"], deny(denial),
+                                    authorized=lambda: self._slash_current(body["channel_id"]))
+                return
+            if not await self._slash_current(body["channel_id"]):
                 return
             answer = await self._offload(
                 commands.answer, self._settings, body.get("text"),
@@ -371,6 +398,12 @@ class Actions:
         try:
             await ack()
             if not self._slash_scope_ok(body):
+                denial = self._slash_denial(body)
+                if denial is not None and await self._slash_current(body["channel_id"]):
+                    text = ("権限がありません。" if denial == "user_not_allowed"
+                            else SLASH_WRONG_CHANNEL_TEXT)
+                    await self._say(body["channel_id"], body["user_id"], text,
+                                    authorized=lambda: self._slash_current(body["channel_id"]))
                 return
             channel = body["channel_id"]
             user = body["user_id"]

@@ -591,7 +591,13 @@ class ChatHandler(BaseHTTPRequestHandler):
                 or len(self.headers.get_all("Sec-Fetch-Site") or []) > 1
                 or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
                 or write and (origin is None or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
-            self._send(403)
+            if not resident and host in ([f"localhost:{self.server.server_port}"], ["localhost"]):
+                self._send(
+                    403,
+                    f"localhost ではなく 127.0.0.1 の URL（http://{local}/<専用トークン>/）をそのまま開いてください。\n".encode(),
+                )
+            else:
+                self._send(403)
             return None
         if len(self.path) > 8192:
             self._send(414)
@@ -690,6 +696,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                                 "has_passkey": self.user.get("has_passkey", bool(self.device_policy.shared)),
                                 "idle_seconds": self.user.get("idle_seconds"),
                                 "can_register": self.user.get("can_register", False)}
+        snapshot = getattr(self.server, "snapshot", None)
         return {**device, "csrf": self._csrf_token(), "homecare": self.server.homecare is not None and not reader,
                 "staff_admin": bool(self.user and self.user.get("admin")),
                 "read_only": reader, "vocabulary": local_chat_vocabulary.payload(),
@@ -700,6 +707,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "routes": self.server.route_settings is not None,
                 "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host),
+                "snapshot_ready": bool(snapshot and os.path.isfile(snapshot)),
                 "login": "shared" if self.device_policy and self.device_policy.shared else self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 
@@ -1022,6 +1030,13 @@ def main(argv=None):
         view.close()
     except (ValueError, OSError, sqlite3.Error):
         if not args.tailnet_host:
+            if not args.snapshot.is_file():
+                parser.exit(
+                    2,
+                    "初回収集のスナップショットがまだ作成されていません。"
+                    "収集完了後に起動するか、Tailscale固定URL（mcs setup accounts）の常駐ケアボードを使ってください。"
+                    "公開済みのスナップショットを開けないため、サーバーは起動していません。\n",
+                )
             parser.exit(2, "公開済みのスナップショットを開けないため、サーバーは起動していません。\n")
         # Resident enrollment and the staff register do not depend on the first
         # collection snapshot. Every MCS read still fails closed with 503 until
@@ -1065,7 +1080,8 @@ def main(argv=None):
             print(f"職員は登録リンク（mcs setup remote-enroll）で {server.url} へ登録してください。"
                   "セッションを持つ職員だけが使えます。", flush=True)
         else:
-            print("この Mac で次の専用 URL を開いてください。この URL は共有しないでください。", flush=True)
+            print("この Mac で次の専用 URL を開いてください（localhost ではなく 127.0.0.1 の URL をそのまま開いてください）。"
+                  "この URL は共有しないでください。", flush=True)
             print(server.url, flush=True)
         try:
             server.serve_forever()

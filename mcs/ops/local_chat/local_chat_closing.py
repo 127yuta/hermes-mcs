@@ -1,5 +1,6 @@
 """ケアボードの1日締め操作と締め履歴を、原本DBの記録から提供する。"""
 import json
+import os
 import sqlite3
 from urllib.parse import parse_qs
 import time
@@ -164,6 +165,15 @@ def carryover(handler, query):
         return
     today = datetime.fromtimestamp(time.time(), closing_view.JST).date()
     close_date = (today - timedelta(days=1)).isoformat()
+    live_path = getattr(handler.server, "live_ledger", None)
+    snap_path = getattr(handler.server, "snapshot", None)
+    if (live_path is not None and not os.path.lexists(live_path)
+            and (not snap_path or not os.path.isfile(snap_path))):
+        if not _audit_read(handler, "closing_carryover", ()):
+            handler._error(503, "access_log_unavailable")
+            return
+        handler._json(200, {"close_date": close_date, "items": [], "count": 0, "snapshot_ready": False})
+        return
     db = None
     try:
         db = _live(handler)

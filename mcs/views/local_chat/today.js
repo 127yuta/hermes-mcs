@@ -209,7 +209,12 @@ function closingHistory() {
         (restricted ? "未集計の部屋数は、この画面で閲覧できる範囲の件数です。" : ""), "hc-quiet"));
       for (const row of items) rows.append(closingEntry(row));
     } catch (error) {
-      if (current === turn) rows.replaceChildren(readProblem("締めの履歴を読み込めませんでした。", error, read));
+      if (current !== turn) return;
+      if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "closing_unavailable")) {
+        rows.replaceChildren(el("p", INITIAL_SNAPSHOT_NOTE, "hc-quiet", {role: "status"}));
+      } else {
+        rows.replaceChildren(readProblem("締めの履歴を読み込めませんでした。", error, read));
+      }
     }
   }
   panel.ontoggle = () => {
@@ -686,7 +691,11 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
       }
       card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
       carry.append(card);
-    }).catch(() => {
+    }).catch(error => {
+      if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "closing_unavailable")) {
+        carry.replaceChildren();
+        return;
+      }
       carry.replaceChildren(el("p", "前日からの残りを読み込めませんでした。通信か締めの記録を確認してください。", "empty state-note"));
     });
   }
@@ -896,7 +905,13 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   queue.append(uncounted);
 
   try {await load();}
-  catch (error) {list.replaceChildren(readProblem("確認項目を読み込めませんでした。", error, showToday));}
+  catch (error) {
+    if (error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "snapshot_unavailable")) {
+      list.replaceChildren(el("p", INITIAL_SNAPSHOT_NOTE, "empty", {role: "status"}));
+    } else {
+      list.replaceChildren(readProblem("確認項目を読み込めませんでした。", error, showToday));
+    }
+  }
   finally {loading.remove();}
   if (focusRound && host.isConnected && (!document.activeElement || document.activeElement === document.body)) {
     (roundStart.disabled || roundStart.hidden ? filter : roundStart).focus();

@@ -1042,12 +1042,17 @@ def test_summary_slash_command_answers_ephemerally(tmp_path, monkeypatch):
         assert calls[-1][0][1] == "station:みどり days:2"
         assert calls[-1][1]["allowed"] == [123]
         await actions._summary(ack, {**body, "user_id": "U_OTHER"})
-        assert len(app.client.messages) == 1 and len(calls) == 1
-        # an allowed user in another channel is rejected like /mcs
+        assert (app.client.messages[-1]["user"], app.client.messages[-1]["channel"],
+                app.client.messages[-1]["text"]) == ("U_OTHER", "C_SYNTHETIC", "権限がありません。")
+        assert len(app.client.messages) == 2 and len(calls) == 1
+        # an allowed user in another channel gets a private channel-scope hint
         await actions._summary(ack, {**body, "channel_id": "C_OTHER"})
+        assert (app.client.messages[-1]["user"], app.client.messages[-1]["channel"],
+                app.client.messages[-1]["text"]) == (
+            "U_OPERATOR", "C_OTHER", "このコマンドは患者通知用の指定チャンネルでのみ実行できます。")
         await actions._summary(ack, {k: v for k, v in body.items()
                                      if k != "channel_id"})
-        assert len(app.client.messages) == 1 and len(calls) == 1
+        assert len(app.client.messages) == 3 and len(calls) == 1
     asyncio.run(scenario())
     entry, = access_log.read(tmp_path)
     assert (entry["actor"], entry["channel"], entry["op"]) == (
