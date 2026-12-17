@@ -1,4 +1,4 @@
-"""Synthetic: the sentence-reference scan wire (scan generation 3).
+"""Synthetic: the sentence-reference scan wire (scan generation 4).
 
 The model reads numbered sentences and names the ones each new fact covers, so its
 answer no longer copies the source; every answer is bounded, a stopped answer is
@@ -11,6 +11,7 @@ import patient_context_plan as plan
 import patient_context_quality_controller as controller
 import patient_context_refresh as context_refresh
 import patient_context_refresh_readiness as readiness
+import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
 import patient_context_scan
 from test_patient_context_refresh import CFG, finish, runtime as runtime, seed, step
@@ -124,6 +125,24 @@ def test_known_and_repeated_items_are_counted_and_dropped():
     quoted, _, echo, _, _ = plan.scan_answer(
         {'new': [{**row, 'category': 'care_team'}, novel]}, units, known)
     assert echo == 0 and len(quoted['patient_context']) == 2
+
+
+def test_clipped_value_replans_and_marks_only_the_unsplittable_sentence():
+    full = 'あ' * 24
+    sentence = '合成の家族が' + full + 'に保管。'
+    answer = {'new': [{'u': [0], 'category': 'medication_management', 'subject': 'family',
+                       'details': [{'key': 'storage_place', 'value': full},
+                                   {'key': 'medication_manager', 'value': '合成の家族'}]}]}
+
+    def scan(body):
+        return patient_context_scan.scan_source(_source(body), {}, 'w', answer_for=lambda _: answer,
+                                                clock=lambda: 1)
+
+    split = scan(sentence + '別の文。')
+    assert not split['complete'] and split['split'] == 1 and not sources._scan_dropped(split)
+    single = scan(sentence)
+    assert single['detail_cut'] == single['dropped']['truncated'] == sources._scan_dropped(single) == 1
+    assert [d['value'] for d in single['facts'][0]['details']] == ['合成の家族']
 
 
 def test_value_at_its_limit_is_left_out_and_counted():
