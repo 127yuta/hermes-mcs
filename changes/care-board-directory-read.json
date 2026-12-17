@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "患者一覧と直近7日の変化で、部屋の照合の重複を削減",
+  "summary": "統合一覧、MCSの患者一覧、直近7日の変化で、患者と部屋の対応付けを1回の表示ごとにまとめて確認します。読込中に対応付けが変わっても、変更前後の情報が同じ一覧に混ざりません。",
+  "upgrade": "追加の操作は不要です。患者の登録方法、閲覧範囲、保留の判定は変わりません。",
+  "details": [
+    "医療者側と患者側の部屋が同じ患者に属するかの確認と、保存済みの対応付けとの照合に、同じ範囲の情報を使います。次の読込時には対応付けと保留の状態を改めて確認します。"
+  ],
+  "refs": [
+    "mcs/core/patient_channels.py",
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/patient_board.py",
+    "mcs/views/patient_directory.py"
+  ]
+}

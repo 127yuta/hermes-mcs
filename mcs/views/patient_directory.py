@@ -14,8 +14,7 @@ def people(view, allowed, hc, *, query="", patient_ids=None):
         raise ValueError("bad_query")
     rooms = patient_channels.rooms(view.db, allowed)
     rooms_by_id = {row["project_id"]: row for row in rooms}
-    links, paused, separate = homecare_links.snapshot_channels(hc, rooms, allowed=allowed)
-    pairs = patient_channels.pairs(rooms, separate=separate)
+    links, paused, pairs = homecare_links.snapshot_pairs(hc, rooms, allowed=allowed)
     by_patient = {}
     for link in links:
         pid = link["patient_id"]

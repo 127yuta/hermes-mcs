@@ -248,27 +248,27 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         local_chat_view.require_project(project, allowed)
     view = View(snapshot)
     try:
-        if route in ROOM_ROUTES or route == "patients":
-            view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed,
-                                                          project=project if route in ROOM_ROUTES else None)
+        if route in ROOM_ROUTES:
+            view.separate_projects = hc.channel_exclusions(homecare_path, view=view, allowed=allowed, project=project)
         if messages is not None:
             return local_chat_view.review_posts(view, allowed, project, messages)
-        if route == "patients":
-            return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
-                                             filters=filters, station=station, focus=focus)
+        if route in ("patients", "people", "board"):
+            with hc.directory_snapshot(homecare_path) as db:
+                if route == "patients":
+                    return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
+                                                    filters=filters, station=station, focus=focus, homecare_db=db)
+                if route == "board":
+                    import patient_board
+                    return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
+                if db is None:
+                    raise ValueError("bad_request")
+                import patient_directory
+                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids)
         if route == "followups":
             return local_chat_view.followups(view, allowed, cursor=cursor,
                                              kinds=None if kinds is None else kinds.split(","))
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
-        if route == "board":
-            import patient_board
-            db = homecare_store.connect_readonly(homecare_path) if homecare_path is not None else None
-            try:
-                return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
-            finally:
-                if db is not None:
-                    db.close()
         if route == "item" and item_id is not None:
             if cursor:
                 raise ValueError("bad_arguments")
@@ -285,15 +285,6 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             local_chat_view.require_project(row["project_id"], allowed)
             return {"snapshot": view.meta, "project_id": row["project_id"],
                     "message_id": row["message_id"], "item_id": item}
-        if route == "people":
-            if homecare_path is None:
-                raise ValueError("bad_request")
-            db = homecare_store.connect_readonly(homecare_path)
-            try:
-                import patient_directory
-                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids)
-            finally:
-                db.close()
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")

@@ -73,7 +73,8 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", focus=None):
+def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", focus=None,
+             homecare_db=None):
     """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
@@ -87,7 +88,12 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     if not filters <= {"waiting", "mine", "unlinked", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
     settings = _settings()
-    pairs = patient_channels.pairs(patient_channels.rooms(view.db, allowed), separate=getattr(view, "separate_projects", ()))
+    rooms = patient_channels.rooms(view.db, allowed)
+    if homecare_db is not None:
+        import homecare_links
+        _, _, pairs = homecare_links.snapshot_pairs(homecare_db, rooms, allowed=allowed)
+    else:
+        pairs = patient_channels.pairs(rooms, separate=getattr(view, "separate_projects", ()))
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))

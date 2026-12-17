@@ -107,8 +107,13 @@ def discrepancies(known, rows, *, identified=None):
 
 def pairs(rows, *, separate=()):
     """Map either room ID to the ordered pair. Never include IDs from outside the supplied scope."""
-    result = {}
     identified, _ = charts(rows)
+    return pairs_from_charts(identified, separate=separate)
+
+
+def pairs_from_charts(identified, *, separate):
+    """Reuse the scoped identification used to check for conflicts in this read."""
+    result = {}
     for members in identified.values():
         if len(members) == 2:
             ids = tuple(row["project_id"] for row in members)

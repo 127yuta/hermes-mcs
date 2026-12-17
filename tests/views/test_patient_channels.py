@@ -186,6 +186,42 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual({(r["project_id"], r["message_id"]) for r in mark["refs"]}, {(11, 1), (22, 2)})
         self.assertEqual(server.read_subject("board", "", board), (None, [11, 22], False))
 
+    def test_each_directory_checks_the_scoped_charts_and_saved_decisions_once_per_read(self):
+        app, db, _ = self._sheet_app()
+        for route in ("patients", "people", "board"):
+            with self.subTest(route=route), \
+                    patch.object(patient_channels, "charts", wraps=patient_channels.charts) as charts, \
+                    patch.object(homecare_links, "_active", wraps=homecare_links._active) as decisions, \
+                    patch.object(homecare_links, "_channels", wraps=homecare_links._channels) as channels:
+                for allowed in ({11, 22}, {22}, set()):
+                    data = server.response(app.snapshot, allowed, route, "", homecare_path=app.homecare)
+                    self.assertEqual(set(server.read_subject(route, "", data)[1]), allowed)
+                    visible = [row for row in data["items"] if row.get("project_id") is not None]
+                    self.assertEqual(len(visible), int(bool(allowed)))
+                    if allowed == {11, 22}:
+                        self.assertEqual(visible[0]["project_ids"], [11, 22])
+                    elif visible:
+                        self.assertNotIn("project_ids", visible[0])
+                self.assertEqual((charts.call_count, decisions.call_count, channels.call_count), (3, 3, 3))
+        self.assertFalse(db.in_transaction)
+
+    def test_directory_does_not_mix_a_new_staff_decision_into_an_open_read(self):
+        app, writer, _ = self._sheet_app()
+        original = homecare_links._active
+
+        def change_during_read(reader, **options):
+            self.assertTrue(reader.in_transaction)
+            writer.execute("UPDATE mcs_patient_channels SET hold_reason='identity_changed' WHERE project_id=22")
+            writer.commit()
+            return original(reader, **options)
+
+        with patch.object(homecare_links, "_active", side_effect=change_during_read):
+            before = server.response(app.snapshot, None, "people", "q=22", homecare_path=app.homecare)
+        self.assertEqual(before["items"][0]["project_ids"], [11, 22])
+        after = server.response(app.snapshot, None, "people", "q=22", homecare_path=app.homecare)
+        self.assertIsNone(after["items"][0]["patient_id"])
+        self.assertNotIn("project_ids", after["items"][0])
+
     def test_a_publication_newer_than_the_import_never_reuses_previous_visits_or_statistics(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "care.db"
         registry = homecare_catalog.registry(["pharmacy"])

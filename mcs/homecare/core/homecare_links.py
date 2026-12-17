@@ -62,13 +62,22 @@ def require_available(db, projects, *, rooms=None):
         raise Conflict("version_conflict")
 
 
+def _channel_decisions(db, projects=()):
+    source, decisions = _active(db, projects=projects)
+    channels = None if source == "patient_mcs_links" else _channels(db, projects=projects)
+    return decisions, channels
+
+
 def separate_projects(db, *, unavailable=None, projects=()):
     """Keep disputed sources and independent staff decisions out of inferred MCS pairs."""
-    separate = set(holds(db) if unavailable is None else unavailable)
-    source, decisions = _active(db, projects=projects)
-    if source == "patient_mcs_links":
+    decisions, channels = _channel_decisions(db, projects)
+    return _separate(decisions, channels, holds(db) if unavailable is None else unavailable)
+
+
+def _separate(decisions, channels, unavailable):
+    if channels is None:
         return {row["project_id"] for row in decisions}
-    channels = _channels(db, projects=projects)
+    separate = set(unavailable)
     for project, ids in channels.items():
         if len(ids) == 1 or not separate.isdisjoint(ids):
             separate.add(project)
@@ -88,12 +97,15 @@ def reserved_rows(db, *, project=None, patient_id=_ALL_PATIENTS):
     if patient_id is not _ALL_PATIENTS:
         return [{**row, "project_id": pid}
                 for row in active for pid in channel_projects(db, row["project_id"])]
-    channels = _channels(db)
+    return _expanded(active, _channels(db))
+
+
+def _expanded(active, channels):
     return [{**row, "project_id": project}
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
-def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None):
+def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None, identified=None):
     """Check registered identities without treating out-of-scope rooms as absent."""
     held = set(holds(db))
     if rooms is None and mcs_db is not None:
@@ -108,7 +120,7 @@ def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=No
             saved = db.execute(sql)
         known = {pid: (chart, kind) for pid, chart, kind in saved if allowed is None or pid in allowed}
         if known:
-            held.update(patient_channels.discrepancies(known, rooms))
+            held.update(patient_channels.discrepancies(known, rooms, identified=identified))
     if rooms is not None:
         held.update(row["project_id"] for row in rooms if patient_channels.inactive(row))
     return held
@@ -156,12 +168,20 @@ def _paused(rows, held, allowed):
             if row["project_id"] in held and (allowed is None or row["project_id"] in allowed)}
 
 
-def snapshot_channels(db, rooms, *, allowed):
+def snapshot_channels(db, rooms, *, allowed, identified=None):
     """Usable links, patients on hold and non-pairable rooms for a single published view."""
-    held = unavailable_sources(db, rooms=rooms, allowed=allowed)
-    rows = reserved_rows(db)
+    held = unavailable_sources(db, rooms=rooms, allowed=allowed, identified=identified)
+    decisions, channels = _channel_decisions(db)
+    rows = decisions if channels is None else _expanded(decisions, channels)
     return ([row for row in rows if row["project_id"] not in held], _paused(rows, held, allowed),
-            separate_projects(db, unavailable=held))
+            _separate(decisions, channels, held))
+
+
+def snapshot_pairs(db, rooms, *, allowed):
+    """Resolve patient links and MCS pairs from one set of scoped witnesses and decisions."""
+    identified, _ = patient_channels.charts(rooms)
+    links, paused, separate = snapshot_channels(db, rooms, allowed=allowed, identified=identified)
+    return links, paused, patient_channels.pairs_from_charts(identified, separate=separate)
 
 
 def personal_channels(rows, *, allowed=None):

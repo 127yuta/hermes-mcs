@@ -122,11 +122,21 @@ def refresh_import(server):
         watcher.refresh(on_request=True)
 
 
+@contextmanager
+def directory_snapshot(path):
+    """Read the links, holds and related patient records at the same ledger revision."""
+    if path is None:
+        yield None
+        return
+    with closing(homecare_store.connect_readonly(path)) as db, homecare_store.read_snapshot(db):
+        yield db
+
+
 def channel_exclusions(path, *, view, allowed, project=None):
     """Consult the same decisions for the native MCS reader and the care-board directory."""
     if path is None:
         return set()
-    with closing(homecare_store.connect_readonly(path)) as db, homecare_store.read_snapshot(db):
+    with directory_snapshot(path) as db:
         rooms = patient_channels.rooms(view.db, allowed, project=project)
         scope = {row["project_id"] for row in rooms} if project is not None else allowed
         held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=scope)
