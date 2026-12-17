@@ -16,7 +16,7 @@ imports nothing from the application. Standard library only.
   assigned whether an agent label is the issue's only assignment
   review   which review findings on a Claude PR to send to the repair run,
            and whether they cost a new attempt
-  ready    the `merge-ready` commit status: the gate, the base and the review
+  ready    the `merge-ready/<number>` commit status: the gate, the base and the review
            verdict of the current head together
   review-request  whether the cloud Claude reviewer may review a PR head now
   labeler  whether the sender may add a 担当:* label
@@ -449,12 +449,16 @@ def merge_ready(pr, gate, behind_by, verdict):
 
 
 def posted_status(status, context):
-    """The latest status of `context` the workflows posted on a head (combined status API), or None.
+    """Trust the current result only when GitHub Actions posted it.
 
-    Anyone with write access can post a status of any name: only github-actions[bot]'s counts.
+    /statuses includes creator and returns newest first. Match the context before
+    checking the author so an unknown writer cannot expose an older green status.
     """
-    return next((s for s in (status or {}).get("statuses", [])
-                 if s.get("context") == context and (s.get("creator") or {}).get("login") == GATE_AUTHOR), None)
+    rows = status.get("statuses", []) if isinstance(status, dict) else _flatten(status or [])
+    latest = next((s for s in rows if (s.get("context") or "").lower() == context.lower()), None)
+    if latest is None or (latest.get("creator") or {}).get("login") != GATE_AUTHOR:
+        return None
+    return latest
 
 
 def gate_state(status):
@@ -462,17 +466,25 @@ def gate_state(status):
     return (posted_status(status, "merge-gate") or {}).get("state", "")
 
 
-def ready_precheck(status):
-    """What the merge-ready sweep does for a head from its status alone (one API call).
+def ready_context(number):
+    """A review belongs to one PR, even when another PR has the same head SHA."""
+    if type(number) is not int or number <= 0:
+        raise ValueError("expected a positive PR number")
+    return f"merge-ready/{number}"
+
+
+def ready_precheck(status, number):
+    """What the merge-ready sweep does for one PR from its head's commit statuses alone.
 
     evaluate: merge-gate is success, so fetch the rest and judge. withdraw: merge-gate is
     not success but an old merge-ready success stands, so write pending without fetching.
     skip: nothing to change.
     """
+    context = ready_context(number)
     gate = gate_state(status)
     if gate == "success":
         return {"action": "evaluate", "gate": gate}
-    if (posted_status(status, "merge-ready") or {}).get("state") == "success":
+    if (posted_status(status, context) or {}).get("state") == "success":
         return {"action": "withdraw", "gate": gate, "state": "pending",
                 "description": f"merge-gate: {gate or '未判定'}"}
     return {"action": "skip", "gate": gate}
@@ -634,11 +646,11 @@ def main(argv=None):
         p.add_argument("--actors", default="", help="vars.REVIEW_ACTORS")
         p.add_argument("--dots-actor", default="", help="vars.DOTS_ACTOR")
         p.add_argument("--owner", required=True)
-    ready.add_argument("--status", required=True, help="the head's combined status")
     precheck = sub.add_parser("ready-precheck")
-    precheck.add_argument("--status", required=True, help="the head's combined status")
+    precheck.add_argument("--number", type=int, required=True, help="PR number sharing this head")
+    for p in (ready, precheck, request):
+        p.add_argument("--status", required=True, help="the head's commit statuses (gh --paginate --slurp)")
     request.add_argument("--pr", required=True)
-    request.add_argument("--status", required=True, help="the head's combined status")
     request.add_argument("--automation", default="")
     request.add_argument("--owner-request", action="store_true", help="the owner asked on the PR")
     labeler = sub.add_parser("labeler")
@@ -671,7 +683,7 @@ def main(argv=None):
         verdict = review_verdict(pr, _flatten(_load(args.reviews)), _flatten(_load(args.comments)),
                                  review_actors(args.actors), args.dots_actor, args.owner)
         state, description = merge_ready(pr, gate, args.behind_by, verdict)
-        current = posted_status(_load(args.status), "merge-ready") or {}
+        current = posted_status(_load(args.status), ready_context(pr["number"])) or {}
         plan = {"sha": gate["sha"], "state": state, "description": description[:140],
                 "write": (current.get("state"), current.get("description")) != (state, description[:140])}
     elif args.command == "review-request":
@@ -681,7 +693,7 @@ def main(argv=None):
                                          args.dots_actor, args.owner, args.automation == "true", args.owner_request)
         plan = {"run": refusal is None, "reason": refusal or "", "pr": pr.get("number"), "sha": pr["head"]["sha"]}
     elif args.command == "ready-precheck":
-        plan = ready_precheck(_load(args.status))
+        plan = ready_precheck(_load(args.status), args.number)
     elif args.command == "labeler":
         plan = {"allowed": labeler_allowed(args.sender, args.owner, args.dots_actor)}
     elif args.command == "assigned":
