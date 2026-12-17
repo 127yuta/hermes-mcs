@@ -221,10 +221,18 @@ def _measurement_list(db, project_id, measurement):
             "items": rows, "notes": [], "empty": note, "page": 0, "pages": 1}
 
 
-def patient_visit_cards(db, project_id, sections, *, cfg, **options):
+def patient_visit_cards(db, project_id, sections, *, cfg, reply_statuses=None, **options):
     """Read one visit's cards together. Discard checked sources before another patient or request."""
     from patient_read_scope import read_snapshot
 
+    if reply_statuses is not None:
+        # Replies use only the coverage and reflection time of this room's background.
+        # The actual request rows still come from the live reply projection below.
+        import patient_context_view as views
+        if tuple(sections) != ("replies",) or project_id not in reply_statuses:
+            raise ValueError("bad_arguments")
+        sources = {views.evidence: reply_statuses[project_id]}
+        return [_patient_context_list(db, project_id, "replies", cfg=cfg, sources=sources, **options)]
     if len(sections) == 1:
         return [patient_context_list(db, project_id, sections[0], cfg=cfg, **options)]
     with read_snapshot(db, "patient_visit_cards", "patient_context_read_changed"):

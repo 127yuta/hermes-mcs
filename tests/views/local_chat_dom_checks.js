@@ -245,6 +245,25 @@ async function checkPatientContext() {
   sandbox.api = async () => ({sections:[]});
   await vm.runInContext("loadPatientContext(102)", sandbox);
   assert.match(content(document.getElementById("patient-context")), /まだ保存されていません/);
+  vm.runInContext("state.openPatient = {project_id: 102, project_ids: [102, 103]}", sandbox);
+  const pending = [], panel = document.getElementById("patient-context"), rail = document.getElementById("side-status");
+  sandbox.api = async (kind, params) => {
+    pending.push([kind, params.side]);
+    return {...context("両室の背景"), project_ids: [102, 103], side: {
+      signals: {items: [{text: "合成 右欄"}], more: true}, replies: null}};
+  };
+  await vm.runInContext("loadSideStatus(loadPatientContext(102, {side:true}))", sandbox);
+  assert.deepEqual(pending, [["context", 1]]);
+  assert.match(content(panel), /両室の背景/);
+  assert.match(content(rail), /合成 右欄[\s\S]*続きは[\s\S]*取得できませんでした/);
+  sandbox.api = async () => ({...context("別の組み合わせ"), project_ids: [102, 104],
+    panel: {items: [{text: "別の部屋の投稿"}]}, side: {signals: {items: [{text: "別の部屋の投稿"}]}}});
+  await vm.runInContext("loadSideStatus(loadPatientContext(102, {side:true}))", sandbox);
+  assert.doesNotMatch(content(panel), /別の組み合わせ/);
+  assert.match(content(panel), /選んだ患者の部屋と一致しません/);
+  assert.doesNotMatch(content(rail), /別の部屋の投稿/);
+  assert.match(content(rail), /取得できませんでした/);
+  vm.runInContext("state.openPatient = null", sandbox);
 }
 async function checkPanel() {
   const view = {title:"合成 — 訪問前の確認ノート", head:["見出し"], items:[{group:"新しい報告", quotes:["<b>合成の引用</b>"], source:"11/16 看護師 #1", message_id:5}], notes:["返信を含む全履歴の取得完了は未確認"], page:0, pages:2};
@@ -3654,6 +3673,20 @@ async function checkGroupLinkScreens() {
   sandbox.api = async () => ({kind: "facility_group", patient: null, patients: residents});
   await run("showLinkedPharmacyPatient(13)");
   assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["施設グループ（入居者3名）"]);
+  const originalScope = run("hc.scope"), resolved = run("hc.scopeResolved");
+  run('hc.scope = "person:2"; hc.scopeResolved = {projects: [13], patients: [2]}');
+  sandbox.api = async (kind, params) => {
+    assert.equal(kind, "hc/linked");
+    assert.equal(params.header, 1);
+    assert.equal(params.scope, "person:2");
+    return {kind: "facility_group", residents: 1};
+  };
+  await run("showLinkedPharmacyPatient(13)");
+  assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["施設グループ（表示範囲内の入居者1名）"]);
+  sandbox.api = async () => ({kind: "patient_room", patient: residents[0]});
+  await run("showLinkedPharmacyPatient(13)");
+  assert.equal(chips.querySelectorAll(".hc-linked").length, 0);
+  Object.assign(run("hc"), {scope: originalScope, scopeResolved: resolved});
   sandbox.api = async () => ({kind: "patient_room", patient: residents[0], patients: [residents[0]]});
   await run("showLinkedPharmacyPatient(13)");
   assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["患者情報　合成 入居者1"]);

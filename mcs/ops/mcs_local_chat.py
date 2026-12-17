@@ -200,6 +200,9 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     item_id = hc.one_param(params, "id")
     scope = hc.one_param(params, "scope", "all")
     actor = hc.one_param(params, "actor", "")
+    side = hc.one_param(params, "side")
+    if side is not None and (route != "context" or side != "1"):
+        raise ValueError("bad_arguments")
     focus = hc.one_param(params, "focus")
     if focus is not None:
         if (route != "patients" or project is not None or message is not None or text or cursor or filter_value
@@ -303,7 +306,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return local_chat_view.panel(view, allowed, project, section, page=page, role=role,
                                          message_id=int(message) if message else None, since=since)
         return local_chat_view.read(view, allowed, route, project, query=text,
-                                   cursor=cursor, message_id=int(message) if message else None)
+                                    cursor=cursor, message_id=int(message) if message else None, side=side == "1")
     finally:
         view.close()
 

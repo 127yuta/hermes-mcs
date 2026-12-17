@@ -235,6 +235,17 @@ function currentChannel() {
 function inCurrentChannel(project) {
   return channelIds(currentChannel()).includes(project);
 }
+function visibleChannel(row) {
+  const ids = channelIds(row);
+  return ids.length > 0 && ids.every(scopeAllowsProject);
+}
+function checkPatientRead(project, data) {
+  // An import or a new hold can change the pair even when the primary ID stays the same.
+  const channel = {project_id: data.project_id ?? project, project_ids: data.project_ids};
+  if (project !== state.project || !sameChannel(currentChannel(), channel) || !visibleChannel(channel)) {
+    throw new Error("選んだ患者の部屋と一致しません。「更新」で一覧から読み直してください。");
+  }
+}
 const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
 const roomSource = row => ({medical: "医療者側", patient: "患者側"})[row.room_kind] || "";
 function patientIdentity(project, patient = state.openPatient) {
@@ -392,7 +403,7 @@ async function rememberedPatient(id = rememberedId(), current = () => true) {
   do {
     const data = await api("patients", scopeParams({q: String(id), cursor}));
     if (!current()) return null;
-    const patient = data.items.find(row => channelIds(row).includes(id));
+    const patient = data.items.find(row => visibleChannel(row) && channelIds(row).includes(id));
     if (patient) return patient;
     cursor = data.next_cursor;
   } while (cursor);
@@ -453,10 +464,10 @@ async function loadPatients(more = false, {project = null, selection = "single"}
     const page = await api("patients", scopeParams(params));
     if (!current()) return;
     if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
-    rows = page.items.filter(row => scopeAllowsProject(row.project_id));
+    rows = page.items.filter(visibleChannel);
     if (params.focus != null && Object.hasOwn(page, "focused")) {
       focused = rows.find(row => channelIds(row).includes(project)) || page.focused;
-      if (focused && (!channelIds(focused).includes(project) || !channelIds(focused).every(scopeAllowsProject))) {
+      if (focused && (!channelIds(focused).includes(project) || !visibleChannel(focused))) {
         focused = null;
       }
     }
@@ -571,7 +582,8 @@ function selectPatient(patient, {fresh = false, button = null} = {}) {
   if (button) selectPatientRow(button);
   else patientList();
   loadMain();
-  loadPatientContext(patient.project_id); loadSideStatus();
+  const context = loadPatientContext(patient.project_id, {side: wideRail?.matches !== false});
+  loadSideStatus(context);
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   state.onSelect?.(patient.project_id);
 }
@@ -692,7 +704,9 @@ async function loadCounts(initial = null) {
   const current = () => request === state.countRequest && project === state.project && box.isConnected;
   try {
     const data = initial || await api("counts", {project});
-    if (current()) replacePatientInfo(box, ...countChips(data));
+    if (!current()) return;
+    checkPatientRead(project, data);
+    replacePatientInfo(box, ...countChips(data));
   } catch {
     if (current()) replacePatientInfo(box, countChip(`未解消シグナル ${acquisitionLabel("fetch_failed")}`, "muted", "signals"), countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies"));
   }
@@ -744,12 +758,13 @@ function contextState(data) {
   if (data.analysis_incomplete) items.push("背景情報の解析未完了");
   return items.join(" · ");
 }
-async function loadPatientContext(project) {
+async function loadPatientContext(project, {side = false} = {}) {
   const request = ++state.contextRequest, panel = $("patient-context");
   replacePatientInfo(panel, el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
   try {
-    const data = await api("context", {project});
+    const data = await api("context", {project, side: side ? 1 : null});
     if (request !== state.contextRequest || project !== state.project) return;
+    checkPatientRead(project, data);
     const groups = data.sections.filter(group => group.items.length);
     const preview = el("div", null, "context-preview"), details = el("details", null, "context-records"), sections = new Map();
     for (const group of groups.slice(0, 4)) {
@@ -805,6 +820,7 @@ async function loadPatientContext(project) {
     details.append(close);
     const content = groups.length ? [preview, details] : [details];
     replacePatientInfo(panel, el("h2", "患者コンテキスト"), ...content);
+    return data.side;
   } catch (error) {
     if (request === state.contextRequest && project === state.project) replacePatientInfo(panel, el("h2", "患者コンテキスト"), readProblem("背景情報を取得できませんでした。", error, () => loadPatientContext(project)));
   }

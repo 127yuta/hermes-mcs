@@ -470,14 +470,24 @@ def review_posts(view, allowed, project, messages):
                       for mid in ids]}
 
 
-def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None):
+def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None, side=False):
     require_project(project, allowed)
+    if side and kind != "context":
+        raise ValueError("bad_arguments")
     if kind == "context":
         if query or cursor or message_id is not None:
             raise ValueError("bad_arguments")
         projects = patient_channels.view_projects(view, allowed, project)
-        records = [_context(view, pid) for pid in projects]
-        return records[0] if len(projects) == 1 else patient_channel_view.combined_context(projects, records)
+        records, statuses = [], {}
+        for pid in projects:
+            background = view.read("patient_context", project=pid, view="background")
+            records.append(_context(view, pid, background))
+            if side:
+                statuses[pid] = {key: background[key] for key in ("coverage", "as_of")}
+        result = records[0] if len(projects) == 1 else patient_channel_view.combined_context(projects, records)
+        if side:
+            result["side"] = _side_panels(view, projects, statuses)
+        return result
     if kind not in ("timeline", "search", "thread", "senders", "attachments", "evidence"):
         raise ValueError("unknown_view")
     projects = patient_channels.view_projects(view, allowed, project)
@@ -511,8 +521,7 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     return result
 
 
-def _context(view, project):
-    data = view.read("patient_context", project=project, view="background")
+def _context(view, project, data):
     # Allergies lead the strip: the header shows only its first groups, and a long record must not
     # push them out of sight (the rest keep the fixed category order).
     ordered = sorted(data["sections"], key=lambda section: section["category"] != "allergies")
@@ -527,6 +536,25 @@ def _context(view, project):
         "analysis_incomplete": notify_views.analysis_incomplete(data),
         "status": notify_views.context_status_lines(view.db, project, data, now=view.meta["generated_at"]),
         "karte_summary": notify_views.karte_summary_status(view.db, project)}
+
+
+def _side_panels(view, projects, statuses):
+    """First five rows of each rail card. A failed card never becomes a confirmed empty result."""
+    from mcs_util import load_config
+    cfg, now = load_config(), view.meta["generated_at"]
+    result = {}
+    for section in ("signals", "replies"):
+        try:
+            panels = [_panel(view, pid, section, 0, "", None, None, cfg, now,
+                             reply_statuses=statuses if section == "replies" else None)
+                      for pid in projects]
+            card = _combined_panel(projects, panels, section, 0)
+            items = card.get("items") or []
+            result[section] = {"items": items[:5], "notes": card.get("notes"), "empty": card.get("empty"),
+                               "more": len(items) > 5 or bool(card.get("more")) or (card.get("pages") or 1) > 1}
+        except (sqlite3.Error, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            result[section] = None
+    return result
 
 
 # A policy-rejected OCR result names its proof and policy binding; the workspace needs the state and the room.
@@ -830,13 +858,17 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
     panels = [_panel(view, pid, section, page, role, message_id, since, cfg, now) for pid in projects]
     if len(panels) > 1:
         extra["project_ids"] = list(projects)
-        data = patient_channel_view.combined_panel(projects, panels, PANEL_LABELS[section], page)
-    else:
-        data = panels[0]
+    data = _combined_panel(projects, panels, section, page)
     return {"snapshot": view.meta, "section": section, "panel": data, **extra}
 
 
-def _panel(view, project, section, page, role, message_id, since, cfg, now):
+def _combined_panel(projects, panels, section, page):
+    if len(panels) == 1:
+        return panels[0]
+    return patient_channel_view.combined_panel(projects, panels, PANEL_LABELS[section], page)
+
+
+def _panel(view, project, section, page, role, message_id, since, cfg, now, *, reply_statuses=None):
     import patient_brief
 
     if section == "meds":
@@ -849,7 +881,8 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now):
         result = _signals(view, project)
     elif section in CONTEXT_PANELS:
         # Without a visit to count from, changes compare against the first-view baseline.
-        result = patient_brief.section(view.db, project, section, cfg=cfg, now=now, since=since, role=role, page=page)
+        result = patient_brief.section(view.db, project, section, cfg=cfg, now=now, since=since, role=role, page=page,
+                                       reply_statuses=reply_statuses)
     else:
         raise ValueError("unknown_view")
     items = [{key: item.get(key) for key in patient_brief.ITEM_KEYS}

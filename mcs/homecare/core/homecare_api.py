@@ -714,17 +714,32 @@ def _read_linked(db, params, ctx):
     project = _id(params.get("project"))
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
     kind = _link_kind(project, ctx.allowed, scope)
+    if "header" in params and (params["header"] != "1" or "preview" in params):
+        raise ValueError("bad_arguments")
     if params.get("preview") == "1":
         # Confirm the room without returning any other patient's ledger details.
         ids = _check_channel_scope(db, project, ctx.allowed)
         links.require_available(db, ids, rooms=patient_channels.related(scope, ids))
         return {**_room_preview(scope, project, kind, ids),
                 "in_use": bool(links.patients_of(db, project))}
-    if project in links.unavailable_sources(db, rooms=patient_channels.related(scope, [project]), allowed={project}):
-        return {"kind": kind, "patient": None, "patients": []}
-    person = links.patient_of(db, project)
-    return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
-            "patients": [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]}
+    rows = links.current_rows(db, project=project, rooms=patient_channels.related(scope, [project]), allowed={project})
+    if params.get("header") == "1":
+        # The patient header never needs a contact record or the list of other residents.
+        patients = {row["patient_id"] for row in rows if row["kind"] == kind}
+        selection, actor = _ledger_scope(params)
+        if selection != "all":
+            patients &= homecare_scope.scope_patients(db, selection, actor=actor)
+        if kind == "facility_group":
+            return {"kind": kind, "residents": len(patients)}
+        person = None
+        if len(rows) == len(patients) == 1:
+            person = db.execute("SELECT patient_id,name FROM patients WHERE patient_id=?",
+                                (rows[0]["patient_id"],)).fetchone()
+        return {"kind": kind, "patient": dict(person) if person else None}
+    people = {row["patient_id"]: records.get(db, "patient", row["patient_id"]) for row in rows}
+    personal = [row["patient_id"] for row in rows if row["kind"] == "patient_room"]
+    return {"kind": kind, "patient": people[personal[0]] if len(personal) == 1 else None,
+            "patients": [people[patient] for patient in sorted(people)]}
 
 
 def _read_link_candidates(db, params, ctx):

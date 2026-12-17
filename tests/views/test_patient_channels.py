@@ -394,6 +394,51 @@ class PatientChannelsTest(unittest.TestCase):
                     self.assertEqual(care.call_count, 2)
         self.assertEqual(view.db.total_changes, before)
 
+    def test_context_side_cards_reuse_only_the_current_rooms_coverage(self):
+        app, _, _ = self._sheet_app()
+        for allowed, project, visible in ((None, 11, [11, 22]), ({11}, 11, [11]), ({22}, 22, [22])):
+            def read(route, **params):
+                return server.response(app.snapshot, allowed, route, urlencode({"project": project, **params}),
+                                       homecare_path=app.homecare)
+
+            plain = read("context")
+            self.assertNotIn("side", plain)
+            with patch.object(patient_context_view, "evidence", wraps=patient_context_view.evidence) as evidence:
+                for _ in range(2):
+                    result = read("context", side="1")
+                    self.assertEqual(server.read_subject("context", f"project={project}&side=1", result),
+                                     (project, visible, False))
+                    side = result.pop("side")
+                    self.assertEqual(result, plain)
+                self.assertEqual([call.args[1] for call in evidence.call_args_list], visible * 2)
+            self.assertEqual(set(side), {"signals", "replies"})
+            for section in side:
+                panel = read("panel", section=section)["panel"]
+                self.assertEqual(side[section]["items"], panel["items"][:5])
+                for key in ("empty", "notes"):
+                    self.assertEqual(side[section][key], panel[key])
+                self.assertEqual(side[section]["more"], len(panel["items"]) > 5 or bool(panel.get("more"))
+                                 or (panel.get("pages") or 1) > 1)
+        for route, query in (("context", "side=0"), ("context", "side=1&side=1"), ("context", "side=1&q=x"),
+                             ("timeline", "side=1"), ("panel", "section=signals&side=1")):
+            with self.subTest(route=route, query=query), self.assertRaisesRegex(ValueError, "bad_arguments"):
+                server.response(app.snapshot, None, route, f"project=11&{query}", homecare_path=app.homecare)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            server.response(app.snapshot, {11}, "context", "project=22&side=1", homecare_path=app.homecare)
+
+    def test_side_cards_cap_rows_keep_notes_and_isolate_failures(self):
+        sample = {"items": [{"text": str(i), "message_id": i} for i in range(1, 8)], "notes": ["合成 未確認"]}
+        with patch.object(patient_brief, "open_signals", return_value=sample), \
+                patch.object(patient_context_view, "replies", side_effect=ValueError("unavailable")):
+            data = chat.read(self.view, {11}, "context", 11, side=True)
+        self.assertEqual(len(data["side"]["signals"]["items"]), 5)
+        self.assertTrue(data["side"]["signals"]["more"])
+        self.assertEqual(data["side"]["signals"]["notes"], sample["notes"])
+        self.assertIsNone(data["side"]["replies"])
+        self.assertEqual(data["sections"], chat.read(self.view, {11}, "context", 11)["sections"])
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            patient_brief.section(self.view.db, 11, "replies", cfg={}, now=DAY, reply_statuses={22: {}})
+
     def _sheet_app(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         registry = homecare_catalog.registry(["pharmacy"])

@@ -19,12 +19,13 @@ def prepare_reader():
     import patient_context_refresh  # noqa: F401
 
 
-def section(db, project_id, key, *, cfg, now, since=None, role="", page=0) -> dict:
+def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply_statuses=None) -> dict:
     """One card view (notify_views projection) reduced to plain, patient-scoped fields."""
-    return _sections(db, project_id, (key,), cfg=cfg, now=now, since=since, role=role, page=page)[0]
+    return _sections(db, project_id, (key,), cfg=cfg, now=now, since=since, role=role, page=page,
+                     reply_statuses=reply_statuses)[0]
 
 
-def _sections(db, project_id, keys, *, cfg, now, since, role, page=0):
+def _sections(db, project_id, keys, *, cfg, now, since, role, page=0, reply_statuses=None):
     from patient_context_view import first_changes_baseline
     if any(key not in notify_views.CONTEXT_SECTIONS or key == "measurements" for key in keys):
         raise ValueError("unknown_section")
@@ -33,7 +34,7 @@ def _sections(db, project_id, keys, *, cfg, now, since, role, page=0):
     baseline = first_changes_baseline(now) if since is None else since
     cards = notify_views.patient_visit_cards(
         db, project_id, keys, cfg=cfg, since=baseline, now=now, role=role, page=page,
-        first_view=since is None, keep_message_id=True, since_label="前回の訪問")
+        first_view=since is None, keep_message_id=True, since_label="前回の訪問", reply_statuses=reply_statuses)
     return [_card(project_id, key, card) for key, card in zip(keys, cards, strict=True)]
 
 

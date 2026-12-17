@@ -78,6 +78,36 @@ class PatientImportTest(unittest.TestCase):
                             and "synthetic" in row["source_json"] for row in events))
         self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_link_header_reads_only_a_visible_name_or_a_resident_count(self):
+        rooms = [room(11), room(22, "patient"), room(33, "group", chart=None)]
+        self.sync(*rooms)
+        staff = self.staff()
+        a, b = [self.manual(staff, name) for name in ("合成 一", "合成 二")]
+        for patient in (a, b):
+            links.link(self.db, patient, 33, actor=staff, kind="facility_group")
+        pid = links.patient_of(self.db, 11)
+
+        def read(project, allowed=None, **params):
+            return homecare_api.read(self.db, "linked", {"project": str(project), **params},
+                                     registry=REGISTRY, mcs_patients=lambda: rooms, allowed=allowed)
+
+        self.assertEqual([row["phone"] for row in read(33)["patients"]], ["000", "000"])
+        self.assertEqual(read(11)["patient"], read(22)["patients"][0])
+        with patch.object(records, "get", side_effect=AssertionError("header read a full patient record")):
+            self.assertEqual(read(22, {22}, header="1"),
+                             {"kind": "patient_room", "patient": {"patient_id": pid, "name": "合成 花子"}})
+            self.assertIsNone(read(11, header="1", scope=f"person:{a}")["patient"])
+            self.assertEqual(read(33, header="1"), {"kind": "facility_group", "residents": 2})
+            self.assertEqual(read(33, header="1", scope=f"person:{a}"), {"kind": "facility_group", "residents": 1})
+            self.assertEqual(read(33, header="1", scope=f"person:{pid}")["residents"], 0)
+            rooms[0]["karte_id"] = 91
+            self.assertIsNone(read(11, header="1")["patient"])
+            self.assertEqual(read(22, header="1")["patient"]["patient_id"], pid)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            read(33, {11}, header="1")
+        with self.assertRaisesRegex(ValueError, "bad_arguments"):
+            read(22, header="1", preview="1")
+
     def test_later_medical_room_preserves_local_edits_and_disconnection(self):
         self.sync(room(1, "patient"))
         staff = self.staff()

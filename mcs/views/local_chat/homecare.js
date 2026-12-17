@@ -1498,7 +1498,7 @@ function showMissingScreen(place) {
 hcScreens.register("today", {label: "今日", order: 10, show: options => showToday(options), available: () => true, listKind: "none"});
 
 async function openLinkedPatient(projectId) {
-  if (hc.mode === "patients" && hc.patientView === "mcs" && scopeAllowsProject(projectId)) {
+  if (!pendingSnapshotGeneration && hc.mode === "patients" && hc.patientView === "mcs" && scopeAllowsProject(projectId)) {
     const row = state.patients.find(patient => channelIds(patient).includes(projectId));
     if (row) return selectPatient(row);
   }
@@ -2457,13 +2457,16 @@ async function showLinkedPharmacyPatient(projectId) {
   const current = () => request === hc.linkRequest && state.project === projectId;
   if (current()) $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
   try {
-    const data = await api("hc/linked", {project: projectId});
-    const patients = data.patients || (data.patient ? [data.patient] : []);
-    if (!current() || !patients.length) return;
+    const data = await api("hc/linked", scopeParams({project: projectId, header: 1}));
+    if (!current()) return;
+    const patients = (data.patients || (data.patient ? [data.patient] : [])).filter(person => scopeAllowsPatient(person.patient_id));
     if (data.kind === "facility_group") {
       // One chip for the whole group, however many residents share the room.
-      const chip = el("span", groupLabel(patients.length), "chip chip-info hc-linked");
-      chip.title = "この MCS の部屋は施設グループで、台帳の入居者と共有しています";
+      const count = data.residents ?? patients.length;
+      if (!Number.isSafeInteger(count) || count < 1) return;
+      const label = hc.scope === "all" ? groupLabel(count) : `施設グループ（表示範囲内の入居者${count}名）`;
+      const chip = el("span", label, "chip chip-info hc-linked");
+      chip.title = "施設グループで共有するMCSの部屋です。ほかの入居者の投稿が含まれることがあります。";
       $("patient-chips").append(chip);
       return;
     }

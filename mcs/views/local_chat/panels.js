@@ -178,23 +178,36 @@ function openPostButton(message, hit = null) {
 // いまの状況: open signals and reply checks beside the timeline, only while the wide right column shows.
 const sideViews = [["signals", "未解消のシグナル"], ["replies", "連絡・返答の確認"]], sideLimit = 5;
 const wideRail = globalThis.matchMedia?.("(min-width: 1200px)");
-function loadSideStatus() {
+function loadSideStatus(previews = null) {
   const request = ++state.sideRequest, project = state.project, rail = $("side-status");
   if (!project || (wideRail && !wideRail.matches)) {state.sideProject = null; rail.replaceChildren(); return Promise.resolve();}
   state.sideProject = project;
-  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project));
+  const cards = sideViews.map(([key, title]) => sideCard(key, title, request, project, previews));
   rail.replaceChildren(el("h2", "いまの状況"), ...cards.map(([box]) => box));
   return Promise.all(cards.map(([, loaded]) => loaded));
 }
-function sideCard(key, title, request, project) {
+function sideCard(key, title, request, project, previews) {
   const all = el("button", "すべて見る", "text-button"), body = el("div", null, "side-body");
   all.setAttribute("aria-label", `${title}をすべて見る`);
   all.onclick = () => showView(key);
   body.append(el("p", "読込中…", "side-note"));
   const current = () => request === state.sideRequest && project === state.project;
-  const loaded = api("panel", {project, section: key}).then(data => {
+  async function readCard() {
+    if (previews) {
+      const cards = await previews;
+      if (!current()) return;
+      if (cards !== undefined) return cards?.[key];
+    }
+    // A rail opened after a resize, or without a usable context, still has its own reader.
+    const data = await api("panel", {project, section: key});
     if (!current()) return;
-    const view = data.panel, items = view.items || [];
+    checkPatientRead(project, data);
+    return data.panel;
+  }
+  const loaded = readCard().then(view => {
+    if (!current()) return;
+    if (!view) throw new Error("panel_unavailable");
+    const items = view.items || [];
     // Each item keeps its kind (the signal type or reply group) as a small heading.
     let group;
     body.replaceChildren();
@@ -205,7 +218,7 @@ function sideCard(key, title, request, project) {
     if (!items.length) body.append(el("p", view.empty || "表示できる記録はありません。", "side-note"));
     if (items.length > sideLimit || view.more || view.pages > 1) body.append(el("p", "続きは「すべて見る」で表示します。", "side-note"));
     if (view.notes?.length) body.append(panelNotes(view.notes));
-  }, () => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」で読み直してください。", "state-note"));});
+  }).catch(() => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」で読み直してください。", "state-note"));});
   return [card(title, [body], {actions: [all]}), loaded];
 }
 wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.project && state.sideProject !== state.project) loadSideStatus();});
@@ -244,6 +257,7 @@ async function loadPanel(follow = false) {
     const data = registered ? await api("registered", {project})
       : await api("panel", {project, section, page: state.panelPage || null});
     if (!current()) return;
+    if (!registered) checkPatientRead(project, data);
     show(registered ? renderRegistered(data) : renderPanel(data.panel, page => {
       state.panelPage = page;
       return loadPanel(true);
