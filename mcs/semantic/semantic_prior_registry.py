@@ -11,6 +11,9 @@ _STATE_BUCKETS = {
     "held": "held", "failed": "failed", "paused": "paused",
     "scope": "excluded", "permission": "excluded", "deleted": "excluded",
     "empty_body": "excluded", "body_unavailable": "excluded",
+    # usable results of an older processing generation: the reprocess pass
+    # replays them (semantic_reprocess._REPAIR_REPLAY_STATES), so still to run
+    "legacy_passed": "runnable", "legacy_skipped": "runnable",
 }
 
 

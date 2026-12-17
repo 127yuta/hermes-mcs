@@ -66,7 +66,7 @@ KIND_SHADOW_V2 = "semantic_shadow_v2"
 # are gated by the chunk cache, the others by semantic_store.current_artifact.
 LOCAL_MODEL_GATED_KINDS = frozenset({
     KIND_FACTS, KIND_FACTS_V2, KIND_FACT_PROJ, "semantic_facts_v4", KIND_SUMMARY, KIND_CANDIDATE,
-    "semantic_extraction_chunk", "semantic_extraction_chunk_v2"})
+    "semantic_extraction_chunk", "semantic_extraction_chunk_v2", "semantic_summary_chunk"})
 # Jev results, reservation receipts (a spent repair is never refunded),
 # completion receipts and bookkeeping: not decided by the local model.
 LOCAL_MODEL_UNGATED_KINDS = frozenset({

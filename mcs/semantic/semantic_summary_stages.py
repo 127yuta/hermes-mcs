@@ -5,6 +5,7 @@ import mcs_util
 import semantic_audit
 import semantic_render
 import semantic_store
+import semantic_summary_chunks
 import semantic_transport
 import provider_registry
 import itertools
@@ -217,11 +218,14 @@ def _summarize_observed(*args, **kwargs):
     with semantic_transport.trace_inference() as observed:
         value = summarize(*args, **kwargs)
     result = value[0] if isinstance(value, tuple) else value
-    producer = {"providers": [observed[-1]] if observed and isinstance(result, dict)
-                and not result.get("_input_oversize") and not result.get("_output_overlong") else [],
-                "complete": bool(observed and isinstance(result, dict) and not result.get("_input_oversize")
-                                 and not result.get("_output_overlong"))}
-    if producer["complete"] and producer["providers"][0] in provider_registry.CLOUD_PROVIDERS:
+    # A summary written in parts names every producer of its parts (stored
+    # parts included); a single receipt is kept only for a one-call answer.
+    produced = bool(observed and isinstance(result, dict) and not result.get("_input_oversize")
+                    and not result.get("_output_overlong"))
+    producer = {"providers": list(dict.fromkeys(observed)) if produced else [],
+                "complete": produced}
+    if (producer["complete"] and len(observed) == 1
+            and producer["providers"][0] in provider_registry.CLOUD_PROVIDERS):
         receipt = semantic_transport.inference_receipt()
         if receipt is not None:
             producer["source_receipt"] = {"model": semantic_transport.llm_model(),
@@ -746,7 +750,8 @@ def _store_empty_repair(ledger, pid, mid, fp, policy, revision, mode, facts,
                   'target_revision': revision, 'repair_artifact_id': repair_id, 'prior': prior,
                   'claim_input_binding': _claim_input_binding(pid, mid, fp, policy, revision, content, facts),
                   'provider_provenance': _summary_provenance(producer, fp, policy, revision, content),
-                  'partial_answers': partial_answers or {}, 'audit_state': audit_state})
+                  'partial_answers': partial_answers or {}, 'audit_state': audit_state,
+                  **semantic_summary_chunks.generation_meta()})
 
 
 def _reused_pass_current(db, pid, mid, fp, policy, revision, mode, result, facts):
@@ -882,7 +887,10 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
                     # must survive storage so a later re-audit of the stub
                     # keeps its blocking finding
                     "input_oversize": bool(r["summary"].get("_input_oversize")),
-                    "output_overlong": bool(r["summary"].get("_output_overlong")), **skip_meta}
+                    "output_overlong": bool(r["summary"].get("_output_overlong")), **skip_meta,
+                    # every summary written now is of this generation: older
+                    # ones are regenerated, never re-audited or reused
+                    **semantic_summary_chunks.generation_meta()}
     audit_content = {"status": final_status, "findings": r["findings"], "target_message_id": mid}
     audit_meta = {VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
                   "registry": jev.REGISTRY_VERSION,
@@ -907,6 +915,14 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
     # cannot verify is written again, never kept as a duplicate.
     prev_sum = current_artifact(ledger.db, KIND_SUMMARY, mid, fp, policy, include_model=True)
     prev_aud = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
+    if (final_status == "PENDING" and not r["repaired"] and prev_sum is not None
+            and not semantic_summary_chunks.row_current(prev_sum["meta"]) and prev_aud is not None
+            and prev_aud["content"].get("status") in ("PASS", "NEEDS_REVIEW", "SKIPPED")):
+        # A summary of an earlier meaning generation with a finished audit
+        # stays the shown result until its replacement finishes too: an
+        # unfinished one is not recorded over it (its parts are stored, so
+        # the next pass rebuilds it without another model call).
+        return
     if (prev_sum is not None and prev_sum["content"] == summary
             and isinstance(provenance, dict) and not provenance.get("providers")):
         stored_proof = prev_sum["meta"].get("provider_provenance")

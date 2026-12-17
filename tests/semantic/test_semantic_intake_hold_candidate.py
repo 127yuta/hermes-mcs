@@ -530,6 +530,7 @@ def test_long_output_then_hold_at_real_partial_guard_keeps_reservation(tmp_path,
     import semantic_policy
     import semantic_runtime as runtime
     import semantic_store
+    import semantic_summary_chunks
     import semantic_transport
     import time
     from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -560,8 +561,10 @@ def test_long_output_then_hold_at_real_partial_guard_keeps_reservation(tmp_path,
         scfg, _ = semantic_policy.semantic_config(cfg)
         meta = {VERSION_KEY: CURRENT_VERSION, 'policy_fingerprint': semantic_policy.policy_fingerprint(scfg),
                 'fingerprint': semantic_store.thread_bundle(db.db, 1, 1)['source_fingerprint']}
+        # a summary of the generation this code writes (an older one is regenerated)
         db.artifact_add(semantic_drain.KIND_SUMMARY, json.dumps({'claims': []}), project_id=1, message_id=1,
-                        meta={**meta, 'publication_mode': 'shadow'})
+                        meta={**meta, 'publication_mode': 'shadow',
+                              **semantic_summary_chunks.generation_meta()})
         db.artifact_add(semantic_drain.KIND_AUDIT, json.dumps({'status': 'PASS', 'findings': []}),
                         project_id=1, message_id=1, meta={**meta, 'audit_status': 'PASS'})
         original_obtain = semantic_job_processor._obtain_summary
