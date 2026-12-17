@@ -227,6 +227,7 @@ PRODUCER_CODES = [
     ("probe 7: self_profile_unavailable", "auxiliary"), ("probe 7: station_staffs_unavailable", "auxiliary"),
     ("mark 7: reaction_request_failed", "auxiliary"), ("project 7: capacity_limit", "incomplete"),
     ("project 7: scope_changed", "incomplete"), ("mark 7: disk_full", "storage"),
+    ("account_mismatch", "login"),
     ({"message_id": 7, "kind": "deadline_exceeded"}, "deadline"),
     # run_check producer prefixes without an id (CodeRabbit round 2)
     ("self_profile: OSError", "auxiliary"), ("cmd_int: OSError", "command"),
@@ -327,4 +328,68 @@ def test_diagnostics_saved_before_reevaluate_still_validate(db):
         assert diagnostics.validated(bad, fine=True) is None
     bad = copy.deepcopy(block)
     bad["errors"]["categories"]["network"] = "many"
+    assert diagnostics.validated(bad, fine=True) is None
+
+
+def test_incomplete_bucket_codes_split_into_settling_and_attention():
+    bucket = {code for code, category in diagnostics._CODES.items()
+              if diagnostics.CATEGORIES[category][1] == "incomplete"}
+    attention = set(diagnostics.ATTENTION_CODES) - {"coverage_stalled"}
+    assert not attention & diagnostics._SETTLING_CODES
+    assert bucket == attention | diagnostics._SETTLING_CODES
+
+
+def test_permanent_attachment_failures_never_need_attention():
+    """The ledger records these attachments as failed and never fetches them again, so
+    only the run that hit one reports it; a first install must not stop on it."""
+    from ledger_capture import _ATTACH_PERMANENT
+    assert _ATTACH_PERMANENT <= diagnostics._SETTLING_CODES
+    assert not _ATTACH_PERMANENT & set(diagnostics.ATTENTION_CODES)
+
+
+@pytest.mark.parametrize("error,code", [
+    ("import 7: window_stalled", "window_stalled"), ("mark 7: mark_result_unknown", "mark_result_unknown"),
+    ("backfill 7: coverage_stalled_failed", "coverage_stalled"),
+    ("project 7: unread_cap_stuck", "unread_cap_stuck"), ("thread_read: reply_failed", "reply_failed"),
+    ("project 7: unread_capped", None), ("probe 7: history_incomplete", None),
+    ("attach 9: download_failed", None), ("network_error", None), (None, None), ({"kind": 7}, None),
+    # a permanent attachment failure is reported only by the run that hit it: the attachment
+    # is recorded as failed and never fetched again, so it is no fault for anyone to fix
+    ("attach 9: url_not_allowed", None), ("attach 9: download_too_large", None),
+    ("attach 9: download_empty", None),
+    # reconcile skips a stalled window and keeps rotating: it settles by itself
+    ("reconcile 7: window_stalled", None),
+])
+def test_attention_code_per_producer_error(error, code):
+    assert diagnostics.attention(error) == code
+
+
+def test_attention_counts_round_trip_in_both_shapes(db):
+    block = observe(db, [error for error, _ in PRODUCER_CODES])
+    attention = block["errors"]["attention"]
+    assert set(attention) == set(diagnostics.ATTENTION_CODES)
+    assert attention["window_stalled"] == attention["reply_failed"] == 1
+    assert sum(attention.values()) <= block["errors"]["reasons"]["incomplete"]
+    assert diagnostics.validated(block, fine=True) == block
+    assert diagnostics.validated(block)["errors"]["attention"] == attention
+
+
+def test_health_written_before_attention_still_validates(db):
+    block = observe(db, ["import 7: window_stalled"])
+    old = copy.deepcopy(block)
+    del old["errors"]["attention"]
+    assert diagnostics.validated(old, fine=True) == old
+
+
+@pytest.mark.parametrize("change", ["missing_code", "negative", "not_mapping", "more_than_bucket"])
+def test_malformed_attention_is_rejected(db, change):
+    bad = copy.deepcopy(observe(db, ["import 7: window_stalled"]))
+    if change == "missing_code":
+        del bad["errors"]["attention"]["window_stalled"]
+    elif change == "negative":
+        bad["errors"]["attention"]["window_stalled"] = -1
+    elif change == "not_mapping":
+        bad["errors"]["attention"] = ["window_stalled"]
+    else:
+        bad["errors"]["attention"]["reply_failed"] = 1
     assert diagnostics.validated(bad, fine=True) is None

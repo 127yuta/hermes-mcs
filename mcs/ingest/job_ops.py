@@ -52,6 +52,9 @@ RECONCILE_JOB_LIMIT = 2        # patients per drain call
 # forever over an unresolvable blocker (e.g. a 'snippet' parent whose
 # full body has no API surface)
 HISTORY_STALL_LIMIT = 8
+# an initial walk whose passes kept disagreeing (new posts shift the page
+# digests) waits this long before restarting the two-pass proof
+HISTORY_WINDOW_STALL_RETRY_S = 6 * 3600
 
 # body_state values that mean "nothing more to fetch": 'full' = complete
 # body (including empty body on file-only posts); 'deleted' = tombstoned
@@ -414,11 +417,20 @@ def _settle_history_job(ledger, job, pl, *, pid, since, sp, pages, initial,
         ledger.job_fail(job["job_id"], reason_code="schema_error")
         result["errors"].append(f"import {pid}: initial_history_observations_invalid")
     elif initial and action in ("rescan", "mismatch"):
-        ledger.job_defer(job["job_id"], 0 if action == "rescan" and not pl["walk"]["mismatches"] else 300,
-                         payload=pl, reason_code="window_stalled" if pl["walk"]["mismatches"] else None)
-        if pl["walk"]["mismatches"] >= HISTORY_STALL_LIMIT:
-            ledger.job_fail(job["job_id"], reason_code="window_stalled")
-            result["errors"].append(f"import {pid}: window_stalled")
+        mismatches = pl["walk"]["mismatches"]
+        if mismatches >= HISTORY_STALL_LIMIT:
+            # an active room keeps shifting page digests, so two matching
+            # passes may not fit back to back: report the stall and retry
+            # the whole two-pass proof later instead of failing for good
+            pl["walk"]["mismatches"] = 0
+            delay = HISTORY_WINDOW_STALL_RETRY_S
+            # retried without anyone acting: a settling code, unlike the
+            # failed window_stalled of a blocked walk
+            result["errors"].append(f"import {pid}: history_incomplete")
+        else:
+            delay = 0 if action == "rescan" and not mismatches else 300
+        ledger.job_defer(job["job_id"], delay, payload=pl,
+                         reason_code="window_stalled" if mismatches else None)
     elif initial and action == "accepted":
         floored = _settle_initial_history(ledger, job, pl, cohort_id)
     elif not initial and not target and batch.reached and not batch.error and merged.checkpoint_safe \

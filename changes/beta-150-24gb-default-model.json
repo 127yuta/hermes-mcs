@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "24GBのMacの新規導入で選ぶローカルAIモデルをQwen3.5-9Bに変更",
+  "summary": "モデル未導入の24GB以上32GB未満のMacで、install.sh の自動選択（MCS_LOCAL_MODEL 未指定または auto）がQwen4-35B-A3B UD-IQ3_XXS（約28.7GB）ではなくQwen3.5-9B Q4_K_M（約5.7GB）を選ぶようになりました。Qwen4の自動選択は32GB以上からで、32GB以上・16GB以下・大型Max/Ultra枠の選択は変わりません。",
+  "upgrade": "導入済みのMacは追加操作不要で、モデルは変わりません。install.sh は起動中の ai.mcs.llamaserver.plist が指すモデル、または models/ にそろっている対応モデルを優先して維持するため、24GBのMacですでにQwen4 UD-IQ3_XXSを使っている場合もそのまま使い続けます。24GBのMacで新たにQwen4を使う場合、またはUD-IQ3_XXSの初回取得が途中で止まって plist がまだ無い状態から再開する場合は、MCS_LOCAL_MODEL=qwen4-35b-a3b-iq3xxs を指定して ./install.sh を実行してください。指定しないとQwen3.5-9Bを取得し、取得途中の .part ファイルは models/ に残ります。更新計画の再導入容量の見積もりも同じ基準に合わせました。",
+  "details": [
+    "install.sh の select_model_profile で、24GB以上32GB未満の分岐を削除し、qwen3.5-9b を既定にしました。MCS_LOCAL_MODEL=qwen4-35b-a3b-iq3xxs の明示指定は従来どおり使えます。",
+    "更新計画（update_preflight）が再導入に必要な空き容量を見積もるときのモデル予測を install.sh と同じ梯子に合わせ、24GBのMacではQwen3.5-9Bの取得量で見積もります。"
+  ],
+  "refs": [
+    "install.sh",
+    "mcs/ops/update/update_preflight.py",
+    "docs/guides/INSTALLATION.md"
+  ]
+}

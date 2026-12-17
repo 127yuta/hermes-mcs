@@ -2055,6 +2055,41 @@ def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_pat
         db.close()
 
 
+def test_daily_close_leaves_initial_import_history_out_of_the_input_and_carryover(tmp_path):
+    import closing_view
+    import initial_import_state
+    from datetime import datetime, timedelta
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        today = datetime.now(closing_view.JST).date()
+        close_date, next_date = (today - timedelta(days=1)).isoformat(), today.isoformat()
+        day_start = int(datetime.combine(today - timedelta(days=1), datetime.min.time(), closing_view.JST).timestamp())
+        boundary = day_start + 1800
+        initial_import_state.start_tx(db, 1, boundary, day_start + 1800, boundary_source="server")
+        # 100/101 were posted long before the first collection; 102 after it; all are first seen that day.
+        for mid, posted in ((100, day_start - 400 * 86400), (101, day_start - 86400), (102, day_start + 3600)):
+            db.db.execute(
+                """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,first_seen,
+                                      body_text,content_hash,body_state)
+                   VALUES(?,1,'合成 職員','合成',?,?,'合成 本文',?,'full')""",
+                (mid, posted, day_start + 3600, f"{mid:064x}"))
+        initial_import_state.classify_tx(db, 1, [100, 101], day_start + 3700)
+        db.db.commit()
+        current = closing_view.closing_input(db.db, close_date, None, now=day_start + 8000)
+        assert current["message_ids"] == [102] and current["unconfirmed"] == [102]
+        # A closing recorded before history was excluded still names the history posts; they are not carried.
+        db.db.execute(
+            "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,"
+            "unconfirmed_json,uncounted_json,at) VALUES(?,1,'homecare:1',?,?,'{}','[100,101,102]','[]',?)",
+            (close_date, str(uuid.uuid4()), "0" * 64, day_start + 9000))
+        db.db.commit()
+        nxt = closing_view.closing_input(db.db, next_date, None, now=day_start + 86400 + 100)
+        assert nxt["message_ids"] == [102]
+    finally:
+        db.close()
+
+
 def test_daily_close_refuses_future_and_old_dates_and_skips_archived_rooms(tmp_path):
     import closing_view
     from datetime import datetime, timedelta

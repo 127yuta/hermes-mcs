@@ -54,6 +54,28 @@ def test_project_inventory_fails_when_page_cap_is_incomplete():
     assert error.value.kind == "pages_exceeded"
 
 
+def test_project_inventory_shares_the_unread_walk_page_budget():
+    """Discovery pages the same GET /projects as the unread check; a
+    facility the unread check enumerates (more than 1000 projects) must
+    not make discovery fail with pages_exceeded on every tick."""
+    import inspect
+    calls = []
+
+    class Adapter(mcs_adapter.MCSAdapter):
+        def _get(self, path, params=None, extend_session=True):
+            calls.append((path, dict(params)))
+            return {"projects": [],
+                    "paginate": {"has_next": params["page"] < 30}}
+
+    assert Adapter().list_projects() == []
+    assert [c[1]["page"] for c in calls] == list(range(1, 31))
+    unread = inspect.signature(mcs_adapter.MCSAdapter.list_unread).parameters
+    assert {c[0] for c in calls} == {"/projects"}
+    assert {c[1]["per_page"] for c in calls} == {unread["per_page"].default}
+    projects = inspect.signature(mcs_adapter.MCSAdapter.list_projects).parameters
+    assert projects["max_pages"].default == unread["max_pages"].default
+
+
 def test_unread_reply_snippet_remains_missing():
     parent = _message(mid=10)
     parent.replies = [_message(mid=20, state="snippet", parent_id=10,

@@ -23,10 +23,13 @@ def test_restore_holds_startup_before_sdk_and_keeps_delivery_held(tmp_path, monk
     monkeypatch.setattr(cli.config, "load", lambda root: {"runtime_mode": "standalone"})
     monkeypatch.setattr(cli.config, "interactive", lambda cfg: "slack")
     checks = []
-    monkeypatch.setattr(cli, "check", lambda root: checks.append(root) or 1)
+    monkeypatch.setattr(
+        cli, "check",
+        lambda root, *, require_credentials=True: checks.append((root, require_credentials)) or 1)
     monkeypatch.setattr(cli, "_serve", lambda *a, **k: pytest.fail("startup reached the SDK"))
     assert cli.run(str(tmp_path)) == 1
-    assert len(checks) == int(adopted)
+    # run() waits for credentials instead of refusing to start without them.
+    assert checks == ([(str(tmp_path), False)] if adopted else [])
     monkeypatch.setattr(cli, "credential_reader", lambda root: nullcontext())
     monkeypatch.setattr(cli.config, "load", lambda root: pytest.fail("delivery hold must precede config/SDK"))
     assert cli.main(["send", "--root", str(tmp_path), "--to", "slack:C_SYNTHETIC"]) == cli.EX_TEMPFAIL

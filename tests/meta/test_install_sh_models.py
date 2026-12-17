@@ -103,7 +103,8 @@ def test_expected_model_among_multiple_listed_models_is_accepted(tmp_path):
 
 @pytest.mark.parametrize(("mem_gib", "chip", "filename", "model_name"), [
     (16, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
-    (24, "Apple M4", "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-IQ3_XXS"),
+    (24, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
+    (31, "Apple M4", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.5-9B"),
     (32, "Apple M4", "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-IQ4_XS"),
     (36, "Apple M4 Max", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q4_K_XL"),
     (48, "Apple M4 Pro", "Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf", "Qwen4-35B-A3B-UD-Q6_K"),
@@ -135,6 +136,20 @@ def test_explicit_model_choice_overrides_hardware_detection(tmp_path):
     assert cfg["local_llm"]["model"] == "Qwen3.6-35B-A3B"
 
 
+def test_24gb_mac_can_still_choose_qwen4_iq3xxs_explicitly(tmp_path):
+    home, hermes_home, stub_root, env = _world(tmp_path)
+    env = {**env, "STUB_MEMSIZE": str(24 * 1024**3), "STUB_CPU_BRAND": "Apple M4",
+           "MCS_LOCAL_MODEL": "qwen4-35b-a3b-iq3xxs"}
+    r = _run(env, hermes_home)
+    assert r.returncode == 0, r.stderr
+    for part in ("00001", "00002"):
+        name = f"Qwen4-35B-A3B-UD-IQ3_XXS-{part}-of-00002.gguf"
+        assert (hermes_home / "models" / name).read_text() == "stub-model-bytes\n"
+    assert not (hermes_home / "models" / "Qwen3.5-9B-Q4_K_M.gguf").exists()
+    cfg = json.loads((home / ".mcs" / "config.json").read_text())
+    assert cfg["local_llm"]["model"] == "Qwen4-35B-A3B-UD-IQ3_XXS"
+
+
 def test_qwen4_plist_uses_engram_mtp_and_nonthinking_settings(tmp_path):
     home, hermes_home, stub_root, env = _world(tmp_path)
     env = {**env, "STUB_MEMSIZE": str(32 * 1024**3), "STUB_CPU_BRAND": "Apple M4"}
@@ -152,7 +167,9 @@ def test_qwen4_plist_uses_engram_mtp_and_nonthinking_settings(tmp_path):
         "<string>--presence-penalty</string><string>1.5</string>",
     ):
         assert fragment in plist
+    assert "ngram-simple" not in plist
     assert "__MODEL_EXTRA_ARGS__" not in plist
+    assert "__SPEC_TYPE_ARGS__" not in plist
 
 
 def test_qwen4_requires_llama_cpp_1_1_1_before_model_download(tmp_path):
@@ -175,6 +192,14 @@ def test_qwen3_plist_keeps_ngram_simple_without_qwen4_arguments(tmp_path):
     assert "draft-mtp" not in plist
     assert "per_layer_token_embd" not in plist
     assert "__MODEL_EXTRA_ARGS__" not in plist
+    assert "__SPEC_TYPE_ARGS__" not in plist
+    # An existing non-Qwen4 plist must render byte-identically, so ngram-simple
+    # stays right after -np: a moved line would mark every serving install as
+    # changed and leave a reload pending on each update.
+    lines = plist.splitlines()
+    assert lines[lines.index("    <string>-np</string><string>3</string>") + 1] \
+        == "    <string>--spec-type</string><string>ngram-simple</string>"
+    assert plist.count("--spec-type") == 1
 
 
 def test_explicit_qwen4_quant_choice_is_accepted(tmp_path):
@@ -631,6 +656,7 @@ def test_reload_pending_never_truncates_existing_or_linked_files(installed_world
     assert r.returncode == 0, r.stderr
     assert pending.read_bytes() == b"keep-existing-sentinel"
     assert "まだ反映されていません" in r.stderr
+    assert "毎日の定期再起動が、処理の無いときに" in r.stderr
 
     # A symlink or multi-link file is never truncated or overwritten; warning is emitted.
     pending.unlink()
@@ -644,6 +670,8 @@ def test_reload_pending_never_truncates_existing_or_linked_files(installed_world
     assert outside.read_bytes() == b"outside-sentinel"
     assert pending.is_symlink()
     assert "再起動待ちの記録を保存できません" in r_sym.stderr
+    # without a trusted marker the daily restart keeps the old definition
+    assert "毎日の定期再起動が" not in r_sym.stderr
 
     pending.unlink()
     hard_src = tmp_path / "hard-target"
@@ -655,6 +683,71 @@ def test_reload_pending_never_truncates_existing_or_linked_files(installed_world
     assert r_hard.returncode == 0, r_hard.stderr
     assert hard_src.read_bytes() == b"hardlink-sentinel"
     assert "再起動待ちの記録を保存できません" in r_hard.stderr
+
+
+def test_deferred_model_change_is_left_to_the_installer(installed_world):
+    """The daily idle restart never loads a plist that serves another model, so
+    the deferral does not promise it and asks for an installer rerun instead."""
+    home, hermes_home, _stub_root, env = installed_world
+    plist = home / "Library/LaunchAgents/ai.mcs.llamaserver.plist"
+    plist.write_text(plist.read_text().replace("49152", "4096"))
+    r = _run({**env, "STUB_LLM_SERVING": "1",
+              "STUB_LLM_SERVE_RESPONSE": '{"data":[{"id":"synthetic-previous-model"}]}'},
+             hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert "起動設定を更新しましたが、稼働中の処理は保持しました" in r.stderr
+    assert "AI モデルが変わるため、毎日の定期再起動では反映しません" in r.stderr
+    assert "毎日の定期再起動が、処理の無いときに" not in r.stderr
+    assert (home / ".mcs/data/.llama-reload-pending").exists()
+
+
+def test_deferred_reload_command_waits_for_the_unload_before_bootstrap(installed_world, tmp_path):
+    """The printed manual reload must not bootstrap while launchd is still
+    unloading the old job: that bootstrap is rejected (5: Input/output error)
+    and leaves the AI server unloaded until the next daily restart."""
+    home, hermes_home, _stub_root, env = installed_world
+    plist = home / "Library/LaunchAgents/ai.mcs.llamaserver.plist"
+    pending = home / ".mcs/data/.llama-reload-pending"
+    plist.write_text(plist.read_text().replace("49152", "4096"))
+    r = _run({**env, "STUB_LLM_SERVING": "1"}, hermes_home)
+    assert r.returncode == 0, r.stderr
+    assert pending.exists()
+    commands = [line.split("注意:", 1)[1].strip() for line in r.stderr.splitlines()
+                if "launchctl bootout gui/" in line]
+    assert len(commands) == 1, r.stderr
+
+    # launchd keeps the job listed for a few polls after bootout returns.
+    stub_bin = tmp_path / "manual-bin"
+    stub_bin.mkdir()
+    state = tmp_path / "manual-state"
+    state.mkdir()
+    log = tmp_path / "manual.log"
+    (stub_bin / "launchctl").write_text(f"""#!/bin/sh
+echo "launchctl $1" >> '{log}'
+case "$1" in
+  bootout) echo 2 > '{state}/unloading'; exit 0 ;;
+  print)
+    left="$(cat '{state}/unloading' 2>/dev/null || echo 0)"
+    [ "$left" -gt 0 ] || exit 113
+    echo $((left - 1)) > '{state}/unloading'; exit 0 ;;
+  bootstrap)
+    left="$(cat '{state}/unloading' 2>/dev/null || echo 0)"
+    if [ "$left" -gt 0 ]; then echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; fi
+    exit 0 ;;
+esac
+exit 0
+""")
+    (stub_bin / "sleep").write_text("#!/bin/sh\nexit 0\n")
+    for name in ("launchctl", "sleep"):
+        (stub_bin / name).chmod(0o755)
+    manual = subprocess.run(["/bin/sh", "-c", commands[0]], capture_output=True, text=True,
+                            env={"PATH": f"{stub_bin}:/usr/bin:/bin", "HOME": str(home)},
+                            timeout=30)
+    assert manual.returncode == 0, manual.stderr
+    calls = log.read_text().split()[1::2]
+    assert calls[0] == "bootout" and calls[-1] == "bootstrap"
+    assert calls.count("print") == 3
+    assert not pending.exists()
 
 
 def test_model_resume_uses_only_final_http_content_length_and_never_overestimates_space(tmp_path):
