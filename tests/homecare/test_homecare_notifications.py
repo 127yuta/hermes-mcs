@@ -352,6 +352,64 @@ def test_mcs_sync_pagination_and_late_urgent_promotion(db):
     assert "後追い検出" in s2_urgents[0]["title"]
 
 
+def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):
+    s1, s2, s3, p1 = _setup_tenant(db)
+    homecare_links.link(db, p1, 101, actor=s1)
+    # Put s3 on duty across the full 24h day (two half-open windows) so @当番 resolves deterministically at any minute.
+    homecare_duties.create(db, s3, 0, 720, actor=s1)
+    homecare_duties.create(db, s3, 720, 0, actor=s1)
+
+    # Create message from MCS project_id=101 only -> auto-fills patient_id=p1 and parses @合成職員B & @当番 (s3)
+    msg = homecare_messages.create(
+        db,
+        {"channel": "patient", "project_id": 101, "mcs_message_id": 777,
+         "title": "処方相談", "body": "@合成職員B @当番 対応方針を相談したいです",
+         "needs_resolution": True},
+        actor=s1,
+    )
+    assert msg["patient_id"] == p1
+    assert msg["project_id"] == 101
+    assert sorted(m["staff_id"] for m in msg["mentions"]) == sorted([s2, s3])
+    assert msg["needs_resolution"] is True
+    assert msg["resolved"] is False
+
+    # Both s2 and s3 received 'mention' notifications
+    assert homecare_notifications.listing(db, actor=s2)["items"][0]["category"] == "mention"
+    assert homecare_notifications.listing(db, actor=s3)["items"][0]["category"] == "mention"
+
+    # Scoped read (--project 999) hides project 101 messages and notifications
+    assert homecare_messages.listing(db, actor=s2, allowed_projects=frozenset({999}))["items"] == []
+    assert homecare_notifications.listing(db, actor=s2, allowed_projects=frozenset({999}))["items"] == []
+
+    # Quick stamp reaction toggle (press once -> add, press again -> remove)
+    r1 = homecare_messages.react(db, msg["message_id"], "understood", actor=s2)
+    assert r1["added"] is True
+    assert r1["reactions"][0]["count"] == 1 and r1["reactions"][0]["mine"] is True
+    r2 = homecare_messages.react(db, msg["message_id"], "understood", actor=s3)
+    assert r2["reactions"][0]["count"] == 2
+    r3 = homecare_messages.react(db, msg["message_id"], "understood", actor=s2)
+    assert r3["added"] is False and r3["reactions"][0]["count"] == 1
+
+    # Author edits message body -> sets edited_at and bumps version
+    edited = homecare_messages.update(
+        db, msg["message_id"],
+        {"title": "処方相談（追記）", "body": "@合成職員B @当番 詳細を追記しました", "version": msg["version"]},
+        actor=s1,
+    )
+    assert edited["edited_at"] is not None
+    assert edited["title"] == "処方相談（追記）"
+    # Non-author cannot edit
+    with pytest.raises(ValueError, match="admin_required"):
+        homecare_messages.update(
+            db, msg["message_id"], {"body": "他人編集", "version": edited["version"]}, actor=s2)
+
+    # Unresolved filter finds it; resolving clears it from unresolved_only
+    assert len(homecare_messages.listing(db, actor=s2, unresolved_only=True)["items"]) == 1
+    res = homecare_messages.resolve(db, msg["message_id"], True, actor=s2, version=edited["version"])
+    assert res["resolved"] is True
+    assert homecare_messages.listing(db, actor=s2, unresolved_only=True)["items"] == []
+
+
 def test_direct_mentions_never_pick_the_first_of_multiple_staff(db):
     actor, other, _, _ = _setup_tenant(db)
     first, second = [staff(db, actor, name="合成 同名")["staff_id"] for _ in range(2)]
@@ -447,64 +505,6 @@ def test_reactions_keep_the_requested_state_with_exact_receipts_and_no_duplicate
         react()
     assert audit_count() == 4
     assert react(version=top["version"] + 1)["added"] is True
-
-
-def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):
-    s1, s2, s3, p1 = _setup_tenant(db)
-    homecare_links.link(db, p1, 101, actor=s1)
-    # Put s3 on duty across the full 24h day (two half-open windows) so @当番 resolves deterministically at any minute.
-    homecare_duties.create(db, s3, 0, 720, actor=s1)
-    homecare_duties.create(db, s3, 720, 0, actor=s1)
-
-    # Create message from MCS project_id=101 only -> auto-fills patient_id=p1 and parses @合成職員B & @当番 (s3)
-    msg = homecare_messages.create(
-        db,
-        {"channel": "patient", "project_id": 101, "mcs_message_id": 777,
-         "title": "処方相談", "body": "@合成職員B @当番 対応方針を相談したいです",
-         "needs_resolution": True},
-        actor=s1,
-    )
-    assert msg["patient_id"] == p1
-    assert msg["project_id"] == 101
-    assert sorted(m["staff_id"] for m in msg["mentions"]) == sorted([s2, s3])
-    assert msg["needs_resolution"] is True
-    assert msg["resolved"] is False
-
-    # Both s2 and s3 received 'mention' notifications
-    assert homecare_notifications.listing(db, actor=s2)["items"][0]["category"] == "mention"
-    assert homecare_notifications.listing(db, actor=s3)["items"][0]["category"] == "mention"
-
-    # Scoped read (--project 999) hides project 101 messages and notifications
-    assert homecare_messages.listing(db, actor=s2, allowed_projects=frozenset({999}))["items"] == []
-    assert homecare_notifications.listing(db, actor=s2, allowed_projects=frozenset({999}))["items"] == []
-
-    # Quick stamp reaction toggle (press once -> add, press again -> remove)
-    r1 = homecare_messages.react(db, msg["message_id"], "understood", actor=s2)
-    assert r1["added"] is True
-    assert r1["reactions"][0]["count"] == 1 and r1["reactions"][0]["mine"] is True
-    r2 = homecare_messages.react(db, msg["message_id"], "understood", actor=s3)
-    assert r2["reactions"][0]["count"] == 2
-    r3 = homecare_messages.react(db, msg["message_id"], "understood", actor=s2)
-    assert r3["added"] is False and r3["reactions"][0]["count"] == 1
-
-    # Author edits message body -> sets edited_at and bumps version
-    edited = homecare_messages.update(
-        db, msg["message_id"],
-        {"title": "処方相談（追記）", "body": "@合成職員B @当番 詳細を追記しました", "version": msg["version"]},
-        actor=s1,
-    )
-    assert edited["edited_at"] is not None
-    assert edited["title"] == "処方相談（追記）"
-    # Non-author cannot edit
-    with pytest.raises(ValueError, match="admin_required"):
-        homecare_messages.update(
-            db, msg["message_id"], {"body": "他人編集", "version": edited["version"]}, actor=s2)
-
-    # Unresolved filter finds it; resolving clears it from unresolved_only
-    assert len(homecare_messages.listing(db, actor=s2, unresolved_only=True)["items"]) == 1
-    res = homecare_messages.resolve(db, msg["message_id"], True, actor=s2, version=edited["version"])
-    assert res["resolved"] is True
-    assert homecare_messages.listing(db, actor=s2, unresolved_only=True)["items"] == []
 
 
 def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient_brief(db):
