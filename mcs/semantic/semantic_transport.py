@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial, wraps
@@ -34,6 +35,8 @@ def quality_repair():
     purpose = _inference_purpose.set("quality_repair")
     model = _job_model.set(_job_model.get())
     try:
+        # Summary partitioning needs the repair ceiling before the first request.
+        _select_member_provider()
         yield
     finally:
         _job_model.reset(model)
@@ -53,12 +56,16 @@ def inference_targets(generation=None):
 
 def set_inference_target(message_id, phase="facts"):
     _inference_target.set((message_id, phase))
+    _select_member_provider()
+
+
+def _select_member_provider():
     dispatch = _member_dispatch.get()
     if dispatch is not None:
         # The local/owned route is fixed at member selection — before any
         # persisted-chunk read — so expected_provider/contract reflect the
         # producer the member will actually use.
-        dispatch(message_id)
+        dispatch()
 
 
 @contextmanager
@@ -491,8 +498,12 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}", target_id=mid,
             identity=current_unit_identity(mid))
 
-    def member_dispatch(mid):
-        if not send_capable() and member_unbound(mid):
+    def stays_local(mid):
+        return switch_key(mid) in switched and not target_owned(mid)
+
+    def member_dispatch():
+        mid = target_id()
+        if stays_local(mid) or (not send_capable() and member_unbound(mid)):
             _job_model.set(None)
             return
         try:
@@ -549,7 +560,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     def chat(prompt, timeout=None, max_tokens=None):
         mid = target_id()
-        if switch_key(mid) in switched and not target_owned(mid):
+        if stays_local(mid):
             if not local_open(mid):
                 raise local_refused(mid)
             _job_model.set(None)
@@ -850,7 +861,7 @@ def summary_output_cap(local_llm_chars: int | None = None) -> int:
     provider = _job_model.get()
     if provider is not None:
         selection = getattr(provider, "selection", None)
-        cap = selection.get("max_tokens") if isinstance(selection, dict) else None
+        cap = selection.get("max_tokens") if isinstance(selection, Mapping) else None
         return cap if type(cap) is int and cap > 0 else LLM_LONG_MAX_TOKENS
     if local_llm_chars is None:
         return LLM_SUMMARY_MAX_TOKENS

@@ -97,7 +97,7 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
         quoted, capped, echo, cut, origin = context_plan.scan_answer(answer, units, items)
         echo_total += echo
         cut_total += cut
-        stops.append(capped)
+        stops.append(capped or cut > 0)
         origins[:] = origin
         return quoted
 
