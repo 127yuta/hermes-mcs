@@ -821,7 +821,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._send(404)
 
     def _recorded(self, route, query, result=None, outcome="ok"):
-        """Log the verified actor before a resident read (staff ID on a shared PC, Tailscale login elsewhere).
+        """Log the verified actor of a resident read (staff ID on a shared PC, Tailscale login elsewhere) after
+        it was computed and before it is answered, since a list is attributed to the patients its answer shows.
         Withhold any read that cannot be recorded. No names, query text or bodies are logged."""
         if not self.server.tailnet_host:
             return True
