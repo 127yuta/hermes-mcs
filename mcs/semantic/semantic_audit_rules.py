@@ -129,13 +129,20 @@ def _compact(text: str) -> str:
     return "".join(parts)
 
 
+_denom_unit = (
+    r"(?:[0-9]+(?:\.[0-9]+)?)?"
+    r"(?:(?:[kmn\u03bcu]?g|[md\u03bcuf]?l|m\^?2|mm\^?3|cm\^?3|hr?|min|sec|s|day|d|wk|mo|yr|bw|hpf|lpf)(?![a-z0-9\u03bc])"
+    r"|(?:秒|分|時間|時|日分|日(?!曜)|週間|週|か月|ヶ月|カ月|月(?!曜)|年|回分|回|錠|包|袋|本|枚|管|個|滴))"
+)
+
+
 def _bounded_literal_match(needle: str, haystack: str) -> bool:
     """Match *needle* in *haystack* at complete numeric and unit boundaries."""
     if not needle:
         return False
     first, last = needle[0], needle[-1]
     left = ""
-    if "0" <= first <= "9":
+    if "0" <= first <= "9" or first in "+-":
         left = r"(?<![0-9^_])(?<![0-9][.,/])"
     elif "a" <= first <= "z":
         left = r"(?<![a-z])"
@@ -143,9 +150,9 @@ def _bounded_literal_match(needle: str, haystack: str) -> bool:
     if "0" <= last <= "9":
         right = r"(?![0-9]|[.,/][0-9])"
     elif "a" <= last <= "z" or last == "\u03bc":
-        right = r"(?![a-z\u03bc])(?!/[0-9]*[a-z\u03bc一-龥々ヶ])"
+        right = rf"(?![a-z\u03bc])(?!/({_denom_unit}))"
     elif last == "%" or re.match(r"[一-龥々ヶ]", last):
-        right = r"(?!/[0-9]*[a-z\u03bc一-龥々ヶ])"
+        right = rf"(?!/({_denom_unit}))"
     return re.search(left + re.escape(needle) + right, haystack) is not None
 
 
