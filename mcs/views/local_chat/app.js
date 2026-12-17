@@ -435,6 +435,9 @@ function patientRoomUnavailable() {
     onclick: () => setScreen("patients", {view: "unified", directory: true})});
   $("timeline-status").append(el("div", null, null, back));
 }
+// The primary read can fail or be superseded before this page is needed. Capture rejection now
+// and only surface it to the operation that actually displays the page.
+const pendingPage = read => read.then(page => ({page}), error => ({error}));
 async function loadPatients(more = false, {project = null, selection = "single", linked = null} = {}) {
   const fromSheet = document.body.classList.contains("list-open");
   const list = $("patients"), next = $("more-patients"), notice = $("directory-count");
@@ -466,7 +469,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
   const top = list.scrollTop;
   const follow = () => Math.abs(list.scrollTop - top) < 2 && !readerMoved(next);
   // Start both reads on an explicit patient shortcut only. Never reuse the page on another selection.
-  const opening = linked && !state.project && readPatientRoom(linked).then(page => ({page}), error => ({error}));
+  const opening = linked && !state.project && pendingPage(readPatientRoom(linked));
   let rows, focused;
   try {
     const page = await api("patients", scopeParams(params));
@@ -1420,7 +1423,7 @@ function replySection({source, project, current, render, read = api, selected = 
   older.type = "button"; older.hidden = true;
   thread.append(older, feedback, list);
   if (source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
-  const readReplies = async (cursor = null) => {
+  const readReplies = async (cursor = null, opening = null) => {
     if (!current() || older.disabled) return;
     older.disabled = true;
     ready?.(false);
@@ -1430,8 +1433,15 @@ function replySection({source, project, current, render, read = api, selected = 
     try {
       // The review flow still verifies the thread separately before allowing a record.
       const empty = !cursor && !ready && !selectedId && !source.parent_id && source.stored_replies === 0;
-      const page = empty ? {items: []} : await read("thread", {project, message: source.message_id, cursor});
+      let page;
+      if (empty) page = {items: []};
+      else if (opening) {
+        const initial = await opening;
+        if ("error" in initial) throw initial.error;
+        page = initial.page;
+      } else page = await read("thread", {project, message: source.message_id, cursor});
       if (!current()) return;
+      if (page.project_id != null && page.project_id !== project) throw new Error("返信の投稿先を確認できません。");
       const fragment = document.createDocumentFragment();
       let first;
       for (const reply of chronological(page.items)) {
@@ -1477,7 +1487,7 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null} 
   const project = row.project_id ?? state.project;
   const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project) : inCurrentChannel(project);
   if (!linked()) return;
-  const read = sheet ? sheet.read : api;
+  const read = sheet ? sheet.read : patientApi;
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty"));
@@ -1486,7 +1496,13 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null} 
   const orphan = row.parent_id && row.parent_available === false;
   const content = $("detail-content");
   try {
-    const source = fromEvidence && root === row.message_id ? row : await readEvidence(project, root, read);
+    const evidence = fromEvidence && root === row.message_id ? null : readEvidence(project, root, read);
+    // Only a visible MCS root with known stored replies can start both reads. A patient
+    // sheet checks its ledger link first, and review actions use their own verified thread.
+    const opening = !sheet && !fromEvidence && !row.parent_id && row.project_id === project &&
+      row.stored_replies > 0 && visibleChannel(currentChannel())
+      ? pendingPage(read("thread", {project, message: root, cursor: null})) : null;
+    const source = evidence ? await evidence : row;
     if (!current()) return;
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
@@ -1508,7 +1524,7 @@ async function openDetail(row, {fromEvidence = false, hit = null, sheet = null} 
       if (!mark) target.prepend(position);
       focusSearchTarget(position);
     } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
-    await Promise.all([readReplies(),
+    await Promise.all([readReplies(null, opening),
       showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, access)]);
     return current();
   } catch (error) {

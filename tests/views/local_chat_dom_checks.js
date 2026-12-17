@@ -196,6 +196,37 @@ async function checkReplyDetailSelection() {
   assert.match(content(document.activeElement), /合成の返信42/);
   assert.equal(document.activeElement.scrollOptions.block, "start");
   run("closeDetail()");
+
+  // A reply can arrive before its root. It must never draw without a matching, still open root.
+  const posted = {...root, stored_replies: 1, attachments: []};
+  for (const mode of ["wrongRoot", "closed", "wrongRoom", "threadFailed", "ok"]) {
+    let release, tries = 0;
+    const requests = [];
+    sandbox.api = async (kind, params) => {
+      requests.push([kind, params.project, params.message]);
+      if (kind === "evidence") return new Promise(resolve => {release = resolve;});
+      assert.equal(kind, "thread");
+      tries++;
+      if (mode === "threadFailed" && tries === 1) throw new Error("合成の返信取得エラー");
+      return {project_id: mode === "wrongRoom" ? 102 : 101, items: [row(43)]};
+    };
+    const opening = run("openDetail")(posted);
+    assert.deepEqual(requests, [["evidence", 101, 40], ["thread", 101, 40]]);
+    await new Promise(setImmediate);
+    assert.doesNotMatch(content(detail), /合成の返信43/);
+    if (mode === "closed") run("closeDetail()");
+    release({message: mode === "wrongRoot" ? {...posted, message_id: 44} : posted});
+    await opening;
+    if (mode === "threadFailed") {
+      assert.match(content(detail), /合成の元の投稿[\s\S]*返信を取得できませんでした/);
+      await button(detail, "もう一度読み込む").onclick();
+      assert.equal(tries, 2);
+    } else assert.equal(tries, 1);
+    if (mode === "ok" || mode === "threadFailed") assert.equal(content(detail).split("合成の返信43").length, 2);
+    else assert.doesNotMatch(content(detail), /合成の返信43/);
+    if (mode === "wrongRoom") assert.match(content(detail), /返信の投稿先を確認できません/);
+    run("closeDetail()");
+  }
 }
 async function checkDatePagination() {
   vm.runInContext("state.project = 101; state.query = ''", sandbox);

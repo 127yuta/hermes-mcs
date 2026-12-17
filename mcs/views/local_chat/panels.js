@@ -158,7 +158,7 @@ async function openPost(project, message, hit = null) {
   const nav = ++state.navRequest, detail = state.detailRequest;
   const current = () => nav === state.navRequest && detail === state.detailRequest && inCurrentChannel(sourceId);
   try {
-    const source = await readEvidence(sourceId, message);
+    const source = await readEvidence(sourceId, message, patientApi);
     if (current()) return openDetail(source, {fromEvidence: true, hit});
   } catch (error) {if (current()) fail(error);}
 }
