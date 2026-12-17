@@ -227,7 +227,26 @@ function clearSearchError(input = $("message-search")) {
     input.removeAttribute("aria-invalid"); input.removeAttribute("aria-describedby");
   }
 }
-$("message-search").oninput = () => clearSearchError();
+function searchPosts(query, live = false) {
+  if (!state.project || closingSession) return;
+  // Enter just after an incremental result confirms that same search, including its pending reads.
+  if (!live && state.search?.live && query === state.query && !state.panel) {
+    state.search.live = false;
+    return;
+  }
+  state.query = query;
+  $("clear-search").hidden = !query;
+  state.panel = "";
+  closeDetail();
+  return loadMain(null, {live});
+}
+$("message-search").oninput = () => {
+  clearSearchError();
+  if (state.search && $("message-search").value.trim() !== state.query) stopPostSearch();
+};
+const livePostSearch = bindDebouncedSearch($("message-search"),
+  () => state.panel ? "" : state.search || !state.query ? state.query : null,
+  query => searchPosts(query, true), {delay: 140, enabled: () => !!state.project && !closingSession});
 // A Japanese IME can commit with compositionend and no further input event.
 function previewPatientSearch(event) {
   const input = $("patient-search");
@@ -236,12 +255,22 @@ function previewPatientSearch(event) {
 }
 $("patient-search").oninput = previewPatientSearch;
 $("patient-search").addEventListener("compositionend", previewPatientSearch);
+// MCS is paged. Filtering only the rows on screen would hide matches beyond the first page.
+const livePatientSearch = bindDebouncedSearch($("patient-search"),
+  () => listedQuery,
+  () => loadPatients(false, {selection: "none", live: true}),
+  {delay: 120, enabled: () => document.body.dataset.listKind === "mcs" && !closingSession});
+$("patient-form").onsubmit = event => {
+  event.preventDefault();
+  if (livePatientSearch.composing()) return;
+  livePatientSearch.cancel();
+  return submitPatientSearch();
+};
 $("message-form").onsubmit = event => {
   event.preventDefault();
-  state.query = $("message-search").value.trim();
-  $("clear-search").hidden = !state.query;
-  state.panel = "";
-  closeDetail(); loadMain();
+  if (livePostSearch.composing()) return;
+  livePostSearch.cancel();
+  return searchPosts($("message-search").value.trim());
 };
 $("clear-search").onclick = () => {
   clearPostSearch();

@@ -90,6 +90,7 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
+  if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
   if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error});
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
@@ -448,18 +449,36 @@ function patientRoomUnavailable() {
 // The primary read can fail or be superseded before this page is needed. Capture rejection now
 // and only surface it to the operation that actually displays the page.
 const pendingPage = read => read.then(page => ({page}), error => ({error}));
-async function loadPatients(more = false, {project = null, selection = "single", linked = null} = {}) {
+let patientListRead = null, listedQuery = null;
+function stopPatientListRead() {
+  patientListRead?.controller?.abort();
+  patientListRead = null;
+  listedQuery = null;
+}
+function submitPatientSearch() {
+  if (patientListRead?.live && state.patientPage.q === $("patient-search").value.trim()) {
+    // Confirm this exact lookup without issuing the same GET or implicitly opening a live match.
+    patientListRead.submitted = true;
+    return;
+  }
+  return (state.onSearch || loadPatients)();
+}
+async function loadPatients(more = false, {project = null, selection = "single", linked = null, live = false} = {}) {
   const fromSheet = document.body.classList.contains("list-open");
   const list = $("patients"), next = $("more-patients"), notice = $("directory-count");
   if (!more) {
+    livePatientSearch.cancel();
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
     next.hidden = true;
   } else if (!state.patientPage.cursor || next.disabled) return;
+  stopPatientListRead();
+  const controller = globalThis.AbortController ? new AbortController() : null;
+  const read = patientListRead = {controller, live, submitted: false};
   const nFilters = [state.patientPage.filter, state.patientPage.station, state.patientPage.sort !== "activity"].filter(Boolean).length;
   $("filter-state").textContent = nFilters ? String(nFilters) : "";
   $("reset-filters").disabled = !nFilters;
   const request = ++state.patientRequest;
-  const current = () => request === state.patientRequest;
+  const current = () => request === state.patientRequest && !controller?.signal.aborted && !closingSession;
   if (!state.project) loadSideStatus();
   const params = {...state.patientPage};
   if (!params.filter) delete params.filter;
@@ -482,8 +501,8 @@ async function loadPatients(more = false, {project = null, selection = "single",
   const opening = linked && !state.project && pendingPage(readPatientRoom(linked));
   let rows, focused;
   try {
-    const page = await api("patients", scopeParams(params));
-    if (!current()) return;
+    const page = await api("patients", scopeParams(params), {signal: controller?.signal});
+    if (!current() || (live && params.q !== $("patient-search").value.trim())) return;
     if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
     rows = page.items.filter(visibleChannel);
     if (params.focus != null && Object.hasOwn(page, "focused")) {
@@ -494,9 +513,10 @@ async function loadPatients(more = false, {project = null, selection = "single",
     }
     state.patientListError = null;
     state.patients = more ? state.patients.concat(rows) : rows;
+    listedQuery = params.q;
     state.patientPage.cursor = page.next_cursor;
   } catch (error) {
-    if (!current()) return;
+    if (!current() || (live && params.q !== $("patient-search").value.trim())) return;
     if (more) {
       next.disabled = false;
       next.textContent = "取得失敗　もう一度読み込む";
@@ -509,10 +529,11 @@ async function loadPatients(more = false, {project = null, selection = "single",
     state.patients = [];
     state.patientListError = {error, retry: () => {
       $("patient-search").focus();
-      return loadPatients(false, {project, selection, linked});
+      return loadPatients(false, {project, selection, linked, live});
     }};
   } finally {
     if (current()) {
+      patientListRead = null;
       list.removeAttribute("aria-busy");
       if (!more) notice.textContent = "";
     }
@@ -539,7 +560,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
       patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
       fail(error);
     }
-  } else if (!state.project && selection !== "none") {
+  } else if (!state.project && (selection !== "none" || read.submitted)) {
     // Only the unfiltered, standalone reader starts on the first patient.
     // A page containing one result may still have more matches.
     const filtered = params.q || params.filter || params.station;
@@ -591,6 +612,7 @@ function openItemPanel(node) {
 // reads stay independent. Keep the request counters too: a response can win the abort race.
 let patientReads = null;
 function stopPatientReads() {
+  clearPostSearch();
   patientReads?.controller.abort();
   patientReads = null;
 }
@@ -604,10 +626,9 @@ function startPatientReads() {
     patientReads = {controller: new AbortController(), pending: 0, ready: interrupted ? selectionPause() : null};
   }
 }
-async function patientApi(kind, values) {
+async function patientApi(kind, values, signal = patientReads?.controller.signal) {
   const reads = patientReads;
-  if (!reads) return api(kind, values);
-  const {signal} = reads.controller;
+  if (!reads) return api(kind, values, {signal});
   ++reads.pending;
   try {
     if (reads.ready) await reads.ready;
@@ -622,7 +643,6 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null}
   shell.openList(false);
   $("view-bar").hidden = false;
   state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
-  clearPostSearch();
   const meta = [...placeNames(patient), patient.disease, `保存済み ${patient.message_count} 件`,
     patient.latest_at != null && `最終投稿 ${shortDate(patient.latest_at)}`, patient.last_complete_fetch != null && `最終取得 ${postTime(patient.last_complete_fetch)}`];
   state.countBox = el("span", null, "count-chips");

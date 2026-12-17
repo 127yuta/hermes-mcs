@@ -1353,6 +1353,7 @@ async function checkPatientRoomShortcut() {
 }
 
 async function checkOpenMcsPatientSelection() {
+  await checkIncrementalSearch();
   await checkPatientRoomShortcut();
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const p11 = {project_id: 11, heading: "合成 十一", message_count: 1}, p22 = {project_id: 22, heading: "合成 二十二", message_count: 1}, p33 = {project_id: 33, heading: "合成 三十三", message_count: 1};
@@ -1661,6 +1662,99 @@ async function checkPatientSearchSelection() {
   assert.equal(byId("patient-name").textContent, "患者情報");
   assert.doesNotMatch(content(rows), /合成 患者66/);
   assert.equal(more.hidden, true);
+}
+
+async function checkIncrementalSearch() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const previous = {api: sandbox.api, setTimeout: sandbox.setTimeout, clearTimeout: sandbox.clearTimeout,
+    AbortController: sandbox.AbortController};
+  const list = byId("patients"), patient = byId("patient-search"), post = byId("message-search");
+  const before = document.body.dataset.listKind, delays = new Set(), calls = [], pending = [];
+  const edit = (input, value, isComposing = false) => {
+    input.value = value;
+    input.oninput({isComposing});
+    input.listeners.input({isComposing});
+  };
+  const tick = async () => {
+    for (const step of [...delays]) {delays.delete(step); step();}
+    await new Promise(setImmediate);
+  };
+  const submit = form => byId(form).onsubmit({preventDefault() {}});
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.setTimeout = step => {delays.add(step); return step;};
+    sandbox.clearTimeout = step => delays.delete(step);
+    sandbox.api = async (kind, params, {signal} = {}) => {
+      calls.push([kind, params.q]);
+      if (params.q === "旧") return new Promise(resolve => pending.push({signal, resolve}));
+      if (kind === "patients") {
+        assert.equal(params.cursor, null);
+        return {items: [{project_id: 101, heading: "合成 候補", message_count: 1}], next_cursor: null};
+      }
+      if (kind === "senders") return {items: [{message_id: 5, sender_name: "合成 職員", body_text: "合成 投稿"}]};
+      return {state: "searched", items: [], notes: ["合成の範囲"], skipped: {ocr_pending: null}, range_complete: true};
+    };
+    document.body.dataset.listKind = "mcs";
+    list.replaceChildren();
+    run('stopPatientListRead(); state.project = null; state.openPatient = null; state.panel = ""; hc.scope = "all"');
+    patient.focus();
+    edit(patient, "ご");
+    patient.listeners.compositionstart();
+    edit(patient, "ごうせい", true);
+    submit("patient-form");
+    await tick();
+    assert.deepEqual(calls, [], "starting an IME conversion also cancels the previous timer");
+    patient.value = "合成";
+    patient.listeners.compositionend();
+    await tick();
+    assert.deepEqual(calls.splice(0), [["patients", "合成"]]);
+    assert.equal(run("state.project"), null, "a single live match never opens a patient");
+    assert.equal(document.activeElement, patient);
+    edit(patient, "旧"); await tick();
+    edit(patient, "新"); edit(patient, "新規"); await tick();
+    assert.deepEqual(calls.splice(0), [["patients", "旧"], ["patients", "新規"]]);
+    assert.ok(pending[0].signal.aborted);
+    pending.shift().resolve({items: [], next_cursor: "stale"});
+    await tick();
+    assert.match(content(list), /合成 候補/);
+    assert.equal(byId("more-patients").hidden, true);
+    edit(patient, "");
+    assert.deepEqual(calls.splice(0), [["patients", ""]], "clearing restores the list immediately");
+    await tick();
+    run("state.project = 101; startPatientReads()");
+    post.focus();
+    edit(post, "途"); edit(post, "途中"); post.listeners.compositionstart();
+    edit(post, "変換中", true); await tick();
+    assert.deepEqual(calls, []);
+    post.value = "旧"; post.listeners.compositionend(); await tick();
+    submit("message-form");
+    assert.deepEqual(calls.splice(0), [["sources", "旧"], ["senders", "旧"]], "Enter reuses the live request");
+    edit(post, "職"); edit(post, "職員"); submit("message-form"); await tick();
+    assert.deepEqual(calls.splice(0), [["sources", "職員"], ["senders", "職員"]], "Enter flushes a pending search once");
+    for (const {signal, resolve} of pending.splice(0)) {
+      assert.ok(signal.aborted);
+      resolve({items: [{text: "旧結果"}]});
+    }
+    await tick();
+    const current = run("state.search");
+    assert.equal(document.activeElement, post);
+    assert.match(content(current.senders), /合成 職員/);
+    assert.equal(current.empty.hidden, true, "name hits do not announce that the search was empty");
+    assert.equal(current.scope.open, false);
+    assert.match(current.scopeLabel.textContent, /未検索/);
+    assert.doesNotMatch(content(current.box), /旧結果/);
+    edit(post, "旧"); await tick();
+    edit(post, "別の患者"); run("stopPatientReads(); state.project = 202"); await tick();
+    assert.deepEqual(calls, [["sources", "旧"], ["senders", "旧"]]);
+    assert.equal(post.value, "");
+    assert.equal(run("state.search"), null);
+    for (const {signal, resolve} of pending) {assert.ok(signal.aborted); resolve({items: []});}
+    await tick();
+  } finally {
+    run("stopPatientListRead(); stopPatientReads(); state.project = null");
+    document.body.dataset.listKind = before;
+    Object.assign(sandbox, previous);
+  }
 }
 
 

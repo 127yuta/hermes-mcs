@@ -1,6 +1,37 @@
 "use strict";
 // Shared UI kit: DOM builders, time formatting, the CSRF POST and the polling loop. Loaded first; every other script uses it.
 const $ = id => document.getElementById(id);
+// A conversion can start while a previous keystroke is still waiting. Never read an IME's unfinished text.
+function bindDebouncedSearch(input, current, apply, {delay = 220, enabled = () => true} = {}) {
+  let pending = null, composing = false;
+  function cancel() {
+    if (pending != null) globalThis.clearTimeout?.(pending);
+    pending = null;
+  }
+  function flush() {
+    cancel();
+    if (composing || !input.isConnected || !enabled()) return;
+    const next = input.value.trim();
+    if (next !== current()) return apply(next);
+  }
+  function schedule(event) {
+    cancel();
+    if (composing || event?.isComposing || !enabled()) return;
+    const next = input.value.trim();
+    if (next === current()) return;
+    if (!next || !globalThis.setTimeout) return flush();
+    const timer = setTimeout(() => {
+      if (pending === timer && input.value.trim() === next) flush();
+    }, delay);
+    pending = timer;
+  }
+  input.addEventListener("compositionstart", () => {composing = true; cancel();});
+  input.addEventListener("compositionend", () => {composing = false; schedule();});
+  input.addEventListener("input", schedule);
+  flush.cancel = cancel;
+  flush.composing = () => composing;
+  return flush;
+}
 // Reuse the small set of format descriptions across rows, never the patient values or formatted text.
 const timeFormats = new Map();
 function fmt(ts, options) {

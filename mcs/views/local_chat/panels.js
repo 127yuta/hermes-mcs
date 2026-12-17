@@ -8,16 +8,22 @@ async function loadSections() {
   } catch (error) {fail(error);}
 }
 const searchTab = "@search", requestsTab = "@requests";
+function stopPostSearch() {
+  livePostSearch.cancel();
+  state.search?.controller?.abort();
+  state.search = null;
+}
 function clearPostSearch() {
+  stopPostSearch();
   clearSearchError();
-  state.query = ""; state.search = null;
+  state.query = "";
   $("message-search").value = "";
   $("clear-search").hidden = true;
   setSearchOpen(false);
 }
 function showView(key) {
   clearSearchError();
-  if (key === "" && state.query) clearPostSearch();
+  if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
   else setSearchOpen(key === searchTab);
   state.panel = key === searchTab ? "" : key;
   state.panelPage = 0; closeDetail(); loadMain();
@@ -91,9 +97,10 @@ function showPanelStart() {
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
   scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
-function loadMain(firstPage = null) {
+function loadMain(firstPage = null, {live = false} = {}) {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
+  stopPostSearch();
   viewTabs();
   if (!timeline) clearTimeline();
   $("panel-view").hidden = timeline;
@@ -103,7 +110,7 @@ function loadMain(firstPage = null) {
   }
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
   else if (state.panel) loadPanel();
-  else loadSearch();
+  else return loadSearch(live);
 }
 function panelNotes(notes) {
   const box = el("div", null, "panel-notes");
@@ -286,6 +293,9 @@ function searchResults(query) {
 function showSenderMatches(search, senders) {
   search.authors.textContent = "";
   search.authors.hidden = !senders;
+  search.senders = senders;
+  search.namesPending = false;
+  syncSearchEmpty(search);
   if (!senders) return search.title;
   const jump = el("button", "投稿者名の一致へ", "text-button", {type: "button"});
   jump.onclick = () => {
@@ -294,8 +304,12 @@ function showSenderMatches(search, senders) {
   };
   search.authors.append(jump);
   search.box.append(senders);
-  search.senders = senders;
   return jump;
+}
+function syncSearchEmpty(search) {
+  // The name hits are results too. Keep any gaps in the searched scope visible above them.
+  search.empty.hidden = !search.empty.textContent ||
+    Boolean(search.searched && (search.namesPending || search.senders));
 }
 // A hit count describes only the displayed results. The scope explains anything we could not search.
 function addSourceResults(search, data) {
@@ -303,10 +317,11 @@ function addSourceResults(search, data) {
   const offset = list.children.length;
   list.append(...data.items.map(searchItem));
   total.textContent = data.state === "unavailable" ? "原資料は検索対象外です"
-    : `原資料の一致　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""} · 新しい投稿順`;
+    : `本文・添付　${list.children.length}件表示${data.next_cursor ? "（続きあり）" : ""}`;
   empty.textContent = list.children.length ? "" : data.next_cursor ? "ここまでに検索した範囲では見つかりませんでした。「続きを検索」で残りを検索できます。"
     : `${data.empty || "検索した範囲では見つかりませんでした。"}${data.state === "searched" ? "見つからないことは、記録がないことを意味しません。" : ""}`;
-  empty.hidden = !empty.textContent;
+  search.searched = data.state === "searched";
+  syncSearchEmpty(search);
   ranges.push({notes: data.notes || [], skipped: data.skipped ?? null});
   notes.replaceChildren(...searchNotes(ranges));
   if (data.state === "searched" && data.range_complete === false && !data.next_cursor) notes.append(el("p", "検索した範囲は記録の一部です。", "state-note"));
@@ -318,21 +333,24 @@ function addSourceResults(search, data) {
   scopeLabel.textContent = warning ? `検索範囲 · ${warning}` : "検索した範囲と取得状況";
   scopeLabel.classList.toggle("scope-warning", Boolean(warning));
   scope.hidden = !notes.children.length;
-  if (ranges.length === 1 || !list.children.length) scope.open = !list.children.length;
+  if (ranges.length === 1) scope.open = false;
   search.cursor = data.next_cursor; next.hidden = !data.next_cursor;
   return list.children[offset] || (next.hidden ? total : next);
 }
-async function loadSearch() {
+async function loadSearch(live = false) {
   if (!state.project) return;
   const request = ++state.mainRequest, project = state.project, query = state.query;
   $("error").hidden = true;
   clearSearchError();
   const search = state.search = searchResults(query);
+  search.namesPending = true;
+  search.live = live;
+  if (globalThis.AbortController) search.controller = new AbortController();
   const current = () => request === state.mainRequest && project === state.project &&
     state.search === search && search.box.isConnected && !closingSession;
   showPanelStart();
   async function read(kind, cursor) {
-    const page = await patientApi(kind, {project, q: query, cursor});
+    const page = await patientApi(kind, {project, q: query, cursor}, search.controller?.signal);
     checkPatientRead(project, page);
     if (page.items.some(row => row.project_id != null && !inCurrentChannel(row.project_id))) {
       throw new Error("選んだ患者の投稿を照合できませんでした。");
@@ -364,7 +382,7 @@ async function loadSearch() {
       state.search = null;
       $("panel-view").replaceChildren(problem);
       const input = $("message-search");
-      if (input.value.trim() === query) {
+      if (input.value.trim() === query && !search.live) {
         input.setAttribute("aria-invalid", "true");
         input.setAttribute("aria-describedby", "search-problem");
         setSearchOpen(true);
@@ -372,11 +390,16 @@ async function loadSearch() {
       }
       return;
     }
+    if (error) search.live = false;
     const retrying = errorBox.contains(document.activeElement);
     const target = preserveFollowing(scroller(), sources ? search.senders : search.list, () => {
       errorBox.replaceChildren();
       status.hidden = !!error;
       if (!error) return sources ? showSources(value) : showSenderMatches(search, value);
+      if (!sources) {
+        search.namesPending = false;
+        syncSearchEmpty(search);
+      }
       const problem = readProblem(sources ? "本文・添付を検索できませんでした。" : "投稿者名での検索はできませんでした。",
         error, () => firstPage(kind));
       errorBox.append(problem);
@@ -644,7 +667,6 @@ async function showMeds(target, message, request, page = 0, access = null) {
     if (current()) show(renderPanel(data.panel, next => showMeds(target, message, request, next, access)));
   } catch (error) {if (current()) show(readProblem(`投稿 ${message} の薬剤を取得できませんでした。`, error, () => showMeds(target, message, request, page, access)));}
 }
-$("patient-form").onsubmit = event => {event.preventDefault(); (state.onSearch || loadPatients)();};
 $("more-patients").onclick = () => loadPatients(true);
 $("patients-toggle").onclick = () => shell.openList(!document.body.classList.contains("list-open"));
 $("close-list").onclick = () => shell.openList(false);

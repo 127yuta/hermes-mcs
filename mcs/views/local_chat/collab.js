@@ -235,31 +235,6 @@ function renderRichMessageBody(text, {compact = false} = {}) {
   return wrap;
 }
 
-function bindDebouncedSearch(searchInput, getCurrentQuery, applyQuery) {
-  let timerId = null;
-  const trigger = () => {
-    if (timerId != null && globalThis.clearTimeout) {
-      clearTimeout(timerId);
-      timerId = null;
-    }
-    if (!searchInput.isConnected) return;
-    const next = searchInput.value.trim();
-    if (next === getCurrentQuery()) return;
-    applyQuery(next);
-  };
-  const schedule = () => {
-    if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
-    if (globalThis.setTimeout) timerId = setTimeout(trigger, 220);
-    else trigger();
-  };
-  searchInput.addEventListener("input", ev => {
-    if (ev?.isComposing) return;
-    schedule();
-  });
-  searchInput.addEventListener("compositionend", schedule);
-  return trigger;
-}
-
 // ---------- Screen Shell ----------
 
 function showCollab(options = {}) {
