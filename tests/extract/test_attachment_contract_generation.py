@@ -95,7 +95,8 @@ REVIEWED = {
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
     'clinical_dates': 'f9ebb2830894df6de6dc00f914464417c78c880f9239380a531cee357b4946ed',
     'clinical_events': 'bf64390131c787281f364a742dc7687168baa3dc1a71cca6dce7036bde31e1ca',
-    'clinical_labs': 'ccff6f0b420eae99f3eefc4091128b401da151e907c3304f2c9269aa5b12a470',
+    # Same-length escaped literals have a stable order. They still match the same names and values.
+    'clinical_labs': '1d6b239a08b1ff1a7ee20b476b64b70ce3b10101182507ce11b3c9331bcbfcbf',
     'clinical_medication_text': 'c34407901d8aca1b5b4003221811dad8a3b3e2d2ddaac7457b19e51c1ad3cb43',
     'clinical_scope': '24678e32cb57b117a88977a88a00d0d8e37b365f2b30c42bdbe17f08f14f2b68',
     'clinical_urgency': '92c467dd6bd8045cee6511d94ab180db6a64e527b3a0ff3cab5633935bd18364',
