@@ -92,6 +92,33 @@ def _can_see_message(db, row, actor, allowed_projects=None):
     ).fetchone() is not None
 
 
+def _reaction_summaries(db, msg_ids, actor):
+    """Read only reactions for already visibility-checked messages, in catalog order."""
+    marks = ",".join("?" for _ in msg_ids)
+    grouped = {}
+    for row in db.execute(
+        "SELECT mr.message_id, mr.reaction, mr.staff_id, s.name FROM tenant_message_reactions mr "
+        f"JOIN staff s ON s.staff_id=mr.staff_id WHERE mr.message_id IN ({marks}) ORDER BY mr.created_at ASC",
+        tuple(msg_ids),
+    ):
+        grouped.setdefault(row["message_id"], {}).setdefault(row["reaction"], []).append(
+            (row["staff_id"], row["name"]))
+    result = {}
+    for mid, reactions in grouped.items():
+        result[mid] = []
+        for kind in REACTIONS:
+            entries = reactions.get(kind)
+            if entries:
+                result[mid].append({
+                    "kind": kind,
+                    "label": REACTION_LABELS[kind],
+                    "count": len(entries),
+                    "mine": any(sid == actor for sid, _ in entries),
+                    "actors": [name for _, name in entries],
+                })
+    return result
+
+
 def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
     if not rows:
         return []
@@ -117,15 +144,7 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
             {"staff_id": row["staff_id"], "name": row["name"],
              "acked_at": row["acked_at"], "note": row["note"]})
 
-    # Reactions grouped in canonical REACTIONS order
-    raw_reactions = {}
-    for row in db.execute(
-        f"SELECT mr.message_id, mr.reaction, mr.staff_id, s.name FROM tenant_message_reactions mr "
-        f"JOIN staff s ON s.staff_id=mr.staff_id WHERE mr.message_id IN ({marks}) ORDER BY mr.created_at ASC",
-        tuple(msg_ids),
-    ):
-        raw_reactions.setdefault(row["message_id"], {}).setdefault(row["reaction"], []).append(
-            (row["staff_id"], row["name"]))
+    reactions = _reaction_summaries(db, msg_ids, actor)
 
     # Tasks linked from these messages (filtered by project scope)
     linked_tasks_map = {}
@@ -187,19 +206,6 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
         mid = r["message_id"]
         acks = acks_map.get(mid, [])
         mentions = mentions_map.get(mid, [])
-        msg_reacts = raw_reactions.get(mid, {})
-        reaction_summary = []
-        for kind in REACTIONS:
-            entries = msg_reacts.get(kind)
-            if not entries:
-                continue
-            reaction_summary.append({
-                "kind": kind,
-                "label": REACTION_LABELS[kind],
-                "count": len(entries),
-                "mine": any(sid == actor for sid, _ in entries),
-                "actors": [name for _, name in entries],
-            })
         item = {
             **dict(r),
             "pinned": bool(r["pinned"]),
@@ -212,7 +218,7 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
             "ack_count": len(acks),
             "acked_by_me": any(a["staff_id"] == actor for a in acks),
             "mentioned_me": any(m["staff_id"] == actor for m in mentions) or mid in reply_mentioned_roots,
-            "reactions": reaction_summary,
+            "reactions": reactions.get(mid, []),
             "linked_tasks": linked_tasks_map.get(mid, []),
             "reply_count": int(reply_counts.get(mid, 0)),
         }
@@ -675,8 +681,11 @@ def update(db, message_id, values, *, actor, allowed_projects=None):
         return update_tx(db, message_id, values, actor=actor, allowed_projects=allowed_projects)
 
 
-def react_tx(db, message_id, reaction, *, actor, allowed_projects=None):
-    """Toggle one quick stamp reaction on a message (pressing an active stamp removes it)."""
+_TOGGLE = object()
+
+
+def react_tx(db, message_id, reaction, *, actor, allowed_projects=None, active=_TOGGLE, version=None):
+    """Set the desired stamp on the version seen. Legacy calls without either field toggle it."""
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     records.require_actor(db, actor)
@@ -684,39 +693,42 @@ def react_tx(db, message_id, reaction, *, actor, allowed_projects=None):
         raise records.InvalidFields(["message_id"])
     if reaction not in REACTIONS:
         raise records.InvalidFields(["reaction"])
+    if active is not _TOGGLE or version is not None:
+        if type(active) is not bool:
+            raise records.InvalidFields(["active"])
+        if type(version) is not int or version <= 0:
+            raise records.InvalidFields(["version"])
     row = db.execute(
-        "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
+        "SELECT message_id, project_id, channel, parent_id, author_staff_id, version "
+        "FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
         (message_id,),
     ).fetchone()
     if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
         raise ValueError("not_found")
+    if version is not None and row["version"] != version:
+        raise Conflict("version_conflict")
     existing = db.execute(
         "SELECT 1 FROM tenant_message_reactions WHERE message_id=? AND staff_id=? AND reaction=?",
         (message_id, actor, reaction),
-    ).fetchone()
-    now = time.time()
-    if existing is not None:
+    ).fetchone() is not None
+    added = not existing if active is _TOGGLE else active
+    if existing and not added:
         db.execute(
             "DELETE FROM tenant_message_reactions WHERE message_id=? AND staff_id=? AND reaction=?",
             (message_id, actor, reaction),
         )
         audit(db, actor, "tenant_message.unreact", message_id, {"reaction": reaction}, None)
-        added = False
-    else:
+    elif added and not existing:
         db.execute(
             "INSERT INTO tenant_message_reactions(message_id, staff_id, reaction, created_at) VALUES(?,?,?,?)",
-            (message_id, actor, reaction, now),
+            (message_id, actor, reaction, time.time()),
         )
         audit(db, actor, "tenant_message.react", message_id, None, {"reaction": reaction})
-        added = True
-    fresh = db.execute(
-        "SELECT m.*, s.name AS author_name, p.name AS patient_name "
-        "FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        "LEFT JOIN patients p ON p.patient_id=m.patient_id WHERE m.message_id=?",
-        (message_id,),
-    ).fetchone()
-    hydrated = _hydrate(db, [fresh], actor=actor, include_replies=False, allowed_projects=allowed_projects)[0]
-    return {"message_id": message_id, "reaction": reaction, "added": added, "reactions": hydrated["reactions"]}
+    reactions = _reaction_summaries(db, [message_id], actor)
+    result = {"message_id": message_id, "reaction": reaction, "added": added, "reactions": reactions.get(message_id, [])}
+    if active is not _TOGGLE:
+        result.update(staff_id=actor, version=version)
+    return result
 
 
 def react(db, message_id, reaction, *, actor, allowed_projects=None):

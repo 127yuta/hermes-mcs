@@ -408,6 +408,47 @@ def test_ambiguous_task_mentions_roll_back_and_existing_mentions_can_be_correcte
     assert corrected["detail"] == "確認済み"
 
 
+def test_reactions_keep_the_requested_state_with_exact_receipts_and_no_duplicate_audit(db):
+    author, reader, other, patient_id = _setup_tenant(db)
+    homecare_links.link(db, patient_id, 101, actor=author)
+    top = homecare_messages.create(db, {
+        "channel": "patient", "patient_id": patient_id, "title": "合成の連絡", "body": "合成の本文"}, actor=author)
+    mid = top["message_id"]
+    reply = homecare_messages.create(db, {"parent_id": mid, "body": "合成の返信"}, actor=reader)
+    request = {"message_id": mid, "reaction": "thanks", "actor": reader, "active": True, "version": top["version"]}
+
+    def react(allowed=frozenset({101}), **changes):
+        return homecare_api.write(db, "message.react", {**request, **changes},
+                                  registry=REGISTRY, allowed=allowed, mcs_patients={})
+
+    def audit_count():
+        return db.execute("SELECT COUNT(*) FROM audit_events WHERE kind IN "
+                          "('tenant_message.react','tenant_message.unreact')").fetchone()[0]
+
+    receipt = react()
+    assert receipt == react()
+    assert receipt["added"] is True and receipt["staff_id"] == reader and receipt["version"] == top["version"]
+    assert receipt["reactions"] == homecare_messages.detail(db, mid, actor=reader)["reactions"]
+    assert audit_count() == 1
+    assert react(actor=other)["reactions"][0]["count"] == 2
+    removed = react(active=False)
+    assert removed == react(active=False) and removed["added"] is False
+    assert removed["reactions"][0]["mine"] is False and removed["reactions"][0]["count"] == 1
+    assert audit_count() == 3
+    assert react(message_id=reply["message_id"]) == react(message_id=reply["message_id"])
+    assert audit_count() == 4
+    for changes in ({"active": None}, {"active": 1}, {"version": True}, {"version": None}, {"version": 0}):
+        with pytest.raises(homecare_records.InvalidFields):
+            react(**changes)
+    with pytest.raises(ValueError, match="not_found"):
+        react(allowed=frozenset(), message_id=reply["message_id"])
+    homecare_messages.update(db, mid, {"version": top["version"], "body": "修正後の本文"}, actor=author)
+    with pytest.raises(homecare_store.Conflict):
+        react()
+    assert audit_count() == 4
+    assert react(version=top["version"] + 1)["added"] is True
+
+
 def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     homecare_links.link(db, p1, 101, actor=s1)

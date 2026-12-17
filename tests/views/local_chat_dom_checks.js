@@ -5732,13 +5732,25 @@ async function checkTenantCollabAndNotifications() {
       }
       return {items: []};
     };
-    sandbox.hcPost = async (op, body) => {
+    let stampCalls = 0;
+    sandbox.hcPost = async (op, body, options) => {
       if (op === "message.react") {
+        stampCalls++;
         assert.equal(body.message_id, 501);
-        return {
-          message_id: 501, reaction: "understood", added: true,
-          reactions: [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}],
+        assert.equal(body.version, 1);
+        assert.equal(body.reaction, "understood");
+        assert.equal(body.active, stampCalls === 1);
+        const receipt = {
+          message_id: 501, staff_id: 1, version: 1, reaction: "understood", added: body.active,
+          reactions: body.active ? [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}] : [],
         };
+        assert.equal(options.verify(receipt), true);
+        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {version: 2}, {added: !body.active},
+          {reaction: "checked"}, {reactions: [null]}, {reactions: [{kind: "understood", count: 1, actors: []}]}]) {
+          assert.equal(options.verify({...receipt, ...mismatch}), false);
+        }
+        if (!body.active) throw Object.assign(new Error("timeout"), {code: "outcome_unknown"});
+        return receipt;
       }
       if (op === "message.ack") {
         return {message_id: 501, staff_id: 1};
@@ -5763,10 +5775,18 @@ async function checkTenantCollabAndNotifications() {
 
     // Zero-GET reaction stamp update
     const stampBtn = findBtn(panelView, "承知");
-    await stampBtn.onclick();
+    await Promise.all([stampBtn.onclick(), stampBtn.onclick()]);
+    assert.equal(stampCalls, 1, "a busy reaction bar must ignore repeated clicks");
     assert.equal(listCalls, 1, "reaction stamp must not refetch the full message list");
     assert.equal(singleCalls, 0, "reaction stamp updates directly from POST receipt");
-    assert.ok(findBtn(panelView, "承知 1"));
+    const stamped = findBtn(panelView, "承知 1");
+    assert.equal(stamped.getAttribute("aria-pressed"), "true");
+    assert.match(content(stamped.parentNode.querySelector(".help-bubble")), /承知.*合成太郎/);
+    await stamped.onclick();
+    assert.equal(stamped.disabled, true);
+    assert.ok(findBtn(stamped.parentNode, "再読み込み"));
+    await stamped.onclick();
+    assert.equal(stampCalls, 2, "never toggle an uncertain result again");
 
     // Quote reply populates thread reply box
     const quoteReplyBtn = findBtn(panelView, "引用返信");

@@ -1579,10 +1579,13 @@ def _write_message_update(db, body, op, ctx):
 
 
 def _write_message_react(db, body, op, ctx):
+    state = {}
+    if "active" in body or "version" in body:
+        state = {"active": body.get("active"), "version": body.get("version")}
     with transaction(db):
         return homecare_messages.react_tx(
             db, body.get("message_id"), body.get("reaction"),
-            actor=body.get("actor"), allowed_projects=ctx.allowed)
+            actor=body.get("actor"), allowed_projects=ctx.allowed, **state)
 
 
 def _write_message_resolve(db, body, op, ctx):

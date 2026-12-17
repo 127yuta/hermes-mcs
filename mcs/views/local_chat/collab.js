@@ -518,41 +518,94 @@ function mountNotificationsTab(container) {
 
 // ---------- Tab 2: Internal Tenant Messages ----------
 
-function buildReactionBar(message, onFallbackReload, status) {
+function reactionMatches(data, request, actor) {
+  if (data?.message_id !== request.message_id || data.staff_id !== actor || data.version !== request.version
+      || data.reaction !== request.reaction || data.added !== request.active || !Array.isArray(data.reactions)) return false;
+  const seen = new Set();
+  let mine = false;
+  for (const entry of data.reactions) {
+    if (!entry || seen.has(entry.kind) || !REACTION_CATALOG.some(([kind]) => kind === entry.kind)
+        || typeof entry.mine !== "boolean" || !Number.isSafeInteger(entry.count) || entry.count < 1
+        || !Array.isArray(entry.actors) || entry.actors.length !== entry.count
+        || !entry.actors.every(name => typeof name === "string")) return false;
+    seen.add(entry.kind);
+    if (entry.kind === request.reaction) mine = entry.mine;
+  }
+  return mine === request.active;
+}
+
+function buildReactionBar(message, reload) {
+  const actor = hc.actor;
   const byKind = new Map((message.reactions || []).map(r => [r.kind, r]));
-  const bar = el("div", null, "collab-reactions", {"aria-label": "リアクションスタンプ"});
+  const bar = el("div", null, "collab-reactions", {role: "group", "aria-label": "リアクションスタンプ"});
+  const feedback = el("span", "", "reaction-feedback", {role: "status"});
+  const live = () => bar.isConnected && actor === hc.actor;
+  const summary = [];
+  const buttons = [];
   for (const [kind, label] of REACTION_CATALOG) {
     const entry = byKind.get(kind);
     const count = entry?.count || 0;
     const mine = Boolean(entry?.mine);
-    const text = count > 0 ? `${label} ${count}` : label;
-    const btn = el("button", text, `collab-reaction-btn${mine ? " is-mine" : ""}${count ? " has-count" : ""}`, {
-      type: "button",
-      "aria-pressed": String(mine),
-      title: count ? `${label}: ${entry.actors.join("、")}${mine ? "（もう一度押すと取消）" : ""}` : `「${label}」を押す`,
-      onclick: async () => {
-        if (bar.getAttribute("aria-busy") === "true") return;
-        bar.setAttribute("aria-busy", "true");
-        status.textContent = "";
-        try {
-          const res = await hcPost("message.react", {message_id: message.message_id, reaction: kind}, {quiet: true});
-          if (Array.isArray(res?.reactions) && bar.parentNode) {
+    const names = count ? label + "　" + entry.actors.join("、") : "";
+    if (names) summary.push(names);
+    const btn = el("button", null, "collab-reaction-btn" + (mine ? " is-mine" : "") + (count ? " has-count" : ""),
+      mine ? icon("check") : null, el("span", count ? label + " " + count : label), {
+        type: "button", "aria-pressed": String(mine),
+        title: names ? names + (mine ? "（もう一度押すと取消）" : "") : "「" + label + "」を押す",
+        onclick: async () => {
+          if (!live() || btn.disabled || bar.getAttribute("aria-busy") === "true") return;
+          bar.setAttribute("aria-busy", "true");
+          for (const other of buttons) other.setAttribute("aria-disabled", "true");
+          feedback.replaceChildren();
+          const request = {message_id: message.message_id, version: message.version, reaction: kind, active: !mine};
+          try {
+            const res = await hcPost("message.react", request, {quiet: true,
+              verify: data => reactionMatches(data, request, actor)});
+            if (!live()) {
+              if (actor === hc.actor) await reload();
+              return;
+            }
             message.reactions = res.reactions;
-            const nextBar = buildReactionBar(message, onFallbackReload, status);
-            replaceNodeInPlace(bar, nextBar);
-            if (document.activeElement === btn) nextBar.children[[...bar.children].indexOf(btn)]?.focus({preventScroll: true});
-          } else {
-            onFallbackReload?.();
+            const next = buildReactionBar(message, reload);
+            const focus = buttons.indexOf(document.activeElement);
+            replaceNodeInPlace(bar, next);
+            if (focus >= 0) next.children[focus]?.focus({preventScroll: true});
+          } catch (err) {
+            if (!live()) return;
+            if (!["outcome_unknown", "version_conflict", "not_found"].includes(err.code)) {
+              feedback.textContent = err.message || "スタンプを更新できませんでした。";
+              return;
+            }
+            for (const other of buttons) other.disabled = true;
+            const retry = el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"), {
+              type: "button", onclick: async () => {
+                if (!live() || retry.disabled) return;
+                const edit = bar.closest(".collab-msg-card")?.querySelector(".collab-edit-form");
+                if (edit) {
+                  feedback.firstElementChild.textContent = "編集中の内容を保存するか、キャンセルしてから再読み込みしてください。";
+                  edit.querySelector("textarea")?.focus();
+                  return;
+                }
+                retry.disabled = true;
+                try { await reload(); } finally { retry.disabled = false; }
+              },
+            });
+            feedback.replaceChildren(el("span", err.code === "outcome_unknown"
+              ? "スタンプの保存結果を確認できません。" : "この投稿が変更されました。"), retry);
+          } finally {
+            bar.removeAttribute("aria-busy");
+            for (const other of buttons) other.removeAttribute("aria-disabled");
           }
-        } catch (err) {
-          status.textContent = err.message || "リアクションを更新できませんでした。";
-        } finally {
-          bar.removeAttribute("aria-busy");
-        }
-      },
-    });
+        },
+      });
+    buttons.push(btn);
     bar.append(btn);
   }
+  summary.push("もう一度押すと取り消せます。");
+  if (!message.parent_id && message.author_staff_id !== actor && !message.acked_by_me) {
+    summary.push("確認の記録は「確認しました」から。");
+  }
+  bar.append(actionHelp("リアクションと確認", summary.join("\n")), feedback);
   return bar;
 }
 
@@ -647,8 +700,7 @@ function buildMessageCard(msg, handlers) {
     : null;
 
   const status = el("span", "", "hc-quiet", {role: "status"});
-  const reactionBar = el("div", null, "collab-stamps", buildReactionBar(msg, () => reloadCard(), status),
-    actionHelp("リアクションと確認", "スタンプはもう一度押すと取り消せます。確認を記録するには「確認しました」を押します。"));
+  const reactionBar = buildReactionBar(msg, () => reloadCard());
 
   const ackNames = (msg.acks || []).map(a => staffName(a.staff_id, a.name)).join("、");
   const ackSummary = el("p", msg.ack_count
@@ -883,7 +935,7 @@ function buildMessageCard(msg, handlers) {
         repActions,
       ),
       repBodyWrap,
-      buildReactionBar(rep, () => reloadCard({forceThreadOpen: true}), status),
+      buildReactionBar(rep, () => reloadCard({forceThreadOpen: true})),
     );
     replyList.append(repBox);
   }
