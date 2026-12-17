@@ -537,6 +537,10 @@ def _artifact_proof(db, artifact_id, *, material, inference_target=CURRENT_VERSI
 def extraction_kind_map(art_rows, content_hash, *,
                         inference_target: str = CURRENT_VERSION, db=None,
                         material: bool = False, proof_cache=None, allow_partial=False) -> dict:
+    if isinstance(art_rows, (list, tuple)) and not art_rows:
+        # No candidates is the pending state for every kind. Callers can adjust the entries
+        # for a deleted message, so no dictionaries are shared across kinds or messages.
+        return {kind: {"state": "pending", "artifact_id": None} for kind in EXTRACTION_KINDS}
     by_kind: dict = {}
     for kind in EXTRACTION_KINDS:
         kind_rows = [r for r in art_rows if r["kind"] == kind]
@@ -571,7 +575,7 @@ def extraction_kind_map(art_rows, content_hash, *,
 
 def _context_inputs(db, message, *, by_kind=None, art_rows=None, material=False,
                     allow_partial=False):
-    """(art_rows, by_kind, body) for a full-body message, or None when it has no body."""
+    """(art_rows, by_kind, body) when a full-body message has candidate documents to check."""
     if message.get("body_state") not in (None, "full"):
         return None
     if art_rows is None:
@@ -582,6 +586,9 @@ def _context_inputs(db, message, *, by_kind=None, art_rows=None, material=False,
             "ORDER BY artifact_id DESC",
             (message["project_id"], *_LEGACY_UNSCOPED_KINDS, message["message_id"],
              *EXTRACTION_KINDS)).fetchall()
+    if not art_rows:
+        # These items come only from stored documents. A body alone has no quotes to verify.
+        return None
     if by_kind is None:
         by_kind = extraction_kind_map(art_rows, message["content_hash"], db=db,
                                       material=material, allow_partial=allow_partial)
@@ -1188,7 +1195,7 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
         if summary is not None:
             text = json.dumps(summary["content"], ensure_ascii=False, sort_keys=True)
             summaries.append({"kind": "semantic_summary", "artifact_id": summary["artifact_id"], "text": text})
-    return summaries, derived_summaries_signature(summaries)
+    return summaries
 
 
 def _semantic_summary_config(db, cfg, pid, root):
@@ -1440,6 +1447,10 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
             proof_state[0] = None
     columns = ("m.*" if hydrate else "m.message_id,m.project_id,m.content_hash,m.body_state,"
                "m.posted_at,m.posted_at_ts,m.sender_id,m.sender_name,m.parent_id,m.first_seen")
+    # Only the digests of empty inputs are identical. The summary, including any verified
+    # semantic output, and the unfinished scan reservation are still checked for every post.
+    empty_summaries = derived_summaries_signature([])
+    empty_items = context_items_signature([None, None, None])
     for row in db.execute(f"SELECT {columns},length(m.body_text) AS body_length FROM messages m "
                           "WHERE project_id=? " + ("AND message_id=? " if mid is not None else "")
                           + "ORDER BY message_id", (pid, mid) if mid is not None else (pid,)):
@@ -1447,34 +1458,34 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
         rows = extractions.get(message["message_id"], [])
         # One exact proof per artifact serves both the summary and the item read.
         proof_cache = {}
-        derived, derived_sig = _context_derived_summaries(db, message, rows, cfg,
-                                                          proof_state=proof_state,
-                                                          material=material,
-                                                          proof_cache=proof_cache,
-                                                          allow_partial=allow_partial)
+        derived = _context_derived_summaries(db, message, rows, cfg, proof_state=proof_state,
+                                             material=material, proof_cache=proof_cache,
+                                             allow_partial=allow_partial)
         message["derived_summaries"] = derived if hydrate else []
-        message["derived_summary_sig"] = derived_sig
+        message["derived_summary_sig"] = derived_summaries_signature(derived) if derived else empty_summaries
         message["derived_summary_chars"] = sum(len(summary["text"]) for summary in derived)
-        art_rows = list(reversed(rows))
-        by_kind, documents = None, [None, None, None]
-        if message.get("body_state") in (None, "full") and (message.get("body_length") or 0) > 0:
+        by_kind, items = None, []
+        message["extraction_sig"] = empty_items
+        if rows and message.get("body_state") in (None, "full") and (message.get("body_length") or 0) > 0:
+            art_rows = list(reversed(rows))
             by_kind = extraction_kind_map(art_rows, message["content_hash"], db=db,
                                           material=material, proof_cache=proof_cache,
                                           allow_partial=allow_partial)
             documents = _selected_context_documents(art_rows, by_kind)
-        # The stored items the scan input is derived from; the body is bound by
-        # content_hash and the derivation code by the contract's context version,
-        # so the shallow read signs them without re-deriving the items.
-        message["extraction_sig"] = context_items_signature(
-            [(document or {}).get("patient_context") for document in documents])
-        items = source_patient_context(db, message, by_kind=by_kind, art_rows=art_rows,
-                                       material=material, allow_partial=allow_partial) if hydrate and by_kind is not None else []
-        source = {key: message.get(key) for key in
-                  ("project_id", "message_id", "content_hash", "posted_at_ts")}
-        items = project_context_items(items, "detail", source)
-        # Explicit headings remain usable before the ordinary extractor runs.
-        items = context_items({"patient_context": items + (extract_context(message.get("body_text")) if hydrate else [])},
-                              message.get("body_text"))
+            # The body and the derivation code are bound separately. A shallow read signs
+            # the stored inputs without re-deriving the items.
+            message["extraction_sig"] = context_items_signature(
+                [(document or {}).get("patient_context") for document in documents])
+            if hydrate:
+                selected = source_patient_context(db, message, by_kind=by_kind, art_rows=art_rows,
+                                                  material=material, allow_partial=allow_partial)
+                source = {key: message.get(key) for key in
+                          ("project_id", "message_id", "content_hash", "posted_at_ts")}
+                items = project_context_items(selected, "detail", source)
+        if hydrate:
+            # Explicit headings remain usable before the ordinary extractor runs.
+            body = message.get("body_text")
+            items = context_items({"patient_context": items + extract_context(body)}, body)
         extraction_partial = (by_kind or {}).get("extract_llm", {}).get("partial")
         record = {**message, "source": "chat", "items": items,
                   **({"extraction_partial": extraction_partial} if isinstance(extraction_partial, dict) else {}),

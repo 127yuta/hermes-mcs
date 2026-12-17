@@ -131,6 +131,45 @@ class ChatPageReadsTest(unittest.TestCase):
                         self.assertEqual(reads.call_args.args[1], 11)
                         self.assertFalse(reads.call_args.kwargs["hydrate"])
 
+    def test_missing_extractions_skip_body_probes_without_losing_current_or_stale_evidence(self):
+        statements = []
+        self.view.db.set_trace_callback(statements.append)
+        try:
+            records, coverage, _ = read_model._records_coverage(self.view.db, "detail", 11, None)
+        finally:
+            self.view.db.set_trace_callback(None)
+        by_id = {r["message_id"]: r for r in records}
+        self.assertTrue(by_id[1]["patient_context"])
+        self.assertEqual(by_id[5]["extraction"]["extract_v1"]["state"], "stale")
+        self.assertEqual(by_id[4]["state"], "stale")
+        self.assertEqual(coverage["collection"]["messages"], len(records))
+        for mid in (6, 7):
+            self.assertEqual(by_id[mid]["patient_context"], [])
+            self.assertEqual(by_id[mid]["state"], "pending")
+            self.assertFalse(any("SELECT body_text FROM messages" in sql and f"message_id={mid}" in sql
+                                 for sql in statements))
+        self.assertIsNot(by_id[6]["extraction"]["extract_llm"], by_id[7]["extraction"]["extract_llm"])
+
+    def test_empty_inputs_share_only_signatures_and_keep_explicit_headings(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(ledger.Ledger(str(Path(tmp) / "messages.db"))) as store:
+            db = store.db
+            with db:
+                db.execute("INSERT INTO patients(project_id,patient_name,project_type) VALUES(1,'合成 試験','medical')")
+                db.executemany("INSERT INTO messages(message_id,project_id,body_text,body_state,content_hash) "
+                               "VALUES(?,1,?,'full',?)", [(mid, f"病名: 合成疾患{mid}", f"{mid:064x}") for mid in (1, 2)])
+            with patch.object(mcs_queries, "context_items_signature", wraps=mcs_queries.context_items_signature) as items, \
+                    patch.object(mcs_queries, "derived_summaries_signature", wraps=mcs_queries.derived_summaries_signature) as summaries:
+                full = list(mcs_queries.patient_context_sources(db, 1, cfg={}))
+                self.assertEqual((items.call_count, summaries.call_count), (1, 1))
+            shallow = list(mcs_queries.patient_context_sources(db, 1, cfg={}, hydrate=False))
+            self.assertEqual([row["items"][0]["text"] for row in full], ["合成疾患1", "合成疾患2"])
+            self.assertEqual([row["items"] for row in shallow], [[], []])
+            self.assertIsNot(shallow[0]["items"], shallow[1]["items"])
+            self.assertIsNot(full[0]["derived_summaries"], full[1]["derived_summaries"])
+            for row in full + shallow:
+                self.assertEqual(row["extraction_sig"], mcs_queries.context_items_signature([None, None, None]))
+                self.assertEqual(row["derived_summary_sig"], mcs_queries.derived_summaries_signature([]))
+
     def test_full_machine_read_still_includes_response_and_shadow_status(self):
         rows = self.view.read("timeline", project=22)["items"]
         self.assertEqual(rows[0]["metadata_shadow"]["state"], "observed")
