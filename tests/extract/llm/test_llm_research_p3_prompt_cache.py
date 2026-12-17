@@ -27,8 +27,8 @@ def test_next_prompt_builders_preserve_existing_cloud_cache_head_bytes():
     # Fixed cloud batch prefixes and the existing repair prefix, from the X6a baseline.
     heads = (extract_llm._PROMPT_HEAD, extract_llm._BATCH_HEAD, extract_llm._REPAIR_HEAD)
     assert tuple(sha256(head.encode("utf-8")).hexdigest() for head in heads) == (
-        "c14b498ff6c2a02b5bd7f065dd86e6ec3bec075c24da239cd878f147852065c7",
-        "e3fbd1edcce01e25858f0cd347b60d66fa21728ac188420d791a5dd923bb1952",
+        "f86fa5fbfb2b98996e36dc07a2ffa88e48324a6b51fec9c7514ab7bb5ac2ec2b",
+        "f250be4a789460c0e836e8660b13db5b7ca76e7ee7917becbc88cec0d64ad270",
         "510ba8d646b45446cfdd7cdb0864d0ea574d99e2109bfea8a367f3a580d76b77",
     )
 
@@ -189,3 +189,42 @@ def test_model_target_scope_is_owned_once_and_restores_on_nested_failure(monkeyp
         assert extract_llm._resolved_llm() == first
     assert extract_llm._resolved_llm() == outer
     assert extract_llm._CALL_NOTES.items is notes and notes == []
+
+
+def test_local_extract_and_repair_share_system_head_history_and_slot(monkeypatch):
+    import extract_llm_provider
+    sent = []
+    slot_calls = [1, 2, 2]
+    monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", "plain")
+    monkeypatch.setattr(extract_llm, "_FMT_MODE", "plain")
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TS", 10**12)
+    monkeypatch.setattr(extract_llm, "_FMT_TS", 10**12)
+    monkeypatch.setattr(extract_llm_provider, "_probe_format", lambda **kw: "plain")
+    monkeypatch.setattr(extract_llm_provider, "_choose_slot", lambda: slot_calls.pop(0))
+    monkeypatch.setattr(extract_llm.local_llm, "admission_enabled", lambda: False)
+    replies = [
+        {"status": 200, "finish_reason": "stop",
+         "text": json.dumps({"symptoms": [{"text": "咳", "negated": False, "evidence": "ない引用"}],
+                             "summary": "合成"}, ensure_ascii=False)},
+        {"status": 200, "finish_reason": "stop",
+         "text": json.dumps({"symptoms": [], "summary": "合成"}, ensure_ascii=False)},
+    ]
+
+    def fake_chat(prompt, **kw):
+        sent.append({"prompt": prompt, "system": kw.get("system"),
+                     "history": kw.get("history"),
+                     "slot": (kw.get("extra_payload") or {}).get("id_slot")})
+        return replies.pop(0)
+
+    monkeypatch.setattr(extract_llm.local_llm, "chat", fake_chat)
+    out = extract_llm.llm_extract("合成の本文です。", posted_at=POSTED)
+    assert out is not None and len(sent) == 2
+    first, repair = sent
+    assert first["system"] == extract_llm._PROMPT_HEAD
+    assert not first["prompt"].startswith(extract_llm._PROMPT_HEAD)
+    assert first["history"] is None
+    assert repair["system"] == first["system"]
+    assert repair["history"] is not None and len(repair["history"]) == 2
+    assert repair["history"][0] == first["prompt"]
+    assert repair["slot"] == first["slot"] == 1
+    assert "ない引用" in repair["prompt"]

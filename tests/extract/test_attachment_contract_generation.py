@@ -83,10 +83,10 @@ UNBOUND = frozenset({
 # schema, the model and the source. An edit that changes what a post stores raises
 # inference_version.CURRENT_VERSION, EXTRACT_VERSION, PATIENT_CONTEXT_VERSION or PLAN_VERSION;
 # recording the new digest alone keeps every stored post result and paid answer current.
-REVIEWED_GENERATION = 1
-REVIEWED_HOLD_EPOCH = 2
+REVIEWED_GENERATION = 2
+REVIEWED_HOLD_EPOCH = 3
 REVIEWED = {
-    'attachment_extraction': 'df4f3185d2a9dd2779ba2900a0cad80d0f9f6cc4fac0e49cdafedec6b000d5b1',
+    'attachment_extraction': '53786540461b956eedfa3364d873d4fe8554d1ecc9ed77eac26999a97d322c6c',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
     # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
     'attachment_inference': '37e405ed00f89f8a5e060595ad0bbbc6309cb62d77b542e7b1b49a5ef81798de',
@@ -103,22 +103,22 @@ REVIEWED = {
     'clinical_values': 'c6b3e0b325f3742fdd2748a509aa03f3bba5472da69e4380ab519a80218116f0',
     'drug_mentions': 'b50e22333e2bc05c49e73afb2ef62d9647013a38768f0e94ffee965899806870',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
-    'extract_evidence_checks': '37dd9d7c620670c14a87ad7e35e216b0c508a80296697340e0f63cdf46632fdc',
-    'extract_field_validator': 'c42d59071da9b2e9eafb71fbb0f5de919b847e7bd27913fd77957d6fe764567e',
-    'extract_llm_engine': '3e7be018b3c3e49bb61caa587af74310e4d77e10817e1c5b43e003dbb0d85e70',
-    'extract_llm_prompts': '3c0b8aadf85c962e5b3250aa1d39fe9ba4992b632a76da5d37eabe31aee4dae1',
+    'extract_evidence_checks': 'da961ca9c31719f1ab6df1ac2075e2e3ed75aca88758dbebda23440b511c465c',
+    'extract_field_validator': 'd42799b47d5a81fbdec14d9c42fadc4512ebc9845c92320b21880bde056c1d75',
+    'extract_llm_engine': '1739e75eb2c62aa228fd4625f3c7813058bc742fcd249dd753e92016d530747f',
+    'extract_llm_prompts': 'df5c90a47ee58bcfaa184b46d8862a05a1a8e75fd569f74f88833b8c66d8c6ca',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
-    'extract_quality': 'b0ca9dc738880cffd1e98dc850a7d64374d8f75eae6d9984ca652139d43d1c85',
+    'extract_quality': 'd060727665dfc4b04ce274116847da57b5ca0bda78166c58ee95471dba6d88d1',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
-    'extract_schema': '0aca914f3778978094542aaebbf8d7c943f70aaab1fc5eb0d6bd10ea04c2a8bd',
+    'extract_schema': 'a52a3ef7a94a3a175727aab6b98ebd7eba600903290f0082ea5bc906e498b541',
     'extract_validation': '32fb4b3fcb9192b4e47ec6b90286d5e58c545eda7bf02450919d633f1623c0a9',
-    'extract_validation_vocab': '563e2ddf40c6daa4db60c3d37bbd0c443dbfe844a09c681d12d9d3d5fb1029ad',
+    'extract_validation_vocab': 'a77feed976d2f0c2417b81ab680afd07691372b4605c478ae54bcb5fc8c452fa',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
-    'inference_version': 'fc32dbfd82cb1a0c3788a01d0206b647b268dc94de25ecf4647c4b32662562da',
+    'inference_version': 'edf929eb191ebfa524af9a16208b0245ede7dfae27d9c5d9cd4f3e2e0ba1cd3f',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
-    'patient_context': '41b678bd9123c4e12f99cbcc546f44a51177209a1060357829bde08c2cfa03b8',
+    'patient_context': 'dc4ab78e03426ef18e0ddd3afd19052f7f87822071a04dcc2361c7a53cf374dd',
     'patient_state_context': '3248582820eacdaf8deb2968fb90e6576ce9c81ae7031c0db63fd3aeb22839b4',
     'rules_message': 'c8e59533738aff8c53c2fa7df90d58e7809dfe8d53c061f706c3e9a595e1f600',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
@@ -135,7 +135,7 @@ PINNED = {
     # sends, the sampling the model runs with and the stored outputs are unchanged.
     ('local_llm', 'chat'): '4ce2ad27ad57c5243bef65d7d3ded24a8e2a5c89759060d46c36ef1a90394343',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
-    ('extract_llm_provider', '_llm_call'): '1231cd7d809cf8d8e947acd01e3340785929f3ef5f338abe5b0f275fd12172fa',
+    ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
     ('mcs_util', 'json_object'): '4adb5c167830fc880e6258eee24718160cfad87c9f9177148ac3765a15700a0e',
     ('mcs_util', '_model_object'): 'ee49abb5ac0f9c3ed58bbbee3e068b503c3a77b93861744a8bf35c2dd2719c81',

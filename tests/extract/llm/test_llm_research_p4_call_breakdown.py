@@ -34,7 +34,8 @@ def _fake_backend(monkeypatch, reply):
     def chat(prompt, **kwargs):
         assert kwargs["max_tokens"] == 1600
         calls.append(prompt)
-        piece = prompt.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        source = kwargs["history"][0] if kwargs.get("history") else prompt
+        piece = source.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
         return reply(piece, prompt)
     monkeypatch.setattr(extract_llm.local_llm, "chat", chat)
     return calls
@@ -58,7 +59,7 @@ def test_run_pending_breaks_calls_down_by_reason(db, monkeypatch):
         full.append(piece)
         if len(full) == 1:
             return {"status": 200, "text": json.dumps(bad), "finish_reason": "stop"}
-        assert "前回出力" in prompt
+        assert "前回出力" in prompt or "前回のJSON出力" in prompt
         return {"status": 200, "text": '{"symptoms":[],"summary":"途中"}', "finish_reason": "length"}
     _fake_backend(monkeypatch, reply)
     res = extract_llm.run_pending(db, limit=1, budget_s=200)

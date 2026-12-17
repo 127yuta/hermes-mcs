@@ -185,7 +185,8 @@ def _fake_backend(monkeypatch, reply):
 
     def chat(prompt, **kwargs):
         assert kwargs["max_tokens"] == 1600
-        piece = prompt.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
+        source = kwargs["history"][0] if kwargs.get("history") else prompt
+        piece = source.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
         response = reply(piece)
         if response.get("status") == 200 and response.get("finish_reason") == "stop":
             try:

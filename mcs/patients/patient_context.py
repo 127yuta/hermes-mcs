@@ -572,6 +572,15 @@ def noncurrent_detail(body: str, evidence: str, value: str, *, key=None, subject
     return bool(verdicts) and all(verdicts)
 
 
+def _text_contained(value: str, quote: str) -> bool:
+    """Whether *value* is contained in *quote* verbatim or under NFKC/dash/whitespace folding."""
+    if value in quote:
+        return True
+    from mcs_util import fold_dashes, fold_map
+    needle = fold_map(fold_dashes(value))[0]
+    return bool(needle) and needle in fold_map(fold_dashes(quote))[0]
+
+
 def detail_items(items, body: str, parent_span, category=None, subject=None) -> list[dict]:
     """Keep each raw attribute only inside its parent's unique source quote, category and drug owner."""
     if not isinstance(items, list) or not isinstance(body, str) or parent_span is None:
@@ -582,9 +591,9 @@ def detail_items(items, body: str, parent_span, category=None, subject=None) -> 
                 or item["key"] not in DETAIL_KEYS or not isinstance(item.get("value"), str)
                 or not item["value"].strip() or not isinstance(item.get("evidence"), str)):
             continue
-        span = locate_quote_span(body, item["evidence"])
+        span = locate_quote_span(body, item["evidence"], dashes=True)
         if (span is None or span[0] < parent_span[0] or span[1] > parent_span[1]
-                or item["value"] not in body[span[0]:span[1]]):
+                or not _text_contained(item["value"], body[span[0]:span[1]])):
             continue
         if category is not None and item["key"] in _DRUG_ONLY_KEYS and category != "medication_management":
             continue
@@ -794,8 +803,8 @@ def context_items(doc, body: str) -> list[dict]:
         text, quote = item.get("text"), item.get("evidence")
         if not isinstance(text, str) or not isinstance(quote, str) or not text.strip():
             continue
-        span = locate_quote_span(body, quote)
-        if span is None or text not in body[span[0]:span[1]]:
+        span = locate_quote_span(body, quote, dashes=True)
+        if span is None or not _text_contained(text, body[span[0]:span[1]]):
             continue
         if item.get("subject") not in ("patient", "family", "other", "unspecified"):
             continue
