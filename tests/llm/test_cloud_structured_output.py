@@ -259,3 +259,22 @@ def test_complete_posts_the_validated_schema():
         client.complete("synthetic prompt", deadline=time.monotonic() + 10, max_tokens=100,
                         reserve_fn=lambda *args: None,
                         response_format={"name": "x", "schema": SYNTHETIC_SCHEMA})
+
+
+def test_cloud_summary_part_sends_the_schema_of_the_part_being_asked():
+    import semantic_llm
+    import semantic_summary_chunks as chunks
+    part = chunks.part_schema([0, 1, 2], semantic_llm.CLAIM_SECTIONS, semantic_llm.CLAIM_KINDS,
+                              semantic_llm.FACT_STATUSES, semantic_llm.POLARITIES)
+    with semantic_transport.inference_targets("synthetic-generation"):
+        assert semantic_transport._cloud_summary_schema() == {}
+        semantic_transport.set_inference_target(1, "facts")
+        assert semantic_transport._cloud_summary_schema() == {}
+        semantic_transport.set_inference_target(1, "summary")
+        whole = semantic_transport._cloud_summary_schema()
+        assert whole["response_schema"] is semantic_transport._SUMMARY_RESPONSE_SCHEMA
+        with semantic_transport.summary_request(system="synthetic fixed head", schema=part):
+            asked = semantic_transport._cloud_summary_schema()
+    # The cloud answer must follow the same part schema the local call uses.
+    assert asked == {"response_schema": part, "schema_name": semantic_transport._SUMMARY_SCHEMA_NAME}
+    assert cloud_client.structured_schema(part) is not None

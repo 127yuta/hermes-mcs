@@ -8,7 +8,8 @@
     "追加したprofile: Anthropic の haiku-medium-s・sonnet-medium-s・sonnet-high-s、OpenAI の luna-medium-s・sol62-medium-s・sol62-high-s。それぞれ -s のないprofileと同じ (モデル, 推論強度) と要求の契約を使う。過去の (モデル, 推論強度) の組はどれも残し、公開済みの結果の表示と再利用は変わらない。",
     "Anthropic は output_config.format（type json_schema）、OpenAI は text.format（type json_schema、strict true、ローカルのスキーマ名）で送る。スキーマの変換は cloud_client.structured_schema の1か所で行い、文字数・数値の範囲・正規表現・形式・件数の上限・uniqueItems を除く。任意の項目、additionalProperties: false のないobject、oneOf などの複合、union型が16を超えるスキーマは変換せず、スキーマなしで送る。抽出のスキーマ（任意項目54・union型23）はこれに当たるため送らない。",
     "要求の検証（request_contract_error）は、-s のprofileだけが変換済みのスキーマを持つ本文を通し、スキーマのない本文も従来どおり通す。-s のないprofileや profile のない契約がスキーマを持つ本文は cloud_profile_invalid で止める。",
-    "同じ要求の二重購入の判定（logical_request_fp はシステム文とプロンプトだけ、_answer_stale はモデルと推論強度）は変えない。-s への切替えで成功済みの回答を買い直さない。送信前の予約の入力見積もりにはスキーマの分を足す。"
+    "同じ要求の二重購入の判定（logical_request_fp はシステム文とプロンプトだけ、_answer_stale はモデルと推論強度）は変えない。-s への切替えで成功済みの回答を買い直さない。送信前の予約の入力見積もりにはスキーマの分を足す。",
+    "意味解析の要約を回に分けて依頼するときは、クラウドにもその回のスキーマ（ローカルと同じもの）を送ります。要約全体のスキーマを送ることはありません。"
   ],
   "refs": [
     "mcs/llm/transport/cloud_client.py",
