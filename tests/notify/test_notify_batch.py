@@ -802,7 +802,8 @@ def _record_renders(monkeypatch):
     import notify_cards
     refreshed = []
 
-    def issue(db, card_id, cfg, now, specs):
+    def issue(db, card_id, cfg, now, specs, *, spent_stamp_token=None):
+        assert spent_stamp_token is None
         refreshed.append(card_id)
         return f"synthetic-render-{card_id}"
 

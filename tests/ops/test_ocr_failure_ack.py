@@ -67,7 +67,8 @@ def observed(case):
 
 
 def originals(case):
-    return [tuple(row) for row in case.db.execute('SELECT * FROM artifacts WHERE kind=?', (ocr.KIND,))]
+    return [tuple(row) for row in case.db.execute(
+        'SELECT * FROM artifacts WHERE kind=? ORDER BY artifact_id', (ocr.KIND,))]
 
 
 def test_ack_keeps_exact_failure_coverage_and_future_retry_evidence(case):

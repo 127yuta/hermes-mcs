@@ -301,7 +301,7 @@ def test_consent_hold_tick_freezes_all_but_approve(tmp_path, monkeypatch,
 def test_backup_validation_is_the_independent_step_after_finish(tmp_path, monkeypatch):
     calls = []
     result = {"errors": []}
-    args = SimpleNamespace(jobs_only=False, metadata_shadow=False)
+    args = SimpleNamespace(jobs_only=False, metadata_shadow=False, no_notify=True)
     adapter = SimpleNamespace()
     store = SimpleNamespace(db=SimpleNamespace(in_transaction=False))
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *a: False)

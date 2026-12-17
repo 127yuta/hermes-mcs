@@ -178,9 +178,18 @@ def test_missing_room_wait_keeps_coverage_and_rechecks_on_expiry_or_listing(db, 
 @pytest.mark.parametrize("different", [
     {"listed": True}, {"empty": True}, {"probe": None}, {"history": None},
     {"probe": 403}, {"history": 429}, {"history": 500}, {"partial": True},
-    {"advance": frontier_retry.FORGET_S},
 ])
 def test_unpaired_or_partial_observation_breaks_missing_streak(missing_walk, different):
     for options in ({}, {}, different, {}, {}, {}):
         assert missing_walk(**options)[0] == ["probe", "backfill"]
+    assert not missing_walk()[0]
+
+
+@pytest.mark.parametrize("gap, remaining", [(frontier_retry.FORGET_S - 1, 0), (frontier_retry.FORGET_S, 2)])
+def test_first_paired_missing_observation_after_gap_counts_towards_new_streak(missing_walk, gap, remaining):
+    for _ in range(2):
+        assert missing_walk()[0] == ["probe", "backfill"]
+    assert missing_walk(advance=gap)[0] == ["probe", "backfill"]
+    for _ in range(remaining):
+        assert missing_walk()[0] == ["probe", "backfill"]
     assert not missing_walk()[0]
