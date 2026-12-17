@@ -152,7 +152,7 @@ def mcs_patients(snapshot, allowed):
     return rows
 
 
-def mcs_activity(snapshot, allowed, project_ids=None):
+def mcs_activity(snapshot, allowed, project_ids=None, *, homecare_db=None):
     """Metadata-only recent posting activity of the requested in-scope MCS rooms, never post bodies."""
     view = View(snapshot)
     try:
@@ -163,11 +163,15 @@ def mcs_activity(snapshot, allowed, project_ids=None):
         visible = [dict(row) for row in rows
                    if (allowed is None or row["project_id"] in allowed)
                    and (requested is None or row["project_id"] in requested)]
-        projects = {row["project_id"] for row in visible}
+        held = (homecare_links.unavailable_sources(homecare_db, mcs_db=view.db, allowed=allowed)
+                if homecare_db is not None else set())
+        projects = {row["project_id"] for row in visible} - held
         activity = {row["project_id"]: {**row, "posts": 0, "professions": [], "window_days": 30}
                     for row in visible}
+        for project in held.intersection(activity):
+            activity[project]["on_hold"] = True
         if not projects:
-            return []
+            return list(activity.values())
         marks = ",".join("?" for _ in projects)
         count_params = [since, view.meta["generated_at"], *sorted(projects)]
         counts = {row["project_id"]: row["posts"] for row in view.db.execute(
@@ -816,8 +820,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,
-                                     mcs_activity=lambda project_ids=None: mcs_activity(server.snapshot, server.allowed,
-                                                                                        project_ids),
+                                     mcs_activity=lambda project_ids=None: mcs_activity(
+                                         server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes)
         resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)

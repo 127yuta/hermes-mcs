@@ -808,7 +808,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if scope == "mine" and actor is not None:
                     params["actor"] = str(actor)
                 resolved = homecare_api.read(
-                    db, "scope", params, registry=self.server.homecare_registry,
+                    db, "scope", params, registry=self.server.homecare_registry, allowed=allowed,
                     mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
                 projects = set(resolved["projects"])
                 patients = set(resolved["patients"])
@@ -817,14 +817,15 @@ class ChatHandler(BaseHTTPRequestHandler):
                     raise ValueError("actor_required")
                 resolved = homecare_api.read(
                     db, "scope", {"scope": "mine", "actor": str(actor)},
-                    registry=self.server.homecare_registry,
+                    registry=self.server.homecare_registry, allowed=allowed,
                     mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
                 mine = set(resolved["projects"])
                 projects = mine if projects is None else projects & mine
             if "unlinked" in filter_values:
                 import homecare_links
-                candidates = {row["project_id"] for row in hc.mcs_patients(self.server.snapshot, allowed)}
-                unlinked = candidates - {row["project_id"] for row in homecare_links.current_rows(db)}
+                rooms = hc.mcs_patients(self.server.snapshot, allowed)
+                candidates = {row["project_id"] for row in rooms}
+                unlinked = candidates - {row["project_id"] for row in homecare_links.current_rows(db, rooms=rooms)}
                 projects = unlinked if projects is None else projects & unlinked
         finally:
             db.close()

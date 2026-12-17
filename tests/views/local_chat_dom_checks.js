@@ -3171,7 +3171,7 @@ async function checkBulkLinkConfirmOnce() {
   sandbox.reviewAction = async review => {reviewed = review; return true;};
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []');
   sandbox.api = async kind => kind === "hc/link-candidates"
-    ? {patients: [{patient_id: 7, name: "合成 花子", candidates: [
+    ? {patients: [{patient_id: 7, name: "合成 花子", expected_history: 0, expected_patient_version: 3, candidates: [
                     {project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", revision: "pair"}]},
                   {patient_id: 8, name: "合成 太郎", candidates: [{project_id: 12, patient_name: "合成 太郎"}]}], rooms: []}
     : {items: [], next_cursor: null};
@@ -3190,7 +3190,8 @@ async function checkBulkLinkConfirmOnce() {
   for (let i = 0; i < 10 && !answer; i++) await Promise.resolve();
   assert.equal(typeof answer, "function", "the reviewed batch reaches the write");
   assert.match(reviewed.fields[1][1], /MCS ID 11 \/ 22/);
-  assert.deepEqual(submitted.rows, [{patient: 7, project: 11, expected_room: "pair"}]);
+  assert.deepEqual(submitted.rows, [{patient: 7, project: 11, expected_room: "pair",
+    expected_history: 0, expected_patient_version: 3}]);
   assert.equal(page.links[1].disabled, true, "the table is locked before posting");
   page.links[1].click();
   assert.equal(page.confirm.disabled, true, "no second send while the first is in flight");

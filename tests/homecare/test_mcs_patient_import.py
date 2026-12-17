@@ -176,6 +176,79 @@ class PatientImportTest(unittest.TestCase):
         self.assertEqual(self.sync(*rows)["created"], 0)
         self.assertEqual(links.current_rows(self.db), [])
 
+    def test_bulk_decisions_pin_person_history_and_chart_and_keep_unaffected_rows(self):
+        actor = self.staff()
+        patients = [self.manual(actor, f"合成 試験{i}") for i in range(4)]
+        rooms = [room(i + 10, chart=90 + i, name=f"合成 試験{i}") for i in range(4)]
+        self.sync(*rooms)
+
+        def choices():
+            return homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rooms)
+
+        form = choices()
+        self.assertNotIn("karte_id", repr(form))
+        decisions = [{"patient": r["patient_id"], "project": r["candidates"][0]["project_id"],
+                      "expected_room": r["candidates"][0]["revision"], "expected_history": r["expected_history"],
+                      "expected_patient_version": r["expected_patient_version"]} for r in form["patients"]]
+        records.update(self.db, "patient", patients[0], {"name": "合成 変更", "phone": "000"},
+                       expected_version=1, actor=actor, registry=REGISTRY)
+        links.link(self.db, patients[1], 11, actor=actor)
+        links.unlink(self.db, patients[1], 11, actor=actor)
+        rooms[2]["karte_id"] = 211
+        result = homecare_api.write(self.db, "link.bulk", {"rows": decisions, "actor": actor},
+                                    registry=REGISTRY, mcs_patients=lambda: rooms, allowed=None)
+        self.assertEqual(result["linked"], 1)
+        self.assertEqual([r.get("error") for r in result["results"]], ["version_conflict"] * 3 + [None])
+        self.assertEqual(links.current(self.db), {patients[3]: 13})
+        refreshed = choices()
+        self.assertEqual({r["project_id"] for r in refreshed["rooms"]}, {10, 11})
+        updated = {r["patient_id"]: r for r in refreshed["patients"]}
+        self.assertEqual(updated[patients[0]]["expected_patient_version"], 2)
+        self.assertEqual(updated[patients[1]]["expected_history"], links.history(self.db, patients[1])[0]["link_id"])
+        self.assertEqual(updated[patients[2]]["candidates"], [])
+
+    def test_display_and_staff_decisions_check_a_publication_newer_than_the_import(self):
+        rows = [room(11), room(22, "patient")]
+        self.sync(*rows)
+        actor = self.staff()
+        pid = links.patient_of(self.db, 11)
+
+        def read(route, **params):
+            return homecare_api.read(self.db, route, params, registry=REGISTRY, mcs_patients=lambda: rows)
+
+        preview = read("linked", project="11", preview="1")
+        rows[0]["karte_id"] = 91
+        self.assertEqual(read("scope", scope=f"person:{pid}")["projects"], [22])
+        self.assertEqual(set(read("mcs-context", projects="11,22")["projects"]), {22})
+        self.assertIsNone(read("linked", project="11")["patient"])
+        self.assertEqual(read("patients")["items"][0]["project_id"], 22)
+        for route in ("patient", "sheet"):
+            data = read(route, patient=str(pid))["mcs"]
+            self.assertEqual(data["project_id"], 22)
+            self.assertTrue(data["on_hold"])
+            self.assertNotIn("confirm_revision", data)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            homecare_api.write(self.db, "link", {"patient": pid, "actor": actor, "project": 11,
+                               "confirm_current": True, "expected_history": -pid, "expected_patient_version": 1,
+                               "expected_room": preview["revision"]}, registry=REGISTRY, allowed=None,
+                               mcs_patients=lambda: rows)
+        self.assertFalse(links.confirmed_sources(self.db))
+        self.assertEqual(links.holds(self.db), {})
+        rows[1]["fetch_reason"] = "access_revoked"
+        self.assertEqual(read("patients")["items"][0]["mcs_state"], "on_hold")
+        rows.extend([room(33, chart=93, is_archived=1), room(44, "group", fetch_state="forbidden")])
+        self.assertFalse(read("link-candidates")["rooms"])
+        for project in (33, 44):
+            with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                read("linked", project=str(project), preview="1")
+
+        def missing():
+            raise OSError("no publication")
+
+        directory = homecare_api.read(self.db, "patients", {}, registry=REGISTRY, mcs_patients=missing)
+        self.assertEqual(directory["items"][0]["mcs_state"], "on_hold")
+        self.assertEqual(directory["items"][0]["patient_id"], pid)
+
     def test_later_disambiguation_registers_once_even_when_no_room_is_new(self):
         staff = self.staff()
         manual = self.manual(staff, "合成 花子")

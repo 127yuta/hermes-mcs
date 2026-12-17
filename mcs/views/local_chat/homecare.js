@@ -1726,7 +1726,8 @@ function linkChoice(row, onChange) {
   choice.setAttribute("role", "group"); choice.setAttribute("aria-label", `${who} の対応付け`);
   const note = el("p", null, "hc-link-result");
   const multiple = row.candidates.length > 1;
-  const item = {patient: id, room: multiple ? null : row.candidates[0], action: "later", note};
+  const item = {patient: id, room: multiple ? null : row.candidates[0], action: "later", note,
+    expected_history: row.expected_history, expected_patient_version: row.expected_patient_version};
   const roomLabel = candidate => `${mcsIds(candidate)}　${candidate.patient_name}`;
   const choose = action => {
     if (action === "link" && !item.room) return;
@@ -1814,6 +1815,7 @@ function linkReviewForm(patients, current) {
     }
     const selected = chosen(), rows = selected.map(item => ({
       patient: item.patient, project: item.room.project_id, expected_room: item.room.revision,
+      expected_history: item.expected_history, expected_patient_version: item.expected_patient_version,
     }));
     const staff = hc.staff.find(s => s.staff_id === actor), why = reason.value;
     message.textContent = "";

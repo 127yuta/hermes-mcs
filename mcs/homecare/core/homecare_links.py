@@ -46,9 +46,9 @@ def holds(db):
     return dict(db.execute("SELECT project_id,hold_reason FROM mcs_patient_channels WHERE hold_reason IS NOT NULL"))
 
 
-def require_available(db, projects):
+def require_available(db, projects, *, rooms=None):
     """Neither a preview nor a staff decision may attach an unresolved source."""
-    if not holds(db).keys().isdisjoint(projects):
+    if not unavailable_sources(db, rooms=rooms, allowed=projects).isdisjoint(projects):
         raise Conflict("version_conflict")
 
 
@@ -83,20 +83,22 @@ def reserved_rows(db, *, project=None):
 def unavailable_sources(db, *, mcs_db=None, rooms=None, project=None, allowed=None):
     """Check registered identities without treating out-of-scope rooms as absent."""
     held = set(holds(db))
-    if (mcs_db is not None or rooms is not None) and _has_channels(db):
+    if rooms is None and mcs_db is not None:
+        rooms = patient_channels.rooms(mcs_db, allowed, project=project)
+    if rooms is not None and _has_channels(db):
         sql = "SELECT project_id,karte_id,project_type FROM mcs_patient_channels"
         saved = db.execute(sql) if project is None else db.execute(sql + " WHERE project_id=?", (project,))
         known = {pid: (chart, kind) for pid, chart, kind in saved if allowed is None or pid in allowed}
         if known:
-            if rooms is None:
-                rooms = patient_channels.rooms(mcs_db, allowed, project=project)
             held.update(patient_channels.discrepancies(known, rooms))
+    if rooms is not None:
+        held.update(row["project_id"] for row in rooms if patient_channels.inactive(row))
     return held
 
 
-def current_rows(db, *, mcs_db=None, rooms=None, project=None):
+def current_rows(db, *, mcs_db=None, rooms=None, project=None, allowed=None):
     """Usable sources, optionally checked against an MCS read newer than the last import."""
-    held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project)
+    held = unavailable_sources(db, mcs_db=mcs_db, rooms=rooms, project=project, allowed=allowed)
     return [row for row in reserved_rows(db, project=project) if row["project_id"] not in held]
 
 
@@ -116,24 +118,24 @@ def confirmed_sources(db, *, patient_id=None):
 
 def current(db, *, allowed=None):
     """One preferred visible project per patient. A hidden link is still a link."""
+    return directory_links(db, allowed=allowed)[0]
+
+
+def directory_links(db, *, allowed, rooms=None):
+    """Preferred visible room and review status from the same set of reserved links."""
     result = {}
-    held = holds(db)
-    for row in reserved_rows(db):
+    held = unavailable_sources(db, rooms=rooms, allowed=allowed)
+    rows = reserved_rows(db)
+    for row in rows:
         patient, project = row["patient_id"], row["project_id"]
         if result.setdefault(patient, None) is None and project not in held and (allowed is None or project in allowed):
             result[patient] = project
-    return result
+    return result, _paused(rows, held, allowed)
 
 
 def _paused(rows, held, allowed):
     return {row["patient_id"] for row in rows
             if row["project_id"] in held and (allowed is None or row["project_id"] in allowed)}
-
-
-def held_patients(db, *, allowed=None):
-    """People with a suspended source in scope. Never identify a hidden room."""
-    held = holds(db)
-    return _paused(reserved_rows(db), held, allowed) if held else set()
 
 
 def snapshot_channels(db, rooms, *, allowed):
@@ -252,10 +254,17 @@ def unlink(db, patient_id, project_id, *, actor, reason=""):
         unlink_tx(db, patient_id, project_id, actor=actor, reason=reason)
 
 
+def history_heads(db, *, patient_id=None):
+    """Latest link or unlink (including initial imports) for each patient with a decision."""
+    where = "" if patient_id is None else " WHERE patient_id=?"
+    args = () if patient_id is None else (patient_id,)
+    return dict(db.execute("SELECT patient_id,max(link_id) FROM patient_mcs_actions" + where +
+                           " GROUP BY patient_id", args))
+
+
 def check_history(db, patient_id, last_link_id):
     """Reject a stale decision even if the same patient and room were unlinked and linked again."""
-    latest = db.execute("SELECT coalesce(max(link_id),0) FROM patient_mcs_actions WHERE patient_id=?",
-                        (patient_id,)).fetchone()[0]
+    latest = history_heads(db, patient_id=patient_id).get(patient_id, 0)
     if type(last_link_id) is not int or last_link_id != latest:
         raise Conflict("version_conflict")
 
@@ -279,7 +288,7 @@ def available_rooms(db, mcs_patients, taken):
     """Offer each free, fully visible personal channel once for staff confirmation."""
     scope = {row["project_id"]: row for row in mcs_patients if row.get("project_type") != "group"}
     channels = _channels(db)
-    held = holds(db)
+    held = unavailable_sources(db, rooms=scope.values(), allowed=scope)
     rooms = []
     for project, row in scope.items():
         ids = channels.get(project, [project])

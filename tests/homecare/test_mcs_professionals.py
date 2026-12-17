@@ -195,6 +195,9 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual(self.linked(), [])
         read = chat.room_posts_reader(self.db, self.server.snapshot, None)
         self.assertEqual(read(self.other, "2023-11-15", "2023-11-15"), {"state": "missing", "posts": []})
+        participation = chat.answer(self.server, "GET", "participation", "")
+        self.assertEqual(participation["projects"], [])
+        self.assertEqual(participation["unmeasured"]["incomplete"], 2)
         self.server.allowed = {11, 22}
         self.assertEqual(self.read()["projects"], [11, 22])
         self.assertEqual(links.holds(self.db), {})

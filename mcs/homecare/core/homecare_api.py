@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 from itertools import islice
 import json
+import sqlite3
 
 import homecare_registry
 import homecare_links as links
@@ -504,15 +505,19 @@ def _read_visit_batch(db, params, ctx):
 def _read_scope(db, params, ctx):
     # ``mine`` needs the member it belongs to; the resident server puts its session's staff id in ``actor``.
     scope, actor = _ledger_scope(params)
-    projects = {row["project_id"] for row in ctx.mcs_patients() if row.get("project_id") is not None}
-    resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects, actor=actor)
+    rooms = ctx.mcs_patients()
+    projects = {row["project_id"] for row in rooms if row.get("project_id") is not None}
+    resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects, actor=actor,
+                                              rooms=rooms, allowed=ctx.allowed)
     return {"scope": scope, "projects": sorted(resolved["projects"]), "patients": sorted(resolved["patients"]),
             "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
 
 
 def _read_mcs_context(db, params, ctx):
     raw = params.get("projects", "")
-    visible = {row["project_id"] for row in ctx.mcs_patients() if row.get("project_id") is not None}
+    rooms = ctx.mcs_patients()
+    visible = {row["project_id"] for row in rooms if row.get("project_id") is not None}
+    visible.difference_update(links.unavailable_sources(db, rooms=rooms, allowed=ctx.allowed))
     ids = []
     for value in raw.split(",")[:200]:
         if value.isascii() and value.isdigit() and int(value) in visible:
@@ -538,7 +543,15 @@ def _read_notices(db, params, ctx):
 def _read_patients(db, params, ctx):
     choices = params.get("choices") == "1"
     unlinked = params.get("link") == "unlinked"
-    linked = links.current(db, allowed=ctx.allowed) if unlinked or not choices else {}
+    if choices:
+        linked = links.current(db, allowed=ctx.allowed) if unlinked else {}
+    else:
+        try:
+            rooms = ctx.mcs_patients()
+        except (OSError, sqlite3.Error, ValueError):
+            # The local directory remains available even before the first publication.
+            rooms = []
+        linked, paused = links.directory_links(db, rooms=rooms, allowed=ctx.allowed)
     patient_id = _id(params["id"]) if choices and "id" in params else None
     visible = None
     if params.get("scope", "all") != "all":
@@ -550,7 +563,6 @@ def _read_patients(db, params, ctx):
     if choices:
         return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
     upcoming = visits.next_planned(db, visits.site_today())
-    paused = links.held_patients(db, allowed=ctx.allowed)
     return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"]),
                        **({"mcs_state": "on_hold" if row["patient_id"] in paused else "out_of_scope"}
                           if row["patient_id"] in linked and linked[row["patient_id"]] is None else {})}
@@ -599,9 +611,11 @@ def _read_linked(db, params, ctx):
     if params.get("preview") == "1":
         # Confirm the room without returning any other patient's ledger details.
         ids = _check_channel_scope(db, project, ctx.allowed)
-        links.require_available(db, ids)
+        links.require_available(db, ids, rooms=scope.values())
         return {**_room_preview(scope, project, kind, ids),
                 "in_use": bool(links.patients_of(db, project))}
+    if project in links.unavailable_sources(db, rooms=scope.values(), allowed={project}):
+        return {"kind": kind, "patient": None, "patients": []}
     person = links.patient_of(db, project)
     return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
             "patients": [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]}
@@ -616,12 +630,16 @@ def _read_link_candidates(db, params, ctx):
     for room in links.available_rooms(db, scope.values(), taken):
         project = room["project_id"]
         preview = _room_preview(scope, project, "patient_room", room.get("project_ids", [project]))
-        rooms.append({**room, "revision": preview["revision"]})
+        public = {key: room[key] for key in ("project_id", "project_ids", "patient_name", "project_type", "fetch_state")
+                  if key in room}
+        rooms.append({**public, "revision": preview["revision"]})
+    history = links.history_heads(db)
     patients = []
     for row in records.patient_list(db):
         if row["patient_id"] in linked:
             continue
         patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"), "birth_date": row.get("birth_date"),
+                         "expected_patient_version": row["version"], "expected_history": history.get(row["patient_id"], 0),
                          "candidates": links.candidates(db, row["patient_id"], rooms, taken=taken)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
     return {"patients": patients, "rooms": rooms}
@@ -788,7 +806,8 @@ def _room_preview(scope, project, kind, ids):
     if any(pid not in scope for pid in ids):
         raise ValueError("project_not_allowed")
     name = links.channel_name(scope, ids)
-    sources = [(pid, scope[pid].get("project_type"), scope[pid].get("patient_name")) for pid in ids]
+    sources = [(pid, scope[pid].get("project_type"), scope[pid].get("patient_name"), scope[pid].get("karte_id"))
+               for pid in ids]
     key = json.dumps([project, kind, sources]).encode()
     return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest(),
             **({"project_ids": ids} if len(ids) > 1 else {})}
@@ -798,6 +817,7 @@ def _check_link(db, project, scope, allowed, request):
     """Check both single and batch confirmations inside the link transaction."""
     kind = _link_kind(project, allowed, scope)
     ids = _check_channel_scope(db, project, allowed)
+    links.require_available(db, ids, rooms=scope.values())
     preview = _room_preview(scope, project, kind, ids)
     if "expected_room" in request and request["expected_room"] != preview["revision"]:
         raise homecare_store.Conflict("version_conflict")
@@ -810,7 +830,7 @@ def _patient_channel(db, patient_id, scope, *, allowed=None):
     if not rows:
         return None, None, {"patient_name": None}
     projects = [row["project_id"] for row in rows]
-    held = links.holds(db)
+    held = links.unavailable_sources(db, rooms=scope.values(), allowed=allowed)
     visible = [pid for pid in projects if pid in scope and pid not in held]
     paused = any(pid in held and (allowed is None or pid in allowed) for pid in projects)
     restricted = allowed is not None and not set(projects).issubset(allowed)
@@ -1569,6 +1589,16 @@ def _write_team_end(db, body, op, ctx):
     return {"ok": True}
 
 
+def _check_patient_decision(db, patient, request):
+    """Validate a reviewed patient and the staff decision visible when the form was opened."""
+    if "expected_patient_version" in request:
+        version = request["expected_patient_version"]
+        if type(version) is not int or records.get(db, "patient", patient)["version"] != version:
+            raise homecare_store.Conflict("version_conflict")
+    if "expected_history" in request:
+        links.check_history(db, patient, request["expected_history"])
+
+
 def _write_link(db, body, op, ctx):
     actor = body.get("actor")
     project = _id(body.get("project"))
@@ -1590,12 +1620,7 @@ def _write_link(db, body, op, ctx):
                 expected = body["expected_projects"]
                 if expected != ids or any(type(item) is not int for item in expected):
                     raise homecare_store.Conflict("version_conflict")
-        if "expected_patient_version" in body:
-            version = body["expected_patient_version"]
-            if type(version) is not int or records.get(db, "patient", patient)["version"] != version:
-                raise homecare_store.Conflict("version_conflict")
-        if "expected_history" in body:
-            links.check_history(db, patient, body["expected_history"])
+        _check_patient_decision(db, patient, body)
         if op == "link":
             links.link_tx(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind,
                           reviewed=reviewed, confirm_current=confirm)
@@ -1611,8 +1636,7 @@ def _write_link_bulk(db, body, op, ctx):
     if not isinstance(rows, list) or len(rows) > 200 or not isinstance(reason, str):
         raise ValueError("bad_request")
     records.require_actor(db, actor)
-    scope_rows = list(ctx.mcs_patients())
-    scope = {row["project_id"]: row for row in scope_rows}
+    scope = {row["project_id"]: row for row in ctx.mcs_patients()}
     results = []
     for item in rows:
         patient = project = None
@@ -1622,6 +1646,7 @@ def _write_link_bulk(db, body, op, ctx):
             patient, project = _id(item.get("patient")), _id(item.get("project"))
             with transaction(db):
                 kind, reviewed = _check_link(db, project, scope, ctx.allowed, item)
+                _check_patient_decision(db, patient, item)
                 links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind, reviewed=reviewed)
             results.append({"patient": patient, "project": project, "ok": True})
         except homecare_store.Conflict as error:

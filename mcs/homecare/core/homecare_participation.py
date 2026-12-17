@@ -22,7 +22,8 @@ def participation(db, mcs_rows, *, today, allowed=None):
     patients = [dict(row) for row in db.execute(
         "SELECT patient_id,name,kana FROM patients WHERE status='active' ORDER BY kana,name,patient_id")]
     current = {}
-    held = links.holds(db)
+    held = set(links.holds(db))
+    held.update(pid for pid, row in activities.items() if row.get("on_hold"))
     for row in links.reserved_rows(db):
         current.setdefault(row["patient_id"], []).append(row)
 

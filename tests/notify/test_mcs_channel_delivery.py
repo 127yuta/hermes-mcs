@@ -90,8 +90,10 @@ class ChannelDeliveryTest(unittest.TestCase):
         check()
         with self.db:
             self.db.execute("UPDATE patients SET karte_id=99 WHERE project_id=22")
+            self.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=44")
             self.db.execute("INSERT INTO patients(project_id,project_type,karte_id,patient_name) "
                             "VALUES(45,'medical',72,'合成 みどり')")
+        self.assertEqual(homecare_links.patients_of(self.hc, 44, mcs_db=self.db), [])
         check()
         homecare_mcs_import.sync(self.hc, patient_channels.rooms(self.db, None), registry=registry, generation="changed")
         self.assertEqual(homecare_links.holds(self.hc), {22: "identity_changed", 33: "ambiguous"})

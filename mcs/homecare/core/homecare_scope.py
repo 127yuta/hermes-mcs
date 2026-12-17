@@ -49,7 +49,7 @@ def visit_filter(db, scope, *, actor):
     return None if scope == "all" else scope_patients(db, scope, actor=actor)
 
 
-def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_db=None):
+def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_db=None, rooms=None, allowed=None):
     """Resolve ``scope`` to home-care patients and linked MCS project ids.
 
     ``unlinked`` counts selected ledger patients with no current MCS link;
@@ -58,7 +58,7 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_
     than confirmed individual-home patients.
     """
     patients = scope_patients(db, scope, actor=actor, today=today)
-    links = homecare_links.current_rows(db, mcs_db=mcs_db)
+    links = homecare_links.current_rows(db, mcs_db=mcs_db, rooms=rooms, allowed=allowed)
     linked_patients = {row["patient_id"] for row in links}
     linked_projects = {row["project_id"] for row in links if row["patient_id"] in patients}
     available = None if mcs_projects is None else {int(p) for p in mcs_projects}

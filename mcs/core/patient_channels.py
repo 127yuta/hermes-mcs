@@ -15,10 +15,12 @@ def rooms(db, allowed, *, project=None):
         "project_type", "karte_id", "is_archived", "fetch_state", "fetch_reason"))
     sql = f"SELECT project_id,patient_name,{fields} FROM patients"
     if project is not None:
-        if "karte_id" not in columns or allowed is not None and project not in allowed:
+        if allowed is not None and project not in allowed:
             return []
-        sql += " WHERE karte_id=(SELECT karte_id FROM patients WHERE project_id=?)"
-        rows = db.execute(sql + " ORDER BY project_id", (project,))
+        sql += " WHERE project_id=:project"
+        if "karte_id" in columns:
+            sql += " OR karte_id=(SELECT karte_id FROM patients WHERE project_id=:project)"
+        rows = db.execute(sql + " ORDER BY project_id", {"project": project})
     elif allowed is not None and len(allowed) <= 2:
         return [dict(row) for row in db.execute(
             sql + " WHERE project_id IN (" + ",".join("?" for _ in allowed) + ") ORDER BY project_id",
@@ -28,11 +30,15 @@ def rooms(db, allowed, *, project=None):
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 
+def inactive(row):
+    """Explicitly archived or inaccessible rooms cannot be offered for a new staff decision."""
+    return (bool(row.get("is_archived")) or row.get("fetch_state") == "forbidden"
+            or row.get("fetch_reason") in ("forbidden", "permission_denied", "access_revoked"))
+
+
 def eligible(row):
     """Rooms eligible for automatic registration and shared clinical context."""
-    return (row.get("project_type") in ROOM_TYPES and row.get("is_archived") == 0
-            and row.get("fetch_state") != "forbidden"
-            and row.get("fetch_reason") not in ("forbidden", "permission_denied", "access_revoked"))
+    return row.get("project_type") in ROOM_TYPES and row.get("is_archived") == 0 and not inactive(row)
 
 
 def charts(rows):
