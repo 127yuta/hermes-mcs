@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "収集ログに毎回書いていた健全性の全文を、変化時と1時間ごとに絞る",
+  "summary": "data/mcs.log の収集結果の行は、健全性の状態（overall・action・state_reasons・warnings・collection・run_status）が前回と同じ間は、状態と変化の有無と digest だけを書きます。状態が変わったときと、前回の全文から1時間たったときは、従来どおり全文を書きます。監視が読む data/health.json は毎回これまでどおり更新します。",
+  "upgrade": "追加操作は不要です。前回の状態は data/health_log_state.json に保存します。このファイルが無いか読めないときは全文を書きます。ログの保存件数と回転の大きさは変わりません。",
+  "details": [
+    "収集結果の行に health_log（full・changed・digest と上記の状態）を加えます。全文を省いた行には health を含めません。",
+    "健全性の各項目の細部（カードの件数や時刻など）だけが変わった場合は、状態の変化として扱いません。"
+  ],
+  "refs": ["mcs/ingest/run_check.py", "mcs/core/run_log.py"]
+}
