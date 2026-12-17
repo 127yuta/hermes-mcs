@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "メッセージ一覧と自分宛ての検索を効率化",
+  "summary": "メッセージを表示順に取り出し、自分宛ての検索では本文と返信の両方から該当するスレッドを選びます。ピン留め・未解決・更新時刻の優先順と、個別連絡の閲覧範囲は変わりません。",
+  "upgrade": "更新前に台帳をバックアップしてください。次に台帳を開くと、メッセージ一覧の索引が更新されます。更新後の台帳は旧版で開けません。",
+  "details": [
+    "索引を作り直す間は台帳の更新を待つことがあります。メッセージや確認状況の書き換えはありません。",
+    "取り下げた返信は自分宛ての判定から除外し、複数回宛てられた場合も同じスレッドを1件だけ表示します。"
+  ],
+  "refs": ["mcs/homecare/core/migrations/0040_message_feed_order.sql", "mcs/homecare/core/homecare_messages.py", "tests/homecare/test_homecare_notifications.py"]
+}

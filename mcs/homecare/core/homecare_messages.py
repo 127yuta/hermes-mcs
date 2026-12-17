@@ -917,13 +917,14 @@ def listing(
         clauses.append("m.project_id=?")
         args.append(int(project_id))
     if only_mentions:
+        # Start with this staff member's mentions. The outer thread filter still
+        # enforces direct recipients, project scope, archives and pagination.
         clauses.append(
-            "(EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?) "
-            " OR EXISTS(SELECT 1 FROM tenant_messages rm "
-            "           JOIN tenant_message_mentions rmm ON rmm.message_id=rm.message_id "
-            "           WHERE rm.parent_id=m.message_id AND rm.archived_at IS NULL AND rmm.staff_id=?))"
+            "m.message_id IN (SELECT COALESCE(r.parent_id, r.message_id) FROM tenant_message_mentions mm "
+            "JOIN tenant_messages r ON r.message_id=mm.message_id "
+            "WHERE mm.staff_id=? AND r.archived_at IS NULL)"
         )
-        args.extend([actor, actor])
+        args.append(actor)
     if unacked_only:
         clauses.append(notifications.UNACKED_MESSAGE_SQL)
         args.extend([actor, actor])

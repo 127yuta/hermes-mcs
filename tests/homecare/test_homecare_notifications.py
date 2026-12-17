@@ -466,6 +466,70 @@ def test_homecare_api_routes_and_audit_subject(db):
     assert time.time() > 0
 
 
+def test_feed_mentions_keep_thread_boundaries_scope_and_cursor_with_tied_times(db):
+    author, me, other, pid = _setup_tenant(db)
+    homecare_links.link(db, pid, 101, actor=author)
+
+    def post(**values):
+        return homecare_messages.create(db, {"body": "合成連絡", **values}, actor=author)
+
+    repeated = post(channel="general", mentions=[me], pinned=True)
+    post(parent_id=repeated["message_id"], mentions=[me])
+    reply_only = post(channel="general", needs_resolution=True)
+    post(parent_id=reply_only["message_id"], mentions=[me])
+    post(parent_id=reply_only["message_id"], mentions=[me])
+    hidden = post(channel="general")
+    old_reply = post(parent_id=hidden["message_id"], mentions=[me])
+    homecare_messages.archive(db, old_reply["message_id"], version=old_reply["version"], actor=author)
+    post(channel="direct", mentions=[other])
+    scoped = post(channel="patient", patient_id=pid, mentions=[me])
+    latest = post(channel="general", mentions=[me])
+    db.execute("UPDATE tenant_messages SET updated_at=1800000000")
+
+    def page_ids(allowed):
+        before = None
+        ids = []
+        for _ in range(6):
+            page = homecare_messages.listing(
+                db, actor=me, only_mentions=True, limit=1, before=before, allowed_projects=allowed)
+            ids.extend(row["message_id"] for row in page["items"])
+            before = page["next_before"]
+            if not before:
+                return ids
+        pytest.fail("mention cursor did not stop")
+
+    visible = [row["message_id"] for row in (repeated, reply_only, latest)]
+    assert page_ids(set()) == visible
+    assert page_ids({101}) == visible + [scoped["message_id"]]
+
+
+def test_first_page_work_is_bounded_when_unpinned_history_grows(db):
+    author, me, _other, _pid = _setup_tenant(db)
+
+    def steps(start, stop):
+        with homecare_store.transaction(db):
+            db.executemany(
+                "INSERT INTO tenant_messages(channel, body, author_staff_id, created_at, updated_at) "
+                "VALUES ('general', '合成連絡', ?, ?, ?)", ((author, i, i) for i in range(start, stop)))
+        calls = 0
+
+        def tick():
+            nonlocal calls
+            calls += 1
+            return 0
+
+        db.set_progress_handler(tick, 100)
+        try:
+            page = homecare_messages.listing(db, actor=me, limit=20)
+            assert len(page["items"]) == 20 and page["items"][0]["updated_at"] == stop - 1
+        finally:
+            db.set_progress_handler(None, 0)
+        return calls
+
+    initial = steps(0, 200)
+    assert 0 < steps(200, 2000) < 3 * initial
+
+
 def test_message_keyset_pagination_and_reply_edit(db):
     s1, s2, _s3, _p1 = _setup_tenant(db)
 
