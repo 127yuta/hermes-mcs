@@ -368,6 +368,61 @@ class PatientChannelsTest(unittest.TestCase):
                                  registry=registry, generation="synthetic")
         return app, db, homecare_links.patient_of(db, 11)
 
+    def test_sheet_post_reads_both_origins_in_place_and_records_the_visible_channel(self):
+        app, _, patient = self._sheet_app()
+        clock = self.enterContext(patch.object(mcs_view, "time", wraps=mcs_view.time))
+        clock.time.return_value = self.view.meta["generated_at"] + 10
+
+        def get(part, project, message, **params):
+            query = urlencode(dict(patient=patient, scope=f"person:{patient}", part=part,
+                                   project=project, message=message, **params))
+            result = local_chat_homecare.answer(app, "GET", "sheet-post", query)
+            self.assertEqual(result["patient_id"], patient)
+            self.assertEqual(result["snapshot"], result["data"]["snapshot"])
+            self.assertEqual(result["warnings"], result["data"].get("warnings"))
+            expected = (None, [11, 22]) if app.allowed is None else (22, [22])
+            self.assertEqual(local_chat_homecare.mcs_subject("GET", "sheet-post", query, None, result), expected)
+            return result["data"]
+
+        for source, message in ((11, 1), (22, 2), (22, 4), (22, 55)):
+            for part in ("evidence", "attachments", "thread"):
+                data = get(part, source, message)
+                self.assertEqual(data, chat.read(self.view, None, part, source, message_id=message))
+            self.assertEqual(get("meds", source, message, page=0),
+                             chat.panel(self.view, None, source, "meds", message_id=message))
+        app.allowed = {22}
+        self.assertEqual(get("thread", 22, 2)["items"][0]["message_id"], 55)
+        self.assertEqual(get("attachments", 22, 4)["items"][0]["message_id"], 4)
+
+    def test_sheet_post_rejects_stale_links_wrong_origins_unrelated_messages_and_bad_parts(self):
+        app, db, patient = self._sheet_app()
+
+        def get(**params):
+            query = urlencode({"patient": patient, "project": 22, "message": 2, "part": "evidence", **params})
+            return local_chat_homecare.answer(app, "GET", "sheet-post", query)
+
+        for part in ("evidence", "thread", "attachments", "meds"):
+            for source, message in ((11, 2), (22, 1), (22, 56)):
+                with self.assertRaisesRegex(ValueError, "message_not_found"):
+                    get(part=part, project=source, message=message)
+            with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                get(part=part, project=33, message=56)
+        for query in ({"part": "timeline"}, {"part": "context"}, {"part": "meds", "page": -1},
+                      {"part": "meds", "cursor": "abc"}, {"page": 0}, {"cursor": "abc"}, {"other": "abc"}):
+            with self.assertRaisesRegex(ValueError, "bad_request|bad_arguments"):
+                get(**query)
+        with self.assertRaisesRegex(ValueError, "bad_scope"):
+            get(scope=f"person:{homecare_links.patient_of(db, 33)}")
+        app.allowed = {11}
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            get()
+        app.allowed = None
+        actor = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=app.homecare_registry)
+        homecare_links.unlink(db, patient, 11, actor=actor["staff_id"])
+        for part in ("evidence", "thread", "attachments", "meds"):
+            with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                get(part=part)
+
     def test_patient_timeline_checks_the_live_link_scope_cursor_and_access_log_for_each_page(self):
         app, db, patient = self._sheet_app()
         # Compare the entire response including snapshot_age_s at a fixed moment.

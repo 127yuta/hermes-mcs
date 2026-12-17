@@ -707,17 +707,28 @@ function patientHeading(patient, tab, projectId = null) {
 }
 function showPatientTimeline(patientId, room, current, first) {
   hcMain();
+  const linked = channel => current() && hc.patient === patientId && sameChannel(channel, room) &&
+    channelIds(room).every(scopeAllowsProject);
   async function readPage(cursor) {
     if (!cursor) return first;
     const data = await api("hc/sheet-timeline", scopeParams({patient: patientId, project: room.project_id, cursor}));
     if (!current()) return null;
-    if (data.patient?.patient_id === patientId && sameChannel(data.mcs, room) &&
-        channelIds(room).every(scopeAllowsProject)) return data.timeline;
+    if (data.patient?.patient_id === patientId && linked(data.mcs)) return data.timeline;
     showNotice("MCSとの紐付けを確認できないため、患者シートに戻りました。");
     await openPatientTab(patientId, "sheet");
     return null;
   }
-  return loadTimeline({room, current, readPage});
+  // Details live on this timeline. Even a later page of attachments must go through the patient link.
+  async function readPost(kind, {project, message, cursor, section, page}) {
+    const part = kind === "panel" ? section : kind;
+    if (!linked(room) || !channelIds(room).includes(project)) throw new Error("患者の部屋を確認できません。");
+    const result = await api("hc/sheet-post", scopeParams({patient: patientId, project, message, part, cursor, page}));
+    if (result.patient_id !== patientId || !linked(result.mcs) || result.data?.project_id !== project) {
+      throw new Error("患者と投稿元を照合できませんでした。タイムラインを開き直してください。");
+    }
+    return result.data;
+  }
+  return loadTimeline({room, current, readPage, readPost});
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "", listed = null) {

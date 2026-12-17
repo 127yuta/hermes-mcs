@@ -4434,6 +4434,85 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
   assert.match(content(document.activeElement), /合成投稿 2/);
+  await checkSheetPost(patient);
+}
+async function checkSheetPost(patient) {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const room = {project_id: 101, project_ids: [101, 102], patient_name: patient.name};
+  const post = {project_id: 102, message_id: 23, posted_at_ts: 1793491230, body_text: "合成の投稿",
+    body_state: "full", patient_context: [], stored_replies: 0, reply_count: 1, attachments: []};
+  const answer = data => ({patient_id: patient.patient_id, mcs: room, data: {project_id: 102, ...data}});
+  const timeline = byId("timeline"), detail = byId("detail-content"), requests = [];
+  const previous = run("state.project");
+  let change = "", unblock;
+  sandbox.api = async (kind, params) => {
+    assert.equal(params.patient, patient.patient_id);
+    if (kind === "hc/sheet-timeline") return {patient, mcs: room, timeline: {...room, items: [post]}};
+    assert.equal(kind, "hc/sheet-post");
+    assert.equal(params.project, 102, "the original post belongs to the second room");
+    requests.push([params.part, params.message]);
+    if (params.part === "thread") return answer({items: [
+      {...post, message_id: 27, parent_id: 23, body_text: "合成の返信", attachments: [{state: "failed", count: 1}]}
+    ]});
+    if (params.part === "attachments") return answer({items: [
+      {attachment_id: 30, message_id: params.message, state: "failed", name: "合成の添付.pdf"}
+    ]});
+    if (params.part === "meds") return answer({panel: {title: "返信の薬剤", items: []}});
+    const data = answer({message: {...post, body_text: "照合済みの投稿"}});
+    if (change === "patient") data.patient_id++;
+    if (change === "room") data.mcs = {project_id: 101, project_ids: [101, 103]};
+    if (change === "source") data.data.project_id = 101;
+    if (change === "late") await new Promise(resolve => {unblock = resolve;});
+    return data;
+  };
+  try {
+    await run('showHcPatient(1, "timeline")');
+    const opener = button(timeline, "詳細・返信");
+    opener.focus();
+    await opener.onclick();
+    assert.deepEqual(requests.splice(0), [["evidence", 23]], "confirmed empty lists need no second request");
+    assert.equal(run("state.project"), previous, "keep the current patient view");
+    assert.match(content(byId("detail-position")), /MCS ID 102/);
+    assert.match(content(detail), /照合済みの投稿/);
+    assert.match(content(detail), /未取得の返信があります/);
+    assert.match(content(detail), /保存済みの添付はありません/);
+    assert.ok(button(detail, "MCSタブで開く"));
+    run("closeDetail()");
+    for (change of ["patient", "room", "source"]) {
+      await opener.onclick();
+      assert.doesNotMatch(content(detail), /照合済みの投稿/);
+      assert.match(content(detail), /投稿を取得できませんでした/);
+    }
+    assert.deepEqual(requests.splice(0), Array(3).fill(["evidence", 23]));
+    change = "";
+    post.stored_replies = 1;
+    await detail.querySelector(".read-problem").querySelector("button").onclick();
+    const reply = detail.querySelector(".thread-reply");
+    assert.match(content(reply), /合成の返信/);
+    await button(reply, "添付・記録の状態").onclick();
+    assert.match(content(byId("message-info")), /合成の添付.pdf/);
+    await button(reply, "この返信の薬剤").onclick();
+    assert.match(content(reply), /返信の薬剤/);
+    assert.deepEqual(requests.splice(0), [["evidence", 23], ["thread", 23], ["attachments", 27], ["meds", 27]]);
+    change = "late";
+    const delayed = opener.onclick();
+    run("closeDetail()");
+    unblock(); await delayed;
+    assert.doesNotMatch(content(detail), /照合済みの投稿/);
+    assert.deepEqual(requests, [["evidence", 23]], "a closed detail cannot trigger further reads");
+    checkPostReference(post, room);
+  } finally {run("closeDetail()");}
+}
+function checkPostReference(post, room) {
+  const {notifEnabled, openQuickMessageDialog, openQuickTaskDialog} = sandbox;
+  const presets = [];
+  try {
+    sandbox.notifEnabled = () => true;
+    sandbox.openQuickMessageDialog = data => presets.push(data);
+    sandbox.openQuickTaskDialog = data => presets.push(data);
+    for (const control of sandbox.postCollabButtons(post, room).querySelectorAll("button")) control.click();
+    assert.deepEqual(presets.map(preset => [preset.projectId, preset.mcsMessageId]), [[102, 23], [102, 23]]);
+  } finally {Object.assign(sandbox, {notifEnabled, openQuickMessageDialog, openQuickTaskDialog});}
 }
 async function checkPatientChannel() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);

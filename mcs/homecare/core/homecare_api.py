@@ -473,6 +473,33 @@ def _read_sheet_timeline(db, params, ctx):
                 "snapshot": timeline["snapshot"], "warnings": timeline["warnings"]}
 
 
+def _sheet_page(page):
+    if not isinstance(page, str) or not page.isascii() or not page.isdigit() or len(page) > 6:
+        raise ValueError("bad_request")
+    return int(page)
+
+
+def _read_sheet_post(db, params, ctx):
+    """Read a post from its original room, only while the chart still displays that room."""
+    patient_id, projects = _sheet_sources(db, params, ctx)
+    source, message = _id(params.get("project")), _id(params.get("message"))
+    part = params.get("part")
+    if (part not in ("evidence", "thread", "attachments", "meds")
+            or "cursor" in params and (part not in ("thread", "attachments") or not params["cursor"])
+            or "page" in params and part != "meds"):
+        raise ValueError("bad_request")
+    if source not in projects or ctx.allowed is not None and source not in ctx.allowed:
+        raise ValueError("project_not_allowed")
+    with ctx.sheet_reader(projects) as (rooms, render):
+        channel = _sheet_channel(db, patient_id, rooms, (), ctx.allowed)
+        if source not in channel.get("project_ids", (channel.get("project_id"),)):
+            raise ValueError("project_not_allowed")
+        data = render(channel, part=part, source=source, message=message,
+                      cursor=params.get("cursor"), page=_sheet_page(params.get("page", "0")))
+        return {"patient_id": patient_id, "mcs": channel, "data": data,
+                "snapshot": data["snapshot"], "warnings": data.get("warnings")}
+
+
 def _read_sheet_brief(db, params, ctx):
     """Resolve the link and last visit again, independently of the basic sheet's response."""
     patient_id, projects = _sheet_sources(db, params, ctx)
@@ -485,11 +512,7 @@ def _read_sheet_brief(db, params, ctx):
         channel = _sheet_channel(db, patient_id, rooms, visits.done(db, patient_id, limit=1), ctx.allowed)
         if channel.get("project_id") != project:
             raise ValueError("project_not_allowed")
-        page = params.get("page")
-        if page is not None:
-            if not page.isascii() or not page.isdigit() or len(page) > 6:
-                raise ValueError("bad_request")
-            page = int(page)
+        page = _sheet_page(params["page"]) if "page" in params else None
         data = render(channel, section=params.get("section"), page=page)
         return {"patient_id": patient_id, "mcs": channel, "data": data, "snapshot": data["snapshot"]}
 
@@ -845,6 +868,7 @@ READS = {
     "sheet": homecare_registry.read(_read_sheet),
     "sheet-brief": homecare_registry.read(_read_sheet_brief),
     "sheet-timeline": homecare_registry.read(_read_sheet_timeline),
+    "sheet-post": homecare_registry.read(_read_sheet_post),
     "meta": homecare_registry.read(_read_meta),
     "staff": homecare_registry.read(_read_staff),
     "identity-candidates": homecare_registry.read(_read_identity_candidates),

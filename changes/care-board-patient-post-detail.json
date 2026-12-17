@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "患者のタイムラインで投稿の詳細と返信をそのまま確認",
+  "summary": "患者のタイムラインを離れずに、原文、返信、添付、薬剤を確認できます。保存済みの返信や添付が0件だと分かっているときは、その一覧を読み直しません。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "「閉じる」で元の投稿に戻ります。MCSの画面で操作するときは「MCSタブで開く」を押してください。",
+    "詳細や続きを読み込むたびに、患者と部屋の対応、閲覧範囲、投稿元を確かめます。未取得の返信があるときは、その旨を表示します。",
+    "患者側の投稿からテナント内連絡やタスクを作るときに、医療者側の部屋を参照する不具合を修正しました。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_api.py","mcs/ops/local_chat/local_chat_homecare.py","mcs/views/local_chat/app.js","mcs/views/local_chat/homecare.js","mcs/views/local_chat/panels.js","mcs/views/local_chat/notifications.js","tests/views/test_patient_channels.py","tests/views/local_chat_dom_checks.js","docs/guides/LOCAL_CHAT.md"]
+}

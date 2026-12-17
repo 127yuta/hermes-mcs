@@ -226,7 +226,8 @@ def sheet_reader(snapshot, allowed):
     @contextmanager
     def read(projects):
         with closing(View(snapshot)) as view:
-            def render(link, *, timeline=False, cursor=None, section=None, page=None):
+            def render(link, *, timeline=False, cursor=None, section=None, page=None,
+                       part=None, source=None, message=None):
                 from patient_brief import VISIT_SECTIONS
                 project, since = link["project_id"], link["since"]
                 ids = tuple(link.get("project_ids", [project]))
@@ -238,6 +239,14 @@ def sheet_reader(snapshot, allowed):
                     raise ValueError("project_not_allowed")
                 if timeline:
                     return local_chat_view.read(view, scope, "timeline", project, cursor=cursor)
+                if part is not None:
+                    # A post id from the other half of a merged channel must not redirect this read.
+                    local_chat_view.require_project(source, scope)
+                    if len(ids) > 1:
+                        view._require_message(source, message)
+                    if part == "meds":
+                        return local_chat_view.panel(view, scope, source, part, page=page, message_id=message)
+                    return local_chat_view.read(view, scope, part, source, message_id=message, cursor=cursor)
                 if section is None:
                     return local_chat_view.brief(view, scope, project, since=since)
                 if section not in (*VISIT_SECTIONS, "signals"):
@@ -745,7 +754,7 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patient-organizations":
         ids = list(dict.fromkeys(_ids(result.get("professionals"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("patient", "sheet", "sheet-brief", "sheet-timeline"):
+    if method == "GET" and route in ("patient", "sheet", "sheet-brief", "sheet-timeline", "sheet-post"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
         channel = result.get("mcs") or {}
@@ -817,6 +826,7 @@ def mcs_subject(method, route, query, body, result):
 _READ_FIELDS = {
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor"}),
+    "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-candidates": frozenset({"patient"}),
     "visit-proposal": frozenset({"day", "patients", "staff", "kind", "depart_time", "origin_lat", "origin_lon", "scope", "actor"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),

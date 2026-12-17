@@ -810,7 +810,7 @@ function karteCard(karte) {
     : karte.comment || karte.state === "empty" ? "前回取得した内容を表示しています。" : ""), "state-note"));
   return box;
 }
-function post(row, detailed = false, room = null, {expandOriginal = detailed} = {}) {
+function post(row, detailed = false, room = null, {expandOriginal = detailed, sheet = null} = {}) {
   const article = el("article", null, "post");
   const name = row.sender_name || "投稿者未取得";
   const avatar = el("span", Array.from(name)[0], "avatar");
@@ -856,7 +856,7 @@ function post(row, detailed = false, room = null, {expandOriginal = detailed} = 
     button.type = "button";
     button.setAttribute("aria-label", `${button.textContent}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
     button.setAttribute("aria-controls", "detail");
-    button.onclick = () => room ? openLinkedMessage(row.project_id, row.message_id) : openDetail(row);
+    button.onclick = () => openDetail(row, {sheet});
     footer.append(button);
     const files = attachmentChip(row.attachments, row.attachments_ocr);
     if (files) footer.append(files);
@@ -1164,11 +1164,12 @@ function trackEarlierPage(panel, button, first) {
 }
 // Both patient views read the same page of parent posts. Keep the cursor on this
 // view, never on a different patient or on a newly selected tab.
-function loadTimeline({room = null, current = () => true, readPage = null} = {}) {
+function loadTimeline({room = null, current = () => true, readPage = null, readPost = null} = {}) {
   const project = room ? room.project_id : state.project;
   if (!project) return;
   const request = ++state.mainRequest, timeline = $("timeline"), status = $("timeline-status");
   const active = () => request === state.mainRequest && current();
+  const sheet = room ? {room, current: active, read: readPost} : null;
   const tools = $("timeline-tools"), older = $("older");
   let cursor = null;
   timeline.classList.toggle("timeline-embed", Boolean(room));
@@ -1203,7 +1204,7 @@ function loadTimeline({room = null, current = () => true, readPage = null} = {})
       for (const row of chronological(data.items)) {
         const day = fmt(row.posted_at_ts, {year:"numeric", month:"long", day:"numeric", weekday:"short"});
         if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
-        lastAdded = post(row, false, room);
+        lastAdded = post(row, false, room, {sheet});
         fragment.append(lastAdded);
       }
       const restore = more && reader();
@@ -1262,7 +1263,7 @@ function contextSection(row) {
   return context;
 }
 // A request belongs to one open detail. Within it, the attachment selection has its own lifetime.
-function detailTools(row, request, info, selected) {
+function detailTools(row, access, info, selected) {
   const reply = Boolean(row.parent_id), label = `${reply ? "返信" : "投稿"} ${row.message_id}`;
   const tools = el("div", null, "message-tools"), actions = el("div", null, "message-actions");
   const files = el("button", "添付・記録の状態", "text-button"), meds = el("button", reply ? "この返信の薬剤" : "この投稿の薬剤を表示", "text-button");
@@ -1272,11 +1273,17 @@ function detailTools(row, request, info, selected) {
   files.setAttribute("aria-controls", "message-info");
   meds.setAttribute("aria-label", `${meds.textContent}（${label}）`);
   const medsBody = el("div", null, "message-meds");
-  meds.onclick = () => showMeds(medsBody, row.message_id, request);
+  meds.onclick = () => showMeds(medsBody, row.message_id, access.request, 0, access);
   actions.append(files, meds);
+  if (access.room) {
+    const jump = el("button", "MCSタブで開く", "text-button");
+    jump.type = "button";
+    jump.onclick = () => access.current() && openLinkedMessage(row.project_id, row.message_id);
+    actions.append(jump);
+  }
   tools.append(actions, medsBody);
   files.onclick = () => {
-    if (request !== state.detailRequest) return;
+    if (!access.current()) return;
     const collapse = info.opener === files && !info.hidden;
     info.opener?.setAttribute("aria-expanded", "false");
     info.opener = files;
@@ -1284,7 +1291,7 @@ function detailTools(row, request, info, selected) {
     if (collapse) {info.replaceChildren(); detailPosition(info.initialRow); return;}
     files.setAttribute("aria-expanded", "true");
     tools.append(info);
-    return showMessageInfo(row, request);
+    return showMessageInfo(row, access.request, true, null, access);
   };
   if (selected) {
     files.setAttribute("aria-expanded", "true");
@@ -1293,15 +1300,16 @@ function detailTools(row, request, info, selected) {
   }
   return tools;
 }
-function detailReply(row, request, info, selected) {
+function detailReply(row, access, info, selected) {
   const box = el("div", null, "thread-reply");
-  box.append(el("h4", `${selected ? "選択した返信" : "返信"} ${row.message_id}`), post(row, true), detailTools(row, request, info, selected));
+  box.append(el("h4", `${selected ? "選択した返信" : "返信"} ${row.message_id}`),
+    post(row, true, access.room), detailTools(row, access, info, selected));
   if (selected) {box.dataset.selected = "true"; box.tabIndex = -1;}
   return box;
 }
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
-function replySection({source, project, current, render, selected = null, selectedId = null, ready = null,
+function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null,
                        scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
@@ -1318,7 +1326,9 @@ function replySection({source, project, current, render, selected = null, select
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
     const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
-      const page = await api("thread", {project, message: source.message_id, cursor});
+      // The review flow still verifies the thread separately before allowing a record.
+      const empty = !cursor && !ready && !selectedId && !source.parent_id && source.stored_replies === 0;
+      const page = empty ? {items: []} : await read("thread", {project, message: source.message_id, cursor});
       if (!current()) return;
       const fragment = document.createDocumentFragment();
       let first;
@@ -1353,34 +1363,37 @@ function replySection({source, project, current, render, selected = null, select
 }
 // A post, its parent, and the evidence used before recording a review must
 // identify the exact room and message requested, including after a link change.
-async function readEvidence(project, message) {
-  const data = await api("evidence", {project, message});
+async function readEvidence(project, message, read = api) {
+  const data = await read("evidence", {project, message});
   const row = data?.message;
   if (!row || row.project_id !== project || row.message_id !== message) {
     throw Object.assign(new Error("指定された患者と投稿を確認できません。"), {code: "item_not_found"});
   }
   return row;
 }
-async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
+async function openDetail(row, {fromEvidence = false, hit = null, sheet = null} = {}) {
   const project = row.project_id ?? state.project;
-  if (!inCurrentChannel(project)) return;
+  const linked = () => sheet ? sheet.current() && channelIds(sheet.room).includes(project) : inCurrentChannel(project);
+  if (!linked()) return;
+  const read = sheet ? sheet.read : api;
   $("detail-title").textContent = $("patient-name").textContent || "投稿の詳細";
   detailPosition(row);
   const request = openItemPanel(el("p", "詳細を読み込んでいます…", "empty"));
-  const current = () => request === state.detailRequest && inCurrentChannel(project);
+  const current = () => request === state.detailRequest && linked();
   const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
   const orphan = row.parent_id && row.parent_available === false;
   const content = $("detail-content");
   try {
-    const source = fromEvidence && root === row.message_id ? row : await readEvidence(project, root);
+    const source = fromEvidence && root === row.message_id ? row : await readEvidence(project, root, read);
     if (!current()) return;
     const original = section(`${orphan ? "保存済みの返信" : "元の投稿"} ${root}`);
     if (orphan) original.append(el("p", "元の投稿は未取得です。保存済みの返信を表示しています。", "state-note"));
     const info = el("div"); info.id = "message-info"; info.initialRow = row;
-    original.append(post(source, true), detailTools(source, request, info, root === row.message_id));
-    const selected = row.message_id !== root ? detailReply(row, request, info, true) : null;
-    const {thread, readReplies} = replySection({source, project, current, selected, selectedId: selected ? row.message_id : null,
-      render: reply => detailReply(reply, request, info, false)});
+    const access = {request, current, project, read, room: sheet?.room};
+    original.append(post(source, true, access.room), detailTools(source, access, info, root === row.message_id));
+    const selected = row.message_id !== root ? detailReply(row, access, info, true) : null;
+    const {thread, readReplies} = replySection({source, project, current, read, selected, selectedId: selected ? row.message_id : null,
+      render: reply => detailReply(reply, access, info, false)});
     content.replaceChildren(original, thread);
     const jump = $("detail-replies");
     jump.hidden = false;
@@ -1393,14 +1406,16 @@ async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
       if (!mark) target.prepend(position);
       focusSearchTarget(position);
     } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
-    await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null)]);
+    await Promise.all([readReplies(),
+      showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, access)]);
     return current();
   } catch (error) {
-    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row, {hit})));
+    if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() && openDetail(row, {hit, sheet})));
   }
 }
 function detailPosition(row, source = "") {
-  const id = state.project && `MCS ID ${row.project_id ?? state.project}`;
+  const project = row.project_id ?? state.project;
+  const id = project && `MCS ID ${project}`;
   const entry = row.parent_id ? `返信 ${row.message_id}` : `投稿 ${row.message_id}`;
   // Keep the patient identifier whole even if the post reference has to shorten.
   const reference = el("span", (id ? " · " : "") + [entry, source].filter(Boolean).join(" · "), "post-reference");
@@ -1415,11 +1430,14 @@ function attachmentSearchMark(entry, file, messageId, hit) {
   if (mark) entry.open = true;
   return mark;
 }
-async function showMessageInfo(row, request, withContext = true, hit = null) {
+async function showMessageInfo(row, request, withContext = true, hit = null, access = null) {
   const info = $("message-info"), project = state.project, source = row.project_id ?? project;
-  if (!info || request !== state.detailRequest || (project != null && !inCurrentChannel(source))) return;
+  const linked = () => access ? access.current() && source === access.project :
+    project === state.project && (project == null || inCurrentChannel(source));
+  if (!info || request !== state.detailRequest || !linked()) return;
+  const read = access?.read || api;
   const token = info.infoToken = (info.infoToken || 0) + 1;
-  const current = () => request === state.detailRequest && project === state.project && token === info.infoToken && !info.hidden;
+  const current = () => request === state.detailRequest && linked() && token === info.infoToken && !info.hidden;
   const label = `${row.parent_id ? "返信" : "投稿"} ${row.message_id}`;
   detailPosition(row);
   const files = section(`添付 · ${label}`), flags = section(row.parent_id ? "この返信の状態" : "記録の状態");
@@ -1446,7 +1464,8 @@ async function showMessageInfo(row, request, withContext = true, hit = null) {
     const focus = document.activeElement, top = detail.scrollTop;
     const follow = () => hit && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
     try {
-      const page = await api("attachments", {project: source, message: row.message_id, cursor});
+      const empty = !cursor && !hit && Array.isArray(row.attachments) && !row.attachments.length;
+      const page = empty ? {items: []} : await read("attachments", {project: source, message: row.message_id, cursor});
       if (!current()) return;
       const move = follow();
       feedback.replaceChildren();
@@ -1493,7 +1512,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null) {
     if (Array.isArray(row.patient_context)) {info.append(contextSection(row)); return;}
     const target = el("div"); info.append(target);
     try {
-      const original = await readEvidence(source, row.message_id);
+      const original = await readEvidence(source, row.message_id, read);
       if (current()) target.append(contextSection(original));
     } catch (error) {
       if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));

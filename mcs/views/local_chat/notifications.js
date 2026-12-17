@@ -1504,7 +1504,8 @@ function activeStaffOptions() {
 // Hook for MCS timeline post cards: one-click tenant message or task assignment linked to the post.
 function postCollabButtons(row, room) {
   if (!notifEnabled() || !row?.message_id) return null;
-  const projectId = room?.project_id || row.project_id || state.project;
+  // The paired channel's first room may not own this post. Quote its original MCS id.
+  const projectId = row.project_id || room?.project_id || state.project;
   if (!projectId) return null;
   const patientName = room?.patient_name || state.openPatient?.patient_name || "";
   const preview = String(row.body_text || "").trim().slice(0, 48);
