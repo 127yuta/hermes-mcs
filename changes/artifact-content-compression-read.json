@@ -2,7 +2,7 @@
   "category": "changed",
   "title": "圧縮して保存した解析結果を読めるようにする（読取りの準備）",
   "summary": "この版から、台帳の解析結果（artifacts.content）が圧縮形式（先頭 MCZ1 の BLOB）で保存されていても、意味解析・通知・ケアボード・診断がこれまでと同じ内容として読みます。この版自体は何も圧縮して書かないため、保存形式・通知・解析結果は変わりません。後の版で書込みを有効にする前に、すべての常駐処理をこの版にそろえるための段階です。",
-  "upgrade": "追加操作は不要です。保存形式は変わらず、解析のやり直しも起きません。後の版で圧縮の書込みを有効にする前に、この版を適用して gateway・常駐処理・LINE WORKS アダプターを再起動し、全プロセスがこの版で動いていることを確かめてください。この版を戻す前に圧縮済みの行がある場合は、先に mcs/ops/mcs_artifact_compress.py --decode --kinds <種類> --apply --confirm-human --reason <理由> で元の形式へ戻してください。",
+  "upgrade": "追加操作は不要です。保存形式は変わらず、解析のやり直しも起きません。後の版で圧縮の書込みを有効にする前に、この版を適用して gateway・常駐処理・LINE WORKS アダプターを再起動し、全プロセスがこの版で動いていることを確かめてください。この版を戻す前に圧縮済みの行がある場合は、先に mcs/ops/mcs_artifact_compress.py --decode --kinds 種類 --apply --confirm-human --reason '理由' で元の形式へ戻してください。",
   "meaning_contract": "unchanged",
   "details": [
     "新しい共通モジュール artifact_content が、圧縮形式（MCZ1＋展開後のバイト長10桁＋zlib）を元の文字列へ1文字も違わずに戻します。展開は宣言した長さまでに限り、長さの不一致・余分なデータ・壊れたストリーム・不正な UTF-8・NUL を含むものは読めない行として扱います（既存の読めない行と同じ扱い）。",
@@ -10,7 +10,7 @@
     "意味解析の読取り（semantic_store・semantic_summary_stages・semantic_send_gate・semantic_publication・semantic_notice・semantic_chunk_cache）、スナップショット要約の復元（mcs_queries）、ケアボードと確認画面（view_qc・summary_review）、評価（semantic_blind・semantic_lifecycle）、意味解析の実行記録を読む診断（job_diagnostics・pipeline_doctor・semantic_observe・operational_progress）が、解析の直前に元の文字列へ戻します。保存済みのハッシュと証明は展開後の値から計算するため変わりません。",
     "患者単位の読取りの事前確認（care_event_sources・measurement_reader）は、圧縮された解析結果を宣言された展開後の長さで数えて上限と比べ、NUL の検査は展開時に行います。TEXT の行の長さと NUL の検査は従来どおりです。",
     "pattern_cards の人名の拒否リストは、圧縮された解析結果の中の名前も集めます。展開できない圧縮行があれば、従来の読取り失敗と同じく検査せずに失敗します。",
-    "既存の行を圧縮形式へ移す（または --decode で元に戻す）コマンド mcs/ops/mcs_artifact_compress.py を追加しました。既定は試行で件数と保存バイト数だけを表示します。書き換えには --apply・--confirm-human・--reason が必要で、run.lock を短い単位で取り直しながら進み、本人専用の記録（data/artifact_compress/<操作ID>.json）を残します。この版では圧縮の対象がないため、圧縮側は実行できません。",
+    "既存の行を圧縮形式へ移す（または --decode で元に戻す）コマンド mcs/ops/mcs_artifact_compress.py を追加しました。既定は試行で件数と保存バイト数だけを表示します。書き換えには --apply・--confirm-human・--reason が必要で、run.lock を短い単位で取り直しながら進み、本人専用の記録（data/artifact_compress/ 配下の操作IDごとのJSON）を残します。この版では圧縮の対象がないため、圧縮側は実行できません。",
     "locked_command に、run.lock と更新・復元の保留を確かめたうえで任意の処理を台帳に対して行う run_locked を追加し、apply_locked はそれを使う形にしました。apply_locked の動作は変わりません。"
   ],
   "refs": [
