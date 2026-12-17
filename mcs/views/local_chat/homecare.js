@@ -482,7 +482,44 @@ function patientDirectoryIndex(rows, unified) {
     return {person, ids, name: directoryKey(person.name + " " + (person.kana || ""))};
   });
 }
-function renderHcPatients(loaded, unified, query, typed = query, selected = "all") {
+// Keep a place for one trip from the combined directory into MCS. Search text is
+// never put into a link or browser storage. The return always reads a fresh list.
+let directoryReturn = null;
+function directoryDestination(screen, options) {
+  const saved = directoryReturn;
+  directoryReturn = null;
+  if (screen !== "patients") return null;
+  const search = $("patient-search");
+  const directory = $("patients").querySelector(".directory-feedback")?.directory;
+  if (options.openRoom) {
+    if (hc.mode === "patients" && hc.patientView === "unified" && directory?.current() && document.body.dataset.directory) {
+      directoryReturn = {query: search.value, filter: directory.filter(), patient: options.linked?.patient ?? null,
+        project: options.project, user: hc.user, actor: hc.actor, scope: hc.scopeResolved, generation: state.generation};
+    }
+    search.value = ""; state.panel = "";
+    return null;
+  }
+  if (hc.mode !== "patients" || options.patient != null || options.invalidTarget || options.newPatient || options.section ||
+      closingSession || options.view === "mcs") return null;
+  if (options.view === hc.patientView && hc.patient != null && directory?.current() &&
+      (options.directory || options.view === "unified")) {
+    return {patient: hc.patient, filter: directory.filter()};
+  }
+  if (!saved || options.view !== "unified" || search.value || saved.user !== hc.user || saved.actor !== hc.actor ||
+      saved.scope !== hc.scopeResolved || saved.generation !== state.generation ||
+      (state.project != null && state.project !== saved.project)) return null;
+  search.value = saved.query;
+  return saved;
+}
+function returnToDirectoryRow(target) {
+  // A reader may already have started typing or scrolling while the next batch was being drawn.
+  const active = document.activeElement;
+  if (!target || !document.body.dataset.directory || scroller().scrollTop > 2 ||
+      (active && active !== document.body && active !== $("patient-name"))) return;
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: "center", inline: "nearest"});
+}
+function renderHcPatients(loaded, unified, query, {typed = query, selected = "all", position = null} = {}) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
@@ -556,9 +593,19 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
     // no more server requests. A filter, search, sign-out or screen change supersedes this pass.
     function next() {
       if (turn !== generation || !current()) return;
-      const items = matches.slice(mounted.length, mounted.length + DIRECTORY_CHUNK).map(entry);
+      const people = matches.slice(mounted.length, mounted.length + DIRECTORY_CHUNK);
+      const items = people.map(entry);
       empty.before(...items);
       mounted.push(...items);
+      if (position && turn === 1 && typed === query && $("patient-search").value.trim() === query) {
+        const row = people.findIndex(person => person.patient_id === position.patient &&
+          (position.project == null || person.project_id === position.project));
+        if (row >= 0) {
+          const node = items[row];
+          returnToDirectoryRow(position.project != null && position.patient != null ? node.querySelector(".patient-room")
+            : node.querySelector(".hc-patient") || node);
+        }
+      }
       if (mounted.length >= visible) return;
       continuePatientRows(next);
     }
@@ -618,7 +665,7 @@ async function readPatientRows({unified = false, q = "", onImport = null} = {}) 
   // A shared MCS room may include patients outside the selected unit.
   return data.items.filter(row => row.patient_id != null ? scopeAllowsPatient(row.patient_id) : scopeAllowsProject(row.project_id));
 }
-async function loadHcPatients({searchMode} = {}) {
+async function loadHcPatients({searchMode, position = null} = {}) {
   const unified = hc.mode === "patients" && hc.patientView === "unified";
   const search = $("patient-search"), q = searchMode === "input" ? "" : search.value.trim();
   const active = searchMode && $("patients").querySelector(".directory-feedback")?.directory;
@@ -657,7 +704,7 @@ async function loadHcPatients({searchMode} = {}) {
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
-      renderHcPatients(rows, unified, q, typed, directory?.filter());
+      renderHcPatients(rows, unified, q, {typed, selected: directory?.filter() || position?.filter, position});
     }
     $("patients").querySelector(".directory-import")?.remove();
     if (imported?.state === "unavailable") {
@@ -1851,6 +1898,7 @@ async function applyScope(scope) {
     if (!proceed) {scopeNote(); return false;}
   }
   hc.scope = scope; hc.scopeResolved = resolved;
+  directoryReturn = null;
   select.value = scope;
   $("scope-name").textContent = [...select.options].find(option => option.value === scope)?.textContent || "全体";
   if (hc.patient != null && !scopeAllowsPatient(hc.patient)) hc.patient = null;
@@ -2356,6 +2404,7 @@ function setScreen(key, options = {}) {
   if (pendingSnapshotGeneration) invalidateNavBadges();
   usePendingSnapshot();
   key = resolved.screen; options = resolved.options;
+  const position = directoryDestination(key, options);
   const definition = resolved.definition || hcScreens.definition(key);
   if (hc.mode !== key) hc.notice = null;  // a saved write's note belongs to the screen that saved it
   hc.mode = key;
@@ -2405,7 +2454,7 @@ function setScreen(key, options = {}) {
   if (kind === "mcs" && options.item) listed = loadNotification(options.item);
   else if (kind === "mcs") listed = loadPatients(false, {project, linked: options.linked,
     selection: hc.enabled || options.invalidTarget ? "none" : "first"});
-  else if (kind === "hc" || kind === "unified") listed = loadHcPatients().catch(fail);
+  else if (kind === "hc" || kind === "unified") listed = loadHcPatients({position}).catch(fail);
   const shown = definition.show({...options, project});
   return Promise.all([listed, shown]);
 }
@@ -2472,8 +2521,7 @@ async function readPatientRoom(linked) {
 }
 function openMcs(projectId, linked = null) {
   // Open the exact room on its timeline, even after a search or a different patient view.
-  $("patient-search").value = ""; state.panel = "";
-  return setScreen("patients", {view: "mcs", project: projectId, linked});
+  return setScreen("patients", {view: "mcs", project: projectId, linked, openRoom: true});
 }
 // Opening a patient from elsewhere (the day board, the MCS heading) moves to the register with that patient selected.
 function openPatient(patientId) {
@@ -2571,6 +2619,7 @@ async function initHomecare() {
       const reloadPatient = hc.actor && hc.page?.reloadForActor && hasEditors(hc.page) ? hc.page.reloadForActor : null;
       const change = () => {
         $("hc-actor").value = next;
+        directoryReturn = null;
         hc.actor = next ? Number(next) : null;
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();

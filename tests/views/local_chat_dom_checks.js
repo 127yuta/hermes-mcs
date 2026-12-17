@@ -4728,6 +4728,53 @@ async function checkPatientDirectory() {
     const initial = visible().length;
     while (idle.length) idle.shift()();
     assert.equal(visible().length, initial, "an older render cannot append after a new search");
+
+    // A return to a long list waits for the exact control, even beyond the first chunk.
+    document.body.dataset.directory = "true";
+    const scroll = run("scroller()");
+    scroll.scrollTop = 0;
+    const back = {patient: 153, project: 700};
+    byId("patient-name").focus();
+    run("renderHcPatients")(many, true, "", {position: back});
+    assert.equal(document.activeElement, byId("patient-name"));
+    while (idle.length) idle.shift()();
+    assert.equal(document.activeElement, list.querySelector(".patient-room"));
+    assert.equal(document.activeElement.scrollOptions.block, "center");
+    assert.equal(run("hc.patient"), null, "focus does not reopen or select a patient");
+    byId("patient-name").focus();
+    run("renderHcPatients")(many, true, "", {position: back});
+    search.focus();
+    while (idle.length) idle.shift()();
+    assert.equal(document.activeElement, search, "late rows never interrupt typing");
+    byId("patient-name").focus();
+    run("renderHcPatients")(many, true, "", {position: {...back, project: 701}});
+    while (idle.length) idle.shift()();
+    assert.equal(document.activeElement, byId("patient-name"), "a different link cannot inherit the shortcut focus");
+
+    const go = run("directoryDestination"), leave = () => {
+      run('hc.patientView = "unified"');
+      search.value = "合成 ７００";
+      go("patients", {view: "mcs", openRoom: true, project: 700, linked: {patient: 153}});
+      assert.equal(search.value, "");
+      run('hc.patientView = "mcs"');
+    };
+    const resume = () => go("patients", {view: "unified", directory: true});
+    const previous = run("state.project");
+    run("state.project = 700");
+    leave();
+    assert.equal(resume().patient, 153);
+    assert.equal(search.value, "合成 ７００");
+    leave(); search.value = "別の検索";
+    assert.equal(resume(), null);
+    assert.equal(search.value, "別の検索");
+    leave();
+    const actor = run("hc.actor");
+    run("hc.actor = 501");
+    assert.equal(resume(), null, "a different operator never inherits a return query");
+    assert.equal(search.value, "");
+    Object.assign(run("hc"), {actor, patientView: "unified"});
+    run("state").project = previous;
+    delete document.body.dataset.directory;
   } finally {delete sandbox.requestIdleCallback;}
   const lookups = [];
   const directoryApi = sandbox.api;

@@ -415,6 +415,7 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .sidebar #patients .hc-patient { content-visibility: auto; contain-intrinsic-block-size: auto 4.5rem; }
 .directory #patients > :is(.hc-patient, .linked-patient):nth-last-child(1 of .hc-patient, .linked-patient) { border-bottom: none; }
 .directory :is(.hc-patient, .patient-room):focus-visible { outline-offset: -3px; }
+.directory :is(.hc-patient:focus, .linked-patient:focus-within) { background: var(--accent-soft); }
 .sidebar .linked-patient { display: contents; }
 .linked-patient:has(> .patient[hidden]), .sidebar .patient-room { display: none; }
 .directory .linked-patient { display: flex; align-items: stretch; }
