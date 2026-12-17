@@ -97,12 +97,13 @@ function mcsLink(box, data, reload) {
     const group = room.kind === "facility_group";
     if (!group && room.in_use) return {notice: "この個人の部屋は、すでに別の患者と対応付けられています。別のIDを確認してください。"};
     if (!room.revision || !room.kind) return {notice: "部屋の最新情報を確認できません。画面を更新してください。", stale: true};
-    const matched = candidates.some(row => row.project_id === project && row.patient_name === room.patient_name);
+    const matched = candidates.some(row => channelIds(row).includes(project) && row.patient_name === room.patient_name);
+    const ids = room.project_ids || [project];
     return {
       op: "link", body: {...pins(), project, expected_room: room.revision},
       review: {title: group ? "施設グループと対応付ける" : "MCS の部屋を確認",
-        fields: [patientRef(patient), ["MCS ID", String(project)], ["部屋名", room.patient_name || "名称未登録"],
-          ["種類", group ? "施設グループ" : "個人の部屋"]],
+        fields: [patientRef(patient), ["MCS ID", ids.join(" / ")], ["部屋名", room.patient_name || "名称未登録"],
+          ["種類", group ? "施設グループ" : ids.length === 2 ? "医療者側と患者側の両方" : "個人の部屋"]],
         description: group ? "この MCS の部屋は施設グループです。複数の入居者で同じ部屋を共有し、ほかの入居者の投稿もこの患者の画面に表示されます。" :
           (matched ? "同姓同名に注意して、" : "名前からは一致を確認できません。") + "この患者の部屋であることを確認してください。",
         accept: group ? "グループと対応付ける" : "対応付ける"},
@@ -110,7 +111,7 @@ function mcsLink(box, data, reload) {
     };
   });
   for (const candidate of candidates) {
-    const pick = el("button", `${candidate.patient_name}（MCS ID ${candidate.project_id}）を確認`, "button room-candidate", {type: "button"});
+    const pick = el("button", `${candidate.patient_name}（${mcsIds(candidate)}）を確認`, "button room-candidate", {type: "button"});
     pick.onclick = () => propose(candidate.project_id);
     actions.controls.append(pick);
   }

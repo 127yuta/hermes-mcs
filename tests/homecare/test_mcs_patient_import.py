@@ -124,12 +124,104 @@ class PatientImportTest(unittest.TestCase):
         with self.assertRaises(homecare_store.Conflict):
             links.link(self.db, self.manual(staff, "合成 別人"), 2, actor=staff)
 
+    def test_deferred_name_has_one_candidate_and_a_decision_reserves_both_rooms(self):
+        actor = self.staff()
+        first = self.manual(actor, "合成 花子")
+        other = self.manual(actor, "合成 他人")
+        rows = [room(11, "patient"), room(22)]
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 2, "deferred": 1})
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 0, "deferred": 1})
+
+        def read(route, allowed=None, **params):
+            return homecare_api.read(self.db, route, params, registry=REGISTRY, allowed=allowed,
+                                     mcs_patients=lambda: [r for r in rows if allowed is None or r["project_id"] in allowed])
+
+        detail = read("patient", patient=str(first))
+        candidate, = detail["candidates"]
+        self.assertEqual((candidate["project_id"], candidate["project_ids"]), (22, [22, 11]))
+        choices = read("link-candidates")
+        self.assertEqual(len(choices["rooms"]), 1)
+        self.assertEqual(choices["patients"][0]["candidates"][0]["project_ids"], [22, 11])
+        preview = read("linked", project="11", preview="1")
+        for route, result in (("patient", detail), ("link-candidates", choices), ("linked", preview)):
+            subject = local_chat_homecare.mcs_subject("GET", route, "project=11", None, result)
+            self.assertEqual(subject, (None, [22, 11]))
+        server = SimpleNamespace(homecare=self.path, tailnet_host="test.synthetic.ts.net", allowed=None)
+        self.assertEqual(local_chat_homecare._link_subject(server, (11, [11])), (None, [22, 11]))
+        server.allowed = {11}
+        self.assertEqual(local_chat_homecare._link_subject(server, (11, [11])), (11, [11]))
+        self.assertEqual(read("link-candidates", {11})["rooms"], [])
+        self.assertEqual(read("patient", {11}, patient=str(first))["candidates"], [])
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            read("linked", {11}, project="11", preview="1")
+
+        def write(route, **values):
+            return homecare_api.write(self.db, route, {"actor": actor, **values}, registry=REGISTRY,
+                                      allowed=None, mcs_patients=lambda: rows)
+
+        rows[1]["patient_name"] = "合成 再確認"
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            write("link", project=11, patient=first, expected_room=preview["revision"])
+        decision = {"patient": first, "project": 22, "expected_room": choices["rooms"][0]["revision"]}
+        self.assertEqual(write("link.bulk", rows=[decision])["results"][0]["error"], "version_conflict")
+        self.assertEqual(links.current_rows(self.db), [])
+        rows[1]["patient_name"] = "合成 花子"
+        result = write("link.bulk", rows=[decision, {"patient": other, "project": 11}])
+        self.assertEqual(result["linked"], 1)
+        self.assertEqual(result["results"][1]["error"], "already_linked")
+        self.assertEqual(links.projects_of(self.db, first), [22, 11])
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 0, "deferred": 0})
+        write("unlink", patient=first, project=11)
+        self.assertEqual(self.sync(*rows)["created"], 0)
+        self.assertEqual(links.current_rows(self.db), [])
+
+    def test_later_disambiguation_registers_once_even_when_no_room_is_new(self):
+        staff = self.staff()
+        manual = self.manual(staff, "合成 花子")
+        rows = [room(1), room(2, "patient")]
+        self.assertEqual(self.sync(*rows)["deferred"], 1)
+        for row in rows:
+            row["patient_name"] = "合成 別人"
+        self.assertEqual(self.sync(*rows), {"created": 1, "rooms": 0, "deferred": 0})
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 0, "deferred": 0})
+        patient = links.patient_of(self.db, 1)
+        self.assertNotEqual(patient, manual)
+        self.assertEqual(links.projects_of(self.db, patient), [1, 2])
+        self.assertEqual(len(records.patient_list(self.db)), 2)
+        self.assertIsNone(links.project_of(self.db, manual))
+
+    def test_unnamed_pair_waits_for_a_name_on_either_side(self):
+        rows = [room(1, name=" "), room(2, "patient", name=None)]
+        self.assertEqual(self.sync(*rows), {"created": 0, "rooms": 2, "deferred": 1})
+        self.assertEqual(links.channel_projects(self.db, 2), [1, 2])
+        self.assertEqual(records.patient_list(self.db), [])
+        rows[1]["patient_name"] = "合成 名前"
+        self.assertEqual(self.sync(*rows), {"created": 1, "rooms": 0, "deferred": 0})
+        patient, = records.patient_list(self.db)
+        self.assertEqual(patient["name"], "合成 名前")
+        self.assertEqual(links.projects_of(self.db, patient["patient_id"]), [1, 2])
+        preview = homecare_api.read(self.db, "linked", {"project": "1", "preview": "1"},
+                                    registry=REGISTRY, mcs_patients=lambda: rows)
+        self.assertEqual(preview["patient_name"], patient["name"])
+        for route in ("patient", "sheet"):
+            answer = homecare_api.read(self.db, route, {"patient": str(patient["patient_id"])},
+                                       registry=REGISTRY, mcs_patients=lambda: rows)
+            self.assertEqual(answer["mcs"]["patient_name"], patient["name"])
+            limited = homecare_api.read(self.db, route, {"patient": str(patient["patient_id"])},
+                                        registry=REGISTRY, mcs_patients=lambda: rows, allowed={1})
+            self.assertFalse(limited["mcs"]["patient_name"].strip())
+
     def test_unusable_ambiguous_and_archived_rooms_are_not_new_active_patients(self):
         result = self.sync(room(1, "group"), room(2, "other"), room(3, chart=0), room(4, chart=None),
                            room(5, chart=1, is_archived=1), room(6, chart=2, name=" "), room(7, chart=3, name="仮" * 61),
                            room(8, chart=4), room(9, chart=4), room(10, chart=5), room(11, "patient", 5, "合成 別人"),
                            room(12, chart=6, fetch_reason="access_revoked"), room(13, chart=7, fetch_state="forbidden"))
-        self.assertEqual(result, {"created": 0, "rooms": 0, "deferred": 6})
+        # Two valid chart IDs establish channel membership even while the names are unusable.
+        self.assertEqual(result, {"created": 0, "rooms": 2, "deferred": 6})
+        self.assertEqual([tuple(row) for row in self.db.execute(
+            "SELECT project_id,registered_patient_id FROM mcs_patient_channels ORDER BY project_id")],
+                         [(6, None), (7, None)])
+        self.assertEqual(links.current_rows(self.db), [])
         self.assertEqual(records.patient_list(self.db), [])
         self.sync(room(1), room(2, "patient"))
         self.assertEqual(self.sync(room(1, chart=91))["deferred"], 1)

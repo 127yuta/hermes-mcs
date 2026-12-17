@@ -59,6 +59,7 @@ class PatientImport:
     def __init__(self, server):
         self.server = server
         self.signature = None
+        self.recheck = threading.Event()
         self.next_check = 0
         self.state = {"state": "waiting"}
 
@@ -72,8 +73,9 @@ class PatientImport:
         self.next_check = now + 5
         try:
             signature = _snapshot_signature(server.snapshot, server.allowed)
-            if signature == self.signature:
+            if signature == self.signature and not self.recheck.is_set():
                 return
+            self.recheck.clear()
             with closing(View(server.snapshot)) as view:
                 rows = patient_channels.rooms(view.db, server.allowed)
                 generation = view.meta["generation_id"]
@@ -286,7 +288,7 @@ def _homecare_id(value):
         return None
 
 
-def _ids(rows):
+def _ids(rows, *, channels=False):
     projects = []
     for row in rows or ():
         if not isinstance(row, dict):
@@ -295,6 +297,8 @@ def _ids(rows):
         project = _homecare_id(value if value is not None else row.get("project"))
         if project is not None:
             projects.append(project)
+        if channels:
+            projects.extend(pid for pid in row.get("project_ids") or () if _homecare_id(pid) is not None)
     return projects
 
 
@@ -623,7 +627,7 @@ def mcs_subject(method, route, query, body, result):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
         channel = result.get("mcs") or {}
-        ids = _ids([channel]) + list(channel.get("project_ids") or ()) + _ids(result.get("candidates"))
+        ids = _ids([channel], channels=True) + _ids(result.get("candidates"), channels=True)
         if route == "patient":
             ids += _ids(result.get("history"))
         ids = list(dict.fromkeys(ids))
@@ -642,14 +646,16 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
+        if result.get("project_ids"):
+            return (None, _ids([result], channels=True))
         return (project, [project]) if project is not None else None
     if method == "GET" and route == "suggestions":
         ids = list(dict.fromkeys(_ids([item.get("evidence") for item in result.get("items") or ()])))
         return (None, ids) if ids else None
     if method == "GET" and route == "link-candidates":
-        ids = _ids(result.get("rooms"))
+        ids = _ids(result.get("rooms"), channels=True)
         for row in result.get("patients") or ():
-            ids += _ids(row.get("candidates"))
+            ids += _ids(row.get("candidates"), channels=True)
         ids = list(dict.fromkeys(ids))
         return (None, ids) if ids else None
     if method == "POST" and route in ("link", "unlink"):
@@ -741,12 +747,17 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes)
         resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
-        return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
-                                  mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
-                                  route_settings=server.route_settings, followup_items=items,
-                                  actor_context={"staff_id": session_member, "resident": resident,
-                                                 "auth_method": "session" if resident else "none"},
-                                  room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
+        result = homecare_api.write(
+            db, route, body, registry=registry, allowed=server.allowed,
+            mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
+            route_settings=server.route_settings, followup_items=items,
+            actor_context={"staff_id": session_member, "resident": resident,
+                           "auth_method": "session" if resident else "none"},
+            room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
+        if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
+            # A pending chart can now be resolved without waiting for another MCS publication.
+            server.patient_import.recheck.set()
+        return result
     finally:
         db.close()
 
@@ -878,22 +889,38 @@ def _failed(handler, method, route, subject, outcome):
         _record(handler, method, route, subject, outcome)
 
 
+def _link_subject(server, subject):
+    """The server's stored membership, never IDs asserted by the page, expands a submission."""
+    if subject is None or not server.tailnet_host:
+        return subject
+    selected, requested = subject
+    ids = []
+    with closing(homecare_store.connect_readonly(server.homecare)) as db:
+        for project in requested:
+            if server.allowed is not None and project not in server.allowed:
+                ids.append(project)
+                continue
+            ids.extend(pid for pid in homecare_links.channel_projects(db, project)
+                       if server.allowed is None or pid in server.allowed)
+    ids = list(dict.fromkeys(ids))
+    return (selected if len(ids) == 1 else None, ids)
+
+
 def handle(handler, method, route, query=None, body=None):
     """Answer one api/hc/ request; answers that used MCS rooms are recorded before they are returned."""
     allowed = handler.server.allowed
     subject = None
-    if method == "POST" and route in ("link", "unlink", "link.bulk"):
-        # The write validates against MCS rooms before it mutates the ledger.  Record
-        # that access before the mutation: if the log is unavailable nothing is written.
-        subject = mcs_subject(method, route, query, body, None)
-        if subject is not None:
-            outcome = ("project_not_allowed" if allowed is not None
-                       and any(project not in allowed for project in subject[1]) else "submit")
-            if not _record(handler, method, route, subject, outcome):
-                handler._error(503, "access_log_unavailable")
-                return
-    pre_recorded = subject is not None
     try:
+        if method == "POST" and route in ("link", "unlink", "link.bulk"):
+            # Record both source rooms before any mutation. An unavailable log blocks the write.
+            subject = _link_subject(handler.server, mcs_subject(method, route, query, body, None))
+            if subject is not None:
+                outcome = ("project_not_allowed" if allowed is not None
+                           and any(project not in allowed for project in subject[1]) else "submit")
+                if not _record(handler, method, route, subject, outcome):
+                    handler._error(503, "access_log_unavailable")
+                    return
+        pre_recorded = subject is not None
         # Who reads is the authenticated staff member, never what the page says (POST bodies are set by the caller).
         # The session member is derived for writes too: settings and security-sensitive operations need the
         # server-side actor context, which a body can never spoof.

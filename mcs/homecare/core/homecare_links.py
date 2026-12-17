@@ -24,15 +24,20 @@ def _active(db):
     return source, [dict(row) for row in rows]
 
 
+def _channels(db):
+    channels = {}
+    for row in db.execute("""SELECT a.project_id,b.project_id FROM mcs_patient_channels a
+                             JOIN mcs_patient_channels b USING(karte_id) ORDER BY b.project_type"""):
+        channels.setdefault(row[0], []).append(row[1])
+    return channels
+
+
 def current_rows(db):
     """Expand an active decision to both rooms of the chart, medical first."""
     source, active = _active(db)
     if source == "patient_mcs_links" or not active:
         return active
-    channels = {}
-    for row in db.execute("""SELECT a.project_id,b.project_id FROM mcs_patient_channels a
-                             JOIN mcs_patient_channels b USING(karte_id) ORDER BY b.project_type"""):
-        channels.setdefault(row[0], []).append(row[1])
+    channels = _channels(db)
     return [{**row, "project_id": project}
             for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
@@ -151,6 +156,30 @@ def history(db, patient_id):
         "WHERE patient_id=? ORDER BY link_id DESC", (patient_id,))]
 
 
+def channel_name(scope, ids):
+    """Use the first nonblank visible name, including charts with a nameless medical room."""
+    for project in ids:
+        name = scope[project].get("patient_name")
+        if isinstance(name, str) and name.strip():
+            return name
+    return ""
+
+
+def available_rooms(db, mcs_patients, taken):
+    """Offer each free, fully visible personal channel once for staff confirmation."""
+    scope = {row["project_id"]: row for row in mcs_patients if row.get("project_type") != "group"}
+    channels = _channels(db)
+    rooms = []
+    for project, row in scope.items():
+        ids = channels.get(project, [project])
+        if project != ids[0] or any(pid not in scope or pid in taken for pid in ids):
+            continue
+        if len(ids) > 1:
+            row = {**row, "project_ids": ids, "patient_name": channel_name(scope, ids)}
+        rooms.append(row)
+    return rooms
+
+
 def candidates(db, patient_id, mcs_patients, *, taken=None):
     """MCS patient rooms whose patient name matches after folding; suggestions for a person to confirm.
 
@@ -159,7 +188,8 @@ def candidates(db, patient_id, mcs_patients, *, taken=None):
     names = {key for key in (patient_name_key(patient["name"]), patient_name_key(patient["kana"])) if key}
     if taken is None:
         taken = {row["project_id"] for row in current_rows(db)}
-    return [{"project_id": row["project_id"], "patient_name": row["patient_name"]}
+        mcs_patients = available_rooms(db, mcs_patients, taken)
+    return [{key: row[key] for key in ("project_id", "patient_name", "project_ids", "revision") if key in row}
             for row in mcs_patients
             if row["project_id"] not in taken and row.get("patient_name") and row.get("project_type") != "group"
             and patient_name_key(row["patient_name"]) in names]

@@ -561,8 +561,7 @@ def _read_patient(db, params, ctx):
     if params.get("profile") == "1":
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
     return {"patient": row,
-            "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
-                    **_link_shape(db, link), **channel},
+            "mcs": {"project_id": project, **_link_shape(db, link), **channel},
             "history": history,
             "team": team.current(db, patient_id),
             "absences": homecare_absences.for_patient(db, patient_id),
@@ -577,10 +576,11 @@ def _read_linked(db, params, ctx):
     # The room's kind comes from MCS, so a page can ask before linking; a group room never names one person.
     project = _id(params.get("project"))
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
-    kind = _link_kind(project, None, scope)
+    kind = _link_kind(project, ctx.allowed, scope)
     if params.get("preview") == "1":
         # Confirm the room without returning any other patient's ledger details.
-        return {**_room_preview(scope[project], kind),
+        ids = _check_channel_scope(db, project, ctx.allowed)
+        return {**_room_preview(scope, project, kind, ids),
                 "in_use": bool(links.patients_of(db, project))}
     person = links.patient_of(db, project)
     return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
@@ -588,12 +588,15 @@ def _read_linked(db, params, ctx):
 
 
 def _read_link_candidates(db, params, ctx):
-    rows = list(ctx.mcs_patients())
+    scope = {row["project_id"]: row for row in ctx.mcs_patients()}
     active = links.current_rows(db)
     linked = {row["patient_id"] for row in active}
     taken = {row["project_id"] for row in active}
-    rooms = [row for row in rows
-             if row["project_id"] not in taken and row.get("project_type") != "group"]
+    rooms = []
+    for room in links.available_rooms(db, scope.values(), taken):
+        project = room["project_id"]
+        preview = _room_preview(scope, project, "patient_room", room.get("project_ids", [project]))
+        rooms.append({**room, "revision": preview["revision"]})
     patients = []
     for row in records.patient_list(db):
         if row["patient_id"] in linked:
@@ -758,11 +761,25 @@ def _link_kind(project, allowed, scope):
     return "facility_group" if scope[project].get("project_type") == "group" else "patient_room"
 
 
-def _room_preview(room, kind):
-    """A name/type change under the same room ID invalidates a link confirmation."""
-    name = room.get("patient_name") or ""
-    key = json.dumps([room["project_id"], kind, name]).encode()
-    return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest()}
+def _room_preview(scope, project, kind, ids):
+    """Pin the selected source and every room covered by the staff decision."""
+    if any(pid not in scope for pid in ids):
+        raise ValueError("project_not_allowed")
+    name = links.channel_name(scope, ids)
+    sources = [(pid, scope[pid].get("project_type"), scope[pid].get("patient_name")) for pid in ids]
+    key = json.dumps([project, kind, sources]).encode()
+    return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest(),
+            **({"project_ids": ids} if len(ids) > 1 else {})}
+
+
+def _check_link(db, project, scope, allowed, request):
+    """Check both single and batch confirmations inside the link transaction."""
+    kind = _link_kind(project, allowed, scope)
+    ids = _check_channel_scope(db, project, allowed)
+    preview = _room_preview(scope, project, kind, ids)
+    if "expected_room" in request and request["expected_room"] != preview["revision"]:
+        raise homecare_store.Conflict("version_conflict")
+    return kind
 
 
 def _patient_channel(db, patient_id, scope, *, allowed=None):
@@ -771,17 +788,21 @@ def _patient_channel(db, patient_id, scope, *, allowed=None):
     visible = [row["project_id"] for row in rows if row["project_id"] in scope]
     link = rows[0] if rows else None
     if link and not visible and (allowed is not None or len(rows) > 1):
-        return link, None, {"out_of_scope": True}
+        return link, None, {"patient_name": None, "out_of_scope": True}
     project = visible[0] if visible else link and link["project_id"]
-    channel = {"project_ids": visible} if len(visible) > 1 else {}
+    channel = {"patient_name": scope[project]["patient_name"] if visible else None}
+    if len(visible) > 1:
+        channel.update(project_ids=visible, patient_name=links.channel_name(scope, visible))
     if allowed is not None and any(row["project_id"] not in allowed for row in rows):
         channel["restricted"] = True
     return link, project, channel
 
 
 def _check_channel_scope(db, project, allowed):
-    if allowed is not None and not set(links.channel_projects(db, project)).issubset(allowed):
+    ids = links.channel_projects(db, project)
+    if allowed is not None and not set(ids).issubset(allowed):
         raise ValueError("project_not_allowed")
+    return ids
 
 
 def _link_shape(db, link):
@@ -1512,14 +1533,14 @@ def _write_link(db, body, op, ctx):
     project = _id(body.get("project"))
     if op == "link":
         scope = {row["project_id"]: row for row in ctx.mcs_patients()}
-        kind = _link_kind(project, ctx.allowed, scope)
-        if "expected_room" in body and body["expected_room"] != _room_preview(scope[project], kind)["revision"]:
-            raise homecare_store.Conflict("version_conflict")
     elif ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
     patient = _id(body.get("patient"))
     with transaction(db):
-        _check_channel_scope(db, project, ctx.allowed)
+        if op == "link":
+            kind = _check_link(db, project, scope, ctx.allowed, body)
+        else:
+            _check_channel_scope(db, project, ctx.allowed)
         if "expected_patient_version" in body:
             version = body["expected_patient_version"]
             if type(version) is not int or records.get(db, "patient", patient)["version"] != version:
@@ -1549,9 +1570,8 @@ def _write_link_bulk(db, body, op, ctx):
             if not isinstance(item, dict):
                 raise ValueError("bad_request")
             patient, project = _id(item.get("patient")), _id(item.get("project"))
-            kind = _link_kind(project, ctx.allowed, scope)
             with transaction(db):
-                _check_channel_scope(db, project, ctx.allowed)
+                kind = _check_link(db, project, scope, ctx.allowed, item)
                 links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind)
             results.append({"patient": patient, "project": project, "ok": True})
         except homecare_store.Conflict as error:
@@ -1826,7 +1846,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},
-            "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"], "since": since,
+            "mcs": {"project_id": project, "since": since,
                     **_link_shape(db, link), **channel}
             if project in scope else {"project_id": None, "patient_name": None, "since": None, "kind": None}}
 

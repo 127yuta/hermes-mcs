@@ -54,9 +54,10 @@ def people(view, allowed, hc, *, query="", patient_ids=None):
         if (patient_ids is not None or project_id in used_projects
                 or project_id in pairs and project_id != pairs[project_id][0]):
             continue
+        name = homecare_links.channel_name(rooms_by_id, pairs.get(project_id, (project_id,)))
         rows.append({"key": f"mcs:{room['project_id']}", "patient_id": None,
                      "linked_project_id": None, "link_kind": None,
-                     "name": room["patient_name"] or f"MCS ID {room['project_id']}", "kana": "", "status": None,
+                     "name": name or f"MCS ID {room['project_id']}", "kana": "", "status": None,
                      "ledger": False, "mcs": True, "mcs_state": "in_scope",
                      **channel(project_id)})
     terms = [patient_name_key(term) for term in query.split()]

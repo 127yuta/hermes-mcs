@@ -3101,10 +3101,12 @@ async function checkRequestListFollowsPatient() {
 async function checkBulkLinkConfirmOnce() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
   const previous = sandbox.reviewAction;
-  sandbox.reviewAction = async () => true;
+  let reviewed;
+  sandbox.reviewAction = async review => {reviewed = review; return true;};
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []');
   sandbox.api = async kind => kind === "hc/link-candidates"
-    ? {patients: [{patient_id: 7, name: "合成 花子", candidates: [{project_id: 11, patient_name: "合成 花子"}]},
+    ? {patients: [{patient_id: 7, name: "合成 花子", candidates: [
+                    {project_id: 11, project_ids: [11, 22], patient_name: "合成 花子", revision: "pair"}]},
                   {patient_id: 8, name: "合成 太郎", candidates: [{project_id: 12, patient_name: "合成 太郎"}]}], rooms: []}
     : {items: [], next_cursor: null};
   const open = async () => {
@@ -3115,11 +3117,14 @@ async function checkBulkLinkConfirmOnce() {
     return {table, confirm, links, message: () => content(view)};
   };
   // In flight: choosing another row does not re-enable 確定.
-  let page = await open(), answer;
-  sandbox.fetch = () => new Promise(resolve => {answer = resolve;});
+  let page = await open(), answer, submitted;
+  assert.match(content(page.table), /MCS ID 11 \/ 22/);
+  sandbox.fetch = (path, init) => new Promise(resolve => {submitted = JSON.parse(init.body); answer = resolve;});
   const sending = page.confirm.onclick();
   for (let i = 0; i < 10 && !answer; i++) await Promise.resolve();
   assert.equal(typeof answer, "function", "the reviewed batch reaches the write");
+  assert.match(reviewed.fields[1][1], /MCS ID 11 \/ 22/);
+  assert.deepEqual(submitted.rows, [{patient: 7, project: 11, expected_room: "pair"}]);
   assert.equal(page.links[1].disabled, true, "the table is locked before posting");
   page.links[1].click();
   assert.equal(page.confirm.disabled, true, "no second send while the first is in flight");
@@ -3518,6 +3523,15 @@ async function checkGroupLinkScreens() {
   sandbox.reviewAction = async () => true;
   await form.onsubmit({preventDefault() {}}); await settle();
   assert.deepEqual(posted, [["api/hc/link", {patient: 7, project: 13, expected_history: 14, expected_patient_version: 3, expected_room: "preview", actor: 1}]]);
+  const pair = {project_id: 11, project_ids: [11, 22], patient_name: "合成 花子"};
+  sandbox.api = async () => ({...pair, kind: "patient_room", revision: "pair", in_use: false});
+  sandbox.reviewAction = async review => {dialog = review; return false;};
+  run("mcsLink")(linkBox, {...ledger, candidates: [pair]}, async () => {});
+  assert.match(content(linkBox), /合成 花子（MCS ID 11 \/ 22）を確認/);
+  linkBox.querySelector(".room-candidate").click(); await settle();
+  assert.equal(dialog.fields[1][1], "11 / 22");
+  assert.equal(dialog.fields[3][1], "医療者側と患者側の両方");
+  assert.equal(posted.length, 1, "cancelling the paired preview writes nothing");
   sandbox.reviewAction = originalReview;
   // The linked state names the shared room as a group.
   run("mcsLink")(linkBox, {...ledger, mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}}, async () => {});

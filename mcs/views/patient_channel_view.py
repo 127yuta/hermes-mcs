@@ -11,7 +11,8 @@ def paired_list(sql, params, pairs, query):
     sql = f"""WITH source AS MATERIALIZED ({sql}),
         pairs AS (SELECT json_extract(value,'$[0]') AS medical,json_extract(value,'$[1]') AS patient
                   FROM json_each(?))
-        SELECT p.project_id,COALESCE(NULLIF(p.patient_name,''),s.patient_name) AS patient_name,
+        SELECT p.project_id,CASE WHEN NULLIF(trim(p.patient_name,' '||char(9,10,13,12288)),'') IS NULL
+                                 THEN s.patient_name ELSE p.patient_name END AS patient_name,
             CASE WHEN s.project_id IS NOT NULL AND s.fetch_state IS NOT 'complete'
                  THEN s.fetch_state ELSE p.fetch_state END AS fetch_state,
             CASE WHEN s.project_id IS NOT NULL AND s.fetch_state IS NOT 'complete'

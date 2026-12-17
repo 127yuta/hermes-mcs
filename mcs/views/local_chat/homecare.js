@@ -1721,7 +1721,7 @@ function linkChoice(row, onChange) {
   const note = el("p", null, "hc-link-result");
   const multiple = row.candidates.length > 1;
   const item = {patient: id, room: multiple ? null : row.candidates[0], action: "later", note};
-  const roomLabel = candidate => `MCS ID ${candidate.project_id}　${candidate.patient_name}`;
+  const roomLabel = candidate => `${mcsIds(candidate)}　${candidate.patient_name}`;
   const choose = action => {
     if (action === "link" && !item.room) return;
     item.action = action;
@@ -1806,7 +1806,9 @@ function linkReviewForm(patients, current) {
       if (!hc.resident) $("hc-actor").focus();
       return;
     }
-    const selected = chosen(), rows = selected.map(item => ({patient: item.patient, project: item.room.project_id}));
+    const selected = chosen(), rows = selected.map(item => ({
+      patient: item.patient, project: item.room.project_id, expected_room: item.room.revision,
+    }));
     const staff = hc.staff.find(s => s.staff_id === actor), why = reason.value;
     message.textContent = "";
     const ok = await reviewAction({title: `${rows.length}件の対応付けを確認`,
@@ -1879,7 +1881,7 @@ async function showLinkReview() {
   pieces.push(el("p", "施設のグループは候補に含みません。", "hc-quiet"));
   if (unmatched.length) {
     const list = el("details", null, "hc-link-unmatched", el("summary", `ケアボードに同じ氏名の患者がいないMCSの部屋（${unmatched.length}件）`));
-    for (const room of unmatched) list.append(el("p", `${room.patient_name || "名前未取得"}（MCS ID ${room.project_id}）`));
+    for (const room of unmatched) list.append(el("p", `${room.patient_name || "名前未取得"}（${mcsIds(room)}）`));
     pieces.push(list);
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));

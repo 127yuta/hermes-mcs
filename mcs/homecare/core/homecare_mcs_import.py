@@ -37,7 +37,9 @@ def sync(db, rows, *, registry, generation):
             known[row["project_id"]] = (row["karte_id"], row["project_type"])
             by_chart[row["karte_id"]][row["project_type"]] = row["project_id"]
         history = {row[0] for row in db.execute("SELECT DISTINCT project_id FROM patient_mcs_links")}
-        active = homecare_links.current_rows(db)
+        active = defaultdict(list)
+        for row in homecare_links.current_rows(db):
+            active[row["project_id"]].append(row)
         manual_names = {patient_name_key(value) for row in db.execute(
             """SELECT p.name,p.kana FROM patients p
                WHERE NOT EXISTS (SELECT 1 FROM mcs_patient_channels c WHERE c.registered_patient_id=p.patient_id)
@@ -50,23 +52,31 @@ def sync(db, rows, *, registry, generation):
                 result["deferred"] += 1
                 continue
             new = [row for row in members if row["project_id"] not in known]
-            if not new:
-                continue
             ids = set(previous.values()) | {row["project_id"] for row in members}
-            linked = [row for row in active if row["project_id"] in ids]
+            linked = [row for project in ids for row in active.get(project, ())]
+            needs_patient = not linked and ids.isdisjoint(history)
+            if not new and not needs_patient:
+                continue
             if (len({row["patient_id"] for row in linked}) > 1
                     or any(row["kind"] != "patient_room" for row in linked)):
                 result["deferred"] += 1
                 continue
             source = {"generation": generation, "karte_id": karte_id, "projects": sorted(ids)}
             patient_id = None
-            if not previous and not linked and not ids.intersection(history):
+            if needs_patient:
                 name = _usable_name(members)
                 if not name or patient_name_key(name) in manual_names:
+                    # Defer the person, not the chart. A staff decision for either room
+                    # must immediately reserve both, including within one bulk request.
                     result["deferred"] += 1
-                    continue
-                patient_id = homecare_records.register_mcs_patient_tx(db, name, registry=registry, source=source)
-                result["created"] += 1
+                else:
+                    patient_id = homecare_records.register_mcs_patient_tx(db, name, registry=registry, source=source)
+                    result["created"] += 1
+                    if not new:
+                        # A later snapshot disambiguated a previously deferred chart.
+                        db.execute("""UPDATE mcs_patient_channels SET registered_patient_id=?,created_at=?
+                                      WHERE project_id=? AND registered_patient_id IS NULL""",
+                                   (patient_id, time.time(), members[0]["project_id"]))
             for row in new:
                 project = row["project_id"]
                 db.execute("""INSERT INTO mcs_patient_channels
