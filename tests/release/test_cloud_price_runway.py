@@ -62,6 +62,7 @@ EXPECTED_SNAPSHOT_VERSIONS = frozenset({
     ("claude-sonnet-5-5", "anthropic-sonnet-5-5-2026-12-16"),
     ("gpt-6-luna", "openai-gpt-6-luna-2026-12-16"),
     ("gpt-6.1-sol", "openai-gpt-6.1-sol-2026-12-16"),
+    ("gpt-6.2-sol", "openai-gpt-6.2-sol-2026-12-17"),
 })
 
 
@@ -109,7 +110,7 @@ class CloudPriceRunwayTest(unittest.TestCase):
 
     def test_issued_price_versions_resolve_by_name_for_reservation_reconciliation(self):
         """Every issued price version — the four current 2026-12-16 tables, the
-        2026-12-14 gpt-6.2-sol table, plus the historical ones stored reservations may still name — resolves
+        current 2026-12-17 gpt-6.2-sol table, plus the historical ones stored reservations may still name — resolves
         through the same by-name path ``record_result`` uses. The inventory is
         a fixed list, not derived from the implementation constants, so a
         version renamed in a provider module or dropped from PRICE_SNAPSHOTS

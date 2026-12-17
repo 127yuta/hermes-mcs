@@ -1613,7 +1613,9 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         import cloud_policy
         selected_tokens = selection.get("max_tokens") if selection is not None else None
         max_tokens = cloud_policy.ORIGINAL_MAX_TOKENS if selected_tokens is None else selected_tokens
-        response = provider(prompt, deadline=deadline, max_tokens=max_tokens)
+        # The cloud unit sends the same schema as structured output when its profile does.
+        response = provider(prompt, deadline=deadline, max_tokens=max_tokens,
+                            response_schema=schema, schema_name=schema_name)
     else:
         if local_guard is not None:
             local_guard(prompt)

@@ -56,7 +56,7 @@ def test_qc_purpose_uses_separate_fixed_provider_and_restores_context(cloud, mon
             self.unit_key = unit_key
             created.append(self)
 
-        def __call__(self, prompt, *, deadline, max_tokens):
+        def __call__(self, prompt, *, deadline, max_tokens, **schema):
             calls.append((self.model, max_tokens))
             self.completed_reservations.append({'reservation_id': self.model})
             return {'status': 200, 'text': '{"facts": []}', 'finish_reason': 'stop'}
@@ -395,7 +395,7 @@ def test_budget_refusal_keeps_settled_receipts_without_discard(cloud, monkeypatc
             self.discarded = False
             created.append(self)
 
-        def __call__(self, prompt, *, deadline, max_tokens):
+        def __call__(self, prompt, *, deadline, max_tokens, **schema):
             calls.append(prompt)
             if len(calls) == 1:
                 self.completed_reservations.append({'reservation_id': 'synthetic'})

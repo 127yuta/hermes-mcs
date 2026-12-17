@@ -199,9 +199,14 @@ def price_info(model, now=None):
 
 
 def _texts(body):
-    """The request's text parts: the system prompt and each message's string or text blocks."""
+    """The request's text parts: the system prompt, a structured-output schema (Anthropic
+    ``output_config.format``, OpenAI ``text.format``) and each message's string or text blocks."""
     yield str(body.get("system", ""))
     yield str(body.get("instructions", ""))
+    for holder in (body.get("output_config"), body.get("text")):
+        output = holder.get("format") if isinstance(holder, dict) else None
+        if isinstance(output, dict) and "schema" in output:
+            yield json.dumps(output["schema"], ensure_ascii=False, sort_keys=True)
     if isinstance(body.get("input"), str):
         yield body["input"]
     for message in body.get("messages", []) if isinstance(body.get("messages"), list) else []:

@@ -801,7 +801,7 @@ def test_thinking_only_length_holds_summary_and_consumes_no_second_repair(runtim
 
     client = _SOURCE_REPAIR_CLIENT('synthetic', post_fn=post)
 
-    def length_only(prompt, *, deadline, max_tokens):
+    def length_only(prompt, *, deadline, max_tokens, **schema):
         return client.complete(prompt, deadline=deadline, max_tokens=max_tokens,
             after_result=lambda reservation, meta, **_answer:results.append(meta), reserve_fn=lambda *args: None)
 
