@@ -108,7 +108,7 @@ def test_source_scan_keeps_overview_retry_binding_from_a_narrower_cohort(runtime
     monkeypatch.setattr(schedule, 'lane_rotation',
         lambda best, rotation: rotate({'B': best['B']} if 'B' in best else {}, rotation))
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', lambda *a, **k: {
-        'status': 200, 'finish_reason': 'length', 'text': '{}'})
+        'status': 200, 'finish_reason': 'stop', 'text': 'not json'})
     result = step(runtime)
     assert result['lane'] == 'B' and result['status'] == 'failed'
     saved = document(led, state.PROGRESS)

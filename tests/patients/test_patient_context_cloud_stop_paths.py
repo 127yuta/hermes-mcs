@@ -808,7 +808,7 @@ def test_takeover_keeps_waiting_for_a_missing_result_even_once_stale(runtime, re
     assert not local_calls and len(sent) == 1 and not _dispositions(ledger) and not _scan_rows(ledger)
     # A child pass after the stale threshold replaces the request once, without sending it again.
     assert step(runtime, cfg=cfg)['status'] == 'progressed'
-    assert _local_sources(local_calls) == [sent[0]] and len(sent) == 1
+    assert _local_sources(local_calls) == [_user_part(sent[0])] and len(sent) == 1
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
 
 
@@ -1919,7 +1919,7 @@ def test_request_without_a_result_under_an_earlier_binding_waits_then_is_replace
     clock.wall = stale
     outcome = step(runtime, cfg=cfg)
     assert outcome['status'] == 'progressed', outcome
-    assert _local_sources(local_calls) == [sent[0]] and _local_fallback_scans(ledger)
+    assert _local_sources(local_calls) == [_user_part(sent[0])] and _local_fallback_scans(ledger)
     assert _dispositions(ledger) == [(reservation['reservation_id'], 'superseded_local')]
     _drain(runtime, cfg)
     # The source's request is never asked again (the overview, another unit, is asked once).

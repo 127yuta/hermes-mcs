@@ -21,6 +21,7 @@ import mcs_queries
 from datetime import datetime
 import json
 import os
+import re
 import sqlite3
 from types import SimpleNamespace
 
@@ -128,10 +129,14 @@ def _semantic_proof(led, pid, mid, cfg=CFG, *, observation_quote=None):
     early, facts = semantic_drain._fact_legacy(
         led, member, pid, mid, fp, policy_fp, extract, deadline)
     assert early is None and facts and all(f['_evidence'] for f in facts)
-    summary = semantic_llm.summarize(lambda _prompt: json.dumps({'claims': [
-        {'section': 'other', 'claim_kind': 'reported_fact', 'text': f['statement'],
-         'fact_refs': [i]} for i, f in enumerate(facts)], 'limitations': []}),
-        bundle, mid, facts, {}, deadline=deadline)
+    def _summarize_part(prompt):
+        part_text = prompt.split('事実候補(番号付き):', 1)[1].split('命題評価', 1)[0]
+        indexes = [int(n) for n in re.findall(r'^\[(\d+)\]', part_text, re.M)] or list(range(len(facts)))
+        return json.dumps({'claims': [
+            {'section': 'other', 'claim_kind': 'reported_fact', 'text': facts[i]['statement'],
+             'fact_refs': [i]} for i in indexes], 'limitations': []})
+
+    summary = semantic_llm.summarize(_summarize_part, bundle, mid, facts, {}, deadline=deadline)
     assert summary is not None and summary['claims']
     summary['_facts'] = facts
 
@@ -1284,9 +1289,9 @@ def test_source_checkpoint_reads_are_batched(runtime):
     finally:
         led.db.set_trace_callback(None)
     assert total == 24 and coverage["fetched"] == 24
-    # Checkpoints, chunk proofs and current raw-source attestation are batched
-    # for all 24 sources (two additional SELECTs, never per-fact lookups).
-    assert sum(s.startswith("SELECT") for s in statements) <= 8
+    # Checkpoints, chunk proofs, current raw-source attestation and earlier-generation
+    # scan fallback are batched for all 24 sources (constant SELECTs, never per-fact lookups).
+    assert sum(s.startswith("SELECT") for s in statements) <= 10
 
 
 @pytest.mark.parametrize("body", [" \t\n", "&nbsp;<br>", "\u3000\u00a0\n"])
@@ -1641,7 +1646,9 @@ def test_a_repair_must_keep_what_the_first_answer_grounded(runtime, monkeypatch,
     results = [step(runtime) for _ in range(6)]
     reasons = [r.get('reason') for r in results if r['status'] == 'failed']
     scan = document(led, patient_context_refresh_state.SCAN)
-    assert not reasons and scan['complete'] and len(scan['facts']) == 1
+    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG)
+    facts, _ = patient_context_refresh_sources._all_facts(led.db, 1, snapshot, '2026-10-17')
+    assert not reasons and scan['complete'] and len(facts) == 1
 
 
 def test_health_counts_context_progress_without_patients(runtime, monkeypatch):
@@ -2511,22 +2518,27 @@ def test_scan_acceptance_keeps_the_pre_f_contract_for_supported_answers():
                  'fingerprint': 'b' * 64, 'parent_fingerprint': 'c' * 64, 'posted_at_ts': 1}
     detail = {'key': 'medication_manager', 'value': '合成の管理者', 'evidence': body,
               'refers_to': reference}
-    item = {'category': 'medication_management', 'text': body, 'evidence': body,
-            'subject': 'patient', 'details': [detail]}
-    source = {'body_text': body, 'items': [], 'content_hash': 'x', 'project_id': 1,
-              'message_id': 1, 'source': 'test'}
+    prior_item = {'category': 'medication_management', 'text': body, 'evidence': body,
+                  'subject': 'patient', 'details': [detail]}
+    source_with_prior = {'body_text': body, 'items': [prior_item], 'content_hash': 'x', 'project_id': 1,
+                         'message_id': 1, 'source': 'test'}
     result = patient_context_scan.scan_source(
-        source, {}, 'w', answer_for=lambda payload: {'patient_context': [item]}, clock=lambda: 1)
+        source_with_prior, {}, 'w', answer_for=lambda payload: {'new': []}, clock=lambda: 1)
     assert result['complete'] and 'dropped' not in result
     assert result['facts'][0]['details'][0]['refers_to'] == reference
 
-    missing_subject = dict(item)
-    missing_subject.pop('subject')
+    source = {'body_text': body, 'items': [], 'content_hash': 'x', 'project_id': 1,
+              'message_id': 1, 'source': 'test'}
+    good = {'u': [0], 'category': 'medication_management', 'subject': 'patient',
+            'details': [{'key': 'medication_manager', 'value': '合成の管理者'}]}
+    bad_detail = {'u': [0], 'category': 'medication_management', 'subject': 'patient',
+                  'details': [{'key': 'medication_manager', 'value': '合成の言い換え'}]}
     answers = []
+
     def answer(payload):
         answers.append(payload)
-        return {'patient_context': [item] if 'rejected' in payload else [missing_subject]}
+        return {'new': [good] if 'rejected' in payload else [bad_detail]}
     result = patient_context_scan.scan_source(source, {}, 'w', answer_for=answer, clock=lambda: 1)
     assert len(answers) == 2 and answers[1]['rejected'] == [
-        {'index': 0, 'reason': 'not_verbatim_or_invalid'}]
+        {'index': 0, 'reason': 'details_not_in_quote'}]
     assert result['complete'] and 'dropped' not in result and result['repairs'] == 1

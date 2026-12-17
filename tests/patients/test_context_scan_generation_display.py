@@ -11,7 +11,9 @@ from test_patient_context_refresh import CFG, finish, runtime as runtime, seed, 
 __all__ = ['runtime']
 
 
-def _raise_scan_generation(monkeypatch, generation=2):
+def _raise_scan_generation(monkeypatch, generation=None):
+    if generation is None:
+        generation = state.SCAN_GENERATION + 1
     monkeypatch.setattr(state, 'SCAN_GENERATION', generation)
     monkeypatch.setattr(state, '_SCAN_CODE', state._generation_code('scan', generation))
 
