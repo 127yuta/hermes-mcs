@@ -30,8 +30,9 @@ SOL_PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6.1-sol"
 SOL_PRICES_20261031 = MappingProxyType({"input": "2", "output": "10", "cached_input": "0.10",
     "cache_write_30m": "2.50", "long_input_multiplier": "2", "long_output": "15",
     "reservation_input": "5", "reservation_output": "15"})
-# GPT-6.2 Sol is priced like GPT-6.1 Sol (checked on its model page, 2026-12-14).
-SOL62_PRICE_VERSION = "openai-gpt-6.2-sol-2026-12-14"
+# GPT-6.2 Sol is priced like GPT-6.1 Sol (checked on its model page, 2026-12-14 and
+# again 2026-12-17; the recheck aligns its deadline with the other tables).
+SOL62_PRICE_VERSION = "openai-gpt-6.2-sol-2026-12-17"
 SOL62_PRICE_SOURCES = ("https://developers.openai.com/api/docs/models/gpt-6.2-sol",
                        "https://developers.openai.com/api/docs/pricing")
 CURRENT_PRICE_VERSIONS = MappingProxyType({
@@ -180,8 +181,10 @@ PRICE_SNAPSHOTS = MappingProxyType({
         SOL_MODEL, "openai-gpt-6.1-sol-2026-12-05", "2026-12-05", "2027-01-04", SOL_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL_MODEL, SOL_PRICE_VERSION): _snapshot(
         SOL_MODEL, SOL_PRICE_VERSION, PRICE_CHECKED_ON, PRICE_VALID_UNTIL, SOL_PRICE_SOURCES, SOL_PRICES_20261031),
+    (SOL62_MODEL, "openai-gpt-6.2-sol-2026-12-14"): _snapshot(
+        SOL62_MODEL, "openai-gpt-6.2-sol-2026-12-14", "2026-12-14", "2027-01-13", SOL62_PRICE_SOURCES, SOL_PRICES_20261031),
     (SOL62_MODEL, SOL62_PRICE_VERSION): _snapshot(
-        SOL62_MODEL, SOL62_PRICE_VERSION, "2026-12-14", "2027-01-13", SOL62_PRICE_SOURCES, SOL_PRICES_20261031),
+        SOL62_MODEL, SOL62_PRICE_VERSION, "2026-12-17", PRICE_VALID_UNTIL, SOL62_PRICE_SOURCES, SOL_PRICES_20261031),
 })
 
 
