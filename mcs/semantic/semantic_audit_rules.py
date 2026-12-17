@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 
 import semantic_jev as jev
 from semantic_quantities import claim_quantity_findings, extract_quantities
@@ -22,6 +23,44 @@ def jev_skip_reason(error) -> str | None:
     if kind in ("transport", "timeout", "rate_limited", "auth_error", "payment_required"):
         return "service_unavailable"
     return None
+
+
+def _normalize_trace_text(text: str) -> str:
+    """Normalize width, case, dash/tilde variants, micro signs, and non-digit-splitting spaces."""
+    folded = unicodedata.normalize("NFKC", text).casefold().translate(str.maketrans({
+        "\u301c": "~",
+        "\u2212": "-",
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u00b5": "\u03bc",
+    }))
+    parts = []
+    in_space = False
+    for ch in folded:
+        if ch.isspace():
+            in_space = True
+            continue
+        if in_space and parts and parts[-1].isascii() and parts[-1].isdigit() and ch.isascii() and ch.isdigit():
+            parts.append(" ")
+        in_space = False
+        parts.append(ch)
+    return "".join(parts)
+
+
+def _quantity_traced(quantity: object, quote: object) -> bool:
+    """Whether a fact's quantity string traces to its own evidence quote without unit conversion."""
+    if not isinstance(quantity, str) or not isinstance(quote, str):
+        return False
+    if quantity in quote:
+        return True
+    needle = _normalize_trace_text(quantity)
+    if not needle:
+        return False
+    return needle in _normalize_trace_text(quote)
 
 
 def audit_code(bundle: dict, facts: list, summary: dict) -> list:
@@ -57,7 +96,7 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
                              "fact": f["fact_id"]})
         # numbers/units in a fact must trace to ITS quote — appearing
         # somewhere else in the post is not tracing (AT-025/026)
-        if f.get("quantity") and f["quantity"] not in ev["quote"]:
+        if f.get("quantity") and not _quantity_traced(f["quantity"], ev["quote"]):
             findings.append({"code": "quantity_untraced",
                              "fact": f["fact_id"]})
     covered = set()

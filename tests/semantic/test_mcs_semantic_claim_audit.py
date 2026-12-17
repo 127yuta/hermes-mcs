@@ -172,6 +172,38 @@ def test_quantity_untraced_needs_quote():
     assert not any(f["code"] == "quantity_untraced" for f in findings)
 
 
+@pytest.mark.parametrize("quote,quantity,expected_traced", [
+    ("合成薬３００ｍｇを内服", "300mg", True),
+    ("合成薬300 mgを1 日 3 回", "300mg", True),
+    ("合成薬10MGを服用", "10mg", True),
+    ("合成薬10〜20mgを継続", "10~20mg", True),
+    ("体重は−2kgの変化", "-2kg", True),
+    ("貼付剤10µgを使用", "10μg", True),
+    # Adjacent digits separated by space must never fuse into another number.
+    ("合成薬1 5mgを記載", "15mg", False),
+    # Unit conversion is never performed.
+    ("合成薬300mgを内服", "0.3g", False),
+    # Whitespace-only quantity never matches.
+    ("血圧は120を記録", "   ", False),
+])
+def test_quantity_trace_normalizes_surface_variants_without_fusing_digits(
+        quote, quantity, expected_traced):
+    member = {"message_id": 1, "revision": "r1", "body_original": quote}
+    facts = [{
+        "fact_id": "fact_1_0", "kind": "observation",
+        "statement": "合成の記載", "subject_ref": "m1",
+        "drug_ref": None, "status": "not_stated", "polarity": "affirmed",
+        "quantity": quantity, "time_text": None, "occurred_at": None,
+        "evidence_refs": ["ev_1_0"], "validation_status": "candidate",
+        "_evidence": {"evidence_id": "ev_1_0", "message_id": 1,
+                      "revision_id": "r1", "start_codepoint": 0,
+                      "end_codepoint": len(quote), "quote": quote}}]
+    findings = semantic_audit_rules.audit_code(
+        {"members": [member]}, facts, {"claims": [], "limitations": []})
+    has_untraced = any(f["code"] == "quantity_untraced" for f in findings)
+    assert (not has_untraced) is expected_traced
+
+
 @pytest.mark.parametrize("code", [
     "change_kind:choice_invalid", "change_kind:probabilities_invalid",
     "change_kind:unknown_type"])
