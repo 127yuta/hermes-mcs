@@ -1,6 +1,7 @@
 """ケアボード「まとめ配信」に、保存したまとめの記録を新しい順に、閲覧範囲の患者だけで返す。"""
 from mcs_queries import loads_dict
 from notify_card_identity import project_display_name
+from notify_morning_brief import visible_visits
 from notify_periodic_summary import KIND, SECTIONS, brief_rows
 import summary_schedule
 
@@ -36,6 +37,10 @@ def _brief_item(view, brief, allowed):
     if not isinstance(brief, dict):
         return None, 0
     rows, outside = [], 0
+    if isinstance(brief.get("visits"), list):
+        visible = list(visible_visits(brief["visits"], lambda pid: allowed is None or pid in allowed))
+        outside = len(brief["visits"]) - len(visible)
+        brief = {**brief, "visits": visible}
     for row in brief_rows(brief):
         pid = row["project_id"]
         if allowed is not None and pid not in allowed:
@@ -99,6 +104,7 @@ def listed_projects(result) -> list:
     """Every room an answer listed, for the access record."""
     ids = {entry["project_id"] for item in (result or {}).get("items", ())
            for section in item["sections"] for entry in section["entries"]}
-    ids.update(row["project_id"] for item in (result or {}).get("items", ())
-               for row in ((item.get("morning_brief") or {}).get("rows") or []))
+    ids.update(pid for item in (result or {}).get("items", ())
+               for row in ((item.get("morning_brief") or {}).get("rows") or [])
+               for pid in row.get("project_ids") or [row["project_id"]])
     return sorted(ids)

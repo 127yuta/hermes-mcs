@@ -1,6 +1,7 @@
 """Shared read-only aggregation for the morning digest and periodic brief."""
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 import re
 import sqlite3
 import time
@@ -93,21 +94,23 @@ def _ocr_counts(db, cfg):
 
 def _visit_rows(day):
     def query(hc):
-        links = homecare_links.current_rows(hc)
-        by_patient = {row["patient_id"]: row for row in links}
+        by_patient = defaultdict(list)
+        for link in homecare_links.current_rows(hc):
+            by_patient[link["patient_id"]].append(link)
         rows, seen = [], set()
 
         def add(visit):
             key = visit.get("visit_id") or (visit.get("patient_id"), visit.get("start_time"), visit.get("kind"))
             if key in seen or visit.get("status") != "planned":
                 return
-            link = by_patient.get(visit["patient_id"])
-            if link is None:
+            links = by_patient.get(visit["patient_id"])
+            if not links:
                 return
             seen.add(key)
-            rows.append({"project_id": link["project_id"],
+            rows.append({"project_id": links[0]["project_id"],
+                         **({"project_ids": [link["project_id"] for link in links]} if len(links) > 1 else {}),
                          "visit_time": visit.get("start_time") or "時刻未定",
-                         "place_kind": link.get("kind") or "patient_room",
+                         "place_kind": links[0].get("kind") or "patient_room",
                          "absence_kind": visit.get("absence_kind"),
                          "patient_id": visit["patient_id"]})
 
@@ -121,6 +124,51 @@ def _visit_rows(day):
         rows.sort(key=lambda row: (row["visit_time"] == "時刻未定", row["visit_time"]))
         return rows
     return notify_homecare.read_with_state(query, [])
+
+
+def _visit_sources(row):
+    """An unreadable source cannot authorize reuse of the combined counts."""
+    if "sources" not in row:
+        return [row]
+    sources = row["sources"]
+    if not isinstance(sources, list):
+        return []
+    return [s for s in sources if isinstance(s, dict) and type(s.get("project_id")) is int
+            and isinstance(s.get("flags"), list) and all(isinstance(f, str) for f in s["flags"])
+            and isinstance(s.get("counts"), dict) and all(type(n) is int and n >= 0 for n in s["counts"].values())]
+
+
+def visit_projects(row):
+    """Source rooms contributing to one appointment, including legacy single-room records."""
+    return [source["project_id"] for source in _visit_sources(row)]
+
+
+def _visit_item(row, sources):
+    """Merge the visible evidence once, retaining its room attribution for later filtering."""
+    item = {**row, **{key: sources[0][key] for key in ("project_id", "flags", "counts")}}
+    item.pop("project_ids", None)
+    item.pop("sources", None)
+    if len(sources) > 1:
+        counts = Counter()
+        for source in sources:
+            counts.update(source["counts"])
+        item.update(sources=sources, counts=dict(counts),
+                    flags=sorted({flag for source in sources for flag in source["flags"]}))
+    return item
+
+
+def visible_visits(rows, ok):
+    """Recompute stored visit counts after a scope change or an archive, without a live ledger."""
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("project_id")) is not int:
+            continue
+        if "sources" not in row:
+            if ok(row["project_id"]):
+                yield row
+            continue
+        selected = [source for source in _visit_sources(row) if ok(source["project_id"])]
+        if selected:
+            yield _visit_item(row, selected)
 
 
 def _clinical_counts(db, cfg, since, until, ok):
@@ -186,28 +234,23 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
                  and metrics[key] != previous_metrics[key]}
     clinical, clinical_pids = _clinical_counts(db, cfg, since, until, ok)
     archived = {row[0] for row in db.execute("SELECT project_id FROM patients WHERE is_archived=1")}
-    flags_by_pid = {}
-    for pid in late:
-        flags_by_pid.setdefault(pid, set()).add("late_task")
-    for pid in due:
-        flags_by_pid.setdefault(pid, set()).add("due_task")
-    for pid, _mid, _source in urgent:
-        flags_by_pid.setdefault(pid, set()).add("urgent")
-    for row in rows:
-        flags_by_pid.setdefault(row["project_id"], set()).add("recent_post")
+    activity = {"late": Counter(late), "due": Counter(due), "urgent": Counter(p for p, _, _ in urgent),
+                "recent": Counter(r["project_id"] for r in rows)}
+    labels = {"late": "late_task", "due": "due_task", "urgent": "urgent", "recent": "recent_post"}
     visit_items = []
     for row in visits:
-        pid = row["project_id"]
-        if not ok(pid) or pid in archived:
-            continue
-        flags = set(flags_by_pid.get(pid, set()))
-        if row.get("absence_kind"):
-            flags.add("absence")
-        if pid in clinical_pids or flags:
-            counts = {"late": late.count(pid), "due": due.count(pid),
-                      "urgent": sum(1 for p, _m, _u in urgent if p == pid),
-                      "recent": sum(1 for r in rows if r["project_id"] == pid)}
-            visit_items.append({**row, "flags": sorted(flags), "counts": counts})
+        sources = []
+        for pid in row.get("project_ids") or [row["project_id"]]:
+            if not ok(pid) or pid in archived:
+                continue
+            counts = {key: counter[pid] for key, counter in activity.items()}
+            flags = {labels[key] for key, count in counts.items() if count}
+            if row.get("absence_kind"):
+                flags.add("absence")
+            if pid in clinical_pids or flags:
+                sources.append({"project_id": pid, "flags": sorted(flags), "counts": counts})
+        if sources:
+            visit_items.append(_visit_item(row, sources))
     stamp_states = [get_message_metadata(db, row["message_id"])["reactions_status"]
                         for row in rows if row["project_id"] not in archived]
     stamp_unfetched = stamp_states.count("not_fetched")

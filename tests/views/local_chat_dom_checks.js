@@ -3568,7 +3568,7 @@ async function checkSummaryScreen() {
       {key: "admission", title: "入院の連絡", short: "入院", icon: "🏥", entries: [entry(1, 12, "合成 <b>花子</b>", "合成病院へ入院")]}]};
   const quiet = {...record, id: 1, slot: "2026-12-05T13:00:00+09:00", total: 0, other: 0, unfetched: 0, sections: []};
   const morning = {...quiet, morning_brief: {date: "2026-12-05", rows: [
-    {kind: "visit", project_id: 1, name: "合成 花子", visit_time: "09:30", reason: "直近の投稿あり"},
+    {kind: "visit", project_id: 1, project_ids: [1, 3], name: "合成 花子", visit_time: "09:30", reason: "直近の投稿あり"},
     {kind: "action", project_id: 2, name: "見本 太郎", reason: "自分宛返信記録なし"}],
     counts: {ocr_unacknowledged: 2}, ocr_partial: true}};
   const asked = [], opened = [], realOpen = sandbox.openMcs, realMessage = sandbox.openLinkedMessage;
@@ -3664,6 +3664,8 @@ async function checkSummaryScreen() {
     assert.equal(rows().length, 0);
     assert.match(content(brief), /朝の確認事項[\s\S]*09:30 訪問[\s\S]*直近の投稿あり[\s\S]*自分宛返信記録なし/);
     assert.match(content(brief), /配信全体[\s\S]*2件以上/);
+    assert.match(content(brief), /MCS ID 1 \/ 3/);
+    assert.match(find(brief, cls("summary-who")).getAttribute("aria-label"), /MCS ID 1 \/ 3/);
     await find(brief, cls("summary-who")).onclick(); assert.deepEqual(opened, [[2, 11], [1]]);
   } finally {sandbox.openMcs = realOpen; sandbox.openLinkedMessage = realMessage;}
 }

@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "朝のまとめで同じ訪問予定の確認事項を両室から集計",
+  "summary": "医療者側と患者側の両方に部屋がある患者でも、片方だけに届いた投稿や期限付きのタスクを訪問予定の確認事項に含めます。両方に確認事項があっても、同じ訪問予定は1行にまとまります。",
+  "upgrade": "追加の設定は不要です。次回の朝のまとめ配信と日次サマリーから反映されます。通知先や配信時刻は変わりません。",
+  "details": [
+    "ケアボードで保存済みのまとめを開くと、閲覧できる部屋の確認事項だけが訪問予定の行に表示されます。",
+    "朝のまとめ配信を送る前に片方の部屋を保管した場合は、その部屋の確認事項を除きます。",
+    "パソコンで「まとめ配信」を開いたときに、時刻の末尾だけが次の行に折り返される問題を修正しました。"
+  ],
+  "refs": ["mcs/notify/notify_morning_brief.py", "mcs/notify/notify_periodic_summary.py", "mcs/notify/notify_digest.py", "mcs/views/periodic_summary_view.py", "mcs/views/local_chat/summary.js", "mcs/views/local_chat/homecare.css", "tests/notify/test_morning_patient_channels.py"]
+}

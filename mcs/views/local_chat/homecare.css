@@ -1450,7 +1450,7 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 .summary-slots { display: contents; }
 .summary-day { margin: 12px 0 2px; padding: 0 10px; font-size: var(--fs-xs); font-weight: 550; color: var(--muted); }
 .summary-day:first-child { margin-top: 0; }
-.summary-slot { display: grid; min-height: var(--control); grid-template-columns: 3.3em auto minmax(0, 1fr); align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; text-align: left; font-size: var(--fs-sm); color: var(--ink-2); }
+.summary-slot { display: grid; min-height: var(--control); grid-template-columns: max-content auto minmax(0, 1fr); align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; text-align: left; font-size: var(--fs-sm); color: var(--ink-2); }
 .summary-slot:hover { background: var(--bg-hover); }
 .summary-slot b { font-size: var(--fs); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
 .summary-slot[aria-current="true"] { background: var(--accent-soft); color: var(--accent-ink); }

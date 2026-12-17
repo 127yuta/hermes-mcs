@@ -19,9 +19,9 @@ still running is carried by id instead of closing the window: after ``GRACE_S``
 it is listed as waiting on every summary until its facts arrive, and then it is
 listed with its summary. The chat copy is a frozen text event for
 ``periodic_summary.target`` only, and an empty summary is not queued;
-the record itself stores ids, never names. When a home-care ledger exists, its
-facility, room and absence context is read once, read-only, and drawn straight
-into that text; the record keeps none of it, only a flag when it could not be read.
+the record identifies rooms by ID. Facility and room labels are read from the
+home-care ledger for rendering. Morning visits retain their time, place and
+absence categories, and counts and flags for each contributing room.
 """
 from __future__ import annotations
 
@@ -206,15 +206,15 @@ def record_project_ids(record) -> list[int]:
     ids.update(int(pid) for pid in (record.get("project_counts") or {}))
     brief = record.get("morning_brief")
     if isinstance(brief, dict):
-        ids.update(row["project_id"] for row in brief.get("visits", [])
-                   if type(row.get("project_id")) is int)
+        ids.update(pid for row in brief.get("visits", []) if type(row.get("project_id")) is int
+                   for pid in notify_morning_brief.visit_projects(row))
         ids.update(pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
                    for pid in brief.get(key, []) if type(pid) is int)
     return sorted(ids)
 
 
 def _brief_from_snapshot(snap) -> dict:
-    """The morning brief stored in the artifact: ids, counts and times only."""
+    """Store room IDs, counts, times and categories without patient names or post bodies."""
     action = snap.get("action") or {}
     urgent = [pid for pid, _mid, _source in action.get("urgent_posts", []) if type(pid) is int]
     addressed = [row.get("project_id") for row in action.get("addressed_unanswered", [])
@@ -222,9 +222,16 @@ def _brief_from_snapshot(snap) -> dict:
     late = [pid for pid in action.get("late_tasks", []) if type(pid) is int]
     due = [pid for pid in action.get("due_tasks", []) if type(pid) is int]
     ocr = ((snap.get("health") or {}).get("ocr") or {})
-    visits = [{key: row.get(key) for key in ("project_id", "visit_time", "place_kind", "absence_kind", "flags", "counts")}
-              for row in ((snap.get("today_visits") or {}).get("items") or [])
-              if type(row.get("project_id")) is int]
+    visits = []
+    for row in (snap.get("today_visits") or {}).get("items") or []:
+        if type(row.get("project_id")) is not int:
+            continue
+        item = {key: row.get(key) for key in ("project_id", "visit_time", "place_kind", "absence_kind", "flags", "counts")}
+        if row.get("sources"):
+            item["sources"] = [{key: source[key] for key in ("project_id", "flags", "counts")}
+                               for source in row["sources"]]
+        visits.append(item)
+
     def counts_by_pid(values):
         counts = {}
         for pid in values:
@@ -377,11 +384,11 @@ def brief_rows(brief):
         ids = brief.get(key + "_projects")
         projects[key] = {pid for pid in ids if type(pid) is int} if isinstance(ids, list) else set()
 
-    def reasons(pid, flags=(), counts=None):
+    def reasons(ids, flags=(), counts=None):
         labels = []
         for key, label in categories.items():
             flag = f"{key}_task" if key in ("late", "due") else key
-            if pid in projects[key] or flag in flags:
+            if not projects[key].isdisjoint(ids) or flag in flags:
                 n = (counts or {}).get(key)
                 labels.append(f"{label} {n}件" if type(n) is int and n > 0 else label)
         if "recent_post" in flags:
@@ -396,13 +403,15 @@ def brief_rows(brief):
         if not isinstance(row, dict) or type(row.get("project_id")) is not int:
             continue
         pid = row["project_id"]
-        visiting.add(pid)
+        ids = notify_morning_brief.visit_projects(row)
+        visiting.update(ids)
         flags = row["flags"] if isinstance(row.get("flags"), list) else []
         counts = row["counts"] if isinstance(row.get("counts"), dict) else {}
         yield {"kind": "visit", "project_id": pid, "visit_time": row.get("visit_time"),
-               "flags": flags, "counts": counts, "reason": reasons(pid, flags, counts)}
+               **({"project_ids": ids} if len(ids) > 1 else {}),
+               "flags": flags, "counts": counts, "reason": reasons(ids, flags, counts)}
     for pid in sorted(set().union(*projects.values()) - visiting):
-        yield {"kind": "action", "project_id": pid, "reason": reasons(pid),
+        yield {"kind": "action", "project_id": pid, "reason": reasons([pid]),
                **{key: pid in ids for key, ids in projects.items()}}
 
 
@@ -649,7 +658,8 @@ def text_without_archived(db, payload, archived) -> str | None:
     brief_omitted = 0
     if isinstance(brief, dict):
         before = len(brief.get("visits", []))
-        brief["visits"] = [row for row in brief.get("visits", []) if row.get("project_id") not in archived]
+        brief["visits"] = list(notify_morning_brief.visible_visits(
+            brief.get("visits", []), lambda pid: pid not in archived))
         brief_omitted += before - len(brief["visits"])
         for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects"):
             rows = [pid for pid in brief.get(key, []) if pid not in archived]

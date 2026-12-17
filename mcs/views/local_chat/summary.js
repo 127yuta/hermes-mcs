@@ -13,7 +13,7 @@ function summaryDayLabel(ts) {
   return near ? `${near}　${label}` : label;
 }
 function summaryOpen(entry) {
-  const id = `MCS ID ${entry.project_id}`, name = entry.name || "名前未登録";
+  const id = mcsIds(entry), name = entry.name || "名前未登録";
   const post = entry.message_id != null, action = post ? "元の投稿を開く" : "タイムラインを開く";
   const who = el("button", name, "text-button summary-who");
   who.type = "button";

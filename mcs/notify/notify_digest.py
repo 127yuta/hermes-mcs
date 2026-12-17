@@ -539,7 +539,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
             _addressed_unanswered(db, until, ok, room, self_id, signals_on,
                                   archived, latest=latest), fold=True)
 
-    visits = (snapshot_data.get("today_visits") or {}).get("items") or []
+    visits = list(notify_morning_brief.visible_visits(
+        (snapshot_data.get("today_visits") or {}).get("items") or [],
+        lambda pid: ok(pid) and pid not in archived))
     if visits:
         lines = []
         for item in visits[:MAX_LIST]:
@@ -557,7 +559,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                     item["absence_kind"], "不在"))
             if not flags and counts.get("recent"):
                 flags.append("新着あり")
-            lines.append((f"・{item['visit_time']} {room(pid)}: " + "・".join(flags or ["要確認"]), {pid}))
+            lines.append((f"・{item['visit_time']} {room(pid)}: " + "・".join(flags or ["要確認"]),
+                          set(notify_morning_brief.visit_projects(item))))
         if len(visits) > MAX_LIST:
             lines.append(f"・…他{len(visits) - MAX_LIST}件")
         section(f"本日訪問・要確認（{len(visits)}人）", lines)
