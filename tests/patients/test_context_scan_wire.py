@@ -107,7 +107,7 @@ def test_answer_names_sentences_and_is_restored_to_quotes():
 
 def test_known_and_repeated_items_are_counted_and_dropped():
     units = plan.scan_units(BODY)
-    known = [{'category': 'living', 'evidence': units[1].strip(), 'details': []}]
+    known = [{'category': 'living', 'subject': 'patient', 'evidence': units[1].strip(), 'details': []}]
     assert plan.known_units(known, units) == [[1, 'living']]
     row = {'u': [1], 'category': 'living', 'subject': 'patient', 'details': []}
     other = {'u': [0], 'category': 'living', 'subject': 'patient', 'details': []}
