@@ -6,6 +6,8 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
+import pytest
+
 import cloud_inference
 import cloud_policy
 import extract_llm_prepare
@@ -181,7 +183,16 @@ def test_summarize_single_part_does_not_resplit_under_local_cap():
     assert out is not None and len(prompts) == 1
 
 
-def test_multipart_cloud_repair_evidence_verifies_and_preserves_provenance(monkeypatch):
+@pytest.mark.parametrize("parts", [
+    [[0, 0], [1, 2]], [[0, 1], [1, 2]], [[0], [2]], [[0, 1, 3]], [[-1, 0, 1]],
+    [[0, True, 2]], [[0, 1, 2], []],
+])
+def test_repair_parts_reject_invalid_partitions(parts):
+    assert not semantic_summary_stages._valid_repair_parts(parts, 3)
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_multipart_cloud_repair_evidence_verifies_and_preserves_provenance(monkeypatch, grouped):
     import inference_dependency_loss
 
     db = sqlite3.connect(":memory:")
@@ -218,6 +229,9 @@ def test_multipart_cloud_repair_evidence_verifies_and_preserves_provenance(monke
               "evidence_quote": "合成の本文", "evidence_refs": [f"ev_10_{i}"],
               "validation_status": "candidate", "status": "not_stated", "polarity": "affirmed"}
              for i in range(6)]
+    if grouped:
+        for fact, drug in zip(facts, "ABACDE"):
+            fact["drug_ref"] = drug
     verdicts = {}
     base_meta = {
         semantic_summary_stages.VERSION_KEY: semantic_summary_stages.CURRENT_VERSION,
@@ -258,7 +272,8 @@ def test_multipart_cloud_repair_evidence_verifies_and_preserves_provenance(monke
     repair_id = add(semantic_summary_stages.KIND_REPAIR, {"target_message_id": mid},
                     {**base_meta, "repair_count": 1, **semantic_summary_chunks.generation_meta()})
 
-    parts = [[0, 1, 2], [3, 4, 5]]
+    parts = semantic_summary_chunks.plan_parts(facts, 3)
+    assert parts == [[0, 2, 1] if grouped else [0, 1, 2], [3, 4, 5]]
     expected_source = mcs_util.payload_hash([(mid, "b" * 64)])
     owner = {
         "semantic_target_id": mid, "semantic_thread_root": mid,
@@ -305,6 +320,11 @@ def test_multipart_cloud_repair_evidence_verifies_and_preserves_provenance(monke
     assert semantic_summary_stages._summary_repair_evidence(
         db, bundle, summary2, evidence, fp, policy, rev, render_phase="pre_render"
     ) is True
+
+    reordered = {**evidence, "parts": [parts[0][::-1], parts[1]]}
+    assert not semantic_summary_stages._summary_repair_evidence(
+        db, bundle, summary2, reordered, fp, policy, rev, render_phase="pre_render"
+    )
 
     proof_id = add(
         semantic_summary_stages.KIND_REPAIR,

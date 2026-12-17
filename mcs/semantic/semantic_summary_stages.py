@@ -333,14 +333,16 @@ def _valid_repair_parts(parts, fact_count):
         return False
     if fact_count == 0:
         return parts == [[]]
-    seen = []
+    # Drug grouping can put nonadjacent facts together. Replay must keep the prompt order.
+    seen = set()
     for part in parts:
-        if (not isinstance(part, list) or not part
-                or any(type(i) is not int or i < 0 or i >= fact_count for i in part)
-                or part != sorted(set(part))):
+        if not isinstance(part, list) or not part:
             return False
-        seen.extend(part)
-    return len(seen) == fact_count and sorted(seen) == list(range(fact_count))
+        for index in part:
+            if type(index) is not int or not 0 <= index < fact_count or index in seen:
+                return False
+            seen.add(index)
+    return len(seen) == fact_count
 
 
 def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision, *,
