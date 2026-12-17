@@ -171,8 +171,23 @@ def _first_collection_pending(home: str, probe: dict) -> bool:
         return True
     if probe["reason"] == "collection" and probe.get("login_only") is True:
         from browser_setup import collection_never_succeeded
-        return collection_never_succeeded(home)
+        return collection_never_succeeded(home) and _signed_out_only(data / "health.json")
     return False
+
+
+def _signed_out_only(health: Path) -> bool:
+    """Whether the health record's authentication errors are all session_expired.
+
+    account_mismatch (signed in to another MCS account) shares the doctor's
+    authentication bucket but no first collection clears it, so it never waits.
+    Only the fixed error codes are compared; nothing is shown."""
+    from collection_diagnostics import login_codes
+    try:
+        record = safe_io.read_json_nofollow(str(health), 1024 * 1024)
+    except (OSError, ValueError, RecursionError):
+        return False
+    codes = login_codes(record.get("errors")) if isinstance(record, dict) else None
+    return bool(codes) and codes <= {"session_expired"}
 
 
 def _probe_commands(repo: Path) -> list[tuple[str, list[str]]]:

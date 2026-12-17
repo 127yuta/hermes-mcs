@@ -399,7 +399,7 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
     health = tmp_path / "data" / "health.json"
     health.parent.mkdir(parents=True, exist_ok=True)
     health.write_text(json.dumps({"at": at, "unread_at": at if fetched else None, "last_ok_at": None,
-                                  "overall": "failed", "collection_diagnostics": {
+                                  "overall": "failed", "errors": list(errors), "collection_diagnostics": {
                                       "observed_at": at, "errors": error_counts(errors),
                                       "incomplete": incomplete}}))
     collection = setup_doctor._doctor_collection({}, probe=True, home=str(tmp_path))
@@ -412,6 +412,9 @@ def _pre_login_doctor(tmp_path, errors, *, fetched=False):
     (["unread: session_expired"], False, True),       # first collection after sign-in still running
     (["unread: session_expired"], True, False),       # a collection once fetched: a real expiry
     (["unread: session_expired", "db 7: write_failed"], False, False),
+    # signed in to another MCS account: the same doctor bucket, but no first collection clears it
+    (["account_mismatch"], False, False),
+    (["unread: session_expired", "account_mismatch"], False, False),
 ])
 def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, fetched, waiting):
     report = _pre_login_doctor(tmp_path, errors, fetched=fetched)
