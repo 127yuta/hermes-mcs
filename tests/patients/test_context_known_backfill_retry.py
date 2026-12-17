@@ -15,6 +15,7 @@ import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
+import scan_wire_testkit
 from test_context_cloud_update_identity import cloud as cloud, real_cloud as real_cloud, runtime as runtime
 from test_patient_context_refresh import document, seed, step
 
@@ -56,11 +57,11 @@ def test_verified_local_scan_does_not_rearm_overview_retry_when_cloud_returns(
         current = next(mcs_queries.patient_context_sources(
             led.db, 1, mid=payload['source_identity']['key'], cfg=cfg))
         assert payload['source_identity']['signature'] == plan.source_signature(current)
-        assert payload['source'] == current['body_text']
+        assert scan_wire_testkit.scan_text(payload) == current['body_text']
         items = [{name: item[name] for name in ('category', 'text', 'evidence', 'subject', 'details')
                   if name in item} for item in current['items']]
         assert items
-        return {'patient_context': items}
+        return scan_wire_testkit.scan_answer(payload, items)
 
     def local(_owner, prompt, **kwargs):
         assert not led.db.in_transaction
@@ -146,28 +147,32 @@ def test_lane_b_scan_failure_breakdown_counts_and_clears(runtime, real_cloud, mo
     def local(_owner, prompt, **kwargs):
         payload = json.loads(prompt)
         local_calls.append(payload)
-        if 'reports' in payload or not failing[0]:
-            return {'status': 200, 'finish_reason': 'stop',
-                    'text': json.dumps({'patient_context': [
-                        {'category': 'living', 'text': '合成の居住記録。',
-                         'evidence': '生活環境: 合成の居住記録。'}]})}
-        return {'status': 200, 'finish_reason': 'length', 'text': '{}'}
+        if not scan_wire_testkit.is_scan(payload) or not failing[0]:
+            answer = {'patient_context': [
+                {'category': 'living', 'text': '合成の居住記録。',
+                 'evidence': '生活環境: 合成の居住記録。'}]}
+            if scan_wire_testkit.is_scan(payload):
+                answer = scan_wire_testkit.scan_answer(payload, answer['patient_context'])
+            return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer)}
+        # A length stop on one sentence is now a recorded gap, not a failure: a malformed
+        # answer on the one-sentence chunk is the lane B failure that stays counted.
+        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'unexpected': []})}
 
     monkeypatch.setattr(refresh.local_llm, 'admitted_chat', local)
     result = step(runtime, cfg=cfg)
     assert (result['status'], result['lane']) == ('failed', 'B'), result
-    assert result['reason'] == 'patient_context_length_stop', result
+    assert result['reason'] == 'patient_context_invalid_items', result
     snapshot = sources._snapshot(led.db, 1, cfg, source_keys=[1])
     scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=cfg)
     row = scans[1]
-    assert row['failure'] == 'patient_context_length_stop' and row['attempts'] == 1
-    assert row['failure_breakdown'] == {'length_stop': 1}
+    assert row['failure'] == 'patient_context_invalid_items' and row['attempts'] == 1
+    assert row['failure_breakdown'] == {'invalid_items': 1}
     clock.wall = row['next_try'] + 1
     result = step(runtime, cfg=cfg)
     assert (result['status'], result['lane']) == ('failed', 'B'), result
     scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=cfg)
     row = scans[1]
-    assert row['attempts'] == 2 and row['failure_breakdown'] == {'length_stop': 2}
+    assert row['attempts'] == 2 and row['failure_breakdown'] == {'invalid_items': 2}
     failing[0] = False
     clock.wall = row['next_try'] + 1
     for _ in range(40):

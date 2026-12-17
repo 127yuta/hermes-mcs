@@ -15,6 +15,7 @@ import patient_context_quality_controller
 import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_state
+import scan_wire_testkit
 import json
 import time
 
@@ -58,9 +59,7 @@ def cloud_schedule(runtime, monkeypatch):
             if 'reports' in payload:
                 result = {'fact_ids': [item['id'] for item in payload['reports'][:12]]}
             else:
-                source = payload['source']
-                result = {'patient_context': [{'category': 'living', 'text': source,
-                    'evidence': source, 'subject': 'unspecified', 'details': []}]}
+                result = scan_wire_testkit.whole_chunk_answer(payload)
             return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(result)}
         def commit_guard(self):
             return None
