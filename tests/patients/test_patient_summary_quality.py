@@ -613,6 +613,7 @@ def quality_owner(runtime, monkeypatch):
     led, clock, _ = runtime
     clock.mono = time.monotonic()
     seed(led, body='生活環境: 完全合成の居住記録。')
+    seed(led, mid=2, body='生活環境: 合成の家族が同居している。')
     finish(runtime)
     doc = document(led)
     assert doc and doc['summary']

@@ -193,9 +193,11 @@ def test_paid_reservation_arriving_after_local_inference_blocks_adoption(runtime
         selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context',
             purpose='patient_context', root=extract_llm.HOME)
         assert not errors and selection is not None
+        full_prompt = (json.dumps({**json.loads(kwargs['system']), **json.loads(prompt)}, ensure_ascii=False)
+                       if kwargs.get('system') else prompt)
         reservation = cloud_policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1,
             message_id=1, unit_key='scan:1', owner={}, selection=selection)(
-                _wire_body(selection, prompt), 120)
+                _wire_body(selection, full_prompt), 120)
         reservations.append(reservation)
         return result
     monkeypatch.setattr(local_llm, 'admitted_chat', race)

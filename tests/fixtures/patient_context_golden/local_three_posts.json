@@ -28,8 +28,8 @@
     },
     "unscanned": 0
    },
-   "evidence_supported": 6,
-   "evidence_total": 6,
+   "evidence_supported": 5,
+   "evidence_total": 5,
    "fetched": 3,
    "human_accuracy": null,
    "incomplete": 0,
@@ -57,41 +57,41 @@
     "assertion": {
      "category": "living",
      "details": [],
-     "evidence": "生活環境: 合成の居住記録。本人は自宅で生活しています。",
+     "evidence": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
      "evidence_span": [
       0,
-      28
+      26
      ],
      "reported_subject": "unspecified",
-     "text": "生活環境: 合成の居住記録。本人は自宅で生活しています。"
+     "text": "服薬: 合成の降圧薬を朝1回服用と記載されています。"
     },
     "category": "living",
-    "content_hash": "0be5e68de5d269bbe2822ad9f8a9de8a1d061132531b1795fe3b03184f98b28f",
+    "content_hash": "98781bf8a85cb9674898629baf53041f8f611720e71f474f5249791b46ee8e8b",
     "details": [],
     "discovery": "backfill_found",
-    "evidence": "生活環境: 合成の居住記録。本人は自宅で生活しています。",
+    "evidence": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
     "evidence_span": [
      0,
-     28
+     26
     ],
-    "found_at": 1792245602.0,
+    "found_at": 1792245600.0,
     "found_workday_id": "2026-10-17",
     "historical": false,
     "id": "<volatile>",
-    "message_id": 1,
+    "message_id": 3,
     "posted_at": "2026-09-19T00:00:00+09:00",
     "posted_at_ts": 1789743600,
     "project_id": 1,
-    "quote": "生活環境: 合成の居住記録。本人は自宅で生活しています。",
+    "quote": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
     "quote_span": [
      0,
-     28
+     26
     ],
     "reference_context": {
      "after": "",
      "after_span": [
-      28,
-      28
+      26,
+      26
      ],
      "before": "",
      "before_span": [
@@ -105,14 +105,14 @@
      ],
      "span": [
       0,
-      28
+      26
      ]
     },
     "relations": [],
     "reported_subject": "unspecified",
     "sender": "sender",
     "source": "chat",
-    "source_key": 1,
+    "source_key": 3,
     "subject": "unspecified",
     "temporal": {
      "action": null,
@@ -133,7 +133,7 @@
      "use_state": null
     },
     "temporality": "reported",
-    "text": "生活環境: 合成の居住記録。本人は自宅で生活しています。",
+    "text": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
     "view_bucket": "unknown"
    },
    {
@@ -217,89 +217,6 @@
     },
     "temporality": "reported",
     "text": "合成の降圧薬を朝1回服用と記載されています。",
-    "view_bucket": "unknown"
-   },
-   {
-    "assertion": {
-     "category": "living",
-     "details": [],
-     "evidence": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
-     "evidence_span": [
-      0,
-      26
-     ],
-     "reported_subject": "unspecified",
-     "text": "服薬: 合成の降圧薬を朝1回服用と記載されています。"
-    },
-    "category": "living",
-    "content_hash": "98781bf8a85cb9674898629baf53041f8f611720e71f474f5249791b46ee8e8b",
-    "details": [],
-    "discovery": "backfill_found",
-    "evidence": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
-    "evidence_span": [
-     0,
-     26
-    ],
-    "found_at": 1792245600.0,
-    "found_workday_id": "2026-10-17",
-    "historical": false,
-    "id": "<volatile>",
-    "message_id": 3,
-    "posted_at": "2026-09-19T00:00:00+09:00",
-    "posted_at_ts": 1789743600,
-    "project_id": 1,
-    "quote": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
-    "quote_span": [
-     0,
-     26
-    ],
-    "reference_context": {
-     "after": "",
-     "after_span": [
-      26,
-      26
-     ],
-     "before": "",
-     "before_span": [
-      0,
-      0
-     ],
-     "leading": "",
-     "leading_span": [
-      0,
-      0
-     ],
-     "span": [
-      0,
-      26
-     ]
-    },
-    "relations": [],
-    "reported_subject": "unspecified",
-    "sender": "sender",
-    "source": "chat",
-    "source_key": 3,
-    "subject": "unspecified",
-    "temporal": {
-     "action": null,
-     "as_of_day": null,
-     "corrections": [],
-     "current_cue": false,
-     "event_day": null,
-     "negated": null,
-     "ongoing": false,
-     "period": "current",
-     "posted_at_ts": 1789743600,
-     "posted_day": "2026-09-19",
-     "resolution": null,
-     "state_day": null,
-     "subject": "patient",
-     "symptom_state": null,
-     "unknown": false,
-     "use_state": null
-    },
-    "temporality": "reported",
-    "text": "服薬: 合成の降圧薬を朝1回服用と記載されています。",
     "view_bucket": "unknown"
    },
    {
@@ -552,27 +469,21 @@
     "view_bucket": "history"
    }
   ],
-  "facts_sig": "8d288cba97dccc1e32ea05a3ca0864fa426a9542b3f5d09b9a350d4a911353e2",
-  "facts_total": 6,
+  "facts_sig": "0c5b26a6cc4591931e40bfa876d7ceea6f04efce9a807be71dbaf1b133201012",
+  "facts_total": 5,
   "generated_at": "<volatile>",
   "historical_facts": [],
   "source_sig": "<volatile>",
   "summary": [
    {
     "fact_ids": [
-     "70aa3c3f7cfce4925c05b38bd2532bc16f04ea359c49881dc47f2bda1348ce55"
-    ],
-    "text": "生活環境: 合成の居住記録。本人は自宅で生活しています。"
-   },
-   {
-    "fact_ids": [
-     "7613aacf99201b3a6354796c9835889536297554406e137594edd17597c2fa27"
+     "15372cdc29e115df87e2f1520003dd7d0da1cbd16f5132ca873f6a517368cc33"
     ],
     "text": "服薬: 合成の降圧薬を朝1回服用と記載されています。"
    },
    {
     "fact_ids": [
-     "15372cdc29e115df87e2f1520003dd7d0da1cbd16f5132ca873f6a517368cc33"
+     "7613aacf99201b3a6354796c9835889536297554406e137594edd17597c2fa27"
     ],
     "text": "服薬: 合成の降圧薬を朝1回服用と記載されています。"
    },
@@ -605,9 +516,8 @@
     ],
     "plan": [],
     "unknown": [
-     "70aa3c3f7cfce4925c05b38bd2532bc16f04ea359c49881dc47f2bda1348ce55",
-     "7613aacf99201b3a6354796c9835889536297554406e137594edd17597c2fa27",
      "15372cdc29e115df87e2f1520003dd7d0da1cbd16f5132ca873f6a517368cc33",
+     "7613aacf99201b3a6354796c9835889536297554406e137594edd17597c2fa27",
      "0bc6030f17eeb215e681b459b7cf435aed6f8f94c7b8e612e12ee4c8e6694f5c"
     ]
    },
@@ -622,23 +532,9 @@
    "head": [
     "関係者: sender",
     "表示順: 標準",
-    "介入・経過：未取得・未解析などにより、確認できた範囲を表示",
-    "全10件中 1〜8件目"
+    "介入・経過：未取得・未解析などにより、確認できた範囲を表示"
    ],
    "items": [
-    {
-     "date": "09/19",
-     "group": "患者コンテキスト · 時点・関係未確認",
-     "project_id": 1,
-     "quotes": [
-      "生活環境: 合成の居住記録。本人は自宅で生活しています。"
-     ],
-     "source": "09/19 sender #1",
-     "source_key": 1,
-     "source_rest": "sender #1",
-     "text": "生活環境: 合成の居住記録。本人は自宅で生活しています。　（09/19 sender #1）",
-     "url": "https://www.medical-care.net/projects/medical/1"
-    },
     {
      "date": "09/19",
      "group": "患者コンテキスト · 時点・関係未確認",
@@ -729,6 +625,19 @@
      "source_rest": "sender #1",
      "text": "合成の居住記録。本人は自宅で生活しています。　（09/19 sender #1）",
      "url": "https://www.medical-care.net/projects/medical/1"
+    },
+    {
+     "date": "09/19",
+     "group": "服薬管理 · 時点・関係未確認",
+     "project_id": 1,
+     "quotes": [
+      "合成の降圧薬を朝1回服用と記載されています。"
+     ],
+     "source": "09/19 sender #3",
+     "source_key": 3,
+     "source_rest": "sender #3",
+     "text": "合成の降圧薬を朝1回服用と記載されています。　（09/19 sender #3）",
+     "url": "https://www.medical-care.net/projects/medical/1"
     }
    ],
    "layout": "patient_context",
@@ -736,12 +645,12 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
-   "pages": 2,
-   "title": "synthetic-1 — 患者さんの全体像（1/2ページ）"
+   "pages": 1,
+   "title": "synthetic-1 — 患者さんの全体像"
   },
   "care_events": {
    "empty": "出来事の記載の有無は確認できません",
@@ -808,7 +717,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
@@ -824,7 +733,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
@@ -840,7 +749,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
@@ -859,7 +768,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
@@ -899,19 +808,6 @@
      "source_rest": "sender #2",
      "text": "既往歴: 合成の既往として高血圧の記載があります。　（09/19 sender #2）",
      "url": "https://www.medical-care.net/projects/medical/1"
-    },
-    {
-     "date": "09/19",
-     "group": "後から取得した記録 · 時点・関係未確認",
-     "project_id": 1,
-     "quotes": [
-      "生活環境: 合成の居住記録。本人は自宅で生活しています。"
-     ],
-     "source": "09/19 sender #1",
-     "source_key": 1,
-     "source_rest": "sender #1",
-     "text": "生活環境: 合成の居住記録。本人は自宅で生活しています。　（09/19 sender #1）",
-     "url": "https://www.medical-care.net/projects/medical/1"
     }
    ],
    "layout": "patient_context",
@@ -919,7 +815,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
@@ -935,7 +831,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
@@ -994,7 +890,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
@@ -1010,7 +906,7 @@
     "患者コンテキストの反映時点: 10/17 23:00",
     "履歴取得: 完了記録あり",
     "取込済み 3件 / 点検済み 3件 / 未点検 0件 / 本文未取得・不完全 0件",
-    "原文に対応する引用 6 / 6件",
+    "原文に対応する引用 5 / 5件",
     "まとめ未反映 0件"
    ],
    "page": 0,
