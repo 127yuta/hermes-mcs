@@ -597,11 +597,13 @@ def stamp_actions():
     s.parts.append(f'<polygon points="{x + 342},{y + 72} {x + 374},{y + 84} {x + 342},{y + 96}" fill="{GREEN}"/>')
     x2 = x + 392
     s.rect(x2, y, 378, 18 + 39 * len(labels), "#f8fcfb", 8, "#9fd7c7")
-    s.text(x2 + 18, y + 34, "操作した本人への通知例", 15, MUTED, True)
-    s.text(x2 + 18, y + 73, "⏳ スタンプを確認中です。", 17, INK)
-    s.text(x2 + 18, y + 112, "MCSスタンプを反映しました", 17, GREEN, True)
-    s.text(x2 + 18, y + 139, "（MCSで確認済み）。", 17, GREEN, True)
-    s.text(x2 + 18, y + 190, "🙆承知✓（押印済み）  ▾", 17, INK)
+    s.text(x2 + 18, y + 26, "操作した本人への通知例", 15, MUTED, True)
+    s.text(x2 + 18, y + 56, "⏳ スタンプを確認中です。", 17, INK)
+    s.text(x2 + 18, y + 81, "1時間たっても結果が届かなければ、", 16, INK)
+    s.text(x2 + 18, y + 104, "押し直さずにMCSで元の投稿を確認してください。", 15, INK)
+    s.text(x2 + 18, y + 135, "MCSスタンプを反映しました", 17, GREEN, True)
+    s.text(x2 + 18, y + 158, "（MCSで確認済み）。", 17, GREEN, True)
+    s.text(x2 + 18, y + 193, "🙆承知✓（押印済み）  ▾", 17, INK)
     y += 18 + 39 * len(labels) + 34
     s.paragraph(x, y, "本人IDを取得できないときは未送信です。「MCSで開く」から元の投稿を確認してください。"
                 "取消はメニューの「✓（取消）」を選びます。", 770, 17, MUTED)

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 from html import unescape
@@ -59,7 +61,7 @@ RESULT_POLL_S = 0.25
 # Slack can still send a private receipt after the Discord token window.
 # Allow a late collector to report expiry. This does not extend a write.
 STAMP_RECEIPT_S = 60 * 60
-STAMP_CHECKING = "⏳ スタンプを確認中です。押し直さずに結果をお待ちください。"
+STAMP_CHECKING = "⏳ スタンプを確認中です。1時間たっても結果が届かなければ、押し直さずにMCSで元の投稿を確認してください。"
 # the 📝 modal waits this long for the runner's form (prefill + roster)
 # before opening — trigger_id lives ~3s; a slow drain opens without it
 MODAL_OPEN_WAIT_S = 1.5
@@ -312,6 +314,7 @@ class Actions:
         self._active = False
         self._native_current = None
         self._followup_cursor = 0
+        self._pending_acks = Counter()
 
     def register(self):
         """Attach native Bolt handlers after scope lock and workspace bind."""
@@ -703,21 +706,33 @@ class Actions:
                 and rec["route_epoch"] == routes.epoch_for_channel(
                     self._settings, rec["origin"]["channel_id"]))
 
+    @contextmanager
+    def _acknowledging(self, cid):
+        """Keep the durable result behind all in-flight acknowledgements for this command."""
+        self._pending_acks[cid] += 1
+        try:
+            yield
+        finally:
+            self._pending_acks[cid] -= 1
+            if not self._pending_acks[cid]:
+                del self._pending_acks[cid]
+
     async def _queue_followup(self, env, origin, actor, token, user, *, synced=True, stamp_scope=None):
         """A press, like a confirmed form, can retire its own button during delivery."""
         record = {"kind": "stamp_press" if stamp_scope else "action", "request_id": env["request_id"],
                   "origin": origin, "actor": actor, "token": token, "user": user, **(stamp_scope or {})}
-        self._reg.put_followup(env["command_id"], record,
-                               expires=env["clicked_at"] + STAMP_RECEIPT_S if stamp_scope else None)
-        if stamp_scope:
-            async def authorized():
-                return (await self._interactive(channel_id=origin["channel_id"])
-                        and self._current_recipient(record) and self._receipt_current(record))
+        with self._acknowledging(env["command_id"]):
+            self._reg.put_followup(env["command_id"], record,
+                                   expires=env["clicked_at"] + STAMP_RECEIPT_S if stamp_scope else None)
+            if stamp_scope:
+                async def authorized():
+                    return (await self._interactive(channel_id=origin["channel_id"])
+                            and self._current_recipient(record) and self._receipt_current(record))
 
-            await self._say(origin["channel_id"], user, STAMP_CHECKING if synced else UNCERTAIN_TEXT,
-                            authorized=authorized)
-        elif not synced:
-            await self._say(origin["channel_id"], user, UNCERTAIN_TEXT)
+                await self._say(origin["channel_id"], user, STAMP_CHECKING if synced else UNCERTAIN_TEXT,
+                                authorized=authorized)
+            elif not synced:
+                await self._say(origin["channel_id"], user, UNCERTAIN_TEXT)
         await self.sweep_followups()
 
     async def _modal(self, ack, body, view):
@@ -892,22 +907,22 @@ class Actions:
                 return
             # before the publish: a publish error after the file landed still
             # owes the receipt (same order as LINE WORKS)
-            self._reg.put_followup(payload["command_id"], {
-                "kind": "human", "origin": origin, "actor": actor,
-                "token": pending["token"], "user": user,
-                **self._receipt_scope(origin, payload["project_id"])},
-                expires=time.time() + STAMP_RECEIPT_S if payload.get("cmd") == "ops.mcs_reaction" else None)
-            if not await confirm.publish_confirmed(
-                    self._reg, confirm_id,
-                    lambda: self._publish_taken_confirm(confirm_id, payload),
-                    lambda: self._offload(envelopes.command_queued,
-                                              self._dirs["cmd_int"],
+            with self._acknowledging(payload["command_id"]):
+                self._reg.put_followup(payload["command_id"], {
+                    "kind": "human", "origin": origin, "actor": actor,
+                    "token": pending["token"], "user": user,
+                    **self._receipt_scope(origin, payload["project_id"])},
+                    expires=time.time() + STAMP_RECEIPT_S if payload.get("cmd") == "ops.mcs_reaction" else None)
+                if not await confirm.publish_confirmed(
+                        self._reg, confirm_id,
+                        lambda: self._publish_taken_confirm(confirm_id, payload),
+                        lambda: self._offload(envelopes.command_queued, self._dirs["cmd_int"],
                                               payload["command_id"]),
-                    on_queued=lambda: self._say(origin["channel_id"], user, UNCERTAIN_TEXT),
-                    on_failed=lambda: self._say(origin["channel_id"], user,
-                                                "送信に失敗しました。もう一度確定してください。")):
-                return
-            await self._say(origin["channel_id"], user, RECEIPT_TEXT)
+                        on_queued=lambda: self._say(origin["channel_id"], user, UNCERTAIN_TEXT),
+                        on_failed=lambda: self._say(origin["channel_id"], user,
+                                                    "送信に失敗しました。もう一度確定してください。")):
+                    return
+                await self._say(origin["channel_id"], user, RECEIPT_TEXT)
             await self.sweep_followups()
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
@@ -919,11 +934,11 @@ class Actions:
         self._followup_cursor, window = confirm.followup_window(
             self._reg, self._followup_cursor)
         for cid, rec in window:
-            if self._reg.followup(cid) is None:
+            if cid in self._pending_acks or self._reg.followup(cid) is not rec:
                 continue
             origin = rec["origin"]
             if not self._current_recipient(rec):
-                self._reg.drop_followup(cid)
+                self._reg.drop_followup(cid, expected=rec)
                 continue
             channel = origin.get("channel_id")
             interactive = await self._interactive(
@@ -947,11 +962,11 @@ class Actions:
                 if not (pinned and pinned.get("measurement_view") is True):
                     allowed = interactive and allowed
             if not allowed:
-                self._reg.drop_followup(cid)
+                self._reg.drop_followup(cid, expected=rec)
                 continue
             if rec["kind"] == "measurement_guard" and not self._measurement_guard_live(rec):
                 # checked after the origin/user pin: never answer an unverified origin
-                if self._reg.drop_followup(cid):
+                if self._reg.drop_followup(cid, expected=rec):
                     await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
                 continue
             result = await self._offload(
@@ -961,7 +976,7 @@ class Actions:
                                   and result.get("request_id") != rec["request_id"]) \
                     or followup_waiting(result):
                 continue
-            if not self._reg.drop_followup(cid):
+            if not self._reg.drop_followup(cid, expected=rec):
                 continue    # a concurrent sweep took it during the read
 
             async def followup_authorized():
@@ -969,7 +984,7 @@ class Actions:
                 # same authority immediately before every ephemeral send.
                 if not isinstance(channel, str) or not await self._interactive(channel_id=channel):
                     return False
-                if not self._current_recipient(rec):
+                if time.time() >= rec["expires"] or not self._current_recipient(rec):
                     return False
                 if receipt:
                     return self._receipt_current(rec)

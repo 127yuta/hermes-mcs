@@ -105,6 +105,19 @@ def test_a_repress_after_an_execution_rejection_answers_the_rejection(scene):
     assert scene[3].posts == []
 
 
+def test_unavailable_press_subscription_answers_admission_without_repeating_the_write(scene, monkeypatch):
+    click = _uuid(5000)
+    monkeypatch.setattr(stamp_write, "watch_result", lambda *_: False)
+    pressed = _click(scene, _button(scene, "👀"), request_id=click)
+    assert pressed["outcome"] == "applied" and pressed["action"] == "stamp_press"
+    assert "stamp_state" not in pressed and not text.followup_waiting(pressed)
+    assert "受け付けました" in text.ja(pressed) and "反映しました" not in text.ja(pressed)
+    assert _drain(scene)["confirmed"] == 1
+    _drain(scene)
+    assert scene[3].posts == [(101, "viewed", False)]
+    assert not (_results(scene) / (click + ".json")).exists()
+
+
 def test_a_press_followup_waits_for_and_reads_the_final_result(scene):
     click = _uuid(5000)
     pressed = _click(scene, _button(scene, "👀"), request_id=click)
