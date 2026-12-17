@@ -171,6 +171,10 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
     # unresolved. Only the candidates are restricted by delivery_ids. Proof may be
     # supplied by any later matching receipt, never by a later card revision alone.
     # CROSS JOIN keeps the scoped render lookup ahead of the delivered parts scan.
+    # Unfinished parts left under cancelled renders far outnumber the delivered ones,
+    # so candidates are the distinct deliveries of the parts index, kept only when
+    # idx_nrenders_state_delivery proves the render delivered: a cancelled render's
+    # row and parts are never read.
     rows = db.execute(f'''
         WITH pending AS MATERIALIZED (
           SELECT p.delivery_id,p.part_id,p.state,p.kind,p.error_code,r.card_id,r.transport,
@@ -194,13 +198,17 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
                            AND json_extract(CASE WHEN m.type='object' THEN m.value END,'$.attachment_id')=p.attachment_id
                            AND json_type(CASE WHEN m.type='object' THEN m.value END,'$.unavailable')='true'))
                  ELSE 0 END unavailable
-          FROM notification_render_parts p
-          JOIN notification_renders r USING(delivery_id)
+          FROM notification_renders r
+          CROSS JOIN notification_render_parts p ON p.delivery_id=r.delivery_id
+           AND p.state IN ('pending','unknown','not_sent','held')
           -- Card-less notices may have unfinished overflow parts.
-          LEFT JOIN notification_cards c USING(card_id)
-          WHERE r.state='delivered' AND (r.card_id IS NULL OR (c.revoked_at IS NULL
+          LEFT JOIN notification_cards c ON c.card_id=r.card_id
+          WHERE r.state='delivered' AND r.delivery_id IN (
+             SELECT delivery_id FROM notification_render_parts
+             WHERE state IN ('pending','unknown','not_sent','held'))
+          AND (r.card_id IS NULL OR (c.revoked_at IS NULL
              AND c.delivery_state NOT IN ('revoked','message_deleted')))
-          AND p.kind!='card' AND p.state IN ('pending','unknown','not_sent','held') {live} {selected}
+          AND p.kind!='card' {live} {selected}
         ), scopes AS (
           SELECT card_id,transport,profile,application_id,guild_id,team_id,channel_id,
                  MIN(render_rev) first_rev
