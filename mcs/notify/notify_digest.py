@@ -31,8 +31,7 @@ import notify_morning_brief
 import self_identity
 import signal_policy  # noqa: E402
 import structured_view  # noqa: E402
-from mcs_queries import JST, coverage_gaps, current_message_facts  # noqa: E402
-from addressee import own_target_words  # noqa: E402
+from mcs_queries import JST, coverage_gaps  # noqa: E402
 from message_observations import get_message_metadata  # noqa: E402
 from notify_render import fit_parts, parts_text  # noqa: E402
 from notify_signal_text import SIGNAL_TYPE_LABEL  # noqa: E402
@@ -442,7 +441,6 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     if snapshot_data is None:
         snapshot_data = notify_morning_brief.snapshot(
             db, cfg, since, until, ok=ok, previous_metrics=previous_metrics)
-        snapshot_data = _sync_live_snapshot(db, cfg, rows, archived, snapshot_data)
     if scope_state is not None:
         scope_state["morning_snapshot"] = snapshot_data
 
@@ -751,57 +749,6 @@ def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:
     if lines:
         lines.append("※ 期間表現の終了日。処方継続・切れは原記録確認")
     return lines
-
-
-def _sync_live_snapshot(db, cfg, rows, archived, snapshot_data: dict) -> dict:
-    """Restrict periodic_bridge and visit triggers to the live non-history rows in ``rows``."""
-    active_ids = [r["message_id"] for r in rows if r["project_id"] not in archived]
-    sig_cfg = (cfg or {}).get("signals")
-    own_names = self_identity.self_sets(sig_cfg, db)[0]
-    target_words = own_target_words(sig_cfg, db)
-    counts, clinical_pids = {}, set()
-    for offset in range(0, len(active_ids), 900):
-        group = active_ids[offset:offset + 900]
-        for row in db.execute(
-                "SELECT message_id,project_id,organization,body_text FROM messages "
-                "WHERE message_id IN (" + ",".join("?" * len(group)) + ")",
-                group):
-            facts = current_message_facts(db, row["message_id"])
-            if not isinstance(facts, dict):
-                continue
-            summary = facts.get("summary") if isinstance(facts.get("summary"), str) else None
-            sec = notify_morning_brief.clinical_section(facts, row, own_names, summary, target_words)
-            if sec != "other":
-                counts[sec] = counts.get(sec, 0) + 1
-                clinical_pids.add(row["project_id"])
-    updated = dict(snapshot_data)
-    bridge = dict(updated.get("periodic_bridge") or {})
-    bridge.update(counts=counts, total_listed=sum(counts.values()))
-    updated["periodic_bridge"] = bridge
-    visits = dict(updated.get("today_visits") or {})
-    if isinstance(visits.get("items"), list):
-        items = [item for item in visits["items"]
-                 if item.get("flags") or item.get("project_id") in clinical_pids]
-        if len(items) != len(visits["items"]):
-            visits["items"] = items
-            updated["today_visits"] = visits
-            if not items and visits.get("state") in ("ok", "missing"):
-                action = updated.get("action") or {}
-                health = updated.get("health") or {}
-                gaps = health.get("gaps") or {}
-                ocr = health.get("ocr") or {}
-                stamps = health.get("stamps") or {}
-                quiet_health = (not any((gaps.get("partial_bodies"), gaps.get("reply_gaps"),
-                                         health.get("held_outbox"), ocr.get("unacknowledged_failed"),
-                                         stamps.get("unfetched"), stamps.get("invalid")))
-                                and ocr.get("state") == "ok")
-                quiet_action = not any((action.get("late_tasks"), action.get("due_tasks"),
-                                        action.get("stale_alerts"), action.get("urgent_posts"),
-                                        action.get("addressed_unanswered")))
-                quiet_new = not rows or bridge.get("enabled") is True
-                if quiet_action and quiet_health and quiet_new:
-                    updated["quiet_morning"] = True
-    return updated
 
 
 def _nonzero(parts) -> str:

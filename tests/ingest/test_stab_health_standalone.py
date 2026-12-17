@@ -66,6 +66,18 @@ def test_crash_loop_connector_update_and_check_stall_are_reported(tmp_path):
     assert details["standalone_update_stuck"] == "3.0時間 journal_pending"
 
 
+def test_unregistered_tokens_are_not_a_lost_connection(tmp_path):
+    # The host now starts before Slack/Discord tokens are saved; waiting for
+    # them must not become a connector-down reason that requests host restarts.
+    waiting = {"state": "waiting", "failures": 5, "failing_since": NOW - 3600,
+               "last_error": "credentials_missing", "retry_at": NOW + 60}
+    _status(tmp_path, connector=waiting)
+    assert health_watch.standalone_host_reasons(str(tmp_path), NOW, CFG) == ("ok", [], {})
+    _status(tmp_path, connector={**waiting, "last_error": "slack_identity_unreachable"})
+    severity, reasons, _ = health_watch.standalone_host_reasons(str(tmp_path), NOW, CFG)
+    assert (severity, reasons) == ("degraded", ["standalone_connector_down"])
+
+
 def test_future_heartbeat_is_not_freshness_evidence(tmp_path):
     _status(tmp_path, updated_at=NOW + 2000, started_at=NOW + 1900,
             exits={"mcs_check": {"last_exit": 0, "failures": 0, "last_ok_at": NOW + 1950}})

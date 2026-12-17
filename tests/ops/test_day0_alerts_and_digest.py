@@ -15,6 +15,7 @@ import initial_import_state
 from ledger import Ledger
 import mcs_ocr
 import notify_digest
+import notify_morning_brief
 
 
 def _ocr_cfg() -> dict:
@@ -73,6 +74,30 @@ def test_health_watch_holds_day0_missing_with_ocr_enabled(tmp_path):
     assert due["status"] == "missing" and due["alert"] is True and due["alert_held"] is False
 
 
+def test_health_watch_keeps_holding_day0_once_first_run_created_the_ledger(tmp_path):
+    # The first run creates ledger.db while holding run.lock, so mcs_ocr cannot
+    # record its status until health.json is written: still the first-write wait.
+    cfg = _ocr_cfg()
+    first = health_watch.evaluate(str(tmp_path), now=1000.0, cfg=cfg)
+    assert first["alert"] is False and first["alert_held"] is True
+    (tmp_path / "data").mkdir(exist_ok=True)
+    sqlite3.connect(tmp_path / "data" / "ledger.db").close()
+    second = health_watch.evaluate(str(tmp_path), now=1300.0, cfg=cfg)
+    assert second["status"] == "missing"
+    assert second["state_reasons"] == ["attachment_ocr_status_missing"]
+    assert second["alert"] is False and second["alert_held"] is True
+    due = health_watch.evaluate(str(tmp_path), now=1900.0, cfg=cfg)
+    assert due["alert"] is True and due["alert_held"] is False
+
+
+def test_health_watch_holds_day0_when_the_ledger_already_exists(tmp_path):
+    (tmp_path / "data").mkdir()
+    sqlite3.connect(tmp_path / "data" / "ledger.db").close()
+    first = health_watch.evaluate(str(tmp_path), now=1000.0, cfg=_ocr_cfg())
+    assert first["status"] == "missing"
+    assert first["alert"] is False and first["alert_held"] is True
+
+
 def _write_unauthenticated_health(home: Path, at: float) -> Path:
     incomplete = {
         "state": "known",
@@ -117,10 +142,15 @@ def test_health_watch_holds_initial_unauthenticated_session_expired_until_login_
     second = health_watch.evaluate(str(home_a), now=1300.0, cfg=cfg)
     assert second["alert"] is False and second["alert_held"] is True
 
-    (home_a / "data" / "attachment_ocr_status.json").write_text(
-        json.dumps({"at": 1490.0, "complete": 0, "local_done": 0, "local_deferred": 0}),
+    # A complete healthy OCR status as mcs_ocr writes it: every count, a known queue, private mode.
+    ocr_status = home_a / "data" / "attachment_ocr_status.json"
+    ocr_status.write_text(
+        json.dumps({"at": 1490.0, "complete": 0, "empty": 0, "failed": 0, "unsupported": 0,
+                    "deferred": 0, "pending_failed": 0, "local_done": 0, "local_deferred": 0,
+                    "queue_status": "known"}),
         encoding="utf-8",
     )
+    ocr_status.chmod(0o600)
     (home_a / "data" / "health.json").write_text(
         json.dumps(
             {
@@ -156,6 +186,17 @@ def test_health_watch_holds_initial_unauthenticated_session_expired_until_login_
     overdue = health_watch.evaluate(str(home_b), now=1900.0, cfg=cfg)
     assert overdue["status"] == "failed"
     assert overdue["alert"] is True and overdue["alert_held"] is False
+
+    # Scenario C: the missing health.json already alerted at the deadline, so a
+    # first unauthenticated health.json after it alerts at once, not one more deadline later.
+    home_c = tmp_path / "install_c"
+    assert health_watch.evaluate(str(home_c), now=1000.0, cfg=cfg)["alert_held"] is True
+    missing_due = health_watch.evaluate(str(home_c), now=1900.0, cfg=cfg)
+    assert missing_due["status"] == "missing" and missing_due["alert"] is True
+    _write_unauthenticated_health(home_c, 2195.0)
+    login_after_due = health_watch.evaluate(str(home_c), now=2200.0, cfg=cfg)
+    assert login_after_due["status"] == "failed"
+    assert login_after_due["alert"] is True and login_after_due["alert_held"] is False
 
 
 def _insert_post(led: Ledger, mid: int, pid: int, posted_ts: int | None, first_seen: float, body: str):
@@ -196,31 +237,33 @@ def test_daily_digest_excludes_initial_import_history_and_keeps_live_posts(tmp_p
                 led, 1, install_ts, float(install_ts), boundary_source="server"
             )
         # Historical post inside 24h (e.g. posted 2h before install, imported during initial walk).
-        _insert_post(led, 101, 1, install_ts - 7200, install_ts + 10, "本人が急変の過去履歴・薬局確認")
+        _insert_post(led, 101, 1, install_ts - 7200, install_ts + 10, "本人が急変し至急確認が必要です。過去履歴")
         # Undated historical post imported during initial walk.
         _insert_post(led, 102, 1, None, install_ts + 15, "日時不明の過去履歴")
         with led.db:
             classified = initial_import_state.classify_tx(led, 1, [101, 102], float(install_ts + 20))
         assert classified == {101, 102}
 
-        # Attach urgent + medication extraction facts to historical post 101 to verify no leakage.
-        led.artifact_add(
-            "extract_v1",
-            json.dumps(
-                {
-                    "urgency": "high",
-                    "urgency_evidence": ["本人が急変"],
-                    "summary": "過去履歴の要約",
-                    "meds": [{"drug": "合成錠", "action": "change", "subject": "patient"}],
-                },
-                ensure_ascii=False,
+        # Attach a current urgent + medication extract_llm fact to historical post 101 to verify no leakage.
+        led.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+            "VALUES('extract_llm',1,101,?,'test',?,?)",
+            (
+                json.dumps(
+                    {
+                        "urgency": "high",
+                        "urgency_evidence": ["本人が急変し至急確認が必要です"],
+                        "summary": "過去履歴の要約",
+                        "meds": [{"drug": "合成錠", "action": "change", "subject": "patient"}],
+                    },
+                    ensure_ascii=False,
+                ),
+                json.dumps({"hash": f"{101:064x}", VERSION_KEY: CURRENT_VERSION}),
+                float(install_ts + 20),
             ),
-            project_id=1,
-            message_id=101,
-            model="rules",
-            meta={"hash": f"{101:064x}", VERSION_KEY: CURRENT_VERSION},
         )
-        assert clinical_urgency.message_urgency(led.db, 101) is not None
+        led.db.commit()
+        assert clinical_urgency.message_urgency(led.db, 101) == "llm"
 
         cfg = {
             "notify_target": "discord:12345",
@@ -235,6 +278,13 @@ def test_daily_digest_excludes_initial_import_history_and_keeps_live_posts(tmp_p
         assert "新着 0件・緊急度高 0件" in rendered
         assert "まとめ配信:" not in rendered
         assert scope_state["morning_snapshot"]["new_posts_24h"] == 0
+        # The periodic morning brief reads the same shared snapshot directly (no digest rows):
+        # the history post's clinical facts must not reach its counts or its quiet verdict.
+        brief = notify_morning_brief.snapshot(led.db, cfg, morning - 86400, morning)
+        assert brief["new_posts_24h"] == 0
+        assert brief["periodic_bridge"]["counts"] == {}
+        assert brief["periodic_bridge"]["total_listed"] == 0
+        assert brief["action"]["urgent_posts"] == []
 
         # Now add one genuinely new post after install boundary; only it is counted.
         _insert_post(led, 103, 1, install_ts + 600, install_ts + 610, "導入後の新着連絡")

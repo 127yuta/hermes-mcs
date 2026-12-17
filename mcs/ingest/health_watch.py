@@ -491,7 +491,11 @@ def standalone_host_reasons(home: str, now: float, cfg: dict, *, status=None):
     if connector.get("state") == "waiting" and finite_number(since):
         if _future(since):
             unverified.append("connector.failing_since")
-        elif now - since >= STANDALONE_CONNECTOR_DOWN_S:
+        elif (now - since >= STANDALONE_CONNECTOR_DOWN_S
+              # Unregistered tokens are a setup step still to do, not a lost
+              # connection: a host restart cannot supply them, and the host
+              # reconnects by itself once they are saved.
+              and connector.get("last_error") != "credentials_missing"):
             reasons.append("standalone_connector_down")
             error = connector.get("last_error")
             details["standalone_connector_down"] = f"{_hours(now - since)}" + (
@@ -791,6 +795,14 @@ def _errors_login_only(obs: dict) -> bool:
             and all(k in ("login", "authentication") for k, n in counts.items() if n))
 
 
+_OCR_STATUS_MISSING = "attachment_ocr_status_missing"
+
+
+def _ocr_status_absent(home: str) -> bool:
+    """True while mcs_ocr has not written its status file (any entry there counts as written)."""
+    return not os.path.lexists(os.path.join(home, "data", "attachment_ocr_status.json"))
+
+
 def _initial_login_unproven(home: str, obs: dict) -> bool:
     """True for a first-install session_expired before any unread fetch has ever succeeded."""
     if (obs.get("status") != "failed" or obs.get("run_status") != "session_expired"
@@ -801,8 +813,8 @@ def _initial_login_unproven(home: str, obs: dict) -> bool:
         return False
     allowed = {"session_expired", "stage_errors", "collection_incomplete",
                "notification_pending", _DELIVERY_UNVERIFIED}
-    if not os.path.lexists(os.path.join(home, "data", "attachment_ocr_status.json")):
-        allowed.add("attachment_ocr_status_missing")
+    if _ocr_status_absent(home):
+        allowed.add(_OCR_STATUS_MISSING)
     if any(r not in allowed for r in reasons):
         return False
     if "stage_errors" in reasons and not _errors_login_only(obs):
@@ -859,9 +871,12 @@ def _first_write_wait(state: dict, obs: dict, home: str, now: float, deadline: i
     started = finite_number(since) and 0 <= since <= now
     last = state.get("last")
     allowed_reasons = {_DELIVERY_UNVERIFIED}
-    if (not os.path.lexists(os.path.join(home, "data", "ledger.db"))
-            and not os.path.lexists(os.path.join(home, "data", "attachment_ocr_status.json"))):
-        allowed_reasons.add("attachment_ocr_status_missing")
+    # The first run creates ledger.db long before it writes health.json, and
+    # mcs_ocr cannot record its status while that run holds run.lock, so a
+    # missing OCR record is the same first-write absence whether or not the
+    # ledger exists yet. The wait itself stays bounded by the deadline.
+    if _ocr_status_absent(home):
+        allowed_reasons.add(_OCR_STATUS_MISSING)
     if (unreadable or state.get("health_seen") is True
             or any(r not in allowed_reasons for r in obs.get("state_reasons") or [])
             or not started and isinstance(last, dict) and last):
@@ -869,8 +884,46 @@ def _first_write_wait(state: dict, obs: dict, home: str, now: float, deadline: i
     if not started:
         since = now
     if now - since >= deadline:
-        return "due"            # the wait ends once: later ticks follow the normal dedup
+        # The wait ends once, and it also used up the initial login wait: a
+        # first health.json that only reports the unauthenticated login must
+        # not start another deadline after this alert.
+        state["initial_login_done"] = True
+        return "due"            # later ticks follow the normal dedup
     state["health_absent_since"] = since
+    return "hold"
+
+
+def _ocr_first_write_wait(state: dict, obs: dict, home: str, now: float, deadline: int, *,
+                          unreadable: bool) -> str | None:
+    """Whether a never-written OCR status is held ("hold"), now due ("due"), or neither (None).
+
+    mcs_ocr writes attachment_ocr_status.json only after its first drain ends,
+    and that drain (up to DRAIN_BUDGET_S) starts only once the first collection
+    releases run.lock, so on a new install the record is absent for a while
+    after health.json exists. Like _first_write_wait, the absence waits one
+    freshness deadline from its first observation, whether or not health.json
+    exists yet. A status file once seen, a spent wait, an unreadable state, or
+    a state that already recorded a verdict before the wait began (an existing
+    install) never holds."""
+    if not _ocr_status_absent(home):
+        state.pop("ocr_status_absent_since", None)
+        state["ocr_status_wait_done"] = True
+        return None
+    if _OCR_STATUS_MISSING not in (obs.get("state_reasons") or []):
+        state.pop("ocr_status_absent_since", None)       # OCR off: nothing is awaited
+        return None
+    since = state.pop("ocr_status_absent_since", None)
+    started = finite_number(since) and 0 <= since <= now
+    last = state.get("last")
+    if (unreadable or state.get("ocr_status_wait_done") is True
+            or not started and isinstance(last, dict) and last):
+        return None
+    if not started:
+        since = now
+    if now - since >= deadline:
+        state["ocr_status_wait_done"] = True
+        return "due"            # later ticks follow the normal dedup
+    state["ocr_status_absent_since"] = since
     return "hold"
 
 
@@ -1095,7 +1148,9 @@ def _hold_decision(state: dict, obs: dict, reasons: list, alert: bool, *, home: 
     """Hold a degraded verdict made only of transient reasons until its streak is trusted and long enough.
 
     A health.json never yet written is also held for one freshness deadline
-    (_first_write_wait).
+    (_first_write_wait), and so is a never-written OCR status
+    (_ocr_first_write_wait): while that wait lasts, its reason alone holds the
+    verdict and alongside transient reasons follows their streak.
 
     Returns (alert, held, streak, reason bases, transient_only)."""
     streak, trusted = _streak(state, obs,
@@ -1103,16 +1158,24 @@ def _hold_decision(state: dict, obs: dict, reasons: list, alert: bool, *, home: 
     unreadable = _state_unreadable(state_path)
     trusted = trusted and not unreadable
     bases = {r.split(":")[0] for r in reasons}
-    transient_only = (obs["status"] == "degraded" and bool(bases)
-                      and bases <= TRANSIENT_REASONS
-                      and ("stage_errors" not in bases or _errors_transient(obs)))
-    ready = bool(streak) and any(streak["count"].get(r, 0) >= STREAK_ALERT for r in bases)
+    ocr_wait = _ocr_first_write_wait(state, obs, home, now, deadline, unreadable=unreadable)
+    judged = bases - {_OCR_STATUS_MISSING} if ocr_wait == "hold" else bases
+    transient_only = (obs["status"] == "degraded" and bool(judged)
+                      and judged <= TRANSIENT_REASONS
+                      and ("stage_errors" not in judged or _errors_transient(obs)))
+    ready = bool(streak) and any(streak["count"].get(r, 0) >= STREAK_ALERT for r in judged)
     held = False
     if transient_only and trusted:
         if not ready:
             held, alert = alert or state.get("held_episode") is True, False
         elif state.get("held_episode") is True:
             alert = True                    # the held episode reaches the threshold
+    elif ocr_wait == "hold" and obs["status"] == "degraded" and bases and not judged:
+        held, alert = True, False           # only the awaited first OCR status is missing
+    elif ocr_wait == "due":
+        # The held OCR absence reaches its deadline; one already alerted is not news.
+        sent = state.get("alerted_reasons")
+        alert = alert or not (isinstance(sent, list) and _OCR_STATUS_MISSING in sent)
     state["held_episode"] = held
     first_write = _first_write_wait(state, obs, home, now, deadline, unreadable=unreadable)
     if first_write == "hold":
