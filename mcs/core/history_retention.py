@@ -26,6 +26,9 @@ ANALYSIS_ARTIFACT_KEEP_S = ROLLUP_HISTORY_KEEP_S
 ANALYSIS_ARTIFACT_KINDS = ("extract_llm", "extract_llm_chunk", "extract_llm_context_v1",
                            "semantic_extraction_chunk", "semantic_extraction_chunk_v2",
                            "semantic_source_manifest")
+# Stored parts of a summary written in parts: kept while they can resume it,
+# removed once a summary of their generation follows (_summary_part_retention_pred).
+SUMMARY_PART_KIND = "semantic_summary_chunk"
 
 
 def _replacement_identity_sql() -> str:
@@ -134,6 +137,30 @@ def _scan_snapshot_held_ids(con, rows):
     return held
 
 
+def _summary_generation_sql(meta: str) -> str:
+    """The summary meaning generation of a stored row (semantic_summary_chunks.row_generation):
+    a positive integer under ``summary_meaning_generation``, otherwise generation 1."""
+    value = f"json_extract({meta},'$.summary_meaning_generation')"
+    return (f"CASE WHEN json_valid({meta}) AND json_type({meta},'$.summary_meaning_generation')='integer' "
+            f"AND {value}>=1 THEN {value} ELSE 1 END")
+
+
+def _summary_part_retention_pred():
+    """Stored summary parts (semantic_summary_chunk) whose summary was written.
+
+    A part exists only so a summary interrupted by its deadline resumes without
+    asking the model again; while no summary of its generation (or a later one)
+    follows it for the same post, it is that resume state and is kept, however
+    old. A later summary row for the post is the proof that the pass finished
+    (or the post moved on), the same replacement rule as the chunks above."""
+    return ("kind=? AND created_at < ? AND EXISTS(SELECT 1 FROM artifacts summary "
+            "WHERE summary.kind='semantic_summary' "
+            "AND summary.project_id IS artifacts.project_id "
+            "AND summary.message_id IS artifacts.message_id "
+            "AND summary.artifact_id > artifacts.artifact_id AND "
+            + _summary_generation_sql("summary.meta") + " >= " + _summary_generation_sql("artifacts.meta") + ")")
+
+
 def _analysis_retention_pred():
     invalidated = ("CASE WHEN json_valid(meta) THEN "
                    "json_extract(meta,'$.invalidated') IS 1 ELSE 0 END")
@@ -142,12 +169,14 @@ def _analysis_retention_pred():
                   "AND newer.message_id IS artifacts.message_id "
                   "AND newer.artifact_id > artifacts.artifact_id AND "
                   + _replacement_identity_sql() + ")")
-    return ("kind IN (" + ",".join("?" for _ in ANALYSIS_ARTIFACT_KINDS) + ") AND created_at < ? AND ("
-            + invalidated + " OR NOT " + current_meta_pred("meta") + ") AND " + superseded)
+    return ("((kind IN (" + ",".join("?" for _ in ANALYSIS_ARTIFACT_KINDS) + ") AND created_at < ? AND ("
+            + invalidated + " OR NOT " + current_meta_pred("meta") + ") AND " + superseded + ") OR ("
+            + _summary_part_retention_pred() + "))")
 
 
 def _prune_analysis_artifacts(con, cutoff):
-    """Delete dead, replaced analysis artifacts except inputs an unfinished scan can still restore."""
+    """Delete dead, replaced analysis artifacts (and summary parts whose summary was
+    written) except inputs an unfinished scan can still restore."""
     total, last_id = 0, 0
     pred = _analysis_retention_pred()
     while True:
@@ -157,7 +186,8 @@ def _prune_analysis_artifacts(con, cutoff):
             rows = con.execute(
                 "SELECT artifact_id,kind,project_id,message_id FROM artifacts WHERE " + pred
                 + " AND artifact_id>? ORDER BY artifact_id LIMIT ?",
-                (*ANALYSIS_ARTIFACT_KINDS, cutoff, last_id, RETENTION_BATCH)).fetchall()
+                (*ANALYSIS_ARTIFACT_KINDS, cutoff, SUMMARY_PART_KIND, cutoff,
+                 last_id, RETENTION_BATCH)).fetchall()
             held = _scan_snapshot_held_ids(con, rows)
             for artifact_id, _kind, _pid, _mid in rows:
                 if artifact_id in held:
