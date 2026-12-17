@@ -89,6 +89,13 @@ def scan_response_schema(units=None):
             "required": ["new"]}
 
 
+def summary_response_schema():
+    """The strict local response schema of a summary selection."""
+    return {"type": "object", "additionalProperties": False,
+            "properties": {"fact_ids": {"type": "array", "items": {"type": "string"}}},
+            "required": ["fact_ids"]}
+
+
 def answer_worst_tokens(units):
     """An upper bound of the answer tokens over ``units`` sentences when every limit is used.
 

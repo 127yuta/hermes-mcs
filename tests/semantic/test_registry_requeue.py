@@ -275,12 +275,17 @@ def test_the_registry_key_is_absent_while_the_registry_is_the_marked_one():
     """Deploying the re-queue code alone must keep every stored execution marker valid."""
     from mcs_util import payload_hash
     from semantic_extraction import v2_generation
+    import semantic_summary_chunks
     for scfg in (semantic_policy.runtime_config(_cfg("assist"))[0],
                  semantic_policy.runtime_config(_cfg("assist", extra_propositions=["E01"]))[0]):
         policy = {**scfg, "candidate_fingerprint": None}
-        before_registry_key = payload_hash({VERSION_KEY: CURRENT_VERSION, "schema": semantic_policy.SCHEMA_VERSION,
-                                            "policy": semantic_policy.policy_fingerprint(policy),
-                                            "extraction": v2_generation(None)})
+        identity = {VERSION_KEY: CURRENT_VERSION, "schema": semantic_policy.SCHEMA_VERSION,
+                    "policy": semantic_policy.policy_fingerprint(policy),
+                    "extraction": v2_generation(None)}
+        summary_generation = semantic_summary_chunks.summary_meaning_generation()
+        if summary_generation != 1:
+            identity["summary_meaning"] = summary_generation
+        before_registry_key = payload_hash(identity)
         assert jev.REGISTRY_VERSION == jev.UNRECORDED_REGISTRY_VERSION
         assert runtime.execution_generation(scfg) == before_registry_key
 

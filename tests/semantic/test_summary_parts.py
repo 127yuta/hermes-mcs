@@ -342,3 +342,20 @@ def test_a_format_repair_re_asks_only_the_part_that_failed(tmp_path):
         assert [c["fact_refs"] for c in summary["claims"]] == [[i] for i in range(20)]
     finally:
         db.close()
+
+
+def test_part_store_ignores_chunks_from_other_modes_or_completed_attempts(tmp_path):
+    db, bundle = _bundle(tmp_path)
+    try:
+        rev = bundle["members"][0]["revision"]
+        shadow = chunks.PartStore(db, 1, 1, "synthetic-fp", "synthetic-policy", rev, publication_mode="shadow")
+        enforce = chunks.PartStore(db, 1, 1, "synthetic-fp", "synthetic-policy", rev, publication_mode="enforce")
+        shadow.save("part-1", [{"text": "合成"}], [], "local")
+        assert shadow.load("part-1") is not None
+        assert enforce.load("part-1") is None
+        enforce.save("part-1", [{"text": "合成"}], [], "local")
+        assert enforce.load("part-1") is not None
+        db.artifact_add("semantic_summary", json.dumps({"claims": []}), project_id=1, message_id=1, meta={})
+        assert enforce.load("part-1") is None
+    finally:
+        db.close()
