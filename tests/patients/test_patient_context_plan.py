@@ -24,13 +24,13 @@ def test_scan_cursor_and_complete_quoted_unit_do_not_mutate_inputs():
 def test_split_scan_resumes_where_the_stopped_chunk_began_and_is_bounded():
     body = "本日訪問しました。合成の記録として、ご本人は落ち着いて過ごされていました。" * 60
     source = {"body_text": body, "items": []}
-    coarse = plan.plan_chunks(body, plan.SCAN_CHUNK)
+    coarse = plan.scan_chunks(body, 0)
     finer = plan.split_scan(source, {}, 0)
-    assert finer == {"cursor": 0, "chunks": len(plan.plan_chunks(body, plan.SCAN_CHUNK >> 1)), "split": 1}
+    assert finer == {"cursor": 0, "chunks": len(plan.scan_chunks(body, 1)), "split": 1}
     chunks, cursor, _, _ = plan.scan_plan(source, finer)
     assert "".join(chunks) == body and cursor == 0 and len(chunks) > len(coarse)
     second = plan.split_scan(source, finer, 1)      # stopped at the second finer chunk
-    finest = plan.plan_chunks(body, plan.SCAN_CHUNK >> second["split"])
+    finest = plan.scan_chunks(body, second["split"])
     starts = [sum(map(len, finest[:i])) for i in range(len(finest))] + [len(body)]
     offset = len(chunks[0])
     assert second["split"] > finer["split"] and starts[second["cursor"]] <= offset < starts[second["cursor"] + 1]

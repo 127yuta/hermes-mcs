@@ -16,6 +16,7 @@ import patient_context_refresh_readiness
 import patient_context_refresh_sources
 import patient_context_refresh_state
 import patient_context_plan as context_plan
+import scan_wire_testkit
 import mcs_queries
 from datetime import datetime
 import json
@@ -64,9 +65,7 @@ def runtime(tmp_path, monkeypatch):
         if 'reports' in payload:
             answer = {'fact_ids': [r['id'] for r in payload['reports'][:12]]}
         else:
-            body = payload['source']
-            answer = {'patient_context': [{'category': 'living', 'text': body,
-                'evidence': body, 'subject': 'unspecified', 'details': []}]}
+            answer = scan_wire_testkit.whole_chunk_answer(payload)
         return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer)}
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
     yield led, clock, calls
@@ -337,11 +336,11 @@ def test_chunk_checkpoint_survives_next_night_without_repeating_prefix(runtime):
     saved = document(led, patient_context_refresh_state.SCAN)
     assert saved['cursor'] == 1 and not saved['complete']
     assert document(led) is None, 'partial scan must not be published'
-    first_source = calls[-1]['source']
+    first_source = scan_wire_testkit.scan_text(calls[-1])
     clock.wall = stamp('2026-10-18T00:00:00')
     assert step(runtime)['lane'] == 'B'
     assert document(led, patient_context_refresh_state.SCAN)['cursor'] == 2
-    assert calls[-1]['source'] != first_source
+    assert scan_wire_testkit.scan_text(calls[-1]) != first_source
     finish(runtime)
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)['facts']
 
@@ -353,7 +352,7 @@ def test_legacy_0330_day_id_does_not_reset_an_existing_chunk_checkpoint(runtime)
     clock.wall = stamp('2026-10-18T00:30:00')
     assert step(runtime)['lane'] == 'B'
     assert document(led, patient_context_refresh_state.SCAN)['cursor'] == 1
-    first_source = calls[-1]['source']
+    first_source = scan_wire_testkit.scan_text(calls[-1])
     chunk_ids = [row[0] for row in led.db.execute('SELECT artifact_id FROM artifacts WHERE kind=?', (patient_context_refresh_state.CHUNK,))]
     assert chunk_ids
     with led.db:
@@ -364,7 +363,7 @@ def test_legacy_0330_day_id_does_not_reset_an_existing_chunk_checkpoint(runtime)
             led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
     assert step(runtime)['lane'] == 'B'
     assert document(led, patient_context_refresh_state.SCAN)['cursor'] == 2
-    assert calls[-1]['source'] != first_source
+    assert scan_wire_testkit.scan_text(calls[-1]) != first_source
     assert all(led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (artifact_id,)).fetchone()
                for artifact_id in chunk_ids)
 
@@ -465,11 +464,10 @@ def test_full_source_quote_retains_family_negation_plan_and_date(runtime, monkey
     original = context_refresh.local_llm.admitted_chat
     def partial_quote(*args, **kwargs):
         payload = json.loads(args[1])
-        if 'source' not in payload:
+        if not scan_wire_testkit.is_scan(payload):
             return original(*args, **kwargs)
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({
-            'patient_context': [{'category': 'devices', 'text': '酸素を使用',
-             'evidence': '酸素を使用', 'subject': 'patient', 'details': []}]})}
+        return scan_wire_testkit.reply(scan_wire_testkit.scan_answer(payload, [
+            {'category': 'devices', 'evidence': '酸素を使用', 'subject': 'patient'}]))
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', partial_quote)
     finish(runtime)
     view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
@@ -1019,11 +1017,11 @@ def test_quote_keeps_preceding_family_plan_and_negation_paragraph(runtime, monke
     led.db.commit()
     original = context_refresh.local_llm.admitted_chat
     def excerpt(*args, **kwargs):
-        if 'source' not in json.loads(args[1]):
+        payload = json.loads(args[1])
+        if not scan_wire_testkit.is_scan(payload):
             return original(*args, **kwargs)
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({
-            'patient_context': [{'category': 'care_services', 'text': '合成サービスを利用。',
-                'evidence': '合成サービスを利用。', 'subject': 'patient', 'details': []}]})}
+        return scan_wire_testkit.reply(scan_wire_testkit.scan_answer(payload, [
+            {'category': 'care_services', 'evidence': '合成サービスを利用。', 'subject': 'patient'}]))
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', excerpt)
     finish(runtime)
     view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
@@ -1080,17 +1078,15 @@ def test_scan_invalid_output_never_publishes_partial_findings(runtime, monkeypat
     seed(led, body=body)
     before = document(led)
     def invalid(*args, **kwargs):
-        item = {'category': 'living', 'text': body, 'evidence': body,
-                'subject': 'unspecified', 'details': []}
-        answer = {'patient_context': [item]}
+        answer = scan_wire_testkit.whole_chunk_answer(json.loads(args[1]))
+        item = answer['new'][0]
         if malformation == 'extra_response_key':
             answer['approved'] = True
         elif malformation == 'extra_item_key':
             item['clinically_confirmed'] = True
         else:
-            item['details'] = [{'key': 'supporter', 'value': '存在しない合成値',
-                                'evidence': '原文に存在しない合成引用'}]
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer)}
+            item['details'] = [{'key': 'supporter', 'value': '存在しない合成値'}]
+        return scan_wire_testkit.reply(answer)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', invalid)
     if malformation == 'extra_response_key':
         assert step(runtime)['status'] == 'failed'
@@ -1111,8 +1107,9 @@ def test_failed_source_does_not_block_other_history_in_same_patient(runtime, mon
     seed(led, mid=2, body='合成の解析できない記録。')
     original = context_refresh.local_llm.admitted_chat
     def poison(*args, **kwargs):
-        if json.loads(args[1]).get('source') == '合成の解析できない記録。':
-            return {'status': 200, 'finish_reason': 'length', 'text': '{}'}
+        if _scan_body(json.loads(args[1])) == '合成の解析できない記録。':
+            # malformed JSON on one sentence still fails; a stopped sentence is a recorded gap
+            return {'status': 200, 'finish_reason': 'stop', 'text': '{'}
         return original(*args, **kwargs)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', poison)
     assert step(runtime)['status'] == 'failed'
@@ -1233,7 +1230,7 @@ def test_fully_quoted_lines_still_scan_and_keep_distinct_summary_assertions(runt
     led, _, calls = runtime
     seed(led, body="生活環境: 合成の住宅。\nADL: 合成の歩行記録。")
     finish(runtime)
-    assert sum('source' in call for call in calls) == 1
+    assert sum(scan_wire_testkit.is_scan(call) for call in calls) == 1
     summary = document(led)["summary"]
     assert len(summary) >= 2
     assert len({s['fact_ids'][0] for s in summary}) == len(summary)
@@ -1433,38 +1430,62 @@ def _scan_chat(monkeypatch, reply):
     return scans
 
 
-def _quote(body):
-    return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'patient_context': [
-        {'category': 'living', 'text': body, 'evidence': body, 'subject': 'unspecified', 'details': []}]})}
+def _scan_body(payload):
+    """The chunk text of a scan request; empty for any other request."""
+    return scan_wire_testkit.scan_text(payload) if scan_wire_testkit.is_scan(payload) else ''
+
+
+def _quote(payload):
+    return scan_wire_testkit.reply(scan_wire_testkit.whole_chunk_answer(payload))
+
+
+def _unsupported(payload):
+    """A whole-chunk answer naming a detail value its sentences do not contain.
+
+    Sentence references always quote the source verbatim, so a refused item is one
+    whose attribute is not in its quote (details_not_in_quote)."""
+    answer = scan_wire_testkit.whole_chunk_answer(payload)
+    answer['new'][0]['details'] = [{'key': 'supporter', 'value': '合成の言い換え'}]
+    return answer
+
+
+def _coarse(payload):
+    """Whether a scan request covers the whole PROSE chunk, before any finer re-plan."""
+    return scan_wire_testkit.scan_text(payload) == PROSE
 
 
 def test_a_length_stopped_scan_is_replanned_finer_instead_of_retried_unchanged(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led, body=PROSE)
-    scans = _scan_chat(monkeypatch, lambda p: _quote(p['source']) if len(p['source']) <= 1500
+    scans = _scan_chat(monkeypatch, lambda p: _quote(p) if not _coarse(p)
                        else {'status': 200, 'finish_reason': 'length', 'text': '{'})
     finish(runtime)                                  # every unit progresses; nothing is charged
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['complete'] and scan['split'] == 1 and scan.get('attempts', 0) == 0
-    assert len(scans[0]['source']) > 1500 and all(len(p['source']) <= 1500 for p in scans[1:])
-    assert ''.join(p['source'] for p in scans[1:]) == PROSE   # the finer plan covers every char
+    finer = context_plan.scan_chunks(PROSE, 1)
+    assert len(finer) > 1 and _coarse(scans[0])           # halved by sentences, not retried whole
+    assert [scan_wire_testkit.scan_text(p) for p in scans[1:]] == finer
+    assert ''.join(scan_wire_testkit.scan_text(p) for p in scans[1:]) == PROSE   # every char covered
 
 
-def test_the_finest_plan_still_stopping_is_an_ordinary_failure(runtime, monkeypatch):
+def test_a_single_sentence_still_stopping_is_a_recorded_gap_not_a_failure(runtime, monkeypatch):
     led, _, _ = runtime
-    seed(led, body=PROSE)
-    _scan_chat(monkeypatch, lambda p: {'status': 200, 'finish_reason': 'length', 'text': '{'})
+    body = PROSE[:len(PROSE) // 60]                  # two sentences
+    seed(led, body=body)
+    scans = _scan_chat(monkeypatch, lambda p: {'status': 200, 'finish_reason': 'length', 'text': '{'})
     for _ in range(12):
         result = step(runtime)
-        if result['status'] == 'failed':
+        assert result['status'] != 'failed', result
+        scan = document(led, patient_context_refresh_state.SCAN)
+        if scan and scan.get('complete'):
             break
-    assert result['reason'] == 'patient_context_length_stop'
-    scan = document(led, patient_context_refresh_state.SCAN)
-    assert scan['attempts'] == 1 and 1 <= scan.get('split', 0) <= context_refresh.context_plan.MAX_SCAN_SPLIT
-    assert not scan.get('complete')
+    units = context_plan.scan_units(body)
+    assert len(units) == 2 and [scan_wire_testkit.scan_text(p) for p in scans] == [body, *units]
+    assert scan['complete'] and scan['split'] == 1 and scan.get('attempts', 0) == 0
+    assert scan['facts'] == [] and not scan.get('failure')
+    assert scan['dropped'] == {'unsupported': 0, 'invalid': 0, 'truncated': 2}
     lanes = patient_context_refresh_readiness.status(led.db, CFG)['lanes']
-    assert lanes['B'] == {'length_stop': 1, 'unsupported': 0, 'other_failure': 0, 'split': 1, 'repair': 0}
-    assert lanes['A'] == lanes['C'] == dict.fromkeys(lanes['B'], 0)
+    assert lanes['B']['length_stop'] == 0 and lanes['B']['split'] == 1
 
 
 def test_unsupported_items_get_one_repair_with_reasons_but_no_text(runtime, monkeypatch):
@@ -1472,13 +1493,12 @@ def test_unsupported_items_get_one_repair_with_reasons_but_no_text(runtime, monk
     seed(led, body='合成の訪問で、ご本人は落ち着いていました。')     # unlabelled: needs inference
     def reply(p):
         if 'rejected' in p:
-            return _quote(p['source'])
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'patient_context': [
-            {'category': 'living', 'text': '合成の言い換え', 'evidence': '合成の言い換え',
-             'subject': 'unspecified', 'details': []}]})}
+            return _quote(p)
+        return scan_wire_testkit.reply(_unsupported(p))
     scans = _scan_chat(monkeypatch, reply)
     finish(runtime)
-    assert [p.get('rejected') for p in scans] == [None, [{'index': 0, 'reason': 'not_verbatim_or_invalid'}]]
+    assert [p.get('rejected') for p in scans] == [None, [{'index': 0, 'reason': 'details_not_in_quote'}]]
+    assert '合成の言い換え' not in json.dumps(scans[1], ensure_ascii=False)
     assert document(led, patient_context_refresh_state.SCAN)['complete']
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['repairs'] == 1 and 'dropped' not in scan
@@ -1490,11 +1510,10 @@ def test_invalid_items_at_the_finest_plan_keep_only_valid_items(runtime, monkeyp
     led, _, _ = runtime
     body = '合成の訪問で、ご本人は落ち着いていました。'
     seed(led, body=body)
-    good = {'category': 'living', 'text': body, 'evidence': body,
-            'subject': 'unspecified', 'details': []}
-    bad = dict(good, extra='bad')
-    _scan_chat(monkeypatch, lambda p: {'status': 200, 'finish_reason': 'stop',
-        'text': json.dumps({'patient_context': [good, bad]})})
+    def reply(p):
+        good = scan_wire_testkit.whole_chunk_answer(p)['new'][0]
+        return scan_wire_testkit.reply({'new': [good, dict(good, extra='bad')]})
+    _scan_chat(monkeypatch, reply)
     finish(runtime)
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['complete'] and scan['dropped'] == {'unsupported': 0, 'invalid': 1}
@@ -1504,15 +1523,13 @@ def test_invalid_items_at_the_finest_plan_keep_only_valid_items(runtime, monkeyp
 def test_a_failed_repair_at_the_finest_plan_drops_only_the_unsupported_item(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led, body='合成の訪問で、ご本人は落ち着いていました。')
-    scans = _scan_chat(monkeypatch, lambda p: {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(
-        {'patient_context': [{'category': 'living', 'text': '合成の言い換え', 'evidence': '合成の言い換え',
-                              'subject': 'unspecified', 'details': []}]})})
+    scans = _scan_chat(monkeypatch, lambda p: scan_wire_testkit.reply(_unsupported(p)))
     finish(runtime)
     assert len(scans) == 2                           # one answer, one bounded repair
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['complete'] and scan['facts'] == []
     assert scan['dropped'] == {'unsupported': 1, 'invalid': 0}
-    assert scan['rejected'] == {'not_verbatim_or_invalid': 1}
+    assert scan['rejected'] == {'details_not_in_quote': 1}
     assert '合成の言い換え' not in json.dumps(scan, ensure_ascii=False)
 
 
@@ -1520,11 +1537,9 @@ def test_a_failed_repair_on_a_dense_chunk_splits_instead_of_failing(runtime, mon
     led, _, _ = runtime
     seed(led, body=PROSE)
     def reply(p):
-        if len(p['source']) <= 1500:
-            return _quote(p['source'])
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'patient_context': [
-            {'category': 'living', 'text': '合成の言い換え', 'evidence': '合成の言い換え',
-             'subject': 'unspecified', 'details': []}]})}
+        if not _coarse(p):
+            return _quote(p)
+        return scan_wire_testkit.reply(_unsupported(p))
     scans = _scan_chat(monkeypatch, reply)
     finish(runtime)
     scan = document(led, patient_context_refresh_state.SCAN)
@@ -1538,11 +1553,11 @@ def test_a_malformed_answer_on_a_dense_chunk_splits_instead_of_failing(runtime, 
     led, _, _ = runtime
     seed(led, body=PROSE)
     def reply(p):
-        if len(p['source']) <= 1500:
-            return _quote(p['source'])
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'patient_context': [
-            {'category': 'living', 'text': '合成', 'evidence': '合成', 'subject': 'unspecified',
-             'details': [], 'extra': 'bad'}]})}                      # unexpected key: invalid_items
+        if not _coarse(p):
+            return _quote(p)
+        answer = scan_wire_testkit.whole_chunk_answer(p)
+        answer['new'][0]['extra'] = 'bad'                            # unexpected key: invalid_items
+        return scan_wire_testkit.reply(answer)
     scans = _scan_chat(monkeypatch, reply)
     finish(runtime)
     scan = document(led, patient_context_refresh_state.SCAN)
@@ -1554,9 +1569,9 @@ def test_raw_malformed_json_on_a_dense_chunk_splits_instead_of_failing(runtime, 
     led, _, _ = runtime
     seed(led, body=PROSE)
     def reply(p):
-        if len(p['source']) <= 1500:
-            return _quote(p['source'])
-        return {'status': 200, 'finish_reason': 'stop', 'text': '{"patient_context": ['}
+        if not _coarse(p):
+            return _quote(p)
+        return {'status': 200, 'finish_reason': 'stop', 'text': '{"new": ['}
     scans = _scan_chat(monkeypatch, reply)
     finish(runtime)
     scan = document(led, patient_context_refresh_state.SCAN)
@@ -1579,7 +1594,7 @@ def test_a_json_schema_rejection_degrades_to_object_and_completes_the_scan(runti
         formats.append(kwargs.get('response_format'))
         if len(formats) == 1:
             return {'status': 400, 'finish_reason': None, 'text': ''}
-        return {**_quote(payload['source']), 'usage': {'prompt_tokens': 11, 'completion_tokens': 3}}
+        return {**_quote(payload), 'usage': {'prompt_tokens': 11, 'completion_tokens': 3}}
 
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
     finish(runtime)
@@ -1597,18 +1612,17 @@ def test_a_repair_that_stops_at_the_budget_is_replanned_too(runtime, monkeypatch
     led, _, _ = runtime
     seed(led, body=PROSE)
     def reply(p):
-        if len(p['source']) <= 1500:
-            return _quote(p['source'])
+        if not _coarse(p):
+            return _quote(p)
         if 'rejected' in p:
             return {'status': 200, 'finish_reason': 'length', 'text': '{'}
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'patient_context': [
-            {'category': 'living', 'text': '合成の言い換え', 'evidence': '合成の言い換え',
-             'subject': 'unspecified', 'details': []}]})}
+        return scan_wire_testkit.reply(_unsupported(p))
     scans = _scan_chat(monkeypatch, reply)
     finish(runtime)
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['complete'] and scan['split'] == 1 and scan.get('attempts', 0) == 0
-    assert 'rejected' in scans[1] and len(scans[2]['source']) <= 1500
+    assert 'rejected' in scans[1] and _coarse(scans[1])
+    assert scan_wire_testkit.scan_text(scans[2]) == context_plan.scan_chunks(PROSE, 1)[0]
 
 
 @pytest.mark.parametrize('repaired, failed', [(False, True), (True, False)])
@@ -1616,14 +1630,13 @@ def test_a_repair_must_keep_what_the_first_answer_grounded(runtime, monkeypatch,
     led, _, _ = runtime
     first = '合成の訪問で、ご本人は落ち着いていました。'
     seed(led, body=first + '合成の家族は同居しています。')
-    grounded = {'category': 'living', 'text': first, 'evidence': first, 'subject': 'unspecified', 'details': []}
     def reply(p):
+        # the grounded item names the first sentence wherever the request still covers it
+        grounded = (scan_wire_testkit.scan_answer(p, [{'category': 'living', 'evidence': first}])['new']
+                    if first in scan_wire_testkit.scan_text(p) else [])
         if 'rejected' in p:      # an empty repair drops the grounded item; a full one keeps it
-            return {'status': 200, 'finish_reason': 'stop',
-                    'text': json.dumps({'patient_context': [grounded] if repaired else []})}
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'patient_context': [
-            grounded, {'category': 'living', 'text': '合成の言い換え', 'evidence': '合成の言い換え',
-                       'subject': 'unspecified', 'details': []}]})}
+            return scan_wire_testkit.reply({'new': grounded if repaired else []})
+        return scan_wire_testkit.reply({'new': grounded + _unsupported(p)['new']})
     _scan_chat(monkeypatch, reply)
     results = [step(runtime) for _ in range(6)]
     reasons = [r.get('reason') for r in results if r['status'] == 'failed']
@@ -1870,7 +1883,7 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
     original = context_refresh.local_llm.admitted_chat
     def fail_bad_source(*args, **kwargs):
         payload = json.loads(args[1])
-        if '失敗する' in payload.get('source', ''):
+        if '失敗する' in _scan_body(payload):
             raise TimeoutError('synthetic source failure')
         return original(*args, **kwargs)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_bad_source)
@@ -1935,7 +1948,7 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
     retry_failed = []
     def fail_retry_source(*args, **kwargs):
         payload = json.loads(args[1])
-        if '再試行する' in payload.get('source', '') and not retry_failed:
+        if '再試行する' in _scan_body(payload) and not retry_failed:
             retry_failed.append(True)
             raise TimeoutError('synthetic retry failure')
         return original(*args, **kwargs)
@@ -1958,7 +1971,7 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
     scan_bodies = []
     for _ in range(30):
         step(runtime)
-        scan_bodies.extend(payload['source'] for payload in calls if 'source' in payload)
+        scan_bodies.extend(scan_wire_testkit.scan_text(payload) for payload in calls if scan_wire_testkit.is_scan(payload))
         if len(scan_bodies) >= 2:
             break
     assert len(scan_bodies) >= 2
@@ -2160,7 +2173,7 @@ def test_failed_rescan_keeps_the_active_overview_usable(runtime, monkeypatch):
     failed = []
     def fail_rescan(*args, **kwargs):
         payload = json.loads(args[1])
-        if 'source' in payload and not failed:
+        if scan_wire_testkit.is_scan(payload) and not failed:
             failed.append(True)
             raise TimeoutError('synthetic rescan failure')
         return original(*args, **kwargs)
@@ -2276,7 +2289,7 @@ def test_reopened_failure_is_retried_before_a_dropped_scan_rescan(runtime, monke
     retry_failed = []
     def fail_retry_source(*args, **kwargs):
         payload = json.loads(args[1])
-        if '再試行する' in payload.get('source', '') and not retry_failed:
+        if '再試行する' in _scan_body(payload) and not retry_failed:
             retry_failed.append(True)
             raise TimeoutError('synthetic retry failure')
         return original(*args, **kwargs)
@@ -2297,7 +2310,7 @@ def test_reopened_failure_is_retried_before_a_dropped_scan_rescan(runtime, monke
     scan_bodies = []
     for _ in range(30):
         step(runtime)
-        scan_bodies.extend(payload['source'] for payload in calls if 'source' in payload)
+        scan_bodies.extend(scan_wire_testkit.scan_text(payload) for payload in calls if scan_wire_testkit.is_scan(payload))
         if scan_bodies:
             break
     assert scan_bodies and '再試行する' in scan_bodies[0]
@@ -2340,7 +2353,7 @@ def test_unscanned_source_is_scanned_before_a_dropped_scan_rescan(runtime, monke
     else:
         pytest.fail('lane B did not run')
     assert not result.get('rescan')
-    scan_payloads = [payload['source'] for payload in calls if 'source' in payload]
+    scan_payloads = [scan_wire_testkit.scan_text(payload) for payload in calls if scan_wire_testkit.is_scan(payload)]
     assert any('新しい未走査' in body for body in scan_payloads)
 
 

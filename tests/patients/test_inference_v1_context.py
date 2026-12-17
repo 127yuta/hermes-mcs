@@ -5,6 +5,7 @@ import patient_context_refresh_sources
 import patient_context_refresh_state
 import patient_context_plan as context_plan
 import extract
+import scan_wire_testkit
 import mcs_queries
 import copy
 from contextlib import closing
@@ -303,10 +304,10 @@ def test_more_than_128_facts_resume_as_bounded_chunks_without_cumulative_loss(ru
     assert saved['cursor'] == 64 and not saved['complete']
     assert len(saved['facts']) == 1
     assert document(led) is None
-    before_calls = [p['source'] for p in calls if 'source' in p]
+    before_calls = [scan_wire_testkit.scan_text(p) for p in calls if scan_wire_testkit.is_scan(p)]
     clock.wall += 86400
     finish(runtime,limit=150)
-    after_calls = [p['source'] for p in calls if 'source' in p]
+    after_calls = [scan_wire_testkit.scan_text(p) for p in calls if scan_wire_testkit.is_scan(p)]
     assert after_calls[:64] == before_calls and after_calls == expected_lines
     chunks = [json.loads(row[0]) for row in led.db.execute('SELECT content FROM artifacts WHERE kind=?',(patient_context_refresh_state.CHUNK,))]
     assert len(chunks) == 129 and all(len(part['facts']) <= refresh.context_plan.MAX_SOURCE_FACTS for part in chunks)
@@ -334,13 +335,15 @@ def test_one_unit_with_129_facts_is_sharded_without_truncating_and_requires_all_
     assert len(''.join(lines)) < refresh.context_plan.SCAN_CHUNK
     # Isolate storage sharding from the independently bounded density planner.
     monkeypatch.setattr(refresh.context_plan, 'plan_chunks', lambda text, size=3000: [text])
+    # Likewise isolate it from the per-answer item cap, which would re-plan this unit finer.
+    monkeypatch.setattr(refresh.context_plan, '_answer_items', len(lines) + 1)
     original = refresh.local_llm.admitted_chat
     def chat(owner, prompt, **kwargs):
         payload = json.loads(prompt)
-        if 'source' not in payload:
+        if not scan_wire_testkit.is_scan(payload):
             return original(owner, prompt, **kwargs)
         items = [{'category': 'living', 'text': line, 'evidence': line, 'subject': 'unspecified', 'details': []} for line in lines]
-        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps({'patient_context': items})}
+        return scan_wire_testkit.reply(scan_wire_testkit.scan_answer(payload, items))
     monkeypatch.setattr(refresh.local_llm, 'admitted_chat', chat)
     finish(runtime)
     parts = list(led.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=? ORDER BY artifact_id', (patient_context_refresh_state.CHUNK,)))
@@ -446,7 +449,7 @@ def test_single_indivisible_oversized_value_is_explicitly_held_without_http_or_e
     assert calls == []
     for _ in range(8):
         step(runtime)
-        assert not [payload for payload in calls if 'source' in payload]
+        assert not [payload for payload in calls if scan_wire_testkit.is_scan(payload)]
         row = led.db.execute(
             'SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
             (patient_context_refresh_state.SCAN,)).fetchone()
@@ -586,7 +589,7 @@ def test_durable_loss_is_negative_use_only_and_fresh_independent_source_can_reco
     _clinical_source(led,1,'本人は本日薬剤Aを5mg服用中です。','2026-10-01',dose='5mg')
     finish(runtime)
     before = patient_context_refresh_readiness.inference_coverage(led.db,1,CFG)
-    scans_before = len([c for c in calls if 'source' in c])
+    scans_before = len([c for c in calls if scan_wire_testkit.is_scan(c)])
     _delete_supported_stop(led)
     dependencies = loss.read(led.db,1)
     assert dependencies['complete'] and dependencies['losses']
@@ -599,7 +602,7 @@ def test_durable_loss_is_negative_use_only_and_fresh_independent_source_can_reco
     clock.wall += 3 * 60 * 60
     clock.mono += 3 * 60 * 60
     finish(runtime)
-    assert len([c for c in calls if 'source' in c]) == scans_before  # Existing raw source is not sent again.
+    assert len([c for c in calls if scan_wire_testkit.is_scan(c)]) == scans_before  # Existing raw source is not sent again.
     assert all('losses' not in c and 'dependencies' not in c for c in calls)
     assert patient_context_refresh_readiness.inference_coverage(led.db,1,CFG)['complete']
     _clinical_source(led,3,'本人は本日薬剤Aを10mg服用中です。','2026-10-03',dose='10mg')
@@ -847,8 +850,8 @@ def test_valid_empty_new_generation_has_no_old_nonempty_fallback(runtime,monkeyp
     retained = _retain_context_as_legacy(led)
     original = refresh.local_llm.admitted_chat
     def empty(owner,prompt,**kwargs):
-        if 'source' in json.loads(prompt):
-            return {'status':200,'finish_reason':'stop','text':'{"patient_context":[]}'}
+        if scan_wire_testkit.is_scan(json.loads(prompt)):
+            return {'status':200,'finish_reason':'stop','text':'{"new":[]}'}
         return original(owner,prompt,**kwargs)
     monkeypatch.setattr(refresh.local_llm,'admitted_chat',empty)
     finish(runtime)

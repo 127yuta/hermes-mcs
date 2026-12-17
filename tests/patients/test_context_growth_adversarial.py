@@ -26,6 +26,7 @@ import patient_context_refresh_readiness
 import patient_context_refresh_sources
 import patient_context_refresh_state
 import patient_context_plan as context_plan
+import scan_wire_testkit
 from adapters.common import envelopes
 from extract_testkit import _message
 from test_inference_v1_context import _clinical_source, _delete_supported_stop
@@ -247,17 +248,19 @@ def test_unfinished_scan_chunks_never_enter_the_generated_context(runtime, monke
 
     def poison(owner, text, **kwargs):
         try:
-            src = json.loads(text).get('source', '')
+            payload = json.loads(text)
         except (ValueError, TypeError):
-            src = ''
-        if isinstance(src, str) and filler in src:
+            payload = None
+        src = scan_wire_testkit.scan_text(payload) if scan_wire_testkit.is_scan(payload) else ''
+        if filler in src:
             if leaked[0]:
                 leaked[0] = False
-                return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(
-                    {'patient_context': [{'category': 'living', 'text': unit,
-                                          'evidence': unit,
-                                          'subject': 'unspecified', 'details': []}]})}
-            return {'status': 200, 'finish_reason': 'length', 'text': '{}'}
+                return scan_wire_testkit.reply(scan_wire_testkit.scan_answer(
+                    payload, [{'category': 'living', 'text': unit, 'evidence': unit,
+                               'subject': 'unspecified', 'details': []}]))
+            # A length stop now ends as a recorded one-sentence gap; a malformed answer
+            # still fails the source permanently once the plan reaches one sentence.
+            return scan_wire_testkit.reply({'unexpected': []})
         return original(owner, text, **kwargs)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', poison)
     for _ in range(40):

@@ -55,7 +55,11 @@ BOUND = {'scan': (context_plan, patient_context_scan),
 REVIEWED = {
     # The input budget is a literal of the same value and the slot size comes from the transport's
     # equal constant: chunk plans, prompts and quote checks are unchanged.
-    'scan': {1: 'f2fcb7d3925279952ea239d9a119116060f96e1eff869931e8c9eb8fb6cd92dd'},
+    'scan': {1: 'f2fcb7d3925279952ea239d9a119116060f96e1eff869931e8c9eb8fb6cd92dd',
+             # Generation 2: the answer names numbered sentences and returns only new facts, the
+             # fixed part is a system message, schemas are bounded and a stopped chunk is halved
+             # by sentences down to one sentence, recorded as a gap. Stored scans change.
+             2: '6e1c9218f7ad61533d4baa95ced351cde330c2ad6b9e5bbfc656363b17330a1d'},
     # Summary reports keep the same 12400-character budget as their own value.
     'summary': {1: '23a15cfd8be65f738225e2856dbdebe4ec6eb6642389c796b1bda85661a47ffc'},
 }

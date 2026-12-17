@@ -1602,6 +1602,13 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if not admit() or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
         raise patient_context_refresh_state.Deferred("patient_context_capacity_or_deadline")
     prompt = json.dumps(payload, ensure_ascii=False)
+    system, user = None, prompt
+    if schema_name == "patient_context_scan" and isinstance(payload.get("units"), list):
+        # A scan sends its fixed part as the system message, so the server can reuse it,
+        # and asks with the schema of this call's sentences. ``prompt`` stays the whole
+        # request: the single-message (cloud) text and what every request guard binds.
+        system, user, prompt = context_plan.scan_wire(payload)
+        schema = context_plan.scan_response_schema(len(payload["units"]))
     metric_route = ("patient_context.summary" if schema_name == "patient_context_summary"
                     else "patient_context.scan")
     if len(prompt) > context_plan.MAX_PROMPT_CHARS:
@@ -1655,7 +1662,7 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
 
         with local_llm.call_route(metric_route, inherit=True):
             result = local_llm.formatted_chat(
-                prompt, endpoint=endpoint, model=model, fmt=fmt,
+                user, endpoint=endpoint, model=model, fmt=fmt, system=system,
                 client_route="mcs.patient_context", schema=schema,
                 schema_name=schema_name,
                 timeout=patient_context_refresh_state.CALL_SECONDS,

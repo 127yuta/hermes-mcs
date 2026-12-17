@@ -14,6 +14,7 @@ import extract_llm_store
 import patient_context_refresh_state
 import patient_context_refresh
 import patient_context_refresh_selection
+import scan_wire_testkit
 from contextlib import contextmanager
 import copy
 import hashlib
@@ -97,8 +98,7 @@ def _completed(runtime, cloud, monkeypatch, lane):
         payload = json.loads(body["messages"][0]["content"])
         phase = "A" if "reports" in payload else "B"
         answer = ({"fact_ids": [r["id"] for r in payload["reports"]]} if phase == "A" else
-                  {"patient_context": [{"category": "living", "text": payload["source"],
-                    "evidence": payload["source"], "subject": "unspecified", "details": []}]})
+                  scan_wire_testkit.whole_chunk_answer(payload))
         text = json.dumps(answer)
         posts.append(phase)
         answers.append(text)

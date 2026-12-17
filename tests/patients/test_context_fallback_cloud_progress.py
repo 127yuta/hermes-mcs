@@ -8,6 +8,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 import patient_context_plan as plan
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
+import scan_wire_testkit
 from test_context_cloud_update_identity import cloud, real_cloud, receipts, runtime
 from test_patient_context_refresh import seed, step
 
@@ -57,9 +58,9 @@ def test_verified_local_context_covers_every_input_without_cloud_replay_after_re
             break
     else:
         raise AssertionError(repr((outcomes[-10:], len(posts), readiness.inference_coverage(ledger.db, 1, cfg)['status'])))
-    observed = [payload for payload in local_calls if 'source' in payload]
+    observed = [payload for payload in local_calls if scan_wire_testkit.is_scan(payload)]
     # The local path must cover the same original spans and supplemental pages.
-    spans = {tuple(payload['source_identity']['span']): payload['source'] for payload in observed}
+    spans = {tuple(payload['source_identity']['span']): scan_wire_testkit.scan_text(payload) for payload in observed}
     assert ''.join(spans[span] for span in sorted(spans)) == body
     pages = {tuple(page['span']): page['text'] for payload in observed
              for page in payload.get('derived_summaries', []) if page['kind'] == 'extract_v1'}
