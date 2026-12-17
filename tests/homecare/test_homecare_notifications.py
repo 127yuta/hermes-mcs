@@ -174,10 +174,10 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
             db, {"title": title, "patient_id": pid, "assignee_staff_id": me, "checklist": steps}, actor=author)
         return rec["task_id"], homecare_notifications.listing(db, actor=me)["items"][0]
 
-    def update(task_id, notice, status="done", version=1):
+    def update(task_id, notice, status="done", version=1, **extra):
         return homecare_api._write_task_update(
             db, {"task_id": task_id, "actor": me, "notification_id": notice["notification_id"],
-                 "values": {"status": status, "version": version}}, "task.update", ctx)["record"]
+                 "values": {"status": status, "version": version, **extra}}, "task.update", ctx)["record"]
 
     ready, original = assign("合成の割当", [])
     task, steps = assign("手順がある割当", ["合成の手順"])
@@ -190,6 +190,11 @@ def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
         update(task, steps)
     with pytest.raises(homecare_store.Conflict):
         update(ready, original, version=2)
+    for extra in ({"checklist": ["合成の手順"]}, {"detail": "変更"}, {"completion_note": "変更"}):
+        with pytest.raises(homecare_records.InvalidFields):
+            update(ready, original, **extra)
+    with pytest.raises(homecare_store.Conflict):
+        update(ready, original, assignee_staff_id=author)
     assert not db.execute("SELECT 1 FROM tenant_tasks WHERE version<>1").fetchone()
     assert not db.execute("SELECT 1 FROM staff_notifications WHERE read_at IS NOT NULL").fetchone()
 
@@ -414,6 +419,11 @@ def test_direct_mentions_never_pick_the_first_of_multiple_staff(db):
     actor, other, _, _ = _setup_tenant(db)
     first, second = [staff(db, actor, name="合成 同名")["staff_id"] for _ in range(2)]
     different = staff(db, actor, name="合成同名一")["staff_id"]
+
+    for prefix, token in [("@当番", ("duty", None)), ("@全員", ("all", None)),
+                          ("@合成同名一", ("staff", different))]:
+        assert homecare_notifications.parse_text_mention_tokens(
+            db, f"{prefix} に連絡。合成 同名（職員ID {second}）を参照。") == [token]
 
     def direct(body):
         return homecare_messages.create(db, {"channel": "direct", "body": body, "mentions": [second]}, actor=actor)

@@ -386,6 +386,13 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None, notification
     if before["version"] != version:
         raise Conflict("version_conflict")
 
+    if notification_id is not None:
+        if "status" not in values or values.keys() - {"version", "status", "assignee_staff_id"}:
+            raise records.InvalidFields(["values"])
+        if ("assignee_staff_id" in values
+                and values["assignee_staff_id"] != (before["assignee_staff_id"] or actor)):
+            raise Conflict("version_conflict")
+
     bad = []
     title = records.text_field(values, bad, "title", 160, required=True) if "title" in values else before["title"]
     detail = records.text_field(values, bad, "detail", 2000) if "detail" in values else before["detail"]

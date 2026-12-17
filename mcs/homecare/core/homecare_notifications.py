@@ -151,7 +151,7 @@ _MENTION_ID = re.compile(r" ([1-9][0-9]{0,18})）")
 def _mention_target(rest, names, candidates):
     """Return one token and its length. A specified ID may never fall back to the name alone."""
     qualified = _MENTION_WITH_ID.match(rest)
-    if qualified:
+    if qualified and qualified.group(1) in names:
         identity = _MENTION_ID.match(rest, qualified.end())
         if identity and _MENTION_BOUNDARY.match(rest[identity.end():]):
             target = int(identity.group(1))
@@ -164,11 +164,15 @@ def _mention_target(rest, names, candidates):
         head = rest[:length]
         if (head.lower() if group else head) != token or not _MENTION_BOUNDARY.match(rest[length:]):
             continue
+        if rest.startswith("（職員ID", length):
+            raise records.InvalidFields(["mention_target"])
         if group:
             return (group, None), length
         if len(names[token]) != 1:
             raise records.InvalidFields(["mention_target"])
         return ("staff", next(iter(names[token]))), length
+    if qualified:
+        raise records.InvalidFields(["mention_target"])
     return None, 0
 
 
