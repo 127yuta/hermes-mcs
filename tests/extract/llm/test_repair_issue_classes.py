@@ -142,6 +142,8 @@ def test_unknown_conditional_and_null_negated_stay_unverified_without_drops():
 
 
 def test_dash_and_width_normalization_work_in_validator_and_patient_context():
+    import patient_context
+
     body = "体温37〜38度、合成薬Ａ５ｍｇを使用。"
     out, drops = _validate({
         "symptoms": [{"text": "発熱", "subject": "patient", "status": "new", "negated": False,
@@ -152,6 +154,39 @@ def test_dash_and_width_normalization_work_in_validator_and_patient_context():
     assert out is not None and not drops.get("ev") and not drops.get("items")
     assert out["symptoms"][0]["evidence"] == "体温37〜38度"
     assert out["patient_context"][0]["evidence"] == "体温37〜38度"
+    assert out["patient_context"][0]["text"] == "体温37〜38度"
+
+    other_body = "娘の薬は５錠です。"
+    other_items = patient_context.context_items({
+        "patient_context": [{
+            "category": "medication_management",
+            "text": "娘の薬は5錠です。",
+            "evidence": "娘の薬は5錠です。",
+            "subject": "patient",
+            "details": [{"key": "actual_dose", "value": "5錠", "evidence": "娘の薬は5錠です。"}],
+        }]
+    }, other_body)
+    assert len(other_items) == 1
+    assert other_items[0]["text"] == other_body
+    assert other_items[0]["details"] == []
+
+    past_body = "先月まで合成Ａが薬を管理していました。"
+    past_items = patient_context.context_items({
+        "patient_context": [{
+            "category": "medication_management",
+            "text": "合成Aが薬を管理",
+            "evidence": past_body,
+            "subject": "patient",
+            "details": [{"key": "medication_manager", "value": "合成A", "evidence": past_body}],
+        }]
+    }, past_body)
+    assert len(past_items) == 1
+    assert past_items[0]["text"] == "合成Ａが薬を管理"
+    assert past_items[0]["details"] == [{"key": "medication_manager", "value": "合成Ａ", "evidence": past_body}]
+    assert patient_context.noncurrent_detail(
+        past_body, past_body, past_items[0]["details"][0]["value"],
+        key="medication_manager", subject="patient",
+    ) is True
 
 
 def test_attribute_only_first_answer_is_saved_without_a_repair_call(db, monkeypatch):

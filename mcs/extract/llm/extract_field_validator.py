@@ -93,7 +93,10 @@ class Validator(EvidenceChecks):
                     # Only the supplied S-map may turn model output into a source identity.
                     detail.pop("refers_to", None)
                     matches = [entry for entry in raw if isinstance(entry, dict)
-                        and entry.get("key") == detail["key"] and entry.get("value") == detail["value"]
+                        and entry.get("key") == detail["key"]
+                        and isinstance(entry.get("value"), str)
+                        and patient_context._resolve_contained_text(entry["value"], detail["evidence"])
+                        == detail["value"]
                         and locate_quote_span(self.body, entry.get("evidence"), dashes=True)
                         == locate_quote_span(self.body, detail["evidence"], dashes=True) and "refers_to" in entry] \
                         if isinstance(raw, list) else []
