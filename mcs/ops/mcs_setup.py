@@ -418,6 +418,12 @@ def cmd_init(args) -> int:
         print("設定を保存し、動作条件を確認しました。")
         if setup_wizard.workspace_only(cfg):
             print("新着はケアボードで確認します。外部通知の追加は mcs setup、任意のAPIキーは mcs setup api-keys です。")
+        else:
+            print("初回収集では導入前の既存投稿を履歴として静かに記録し、大量通知は送りません。初回収集完了後の新着から通知されます。")
+            from stamp_contract import operator_set
+            if isinstance(ntf, dict) and ntf.get("interactive") in ("slack", "discord", "lineworks") \
+                    and not operator_set(cfg.get("stamps")):
+                print("通知カードやケアボードからMCSへスタンプを送る場合は、共有アカウント確認後に stamps.operators を設定してください（docs/guides/INSTALLATION.md）。")
         if account_setup.direct_setup(cfg) and not account_setup.setup_warning(cfg, HOME):
             print("テナント管理者は登録済みです。固定URLの確認は mcs setup remote --url です。")
         elif account_setup.direct_setup(cfg):

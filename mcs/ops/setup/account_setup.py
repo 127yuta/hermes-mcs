@@ -197,7 +197,11 @@ def _setup_administrator(home, current, *, owner, reload_cfg, enroll, ask, out):
                     "「登録して開く」→「パスキーを登録」の順に進み、端末で本人確認をしてください。")
                 if enroll(first_admin=first, staff_id=None, me=True, qr=choice == "2", open_here=choice == "1",
                           administrator=(current, login)):
-                    return 1
+                    if choice != "1" or not _confirm(ask, "このMac自身への接続を確認できませんでした。続けて iPhone 用の QR コードを表示して登録しますか？"):
+                        return 1
+                    if enroll(first_admin=first, staff_id=None, me=True, qr=True, open_here=False,
+                              administrator=(current, login)):
+                        return 1
             ask("パスキーを登録したら、ここでEnterを押してください: ")
         except (EOFError, KeyboardInterrupt):
             out("初回登録を中断しました。mcs setup accounts で再開できます。")

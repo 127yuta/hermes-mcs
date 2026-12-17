@@ -72,19 +72,33 @@ def test_deadline_stops_probes_even_when_command_succeeds(tmp_path):
     assert "deadline" in (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
 
 
-@pytest.mark.parametrize("scope", [None, "services", "collection", "card_worker", "restore_delivery"])
-def test_shared_doctor_requires_observations(scope):
+def _shared_doctor(**checks):
     from support_diagnostics import SCHEMA_VERSION
     healthy = {"status": "healthy"}
-    report = {"schema_version": SCHEMA_VERSION, "software": {"mode": "standalone"},
-              "checks": dict.fromkeys(("services", "card_worker", "restore_delivery"), healthy),
-              "collection": healthy}
+    return {"schema_version": SCHEMA_VERSION, "software": {"mode": "standalone"},
+            "checks": {**dict.fromkeys(("services", "card_worker", "restore_delivery"), healthy),
+                       **{name: {"status": status} for name, status in checks.items()}},
+            "collection": healthy}
+
+
+@pytest.mark.parametrize("scope", [None, "collection", "card_worker", "restore_delivery"])
+def test_shared_doctor_requires_observations(scope):
+    report = _shared_doctor()
     if scope == "collection":
         report["collection"] = {"status": "unknown"}
     elif scope:
         report["checks"][scope] = {"status": "warning"}
     assert postinstall_watch._doctor_result(json.dumps(report).encode())["rc"] == int(scope is not None)
     assert postinstall_watch._doctor_result(b"invalid")["rc"] == 1
+
+
+@pytest.mark.parametrize("status,rc", [("healthy", 0), ("warning", 0), ("blocked", 1),
+                                       ("not_checked", 1), ("unknown", 1)])
+def test_services_warning_alone_passes_but_errors_and_unverified_fail(status, rc):
+    # An optional finding (no local AI agent, --no-llm, a worktree checkout) is
+    # only a warning; an error or an unanswered launchctl domain still fails.
+    result = postinstall_watch._doctor_result(json.dumps(_shared_doctor(services=status)).encode())
+    assert result["rc"] == rc and (rc == 0 or result["reason"] == "services")
 
 
 def _first_run_doctor(tmp_path, monkeypatch, errors, *, incomplete_projects=3):
@@ -126,6 +140,81 @@ def test_first_run_backlog_warning_passes_but_other_collection_errors_fail(
     assert report["collection"]["status"] == "warning"
     result = postinstall_watch._doctor_result(json.dumps(report).encode())
     assert result["rc"] == rc and (rc == 0 or result["reason"] == "collection")
+
+
+def _doctor_fails(reason):
+    def run(argv, timeout):
+        return {"rc": 0} if argv[2] == "check" else {"rc": 1, "reason": reason}
+    return run
+
+
+@pytest.mark.parametrize("reason", ["collection", "restore_delivery"])
+def test_missing_first_collection_waits_without_repair_brief(tmp_path, reason):
+    messages = []
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", once=True,
+                                 runner=_doctor_fails(reason), out=messages.append) == 1
+    status = json.loads((tmp_path / "data/postinstall-watch/status.json").read_text())
+    assert status["healthy"] is False and status["healthy_streak"] == 0
+    assert "初回収集の完了待ち" in messages[-1]
+    assert not (tmp_path / "data/postinstall-watch/agent-repair-brief.md").exists()
+
+
+@pytest.mark.parametrize("reason,present", [
+    ("collection", "health.json"),            # a record exists: unknown means unreadable
+    ("restore_delivery", "ledger.db"),        # the ledger exists: the hold is really unverified
+    ("restore_delivery", "restore_pending.json"),
+    ("card_worker", None),                    # only collection and the restore hold can wait
+])
+def test_first_collection_wait_never_hides_other_failures(tmp_path, reason, present):
+    (tmp_path / "data").mkdir(mode=0o700)
+    if present:
+        (tmp_path / "data" / present).write_text("synthetic")
+    messages = []
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", once=True,
+                                 runner=_doctor_fails(reason), out=messages.append) == 1
+    brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
+    assert f"doctor (exit 1): {reason}" in brief and "要修正" in messages[-1]
+
+
+def test_waiting_for_restore_hold_never_hides_blocked_services():
+    report = _shared_doctor(services="blocked", restore_delivery="warning")
+    assert postinstall_watch._doctor_result(json.dumps(report).encode()) == {"rc": 1, "reason": "services"}
+
+
+@pytest.mark.parametrize("errors,waiting", [
+    (["project 7: unread_capped"], True),            # every incomplete patient records its reason
+    (["project 7: thread_incomplete", "deadline_exceeded"], True),
+    (["probe 7: history_incomplete"], True),
+    (["project 7: unread_capped", "session_expired"], False),   # a real failure is not waited on
+    (["project 7: unread_capped", "db 7: write_failed"], False),
+])
+def test_first_import_incomplete_waits_but_never_passes(tmp_path, monkeypatch, errors, waiting):
+    report = _first_run_doctor(tmp_path, monkeypatch, errors)
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert result["rc"] == 1 and result["reason"] == "collection"
+    assert result.get("waiting", False) is waiting
+    messages = []
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", once=True,
+                                 runner=lambda argv, timeout: {"rc": 0} if argv[2] == "check" else result,
+                                 out=messages.append) == 1
+    brief = tmp_path / "data/postinstall-watch/agent-repair-brief.md"
+    assert brief.exists() is not waiting
+    assert ("初回収集の完了待ち" in messages[-1]) is waiting
+
+
+def test_first_collection_wait_still_fails_at_deadline(tmp_path):
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", duration=5, interval=5,
+                                 runner=_doctor_fails("collection"), sleep=sleep,
+                                 clock=lambda: now[0], out=lambda _: None) == 1
+    status = json.loads((tmp_path / "data/postinstall-watch/status.json").read_text())
+    assert status["healthy"] is False and status["reason"] == "deadline"
+    brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
+    assert "first_collection_pending" in brief and "deadline" in brief
 
 
 def test_default_runner_does_not_accept_unverified_success(tmp_path, monkeypatch):

@@ -208,7 +208,7 @@ if [ -n "$ARG_HOME" ]; then ARG_HOME="$(abspath "$ARG_HOME")"; fi
 REPO="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)"
 # Read-only bootstrap modes do not require checkout companions.
 INSTALL_RUNTIME_STAGE="$REPO/deployment/install/runtime.sh"
-INSTALL_RUNTIME_SHA256="03e1b06cac9c4746c413bb17c577665fa9456ed3c318d49cfd762d1b1acab674"
+INSTALL_RUNTIME_SHA256="e92a41dd136a2bb574f0d2352f7f99d9d8d9762a46a3135ac6ca535ba707a674"
 _install_stage_private_dir=""
 # shellcheck disable=SC2317,SC2329  # Invoked by EXIT after the sourced stage exits.
 _install_stage_cleanup() {
@@ -919,10 +919,14 @@ select_model_profile() {
             _smp_request="$_smp_pick"
         fi
     fi
+    _MODEL_AUTO_SELECTED=0
+    _MODEL_MEM_GIB=0
     if [ "$_smp_request" = auto ]; then
+        _MODEL_AUTO_SELECTED=1
         _smp_mem_bytes="$(sysctl -n hw.memsize 2>/dev/null || printf '0')"
         case "$_smp_mem_bytes" in ''|*[!0-9]*) _smp_mem_bytes=0 ;; esac
         _smp_mem_gib=$((_smp_mem_bytes / 1024 / 1024 / 1024))
+        _MODEL_MEM_GIB="$_smp_mem_gib"
         _smp_chip="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || :)"
         _smp_request=qwen3.5-9b
         # Qwen4's engram is read from SSD. The Qwen4 quant steps use the
@@ -1149,7 +1153,8 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
     if [ "$MODE" = install ] && [ "$SKIP_BREW" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
         printf '\n%s\n' "iPhoneや別のMacからもケアボードを開きますか？"
         printf '%s\n' "  1) 固定URLを使う（推奨）" \
-            "     職場の端末をつなぐTailscaleを使い、同じURLをブックマークできます。"
+            "     職場の端末をつなぐTailscaleを使い、同じURLをブックマークできます。" \
+            "     このMacの常駐ケアボード（パスキー認証・在宅管理台帳）も固定URLで動きます。"
         if tailscale_installed; then
             printf '%s\n' "     Tailscaleは導入済みです。今のものを使います。"
         else
@@ -1157,7 +1162,7 @@ if [ "$OS" = Darwin ] && [ "$RUNTIME_MODE" = standalone ] \
         fi
         printf '%s\n' "     固定URLは初期設定で本人が同意してから有効になります。職員のログインが必要です。" \
             "  2) 今は固定URLを使わない" \
-            "     Tailscaleの導入と職員登録を省きます。後から追加できます。"
+            "     Tailscaleの導入と職員登録を省きます。ケアボードの常駐サービスも導入しないため、ケアボードは使えません（後から --with-tailscale を付けて install.sh を再実行すると追加できます）。"
         choose '固定URLの選択 [1・推奨（Enter） / 2 / 0・中止]: '
         if [ "$_answer" = 2 ]; then
             WITH_TAILSCALE=0
@@ -1417,10 +1422,10 @@ pf_net() {  # <label> <url> <needed: 1 = blocker when unreachable>
     # the proxy environment here because the model fetch in runtime.sh does too.
     # Probe with a one-byte GET rather than HEAD: filtering proxies may refuse
     # HEAD while the ranged GET used by the actual model download still works.
-    if curl -sSf --max-redirs 0 -m 10 -r 0-0 -o /dev/null "$2" >/dev/null 2>&1; then
+    if curl -sSf -L --max-redirs 5 -m 10 -r 0-0 -o /dev/null "$2" >/dev/null 2>&1; then
         pf_ok "通信: $1 に接続できました"
     elif [ "$3" -eq 1 ]; then
-        pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -sSf -m 10 -r 0-0 -o /dev/null $2"
+        pf_ng "通信: $1 に接続できません" "ネットワーク・プロキシ設定を確認して接続を再確認: curl -sSf -L --max-redirs 5 -m 10 -r 0-0 -o /dev/null $2"
     else
         pf_warn "通信: $1 に接続できません（今回は不要です）"
     fi
@@ -1472,6 +1477,24 @@ preflight() {
     if _py="$(find_py)"; then pf_ok "Python 3.14: $_py"
     elif [ "$_brew_fills" -eq 1 ]; then pf_info "Python 3.14 は未導入です。段階1で python@3.14 を導入します"
     else pf_ng "実行できる Python 3.14 が見つかりません" "brew install python@3.14"; fi
+    if [ "$OS" = Darwin ]; then
+        _other_users="${MCS_INSTALL_OTHER_USERS:-}"
+        if [ -z "$_other_users" ] && [ -n "${_py:-}" ]; then
+            _other_users="$("$_py" -I -c 'import os, pwd; me = os.getuid(); print(sum(1 for p in pwd.getpwall() if p.pw_uid >= 501 and p.pw_uid != me and not p.pw_shell.endswith(("nologin", "false"))))' 2>/dev/null || true)"
+        fi
+        case "$_other_users" in
+            ''|0|*[!0-9]*) ;;
+            *) pf_warn "この Mac に他のログインユーザー（${_other_users} 件）があります。複数ユーザー環境では専用 Chrome の自動起動（CDP）が安全保護（manual_required:multi_user_host）で停止します" \
+                   "専用 Mac として使う場合は、システム設定 → ユーザーとグループで不要なユーザーを削除するかログインを無効にしてください" ;;
+        esac
+    fi
+    if [ "$RUNTIME_MODE" = hermes ] && [ "$WITH_TAILSCALE" -eq 0 ] && [ "$OS" = Darwin ]; then
+        pf_info "ケアボードの固定URL（Tailscale）を併用する場合は --with-tailscale を指定できます"
+    fi
+    if [ "$_MODEL_AUTO_SELECTED" -eq 1 ] && [ "$_MODEL_MEM_GIB" -ge 24 ] && [ "$_MODEL_MEM_GIB" -lt 32 ] \
+            && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
+        pf_info "24 GB Mac では Qwen4-35B-A3B (IQ3_XXS) を自動選択します。他アプリ併用でメモリが逼迫する場合は MCS_LOCAL_MODEL=qwen3.5-9b ./install.sh で軽量モデルに切り替えられます"
+    fi
     if model_profile_is_qwen4 "$MODEL_PROFILE" && [ "$SKIP_LLM" -eq 0 ] && [ "$OS" = Darwin ]; then
         _pf_llama_bin="$(command -v llama-server || true)"
         if [ -z "$_pf_llama_bin" ] && command -v brew >/dev/null 2>&1; then
@@ -1482,7 +1505,7 @@ preflight() {
         elif [ "$_brew_fills" -eq 1 ]; then
             pf_info "llama.cpp は段階1で導入・更新し、段階4で Qwen4 対応版（1.1.1以降）を確認します"
         else
-            pf_ng "Qwen4 には llama.cpp 1.1.1 以降が必要です" "brew upgrade llama.cpp で更新してから再実行してください"
+            pf_ng "Qwen4 には llama.cpp 1.1.1 以降が必要です（版を確認できない独自ビルドも含む）" "brew upgrade llama.cpp で更新するか、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選んでから再実行してください"
         fi
     fi
     _pf_loose_rec=0

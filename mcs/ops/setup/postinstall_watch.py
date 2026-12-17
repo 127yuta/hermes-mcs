@@ -48,18 +48,33 @@ def _backlog_buckets() -> frozenset:
                             for category, row in CATEGORIES.items() if row[1] == bucket))
 
 
+def _warning_within(collection, buckets: frozenset) -> bool:
+    """Whether a collection warning has fully known errors, all in ``buckets``."""
+    errors = collection.get("errors") if isinstance(collection, dict) else None
+    reasons = errors.get("reasons") if isinstance(errors, dict) else None
+    return (isinstance(reasons, dict) and collection.get("status") == "warning"
+            and errors.get("state") == "known"
+            and all(type(n) is int and (n == 0 or key in buckets) for key, n in reasons.items()))
+
+
 def _collection_settling(collection) -> bool:
     """Whether a collection warning names only the self-healing first-run backlog.
 
     A new install imports every patient's history, so its first runs leave
     patients incomplete and hit their time limit. Any other error bucket, or
     error counts that are not fully known, still fails the check."""
-    errors = collection.get("errors") if isinstance(collection, dict) else None
-    reasons = errors.get("reasons") if isinstance(errors, dict) else None
-    backlog = _backlog_buckets()
-    return (isinstance(reasons, dict) and collection.get("status") == "warning"
-            and errors.get("state") == "known"
-            and all(type(n) is int and (n == 0 or key in backlog) for key, n in reasons.items()))
+    return _warning_within(collection, _backlog_buckets())
+
+
+def _collection_converging(collection) -> bool:
+    """Whether a failing collection warning may still be the first import converging.
+
+    Every incomplete patient also records its fetch reason (unread_capped,
+    thread_incomplete, ...) in the shared 'incomplete' bucket, which a first
+    import fills. That bucket also holds stops that need a person, so this
+    never passes the check: it only waits for the next cycle or the deadline."""
+    from collection_diagnostics import CATEGORIES
+    return _warning_within(collection, _backlog_buckets() | {CATEGORIES["incomplete"][1]})
 
 
 def _doctor_result(raw: bytes) -> dict:
@@ -72,17 +87,45 @@ def _doctor_result(raw: bytes) -> dict:
         if mode not in ("standalone", "hermes"):
             raise ValueError
         checks = report["checks"]
-        required = ["card_worker", "restore_delivery"]
+        # A services warning names an optional or advisory finding (no local AI
+        # agent, a recovery watchdog pointing at another checkout); errors make
+        # it 'blocked' and an unverified domain leaves it 'not_checked'.
+        # Scopes a first collection can leave pending (restore hold, collection)
+        # come last, so waiting for them never hides a failure that needs a fix.
+        accepted = {"card_worker": ("healthy",)}
         if sys.platform == "darwin" or mode == "standalone":
-            required.append("services")
-        for name in required:
-            if checks[name]["status"] != "healthy":
+            accepted["services"] = ("healthy", "warning")
+        accepted["restore_delivery"] = ("healthy",)
+        for name, statuses in accepted.items():
+            if checks[name]["status"] not in statuses:
                 return {"rc": 1, "reason": name}
-        if report["collection"]["status"] != "healthy" and not _collection_settling(report["collection"]):
+        collection = report["collection"]
+        if collection["status"] != "healthy" and not _collection_settling(collection):
+            if _collection_converging(collection):
+                return {"rc": 1, "reason": "collection", "waiting": True}
             return {"rc": 1, "reason": "collection"}
     except (KeyError, TypeError, ValueError, RecursionError):
         return {"rc": 1, "reason": "diagnosis_unverified"}
     return {"rc": 0}
+
+
+# Failures that only wait for the first collection: never success, no repair
+# brief until the deadline.
+_WAITING_REASONS = frozenset({"first_collection_pending", "first_collection_converging"})
+
+
+def _first_collection_pending(home: str, probe: dict) -> bool:
+    """Whether a doctor failure only reflects a first collection that has not written yet.
+
+    A new install has no health record and no ledger until its first run ends,
+    so collection reads 'unknown' and the restore hold cannot be read. Waiting
+    is never success: the probe still fails and the deadline still applies."""
+    if probe["name"] != "doctor" or probe["reason"] not in ("collection", "restore_delivery"):
+        return False
+    data = Path(home) / "data"
+    absent = ("health.json",) if probe["reason"] == "collection" else (
+        "health.json", "ledger.db", "restore_pending.json")
+    return not any(os.path.lexists(data / name) for name in absent)
 
 
 def _probe_commands(repo: Path) -> list[tuple[str, list[str]]]:
@@ -201,19 +244,28 @@ def run(*, home: str, repo: str, duration: float = 600.0, interval: float = 60.0
             if clock() >= deadline:
                 probes.append({"name": name, "rc": 1, "reason": "deadline"})
                 break
-            probes.append({"name": name, "rc": int(result["rc"]),
-                           "reason": result.get("reason", "command_failed")})
+            probe = {"name": name, "rc": int(result["rc"]),
+                     "reason": result.get("reason", "command_failed")}
+            if probe["rc"] != 0 and result.get("waiting") is True:
+                probe["reason"] = "first_collection_converging"
+            elif probe["rc"] != 0 and _first_collection_pending(home, probe):
+                probe["reason"] = "first_collection_pending"
+            probes.append(probe)
         failed = [probe for probe in probes if probe["rc"] != 0]
+        waiting = bool(failed) and all(p["reason"] in _WAITING_REASONS for p in failed)
         status = {"version": 1, "cycle": cycle, "healthy": not failed,
                   "healthy_streak": 0 if failed else healthy_streak + 1,
                   "checks": [{"name": p["name"], "rc": p["rc"]} for p in probes],
                   "updated_at": time.time()}
         try:
-            _publish(home, status, _agent_brief(cycle, probes) if failed else None)
+            _publish(home, status, _agent_brief(cycle, probes) if failed and not waiting else None)
         except OSError:
             out("確認結果の保存先を準備できませんでした。保存先の権限と空き容量を確認してください")
             return 1
-        if failed:
+        if waiting:
+            healthy_streak = 0
+            out(f"導入後の動作確認: 初回収集の完了待ち（{cycle}回目）")
+        elif failed:
             healthy_streak = 0
             out(f"導入後の動作確認: 要修正（{cycle}回目）。AIエージェント向け修正依頼: {brief_path}")
         else:

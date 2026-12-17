@@ -1039,6 +1039,17 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
                         worker = None
                     elif worker is not None:
                         runtime.connector_running(now)
+                    if (worker is None and not runtime.restarting
+                            and now < runtime.connector["retry_at"]
+                            and runtime.connector.get("last_error") == "credentials_missing"):
+                        transport = config.interactive(cfg)
+                        if transport:
+                            from .credential_gate import _reader as _cred_reader, inspect as _inspect_gate
+                            with suppress(Exception):
+                                if _inspect_gate(root) not in ("held", "unknown"):
+                                    with _cred_reader(root):
+                                        config.tokens(root, transport, socket=True)
+                                    runtime.connector.update(retry_at=0, failures=0)
                     if worker is None and not runtime.restarting \
                             and runtime._restart_reservation is None and not runtime._restart_reservation_uncertain \
                             and now >= runtime.connector["retry_at"]:

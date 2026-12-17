@@ -93,7 +93,7 @@ def run(root: str) -> int:
     if notify_spool.restore_writer_hold(str(Path(root).expanduser().resolve() / "data")) is not None:
         log("restore_in_progress")
         return 1
-    if check(root):
+    if check(root, require_credentials=False):
         return 1
     return asyncio.run(_serve(root, cfg, transport))
 
@@ -337,7 +337,7 @@ def _sdk_problem() -> str | None:
     return None
 
 
-def check(root: str) -> int:
+def check(root: str, *, require_credentials: bool = True) -> int:
     """Local-only verification: config, tokens and pinned SDKs. No network."""
     cfg = config.load(root)
     from scheduled_jobs import configured_cron_jobs
@@ -353,14 +353,22 @@ def check(root: str) -> int:
         for transport in sorted(used):
             serving = config.interactive(cfg) == transport
             # send loads both Slack tokens too (load_credentials), not only run.
-            config.tokens(root, transport, socket=serving or transport == "slack")
+            try:
+                config.tokens(root, transport, socket=serving or transport == "slack")
+            except config.ConfigError as exc:
+                if require_credentials or str(exc) != "credentials_missing":
+                    raise
             if serving:
                 # Validate the same rules as run, before starting the host.
                 _coded(config.connector_settings, root, transport)
     if "lineworks" in _coded(config.transports, root):
         from adapters.lineworks.__main__ import check as lineworks_check
         from adapters.lineworks.client import ClientError
-        _coded(lineworks_check, root, errors=(ClientError,))
+        try:
+            _coded(lineworks_check, root, errors=(ClientError,))
+        except config.ConfigError as exc:
+            if require_credentials or str(exc) != "lineworks_credentials_invalid":
+                raise
     problem = _sdk_problem() if used else None
     if problem:
         print(problem, file=sys.stderr)

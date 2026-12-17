@@ -53,14 +53,21 @@ def _verify_account(adapter, ask) -> bool:
     if sid is None:
         print("  注意: アカウントのユーザーIDを読み取れませんでした。mcs_account_user_id は保存していません。")
         return True
-    try:
-        answer = ask("  このアカウントは薬局共有のMCSアカウントですか？ "
-                     "共有アカウントなら y を押してください（個人アカウントや不明なら Enter）: ").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        answer = ""
-    if answer not in ("y", "yes"):
-        print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
-        return True
+    while True:
+        try:
+            answer = ask("  このアカウントは薬局共有のMCSアカウントですか？ "
+                         "共有アカウントなら y（または 1 / はい）を押してください（個人アカウントや不明なら Enter）: ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer in ("y", "yes", "1", "はい"):
+            break
+        if answer in ("", "n", "no", "2", "いいえ"):
+            print("  mcs_account_user_id は保存していません。薬局共有アカウントでの利用を推奨します。")
+            import account_setup
+            if isinstance(cfg, dict) and account_setup.direct_setup(cfg):
+                print("  注意: 固定URLのケアボードを有効にするには、薬局共有アカウントの登録が必要です（後で mcs setup browser で登録できます）。")
+            return True
+        print("  y（はい）または Enter（いいえ）で入力してください。")
     import config_edit
     # The confirmation covers the unbound state read before the prompt: if
     # anything changed since, saving would overwrite a binding the user never
@@ -80,8 +87,25 @@ def _verify_account(adapter, ask) -> bool:
     return True
 
 
+def _trigger_initial_check(home: str) -> bool:
+    """Start one detached initial check after interactive login when health.json does not exist yet."""
+    import subprocess
+    health = os.path.join(home, "data", "health.json")
+    script = os.path.join(home, "scripts", "mcs_check.sh")
+    if os.path.lexists(health) or os.path.islink(script) or not os.path.isfile(script) or not os.access(script, os.X_OK):
+        return False
+    try:
+        subprocess.Popen(["/bin/bash", script], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, close_fds=True)
+        return True
+    except OSError:
+        return False
+
+
 def run(*, adapter=None, ask=input, platform: str = sys.platform,
-        chrome_bin: str = mcs_util.CHROME_BIN, profile_dir: str = mcs_util.CHROME_PROFILE) -> int:
+        chrome_bin: str = mcs_util.CHROME_BIN, profile_dir: str = mcs_util.CHROME_PROFILE,
+        start_initial_check=None) -> int:
     """Guide the first sign-in: open the dedicated Chrome, wait for the user, confirm the session.
 
     No credential is filled: the user signs in by hand. Only the existing
@@ -96,6 +120,7 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         print(f"  Google Chromeが見つかりません: {chrome_bin}"
               "\n  対処: Google Chromeを入れてから、もう一度 mcs setup browser を実行してください。")
         return 1
+    live_adapter = adapter is None
     if adapter is None:
         from mcs_adapter import MCSAdapter
         adapter = MCSAdapter(token_cache=mcs_util.CACHE)
@@ -106,8 +131,13 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         if state == "ok":
             if not _verify_account(adapter, ask):
                 return 1
-            print("  完了: MCSへログインした状態を確認しました。定期収集はこのログインを使います。"
-                  "\n  次にすること: 10分ほど待ってから mcs doctor を実行し、収集と通知が届いたかを確認します。")
+            kick = start_initial_check if start_initial_check is not None else (_trigger_initial_check if live_adapter else None)
+            started = bool(kick and kick(mcs_util.HOME))
+            print("  完了: MCSへログインした状態を確認しました。定期収集はこのログインを使います。")
+            if started:
+                print("  初回のデータ収集をバックグラウンドで開始しました（完了次第ケアボードと mcs doctor に反映されます）。")
+            else:
+                print("  次にすること: 10分ほど待ってから mcs doctor を実行し、収集と通知が届いたかを確認します。")
             return 0
         if state != "login_needed":
             reason, action = _STOP.get(state, _STOP["failed"])

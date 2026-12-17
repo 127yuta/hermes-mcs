@@ -167,8 +167,9 @@ def remote_access_problem(v):
         return "tailnet_host: このMacのTailscaleの名前（例: mac-mini.example.ts.net）を指定してください"
     if "port" in v and not (type(v["port"]) is int and 1024 <= v["port"] <= 65535):
         return "port: 1024から65535までの整数を指定してください"
-    if "viewer" in v and (v["viewer"] not in ("staff", "personal") or "route_settings" in v):
-        return "viewerにはstaff（閲覧専用）またはpersonal（自分の端末だけ）を設定し、訪問ルートの設定は外してください"
+    if "viewer" in v and (v["viewer"] not in ("staff", "personal")
+                          or ("route_settings" in v and not (v["viewer"] == "personal" and "https_identity" in v))):
+        return "viewerにはstaff（閲覧専用）またはpersonal（自分の端末だけ）を設定し、閲覧専用では訪問ルートの設定を外してください"
     if "https_identity" in v and (v.get("viewer") != "personal" or "port" in v
                                   or not isinstance(v["https_identity"], str)
                                   or not re.fullmatch(r"[0-9a-f]{64}", v["https_identity"])):
@@ -290,6 +291,8 @@ def validate_standalone(cfg: dict) -> list[str]:
         elif transport == "slack" and not re.fullmatch(r"[CGD][A-Z0-9]{8,}", channel):
             errors.append(f"{key}: 独立動作ではslack:<C/G/Dで始まる会話ID>を指定してください "
                           "（スレッド・ユーザー宛ての指定はHermes経由のみ対応）")
+        elif key == "notify_system_target" and transport == "slack" and channel.startswith("D"):
+            errors.append("notify_system_target: 運用通知先にはDM（D...）ではなく専用チャンネル（slack:<CまたはGで始まるID>）を指定してください")
     return errors
 
 
@@ -468,6 +471,18 @@ def validate_notify(ntf: dict) -> list[str]:
             if transport in ("slack", "lineworks") and "guild_id" in d:
                 errors.append(f"notify.{transport}.guild_id: この項目は使えません "
                               f"（{transport}ではteam_idを指定してください）")
+            if transport in ("slack", "discord"):
+                for key in ("profile", "application_id", tenant, "channel_id"):
+                    v = d.get(key)
+                    if isinstance(v, str) and v.strip() and (
+                            any(ch.isspace() for ch in v) or any(ch in v for ch in "#@:/<>")):
+                        errors.append(f"notify.{transport}.{key}: #名やURL・空白を含まないIDを指定してください")
+                users = d.get("allowed_user_ids")
+                if isinstance(users, list) and any(
+                        isinstance(u, str) and u.strip()
+                        and (any(ch.isspace() for ch in u) or any(ch in u for ch in "#@:/<>"))
+                        for u in users):
+                    errors.append(f"notify.{transport}.allowed_user_ids: @表示名ではなくユーザーIDを指定してください")
             if transport == "lineworks":
                 for key in ("application_id", "team_id"):
                     v = d.get(key)

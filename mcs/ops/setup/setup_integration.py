@@ -188,6 +188,16 @@ def _apply_standalone_credentials(args, used: set, wanted: list) -> bool:
             print("  .env: 保存結果を確認できません。現在の認証情報の状態を管理担当者に確認してください")
             return False
         print(f"  {', '.join(sorted(updates))}: {ENV_PATH} へ保存しました（本人のみ読み書きできます）")
+        fresh = set()
+        if any(key.startswith("SLACK_") for key in updates):
+            fresh.add("slack")
+        if any(key.startswith("DISCORD_") for key in updates):
+            fresh.add("discord")
+        if fresh:
+            try:
+                args._fresh_standalone_credentials = fresh
+            except (AttributeError, TypeError):
+                pass
     return True
 
 
@@ -394,18 +404,32 @@ def _apply_plugin_integration(cfg: dict, args) -> bool:
     for key, flag_val, desc, default in lists:
         if flag_val is None:
             if _hermes_config_get(exe, profile,
-                                  f"{PLUGIN_SETTINGS}.{key}"):
+                                  f"{PLUGIN_SETTINGS}.{key}") or (
+                    key == "project_ids"
+                    and (_hermes_config_get(exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto") or "").lower() == "true"):
                 print(f"  settings.{key}: 設定済み")
                 continue
             if args.yes:
-                missing.append(key)
-                continue
-            flag_val = input(
-                f"  {key} — {desc}（カンマ区切り"
-                + (f"。Enter={default}" if default else "")
-                + "）: ").strip() or default
+                # Before the first collection no project id is known: --yes scopes to every collected patient.
+                if key != "project_ids":
+                    missing.append(key)
+                    continue
+                flag_val = "auto"
+            else:
+                hint = "。Enter=収集した全患者を自動対象" if key == "project_ids" else (f"。Enter={default}" if default else "")
+                flag_val = input(
+                    f"  {key} — {desc}（カンマ区切り{hint}）: ").strip() or (
+                        "auto" if key == "project_ids" else default)
         if not flag_val:
             missing.append(key)
+            continue
+        if key == "project_ids" and str(flag_val).strip().lower() == "auto":
+            if (_hermes_config_set(exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto", "true")
+                    and _hermes_config_set(exe, profile, f"{PLUGIN_SETTINGS}.project_ids", "[]")):
+                print("  settings.project_ids_auto: 設定（収集した全患者を自動対象）")
+            else:
+                missing.append(key)
+                failed = True
             continue
         if key == "project_ids":
             lit = _project_ids_yaml(flag_val)
@@ -702,21 +726,25 @@ def _init_write_env(updates) -> int | None:
 
 def _init_standalone_connectors(cfg: dict, args, integration_ok: bool) -> bool:
     """Run the native standalone initializer for each enabled transport."""
+    fresh = getattr(args, "_fresh_standalone_credentials", ()) or ()
     for transport in ("slack", "discord", "lineworks"):
         if transport_enabled(cfg, transport):
+            auto_yes = bool(args.yes or transport in fresh)
             if transport == "lineworks":
                 # The adapter's own init owns its credential file; it has no --yes, so
                 # --yes withholds the terminal (existing credentials kept, else it stops).
                 argv = [sys.executable, "-m", "lineworks_adapter", "init", "--root", HOME]
+                non_interactive = bool(args.yes)
             else:
                 argv = [sys.executable, "-m", "mcs_standalone", "init", "--root", HOME,
-                        "--transport", transport] + (["--yes"] if args.yes else [])
+                        "--transport", transport] + (["--yes"] if auto_yes else [])
+                non_interactive = auto_yes
             # Terminal-bound getpass owns credentials; no secret ever travels in argv.
             try:
                 # No bound while a person types secrets: a kill mid-getpass leaves echo off.
-                result = subprocess.run(argv, timeout=None if not args.yes else 30,
+                result = subprocess.run(argv, timeout=None if not non_interactive else 30,
                                         cwd=REPO_ROOT,
-                                        stdin=subprocess.DEVNULL if args.yes else None)
+                                        stdin=subprocess.DEVNULL if non_interactive else None)
                 integration_ok = integration_ok and result.returncode == 0
             except (OSError, subprocess.TimeoutExpired):
                 integration_ok = False

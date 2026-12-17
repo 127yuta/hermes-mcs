@@ -834,7 +834,7 @@ else
             die "llama-server が見つかりません。brew install llama.cpp で導入して再実行してください（別サーバーをポート8080で動かす場合は --no-llm）"
         fi
         if model_profile_is_qwen4 "$MODEL_PROFILE" && ! llama_qwen4_ready "$LLAMA_BIN"; then
-            die "Qwen4 には llama.cpp 1.1.1 以降が必要です。brew upgrade llama.cpp で更新してから install.sh を再実行してください。モデルの取得は開始していません"
+            die "Qwen4 には llama.cpp 1.1.1 以降が必要です（版を確認できない独自ビルドも含む）。brew upgrade llama.cpp で更新するか、MCS_LOCAL_MODEL=qwen3.5-9b で軽量モデルを選んで install.sh を再実行してください。モデルの取得は開始していません"
         fi
         fetch_model_file() {
             _fm_name="$1"
@@ -963,6 +963,8 @@ EOF_MODEL_SPECS
                 '    <string>--top-k</string><string>20</string>' \
                 '    <string>--min-p</string><string>0.0</string>' \
                 '    <string>--presence-penalty</string><string>1.5</string>')"
+        else
+            MODEL_EXTRA_ARGS_XML='    <string>--spec-type</string><string>ngram-simple</string>'
         fi
         export MODEL_EXTRA_ARGS_XML
         sed -e "s|__LLAMA_BIN__|$(xml_sed "$LLAMA_BIN")|g" \
@@ -1224,6 +1226,7 @@ _install_progress "done" complete
 # Software preparation succeeded; a later setup failure has its own guidance.
 trap '_install_stage_cleanup' EXIT
 SETUP_STATUS=0
+_init_completed=0
 PYQ="$(shell_quote "$MCS_PY")"
 SETUPQ="$(shell_quote "$SETUP")"
 # `-m` resolves only from the checkout: install.sh may run from elsewhere.
@@ -1265,7 +1268,9 @@ elif [ -t 0 ] && [ -t 1 ]; then
     fi
     if [ "$_answer" = 1 ]; then
         "$MCS_PY" "$SETUP" init || SETUP_STATUS=$?
-        if [ "$SETUP_STATUS" -ne 0 ]; then
+        if [ "$SETUP_STATUS" -eq 0 ]; then
+            _init_completed=1
+        else
             printf '\nソフトの準備は完了していますが、初期設定は完了していません。\n'
             printf '基本設定を保存済みの場合は %s setup accounts でアカウント設定から再開できます。\n' "$(shell_quote "$MCS_SHIM")"
         fi
@@ -1283,11 +1288,13 @@ fi
 # Show follow-up steps for this install.
 printf '\n次にすること（上から順に）:\n'
 printf '    初期設定で済ませた手順は省いてください。\n'
-if [ "$_configured" -eq 0 ]; then
+if [ "$_configured" -eq 0 ] && [ "$_init_completed" -eq 0 ]; then
     printf '    基本設定がまだの場合は、先にこちらを実行してください。\n'
     printf '    後で続ける場合のコマンド:\n       %s setup\n' "$(shell_quote "$MCS_SHIM")"
     printf '    # 同じ初期設定を開く別のコマンド:\n'
     printf '       %s %s init\n' "$PYQ" "$SETUPQ"
+elif [ "$_init_completed" -eq 1 ]; then
+    printf '    基本設定は完了しています（設定を見直す場合: %s setup）。\n' "$(shell_quote "$MCS_SHIM")"
 fi
 printf '    1. 専用ChromeでMCSにログインします。\n       %s setup browser\n' "$(shell_quote "$MCS_SHIM")"
 if [ "$SKIP_SERVICES" -eq 1 ]; then
