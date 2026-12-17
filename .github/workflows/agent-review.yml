@@ -65,7 +65,7 @@ jobs:
           export work; work=$(mktemp -d)
           # The PR on the comment; the head named in an Agent control run's name ("Agent control <sha>");
           # every open PR only after its schedule run. A failed list fails the job.
-          # Calls per run: the list (1 per 100 PRs, or 1), 1 status per PR, and 3 more only when merge-gate is success.
+          # The plan reads status pages per PR, then reviews and comments only when merge-gate is success.
           request=()
           if [[ -n "$NUMBER" ]]; then
             gh api "repos/$GH_REPO/pulls/$NUMBER" | jq -c . > "$work/prs.jsonl"; request=(--owner-request)
@@ -82,8 +82,8 @@ jobs:
           plan_pr() {
             local d="$work/$1"; mkdir -p "$d"
             printf '%s' "$2" > "$d/pr.json"
-            gh api "repos/$GH_REPO/commits/$(jq -r .head.sha "$d/pr.json")/status" > "$d/status.json"
-            if [[ "$(python3 ci/agent_control.py ready-precheck --status "$d/status.json" | jq -r .gate)" != "success" ]]; then
+            gh api "repos/$GH_REPO/commits/$(jq -r .head.sha "$d/pr.json")/statuses?per_page=100" --paginate --slurp > "$d/status.json"
+            if [[ "$(python3 ci/agent_control.py ready-precheck --number "$1" --status "$d/status.json" | jq -r .gate)" != "success" ]]; then
               echo "PR #$1: merge-gate が success ではない"; return 0
             fi
             gh api "repos/$GH_REPO/pulls/$1/reviews?per_page=100" --paginate --slurp > "$d/reviews.json"
@@ -154,7 +154,7 @@ jobs:
           gh api "repos/$GH_REPO/pulls/$PR" > "$work/pr.json"
           gh api "repos/$GH_REPO/pulls/$PR/reviews?per_page=100" --paginate --slurp > "$work/reviews.json"
           gh api "repos/$GH_REPO/issues/$PR/comments?per_page=100" --paginate --slurp > "$work/comments.json"
-          gh api "repos/$GH_REPO/commits/$SHA/status" > "$work/status.json"
+          gh api "repos/$GH_REPO/commits/$SHA/statuses?per_page=100" --paginate --slurp > "$work/status.json"
           plan=$(python3 ci/agent_control.py review-request --pr "$work/pr.json" --reviews "$work/reviews.json" \
             --comments "$work/comments.json" --status "$work/status.json" --actors "${ACTORS:-}" \
             --dots-actor "${DOTS:-}" --owner "$OWNER" --automation "${AUTOMATION:-}" "${request[@]}")

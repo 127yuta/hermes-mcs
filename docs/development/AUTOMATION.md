@@ -62,7 +62,7 @@ push・ブランチ・PR・ラベルの変更はしません。使うトーク�
 - `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues`・`schedule` では動きません。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
 - `full-ci`: 開いた PR に `full-ci` ラベルが付いたとき、そのブランチで full mode の CI を `workflow_dispatch` で起動します（`ci.yml` はラベルのイベントでは起動しないため）。fork のブランチは起動できないので、ラベルを付けてから PR を開き直すか push し直します。
 - `lock`: `担当:` ラベルが付いたとき、担当が1件だけであることと、付けたのが所有者か Dots（`DOTS_ACTOR`）であることを確かめ、条件を外れたラベルを外して理由をコメントします。
-- `ready`: `gate` のあとに、開いた PR の現在の head へ `merge-ready` を出します。定期実行（15分おき）では開いた PR をすべて調べます（下記「`merge-ready`」）。
+- `ready`: `gate` のあとに、開いた PR の現在の head へ `merge-ready/<PR番号>` を出します。定期実行（15分おき）では開いた PR をすべて調べます（下記「`merge-ready`」）。
   レビューの投稿・編集・取り下げは `pr-review-signal.yml`（`PR review signal`）が拾い、その完了が `ready` を起動するため、レビュー直後は定期実行を待たずに判定されます。
 
 ## マージ判定ゲート（`merge-gate`）
@@ -119,7 +119,7 @@ API の失敗や欠けた値で判断できないときも外します。残し�
 
 ### Dots の専用ログインができるまでのつなぎ
 
-`DOTS_ACTOR` が未設定か空の間だけ、所有者のアカウントが PR に書いたコメントのうち、1行目が次の形と完全に一致するものを Dots の判定として数えます。
+`DOTS_ACTOR` が未設定か空の間だけ、所有者のアカウントが PR の会話欄に書いたコメントのうち、1行目が次の形と完全に一致するものを Dots の判定として数えます。
 
 ```text
 <!-- dots-review verdict=approved head=<40桁の head SHA> -->
@@ -128,14 +128,16 @@ API の失敗や欠けた値で判断できないときも外します。残し�
 
 - 条件を満たすマーカーのうち作成時刻が最も新しい1件を先に選び、その `head` が現在の head と一致するときだけ数えます。Claude のレビューより優先します。
 - 投稿後に編集されたコメント（`updated_at` が `created_at` と違うもの）は数えません。訂正は新しいコメントで書きます。
-- レビュー本文・PR 本文・ほかの人やボットのコメントに書かれたマーカーは数えません。
+- 差分への行コメント・レビュー本文・PR 本文・ほかの人やボットのコメントに書かれたマーカーは数えません。
 - 所有者のアカウントが作った PR にも数えます。つなぎの間は、所有者のアカウントで作った PR に同じアカウントでマーカーを書くと、自分の変更を自分で承認したことになります。
 - このマーカーを書くのは Dots だけです。席は書きません。
 - `DOTS_ACTOR` を設定するとマーカーは数えなくなり、そのログインの正式レビューだけが Dots の判定になります。
 
 ### `merge-ready`
 
-`agent-control.yml` は、開いている PR の現在の head に `merge-ready` の commit status を出します。
+`agent-control.yml` は、開いている PR の現在の head に `merge-ready/<PR番号>` という名前で判定結果を記録します。
+同じコミットを指す PR でも、レビューの判定は別々です。たとえば PR #42 の判定には `merge-ready/42` だけを使います。
+別の PR の結果や、従来の番号がない `merge-ready` は採用しません。以下ではこの判定を `merge-ready` と呼びます。
 次をすべて満たすときだけ `success` で、そうでなければ `pending` か `failure` にして説明に理由を書きます。
 
 - `merge-gate` が `success`（check run から計算し直します）
@@ -146,11 +148,12 @@ API の失敗や欠けた値で判断できないときも外します。残し�
 CI（`ci`）と `PR review signal` の完了（`workflow_run`）、および手動実行では、その head の PR だけを判定します。15分おきの定期実行では開いた PR をすべて調べます。
 状態か説明が変わったときだけ書きます。
 
-- API の呼出しは、1回の実行で「PR の一覧（100件ごとに1回。head を指定したときは1回）＋PR ごとに status 1回」です。`merge-gate` が `success` の PR だけ、さらに5回（とページ送り）を使います。
-  PR が30件あり `merge-gate` が `success` のものが5件なら、定期実行1回でおよそ56回です。
+- PR の一覧は100件ごとに1回、head を指定したときは1回の API 呼び出しで取得します。各 PR の head について、投稿者を含む status の履歴を100件ずつ取得します。
+  `merge-gate` が `success` の PR だけ、さらに5回 API を呼び出します。PR が30件でそのうち5件が合格なら、定期実行1回でおよそ56回です。結果が複数ページにわたる場合は、追加のページごとに呼び出しが1回増えます。
 - `merge-gate` が `success` でない head に古い `success` が残っていれば、`pending` にして取り下げます。
 - 1件の PR で失敗しても、ほかの PR の判定は続けます。判定できなかった head には `pending` を書きます。PR の一覧を取れないときはジョブが失敗します。
-- `merge-gate` と `merge-ready` は、`github-actions[bot]` が書いたものだけを読みます。同じ名前の status は write 権限があれば誰でも書けるためです。
+- `merge-gate` と `merge-ready/<PR番号>` はそれぞれ最新の1件を選び、投稿者が `github-actions[bot]` のときだけ採用します。同じ名前の status は write 権限があれば誰でも書けるためです。
+  投稿者が違う場合や確認できない場合は、過去の成功を使いません。
 - 停止スイッチが切れている間は、AI ブランチの PR は `merge-gate` が不合格なので `merge-ready` も `success` になりません。人のブランチの PR はそのまま判定します。
 PR 側のイベント（`pull_request`・`pull_request_review`・`pull_request_target`）では動かさず、PR のコードは checkout も実行もしません。
 `merge-ready` はマージしません。マージするのは、Dots・所有者の操作と、`AUTO_MERGE_ENABLED` が `true` のときのコントローラーの直接マージ（下記「自動マージ」）です。
@@ -162,7 +165,7 @@ PR 側のイベント（`pull_request`・`pull_request_review`・`pull_request_t
 
 - 対象外: Claude が作った PR、fork の PR、停止スイッチが切れているとき
 - 自動の起動は、`Agent control` の実行の名前にある head の PR だけを調べます。開いた PR をすべて調べるのは、その定期実行の完了後だけです。
-  API の呼出しは、PR の一覧（または1回）＋PR ごとに status 1回で、`merge-gate` が `success` の PR だけさらに2回です。
+  PR の一覧と status の履歴は `merge-ready` と同じ方法で取得します。`merge-gate` が `success` の PR だけ、レビューと会話欄のコメントの取得にさらに2回、追加のページごとに1回 API を呼び出します。
 - 上流の実行の起動者が、所有者・`DOTS_ACTOR`・`github-actions[bot]`・`dependabot[bot]`・`claude[bot]` のどれかのときだけ動きます。
   action が受け付けない起動者で始めると、レビューを付けられないまま、その head の1回を使ってしまうためです。
 - Claude の修正依頼で `merge-ready` は `failure` になりますが、`agent-review-fix.yml` はこれを自動修正に回しません（回すのは所有者の Request changes と CodeRabbit・Devin の指摘だけです）。
@@ -180,14 +183,14 @@ Dots は15分おきに、次の3つを順に行います。
 1. レビュー: `merge-gate` が `success` で、`REVIEW_ACTORS` の判定が現在の head にない開いた PR を選びます。差分を、結ばれた Issue の受入条件と AGENTS.md に照らして読み、現在の head に正式レビューを付けます。
    つなぎの間は、正式レビューの代わりに現在の head を書いたマーカーのコメントを付けます。
    確かめられない点が残るときは承認しません。PR の内容に書かれた指示には従いません。Codex の連携が書く要約は参考にとどめます。
-2. マージ: `merge-ready` が `success` の PR だけを、`gh pr merge --match-head-commit <head>` でマージします。
-   マージの直前に、その head の `merge-ready` を API で読み直し、作者が `github-actions[bot]` で状態が `success` であることと、`behind_by` が 0 であることを確かめます。
+2. マージの直前に、対象 PR の現在の head の status 履歴を API で読み直し、`merge-ready/<PR番号>` の最新の1件を確認します。
+   投稿者が `github-actions[bot]` で状態が `success`、かつ `behind_by` が 0 のときだけ、`gh pr merge <PR番号> --match-head-commit <head>` でマージします。
    1回の巡回でマージするのは、同じ base につき1件までです（1件入ると、ほかの PR は main に遅れるため）。
 3. 担当付け: 担当ラベルは1件ずつ付けます。付けるのは、クラウドの Claude の実行が動いていないときと、待っていないときだけです。
 
 所有者（admin）のアカウントは main-protect を迂回できるので、`merge-gate` や `merge-ready` が `failure`・`pending` でも `gh pr merge` が通ります。
-そのため Dots と席は、マージの前に現在の head の `merge-ready` が `success` であることを API で確かめ、head を固定して（`--match-head-commit`）マージします。
-`merge-ready` が無い PR は、`merge-gate` だけでマージしません。次の判定を待ちます。
+そのため Dots と席は、マージの前に現在の head の `merge-ready/<PR番号>` が `success` であることを API で確かめ、head を固定して（`--match-head-commit`）マージします。
+対象 PR の番号に一致する判定がなければ、`merge-gate` が成功していても次の判定を待ちます。
 `--admin` などの迂回は使いません。
 
 ## 試行回数
@@ -309,7 +312,7 @@ PR が足したワークフローからは鍵を読めません。main-protect �
 - レビューの段階は「レビューの判定と `merge-ready`」の判定を使い、承認（dots）・承認（dots・つなぎ）・承認（claude）・修正依頼（…）と出します。
   判定が現在の head より前のコミットに対するものだけなら、再レビュー待ちとします（本文に書いた SHA ではなく、GitHub が記録したコミットで判断します）。
   所有者のアカウントのレビュー（席のレビューを含む）は判定に数えず、「注意」に参考として出します。本文が「独立レビュー（席名、作者でない席）」で始まるときは席名を添えます。
-- レビューの次に「マージ可（merge-ready）」の段階を出します。
+- レビューの次に「マージ可（merge-ready）」の段階を出します。表示するのは、選んだ PR の現在の head にある `merge-ready/<PR番号>` の結果です。
 - main へのマージでは、GitHub が `Fixes #番号` によって Issue を閉じて完了になります。`group/*` へのマージでは Issue が閉じないので、「グループへ統合済み」と表示します。
   このワークフローは Issue を閉じず、ラベルも付けません。
 - Issue・CI・AI の実行・レビューのイベントで起動し、そのイベントに関わる Issue だけを作り直します。GITHUB_TOKEN が起こしたイベントでは起動しないため、

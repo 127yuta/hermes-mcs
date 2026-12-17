@@ -90,7 +90,8 @@ main へのマージ回数を減らすと、ほかの PR で main の取り込�
 
 1. **マージ可能な PR を main へ集約する**ときは、`AUTOMATION.md` の手順に従い、1件ずつマージします。
    直前のマージで main が更新されると、次の PR で main の取り込みと CI の再実行が必要になることがあります。
-   各 PR が最新の main を取り込んでいることを確かめ、現在の head で必須チェック、`merge-gate`、レビュー、`merge-ready` の状態を確認します。
+   各 PR が最新の main を取り込んでいることを確かめ、現在の head で必須チェック、`merge-gate`、レビュー、`merge-ready/<PR番号>` の状態を確認します。
+   同じ head でも、別の PR の判定や番号のない旧形式の判定ではマージしません。
    マージ条件を迂回せず、`--match-head-commit` で確認した head を指定します。
 2. **不要になった worktree とブランチを削除する**: `python3 scripts/development/consolidate_local.py` で、マージ済みで残っている worktree・ローカルブランチ・リモートブランチの候補を洗い、必要なら `--apply` で片付けます。スクリプトは既定で dry run で、削除は「内容が `origin/main` にすべて入っている」ものだけに限り、未コミットの変更・open PR のブランチ・`release/`・`group/`・セッション管理（`.t3/`）の worktree は触りません。
 3. **ローカルとリモートを同期する**: 同じスクリプトが、ローカルの `main` が `origin/main` に純粋に遅れているときだけ fast-forward し、進んでいる（未 push の commit がある）ときはその commit を報告します。未 push の作業は報告を受けて push し PR を開き、reset で消すことはしません。
