@@ -141,8 +141,11 @@
         <div id="hc-patient-view" class="hc-patient-view" role="group" aria-label="患者の表示" hidden></div>
         <form id="patient-form" role="search" aria-label="患者を探す">
           <label class="sr-only" for="patient-search">患者名・IDで検索</label>
-          <input id="patient-search" type="search" enterkeyhint="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off">
-          <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+          <div class="patient-search-box">
+            <input id="patient-search" type="search" enterkeyhint="search" placeholder="患者名・IDで検索" maxlength="200" autocomplete="off">
+            <button class="search-submit" aria-label="患者を検索" type="submit"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+          </div>
+          <label id="partial-id-option" hidden><input type="checkbox" id="partial-id">ID部分一致</label>
         </form>
         <details id="patient-filters" class="patient-filters">
           <summary><svg class="icon" aria-hidden="true"><use href="#i-filter"/></svg>並べ替え・絞り込み<span id="filter-state"></span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>

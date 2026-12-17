@@ -631,6 +631,10 @@ def _read_notices(db, params, ctx):
 
 def _read_patients(db, params, ctx):
     choices = params.get("choices") == "1"
+    partial_id = params.get("partial_id")
+    if partial_id is not None and (choices or partial_id != "1" or params.get("directory") != "1"
+                                   or not params.get("q", "").strip()):
+        raise ValueError("bad_arguments")
     unlinked = params.get("link") == "unlinked"
     if choices:
         linked = links.current(db, allowed=ctx.allowed) if unlinked else {}
@@ -647,7 +651,8 @@ def _read_patients(db, params, ctx):
         scope, actor = _ledger_scope(params)
         visible = homecare_scope.scope_patients(db, scope, actor=actor)
     summary = choices or params.get("directory") == "1"
-    rows = records.patient_rows(db, query=params.get("q", ""), choices=summary, patient_id=patient_id)
+    rows = records.patient_rows(db, query=params.get("q", ""), choices=summary, patient_id=patient_id,
+                                partial_id=partial_id == "1")
     eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
                 and (not unlinked or row["patient_id"] not in linked))
     if choices:

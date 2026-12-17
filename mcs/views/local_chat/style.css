@@ -345,7 +345,11 @@ body[data-directory] .workspace { grid-column: 1 / -1; }
 .hc-patient-view { display: flex; align-items: stretch; gap: 2px; padding: 3px; border-radius: 8px; background: #e4edef; }
 .hc-patient-view button { flex: 1; padding: 5px 2px; min-height: 34px; border-radius: 6px; font-size: var(--fs-sm); font-weight: 550; color: var(--ink-2); }
 .hc-patient-view button.selected { background: var(--bg); color: var(--accent-ink); box-shadow: 0 1px 3px #102f3c26; font-weight: 700; }
-#patient-form { display: flex; align-items: center; margin: 0; position: relative; }
+#patient-form { display: flex; align-items: center; gap: 8px; margin: 0; position: relative; }
+.patient-search-box { flex: 1; min-width: 0; position: relative; display: flex; align-items: center; }
+#partial-id-option { display: flex; align-items: center; gap: 5px; min-height: 44px; cursor: pointer; color: var(--ink-2); font-size: var(--fs-sm); font-weight: 550; }
+#partial-id { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+#partial-id-option:has(:checked) { color: var(--accent-ink); }
 #patient-search { width: 100%; min-height: 44px; padding: 8px 46px 8px 12px; font-size: var(--fs-sm); }
 .search-submit { position: absolute; right: 1px; display: grid; place-items: center; height: 42px; width: 44px; border-radius: var(--radius-sm); color: var(--accent); }
 .search-submit:hover { background: var(--bg-hover); }

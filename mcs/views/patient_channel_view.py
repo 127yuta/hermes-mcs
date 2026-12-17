@@ -1,10 +1,22 @@
 """Project MCS source rooms into one patient list entry before filtering or paging."""
 from patient_channels import ROOM_TYPES
-from patient_name_search import patient_name_key
+from patient_name_search import matches_identity, patient_name_key
 import scope_temp
 
 
-def paired_list(db, sql, params, pairs, query):
+def matching_projects(rooms, pairs, query, *, partial_id=False):
+    """Search both names and numbers of each authorized channel before loading its statistics."""
+    terms = [patient_name_key(word) for word in query.split()]
+    names = {row["project_id"]: row["patient_name"] for row in rooms}
+    selected = []
+    for project in names:
+        ids = pairs.get(project, (project,))
+        if project == ids[0] and matches_identity(terms, (names[pid] for pid in ids), ids, partial_id=partial_id):
+            selected.extend(ids)
+    return sorted(selected)
+
+
+def paired_list(db, sql, pairs):
     """Join only the pre-authorized room pairs. Keep incomplete coverage and unknown counts visible."""
     table = scope_temp.channel_table(db, pairs)
     sql = f"""WITH source AS MATERIALIZED ({sql})
@@ -29,11 +41,6 @@ def paired_list(db, sql, params, pairs, query):
         FROM source p LEFT JOIN {table} pairs ON p.project_id=pairs.medical
         LEFT JOIN source s ON s.project_id=pairs.patient
         WHERE p.project_id NOT IN (SELECT patient FROM {table})"""
-    for term in query.split():
-        folded = patient_name_key(term)
-        sql += """ AND (instr(mcs_patient_name(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?
-                    OR instr(mcs_patient_name(s.patient_name),?)>0 OR CAST(s.project_id AS TEXT)=?)"""
-        params.extend([folded] * 4)
     return sql
 
 

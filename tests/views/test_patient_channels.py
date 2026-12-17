@@ -98,6 +98,49 @@ class PatientChannelsTest(unittest.TestCase):
         homecare_mcs_import.sync(cls.hc, patient_channels.rooms(cls.view.db, None),
                                  registry=registry, generation="synthetic")
 
+    def test_partial_id_is_opt_in_and_only_finds_visible_room_numbers(self):
+        for sort in ("activity", "waiting", "name"):
+            query = {"q": "アオ ２", "sort": sort}
+            self.assertEqual(server.response(self.snapshot, None, "patients", urlencode(query))["items"], [])
+            partial = urlencode({**query, "partial_id": "1"})
+            page = server.response(self.snapshot, None, "patients", partial)
+            self.assertEqual([p["project_ids"] for p in page["items"]], [[11, 22]])
+            self.assertEqual(server.read_subject("patients", partial, page), (None, [11, 22], True))
+            self.assertEqual(server.response(self.snapshot, {11}, "patients", partial)["items"], [])
+        row, = patient_directory.people(self.view, None, self.hc, query="22")["items"]
+        restricted = {"query": "あお ２", "partial_id": True, "patient_ids": {row["patient_id"]}}
+        self.assertEqual(patient_directory.people(self.view, None, self.hc, **restricted)["items"], [row])
+        self.assertEqual(patient_directory.people(self.view, {11}, self.hc, **restricted)["items"], [])
+        for route, query in (("patients", "partial_id=1"), ("patients", "q=2&partial_id=0"),
+                             ("people", "q=2&partial_id=1&partial_id=1"),
+                             ("timeline", "project=11&q=2&partial_id=1")):
+            with self.assertRaisesRegex(ValueError, "bad_arguments"):
+                server.response(self.snapshot, None, route, query)
+
+    def test_waiting_selection_uses_the_same_terms_across_both_rooms(self):
+        with patch.object(chat, "_settings", return_value=({}, None)), \
+                patch.object(chat, "_live_waiting_reply_table", return_value=False) as live:
+            page = chat.patients(self.view, None, query="１１ ２２", sort="waiting")
+        self.assertEqual([p["project_ids"] for p in page["items"]], [[11, 22]])
+        self.assertEqual(live.call_args.args[1], [11, 22])
+
+    def test_partial_search_cursor_cannot_resume_as_a_full_id(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "ledger.db"
+        with closing(ledger.Ledger(str(path))) as store, store.db as db:
+            db.executemany("INSERT INTO patients(project_id,patient_name,project_type,fetch_state) "
+                           "VALUES(?,'合成 施設','group','complete')", [(pid,) for pid in range(700, 763)])
+        snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+        page = server.response(snapshot, None, "patients", "q=7&partial_id=1")
+        cursor = page["next_cursor"]
+        self.assertTrue(cursor)
+        query = urlencode({"cursor": cursor, "q": "7"})
+        with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
+            server.response(snapshot, None, "patients", query)
+        last = server.response(snapshot, None, "patients", query + "&partial_id=1")
+        self.assertIsNone(last["next_cursor"])
+        self.assertEqual([p["project_id"] for p in page["items"] + last["items"]], list(range(762, 699, -1)))
+
     def test_rows_and_counts_precede_paging_and_both_source_ids_resolve(self):
         page = chat.patients(self.view, None)
         self.assertEqual([row["project_id"] for row in page["items"]], [33, 11, 44])

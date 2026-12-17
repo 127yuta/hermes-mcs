@@ -10,10 +10,17 @@ def patient_name_key(text):
     return None if folded is None else folded.translate(_KATAKANA)
 
 
-def matches_patient(row, terms, *, project_id=None, project_ids=()):
-    """Match each term against a name, kana or a complete ID exposed by this view."""
+def matches_identity(terms, names, ids, *, partial_id=False):
+    """Match all terms against the names and IDs visible in one directory entry."""
+    keys = [patient_name_key(name) or "" for name in names]
+    numbers = {str(value) for value in ids if value is not None}
+    return all(any(term in key for key in keys) or term in numbers
+               or (partial_id and any(term in number for number in numbers)) for term in terms)
+
+
+def matches_patient(row, terms, *, project_id=None, project_ids=(), partial_id=False):
+    """Search a care-board entry. Pickers and direct lookups keep exact ID matching."""
     if not terms:
         return True
-    key = patient_name_key(row["name"] + " " + (row["kana"] or ""))
-    ids = {str(value) for value in (row["patient_id"], project_id, *project_ids) if value is not None}
-    return all(term in key or term in ids for term in terms)
+    name = row["name"] + " " + (row["kana"] or "")
+    return matches_identity(terms, (name,), (row["patient_id"], project_id, *project_ids), partial_id=partial_id)

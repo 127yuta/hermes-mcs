@@ -84,6 +84,19 @@ class PatientInitialReadsTest(unittest.TestCase):
             self.assertEqual(short, [{name: row[name] for name in keys} for row in full])
         self.assertEqual(len(self.read("patients", {"choices": "1"})["items"]), 30)
 
+    def test_id_fragments_only_apply_to_directory_rows(self):
+        for _ in range(10):
+            homecare_records.create(self.db, "patient", {"name": "合成 同名", "phone": "000"},
+                                    actor=self.actor, registry=self.registry)
+        exact = {"directory": "1", "q": "同名 １"}
+        self.assertEqual([p["patient_id"] for p in self.read("patients", exact)["items"]], [1])
+        partial = self.read("patients", {**exact, "partial_id": "1"})["items"]
+        self.assertEqual([p["patient_id"] for p in partial], [1, 10, 11, 12])
+        self.assertNotIn("phone", partial[0])
+        for options in ({}, {"choices": "1"}, {"choices": "1", "directory": "1", "id": "1"}):
+            with self.assertRaisesRegex(ValueError, "bad_arguments"):
+                self.read("patients", {"q": "1", "partial_id": "1", **options})
+
     def test_optional_failure_does_not_hide_the_patient_or_turn_into_an_empty_page(self):
         params = {"patient": "1", "register": "1"}
 

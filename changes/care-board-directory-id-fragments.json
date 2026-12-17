@@ -1,0 +1,28 @@
+{
+  "category": "added",
+  "title": "患者一覧でIDの一部を検索",
+  "summary": "統合一覧・MCS・患者情報で数字を入力し、「ID部分一致」を選ぶと、番号の途中や末尾の数字で患者を探せます。通常はIDの全桁が一致する候補を探します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "氏名の一部と数字を空白で区切って絞り込めます。MCSの医療者側と患者側をまとめた場合は、閲覧できる両方のIDが対象です。",
+    "IDの部分一致では、候補が1人でも患者を自動で開きません。患者との紐付けや、リンクから開く患者の照合は変更していません。",
+    "MCSの一覧と確認項目の集計に同じ検索条件を使い、該当する患者に絞ってから件数を計算します。"
+  ],
+  "refs": [
+    "mcs/core/patient_name_search.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/style.css",
+    "mcs/views/local_chat_view.py",
+    "mcs/views/patient_channel_view.py",
+    "mcs/views/patient_directory.py",
+    "tests/homecare/test_patient_initial_reads.py",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/views/test_patient_channels.py"
+  ]
+}

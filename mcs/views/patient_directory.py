@@ -4,7 +4,7 @@ from patient_name_search import matches_patient, patient_name_key
 import patient_channels
 
 
-def people(view, allowed, hc, *, query="", patient_ids=None):
+def people(view, allowed, hc, *, query="", patient_ids=None, partial_id=False):
     """Unified patient rows without joining the two databases.
 
     ``hc`` is a read-only home-care ledger connection. Rows carry no contact or clinical details;
@@ -64,7 +64,7 @@ def people(view, allowed, hc, *, query="", patient_ids=None):
     terms = [patient_name_key(term) for term in query.split()]
     if terms:
         rows = [row for row in rows if matches_patient(row, terms, project_id=row["project_id"],
-                                                   project_ids=row.get("project_ids", ()))]
+                                                      project_ids=row.get("project_ids", ()), partial_id=partial_id)]
     rows.sort(key=lambda row: (row["name"], row["patient_id"] or 0, row["project_id"] or 0))
     return {"snapshot": view.meta, "items": rows,
             "counts": {"total": len(rows), "both": sum(row["ledger"] and row["mcs"] for row in rows),

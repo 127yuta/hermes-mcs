@@ -186,6 +186,9 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
     text = hc.one_param(params, "q", "")
     if len(text) > local_chat_view.QUERY_LIMIT:
         raise ValueError("bad_query")
+    partial_id = hc.one_param(params, "partial_id")
+    if partial_id is not None and (route not in ("patients", "people") or partial_id != "1" or not text.strip()):
+        raise ValueError("bad_arguments")
     project = hc.one_param(params, "project")
     message = hc.one_param(params, "message")
     messages = hc.one_param(params, "messages")
@@ -268,14 +271,16 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             with hc.directory_snapshot(homecare_path) as db:
                 if route == "patients":
                     return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
-                                                    filters=filters, station=station, focus=focus, homecare_db=db)
+                                                    filters=filters, station=station, focus=focus, homecare_db=db,
+                                                    partial_id=partial_id == "1")
                 if route == "board":
                     import patient_board
                     return patient_board.board(view, allowed, homecare_db=db, patient_ids=patient_ids)
                 if db is None:
                     raise ValueError("bad_request")
                 import patient_directory
-                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids)
+                return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
+                                                partial_id=partial_id == "1")
         if route == "followups":
             import followup_items
             if badge == "counts":

@@ -305,11 +305,22 @@ function replyBadge(replies) {
   for (const badge of badges) badge.title = title;
   return badges;
 }
+function hasIdTerm(value) {
+  return /(?:^|\s)\d+(?:$|\s)/.test(value.normalize("NFKC"));
+}
+function partialPatientId(value) {
+  return Boolean($("partial-id").checked && hasIdTerm(value));
+}
+function syncPatientIdOption() {
+  const available = hasIdTerm($("patient-search").value);
+  $("partial-id-option").hidden = !available;
+  if (!available) $("partial-id").checked = false;
+}
 function clearPatientSearch(reload) {
   const reset = el("button", "検索を解除", "text-button", {type: "button"});
   reset.onclick = () => {
     const search = $("patient-search");
-    search.value = ""; search.focus();
+    search.value = ""; syncPatientIdOption(); search.focus();
     return reload();
   };
   return reset;
@@ -366,7 +377,9 @@ function patientList(added = null, follow = false) {
     list.append(readProblem("患者一覧を取得できませんでした。", error, retry));
   } else if (!list.children.length) {
     const empty = el("div", null, "empty");
-    empty.append(el("p", q ? "該当する患者はいません。氏名の一部かMCS IDの全桁で検索してください。" : "該当する患者はいません。"));
+    const hint = hasIdTerm(q) && !state.patientPage.partial_id
+      ? "IDの一部で探すには「ID部分一致」を選んでください。" : "氏名やMCS IDを確認してください。";
+    empty.append(el("p", "該当する患者はいません。" + (q ? hint : "")));
     if (q) empty.append(clearPatientSearch(loadPatients));
     list.append(empty);
   }
@@ -450,13 +463,16 @@ function patientRoomUnavailable() {
 // and only surface it to the operation that actually displays the page.
 const pendingPage = read => read.then(page => ({page}), error => ({error}));
 let patientListRead = null, listedQuery = null;
+function samePatientQuery(value) {
+  return value === $("patient-search").value.trim() && !!state.patientPage.partial_id === partialPatientId(value);
+}
 function stopPatientListRead() {
   patientListRead?.controller?.abort();
   patientListRead = null;
   listedQuery = null;
 }
 function submitPatientSearch() {
-  if (patientListRead?.live && state.patientPage.q === $("patient-search").value.trim()) {
+  if (patientListRead?.live && samePatientQuery(state.patientPage.q)) {
     // Confirm this exact lookup without issuing the same GET or implicitly opening a live match.
     patientListRead.submitted = true;
     return;
@@ -469,6 +485,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
   if (!more) {
     livePatientSearch.cancel();
     state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
+    if (partialPatientId(state.patientPage.q)) state.patientPage.partial_id = 1;
     next.hidden = true;
   } else if (!state.patientPage.cursor || next.disabled) return;
   stopPatientListRead();
@@ -502,7 +519,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
   let rows, focused;
   try {
     const page = await api("patients", scopeParams(params), {signal: controller?.signal});
-    if (!current() || (live && params.q !== $("patient-search").value.trim())) return;
+    if (!current() || (live && !samePatientQuery(params.q))) return;
     if (!Array.isArray(page?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
     rows = page.items.filter(visibleChannel);
     if (params.focus != null && Object.hasOwn(page, "focused")) {
@@ -516,7 +533,7 @@ async function loadPatients(more = false, {project = null, selection = "single",
     listedQuery = params.q;
     state.patientPage.cursor = page.next_cursor;
   } catch (error) {
-    if (!current() || (live && params.q !== $("patient-search").value.trim())) return;
+    if (!current() || (live && !samePatientQuery(params.q))) return;
     if (more) {
       next.disabled = false;
       next.textContent = "取得失敗　もう一度読み込む";
@@ -564,9 +581,9 @@ async function loadPatients(more = false, {project = null, selection = "single",
     // Only the unfiltered, standalone reader starts on the first patient.
     // A page containing one result may still have more matches.
     const filtered = params.q || params.filter || params.station;
-    const single = params.q && rows?.length === 1 && !state.patientPage.cursor;
+    const single = params.q && !params.partial_id && rows?.length === 1 && !state.patientPage.cursor;
     const first = selection === "first" && !filtered && rows?.length;
-    const stillSearching = params.q === $("patient-search").value.trim() &&
+    const stillSearching = samePatientQuery(params.q) &&
       (!fromSheet || document.body.classList.contains("list-open"));
     if (stillSearching && (single || first)) return selectPatient(rows[0], {fresh: true});
     if (!$("panel-view").querySelector(".board-panel")) {

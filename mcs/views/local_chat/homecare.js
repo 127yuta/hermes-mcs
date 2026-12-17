@@ -474,7 +474,7 @@ function continuePatientRows(next) {
   else setTimeout(next, 16);
 }
 function patientDirectoryIndex(rows, unified) {
-  // Only the names and complete ids already visible in this directory, never a hidden link.
+  // Only names and IDs already visible in this directory, never a hidden link.
   return rows.map(person => {
     const kind = directoryState(person);
     const ids = person.patient_id == null ? [] : [String(person.patient_id)];
@@ -493,7 +493,8 @@ function directoryDestination(screen, options) {
   const directory = $("patients").querySelector(".directory-feedback")?.directory;
   if (options.openRoom) {
     if (hc.mode === "patients" && hc.patientView === "unified" && directory?.current() && document.body.dataset.directory) {
-      directoryReturn = {query: search.value, filter: directory.filter(), patient: options.linked?.patient ?? null,
+      directoryReturn = {query: search.value, partialId: partialPatientId(search.value),
+        filter: directory.filter(), patient: options.linked?.patient ?? null,
         project: options.project, user: hc.user, actor: hc.actor, scope: hc.scopeResolved, generation: state.generation};
     }
     search.value = ""; state.panel = "";
@@ -509,6 +510,7 @@ function directoryDestination(screen, options) {
       saved.scope !== hc.scopeResolved || saved.generation !== state.generation ||
       (state.project != null && state.project !== saved.project)) return null;
   search.value = saved.query;
+  $("partial-id").checked = saved.partialId;
   return saved;
 }
 function returnToDirectoryRow(target) {
@@ -525,7 +527,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
   const source = state.generation, actor = hc.actor;
   const index = query ? null : patientDirectoryIndex(loaded, unified);
-  let rows = loaded, text = query, confirmed = Boolean(query);
+  let rows = loaded, text = query, confirmed = Boolean(query), partialId = partialPatientId(query);
   function groupRows() {
     groups.clear();
     groups.set("all", rows);
@@ -556,7 +558,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
   const directory = {request: hc.request, preview, confirm, current, unified, filter: () => pick.value || "all",
-    matches: value => value === text};
+    matches: value => value === text && partialId === partialPatientId(value)};
   empty.directory = directory;
   const reset = clearPatientSearch(() => query ? loadHcPatients() : preview(""));
   const mounted = [];
@@ -573,7 +575,7 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   function confirm(value, result) {
     // A constrained scope can lose members outside the submitted result.
     if (!index || !current() || hc.scope !== "all" || source !== state.generation || pendingSnapshotGeneration || actor !== hc.actor ||
-        value !== text || result.length !== rows.length || JSON.stringify(result) !== JSON.stringify(rows)) return false;
+        !directory.matches(value) || result.length !== rows.length || JSON.stringify(result) !== JSON.stringify(rows)) return false;
     confirmed = true;
     updateCount(directory.filter());
     return true;
@@ -613,7 +615,9 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
     updateCount(which);
     empty.hidden = visible > 0;
     const ids = unified ? "患者ID・MCS ID" : "患者ID";
-    empty.replaceChildren(el("p", text ? `条件に合う患者が見つかりません。氏名・フリガナの一部か、${ids}の全桁で検索してください。`
+    const hint = hasIdTerm(text) ? (partialId ? `${ids}を確認してください。` : "IDの一部で探すには「ID部分一致」を選んでください。")
+      : `氏名・フリガナの一部か、${ids}の全桁で検索してください。`;
+    empty.replaceChildren(el("p", text ? "条件に合う患者が見つかりません。" + hint
       : "この範囲に該当する患者はいません。"), ...(text ? [reset] : []));
     $("patients").scrollTop = 0;
     if (turn > 1 && document.body.dataset.directory && document.body.classList.contains("pin-directory") && scroller().scrollTop > 2) {
@@ -622,14 +626,16 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
   };
   // The callback belongs to these rows. Replacing the list also discards the index.
   function preview(value) {
-    if (value === text || !current()) return;
+    if (directory.matches(value) || !current()) return;
     // A submitted search may only contain a subset. On the next edit get the scoped directory once.
     if (!index) return loadHcPatients({searchMode: "input"});
     confirmed = false;
     text = value;
+    partialId = partialPatientId(value);
     const terms = text.split(/\s+/).filter(Boolean).map(directoryKey);
     rows = terms.length ? index.filter(({name, ids}) =>
-      terms.every(term => name.includes(term) || ids.includes(term))).map(item => item.person) : loaded;
+      terms.every(term => name.includes(term) || (partialId ? ids.some(id => id.includes(term)) : ids.includes(term)))
+    ).map(item => item.person) : loaded;
     groupRows();
     for (const {key, badge, option, label} of controls) {
       const n = groups.get(key)?.length || 0;
@@ -660,8 +666,10 @@ function renderHcPatients(loaded, unified, query, {typed = query, selected = "al
 }
 // Each caller chooses its own search terms. A form on an open patient
 // must never inherit a filter entered in the sidebar.
-async function readPatientRows({unified = false, q = "", onImport = null} = {}) {
-  const data = await api(unified ? "people" : "hc/patients", scopeParams(unified ? {q} : {q, directory: "1"}));
+async function readPatientRows({unified = false, q = "", partialId = false, onImport = null} = {}) {
+  const params = unified ? {q} : {q, directory: "1"};
+  if (partialId) params.partial_id = 1;
+  const data = await api(unified ? "people" : "hc/patients", scopeParams(params));
   if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
   if (!unified) return scopedRows(data.items, "patient");
   onImport?.(data.patient_import);
@@ -671,6 +679,8 @@ async function readPatientRows({unified = false, q = "", onImport = null} = {}) 
 async function loadHcPatients({searchMode, position = null} = {}) {
   const unified = hc.mode === "patients" && hc.patientView === "unified";
   const search = $("patient-search"), q = searchMode === "input" ? "" : search.value.trim();
+  const partialId = partialPatientId(q);
+  const queryChanged = () => search.value.trim() !== q || partialPatientId(q) !== partialId;
   const active = searchMode && $("patients").querySelector(".directory-feedback")?.directory;
   const directory = active?.unified === unified && active.current() ? active : null;
   // Keep matching rows on screen during an explicit submit. Other reads discard them immediately.
@@ -700,10 +710,10 @@ async function loadHcPatients({searchMode, position = null} = {}) {
       return false;
     }
     let imported;
-    const rows = await readPatientRows({unified, q, onImport: status => {imported = status;}});
+    const rows = await readPatientRows({unified, q, partialId, onImport: status => {imported = status;}});
     if (request !== hc.request) return;
     const typed = search.value.trim();
-    if (q && typed !== q) return confirming ? false : loadHcPatients({searchMode: "input"});
+    if (q && queryChanged()) return confirming ? false : loadHcPatients({searchMode: "input"});
     if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
       if (unified) hc.people = rows;
       else hc.patients = rows;
@@ -718,7 +728,7 @@ async function loadHcPatients({searchMode, position = null} = {}) {
     return true;
   } catch (error) {
     if (request !== hc.request) return;
-    if (confirming && directory.current() && !directory.matches(q)) return false;
+    if (confirming && directory.current() && (queryChanged() || !directory.matches(q))) return false;
     if (unified) hc.people = [];
     else hc.patients = [];
     $("directory-filter").replaceChildren();
@@ -2446,6 +2456,7 @@ function setScreen(key, options = {}) {
   const search = $("patient-search");
   clearSearchError(search);
   search.maxLength = kind === "hc" ? LEDGER_SEARCH_LIMIT : 200;
+  syncPatientIdOption();
   search.placeholder = kind === "mcs" ? "患者名・MCS ID" :
     kind === "unified" ? "氏名・かな・患者ID・MCS ID" : "氏名・かな・患者ID";
   search.setAttribute("aria-label", search.placeholder + "で検索");

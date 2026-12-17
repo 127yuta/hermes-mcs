@@ -251,15 +251,27 @@ const livePostSearch = bindDebouncedSearch($("message-search"),
 function previewPatientSearch(event) {
   const input = $("patient-search");
   clearSearchError(input);
-  if (!event?.isComposing) return $("patients").querySelector(".directory-feedback")?.directory?.preview(input.value.trim());
+  if (event?.isComposing) return;
+  syncPatientIdOption();
+  return $("patients").querySelector(".directory-feedback")?.directory?.preview(input.value.trim());
 }
 $("patient-search").oninput = previewPatientSearch;
 $("patient-search").addEventListener("compositionend", previewPatientSearch);
 // MCS is paged. Filtering only the rows on screen would hide matches beyond the first page.
+function remotePatientPreview() {
+  if (closingSession) return false;
+  const kind = document.body.dataset.listKind;
+  if (kind === "mcs") return true;
+  // A failed or overlong query has no directory index. Resume on the next valid edit.
+  return (kind === "unified" || (kind === "hc" && [...$("patient-search").value.trim()].length <= LEDGER_SEARCH_LIMIT))
+    && !$("patients").getAttribute("aria-busy") && !$("patients").querySelector(".directory-feedback");
+}
+const previewMcsPatients = () => loadPatients(false, {selection: "none", live: true});
 const livePatientSearch = bindDebouncedSearch($("patient-search"),
-  () => listedQuery,
-  () => loadPatients(false, {selection: "none", live: true}),
-  {delay: 120, enabled: () => document.body.dataset.listKind === "mcs" && !closingSession});
+  () => listedQuery != null && samePatientQuery(listedQuery) ? listedQuery : null,
+  () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : loadHcPatients({searchMode: "input"}),
+  {delay: 120, enabled: remotePatientPreview});
+$("partial-id").onchange = () => document.body.dataset.listKind === "mcs" ? previewMcsPatients() : previewPatientSearch();
 $("patient-form").onsubmit = event => {
   event.preventDefault();
   if (livePatientSearch.composing()) return;

@@ -16,7 +16,6 @@ from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGEN
 from notify_render_ocr import original_post_text
 import patient_channels
 import patient_channel_view
-from patient_name_search import patient_name_key
 from self_identity import is_self_message
 from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
@@ -74,7 +73,7 @@ def _preload_reply_rows(view, project_ids, cfg):
 
 
 def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", focus=None,
-             homecare_db=None):
+             homecare_db=None, partial_id=False):
     """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
@@ -83,7 +82,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     filters = set(filters or ())
     if focus is not None:
         require_project(focus, allowed)
-        if query or cursor or filters or station:
+        if query or cursor or filters or station or partial_id:
             raise ValueError("bad_arguments")
     if not filters <= {"waiting", "mine", "unlinked", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
@@ -94,6 +93,12 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         _, _, pairs = homecare_links.snapshot_pairs(homecare_db, rooms, allowed=allowed)
     else:
         pairs = patient_channels.pairs(rooms, separate=getattr(view, "separate_projects", ()))
+    # Decide pairs on the entire authorized scope, then narrow both the waiting counts and list
+    # to matching channels. Two terms can match different sides of the same channel.
+    matched = None
+    if query.strip():
+        matched = patient_channel_view.matching_projects(rooms, pairs, query, partial_id=partial_id)
+        pairs = {pid: pairs[pid] for pid in matched if pid in pairs}
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))
@@ -116,9 +121,9 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     reply_sources = []
     now = time.time()
     needs_waiting = sort == "waiting" or "waiting" in filters
-    scope_ids = _waiting_candidate_ids(view, allowed, query) if needs_waiting else []
-    if pairs and scope_ids:
-        scope_ids = sorted({source for project in scope_ids for source in pairs.get(project, (project,))})
+    scope_ids = matched
+    if needs_waiting and scope_ids is None:
+        scope_ids = [row["project_id"] for row in rooms]
     if needs_waiting and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
         stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
         reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
@@ -176,9 +181,15 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         FROM patients p{message_join}{stats_joins}
         WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
-    sql += _patient_filter(view.db, scope, "" if pairs else query, params)
+    register_search_fold(view.db)
+    if scope is not None:
+        import scope_temp
+        sql += " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
+    if matched is not None:
+        sql += " AND p.project_id IN (SELECT value FROM json_each(?))"
+        params.append(json.dumps(matched))
     if pairs:
-        sql = patient_channel_view.paired_list(view.db, sql, params, pairs, query)
+        sql = patient_channel_view.paired_list(view.db, sql, pairs)
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
@@ -198,7 +209,10 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         key_fields, ascending = ("_waiting_known", "_waiting", "_activity", "_key"), False
     else:
         columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
-    page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query, sorted(filters), station],
+    binding = ["local-chat-patients", sort, scope, query, sorted(filters), station]
+    if partial_id:
+        binding.append("partial_id")
+    page = view._page(sql, params, columns, binding,
                       60, cursor, key_fields=key_fields, ascending=ascending)
     # A direct jump can target a room beyond page one. Reuse this scope and projection without
     # inserting a row into the sorted result or changing its cursor.
@@ -253,28 +267,6 @@ def _valid_waiting_reply_projects(view, ids, digest, now):
                 f"SELECT project_id FROM patient_reply_counts WHERE project_id IN ({marks}) AND valid_until>?",
                 (*chunk, now)))
     return valid
-
-
-def _patient_filter(db, scope, query, params):
-    """Apply the same scope and exact folded ID to the list and its waiting counts."""
-    register_search_fold(db)
-    sql = ""
-    if scope is not None:
-        import scope_temp
-        sql = " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(db, scope) + ")"
-    for term in query.split():
-        sql += " AND (instr(mcs_patient_name(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
-        folded = patient_name_key(term)
-        params.extend((folded, folded))
-    return sql
-
-
-def _waiting_candidate_ids(view, allowed, query):
-    """Patient ids the waiting list's scope and search terms keep, without loading their rows."""
-    params = []
-    sql = "SELECT p.project_id FROM patients p WHERE 1=1"
-    sql += _patient_filter(view.db, None if allowed is None else sorted(allowed), query, params)
-    return [row[0] for row in view.db.execute(sql, params)]
 
 
 def _live_waiting_reply_table(view, ids, settings, now):

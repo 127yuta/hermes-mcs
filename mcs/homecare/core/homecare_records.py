@@ -395,7 +395,7 @@ def staff_list(db):
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
 
 
-def patient_rows(db, *, query="", choices=False, patient_id=None):
+def patient_rows(db, *, query="", choices=False, patient_id=None, partial_id=False):
     """Iterate in directory order. A picker never needs contact or clinical details."""
     if not isinstance(query, str) or len(query) > 100:
         raise ValueError("bad_query")
@@ -407,7 +407,7 @@ def patient_rows(db, *, query="", choices=False, patient_id=None):
                       (patient_id,) if patient_id is not None else ())
     terms = [patient_name_key(term) for term in query.split()]
     for row in rows:
-        if matches_patient(row, terms):
+        if matches_patient(row, terms, partial_id=partial_id):
             yield strip_legacy_keyperson(dict(row))
 
 
