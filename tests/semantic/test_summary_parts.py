@@ -401,3 +401,30 @@ def test_restored_cloud_parts_preserve_inference_requests_in_summary_receipt(tmp
         assert _summary_row_receipt(producer2)["requests"] == ["res-cloud-part-1"]
     finally:
         db.close()
+
+
+def test_recovered_length_split_does_not_leak_llm_failure_into_later_part_error(tmp_path, monkeypatch):
+    _no_failure(monkeypatch)
+    db, bundle = _bundle(tmp_path)
+    try:
+        seen = []
+
+        def llm(prompt, max_tokens=None):
+            numbers = _numbers(prompt)
+            seen.append(len(numbers))
+            if len(seen) == 1:
+                semantic_transport._failed("length_stop", {"backend": "local", "length_level": 2})
+                return None
+            if len(seen) == 2:
+                return _answer(numbers)
+            return "not json"
+
+        error = {}
+        assert semantic_llm.summarize(
+            llm, bundle, 1, _facts(14), {}, return_reason=True, error_out=error) == (None, "model")
+        assert seen == [14, 7, 7]
+        assert error["code"] == "json_object_invalid"
+        assert "llm_failure" not in error and "llm_failure_detail" not in error
+        assert not semantic_job_summary._output_overlong_failure(error)
+    finally:
+        db.close()
