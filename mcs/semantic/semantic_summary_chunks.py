@@ -237,14 +237,25 @@ def part_key(model: str, prompt: str, cap: int, schema: dict | None) -> str:
 class PartStore:
     """Stored answers of one target's summary parts under its fingerprint and policy.
 
-    A stored part is reused only while its row matches the input fingerprint,
-    the policy, the target revision and this generation, and its producer is
-    still accepted (a local result only for the local model that wrote it)."""
+    A stored part is reused only while it belongs to the current unfinished
+    summary attempt (written after the latest summary, candidate or repair row
+    for this message), matches the input fingerprint, the policy, the
+    publication mode, the target revision and this generation, and its producer
+    is still accepted (a local result only for the local model that wrote it)."""
 
     def __init__(self, ledger, project_id: int, message_id: int, fp: str, policy: str,
-                 revision, guard=None):
+                 revision, guard=None, *, publication_mode: str | None = None):
         self.ledger, self.project_id, self.message_id = ledger, project_id, message_id
         self.fp, self.policy, self.revision, self.guard = fp, policy, revision, guard
+        self.publication_mode = publication_mode
+
+    def _attempt_floor(self) -> int:
+        from semantic_policy import KIND_CANDIDATE, KIND_REPAIR, KIND_SUMMARY
+        row = self.ledger.db.execute(
+            "SELECT COALESCE(MAX(artifact_id), 0) FROM artifacts "
+            "WHERE kind IN (?,?,?) AND project_id=? AND message_id=?",
+            (KIND_SUMMARY, KIND_CANDIDATE, KIND_REPAIR, self.project_id, self.message_id)).fetchone()
+        return int(row[0] or 0) if row is not None else 0
 
     def load(self, key: str):
         """The stored answer of the part ``key`` names, or None."""
@@ -252,14 +263,18 @@ class PartStore:
         from inference_version import is_current
         from mcs_util import loads_dict
         import artifact_content
+        floor = self._attempt_floor()
         rows = self.ledger.db.execute(
             "SELECT content,meta,model FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-            "ORDER BY artifact_id DESC", (KIND_SUMMARY_CHUNK, self.project_id, self.message_id))
+            "AND artifact_id>? ORDER BY artifact_id DESC",
+            (KIND_SUMMARY_CHUNK, self.project_id, self.message_id, floor))
         for row in rows:
             meta = loads_dict(row["meta"])
             if (meta is None or meta.get("part_key") != key or not is_current(meta)
                     or meta.get("fingerprint") != self.fp or meta.get("policy_fingerprint") != self.policy
-                    or meta.get("target_revision") != self.revision or not row_current(meta)):
+                    or meta.get("target_revision") != self.revision or not row_current(meta)
+                    or (self.publication_mode is not None
+                        and meta.get("publication_mode") != self.publication_mode)):
                 continue
             if not semantic_store.producer_current(KIND_SUMMARY_CHUNK, row["model"], meta):
                 return None
@@ -278,15 +293,18 @@ class PartStore:
         from inference_version import CURRENT_VERSION, VERSION_KEY
         if self.guard is not None:
             self.guard("summary_chunk")
+        meta = {VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(),
+                "fingerprint": self.fp, "policy_fingerprint": self.policy,
+                "target_revision": self.revision, "part_key": key,
+                "provider_provenance": {"version": 1, "stage": "summary_chunk",
+                                        "providers": [provider] if provider else [],
+                                        "complete": bool(provider)},
+                **generation_meta()}
+        if self.publication_mode is not None:
+            meta["publication_mode"] = self.publication_mode
         self.ledger.artifact_add(
             KIND_SUMMARY_CHUNK,
             json.dumps({"claims": claims, "limitations": limitations}, ensure_ascii=False),
             project_id=self.project_id, message_id=self.message_id,
             model=semantic_transport.llm_model(),
-            meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(),
-                  "fingerprint": self.fp, "policy_fingerprint": self.policy,
-                  "target_revision": self.revision, "part_key": key,
-                  "provider_provenance": {"version": 1, "stage": "summary_chunk",
-                                          "providers": [provider] if provider else [],
-                                          "complete": bool(provider)},
-                  **generation_meta()})
+            meta=meta)

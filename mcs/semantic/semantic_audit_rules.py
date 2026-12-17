@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 
 import semantic_jev as jev
-from semantic_quantities import claim_quantity_findings, extract_quantities
+from semantic_quantities import _compatible, claim_quantity_findings, extract_quantities
 
 
 def jev_skip_reason(error) -> str | None:
@@ -57,7 +59,7 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
                              "fact": f["fact_id"]})
         # numbers/units in a fact must trace to ITS quote — appearing
         # somewhere else in the post is not tracing (AT-025/026)
-        if f.get("quantity") and f["quantity"] not in ev["quote"]:
+        if f.get("quantity") and not _quantity_traced(f["quantity"], ev["quote"]):
             findings.append({"code": "quantity_untraced",
                              "fact": f["fact_id"]})
     covered = set()
@@ -74,6 +76,59 @@ def audit_code(bundle: dict, facts: list, summary: dict) -> list:
                              "fact": f["fact_id"],
                              "statement": f["statement"]})
     return findings
+
+
+def _compact(text: str) -> str:
+    """NFKC, case-folded and whitespace-free spelling for a literal trace."""
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _quantity_traced(quantity, quote) -> bool:
+    """Trace a fact's quantity to its own quote, ignoring only notation.
+
+    A spelling difference (width, case, spaces) or the same number and unit
+    written differently, as ``extract_quantities`` compares them, still
+    traces. Several quantities joined by a list separator trace when each part
+    does. A placeholder for an absent quantity is no quantity to trace.
+    """
+    if not isinstance(quantity, str):
+        return False
+    whole = _compact(quantity)
+    # The extraction prompt asks for null when no quantity is written; these
+    # are the words a model writes instead: semantic_facts.UNKNOWN and the
+    # unrecorded-dose words of clinical_medication_text._DOSE_UNRECORDED.
+    if whole in ("unknown", "null", "不明", "未記載", "未確認"):
+        return True
+    if not isinstance(quote, str):
+        return False
+    target = _compact(quote)
+    sources = extract_quantities(quote)
+
+    def traced(part: str) -> bool:
+        compact = _compact(part)
+        if not compact:
+            return False
+        if compact in target:
+            return True
+        wanted = extract_quantities(part)
+        if not wanted or not all(any(_compatible(item, source) for source in sources)
+                                 for item in wanted):
+            return False
+        # Words around the numbers (a drug name, a timing) must still be in the quote.
+        rest = compact
+        for item in wanted:
+            rest = rest.replace(_compact(item.get("raw", "")), " ", 1)
+        return all(word in target for word in rest.split())
+
+    if traced(quantity):
+        return True
+    # A comma between digits is a thousands separator (1,500mL), not a list.
+    parts = [part for part in re.split(r"(?<![0-9]),|,(?![0-9])|[、・;/\s]+",
+                                       unicodedata.normalize("NFKC", quantity).strip()) if part]
+    # Each part must be a quantity of its own: a bare number or a lone unit
+    # (the 日 of 5mg/日, the mL of mg/mL) found anywhere in the quote proves nothing.
+    return len(parts) > 1 and all(
+        re.search(r"[0-9]", part) and not part.isdigit() and traced(part) for part in parts)
 
 
 def _fact_audit_target(fact: dict) -> str:
@@ -135,13 +190,14 @@ def audit_status_for(code_findings: list, jev_findings: list,
                                  "evidence_span_mismatch",
                                  "source_fact_coverage_missing",
                                  "source_fact_coverage_ambiguous",
-                                 "source_fact_coverage_low_confidence")
+                                 "source_fact_coverage_low_confidence",
+                                 # A repair rewrites only the summary, never the fact's quantity.
+                                 "quantity_untraced")
                 or f["code"].startswith("medication_detail_")]
     if blocking:
         return "NEEDS_REVIEW"
     repairable = [f for f in code_findings + jev_findings
                   if f["code"] in ("fact_dropped", "claim_not_supported",
-                                   "quantity_untraced",
                                    "claim_without_evidence")
                   or f["code"].startswith("claim_quantity_")]
     if repairable and not repaired:

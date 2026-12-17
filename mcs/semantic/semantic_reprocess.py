@@ -162,6 +162,24 @@ def _reprocess_unbound_done(ledger, row, state, pl):
     return type(registry) is str and registry != semantic_jev.REGISTRY_VERSION
 
 
+def _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
+    """Completed marker-less job whose current summary predates the summary meaning generation."""
+    if (state not in ('legacy_passed', 'legacy_skipped')
+            or old is None or old['state'] != 'done'
+            or runtime.execution_marker_state(pl, None) != 'legacy'
+            or scfg.get('summary_mode') == 'off'):
+        return False
+    import semantic_summary_chunks
+    root = row['parent_id'] or row['message_id']
+    bundle = semantic_store.thread_bundle(ledger.db, row['project_id'], root, [row['message_id']])
+    if bundle is None:
+        return False
+    summary = semantic_store.current_artifact(
+        ledger.db, semantic_store.KIND_SUMMARY, row['message_id'],
+        bundle['source_fingerprint'], semantic_store.policy_fingerprint(scfg))
+    return summary is not None and not semantic_summary_chunks.row_current(summary['meta'])
+
+
 def _job_identity_same(token, current):
     """Full fetch_jobs identity captured before adoption, mirroring
     runtime.job_matches field coverage plus the raw payload."""
@@ -191,6 +209,7 @@ def _reprocess_arrival_event(db, project_id, message_ids, state, pl):
 
 _REPROCESS_REASON_ORDER = ('initial_adoption', 'stale_public_version',
                            'stale_execution_generation', 'legacy_registry',
+                           'legacy_summary_generation',
                            'stale_source_generation', 'target_missing')
 
 
@@ -284,6 +303,9 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
         if _reprocess_unbound_done(ledger, row, state, pl):
             reasons = [reason for reason in _REPROCESS_REASON_ORDER
                        if reason in set(reasons) | {'legacy_registry'}]
+        if _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
+            reasons = [reason for reason in _REPROCESS_REASON_ORDER
+                       if reason in set(reasons) | {'legacy_summary_generation'}]
         if reasons:
             arrival = _reprocess_arrival_event(
                 ledger.db, row['project_id'], [row['message_id']],
