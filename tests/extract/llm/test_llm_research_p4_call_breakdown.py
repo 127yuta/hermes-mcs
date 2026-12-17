@@ -34,7 +34,8 @@ def _fake_backend(monkeypatch, reply):
     def chat(prompt, **kwargs):
         assert kwargs["max_tokens"] == 1600
         calls.append(prompt)
-        source = kwargs["history"][0] if kwargs.get("history") else prompt
+        first = kwargs["history"][0] if kwargs.get("history") else prompt
+        source = first["content"] if isinstance(first, dict) else first
         piece = source.rsplit("<<<\n", 1)[1].split("\n>>>", 1)[0]
         return reply(piece, prompt)
     monkeypatch.setattr(extract_llm.local_llm, "chat", chat)

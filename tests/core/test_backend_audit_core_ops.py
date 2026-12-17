@@ -74,7 +74,7 @@ def test_session_recovery_fails_closed_on_unreadable_config(monkeypatch):
                         lambda *a, **kw: called_alert.append(a))
 
     class FakeAdapter:
-        def auto_login(self):
+        def auto_login(self, **kwargs):
             return "ok"
 
     for behavior in (
@@ -86,8 +86,8 @@ def test_session_recovery_fails_closed_on_unreadable_config(monkeypatch):
         state = session_recovery.attempt_relogin(
             FakeAdapter(), SimpleNamespace(), result, "synthetic", "expired")
         assert state == "failed"
-        assert result["auto_login"]["state"] == "failed"
-        assert result["auto_login"]["detail"] == "config_unreadable"
+        assert result["relogin_attempts"][-1]["state"] == "failed"
+        assert result["relogin_attempts"][-1]["detail"] == "config_unreadable"
         assert called_alert == []
 
 
@@ -102,10 +102,12 @@ def test_attachment_refetch_fails_closed_on_provider_settings_unreadable(tmp_pat
 
 def test_update_postcheck_core_handles_provider_settings_unreadable(tmp_path, monkeypatch):
     monkeypatch.setattr(update_execution, "LEDGER", str(tmp_path / "missing.db"))
+    monkeypatch.setattr(update_execution, "_head_sha", lambda: "sha-1")
+    monkeypatch.setattr(update_execution, "_tree_clean", lambda: True)
     monkeypatch.setattr(mcs_util, "load_config",
                         lambda *a, **kw: (_ for _ in ()).throw(
                             mcs_util.ProviderSettingsUnreadable("unreadable")))
-    errs = update_execution._postcheck_core({})
+    errs = update_execution._postcheck_core({}, "sha-1", lambda: [])
     assert "postcheck_unverifiable" in errs
 
 
@@ -114,11 +116,11 @@ def test_mcs_cli_doctor_handles_provider_settings_unreadable(monkeypatch):
     monkeypatch.setattr(mcs_cli, "load_config",
                         lambda *a, **kw: (_ for _ in ()).throw(
                             mcs_util.ProviderSettingsUnreadable("unreadable")))
-    import setup_doctor
+    import mcs_setup
     called = []
-    monkeypatch.setattr(setup_doctor, "main", lambda rest: called.append(rest) or 0)
+    monkeypatch.setattr(mcs_setup, "main", lambda args: called.append(args) or 0)
     assert mcs_cli.main(["doctor"]) == 0
-    assert called == [[]]
+    assert called == [["doctor"]]
 
 
 def test_read_model_excludes_projects_from_metadata_and_registered_data():

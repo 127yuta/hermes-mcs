@@ -809,6 +809,19 @@
      "source_rest": "sender #2",
      "text": "既往歴: 合成の既往として高血圧の記載があります。　（09/19 sender #2）",
      "url": "https://www.medical-care.net/projects/medical/1"
+    },
+    {
+     "date": "09/19",
+     "group": "後から取得した記録 · 時点・関係未確認",
+     "project_id": 1,
+     "quotes": [
+      "生活環境: 合成の居住記録。本人は自宅で生活しています。"
+     ],
+     "source": "09/19 sender #1",
+     "source_key": 1,
+     "source_rest": "sender #1",
+     "text": "生活環境: 合成の居住記録。本人は自宅で生活しています。　（09/19 sender #1）",
+     "url": "https://www.medical-care.net/projects/medical/1"
     }
    ],
    "layout": "patient_context",
