@@ -183,7 +183,7 @@ def scan_answer(answer, units, known_items):
     Returns ``({"patient_context": items}, capped, echo, cut, origin)``: each item quotes
     the named sentences verbatim as text and evidence, with its details' evidence; an
     item of a wrong shape becomes ``None`` (an invalid item for the shared checks).
-    ``capped`` says the answer reached its item cap, a stopped answer. A detail value
+    ``capped`` marks a full item array or a full detail array, even on an echo. A detail value
     at its length limit may be cut by the grammar, so that detail is left out and
     counted in ``cut``. ``echo`` counts returned items that restate an already-found
     item (same category, subject and quote, no new detail) or repeat one, which are dropped;
@@ -205,6 +205,7 @@ def scan_answer(answer, units, known_items):
         item, dropped = _answer_item(row, units)
         cut += dropped
         if item is not None:
+            capped = capped or len(row["details"]) == _item_details
             pairs = {(detail["key"], detail["value"]) for detail in item["details"]}
             key = json.dumps(item, ensure_ascii=False, sort_keys=True)
             restated = (item["category"], item["subject"], item["evidence"])

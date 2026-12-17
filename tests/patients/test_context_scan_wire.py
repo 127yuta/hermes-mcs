@@ -1,4 +1,4 @@
-"""Synthetic: the sentence-reference scan wire (scan generation 2).
+"""Synthetic: the sentence-reference scan wire (scan generation 3).
 
 The model reads numbered sentences and names the ones each new fact covers, so its
 answer no longer copies the source; every answer is bounded, a stopped answer is
@@ -252,6 +252,30 @@ def test_capped_answer_is_replanned_finer_before_anything_is_kept():
     first = patient_context_scan.scan_source(source, {}, 'w', answer_for=full_then_one,
                                              clock=lambda: 1)
     assert first['complete'] is False and first['split'] == 1 and first['facts'] == []
+
+
+def test_full_detail_array_replans_then_keeps_grounded_details_with_a_gap():
+    sentence = '合成の家族が居間で朝に薬を渡す。'
+    details = [{'key': 'medication_manager', 'value': '合成の家族'},
+               {'key': 'storage_place', 'value': '居間'},
+               {'key': 'actual_frequency', 'value': '朝'}]
+    row = {'u': [0], 'category': 'medication_management', 'subject': 'patient', 'details': details}
+    answer = {'new': [row]}
+
+    def scan(body):
+        return patient_context_scan.scan_source(_source(body), {}, 'w', answer_for=lambda _: answer,
+                                                clock=lambda: 1)
+
+    below = {'new': [{**row, 'details': details[:-1]}]}
+    assert plan.scan_answer(below, [sentence], [])[1] is False
+    quoted, capped, *_ = plan.scan_answer(answer, [sentence], [])
+    assert capped is True
+    assert plan.scan_answer(answer, [sentence], quoted['patient_context'])[1:3] == (True, 1)
+    split = scan(sentence + '別の文。')
+    assert not split['complete'] and split['split'] == 1 and split['facts'] == []
+    single = scan(sentence)
+    assert single['dropped'] == {'unsupported': 0, 'invalid': 0, 'truncated': 1}
+    assert {detail['key'] for detail in single['facts'][0]['details']} == {d['key'] for d in details}
 
 
 def test_echoed_known_item_adds_no_fact_and_is_counted():

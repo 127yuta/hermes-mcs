@@ -23,6 +23,7 @@ def _shown_meta(led):
 
 
 def test_only_an_earlier_scan_generation_is_a_prior_contract(monkeypatch):
+    _raise_scan_generation(monkeypatch, 1)
     first = state._contract()
     assert not state._prior_scan_contract(first)
     _raise_scan_generation(monkeypatch, 3)

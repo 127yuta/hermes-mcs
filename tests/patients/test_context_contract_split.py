@@ -59,7 +59,9 @@ REVIEWED = {
              # Generation 2: the answer names numbered sentences and returns only new facts, the
              # fixed part is a system message, schemas are bounded and a stopped chunk is halved
              # by sentences down to one sentence, recorded as a gap. Stored scans change.
-             2: 'c10ccf500aa32e27635da35c8830bd223ec593211e9ccad8b531872817fcdc0d'},
+             2: 'c10ccf500aa32e27635da35c8830bd223ec593211e9ccad8b531872817fcdc0d',
+             # Generation 3: full detail arrays trigger re-planning or a recorded gap.
+             3: '7f93070e52171858ffecbb86d0a3cc4485bd966a284ed847b566a0de054fee9b'},
     # Summary reports keep the same 12400-character budget as their own value.
     'summary': {1: '23a15cfd8be65f738225e2856dbdebe4ec6eb6642389c796b1bda85661a47ffc'},
 }
