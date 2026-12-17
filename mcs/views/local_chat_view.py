@@ -14,6 +14,8 @@ from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
                            project_identity, summary_empty_state)
 from notify_render_ocr import original_post_text
+import patient_channels
+import patient_channel_view
 from patient_name_search import patient_name_key
 from self_identity import is_self_message
 from snapshot_access import table_exists
@@ -81,6 +83,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     if not filters <= {"waiting", "mine", "unlinked", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
     settings = _settings()
+    pairs = patient_channels.pairs(patient_channels.rooms(view.db, allowed))
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
         "fetch_reason", "last_complete_fetch", "project_type", "station_name", "disease", "initial_import"))
@@ -104,6 +107,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     now = time.time()
     needs_waiting = sort == "waiting" or "waiting" in filters
     scope_ids = _waiting_candidate_ids(view, allowed, query) if needs_waiting else []
+    if pairs and scope_ids:
+        scope_ids = sorted({source for project in scope_ids for source in pairs.get(project, (project,))})
     if needs_waiting and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
         stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
         reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
@@ -161,7 +166,9 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         FROM patients p{message_join}{stats_joins}
         WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
-    sql += _patient_filter(view.db, scope, query, params)
+    sql += _patient_filter(view.db, scope, "" if pairs else query, params)
+    if pairs:
+        sql = patient_channel_view.paired_list(sql, params, pairs, query)
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
@@ -183,16 +190,16 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
     page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query, sorted(filters), station],
                       60, cursor, key_fields=key_fields, ascending=ascending)
-    ids = [row["project_id"] for row in page["items"]]
+    ids = [pid for row in page["items"] for pid in pairs.get(row["project_id"], (row["project_id"],))]
     if not has_message_stats:
         counts = dict(view.db.execute(
             "SELECT project_id,count(*) FROM messages WHERE project_id IN ("
             + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
         for row in page["items"]:
-            row["message_count"] = counts.get(row["project_id"], 0)
-    signals, settings = _signal_counts(view), _settings()
+            row["message_count"] = sum(counts.get(pid, 0) for pid in pairs.get(row["project_id"], (row["project_id"],)))
+    signals = _signal_counts(view)
     _preload_reply_rows(view, ids, settings[0])
-    page["items"] = [_patient(view, row, signals, settings) for row in page["items"]]
+    page["items"] = [_patient(view, row, signals, settings, pairs) for row in page["items"]]
     return {"snapshot": view.meta, **page}
 
 
@@ -295,7 +302,7 @@ def followups(view, allowed, *, cursor=None, kinds=None):
             "not_counted": uncounted}
 
 
-def _patient(view, row, signals, settings):
+def _patient(view, row, signals, settings, pairs):
     import initial_import_state
 
     db, pid = view.db, row["project_id"]
@@ -316,7 +323,7 @@ def _patient(view, row, signals, settings):
         fetch_reason=code, fetch_reason_label=label,
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
-        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings))
+        **_channel_counts(view, pairs.get(pid, (pid,)), signals, settings))
     return result
 
 
@@ -425,36 +432,56 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     if kind == "context":
         if query or cursor or message_id is not None:
             raise ValueError("bad_arguments")
-        data = view.read("patient_context", project=project, view="background")
-        # Allergies lead the strip: the header shows only its first groups, and a long record must not
-        # push them out of sight (the rest keep the fixed category order).
-        ordered = sorted(data["sections"], key=lambda section: section["category"] != "allergies")
-        return {"snapshot": view.meta, "sections": [
-            {"key": section["category"],
-             "label": SECTION_LABELS.get(section["category"], (section["category"],))[0],
-             "items": [_context_item(item, section["category"]) for item in section["items"]]}
-            for section in ordered],
-            "summary": [{"text": sentence["text"]} for sentence in data.get("summary") or []
-                        if isinstance(sentence, dict) and isinstance(sentence.get("text"), str)],
-            "as_of": data.get("as_of") if type(data.get("as_of")) in (int, float) else None,
-            "analysis_incomplete": notify_views.analysis_incomplete(data),
-            "status": notify_views.context_status_lines(view.db, project, data, now=view.meta["generated_at"]),
-            "karte_summary": notify_views.karte_summary_status(view.db, project)}
+        projects = patient_channels.projects(view.db, allowed, project)
+        records = [_context(view, pid) for pid in projects]
+        return records[0] if len(projects) == 1 else patient_channel_view.combined_context(projects, records)
     if kind not in ("timeline", "search", "thread", "senders", "attachments", "evidence"):
         raise ValueError("unknown_view")
+    projects = patient_channels.projects(view.db, allowed, project)
+    if kind in ("attachments", "evidence", "thread"):
+        project = patient_channels.message_project(view.db, projects, project, message_id)
     if kind == "attachments" and view._require_message(project, message_id)["body_state"] == "deleted":
-        return {"snapshot": view.meta, "items": [], "next_cursor": None}
-    result = view.read(kind, project=project, query=query, cursor=cursor,
-                       message_id=message_id, limit=50)
-    if kind in ("timeline", "search", "thread", "senders"):
-        reads = _PageReads(view, project, result["items"])
-        result["items"] = [_message(view, row, reads) for row in result["items"]]
-    elif kind == "evidence":
-        result["message"] = _message(view, result["message"], _PageReads(view, project, [result["message"]]))
+        return {"snapshot": view.meta, "project_id": project, "items": [], "next_cursor": None}
+    combined = len(projects) > 1 and kind in ("timeline", "search", "senders")
+    result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50,
+                       **({"channel_projects": projects} if combined else {}))
+    if kind in ("timeline", "search", "thread", "senders", "evidence"):
+        rows = [result["message"]] if kind == "evidence" else result["items"]
+        reads = {pid: _PageReads(view, pid, [row for row in rows if row["project_id"] == pid])
+                 for pid in {row["project_id"] for row in rows}}
+        messages = []
+        for row in rows:
+            pid = row["project_id"]
+            message = _message(view, row, reads[pid])
+            if len(projects) > 1:
+                message["room_kind"] = patient_channels.ROOM_TYPES[projects.index(pid)]
+            messages.append(message)
+        if kind == "evidence":
+            result["message"], = messages
+        else:
+            result["items"] = messages
     elif kind == "attachments":
         for item in result["items"]:
             item["ocr"] = _ocr(item["ocr"])
     return result
+
+
+def _context(view, project):
+    data = view.read("patient_context", project=project, view="background")
+    # Allergies lead the strip: the header shows only its first groups, and a long record must not
+    # push them out of sight (the rest keep the fixed category order).
+    ordered = sorted(data["sections"], key=lambda section: section["category"] != "allergies")
+    return {"snapshot": view.meta, "sections": [
+        {"key": section["category"],
+         "label": SECTION_LABELS.get(section["category"], (section["category"],))[0],
+         "items": [_context_item(item, section["category"]) for item in section["items"]]}
+        for section in ordered],
+        "summary": [{"text": sentence["text"]} for sentence in data.get("summary") or []
+                    if isinstance(sentence, dict) and isinstance(sentence.get("text"), str)],
+        "as_of": data.get("as_of") if type(data.get("as_of")) in (int, float) else None,
+        "analysis_incomplete": notify_views.analysis_incomplete(data),
+        "status": notify_views.context_status_lines(view.db, project, data, now=view.meta["generated_at"]),
+        "karte_summary": notify_views.karte_summary_status(view.db, project)}
 
 
 # A policy-rejected OCR result names its proof and policy binding; the workspace needs the state and the room.
@@ -730,7 +757,6 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
 
     ``since`` (a visit sheet's last visit) is for the patient-context sections only."""
     from mcs_util import load_config
-    import patient_brief
 
     require_project(project, allowed)
     if type(page) is not int or not 0 <= page <= 100000 or role not in notify_views.CONTEXT_ROLES:
@@ -738,6 +764,24 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
     if (section == "meds") != (message_id is not None) or since is not None and section not in CONTEXT_PANELS:
         raise ValueError("bad_arguments")
     cfg, now = load_config(), view.meta["generated_at"]
+    projects = patient_channels.projects(view.db, allowed, project)
+    extra = {}
+    if section == "meds":
+        project = patient_channels.message_project(view.db, projects, project, message_id)
+        projects = (project,)
+        extra["project_id"] = project
+    panels = [_panel(view, pid, section, page, role, message_id, since, cfg, now) for pid in projects]
+    if len(panels) > 1:
+        extra["project_ids"] = list(projects)
+        data = patient_channel_view.combined_panel(projects, panels, PANEL_LABELS[section], page)
+    else:
+        data = panels[0]
+    return {"snapshot": view.meta, "section": section, "panel": data, **extra}
+
+
+def _panel(view, project, section, page, role, message_id, since, cfg, now):
+    import patient_brief
+
     if section == "meds":
         view._require_message(project, message_id)
         result = notify_views.meds_view(view.db, project, message_id, page=page, cfg=cfg)
@@ -753,9 +797,9 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
         raise ValueError("unknown_view")
     items = [{key: item.get(key) for key in patient_brief.ITEM_KEYS}
              for item in result.get("items") or [] if item.get("project_id", project) == project]
-    return {"snapshot": view.meta, "section": section, "panel": {
+    return {
         **{key: result.get(key) for key in ("title", "body", "head", "empty", "more", "notes", "page", "pages")},
-        "items": items}}
+        "items": items}
 
 
 def brief(view, allowed, project, *, since=None):
@@ -764,9 +808,16 @@ def brief(view, allowed, project, *, since=None):
     import patient_brief
 
     require_project(project, allowed)
-    result = patient_brief.visit_brief(view, project, cfg=load_config(), since=since)
-    return {"snapshot": result["snapshot"], "since": result["since"],
-            "sections": [*result["sections"], result["signals"]]}
+    projects = patient_channels.projects(view.db, allowed, project)
+    cfg = load_config()
+    records = [patient_brief.visit_brief(view, pid, cfg=cfg, since=since) for pid in projects]
+    sections = [[*record["sections"], record["signals"]] for record in records]
+    if len(projects) == 1:
+        return {"snapshot": view.meta, "since": since, "sections": sections[0]}
+    return {"snapshot": view.meta, "since": since, "project_ids": list(projects),
+            "sections": [{"key": a["key"], "label": a["label"],
+                          **patient_channel_view.combined_panel(projects, (a, b), a["label"])}
+                         for a, b in zip(*sections, strict=True)]}
 
 
 def _signals(view, project):
@@ -778,8 +829,16 @@ def _signals(view, project):
 def counts(view, allowed, project):
     """Heading counts of one patient: open signals and request replies, each with whether it is confirmed."""
     require_project(project, allowed)
-    return {"snapshot": view.meta, "open_signals": _open_signals(_signal_counts(view), project),
-            "replies": _replies(view, project, _settings())}
+    projects = patient_channels.projects(view.db, allowed, project)
+    return {"snapshot": view.meta, **_channel_counts(view, projects, _signal_counts(view), _settings())}
+
+
+def _channel_counts(view, projects, signals, settings):
+    if len(projects) == 1:
+        return {"open_signals": _open_signals(signals, projects[0]), "replies": _replies(view, projects[0], settings)}
+    combined = patient_channel_view.combined_counts([_open_signals(signals, pid) for pid in projects],
+                                                    [_replies(view, pid, settings) for pid in projects])
+    return {"project_ids": list(projects), **combined}
 
 
 def _settings():
@@ -896,7 +955,11 @@ def registered(view, allowed, project):
                                      False if config_state == "missing" else None),
               "collection_reason": "config_missing" if config_state == "missing" else None,
               "config_state": config_state}
-    data = registered_data(view.db, "detail", project, None, unfetched_items=True)
+    # Only the authorized medical room has chart-level datasets.
+    projects = patient_channels.projects(view.db, allowed, project)
+    if len(projects) > 1:
+        config["project_id"] = projects[0]
+    data = registered_data(view.db, "detail", projects[0], None, unfetched_items=True)
     if data is None:
         return {"snapshot": view.meta, "state": "unavailable", **config, "datasets": []}
     datasets = []
@@ -941,10 +1004,12 @@ QUERY_LIMIT = 500
 SKIPPED_KEYS = ("ocr_pending", "body_unavailable", "unclassified")
 
 
-def _search_hit(item):
+def _search_hit(item, projects=()):
     """Keep the display range and the same OCR record id exposed by the scoped attachments view."""
     hit = {key: item[key] for key in ("text", "message_id", "source", "page", "byline",
                                       "original_available", "excerpt")}
+    if len(projects) > 1:
+        hit.update(project_id=item["project_id"], room_kind=patient_channels.ROOM_TYPES[projects.index(item["project_id"])])
     if item.get("source_span"):
         hit["source_span"] = item["source_span"]
     # Different files on the same post often share a name and page number.
@@ -966,13 +1031,16 @@ def source_search(view, allowed, project, query, *, cursor=None):
             position = json.loads(base64.urlsafe_b64decode(cursor.encode("ascii")))
         except (ValueError, UnicodeError, binascii.Error, RecursionError):
             raise ValueError("search_cursor_invalid") from None
+    projects = patient_channels.projects(view.db, allowed, project)
+    channel = {"project_ids": list(projects)} if len(projects) > 1 else {}
     group = (project_identity(view.db, project) or {}).get("group") is True
     try:
         # A group room's MCS address is not derived from its ID, so its head line carries no link.
         cfg = _settings()[0]
         result = notify_views.patient_search_view(view.db, project, query, cfg=cfg or {}, cursor=position,
                                                   keep_message_id=True, room_link=not group,
-                                                  settings_unreadable=cfg is None)
+                                                  settings_unreadable=cfg is None,
+                                                  **({"channel_projects": projects} if channel else {}))
     except ValueError as exc:
         # parse_query's bad_query is a query that is not text, is too long, or has no search word left:
         # only the last (blank, punctuation, filters only) is an empty search.
@@ -981,13 +1049,13 @@ def source_search(view, allowed, project, query, *, cursor=None):
         if str(exc) != "patient_scope_unavailable":
             raise
         # Original sources of an archived or no-longer-permitted room are not read for search.
-        return {"snapshot": view.meta, "state": "unavailable", "title": None, "head": [], "items": [], "notes": [],
+        return {"snapshot": view.meta, **channel, "state": "unavailable", "title": None, "head": [], "items": [], "notes": [],
                 "empty": notify_views.SEARCH_SCOPE_UNAVAILABLE,
                 "range_complete": False, "next_cursor": None}
     next_cursor = result["next_cursor"]
-    return {"snapshot": view.meta, "state": "searched", "title": result["title"], "head": result["head"],
+    return {"snapshot": view.meta, **channel, "state": "searched", "title": result["title"], "head": result["head"],
             "query_note": result["query_note"],
-            "items": [_search_hit(item) for item in result["items"]],
+            "items": [_search_hit(item, projects) for item in result["items"]],
             # this range's unsearched material by kind, for adding up across 「続きを検索」 ranges
             "skipped": {key: result["skipped"][key] for key in SKIPPED_KEYS},
             "notes": result["notes"], "empty": result["empty"], "range_complete": result["range_complete"],

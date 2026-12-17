@@ -310,7 +310,7 @@ OCR_SEARCH_SETTINGS_UNREADABLE = "設定を読み取れないため、添付OCR�
 
 
 def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_message_id=False,
-                        room_link=True, settings_unreadable=False) -> dict:
+                        room_link=True, settings_unreadable=False, channel_projects=()) -> dict:
     """Search all terms across patient originals with resumable, source-bound pages.
 
     ``settings_unreadable`` (a config.json that exists but cannot be read) searches the posts only and says
@@ -325,7 +325,8 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
     patient_search.parse_query(query)
     question = _question_term(query)
     search_query = question[0] if question and question[0] else query
-    result = patient_search.search(db, project_id, search_query, cfg=cfg, cursor=cursor)
+    result = patient_search.search(db, project_id, search_query, cfg=cfg, cursor=cursor,
+                                   **({"channel_projects": channel_projects} if channel_projects else {}))
     terms, _ = patient_search.parse_query(search_query)
     name = inline_text(project_display_name(db, project_id), 30) or f"project {project_id}"
     items = []
@@ -340,7 +341,7 @@ def patient_search_view(db, project_id, query, *, cfg=None, cursor=None, keep_me
         # whitespace, so its offsets cannot address the original post or OCR page.
         span = _match_span(row['body_text'], terms[0]) if keep_message_id else None
         excerpt, excerpt_parts = _snippet_parts(row['body_text'], terms[0], width=160, original_span=span)
-        item = {"project_id": project_id, "source_ref": row['source_ref'],
+        item = {"project_id": row.get("project_id", project_id), "source_ref": row['source_ref'],
                 "text": f"・{prefix}{when} {label}{availability} {profession}: {excerpt}"}
         if keep_message_id:
             item.update(message_id=row['message_id'], source=row['source'], page=row['page'],

@@ -1,0 +1,177 @@
+"""A synthetic paired MCS chart across pages, messages, the register, context and scope boundaries."""
+
+from contextlib import closing
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import homecare_catalog
+import homecare_mcs_import
+import homecare_store
+from inference_version import CURRENT_VERSION, VERSION_KEY
+import ledger
+import local_chat_view as chat
+import mcs_local_chat as server
+import mcs_view
+import patient_board
+import patient_channels
+from patient_context import extract_context
+import patient_day_marks
+import patient_directory
+import patient_search
+
+DAY = 1793631600
+
+
+class PatientChannelsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        path = root / "ledger.db"
+        with closing(ledger.Ledger(str(path))) as store:
+            with store.db as db:
+                db.executemany("""INSERT INTO patients(project_id,patient_name,project_type,karte_id,fetch_state)
+                                  VALUES(?,?,?,?,?)""", [
+                    (11, "合成 あお", "medical", 71, "complete"),
+                    (22, "合成 あお", "patient", 71, "incomplete"),
+                    (33, "合成 あお", "medical", 72, "complete"),
+                    (44, "合成 施設", "group", None, "complete"),
+                ])
+                for mid in range(1, 57):
+                    pid = 33 if mid == 56 else 11 if mid % 2 and mid != 55 else 22
+                    body = f"合成記録 {mid}"
+                    if mid in (1, 2):
+                        body += f"\n病名: 合成疾患{mid}"
+                    db.execute("""INSERT INTO messages(message_id,project_id,parent_id,sender_name,profession,
+                                  posted_at_ts,body_text,body_state,content_hash,reply_count)
+                                  VALUES(?,?,?,'合成 職員','合成職種',?,?,'full',?,?)""",
+                               (mid, pid, 2 if mid == 55 else None, DAY + mid // 2,
+                                body, f"{mid:064x}", int(mid == 2)))
+                    if mid in (1, 2):
+                        store.artifact_add_tx("extract_v1", json.dumps({"patient_context": extract_context(body)}),
+                                              project_id=pid, message_id=mid,
+                                              meta={"hash": f"{mid:064x}", VERSION_KEY: CURRENT_VERSION})
+                        db.execute("""INSERT INTO requests(project_id,source_message_id,source_hash,title,status,
+                                      revision,created_at,updated_at) VALUES(?,?,?,'合成依頼','open',1,1,1)""",
+                                   (pid, mid, f"{mid:064x}"))
+                        db.execute("""INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,
+                                      priority,first_seen_at,last_seen_at,opened_at)
+                                      VALUES(?,?,'urgent',?,?,3,?,?,?)""",
+                                   (str(mid) * 32, f"urgent:{mid}", pid, mid, DAY + 10, DAY + 10, DAY + 10))
+                db.execute("INSERT INTO attachments(message_id,name,state) VALUES(2,'合成添付.pdf','failed')")
+                db.execute("UPDATE messages SET first_seen=posted_at_ts,updated_seen=posted_at_ts")
+                patient_day_marks.sync(db, now=DAY + 3600)
+            cls.snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+        cls.view = mcs_view.View(cls.snapshot)
+        cls.addClassCleanup(cls.view.close)
+        registry = homecare_catalog.registry(["pharmacy"])
+        cls.hc = homecare_store.connect(root / "homecare.db", registry.modules)
+        cls.addClassCleanup(cls.hc.close)
+        homecare_mcs_import.sync(cls.hc, patient_channels.rooms(cls.view.db, None),
+                                 registry=registry, generation="synthetic")
+
+    def test_rows_and_counts_precede_paging_and_both_source_ids_resolve(self):
+        page = chat.patients(self.view, None)
+        self.assertEqual([row["project_id"] for row in page["items"]], [33, 11, 44])
+        for sort in ("activity", "waiting", "name"):
+            for query in ("１１", "あお 22"):
+                row, = chat.patients(self.view, None, query=query, sort=sort)["items"]
+                self.assertEqual(row["project_ids"], [11, 22])
+                self.assertEqual(row["fetch_state"], "incomplete")
+                self.assertEqual((row["message_count"], row["latest_at"]), (55, DAY + 27))
+                for key in ("open_signals", "replies"):
+                    self.assertEqual(row[key], chat.counts(self.view, None, 22)[key])
+        self.assertEqual(server.read_subject("patients", "", page), (None, [33, 11, 22, 44], False))
+        self.assertEqual(chat.patients(self.view, {11}, query="22")["items"], [])
+        second, = chat.patients(self.view, {22})["items"]
+        self.assertEqual((second["project_id"], second["message_count"]), (22, 28))
+        self.assertNotIn("project_ids", second)
+
+    def test_one_people_entry_per_chart_and_one_mark_per_kind(self):
+        people = patient_directory.people(self.view, None, self.hc)
+        self.assertEqual(people["counts"], {"total": 3, "both": 2, "ledger_only": 0, "mcs_only": 1})
+        row, = patient_directory.people(self.view, None, self.hc, query="22")["items"]
+        self.assertEqual((row["project_id"], row["project_ids"]), (11, [11, 22]))
+        self.assertEqual(patient_directory.people(self.view, {11}, self.hc, query="22")["items"], [])
+        visible, = patient_directory.people(self.view, {22}, self.hc, query="22")["items"]
+        self.assertEqual(visible["linked_project_id"], 22)
+        self.assertNotIn("project_ids", visible)
+        board = patient_board.board(self.view, {11, 22}, homecare_db=self.hc, now=DAY + 3600)
+        patient, = board["items"]
+        self.assertEqual(patient["status"], "緊急2")
+        self.assertEqual(patient["days"][-1]["state"], "incomplete")
+        mark, = patient["days"][-1]["marks"]
+        self.assertEqual((mark["kind"], mark["count"], mark["ref_count"]), ("urgent", 2, 2))
+        self.assertEqual({(r["project_id"], r["message_id"]) for r in mark["refs"]}, {(11, 1), (22, 2)})
+        self.assertEqual(server.read_subject("board", "", board), (None, [11, 22], False))
+
+    def test_one_timeline_with_source_bound_replies_and_attachments(self):
+        page = chat.read(self.view, None, "timeline", 22)
+        self.assertEqual(server.read_subject("timeline", "project=22", page), (22, [11, 22], False))
+        self.assertEqual([row["message_id"] for row in page["items"]], list(range(54, 4, -1)))
+        remainder = chat.read(self.view, None, "timeline", 11, cursor=page["next_cursor"])
+        self.assertEqual([row["message_id"] for row in remainder["items"]], [4, 3, 2, 1])
+        self.assertIsNone(remainder["next_cursor"])
+        for item in page["items"] + remainder["items"]:
+            self.assertEqual(item["room_kind"], "medical" if item["project_id"] == 11 else "patient")
+            self.assertEqual(item["stored_replies"], int(item["message_id"] == 2))
+        for kind in ("evidence", "attachments", "thread"):
+            result = chat.read(self.view, None, kind, 11, message_id=2)
+            self.assertEqual(server.read_subject(kind, "project=11", result), (22, [22], False))
+            with self.assertRaisesRegex(ValueError, "message_not_found"):
+                chat.read(self.view, {11}, kind, 11, message_id=2)
+        self.assertEqual(chat.read(self.view, None, "thread", 11, message_id=2)["items"][0]["message_id"], 55)
+        self.assertEqual(chat.read(self.view, None, "attachments", 11, message_id=2)["items"][0]["name"], "合成添付.pdf")
+        with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
+            chat.read(self.view, {11}, "timeline", 11, cursor=page["next_cursor"])
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            chat.read(self.view, {11}, "timeline", 22)
+        with self.assertRaisesRegex(ValueError, "bad_channel"):
+            self.view.read("timeline", project=11, channel_projects=(11, 33))
+
+    def test_requests_keep_source_room_and_scope(self):
+        first = self.view.read("requests", project=11, channel_projects=(11, 22), limit=1)
+        self.assertEqual(first["project_ids"], [11, 22])
+        second = self.view.read("requests", project=11, channel_projects=(11, 22), limit=1,
+                                cursor=first["next_cursor"])
+        self.assertEqual([(row["project_id"], row["source_message_id"], row["source_state"])
+                          for row in first["items"] + second["items"]], [(22, 2, "unchanged"), (11, 1, "unchanged")])
+        with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
+            self.view.read("requests", project=11, cursor=first["next_cursor"])
+
+    def test_source_search_and_sender_pages_do_not_cross_scope(self):
+        for kind in ("senders", "search"):
+            hits = chat.read(self.view, None, kind, 11, query="合成")["items"]
+            self.assertEqual({hit["project_id"] for hit in hits}, {11, 22})
+        results = chat.source_search(self.view, None, 11, "合成記録")
+        self.assertEqual(results["project_ids"], [11, 22])
+        self.assertEqual([hit["message_id"] for hit in results["items"]], [55, 54, 53, 52, 51])
+        self.assertEqual(results["items"][0]["room_kind"], "patient")
+        second = chat.source_search(self.view, None, 22, "合成記録", cursor=results["next_cursor"])
+        self.assertEqual([hit["message_id"] for hit in second["items"]], [50, 49, 48, 47, 46])
+        with self.assertRaisesRegex(ValueError, "search_cursor_invalid"):
+            chat.source_search(self.view, {11}, 11, "合成記録", cursor=results["next_cursor"])
+        with self.assertRaisesRegex(ValueError, "bad_search_scope"):
+            patient_search.search(self.view.db, 11, "合成記録", channel_projects=(11, 33))
+        single = chat.source_search(self.view, {11}, 11, "合成記録")
+        self.assertNotIn("project_ids", single)
+        self.assertTrue(all(hit["message_id"] % 2 for hit in single["items"]))
+
+    def test_context_brief_and_patient_panels_show_both_sources_in_one_patient_scope(self):
+        data = chat.read(self.view, None, "context", 22)
+        self.assertEqual(data["project_ids"], [11, 22])
+        items = [item for section in data["sections"] for item in section["items"]]
+        self.assertEqual({(i["room_kind"], i["message_id"]) for i in items}, {("medical", 1), ("patient", 2)})
+        background = chat.panel(self.view, None, 11, "background")["panel"]
+        self.assertEqual({i["project_id"] for i in background["items"]}, {11, 22})
+        brief = chat.brief(self.view, None, 22, since=DAY)
+        self.assertEqual(brief["project_ids"], [11, 22])
+        self.assertEqual(next(s for s in brief["sections"] if s["key"] == "background")["items"], background["items"])
+        self.assertEqual(chat.registered(self.view, None, 22)["project_id"], 11)
+        only = chat.read(self.view, {22}, "context", 22)
+        self.assertNotIn("project_ids", only)
+        self.assertEqual({i["message_id"] for section in only["sections"] for i in section["items"]}, {2})
+        self.assertNotIn("project_id", chat.registered(self.view, {22}, 22))

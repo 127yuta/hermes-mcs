@@ -3,6 +3,7 @@ import json
 import time
 from datetime import datetime, timedelta, timezone
 
+import patient_channels
 from snapshot_access import table_exists
 
 JST = timezone(timedelta(hours=9))
@@ -28,13 +29,18 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
     params = []
-    sql = """SELECT project_id,patient_name,fetch_state,fetch_reason,COALESCE(is_archived,0) AS is_archived,
+    sql = """SELECT project_id,patient_name,project_type,karte_id,fetch_state,fetch_reason,COALESCE(is_archived,0) AS is_archived,
                     coverage_ts
              FROM patients WHERE 1=1"""
     if allowed is not None:
         import scope_temp
         sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
     patients = [dict(row) for row in view.db.execute(sql + " ORDER BY patient_name,project_id", params)]
+    pairs = patient_channels.pairs(patients)
+
+    def primary(project_id):
+        return pairs[project_id][0] if project_id in pairs else project_id
+
     marks = {}
     open_counts = {}
     marks_computed = table_exists(view.db, "patient_day_marks")
@@ -45,7 +51,8 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
             " AND project_id IN (" + ",".join("?" for _ in ids) + ") GROUP BY project_id,kind",
             ids).fetchall()
         for row in rows:
-            open_counts.setdefault(row["project_id"], {})[row["kind"]] = row["count"]
+            counts = open_counts.setdefault(primary(row["project_id"]), {})
+            counts[row["kind"]] = counts.get(row["kind"], 0) + row["count"]
     if patients and marks_computed:
         ids = [row["project_id"] for row in patients]
         rows = view.db.execute(
@@ -61,15 +68,23 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
                 refs = []
             if not isinstance(refs, list):
                 refs = []
-            marks.setdefault(row["project_id"], {}).setdefault(row["day"], []).append(
-                _mark(row["kind"], row["count"], refs))
+            day_marks = marks.setdefault(primary(row["project_id"]), {}).setdefault(row["day"], [])
+            mark = next((item for item in day_marks if item["kind"] == row["kind"]), None)
+            if row["project_id"] in pairs:
+                refs = [{**ref, "project_id": row["project_id"]} if isinstance(ref, dict) else ref for ref in refs]
+            if mark is None:
+                day_marks.append(_mark(row["kind"], row["count"], refs))
+            else:
+                mark["count"] += row["count"]
+                mark["ref_count"] += len(refs)
+                mark["refs"].extend(refs[:MAX_REFS - len(mark["refs"])])
     if homecare_db is not None and patients:
         import homecare_links
         links = {}
         for row in homecare_links.current_rows(homecare_db):
             if patient_ids is not None and row["patient_id"] not in patient_ids:
                 continue
-            links.setdefault(row["patient_id"], set()).add(row["project_id"])
+            links.setdefault(row["patient_id"], set()).add(primary(row["project_id"]))
         rows = homecare_db.execute(
             """SELECT patient_id,visit_date,visit_id FROM visits
                WHERE visit_date BETWEEN ? AND ? AND status='planned'""", (days[0], days[-1])).fetchall()
@@ -104,13 +119,20 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
         return "・".join(parts)
 
     items = []
+    by_id = {patient["project_id"]: patient for patient in patients}
     for patient in patients:
+        project_id = patient["project_id"]
+        if project_id != primary(project_id):
+            continue
+        sources = pairs.get(project_id, (project_id,))
+        rooms = [by_id[pid] for pid in sources]
+        state_row = next((row for row in rooms if row["fetch_state"] != "complete"), patient)
         cells = []
-        by_day = marks.get(patient["project_id"], {})
-        verified_until = patient["coverage_ts"] or 0
+        by_day = marks.get(project_id, {})
+        verified_until = min(row["coverage_ts"] or 0 for row in rooms)
         for day in days:
             day_end = (datetime.fromisoformat(day).replace(tzinfo=JST) + timedelta(days=1)).timestamp()
-            if patient["fetch_state"] != "complete":
+            if state_row["fetch_state"] != "complete":
                 state = "incomplete"
             elif day == today.isoformat():
                 state = "open"
@@ -120,7 +142,8 @@ def board(view, allowed, *, homecare_db=None, now=None, patient_ids=None):
                 state = "unverified"
             cells.append({"date": day, "marks": by_day.get(day, []), "state": state})
         items.append({"project_id": patient["project_id"], "patient_name": patient["patient_name"],
-                      "is_archived": bool(patient["is_archived"]), "fetch_state": patient["fetch_state"],
-                      "fetch_reason": patient["fetch_reason"], "status": status_for(patient["project_id"]),
+                      "is_archived": bool(patient["is_archived"]), "fetch_state": state_row["fetch_state"],
+                      "fetch_reason": state_row["fetch_reason"], "status": status_for(project_id),
+                      **({"project_ids": list(sources)} if len(sources) > 1 else {}),
                       "days": cells})
     return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed}

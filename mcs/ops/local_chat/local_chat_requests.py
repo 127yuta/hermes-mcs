@@ -3,6 +3,7 @@ import sqlite3
 from urllib.parse import parse_qs
 
 import mcs_requests
+import patient_channels
 import request_build
 from mcs_util import payload_hash, positive, valid_hash
 
@@ -339,7 +340,7 @@ def receipt(handler, query):
 
 
 def read(handler, query):
-    """The requests read model for one authorized project — resident sessions only,
+    """The requests read model for one authorized channel — resident sessions only,
     recorded in the access log like every other patient-scoped read."""
     if not handler.server.tailnet_host or handler.user is None:
         handler._send(404)
@@ -357,14 +358,16 @@ def read(handler, query):
     cursor = (parts.get("cursor") or [None])[0] or None
     try:
         with handler._view() as view:
-            result = view.read("requests", project=project, status=status, cursor=cursor)
+            projects = patient_channels.projects(view.db, handler.server.allowed, project)
+            result = view.read("requests", project=project, status=status, cursor=cursor,
+                               **({"channel_projects": projects} if len(projects) > 1 else {}))
     except ValueError as exc:
         handler._error(400, fixed_code(exc))
         return
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return
-    if not handler._audit("view", "requests", project_id=project, outcome="ok"):
+    if not handler._audit("view", "requests", project_id=project, patients=list(projects), outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, result)

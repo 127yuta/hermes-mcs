@@ -204,12 +204,14 @@ class View:
             files.setdefault(r["message_id"], []).append({"state": r["state"], "count": r["count"]})
         return replies, files
 
-    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until):
-        params = [pid]
+    def _messages(self, kind, pid, limit, cursor, query, message_id, since, until, *, projects=()):
+        sources = projects or (pid,)
+        params = list(sources)
         sql = """SELECT m.message_id,m.project_id,m.parent_id,m.sender_id,m.sender_name,m.posted_at,
           m.posted_at_ts,m.body_text,m.body_state,m.content_hash,m.reply_count,
           m.first_seen,m.updated_seen,p.url AS source_url
-          FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?"""
+          FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id IN ("""
+        sql += ",".join("?" for _ in sources) + ")"
         if kind == "timeline":
             sql += " AND m.parent_id IS NULL"
         if kind == "thread":
@@ -244,16 +246,17 @@ class View:
         if since is not None and until is not None and since > until:
             raise ValueError("bad_time_range")
         page = self._page(sql, params, [f"COALESCE(m.posted_at_ts,{UNKNOWN_TIME})", "m.message_id"],
-                          [kind, pid, query, message_id, since, until], limit, cursor)
+                          [kind, sources if len(sources) > 1 else pid, query, message_id, since, until], limit, cursor)
         page["scope"] = "roots_only" if kind == "timeline" else "stored_messages"
-        counts = self._page_counts(pid, [row["message_id"] for row in page["items"]])
+        counts = {source: self._page_counts(source, [row["message_id"] for row in page["items"]
+                                                   if row["project_id"] == source]) for source in sources}
         self_id = self._identity()[0]
         # who pressed each stamp on one's own posts, read for the page at once
         actors = reaction_actor_summaries(self.db, [
             row["message_id"] for row in page["items"]
             if is_self_sender(self.db, row.get("sender_id"), self_id=self_id)], now=self.meta["generated_at"])
         for row in page["items"]:
-            self._evidence(row, (*counts, actors))
+            self._evidence(row, (*counts[row["project_id"]], actors))
             if kind == "candidates":
                 row["candidates"] = requests.candidates(self.db, row)
         return page
@@ -270,15 +273,16 @@ class View:
     def _qc(self, pid, mid, limit, cursor, needs_confirmation=False):
         return view_qc.qc(self, pid, mid, limit, cursor, needs_confirmation)
 
-    def _requests(self, pid, request_id, status, limit, cursor):
+    def _requests(self, pid, request_id, status, limit, cursor, *, projects=()):
         if status is not None and status not in requests.STATUSES:
             raise ValueError("bad_status")
         sql = """SELECT r.request_id AS _key,r.*,m.content_hash AS current_source_hash,
           CASE WHEN m.message_id IS NULL THEN 'source_missing'
             WHEN m.content_hash IS NOT r.source_hash THEN 'stale' ELSE 'unchanged' END AS source_state
           FROM requests r LEFT JOIN messages m ON m.message_id=r.source_message_id AND m.project_id=r.project_id
-          WHERE r.project_id=?"""
-        params = [pid]
+          WHERE r.project_id IN ("""
+        params = list(projects or (pid,))
+        sql += ",".join("?" for _ in params) + ")"
         if request_id is not None:
             if not positive(request_id):
                 raise ValueError("bad_request_id")
@@ -287,9 +291,10 @@ class View:
         if status is not None:
             sql += " AND r.status=?"
             params.append(status)
-        result = self._page(sql, params, ["r.request_id"], ["requests", pid, request_id, status], limit, cursor)
+        result = self._page(sql, params, ["r.request_id"], ["requests", projects or pid, request_id, status],
+                            limit, cursor)
         for row in result["items"]:
-            row["loop_links"] = self._loop_links(pid, request_id=row["request_id"])
+            row["loop_links"] = self._loop_links(row["project_id"], request_id=row["request_id"])
         return result
 
     def _loop_links(self, pid, *, request_id=None, loop_id=None):
@@ -584,7 +589,12 @@ class View:
              payload_hash=None, since=None, until=None, scope="aggregate",
              dataset=None, item_id=None, publication=False, unread_only=False,
              include_chat=False, max_age_s=None, view=None, role=None,
-             needs_confirmation=False):
+             needs_confirmation=False, channel_projects=()):
+        if channel_projects:
+            import patient_channels
+            if (kind not in ("timeline", "search", "senders", "requests") or not positive(project)
+                    or not patient_channels.valid_pair(self.db, project, channel_projects)):
+                raise ValueError("bad_channel")
         projectless = ("status", "read_model", "cross_lists", "response_observations")
         if (project is not None and not positive(project)) \
                 or (kind not in projectless and project is None):
@@ -638,11 +648,13 @@ class View:
                     **self._patient_context(project, view, since, query, role, cursor)}
         handlers = {
             **dict.fromkeys(("search", "senders", "timeline", "thread", "candidates"),
-                            lambda: self._messages(kind, project, limit, cursor, query, message_id, since, until)),
+                            lambda: self._messages(kind, project, limit, cursor, query, message_id, since, until,
+                                                   projects=channel_projects)),
             "status": lambda: self._status(project, limit, cursor),
             "evidence": lambda: {"message": self._message(project, message_id)},
             "attachments": lambda: self._attachments(project, message_id, limit, cursor),
-            "requests": lambda: self._requests(project, request_id, status, limit, cursor),
+            "requests": lambda: self._requests(project, request_id, status, limit, cursor,
+                                                projects=channel_projects),
             "staff": lambda: self._staff(project, limit),
             "qc": lambda: self._qc(project, message_id, limit, cursor, needs_confirmation),
             "receipt": lambda: self._receipt(project, command_id, payload_hash),
@@ -657,6 +669,8 @@ class View:
         if kind not in handlers:
             raise ValueError("unknown_view")
         result = handlers[kind]()
+        if channel_projects:
+            result["project_ids"] = list(channel_projects)
         return {"snapshot": self.meta, "snapshot_age_s": max(0, time.time() - self.meta["generated_at"]),
                 "warnings": WARNINGS, "project_id": project,
                 "query": {"kind": kind, "text": query, "since": since, "until": until,

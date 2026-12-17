@@ -12,8 +12,13 @@ def rooms(db, allowed):
     """Only in-scope records. Older snapshots without chart IDs still show individual rooms."""
     columns = {row[1] for row in db.execute("PRAGMA table_info(patients)")}
     fields = ",".join(name if name in columns else f"NULL AS {name}" for name in (
-        "project_type", "karte_id", "is_archived", "fetch_state"))
-    rows = db.execute(f"SELECT project_id,patient_name,{fields} FROM patients ORDER BY project_id")
+        "project_type", "karte_id", "is_archived", "fetch_state", "fetch_reason"))
+    sql = f"SELECT project_id,patient_name,{fields} FROM patients"
+    if allowed is not None and len(allowed) <= 2:
+        return [dict(row) for row in db.execute(
+            sql + " WHERE project_id IN (" + ",".join("?" for _ in allowed) + ") ORDER BY project_id",
+            tuple(allowed))]
+    rows = db.execute(sql + " ORDER BY project_id")
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 
@@ -22,6 +27,8 @@ def charts(rows):
     candidates = defaultdict(list)
     for row in rows:
         if (row.get("project_type") in ROOM_TYPES and row.get("is_archived") == 0
+                and row.get("fetch_state") != "forbidden"
+                and row.get("fetch_reason") not in ("forbidden", "permission_denied", "access_revoked")
                 and valid_id(row.get("karte_id")) and valid_id(row.get("project_id"))):
             candidates[row["karte_id"]].append(row)
     for karte_id, members in candidates.items():
@@ -45,3 +52,19 @@ def pairs(rows):
 def projects(db, allowed, project):
     """The visible source rooms of this channel, or just the requested room."""
     return pairs(rooms(db, allowed)).get(project, (project,))
+
+
+def valid_pair(db, project, ids):
+    """Only an ordered medical/patient pair of the requested chart can widen a room query."""
+    return (isinstance(ids, tuple) and len(ids) == 2 and all(valid_id(pid) for pid in ids)
+            and project in ids and ids == projects(db, ids, project))
+
+
+def message_project(db, projects, project, message_id):
+    """Resolve a jump only inside the already authorized channel. The reader still checks the message."""
+    if len(projects) > 1 and valid_id(message_id):
+        row = db.execute("SELECT project_id FROM messages WHERE message_id=? AND project_id IN (?,?)",
+                         (message_id, *projects)).fetchone()
+        if row is not None:
+            return row[0]
+    return project

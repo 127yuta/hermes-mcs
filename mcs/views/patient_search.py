@@ -104,9 +104,10 @@ def _facts(db, record, cfg):
     return attachment_context_items(current['document'], record), True
 
 
-def _candidates(db, pid, filters, boundary):
-    args = [pid]
-    where = "m.project_id=? AND m.body_state IS NOT 'deleted'"
+def _candidates(db, projects, filters, boundary):
+    args = list(projects)
+    marks = ",".join("?" for _ in projects)
+    where = f"m.project_id IN ({marks}) AND m.body_state IS NOT 'deleted'"
     for key, operator in (('after', '>='), ('before', '<')):
         if key in filters:
             where += f' AND m.posted_at_ts{operator}?'
@@ -120,26 +121,30 @@ def _candidates(db, pid, filters, boundary):
             where += f' AND ((m.posted_at_ts,m.message_id){operator}(?,?) OR m.posted_at_ts IS NULL)'
             args.extend(boundary[:2])
     # LIMIT bounds candidates, not matches: continuation can advance even through an empty page.
-    return db.execute('SELECT m.message_id,COALESCE(m.posted_at_ts,?) AS stamp,m.posted_at,m.profession '
+    return db.execute('SELECT m.project_id,m.message_id,COALESCE(m.posted_at_ts,?) AS stamp,m.posted_at,m.profession '
         f'FROM messages m WHERE {where} ORDER BY m.posted_at_ts DESC,m.message_id DESC LIMIT ?',
         (UNKNOWN_TIME, *args, SCAN_LIMIT + 1))
 
 
-def search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE):
+def search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE, channel_projects=()):
     parse_query(query)
     with read_snapshot(db, 'patient_search_read', 'patient_search_read_changed'):
-        return _search(db, pid, query, cfg=cfg, cursor=cursor, limit=limit)
+        if channel_projects:
+            import patient_channels
+            if not positive(pid) or not patient_channels.valid_pair(db, pid, channel_projects):
+                raise ValueError('bad_search_scope')
+        return _search(db, pid, query, cfg=cfg, cursor=cursor, limit=limit, projects=channel_projects or (pid,))
 
 
-def _search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE):
+def _search(db, pid, query, *, projects, cfg=None, cursor=None, limit=PAGE_SIZE):
     """Read a resumable range; no inference, exact total scan or durable search index."""
     terms, filters = parse_query(query)
     if not positive(pid) or type(limit) is not int or not 1 <= limit <= PAGE_SIZE:
         raise ValueError('bad_search_scope')
     cfg = cfg or {}
-    binding = payload_hash([pid, terms, filters])
+    binding = payload_hash([projects if len(projects) > 1 else pid, terms, filters])
     boundary = _position(cursor, binding)
-    if not patient_scope_valid(db, pid):
+    if not all(patient_scope_valid(db, source) for source in projects):
         raise ValueError('patient_scope_unavailable')
     deadline = time.monotonic() + READ_SECONDS
     items, scanned, pending, unavailable, unclassified, last, limited = [], 0, 0, 0, 0, boundary, False
@@ -155,7 +160,7 @@ def _search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE):
         if exhausted() or len(items) >= limit:
             return False
         scanned += 1
-        record = _record(db, pid, key, cfg)
+        record = _record(db, row['project_id'], key, cfg)
         last = position
         if record is None:
             unavailable += 1
@@ -167,14 +172,15 @@ def _search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE):
             # a text match without current analysis is undecided, not a non-match
             unclassified += not classified
             return True
-        items.append({'source': record['source'], 'message_id': row['message_id'],
+        items.append({**({'project_id': row['project_id']} if len(projects) > 1 else {}),
+                      'source': record['source'], 'message_id': row['message_id'],
                       'posted_at': row['posted_at'], 'profession': row['profession'],
                       'page': record.get('page'), 'body_text': record['body_text'],
                       'original_available': record.get('original_available', True),
                       'facts': facts, 'source_ref': {'key': key, 'binding': record['_source_binding']}})
         return True
 
-    for index, row in enumerate(_candidates(db, pid, filters, boundary)):
+    for index, row in enumerate(_candidates(db, projects, filters, boundary)):
         if index >= SCAN_LIMIT or exhausted() or len(items) >= limit:
             limited = True
             break
@@ -197,7 +203,7 @@ def _search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE):
                 if exhausted() or len(items) >= limit:
                     limited = True
                     break
-                document = attachment_ocr.current(db, aid, project_id=pid)
+                document = attachment_ocr.current(db, aid, project_id=row['project_id'])
                 if document is None:
                     scanned += 1
                     pending += 1

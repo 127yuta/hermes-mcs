@@ -10,10 +10,10 @@ def patient_name_key(text):
     return None if folded is None else folded.translate(_KATAKANA)
 
 
-def matches_patient(row, terms, *, project_id=None):
+def matches_patient(row, terms, *, project_id=None, project_ids=()):
     """Match each term against a name, kana or a complete ID exposed by this view."""
     if not terms:
         return True
     key = patient_name_key(row["name"] + " " + (row["kana"] or ""))
-    ids = {str(value) for value in (row["patient_id"], project_id) if value is not None}
+    ids = {str(value) for value in (row["patient_id"], project_id, *project_ids) if value is not None}
     return all(term in key or term in ids for term in terms)

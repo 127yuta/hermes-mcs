@@ -308,19 +308,22 @@ def read_subject(route, query, result=None):
     names or, for the patient list, every room the answer showed, and whether it carried a search term."""
     params = parse_qs(query, max_num_fields=10)
     searched = bool(params.get("q"))
-    if route == "patients":
-        return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
-    if route in ("followups", "board", "people"):
+    if route in ("patients", "followups", "board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
-        return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
+        projects = [pid for row in rows for pid in row.get("project_ids", [row["project_id"]]) if pid is not None]
+        return None, list(dict.fromkeys(projects)), searched
     if route == "item":
         project = (result or {}).get("project_id") or (result or {}).get("item", {}).get("project_id")
         return project, [] if project is None else [project], searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
+    if result and result.get("project_ids"):
+        return project, result["project_ids"], searched
+    if result and route in ("evidence", "thread", "attachments", "panel", "registered"):
+        project = result.get("project_id", project)
     return project, [] if project is None else [project], searched
 
 
