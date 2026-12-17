@@ -568,6 +568,21 @@ def _contract():
             "scan_code": _SCAN_CODE, "context": extract_llm.PATIENT_CONTEXT_VERSION}
 
 
+def _prior_scan_contract(contract):
+    """Whether ``contract`` is the current scan contract of an earlier scan generation.
+
+    Only ``scan_code`` may differ, and only as an earlier generation's code: a stored
+    result of that contract stays readable until the current generation replaces it.
+    A different plan, fact or item-derivation version is never accepted."""
+    if not isinstance(contract, dict):
+        return False
+    current = _contract()
+    if set(contract) != set(current) or contract == current:
+        return False
+    return any(contract == {**current, "scan_code": _generation_code("scan", generation)}
+               for generation in range(1, SCAN_GENERATION))
+
+
 def _summary_contract():
     """Summary contract: selection, read-time projection and dependency loss."""
     return {"version": SUMMARY_CONTRACT, "code": _SUMMARY_CODE}

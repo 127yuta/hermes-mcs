@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "meaning_contract": "unchanged",
+  "title": "走査の世代を上げても患者の概況を表示し続ける",
+  "summary": "患者コンテキストの走査の世代を上げても、公開済みの概況は消えず、新しい世代の概況が公開されるまで表示を続けます。原文の編集・削除・権限失効では、これまでどおりすぐに表示しません。要約の世代や走査契約のほかの版が変わった場合の扱いは変わりません。",
+  "upgrade": "追加操作は不要です。この変更だけでは世代は上がらず、再解析も起きません。反映には gateway（独立実行環境では常駐プロセス）と患者コンテキストを処理するワーカーの再起動が必要です。",
+  "details": [
+    "表示の読取り（context_view_input）は、走査契約が scan_code だけ前の世代と違う公開済みの概況を、その概況を作った走査で照合して表示する。新しい処理の再利用には使わない。",
+    "現在の世代の概況が公開されていない間は、新しい概況を保存しても公開済みの旧い概況を残し、公開された時点で置き換える。",
+    "plan・chunks・facts・context の版が変わった概況と、要約の世代が変わった概況は、これまでどおり作り直すまで表示しない。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_state.py",
+    "docs/specs/patient-context.md",
+    "tests/patients/test_context_scan_generation_display.py"
+  ]
+}
