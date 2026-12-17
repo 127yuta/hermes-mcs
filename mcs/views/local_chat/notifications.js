@@ -239,20 +239,40 @@ function insertAtCursor(textarea, token) {
   textarea.dispatchEvent?.(new Event("input", {bubbles: true}));
 }
 
+// Explicit choices and text mentions must identify the same staff member, even without spaces in the name.
+function collabStaff() {
+  const rows = activeStaffOptions().map(s => ({
+    id: s.staff_id, name: s.name.trim(), compact: s.name.replace(/\s+/g, ""), kana: s.kana || "",
+  }));
+  const counts = new Map();
+  for (const row of rows) counts.set(row.compact, (counts.get(row.compact) || 0) + 1);
+  for (const row of rows) {
+    const qualify = counts.get(row.compact) > 1 || /^(?:当番|全員|all|onduty)$/i.test(row.compact);
+    row.label = row.name + (qualify ? "（職員ID " + row.id + "）" : "");
+  }
+  return rows;
+}
+
+function collabStaffNames() {
+  const people = new Map(collabStaff().map(row => [row.id, row]));
+  return (id, name) => {
+    if (!id || !name) return name;
+    const row = people.get(id);
+    return row?.name === name ? row.label : name + "（職員ID " + id + "）";
+  };
+}
+
 function buildMentionCandidates(query) {
   const q = String(query || "").trim().toLowerCase();
   const base = [
     {token: "@当番", sub: "現在当番中の職員へ通知"},
     {token: "@全員", sub: "在籍職員全員へ通知"},
-    ...activeStaffOptions()
-      .filter(s => s.staff_id !== hc.actor)
-      .map(s => ({token: `@${s.name}`, sub: s.kana || "在籍職員", search: `${s.name} ${s.kana || ""}`.toLowerCase()})),
+    ...collabStaff().filter(s => s.id !== hc.actor).map(s => ({
+      token: "@" + s.label, sub: s.kana || "在籍職員",
+      search: [s.label, s.compact, s.kana].join(" ").toLowerCase(),
+    })),
   ];
-  if (!q) return base.slice(0, 7);
-  return base.filter(item => {
-    const hay = item.search || `${item.token} ${item.sub}`.toLowerCase();
-    return hay.includes(q) || item.token.slice(1).toLowerCase().includes(q);
-  }).slice(0, 7);
+  return base.filter(item => !q || (item.search || item.token + " " + item.sub).includes(q)).slice(0, 7);
 }
 
 // Inline @mention autocomplete popup attached to a textarea wrapper.
@@ -326,7 +346,7 @@ function attachMentionAutocomplete(textarea) {
     const val = textarea.value || "";
     const pos = typeof textarea.selectionStart === "number" ? textarea.selectionStart : val.length;
     const before = val.slice(0, pos);
-    const m = before.match(/(?:^|\s)([@＠]([^\s@＠]{0,24}))$/);
+    const m = before.match(/(?:^|\s)([@＠]([^\s@＠]{0,60}))$/);
     if (!m) {
       closePopup();
       return;
@@ -395,12 +415,10 @@ function mentionQuickBar(textarea) {
       onclick: () => insertAtCursor(textarea, token),
     }));
   }
-  for (const s of activeStaffOptions().slice(0, 8)) {
-    if (s.staff_id === hc.actor) continue;
-    bar.append(el("button", `@${s.name}`, "chip chip-muted", {
-      type: "button",
-      onclick: () => insertAtCursor(textarea, `@${s.name}`),
-    }));
+  for (const {id, label} of collabStaff().slice(0, 8)) {
+    if (id === hc.actor) continue;
+    const token = "@" + label;
+    bar.append(el("button", token, "chip chip-muted", {type: "button", onclick: () => insertAtCursor(textarea, token)}));
   }
   return bar;
 }

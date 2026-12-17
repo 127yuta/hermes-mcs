@@ -140,76 +140,76 @@ def current_duty_staff_ids(db, now=None):
     return homecare_duties.duty_staff_ids(db, dt.hour * 60 + dt.minute)
 
 
-_MENTION_BOUNDARY = re.compile(r"^(?:$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]|(?:さん|様|先生|氏|君)(?=$|[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>@＠]))")
+_MENTION_PUNCTUATION = r"\s、。,.!?！？:：;；/／()（）\[\]「」『』<>"
+_MENTION_PREFIX = re.compile(rf"[{_MENTION_PUNCTUATION}]")
+_MENTION_BOUNDARY = re.compile(rf"^(?:さん|様|先生|氏|君)?(?=$|[{_MENTION_PUNCTUATION}@＠])")
+_MENTION_GROUPS = {"全員": "all", "all": "all", "当番": "duty", "onduty": "duty"}
+_MENTION_WITH_ID = re.compile(r"^([^@\n]{1,60}?)（職員ID")
+_MENTION_ID = re.compile(r" ([1-9][0-9]{0,18})）")
 
 
-def parse_text_mention_tokens(db, text):
-    """Parse ordered unique ``(kind, value)`` mention tokens from non-quoted lines of ``text``."""
+def _mention_target(rest, names, candidates):
+    """Return one token and its length. A specified ID may never fall back to the name alone."""
+    qualified = _MENTION_WITH_ID.match(rest)
+    if qualified:
+        identity = _MENTION_ID.match(rest, qualified.end())
+        if identity and _MENTION_BOUNDARY.match(rest[identity.end():]):
+            target = int(identity.group(1))
+            if target in names.get(qualified.group(1), ()):
+                return ("staff", target), identity.end()
+        raise records.InvalidFields(["mention_target"])
+    for token in candidates:
+        length = len(token)
+        group = _MENTION_GROUPS.get(token)
+        head = rest[:length]
+        if (head.lower() if group else head) != token or not _MENTION_BOUNDARY.match(rest[length:]):
+            continue
+        if group:
+            return (group, None), length
+        if len(names[token]) != 1:
+            raise records.InvalidFields(["mention_target"])
+        return ("staff", next(iter(names[token]))), length
+    return None, 0
+
+
+def parse_text_mention_tokens(db, text, *, previous=False):
+    """Parse unique mentions. Old text can still be corrected after staff names or membership change."""
     raw = str(text or "")
     if "@" not in raw and "＠" not in raw:
         return []
-    # Strip quoted lines so quote-replies never re-mention previously quoted tokens.
-    active_lines = [
-        line for line in raw.splitlines()
-        if not line.lstrip().startswith((">", "＞"))
-    ]
-    if not active_lines:
-        return []
-    normalized = "\n".join(active_lines).replace("＠", "@")
+    normalized = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith((">", "＞")))
+    normalized = normalized.replace("＠", "@")
     if "@" not in normalized:
         return []
 
-    staff_rows = db.execute(
-        "SELECT staff_id, name FROM staff WHERE active=1 ORDER BY length(name) DESC, staff_id ASC"
-    ).fetchall()
-    # Build longest-first token table: (match_str, case_insensitive, target_kind, value)
-    candidates = [
-        ("全員", False, "all", None),
-        ("all", True, "all", None),
-        ("当番", False, "duty", None),
-        ("onduty", True, "duty", None),
-    ]
-    for r in staff_rows:
-        raw_name = r["name"].strip()
-        compact_name = "".join(raw_name.split())
-        if raw_name:
-            candidates.append((raw_name, False, "staff", r["staff_id"]))
-        if compact_name and compact_name != raw_name:
-            candidates.append((compact_name, False, "staff", r["staff_id"]))
-    candidates.sort(key=lambda item: len(item[0]), reverse=True)
-
+    names = {}
+    for row in db.execute("SELECT staff_id, name FROM staff WHERE active=1"):
+        name = row["name"].strip()
+        for alias in (name, "".join(name.split())):
+            if alias:
+                names.setdefault(alias, set()).add(row["staff_id"])
+    candidates = sorted(dict.fromkeys((*_MENTION_GROUPS, *names)), key=len, reverse=True)
     tokens = []
     pos = 0
-    length = len(normalized)
-    while pos < length:
-        at_idx = normalized.find("@", pos)
-        if at_idx < 0:
-            break
-        # Require start-of-string or whitespace/punctuation before '@' (avoid emails like a@b)
-        if at_idx > 0 and not re.match(r"[\s、。,.!?！？:：;；/／()（）\[\]「」『』<>]", normalized[at_idx - 1]):
-            pos = at_idx + 1
+    while (marker := normalized.find("@", pos)) >= 0:
+        pos = marker + 1
+        if marker and not _MENTION_PREFIX.match(normalized[marker - 1]):
             continue
-        rest = normalized[at_idx + 1:]
-        matched_len = 0
-        for token, ci, kind, val in candidates:
-            tlen = len(token)
-            if len(rest) < tlen:
+        try:
+            token, length = _mention_target(normalized[pos:], names, candidates)
+        except records.InvalidFields:
+            if previous:
                 continue
-            head = rest[:tlen]
-            if (head.lower() == token if ci else head == token):
-                if _MENTION_BOUNDARY.match(rest[tlen:]):
-                    matched_len = tlen
-                    pair = (kind, val)
-                    if pair not in tokens:
-                        tokens.append(pair)
-                    break
-        pos = at_idx + 1 + matched_len
+            raise
+        if token and token not in tokens:
+            tokens.append(token)
+        pos += length
     return tokens
 
 
-def resolve_text_mention_sources(db, text, *, now=None):
+def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     """Resolve non-quoted mention tokens in ``text`` into per-source staff sets and ordered recipients."""
-    tokens = parse_text_mention_tokens(db, text)
+    tokens = parse_text_mention_tokens(db, text, previous=previous)
     if not tokens:
         return {
             "ordered": [],
@@ -256,14 +256,14 @@ def resolve_text_mention_sources(db, text, *, now=None):
     }
 
 
-def resolve_text_mentions(db, text, *, now=None):
+def resolve_text_mentions(db, text, *, now=None, previous=False):
     """Extract staff IDs mentioned in non-quoted lines of ``text`` via @氏名, @全員/@all, or @当番/@onduty.
 
     Uses longest-match positional scanning with token boundary checks so a shorter staff name never
     matches as a prefix of a longer staff name, and quoted lines (starting with ``>`` / ``＞``) never
     re-trigger mentions (such as a rotated ``@当番``).
     """
-    return resolve_text_mention_sources(db, text, now=now)["ordered"]
+    return resolve_text_mention_sources(db, text, now=now, previous=previous)["ordered"]
 
 
 def prefs(db, staff_id, *, now=None):

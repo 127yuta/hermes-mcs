@@ -138,39 +138,46 @@ function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildMentionMatcher() {
-  const staff = activeStaffOptions();
-  const me = staff.find(s => s.staff_id === hc.actor);
-  const myNames = new Set();
-  if (me?.name) {
-    myNames.add(me.name);
-    myNames.add(me.name.replace(/\s+/g, ""));
+// Keep token boundaries in sync with homecare_notifications. Quoted text never expands the audience.
+function buildMentionMatcher(staff = collabStaff()) {
+  const named = new Map();
+  for (const row of staff) {
+    for (const alias of new Set([row.name, row.compact])) {
+      if (!alias) continue;
+      if (!named.has(alias)) named.set(alias, new Set());
+      named.get(alias).add(row.id);
+    }
   }
-  const tokens = ["全員", "当番"];
-  for (const s of staff) {
-    if (!s.name) continue;
-    tokens.push(s.name);
-    const compact = s.name.replace(/\s+/g, "");
-    if (compact && compact !== s.name) tokens.push(compact);
+  const tokens = [...named.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  tokens.push("全員", "当番", "[aA][lL][lL]", "[oO][nN][dD][uU][tT][yY]");
+  const boundary = "\\s、。,.!?！？:：;；/／()（）\\[\\]「」『』<>";
+  const pattern = new RegExp("(^|[" + boundary + "])([@＠](" + tokens.join("|")
+    + ")(?:（職員ID ([1-9][0-9]{0,18})）)?)(?!（職員ID)(?=(?:さん|様|先生|氏|君)?(?:$|[" + boundary + "@＠]))", "g");
+  return {pattern, named};
+}
+
+function textMentions(line, matcher) {
+  if (/^\s*[>＞]/.test(line) || !/[@＠]/.test(line)) return [];
+  const found = [];
+  for (const match of line.matchAll(matcher.pattern)) {
+    const [, prefix, token, name, key] = match;
+    const ids = matcher.named.get(name);
+    const all = !key && /^(?:全員|all)$/i.test(name), duty = !key && /^(?:当番|onduty)$/i.test(name);
+    const ambiguous = !all && !duty && (key ? !ids?.has(Number(key)) : ids?.size !== 1);
+    const me = !ambiguous && (all || (duty ? notifState.onDuty : key ? Number(key) === hc.actor : ids?.has(hc.actor)));
+    found.push({start: match.index + prefix.length, token, all, duty, ambiguous, me});
   }
-  const unique = [...new Set(tokens)].sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(`([@＠](?:${unique.map(escapeRegExp).join("|")}))`, "g");
-  return {pattern, myNames};
+  return found;
 }
 
 function appendRichTextWithMentions(target, lineText, matcher) {
-  if (!lineText) return;
-  const parts = String(lineText).split(matcher.pattern);
-  for (const part of parts) {
-    if (!part) continue;
-    if ((part.startsWith("@") || part.startsWith("＠")) && part.length > 1) {
-      const bare = part.slice(1);
-      const isMe = bare === "全員" || (bare === "当番" && notifState.onDuty) || matcher.myNames.has(bare);
-      target.append(el("span", part, `collab-mention-pill${isMe ? " is-me" : ""}`));
-    } else {
-      target.append(part);
-    }
+  let from = 0;
+  for (const {start, token, me} of textMentions(lineText, matcher)) {
+    if (start > from) target.append(lineText.slice(from, start));
+    target.append(el("span", token, "collab-mention-pill" + (me ? " is-me" : "")));
+    from = start + token.length;
   }
+  if (from < lineText.length) target.append(lineText.slice(from));
 }
 
 function renderRichMessageBody(text, {compact = false} = {}) {
@@ -186,7 +193,7 @@ function renderRichMessageBody(text, {compact = false} = {}) {
       const qBox = el("blockquote", null, "collab-quote-block");
       buf.forEach((line, idx) => {
         if (idx > 0) qBox.append("\n");
-        appendRichTextWithMentions(qBox, line, matcher);
+        qBox.append(line);
       });
       wrap.append(qBox);
     } else {
@@ -202,7 +209,7 @@ function renderRichMessageBody(text, {compact = false} = {}) {
   };
 
   for (const rawLine of lines) {
-    const qMatch = rawLine.match(/^(?:>\s?|＞\s?)(.*)$/);
+    const qMatch = rawLine.match(/^\s*[>＞]\s?(.*)$/);
     if (qMatch) {
       if (mode !== "quote") flush();
       mode = "quote";
@@ -588,8 +595,8 @@ function collabRecordLinks(item) {
   return controls;
 }
 
-function buildMessageCard(msg, activeStaffCount, handlers = {}) {
-  const {onRefreshSingle = null, onReloadAll = null, onArchived = null, preserveThreadOpen = null, preserveReplyDraft = ""} = handlers;
+function buildMessageCard(msg, handlers) {
+  const {staffName, onRefreshSingle = null, onReloadAll = null, onArchived = null, preserveThreadOpen = null, preserveReplyDraft = ""} = handlers;
   const reloadCard = (opts = {}) => (onRefreshSingle ? onRefreshSingle(msg.message_id, opts) : onReloadAll?.());
 
   const focused = collabState.focusId && collabState.focusId === msg.message_id;
@@ -602,7 +609,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
     chip(MSG_CHANNELS[msg.channel] || msg.channel, msg.channel === "direct" ? "planned" : "muted"),
     msg.priority !== "normal" ? chip(MSG_PRIORITIES[msg.priority], "warn") : null,
     msg.pinned ? chip("ピン留め", "info") : null,
-    unresolved ? chip("要返答・未解決", "warn") : msg.resolved ? chip(`解決済み${msg.resolved_by_name ? `（${msg.resolved_by_name}）` : ""}`, "done") : null,
+    unresolved ? chip("要返答・未解決", "warn") : msg.resolved ? chip(`解決済み${msg.resolved_by_name ? `（${staffName(msg.resolved_by, msg.resolved_by_name)}）` : ""}`, "done") : null,
     msg.mentioned_me ? chip("自分宛て", "warn") : null,
     msg.bookmarked ? chip("しおり", "info") : null,
   );
@@ -612,7 +619,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   const authorMeta = el("div", null, "collab-author-meta",
     buildStaffAvatar(msg.author_staff_id, msg.author_name),
     el("div", null, "collab-author-lines",
-      el("strong", msg.author_name, "collab-author-name"),
+      el("strong", staffName(msg.author_staff_id, msg.author_name), "collab-author-name"),
       timeSpan,
     ),
   );
@@ -627,7 +634,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   const bodyBox = el("div", null, "collab-msg-body-wrap", renderRichMessageBody(msg.body));
 
   const mentionRow = msg.mentions?.length
-    ? el("p", `宛先: ${msg.mentions.map(m => `@${m.name}`).join("、")}`, "hc-quiet")
+    ? el("p", `宛先: ${msg.mentions.map(m => "@" + staffName(m.staff_id, m.name)).join("、")}`, "hc-quiet")
     : null;
 
   // Linked tasks created from this message
@@ -646,10 +653,10 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   const reactionBar = el("div", null, "collab-stamps", buildReactionBar(msg, () => reloadCard(), status),
     actionHelp("リアクションと確認", "スタンプはもう一度押すと取り消せます。確認を記録するには「確認しました」を押します。"));
 
-  const ackNames = (msg.acks || []).map(a => a.name).join("、");
+  const ackNames = (msg.acks || []).map(a => staffName(a.staff_id, a.name)).join("、");
   const ackSummary = el("p", msg.ack_count
     ? `確認済み ${msg.ack_count}名（${ackNames}）`
-    : `確認済み 0名（在籍 ${activeStaffCount}名）`, "hc-quiet");
+    : "確認済み 0名", "hc-quiet");
 
   // Thread replies section (declared before actionRow so "引用返信" can target replyInput directly)
   const replies = msg.replies || [];
@@ -720,7 +727,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
 
   const quoteBtn = el("button", null, "text-button", icon("chat"), el("span", "引用返信"), {
     type: "button",
-    onclick: () => insertQuoteReply(msg.author_name, msg.body),
+    onclick: () => insertQuoteReply(staffName(msg.author_staff_id, msg.author_name), msg.body),
   });
 
   const pinBtn = el("button", null, "text-button", icon("pin"), el("span", msg.pinned ? "ピン解除" : "ピン留め"), {
@@ -830,7 +837,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
     const repActions = el("div", null, "collab-reply-actions");
     repActions.append(el("button", "引用", "text-button", {
       type: "button",
-      onclick: () => insertQuoteReply(rep.author_name, rep.body),
+      onclick: () => insertQuoteReply(staffName(rep.author_staff_id, rep.author_name), rep.body),
     }));
     if (rep.author_staff_id === hc.actor) {
       repActions.append(el("button", "編集", "text-button", {
@@ -872,7 +879,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
       el("div", null, "collab-reply-meta",
         el("div", null, "collab-reply-author",
           buildStaffAvatar(rep.author_staff_id, rep.author_name, {small: true}),
-          el("strong", rep.author_name),
+          el("strong", staffName(rep.author_staff_id, rep.author_name)),
           repTime,
         ),
         repActions,
@@ -987,8 +994,9 @@ function taskMatchesActiveFilters(task) {
   return true;
 }
 
-function buildTaskCard(task, handlers = {}) {
+function buildTaskCard(task, handlers) {
   const {
+    staffName,
     onRecordPatched = null,
     onReloadAll = null,
     preserveCommentsOpen = null,
@@ -1018,7 +1026,7 @@ function buildTaskCard(task, handlers = {}) {
       onclick: () => setScreen("collab", {section: "messages", id: task.source_message_id}),
     }) : null,
   );
-  const metaText = `担当: ${task.assignee_name || "未割当"} / 依頼: ${task.creator_name}`;
+  const metaText = `担当: ${staffName(task.assignee_staff_id, task.assignee_name) || "未割当"} / 依頼: ${staffName(task.created_by, task.creator_name)}`;
   const head = el("div", null, "card-head",
     el("div", null, "collab-card-title-wrap", chips, el("h3", task.title)),
     el("div", null, "collab-author-meta",
@@ -1028,7 +1036,7 @@ function buildTaskCard(task, handlers = {}) {
   );
   const detailNode = task.detail ? renderRichMessageBody(task.detail) : null;
   const doneNote = task.status === "done" && task.completed_at
-    ? el("p", `完了: ${task.completed_by_name || ""}（${postTime(task.completed_at)}）${task.completion_note ? ` — ${task.completion_note}` : ""}`, "hc-quiet")
+    ? el("p", `完了: ${staffName(task.completed_by, task.completed_by_name) || ""}（${postTime(task.completed_at)}）${task.completion_note ? ` — ${task.completion_note}` : ""}`, "hc-quiet")
     : null;
 
   const actions = el("div", null, "card-actions");
@@ -1082,7 +1090,7 @@ function buildTaskCard(task, handlers = {}) {
     const reassign = el("select", null, "collab-reassign", new Option("担当変更…", ""), new Option("未割当にする", "none"));
     for (const s of activeStaffOptions()) {
       if (s.staff_id === task.assignee_staff_id) continue;
-      reassign.append(new Option(`${s.name} へ変更`, String(s.staff_id)));
+      reassign.append(new Option(`${staffName(s.staff_id, s.name)} へ変更`, String(s.staff_id)));
     }
     reassign.setAttribute("aria-label", "担当者を変更");
     reassign.onchange = () => {
@@ -1126,7 +1134,7 @@ function buildTaskCard(task, handlers = {}) {
       el("div", null, "collab-reply-meta",
         el("div", null, "collab-reply-author",
           buildStaffAvatar(c.author_staff_id, c.author_name, {small: true}),
-          el("strong", c.author_name),
+          el("strong", staffName(c.author_staff_id, c.author_name)),
           cTime,
         ),
       ),

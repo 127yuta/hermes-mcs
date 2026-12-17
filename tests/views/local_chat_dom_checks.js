@@ -5661,6 +5661,27 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(pills[0].textContent, "@当番");
     assert.equal(pills[1].textContent, "@合成花子");
 
+    // A duplicate name in the roster or its compact spelling needs an explicit ID.
+    const staff = run("hc.staff");
+    staff.push({staff_id: 3, name: "合成 花子", active: true});
+    try {
+      const options = run('buildMentionCandidates("合成花子")');
+      assert.equal(options[0].token, "@合成花子（職員ID 2）");
+      assert.equal(options[1].token, "@合成 花子（職員ID 3）");
+      assert.match(content(run('mentionQuickBar(el("textarea"))')), /@合成 花子（職員ID 3）/);
+      const examine = run("line => textMentions(line, buildMentionMatcher())");
+      assert.equal(examine("＠合成花子様。")[0].ambiguous, true);
+      assert.equal(examine("@合成花子（職員ID 2）")[0].ambiguous, false);
+      assert.equal(examine("@合成花子（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("  ＞ @全員 @当番").length, 0);
+      assert.equal(examine("user@all @alliance @全員で").length, 0);
+      assert.equal(examine("＠ALL、@合成花子（職員ID 2）")[0].all, true);
+      const message = run("renderRichMessageBody")("  > @当番\n@合成 花子（職員ID 3）さん、確認");
+      const recipients = message.querySelectorAll(".collab-mention-pill");
+      assert.equal(recipients.length, 1);
+      assert.equal(recipients[0].textContent, "@合成 花子（職員ID 3）");
+    } finally {staff.pop();}
+
     // 2. @mention autocomplete popup on textarea
     const ta = document.createElement("textarea");
     const acWrap = run("attachMentionAutocomplete")(ta);

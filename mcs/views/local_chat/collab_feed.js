@@ -121,10 +121,11 @@ function feedQuery(isTask) {
     bookmarked: s.msgBookmarkedOnly ? "1" : null};
 }
 
-function feedRowContent(item, isTask) {
+function feedRowContent(item, isTask, staffName) {
   const time = isTask ? item.due_date ? dayLabel(item.due_date) + (item.due_time ? " " + item.due_time : "") : ""
     : notifTime(item.updated_at || item.created_at);
-  const author = isTask ? item.assignee_name || "未割当" : item.author_name;
+  const author = isTask ? staffName(item.assignee_staff_id, item.assignee_name) || "未割当"
+    : staffName(item.author_staff_id, item.author_name);
   const meta = el("span", null, "feed-row-meta");
   const info = el("span", null, "feed-row-info");
   if (item.pinned) meta.append(el("span", null, "feed-symbol", icon("pin"), el("span", "ピン留め", "sr-only")));
@@ -176,7 +177,8 @@ function mountCollabFeed(container, section) {
     el("div", null, "feed-paging", back, context, position, earlier, later), cardHost);
   const rows = new Map();
   let selection = null, before = null, nextButton = null, returnTop = 0;
-  let staffCount = 0, countRequest = 0;
+  const staffName = collabStaffNames();
+  let countRequest = 0;
   const active = () => list.isConnected && hc.actor === actor && collabState.tab === section;
   function setTarget(id) {
     if (id === collabState.focusId) return;
@@ -240,6 +242,7 @@ function mountCollabFeed(container, section) {
     const draft = drafts.get(draftKey(id)) || "";
     const open = openThreads.get(id) ?? (draft ? true : null);
     const handlers = {
+      staffName,
       onReloadAll: load,
       onArchived: remove,
       onRecordPatched: patch,
@@ -248,7 +251,7 @@ function mountCollabFeed(container, section) {
       preserveReplyDraft: draft, preserveCommentDraft: draft,
     };
     row.button.setAttribute("aria-current", "true");
-    const card = isTask ? buildTaskCard(row.item, handlers) : buildMessageCard(row.item, staffCount, handlers);
+    const card = isTask ? buildTaskCard(row.item, handlers) : buildMessageCard(row.item, handlers);
     const links = collabRecordLinks(row.item);
     context.replaceChildren(...(links.length ? links : [el("strong", row.item.title || row.item.body, "feed-subject")]));
     context.classList.toggle("has-links", links.length > 0);
@@ -294,7 +297,7 @@ function mountCollabFeed(container, section) {
   function appendRow(item) {
     const id = itemId(item);
     if (rows.has(id)) return;
-    const button = el("button", null, "feed-row", {type: "button"}, feedRowContent(item, isTask));
+    const button = el("button", null, "feed-row", {type: "button"}, feedRowContent(item, isTask, staffName));
     button.onclick = () => select(id);
     button.onkeydown = event => {
       if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -363,7 +366,7 @@ function mountCollabFeed(container, section) {
         return;
       }
       row.item = item;
-      row.button.replaceChildren(...feedRowContent(item, isTask));
+      row.button.replaceChildren(...feedRowContent(item, isTask, staffName));
       if (opts.forceCommentsOpen || opts.forceThreadOpen) openThreads.set(id, true);
       if (selection === id) showCard(id, {restore: true});
     } catch {
@@ -428,7 +431,7 @@ function mountCollabFeed(container, section) {
       if (isTask) {
         countRequest++;
         controls.showCounts(data.counts);
-      } else staffCount = Number(data.active_staff_count || 0);
+      }
       const start = rows.size;
       for (const item of page) appendRow(item);
       nextButton = null;

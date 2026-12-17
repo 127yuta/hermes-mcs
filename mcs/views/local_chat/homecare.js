@@ -29,6 +29,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
+  mention_target: "メンション先を特定できません。@ に続けて氏名を入力し、職員IDを確認して候補を選び直してください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
   bad_format: "このファイルは JPEG・PNG・PDF として読めません。形式を確かめてください。",
   file_too_large: "ファイルが大きすぎます。10MBまでにしてください。",
@@ -74,7 +75,8 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
     if (upload && status === 413) data.error = "file_too_large";
     if (!upload && status === 413) throw Object.assign(new Error("入力の合計が上限を超えています。長いメモを短くして、もう一度保存してください。"),
       {code: "payload_too_large", fields: []});
-    const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");
+    const code = data.error === "invalid_fields" && data.fields?.includes?.("mention_target") ? "mention_target" : data.error;
+    const error = new Error(HC_ERRORS[code] || "保存できませんでした。");
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.batchIndex = data.batch_index; error.code = data.error;
     throw error;

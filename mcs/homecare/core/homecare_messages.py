@@ -529,7 +529,7 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
         next_duty = {sid for sid, info in existing_rows.items() if info["via_duty"]}
         next_all = {sid for sid, info in existing_rows.items() if info["via_all"]}
     else:
-        old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"] or ""))
+        old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"] or "", previous=True))
         # Explicit migration/fallback handling for legacy rows that lack per-source flags (all 0):
         # reconstruct sources conservatively from the previous body so @全員 removal never leaves non-duty viewers.
         created_duty_cache = None

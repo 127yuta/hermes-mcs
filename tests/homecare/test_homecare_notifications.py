@@ -14,6 +14,7 @@ import homecare_identities
 import homecare_links
 import homecare_messages
 import homecare_notifications
+import homecare_records
 import homecare_store
 import homecare_tasks
 import homecare_team
@@ -229,6 +230,62 @@ def test_mcs_sync_pagination_and_late_urgent_promotion(db):
     s2_urgents = homecare_notifications.listing(db, actor=s2, category="mcs_urgent")["items"]
     assert len(s2_urgents) == 1
     assert "後追い検出" in s2_urgents[0]["title"]
+
+
+def test_direct_mentions_never_pick_the_first_of_multiple_staff(db):
+    actor, other, _, _ = _setup_tenant(db)
+    first, second = [staff(db, actor, name="合成 同名")["staff_id"] for _ in range(2)]
+    different = staff(db, actor, name="合成同名一")["staff_id"]
+
+    def direct(body):
+        return homecare_messages.create(db, {"channel": "direct", "body": body, "mentions": [second]}, actor=actor)
+
+    for ambiguous in ["@合成 同名", "＠合成同名さん。", f"@合成 同名（職員ID {other}）", "@合成 同名（職員ID 1"]:
+        with pytest.raises(homecare_records.InvalidFields) as rejected:
+            direct(ambiguous)
+        assert homecare_api.error_body(rejected.value) == {"error": "invalid_fields", "fields": ["mention_target"]}
+    assert db.execute("SELECT COUNT(*) FROM tenant_messages").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM staff_notifications").fetchone()[0] == 0
+    assert homecare_notifications.resolve_text_mentions(
+        db, "＞ @合成同名\n  > @全員\n合成@合成同名 @合成同名一様。") == [different]
+
+    sent = direct(f"@合成 同名（職員ID {second}）さん、確認をお願いします。")
+    mid = sent["message_id"]
+    assert [m["staff_id"] for m in sent["mentions"]] == [second]
+    assert homecare_messages.detail(db, mid, actor=second)["message_id"] == mid
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.detail(db, mid, actor=first)
+    assert [r[0] for r in db.execute("SELECT recipient_staff_id FROM staff_notifications")] == [second]
+    outside = homecare_messages.create(
+        db, {"parent_id": mid, "body": f"@合成同名（職員ID {first}） 返信"}, actor=second)
+    assert outside["mentions"] == []
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_messages.update(db, mid, {"body": "@合成同名 修正", "version": sent["version"]}, actor=actor)
+    assert homecare_messages.detail(db, mid, actor=second)["body"] == sent["body"]
+
+
+def test_ambiguous_task_mentions_roll_back_and_existing_mentions_can_be_corrected(db):
+    actor, _, _, _ = _setup_tenant(db)
+    chosen = staff(db, actor, name="合成 同名")["staff_id"]
+    values = {"title": "合成の手順", "detail": "@合成同名 依頼", "assignee_staff_id": actor}
+    task = homecare_tasks.create(db, values, actor=actor)
+    staff(db, actor, name="合成同名")
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.create(db, values, actor=actor)
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.comment(db, task["task_id"], values["detail"], actor=actor)
+    assert db.execute("SELECT COUNT(*) FROM tenant_tasks").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM tenant_task_comments").fetchone()[0] == 0
+    updated = homecare_tasks.update(db, task["task_id"], {
+        "detail": f"@合成 同名（職員ID {chosen}） 再確認", "version": task["version"],
+    }, actor=actor)
+    with homecare_store.transaction(db):
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (chosen,))
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.comment(db, task["task_id"], updated["detail"], actor=actor)
+    corrected = homecare_tasks.update(
+        db, task["task_id"], {"detail": "確認済み", "version": updated["version"]}, actor=actor)
+    assert corrected["detail"] == "確認済み"
 
 
 def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):

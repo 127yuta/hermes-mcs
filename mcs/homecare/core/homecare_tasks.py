@@ -484,7 +484,7 @@ def update_tx(db, task_id, values, *, actor, allowed_projects=None):
 
     added_mentions_set = set()
     if detail and detail != (before["detail"] or ""):
-        old_mentions = set(notifications.resolve_text_mentions(db, before["detail"] or "", now=now))
+        old_mentions = set(notifications.resolve_text_mentions(db, before["detail"] or "", now=now, previous=True))
         added_mentions = [
             sid for sid in notifications.resolve_text_mentions(db, detail, now=now)
             if sid != actor and sid not in old_mentions and sid not in delivered_reassign

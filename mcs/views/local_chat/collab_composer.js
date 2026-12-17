@@ -152,12 +152,6 @@ function composerMenu(templates, apply) {
   return menu;
 }
 
-function composerStaff() {
-  const staff = activeStaffOptions(), names = new Map();
-  for (const row of staff) names.set(row.name, (names.get(row.name) || 0) + 1);
-  return staff.map(row => ({id: row.staff_id, label: row.name + (names.get(row.name) > 1 ? "（職員ID " + row.staff_id + "）" : "")}));
-}
-
 function composeOptions(items) {
   return Object.entries(items).map(([key, text]) => new Option(text, key));
 }
@@ -175,7 +169,8 @@ function messageEditor(draft, patient, changed) {
   const selected = el("span", "", "compose-selected");
   const legend = el("strong");
   const recipients = el("details", null, "compose-recipients", el("summary", null, "", legend, selected), choices);
-  const staff = composerStaff().filter(s => s.id !== hc.actor);
+  const people = collabStaff(), matcher = buildMentionMatcher(people);
+  const staff = people.filter(s => s.id !== hc.actor);
   const missing = draft.mentions.filter(id => !staff.some(s => s.id === id));
   for (const id of missing) staff.push({id, label: "在籍未確認（職員ID " + id + "）"});
   const checks = staff.map(({id, label}) => {
@@ -219,10 +214,12 @@ function messageEditor(draft, patient, changed) {
     if (selected.textContent !== addresses) selected.textContent = addresses;
     patient?.require(channel.value === "patient");
     tokens.hidden = direct;
-    const groups = body.value.split(/\r?\n/).filter(line => !/^\s*[>＞]/.test(line)).join("\n");
-    warning.textContent = !direct ? "" : /[@＠](?:全員|all)/i.test(groups) ? "本文の @全員 で在籍職員全員が宛先に含まれます。"
-      : /[@＠](?:当番|onduty)/i.test(groups) ? "本文の @当番 で現在の当番職員も宛先に含まれます。"
-      : /[@＠]\S/.test(groups) ? "本文のメンションも個別連絡の宛先になります。" : "";
+    const addressesInBody = body.value.split(/\r?\n/).flatMap(line => textMentions(line, matcher));
+    const feedback = addressesInBody.some(t => t.ambiguous) ? HC_ERRORS.mention_target : !direct ? ""
+      : addressesInBody.some(t => t.all) ? "本文の @全員 で在籍職員全員が宛先に含まれます。"
+      : addressesInBody.some(t => t.duty) ? "本文の @当番 で現在の当番職員も宛先に含まれます。"
+      : addressesInBody.length ? "本文のメンションも個別連絡の宛先になります。" : "";
+    if (warning.textContent !== feedback) warning.textContent = feedback;
   }
   function fill(raw) {
     channel.value = raw.channel; priority.value = raw.priority;
@@ -269,7 +266,7 @@ function freshTaskDraft() {
 function taskEditor(draft, patient, changed) {
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 160, required: true, autocomplete: "off"});
   const assignee = el("select", null, "", {name: "assignee"}, new Option("未割当", ""),
-    composerStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
+    collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
   const missing = draft.assignee && ![...assignee.options].some(o => o.value === draft.assignee) ? draft.assignee : null;
   if (missing) assignee.append(new Option("在籍未確認（職員ID " + missing + "）", missing));
   const priority = el("select", null, "", {name: "priority"}, composeOptions(TASK_PRIORITIES));
