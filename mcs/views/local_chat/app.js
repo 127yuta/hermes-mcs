@@ -140,6 +140,7 @@ const errorTexts = {
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
   config_unreadable: "設定を読み取れないため表示できません。",
+  read_timeout: "読み込みに時間がかかっています。少し待ってから「更新」を押してください。",
 };
 const warningLabels = {
   history_completeness_unverified: "MCS の履歴をすべて取得できたかは確認できていません。",

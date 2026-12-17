@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "ケアボードで患者を開いたときの依頼・返信と出来事の読込みを1回にする",
+  "summary": "患者を開いたときの訪問用のまとめで、依頼と返信の照合（訪問前の確認と連絡・返答の確認）と出来事の記録（訪問前の確認と全体像）を節ごとに読み直していたのを、それぞれ1回にしました。表示される内容は変わりません。",
+  "upgrade": "ケアボードの常駐サーバー（ai.mcs.local-chat）の再起動後に反映されます。設定の変更は不要です。",
+  "details": [
+    "訪問前の確認（patient_context_view.previsit）は、同じスナップショットで読んだ依頼・返信の照合結果を受け取れます。渡されないときは従来どおり自分で読みます。",
+    "チャットのカードなど1つの節だけを表示する経路は従来どおりです。"
+  ],
+  "refs": [
+    "mcs/views/patient_brief.py",
+    "mcs/views/patient_context_view.py",
+    "mcs/notify/notify_views.py",
+    "tests/views/test_patient_brief.py"
+  ]
+}

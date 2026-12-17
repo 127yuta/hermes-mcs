@@ -106,8 +106,7 @@ def _live_read_snapshot(snapshot, tmp_path):
     db = _sqlite3.connect(copy)
     try:
         with db:
-            for table in ("patient_reply_counts", "patient_replies", "patient_request_rollup",
-                          "patient_inference_coverage"):
+            for table in ("patient_reply_counts", "patient_replies", "patient_request_rollup"):
                 db.execute(f"DROP TABLE IF EXISTS {table}")
     finally:
         db.close()
