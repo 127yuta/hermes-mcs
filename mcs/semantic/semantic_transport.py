@@ -24,6 +24,7 @@ _inference_purpose = ContextVar("semantic_inference_purpose", default="backlog")
 _job_providers = ContextVar("semantic_job_providers", default=None)
 _member_dispatch = ContextVar("semantic_member_dispatch", default=None)
 _local_model_scope = ContextVar("semantic_local_model_scope", default=None)
+_summary_request = ContextVar("semantic_summary_request", default=None)
 
 
 @contextmanager
@@ -376,11 +377,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def get_provider(purpose):
         if purpose not in providers:
             import semantic_llm
+            import semantic_summary_chunks
             providers[purpose] = cloud_inference.CloudInferenceUnit(
                 ledger, cfg, route="semantic_backlog", purpose=purpose, project_id=job["project_id"],
                 message_id=job["message_id"], unit_key=f"semantic:{job['job_id']}:{pl.get('generation', '')}",
                 deadline=deadline, current=scoped_current, dispatch=dispatch, transport=request,
-                cache_heads=semantic_llm._CLOUD_CACHE_HEADS)
+                cache_heads=(*semantic_llm._CLOUD_CACHE_HEADS,
+                             semantic_summary_chunks.SUMMARY_SYSTEM))
         return providers[purpose]
 
     try:
@@ -802,6 +805,35 @@ _SUMMARY_RESPONSE_SCHEMA = {
     "required": ["claims", "limitations"]}
 
 
+@contextmanager
+def summary_request(*, system: str | None, schema: dict | None):
+    """Shape of the summary requests sent inside: the fixed ``system`` part the
+    prompt starts with (sent as its own leading message to the local model;
+    a cloud send keeps the one prompt, whose cache head it is) and the
+    response schema of this part."""
+    token = _summary_request.set((system, schema))
+    try:
+        yield
+    finally:
+        _summary_request.reset(token)
+
+
+def summary_output_cap(local_llm_chars: int | None = None) -> int:
+    """Output ceiling of one summary request for the producer this job uses.
+
+    A cloud producer answers under its own selected ceiling. The local model
+    keeps LLM_SUMMARY_MAX_TOKENS, lowered to what one slot can still hold
+    when the prompt's size is given (local_llm.output_room)."""
+    provider = _job_model.get()
+    if provider is not None:
+        selection = getattr(provider, "selection", None)
+        cap = selection.get("max_tokens") if isinstance(selection, dict) else None
+        return cap if type(cap) is int and cap > 0 else LLM_LONG_MAX_TOKENS
+    if local_llm_chars is None:
+        return LLM_SUMMARY_MAX_TOKENS
+    return max(1, local_llm.output_room(None, local_llm_chars, LLM_SUMMARY_MAX_TOKENS))
+
+
 def _summary_target() -> bool:
     target = _inference_target.get()
     return isinstance(target, tuple) and len(target) == 2 and target[1] == "summary"
@@ -971,9 +1003,18 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     # runtime sized ``timeout`` to the job deadline (absolute)
     call_deadline = time.monotonic() + timeout
     summary_target = _summary_target()
+    schema = _SUMMARY_RESPONSE_SCHEMA if summary_target else None
+    system = None
     if summary_target:
         max_tokens = min(max_tokens, LLM_SUMMARY_MAX_TOKENS)
-    key = _long_key(model, prompt, _summary_long_variant(max_tokens, _SUMMARY_RESPONSE_SCHEMA)
+        request = _summary_request.get()
+        if request is not None:
+            # a part request carries its own schema; its fixed head goes
+            # as the system message so the server can keep that prefix
+            schema = request[1]
+            if request[0] and prompt.startswith(request[0]):
+                system = request[0]
+    key = _long_key(model, prompt, _summary_long_variant(max_tokens, schema)
                     if summary_target else None)
     level = _long_marks().get(key, 0)
     if summary_target:
@@ -996,7 +1037,6 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     # miss pays the probe margin inside the shared turn — a TTL crossing
     # between two reads must not split probe and body turns
     format_memory = _SUMMARY_FMT_CACHE if summary_target else _format_memory(endpoint, model)
-    schema = _SUMMARY_RESPONSE_SCHEMA if summary_target else None
     schema_name = _SUMMARY_SCHEMA_NAME if summary_target else None
     cached = _cached_format(endpoint, model, format_memory)
     probe_due = cached is None and not summary_target
@@ -1059,7 +1099,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
         probing = probe_due and first_call
         with local_llm.call_route(metric_route):
             result = local_llm.formatted_chat(
-                prompt, endpoint=endpoint, model=model, fmt=fmt,
+                prompt[len(system):] if system else prompt, endpoint=endpoint, model=model, fmt=fmt,
                 client_route="mcs.semantic", timeout=timeout, schema=schema,
                 schema_name=schema_name,
                 deadline=call_deadline, max_tokens=max_tokens,
@@ -1071,7 +1111,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                 turn_fit=_probe_turn_fit,
                 sender=send, prepare_send=_send_kwargs,
                 before_send=_send_budget_open, before_retry=_retry_budget_open,
-                on_downgrade=_format_downgraded)
+                on_downgrade=_format_downgraded, system=system)
         first_call = False
         response = result.response
         fmt = result.format

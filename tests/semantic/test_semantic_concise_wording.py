@@ -6,9 +6,12 @@ from semantic_testkit import _seeded
 
 
 def test_summary_prompt_carries_concise_style_rules():
-    assert semantic_llm._CONCISE_STYLE_RULES in semantic_llm._SUMMARY_PROMPT
-    for phrase in ("体言止めか短い常体", "全角40字前後", "否定・取消・予定・伝聞・本人以外"):
-        assert phrase in semantic_llm._SUMMARY_PROMPT
+    import semantic_summary_chunks
+    # the frozen generation-1 prompt and the instruction sent today
+    for prompt in (semantic_llm._SUMMARY_PROMPT, semantic_summary_chunks.SUMMARY_SYSTEM):
+        assert semantic_llm._CONCISE_STYLE_RULES in prompt
+        for phrase in ("体言止めか短い常体", "全角40字前後", "否定・取消・予定・伝聞・本人以外"):
+            assert phrase in prompt
 
 
 def test_legacy_code_limitations_render_in_their_concise_form():

@@ -1,6 +1,8 @@
 """The summary meaning generation stays outside the input fingerprint (synthetic only)."""
 import hashlib
+import json
 
+import semantic_drain as drain
 import semantic_jev
 import semantic_llm
 import semantic_policy
@@ -11,6 +13,8 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from mcs_util import payload_hash
 from semantic_extraction import v2_generation
 from semantic_testkit import _cfg
+from test_registry_requeue import _drain, _evaluated, _job, _settle, _state
+from test_registry_requeue import store as store  # noqa: F401 (fixture)
 
 # Digests of the generation-1 literals every stored bundle fingerprint was built from.
 GENERATION1_DIGESTS = {
@@ -61,3 +65,69 @@ def test_a_later_generation_requeues_without_touching_the_input_fingerprint(monk
     assert semantic_summary_chunks.row_current({"summary_meaning_generation": 2})
     # A malformed stored value reads as generation 1, never as current.
     assert semantic_summary_chunks.row_generation({"summary_meaning_generation": True}) == 1
+
+
+def _summary_rows(store):
+    return [(row["artifact_id"], json.loads(row["meta"]))
+            for row in store.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='semantic_summary' "
+                                        "AND message_id=1 ORDER BY artifact_id")]
+
+
+def _shown(store, cfg):
+    scfg = semantic_policy.runtime_config(cfg)[0]
+    fp = semantic_store.thread_bundle(store.db, 1, 1, [1])["source_fingerprint"]
+    return semantic_store.current_artifact(store.db, semantic_policy.KIND_SUMMARY, 1, fp,
+                                           semantic_policy.policy_fingerprint(scfg))
+
+
+def test_an_earlier_generation_summary_stays_shown_until_its_replacement_is_written(store, monkeypatch):
+    cfg = _cfg(loop_mode="off")
+    scfg = semantic_policy.runtime_config(cfg)[0]
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    fingerprint = semantic_store.thread_bundle(store.db, 1, 1, [1])["source_fingerprint"]
+    old_id = _shown(store, cfg)["artifact_id"]
+    assert semantic_summary_chunks.META_KEY not in _summary_rows(store)[-1][1]
+
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    assert semantic_store.thread_bundle(store.db, 1, 1, [1])["source_fingerprint"] == fingerprint
+    # still usable for readers, queued again for the new generation
+    assert _state(store, cfg) == "legacy_passed"
+    _settle(store, cfg)
+    payload = json.loads(_job(store)["payload"])
+    assert _job(store)["state"] == "pending"
+    assert payload["execution_generation"] == semantic_runtime.execution_generation(scfg)
+    assert _shown(store, cfg)["artifact_id"] == old_id      # nothing hidden while queued
+
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done" and _state(store, cfg) == "current"
+    newest_id, newest = _summary_rows(store)[-1]
+    assert newest_id > old_id and _shown(store, cfg)["artifact_id"] == newest_id
+    assert newest[semantic_summary_chunks.META_KEY] == 2
+    assert newest["fingerprint"] == fingerprint
+
+
+def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monkeypatch):
+    import semantic_reprocess
+    cfg = _cfg(loop_mode="off")
+    scfg = semantic_policy.runtime_config(cfg)[0]
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    with store.db:
+        # a synthetic stand-in for a generation-1 no-claims stub
+        store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.output_overlong',1) "
+                         "WHERE kind='semantic_summary' AND message_id=1")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    generation = semantic_runtime.execution_generation(scfg)
+    rows = semantic_reprocess._stub_reprocess_sql(store.db, 10, generation)
+    assert [row["message_id"] for row in rows] == [1]
+    scans = []
+    for _ in range(32):
+        report = drain.reprocess_step(store, cfg)
+        scans.append(report.get("priority_scan") or {})
+        if report.get("phase") in ("waiting", "complete"):
+            break
+    assert any(scan.get("stub_candidates") == 1 for scan in scans)
+    assert json.loads(_job(store)["payload"])["execution_generation"] == generation
+    # adopted under this generation: the stub shape no longer selects it
+    assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []

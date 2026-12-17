@@ -262,12 +262,23 @@ _CLOUD_CACHE_HEADS = tuple(dict.fromkeys((
 )))
 
 
-def _facts_brief(facts: list) -> str:
+def _facts_brief(facts: list, indexes=None) -> str:
+    """Numbered fact lines (the global numbers), with the quantity notation
+    of each candidate's own evidence quote: the claim audit compares a
+    claim's numbers with exactly that quote (semantic_quantities)."""
+    from semantic_quantities import extract_quantities
     lines = []
-    for i, f in enumerate(facts):
+    for i in (range(len(facts)) if indexes is None else indexes):
+        f = facts[i]
         lines.append(f"{i}. [{f['kind']}/{f['status']}/{f['polarity']}] "
                      f"{f['statement']}"
                      + (f"（{f['time_text']}）" if f.get("time_text") else ""))
+        evidence = f.get("_evidence")
+        quote = evidence.get("quote") if isinstance(evidence, dict) else None
+        notation = [q.get("raw") for q in extract_quantities(quote)
+                    if isinstance(q.get("raw"), str) and q.get("raw")]
+        if notation:
+            lines.append("   数量表記: " + "、".join(dict.fromkeys(notation)))
     return "\n".join(lines) or "(なし)"
 
 
@@ -323,22 +334,88 @@ def _output_overlong_stub(bundle: dict, target_id: int) -> dict:
             "audit_status": "pending", "_output_overlong": True}
 
 
+def _part_label(part: list, total: int) -> str:
+    """Which candidates one part asks for; ``1/1`` only when it holds all of them."""
+    if len(part) == total:
+        return "1/1"
+    return f"事実候補 {','.join(str(i) for i in part)} 番のみ（全{total}件の一部）"
+
+
+def _part_answer(response, facts: list, part: list):
+    """Validate one part's answer. Returns (answer, raw claims, raw limitations, None)
+    or (None, None, None, fixed validation code) — never response content."""
+    raw = json_answer_object(response)
+    if raw is None:
+        return None, None, None, "json_object_invalid"
+    claims_in = raw.get("claims")
+    if not isinstance(claims_in, list):
+        return None, None, None, "claims_not_list"
+    allowed = set(part)
+    claims = []
+    for c in claims_in:
+        if not isinstance(c, dict):
+            return None, None, None, "claim_not_object"
+        text, section = c.get("text"), c.get("section")
+        kind = c.get("claim_kind", "reported_fact")
+        refs = c.get("fact_refs")
+        if not isinstance(text, str) or not text.strip():
+            return None, None, None, "claim_text_invalid"
+        if section not in CLAIM_SECTIONS:
+            section = "other"
+        if kind not in CLAIM_KINDS:
+            kind = "reported_fact"
+        if not isinstance(refs, list):
+            refs = []
+        # A number outside this part (or the list) cites nothing this part
+        # was asked about; a reported_fact left without evidence stays
+        # flagged for the audit (INV-07), never dropped silently.
+        refs = [r for r in refs if type(r) is int and r in allowed and 0 <= r < len(facts)]
+        claims.append({
+            "section": section, "text": text.strip(), "claim_kind": kind,
+            "fact_refs": refs,
+            "status": c.get("status") if c.get("status") in FACT_STATUSES else "not_stated",
+            "polarity": c.get("polarity") if c.get("polarity") in POLARITIES else "uncertain"})
+    limitations = raw.get("limitations", [])
+    if limitations is None:
+        limitations = []
+    elif isinstance(limitations, str):
+        limitations = [limitations]  # preserve the whole supplement, never discard it
+    if not isinstance(limitations, list):
+        return None, None, None, "limitations_not_list"
+    for item in limitations:
+        if not isinstance(item, str):
+            # Fixed JSON type only; never disclose keys or values.
+            code = {dict: "object", list: "array", type(None): "null",
+                    bool: "boolean", int: "number", float: "number"}.get(
+                        type(item), "unknown")
+            return None, None, None, f"limitations_item_{code}"
+    return {"claims": claims, "limitations": list(limitations)}, claims_in, limitations, None
+
+
 def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
               verdicts: dict, feedback: list | None = None,
               deadline: float | None = None,
               return_reason: bool = False, *, error_out: dict | None = None,
-              format_repair: bool = False):
-    """Local-LLM summary in the common Claim schema. Jev verdicts are
-    context for the writer, never forced truth (§15.3). The FULL target
-    body and thread context are passed untruncated; if the prompt would
-    exceed PROMPT_CHAR_LIMIT no model call is made and the result is a
-    stub flagged _input_oversize (audit forces NEEDS_REVIEW — never a
-    silent partial PASS).
+              format_repair: bool | str = False, part_store=None):
+    """Local-LLM summary in the common Claim schema, written in bounded parts
+    (semantic_summary_chunks). Jev verdicts are context for the writer, never
+    forced truth (§15.3). The FULL target body and thread context go with
+    every part, untruncated; a part whose prompt would exceed
+    PROMPT_CHAR_LIMIT (or that the backend rejects as too large) is split,
+    and only one candidate that still does not fit makes the stub flagged
+    _input_oversize (audit forces NEEDS_REVIEW — never a silent partial
+    PASS). A part stopped by its output ceiling is split the same way; one
+    candidate that still overflows makes the _output_overlong stub.
 
+    ``part_store`` (semantic_summary_chunks.PartStore) keeps answered parts,
+    so a deadline between parts loses nothing. ``format_repair`` (a fixed
+    validation code) and ``feedback`` add their suffix to every part sent.
     ``return_reason=True`` preserves the normal result while identifying a
     deadline/resource wait versus an unsuccessful model response.  Existing
     callers keep the original ``dict | None`` return shape by default.
     ``error_out`` receives a fixed validation code, never response content."""
+    import semantic_summary_chunks as chunks
+    import semantic_transport
 
     if error_out is not None:
         error_out.pop("code", None)
@@ -351,7 +428,6 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
         if error_out is not None and validation_code is not None:
             error_out["code"] = validation_code
         if validation_code is not None and answered[0]:
-            import semantic_transport
             semantic_transport.record_cloud_validation_failure(validation_code)
         return (value, reason) if return_reason else value
 
@@ -364,88 +440,104 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
                "unparsed_attachment_count": len(m.get("attachments", []))}
               for m in bundle["members"]]
     target_input = next(m for m in inputs if m["message_id"] == target_id)
+    target_text = json.dumps(target_input, ensure_ascii=False)
     ctx = json.dumps([m for m in inputs if m["message_id"] != target_id],
                      ensure_ascii=False)
-    prompt = _SUMMARY_PROMPT % (json.dumps(target_input, ensure_ascii=False),
-                                ctx, _facts_brief(facts),
-                                _verdicts_brief(verdicts))
+    verdict_text = _verdicts_brief(verdicts)
+    suffix = ""
     if format_repair:
-        prompt += _format_repair_suffix(format_repair if isinstance(format_repair, str) else None)
+        suffix = _format_repair_suffix(format_repair if isinstance(format_repair, str) else None)
     elif feedback:
-        prompt += _REPAIR_SUFFIX % "\n".join(feedback[:10])
+        suffix = _REPAIR_SUFFIX % "\n".join(feedback[:10])
     if deadline is not None and time.monotonic() > deadline:
         return result(None, "deadline")
-    if len(prompt) > PROMPT_CHAR_LIMIT:
-        return result(_oversize_stub(bundle, target_id))
-    import semantic_transport
-    failure_before = semantic_transport.llm_failure_state()
-    try:
-        kwargs = {"max_tokens": semantic_transport.LLM_SUMMARY_MAX_TOKENS} \
-            if runtime.accepts_keyword(llm_fn, "max_tokens") else {}
-        response = llm_fn(prompt, **kwargs)
+    model = semantic_transport.llm_model()
+    local_per_part = chunks.facts_per_part(semantic_transport.LLM_SUMMARY_MAX_TOKENS)
+    pending = chunks.plan_parts(facts, chunks.facts_per_part(semantic_transport.summary_output_cap()))
+    answers = []
+    providers = []
+    while pending:
+        part = pending.pop(0)
+        if answers and deadline is not None and time.monotonic() > deadline:
+            return result(None, "deadline")
+        prompt = chunks.SUMMARY_SYSTEM + chunks.SUMMARY_PART % (
+            _part_label(part, len(facts)), target_text, ctx,
+            _facts_brief(facts, part), verdict_text) + suffix
+        if len(prompt) > PROMPT_CHAR_LIMIT:
+            if len(part) > 1:
+                pending[0:0] = chunks.split_part(part)
+                continue
+            return result(_oversize_stub(bundle, target_id))
+        cap = semantic_transport.summary_output_cap(local_llm_chars=len(prompt))
+        if len(part) > chunks.facts_per_part(cap):
+            # a smaller slot left less output room than the plan assumed
+            pending[0:0] = chunks.split_part(part, chunks.facts_per_part(cap))
+            continue
+        schema =chunks.part_schema(part, CLAIM_SECTIONS, CLAIM_KINDS, FACT_STATUSES, POLARITIES)
+        key = chunks.part_key(model, prompt, cap, schema)
+        stored = part_store.load(key) if part_store is not None else None
+        if stored is not None:
+            answers.append((part, stored["claims"], stored["limitations"]))
+            providers.extend(stored["providers"])
+            continue
+        failure_before = semantic_transport.llm_failure_state()
+        try:
+            with semantic_transport.summary_request(system=chunks.SUMMARY_SYSTEM, schema=schema), \
+                    semantic_transport.trace_inference() as observed:
+                kwargs = {"max_tokens": cap} if runtime.accepts_keyword(llm_fn, "max_tokens") else {}
+                response = llm_fn(prompt, **kwargs)
+        except runtime.LLMRejected:
+            # the backend refused the prompt (context window): a smaller
+            # part may fit; one candidate that cannot is the terminal
+            # oversize outcome, reached without burning a retry
+            if len(part) > 1:
+                pending[0:0] = chunks.split_part(part)
+                continue
+            return result(_oversize_stub(bundle, target_id))
         failure_after = semantic_transport.llm_failure_state()
-        if error_out is not None and response is None \
-                and failure_after[0] != failure_before[0]:
+        failed = failure_after[0] != failure_before[0] and failure_after[1] is not None
+        if error_out is not None and response is None and failed:
             error_out["llm_failure"] = failure_after[1]
             error_out["llm_failure_detail"] = failure_after[2]
-    except runtime.LLMRejected:
-        # the backend refused the prompt (context window) — same
-        # terminal oversize outcome as the local char gate, reached
-        # without burning a retry on an input that can never pass
-        return result(_oversize_stub(bundle, target_id))
-    answered[0] = isinstance(response, str)
-    if deadline is not None and time.monotonic() > deadline:
-        return result(None, "deadline")
-    raw = json_answer_object(response)
-    if raw is None:
-        return result(None, "model", "json_object_invalid")
-    claims_in = raw.get("claims")
-    if not isinstance(claims_in, list):
-        return result(None, "model", "claims_not_list")
+        answered[0] = answered[0] or isinstance(response, str)
+        if (response is None and failed and len(part) > 1
+                and failure_after[1] in ("length_stop", "long_ceiling")):
+            detail = failure_after[2] if isinstance(failure_after[2], dict) else {}
+            local = detail.get("backend") == "local" or failure_after[1] == "long_ceiling"
+            pending[0:0] = chunks.split_part(part, local_per_part if local else None)
+            continue
+        # one candidate that still overflows is a model failure carrying its
+        # length code: the caller decides whether that is the overlong stub
+        # (_obtain_summary._output_overlong_failure), exactly as before parts
+        answer, claims_in, limitations_in, code = _part_answer(response, facts, part)
+        if code is not None:
+            return result(None, "model", code)
+        if chunks.answer_at_bound(claims_in, limitations_in, part):
+            if len(part) > 1:
+                pending[0:0] = chunks.split_part(part)
+                continue
+            return result(_output_overlong_stub(bundle, target_id))
+        provider = observed[-1] if observed else None
+        if provider is not None:
+            providers.append(provider)
+        if part_store is not None:
+            part_store.save(key, answer["claims"], answer["limitations"], provider)
+        answers.append((part, answer["claims"], answer["limitations"]))
+        if pending and deadline is not None and time.monotonic() > deadline:
+            return result(None, "deadline")   # the answered part is kept for the next pass
+    for provider in providers:
+        semantic_transport._record_inference(provider)
+    answers.sort(key=lambda item: item[0][0] if item[0] else -1)
     claims = []
-    for i, c in enumerate(claims_in):
-        if not isinstance(c, dict):
-            return result(None, "model", "claim_not_object")
-        text, section = c.get("text"), c.get("section")
-        kind = c.get("claim_kind", "reported_fact")
-        refs = c.get("fact_refs")
-        if not isinstance(text, str) or not text.strip():
-            return result(None, "model", "claim_text_invalid")
-        if section not in CLAIM_SECTIONS:
-            section = "other"
-        if kind not in CLAIM_KINDS:
-            kind = "reported_fact"
-        if not isinstance(refs, list):
-            refs = []
-        refs = [r for r in refs
-                if type(r) is int and 0 <= r < len(facts)]
-        # a reported_fact without evidence is INV-07's exact failure —
-        # keep it flagged so the audit can fail it, never drop silently
-        ev_refs = sorted({e for r in refs
-                          for e in facts[r]["evidence_refs"]})
-        claims.append({
-            "claim_id": f"claim_{target_id}_{i}",
-            "section": section, "text": text.strip(),
-            "claim_kind": kind, "fact_refs": refs,
-            "evidence_refs": ev_refs,
-            "status": c.get("status") if c.get("status")
-                      in FACT_STATUSES else "not_stated",
-            "polarity": c.get("polarity") if c.get("polarity")
-                        in POLARITIES else "uncertain"})
-    limitations = raw.get("limitations", [])
-    if limitations is None:
-        limitations = []
-    elif isinstance(limitations, str):
-        limitations = [limitations]  # preserve the whole supplement, never discard it
-    if not isinstance(limitations, list):
-        return result(None, "model", "limitations_not_list")
-    for item in limitations:
-        if not isinstance(item, str):
-            # Fixed JSON type only; never disclose keys or values.
-            code = {dict: "object", list: "array", type(None): "null",
-                    bool: "boolean", int: "number", float: "number"}.get(
-                        type(item), "unknown")
-            return result(None, "model", f"limitations_item_{code}")
+    for _part, part_claims, _limits in answers:
+        for c in part_claims:
+            ev_refs = sorted({e for r in c["fact_refs"] for e in facts[r]["evidence_refs"]})
+            claims.append({"claim_id": f"claim_{target_id}_{len(claims)}",
+                           "section": c["section"], "text": c["text"],
+                           "claim_kind": c["claim_kind"], "fact_refs": list(c["fact_refs"]),
+                           "evidence_refs": ev_refs,
+                           "status": c["status"], "polarity": c["polarity"]})
+    limitations = chunks.merge_limitations([limits for _p, _c, limits in answers])
     code_limitations = []
     attachment_count = sum(len(m.get("attachments", [])) for m in bundle["members"])
     if attachment_count:

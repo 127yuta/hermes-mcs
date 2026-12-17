@@ -50,6 +50,10 @@ def test_summary_length_stays_at_2048_and_becomes_terminal_without_long_retry(mo
 
 
 def test_legacy_level_one_summary_mark_is_terminal_before_the_budget_gate(monkeypatch, tmp_path):
+    import semantic_summary_chunks
+    # a generation-1 mark (its key spelling) stops generation-1 requests;
+    # a later generation is not stopped by it (test below)
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
     bodies = []
     _fake_turn(monkeypatch, tmp_path, bodies)
     endpoint, model = semantic_transport.llm_conf()
