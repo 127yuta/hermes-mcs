@@ -173,6 +173,9 @@ _CONCISE_STYLE_RULES = """文体:
 - 「記録なし」と「対応なし」を混同しない。未取得・取得失敗は明示する
 """
 
+# Generation-1 summary prompt, frozen byte for byte: it is an input of
+# semantic_store.bundle_fingerprint. Later summary meaning generations live in
+# semantic_summary_chunks and never edit this literal or _REPAIR_SUFFIX.
 _SUMMARY_PROMPT = """あなたは在宅医療チャット記録の要約器です。対象投稿と同一スレッド文脈、
 検証済み事実候補から、全セクション共通のclaim構造を持つJSONのみ出力してください。
 

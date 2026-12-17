@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "意味解析の要約に意味世代を設ける（準備）",
+  "summary": "要約の依頼文や出力形式を変えるときに、保存済みの事実・評価・要約を作り直さずに済むよう、要約だけの意味世代を設けました。この版の世代は1で、解析の識別子・保存形式・通知・表示は変わらず、作り直しも起きません。",
+  "upgrade": "追加操作は不要です。解析のやり直しは起きません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "入力の指紋（bundle_fingerprint）には世代1の要約の依頼文をそのまま残し、以後の世代は指紋に入れません。世代を上げても事実・評価・表示中の要約は現行のままです。",
+    "世代2以降では、実行の識別子（execution_generation）に世代を加え、既存の再処理の上限の中で完了済みのジョブを順に作り直します。世代1では識別子は従来とまったく同じ値です。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_summary_chunks.py",
+    "mcs/semantic/semantic_runtime.py",
+    "mcs/semantic/semantic_store.py",
+    "mcs/semantic/semantic_llm.py"
+  ]
+}
