@@ -561,10 +561,9 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         provider.input_binding = payload_hash(provider.owner) if provider.owner.get('semantic_source') else None
         sent_before = provider.possibly_sent
         try:
-            # A summary call carries the local summary schema; the cloud unit sends it as
-            # structured output only when its profile does.
-            schema = ({"response_schema": _SUMMARY_RESPONSE_SCHEMA, "schema_name": _SUMMARY_SCHEMA_NAME}
-                      if _summary_target() else {})
+            # A summary call carries the schema the local call would use; the cloud unit
+            # sends it as structured output only when its profile does.
+            schema = _cloud_summary_schema()
             response = provider(prompt, deadline=min(deadline, time.monotonic() + (timeout or LLM_TIMEOUT)),
                                 max_tokens=provider.selection['max_tokens'] or LLM_LONG_MAX_TOKENS, **schema)
         except cloud_client.CloudNotSent as error:
@@ -832,6 +831,16 @@ def summary_output_cap(local_llm_chars: int | None = None) -> int:
     if local_llm_chars is None:
         return LLM_SUMMARY_MAX_TOKENS
     return max(1, local_llm.output_room(None, local_llm_chars, LLM_SUMMARY_MAX_TOKENS))
+
+
+def _cloud_summary_schema() -> dict:
+    """The response schema keywords of a cloud summary call: the schema of the part being
+    asked (summary_request) or else the whole-summary schema; none outside a summary."""
+    if not _summary_target():
+        return {}
+    request = _summary_request.get()
+    schema = request[1] if request is not None and request[1] is not None else _SUMMARY_RESPONSE_SCHEMA
+    return {"response_schema": schema, "schema_name": _SUMMARY_SCHEMA_NAME}
 
 
 def _summary_target() -> bool:
