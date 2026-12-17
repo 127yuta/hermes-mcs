@@ -957,24 +957,42 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-group { margin: 0; padding: 0; border: 0; min-width: 0; }
 .hc-group legend { width: 100%; margin-bottom: 6px; padding: 0 0 4px; border-bottom: 1px solid var(--line); font-size: var(--fs-sm); font-weight: 650; color: var(--ink-2); }
 .hc-group-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
-.hc-form-grouped > .hc-group > .hc-group-fields { gap: 6px 10px; }
+.hc-form-grouped .hc-group > .hc-group-fields { gap: 6px 10px; }
 .hc-form-grouped .hc-field { min-width: 0; }
+.choose-operator { justify-self: start; }
+.patient-create > .choose-operator { margin-bottom: 8px; }
 .registration-extras { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
+.patient-create-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding-block: 4px;
+  position: sticky; bottom: 0; z-index: 3; border-top: 1px solid var(--line); background: var(--bg);
+}
+.patient-create-actions .button { padding-inline: 22px; }
+.patient-create-actions .state-note { margin: 0; flex: 1 1 10em; color: var(--danger); }
+.patient-create-actions .state-note:empty { display: none; }
+.patient-create-actions .state-note[data-tone="draft"] { color: var(--muted); }
+.patient-create-actions .state-note[data-tone="done"] { color: var(--done-ink); }
+.patient-create :is(input, textarea, select, summary) { scroll-margin-block-end: 70px; }
+@media (max-width: 699px) {
+  .patient-create-actions { bottom: var(--mobile-nav-height); }
+}
+@media (max-height: 530px) {
+  .patient-create-actions { position: static; }
+}
 .registration-extras > :has(:is(.hc-keyperson-row, .initial-condition)) { flex: 1 1 100%; }
 .registration-extras > .hc-group:not(:has(:is(.hc-keyperson-row, .initial-condition))) > legend { display: none; }
 .hc-form-grouped .hc-keyperson-editor > p:empty { display: none; }
 .hc-form-grouped :is(.initial-conditions, .hc-keyperson-editor) > .inline-help { vertical-align: middle; margin-left: 5px; }
 .field-age { color: var(--accent-ink); }
 @container register-form (min-width: 31rem) {
-  .hc-form-grouped > .hc-group > .hc-group-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .hc-form-grouped > .hc-group > .hc-group-fields:has([name="address"]) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .hc-form-grouped .hc-group > .hc-group-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hc-form-grouped .hc-group > .hc-group-fields:has([name="address"]) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .hc-form-grouped .hc-field:has([name="address"]) { grid-column: span 3; }
   .hc-form-grouped .hc-field:has([name="residence"]) { grid-column: span 2; }
   .hc-form-grouped .hc-field:has(textarea:is([name="access_note"], [name="caution_note"])) { grid-column: span 3; }
 }
 @container register-form (min-width: 45rem) {
-  .hc-form-grouped > .hc-group > .hc-group-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .hc-form-grouped > .hc-group > .hc-group-fields:has([name="birth_date"]) {
+  .hc-form-grouped .hc-group > .hc-group-fields { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .hc-form-grouped .hc-group > .hc-group-fields:has([name="birth_date"]) {
     grid-template-columns: 1.4fr 1.3fr minmax(10rem, 1fr) minmax(7rem, .6fr);
   }
 }

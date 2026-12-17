@@ -230,7 +230,7 @@ $("clear-search").onclick = () => {
 };
 $("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
 $("close-detail").onclick = closeDetail;
-$("refresh").onclick = () => location.reload();
+$("refresh").onclick = () => leaveEditors(document.body, () => location.reload());
 function applyPatientFilters() {
   if (document.body.dataset.listKind !== "mcs") return;
   loadPatients();

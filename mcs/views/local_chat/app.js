@@ -30,6 +30,8 @@ const shell = {
   heading(title, meta = "", chips = [], actions = [], identity = "") {
     $("patient-name").textContent = title; $("patient-meta").textContent = meta;
     $("patient-id").textContent = identity;
+    $("patient-edit").hidden = true;
+    $("patient-edit").onclick = null;
     $("patient-chips").replaceChildren(...chips); $("heading-actions").replaceChildren(...actions);
     $("page-head").scrollTop = 0; $("page-sub").scrollTop = 0;
   },

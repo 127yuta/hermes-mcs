@@ -59,6 +59,8 @@ def test_registration_keeps_reported_information_separate_from_clinical_records(
     assert glance.keys() == fields.keys()
     assert glance["reported_condition"] == "合成 疑い"
     assert glance["reaction"] == "不明" and glance["allergy"] == "なし"
+    assert {item["code"] for section in sections for item in section["items"] if item["key"] in {"allergy", "reaction"}} == {
+        "none", "unknown"}
     assert glance["procedures"] == "CVポート・透析"
 
 

@@ -113,7 +113,10 @@ def on_sheet(db, patient_id):
                         value = field["options"][value]
                     elif field["kind"] == "multi":
                         value = "・".join(field["options"][code] for code in value)
-                    entries.append({"key": key, "label": field["label"], "text": value, "kind": field["kind"]})
+                    entry = {"key": key, "label": field["label"], "text": value, "kind": field["kind"]}
+                    if field["kind"] == "select":
+                        entry["code"] = values[key]
+                    entries.append(entry)
         if entries:
             sections.append({"key": page["key"], "title": page["title"], "items": entries})
     return sections

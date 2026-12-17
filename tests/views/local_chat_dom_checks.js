@@ -4349,7 +4349,7 @@ async function checkKeypersonContacts() {
 }
 
 function checkInitialConditions() {
-  const editor = vm.runInContext("initialConditionsEditor()", sandbox), form = document.createElement("form");
+  const editor = vm.runInContext("patientConditionsEditor()", sandbox), form = document.createElement("form");
   form.append(editor.node);
   const add = editor.node.querySelector("button");
   add.onclick(); add.onclick();
@@ -4374,6 +4374,79 @@ function checkInitialConditions() {
   assert.equal(collect().length, 0);
   assert.deepEqual(Array.from(values.initial_conditions, row => row.primary), [false, true]);
   assert.equal(form.querySelector('[name="name"]'), null, "no duplicate patient fields");
+}
+
+async function checkPatientProfile() {
+  const run = code => vm.runInContext(code, sandbox);
+  const patient = {patient_id: 9, version: 1, name: "合成患者", birth_date: null, status: "active", preferred_contact: "patient",
+    conditions: [{patient_id: 9, condition_id: 5, version: 3, name: "合成病名", primary_flag: 1, source: "doctor_document"}],
+    profile: {course: "合成経過", preparations: ["sterile"]}};
+  for (const [key] of run("PATIENT_FORM")) if (!Object.hasOwn(patient, key)) patient[key] = "";
+  const site = run("hc"), prior = {enabled: site.enabled, readOnly: site.readOnly, patientIdentity: site.patientIdentity};
+  const oldApi = sandbox.api, open = sandbox.openPatientTab;
+  const pages = ["basic", "clinical", "medication", "living", "team", "request"].map(key => ({
+    key, title: key, groups: [{title: key, rows: [[{key, kind: "text", label: key, limit: 30}]]}],
+  }));
+  pages[1].groups[0].rows.push([{key: "course", label: "病状・経過", kind: "textarea", limit: 100}]);
+  pages[2].groups[0].rows.push([{key: "preparations", label: "特別な準備", kind: "multi",
+    options: {sterile: "無菌調剤", none: "なし", unknown: "不明"}, exclusive: ["none", "unknown"]}]);
+  const apiCalls = [];
+  let target;
+  try {
+    sandbox.api = async kind => {apiCalls.push(kind); return {pages};};
+    sandbox.openPatientTab = (...where) => {target = where;};
+    Object.assign(site, {enabled: true, readOnly: false});
+    const header = run("patientHeading"), edit = document.getElementById("patient-edit");
+    header(patient, "sheet");
+    assert.equal(edit.hidden, false);
+    edit.click();
+    assert.deepEqual(target, [patient.patient_id, "profile"]);
+    assert.doesNotMatch(content(document.getElementById("heading-actions")), /電話受付/);
+    header(patient, "visits");
+    assert.equal(edit.hidden, true); assert.equal(edit.onclick, null);
+    site.readOnly = true; header(patient, "sheet");
+    assert.equal(edit.hidden, true, "a read-only sheet has no edit action");
+    site.readOnly = false;
+    const schema = await run("loadProfileFields()");
+    assert.equal(await run("loadProfileFields()"), schema);
+    assert.deepEqual(apiCalls, ["hc/patient-profile-fields"], "only field definitions are cached");
+    assert.equal(run("profileMatches")(patient, schema), true);
+    assert.equal(run("profileMatches")({...patient, patient_id: 10}, schema), false);
+    assert.equal(run("profileMatches")({...patient, profile: {otherPatient: "unknown"}}, schema), false);
+    const editor = run("profileEditor")(schema, patient.profile);
+    const draft = {};
+    editor.collect(null, draft);
+    assert.deepEqual(draft, {}, "unmodified fields stay off the wire");
+    const course = editor.entries.get("course");
+    course.input.value = "";
+    const boxes = editor.entries.get("preparations").box.querySelectorAll("input");
+    boxes[1].checked = true; boxes[1].onchange();
+    assert.equal(boxes[0].checked, false);
+    editor.collect(null, draft);
+    assert.deepEqual(JSON.parse(JSON.stringify(draft.profile)), {course: "", preparations: ["none"]});
+    assert.equal(editor.problems({fields: ["profile_course"]})[0].input, course.input);
+    const condition = run("patientConditionsEditor")(patient), changes = {};
+    condition.collect(null, changes); assert.deepEqual(changes, {});
+    condition.node.querySelector('[name="condition-name"]').value = "合成病名の訂正";
+    condition.collect(null, changes);
+    assert.deepEqual(JSON.parse(JSON.stringify(changes.condition_changes)),
+      [{condition_id: 5, expected_version: 3, name: "合成病名の訂正"}]);
+    const alerts = run("patientAlerts")(patient, [{key: "clinical", items: [
+      {key: "allergy", code: "present", text: "あり"}, {key: "allergy_details", text: "合成申告"},
+      {key: "reaction", code: "none", text: "なし"},
+    ]}]);
+    assert.match(content(alerts), /合成病名/);
+    assert.match(content(alerts), /アレルギー（申告）/);
+    assert.match(content(alerts), /合成申告/);
+    assert.doesNotMatch(content(alerts), /副作用/);
+    const diff = run("patientDifferences")({care: ["a"]}, {care: ["b"]}, {care: []},
+      [["care", "選択項目", "multi", {a: "合成A", b: "合成B"}]]);
+    assert.equal(diff.choices.length, 2, "a conflicting clear needs an explicit choice");
+    assert.match(content(diff.node), /合成B/); assert.match(content(diff.node), /空欄/);
+  } finally {
+    run("profileSchema = null");
+    sandbox.api = oldApi; sandbox.openPatientTab = open; Object.assign(site, prior);
+  }
 }
 
 function checkPatientFiles() {
@@ -6240,7 +6313,7 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   checkNotificationOperationsScreen();
   await checkTenantCollabAndNotifications();

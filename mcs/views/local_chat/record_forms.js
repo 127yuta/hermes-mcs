@@ -25,6 +25,12 @@ function trackEditor(control, dirty, label) {
   if (changedEditors.size) window.addEventListener("beforeunload", guardPageLeave);
   else {closedEditors?.disconnect(); window.removeEventListener("beforeunload", guardPageLeave);}
 }
+function revealEditorField(input) {
+  for (let parent = input.parentElement; parent; parent = parent.parentElement) {
+    if (parent.tagName === "DETAILS") parent.open = true;
+    if (parent.classList.contains("tabbed-panel")) parent.reveal?.();
+  }
+}
 async function leaveEditors(root, proceed, {closing = false} = {}) {
   const controls = editingControls(root);
   if (!controls.length) return proceed();
@@ -40,11 +46,12 @@ async function leaveEditors(root, proceed, {closing = false} = {}) {
   if (!decision) {
     const first = controls.find(control => control.isConnected);
     if (first && !first.closest("[inert]")) {
-      for (let parent = first.parentElement; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true;
+      const target = changedField.get(first) || first;
+      revealEditorField(target);
       first.closest(".hc-adder")?.reveal?.();
       const row = first.closest(".hc-form-row");
       if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
-      (changedField.get(first) || first).focus();
+      target.focus();
     }
     return false;
   }
@@ -283,7 +290,7 @@ function formProblems(form) {
       box.classList.add("invalid"); box.append(message);
       const link = el("button", prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
-        input.closest("details")?.setAttribute("open", "");
+        revealEditorField(input);
         input.focus({preventScroll: true});
         input.scrollIntoView({block: "center"});
       };
@@ -411,7 +418,7 @@ function recordWrite(kind, record, values, extra = {}, idField = null) {
   return {op: `${kind}.update`, body: {id: record[idField || `${kind}_id`], values, expected_version: record.version}};
 }
 
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, additions = [],
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, additions = [], arrange = null,
   prepare = null, review = null, onConflict = null, compare = null, createLabel = "登録", defaults = {}, request = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
@@ -430,31 +437,39 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     form.append(set);
   }
   else for (const item of spec) form.append(field(item, initial[item[0]], kind));
-  const initialEditors = record ? [] : [keypersons, ...additions].filter(Boolean);
-  if (initialEditors.length) form.append(el("div", null, "registration-extras", ...initialEditors.map(editor => editor.node)));
+  const editors = [record ? null : keypersons, ...additions].filter(Boolean);
+  if (arrange) arrange(form);
+  else if (editors.length) form.append(el("div", null, "registration-extras", ...editors.map(editor => editor.node)));
   const syncRequirements = setFormRequirements(form, kind, keypersons);
   resetDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
-  form.append(save, message);
+  const actions = arrange ? el("div", null, "patient-create-actions", save, message) : null;
+  if (actions) form.append(actions);
+  else form.append(save, message);
   // The form's own baseline: other sections may refresh the shared record (a keyperson save
   // updates preferred_contact), but the comparison must keep what this form displayed.
   let current = record ? {...record} : record;
   form.addEventListener("change", event => {
-    if (initialEditors.some(editor => event.target === editor.node)) problems.clear();
+    if (editors.some(editor => event.target === editor.node)) problems.clear();
     if (message.dataset.tone === "done") message.textContent = "";
   });
   form.onsubmit = async event => {
     event.preventDefault();
     if (save.disabled) return;
+    if (kind === "patient" && !hc.actor && !hc.resident) {
+      message.textContent = HC_ERRORS.actor_required;
+      chooseOperator();
+      return;
+    }
     problems.clear(); message.textContent = ""; message.dataset.tone = "";
     let data;
     const creating = !current;
     const values = {...formValues(form, spec), ...(creating ? fixed : {})};
-    if (creating && initialEditors.length) {
-      const issues = initialEditors.flatMap(editor => editor.collect(form, values));
+    if (editors.length) {
+      const issues = editors.flatMap(editor => editor.collect(form, values));
       if (problems.show(issues)) return;
     }
-    const fields = [...form.children].filter(node => node !== save && node !== message && node !== problems.summary);
+    const fields = [...form.children].filter(node => node !== save && node !== message && node !== actions && node !== problems.summary);
     const lock = busy => {
       form.setAttribute("aria-busy", String(busy));
       for (const node of fields) node.inert = busy;
@@ -484,13 +499,13 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
         save.disabled = true;
         try {await onConflict();} finally {save.disabled = false;}
       }
-      const issues = creating ? initialEditors.flatMap(editor => editor.problems?.(error) || []) : [];
+      const issues = editors.flatMap(editor => editor.problems?.(error) || []);
       if (problems.show(issues.length ? issues : recordProblems(form, spec, error, keypersons))) message.textContent = "";
       else message.focus();
       return;
     }
     current = data.record;
-    if (creating) for (const editor of initialEditors) editor.node.remove();
+    if (creating && !arrange) for (const editor of editors) editor.node.remove();
     resetDraft();
     const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");
     if (close) close.textContent = "閉じる";
@@ -513,7 +528,8 @@ function compareBeforeSaving({form, spec, record, save, message, compare, lock, 
   }
   message.dataset.tone = "warn";
   save.disabled = true; save.hidden = true;
-  form.append(check);
+  if (save.parentElement === form || !save.parentElement) form.append(check);
+  else save.after(check);
   check.onclick = async () => {
     if (check.disabled) return;
     const actor = hc.actor, draft = formValues(form, spec);
@@ -527,6 +543,11 @@ function compareBeforeSaving({form, spec, record, save, message, compare, lock, 
         return;
       }
       if (result.notice) {message.textContent = result.notice; return;}
+      if (result.replaceEditor) {
+        result.replaceEditor();
+        resetDraft();
+        return;
+      }
       if (!record) {
         await onSaved(result.record, {existing: true});
         resetDraft();

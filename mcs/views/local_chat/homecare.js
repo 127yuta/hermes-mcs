@@ -72,6 +72,8 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   }
   if (!ok) {
     if (upload && status === 413) data.error = "file_too_large";
+    if (!upload && status === 413) throw Object.assign(new Error("入力の合計が上限を超えています。長いメモを短くして、もう一度保存してください。"),
+      {code: "payload_too_large", fields: []});
     const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.batchIndex = data.batch_index; error.code = data.error;
@@ -341,6 +343,15 @@ function hcScreen() {
   return () => turn === hc.view;
 }
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
+function chooseOperator() {
+  const actor = $("hc-actor");
+  actor.focus();
+  try {actor.showPicker?.();} catch {} // Some browsers only allow opening the focused select directly.
+}
+function operatorPrompt() {
+  return restrictToActor(el("button", null, "button choose-operator", {type: "button", onclick: chooseOperator},
+    icon("user"), el("span", "操作者を選ぶ")), () => !hc.resident && !hc.actor);
+}
 function markPatient(patientId) {
   for (const button of $("patients").querySelectorAll(".patient")) {
     const picked = button.dataset.patient === String(patientId);
@@ -578,7 +589,7 @@ function defaultPatientTab() {
 function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section));
   const current = hcScreen();
-  if (patientId == null || patientId !== hc.patient) hc.notice = null;
+  if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     hc.patient = null; closeDetail(); markPatient(null);
     shell.heading("患者を確認できません");
@@ -591,6 +602,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
   scroller().scrollTop = 0;
   if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
+  if (tab === "profile" && (hc.readOnly || !hc.enabled)) tab = "sheet";
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
   const name = ledgerPatients().find(row => row.patient_id === patientId)?.name || "患者";
   shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
@@ -605,15 +617,17 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
 function modulePatientTabs() {
   const enabled = name => hc.meta.modules?.some(module => module.name === name);
   return Object.entries(hc.modules)
-    .filter(([name, view]) => enabled(name) && view.patientTab?.key && view.patientTab?.label && view.patientTab?.render)
-    .map(([, view]) => [view.patientTab.key, view.patientTab.label, view.patientTab.render])
+    .filter(([name]) => enabled(name))
+    .map(([, view]) => view.patientTab)
+    .filter(tab => tab?.key && tab?.label && tab?.render)
+    .map(tab => [tab.key, tab.label, tab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 }
 async function openPatientTab(patientId, tab, section = "") {
   await showHcPatient(patientId, tab, section);
   if (hc.patient !== patientId || document.activeElement !== document.body) return;
   const retry = hc.page?.querySelector(":scope > .read-problem > button");
-  const target = retry || $("heading-actions").querySelector(".tab[aria-selected=true]");
+  const target = retry || (tab === "profile" ? hc.page?.querySelector(".tab[aria-selected=true]") : $("heading-actions").querySelector(".tab[aria-selected=true]"));
   if (!target) return;
   // On a short screen the tabs can scroll away when the latest post opens.
   const last = tab === "timeline" && $("timeline").lastElementChild;
@@ -641,6 +655,13 @@ function patientHeading(patient, tab, projectId = null) {
   hc.patientIdentity = {patient_id: patient.patient_id, name: patient.name};
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
+  if (tab === "profile") {
+    const back = el("button", null, "button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "sheet")},
+      icon("close"), el("span", "シートへ戻る"));
+    shell.heading(patient.name, meta, [], [el("h2", "患者情報を編集", "profile-heading"), back], `台帳ID ${patient.patient_id}`);
+    shell.fitReadingArea?.();
+    return;
+  }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
   if (typeof openQuickMessageDialog === "function" && typeof notifEnabled === "function" && notifEnabled()) {
     chips.push(
@@ -657,6 +678,12 @@ function patientHeading(patient, tab, projectId = null) {
     );
   }
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
+  if (tab === "sheet" && hc.enabled && !hc.readOnly) {
+    const edit = $("patient-edit");
+    edit.hidden = false;
+    edit.title = "患者情報を編集";
+    edit.onclick = () => openPatientTab(patient.patient_id, "profile");
+  }
   shell.fitReadingArea?.();
 }
 function showPatientTimeline(patientId, room, current) {
@@ -675,39 +702,38 @@ function showPatientTimeline(patientId, room, current) {
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "") {
-  const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
+  const [data, schema] = await Promise.all([
+    api(tab === "sheet" ? "hc/sheet" : "hc/patient", tab === "profile" ? {patient: patientId, profile: "1"} : {patient: patientId}),
+    tab === "profile" ? loadProfileFields() : null,
+  ]);
   if (!current()) return;
   if (data.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
   const room = data.mcs?.project_id && scopeAllowsProject(data.mcs.project_id) ? data.mcs : null;
+  if (tab === "profile" && !profileMatches(data.patient, schema)) throw new Error("患者情報を照合できませんでした。");
   if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
   patientHeading(data.patient, tab, room?.project_id);
   if (tab === "timeline") return showPatientTimeline(patientId, room, current);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "sheet" ? sheetView(data, current)
+       : tab === "profile" ? patientEditor(data.patient, schema, current, section)
        : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);
+  hc.page.reloadForActor = () => showHcPatient(patientId, tab, section);
   if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
-function newPatient(current) {
+async function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
-  const keypersons = keypersonsEditor();
-  const form = recordForm("patient", PATIENT_FORM, null, async saved => {
-    if (!current()) return;
-    hc.patient = scopeAllowsPatient(saved.patient_id) ? saved.patient_id : null;
-    writeScreenHash(); await loadHcPatients();
-    if (!current()) return;
-    if (hc.patient == null) {
-      shell.heading("患者を登録しました", "患者台帳");
-      hcMain(el("p", "登録した患者は現在の範囲に含まれません。患者の範囲を「全体」に切り替えると、一覧から確認できます。", "hc-note"));
-    } else await drawPatient(saved.patient_id, "edit", current);
-    if (current()) {
-      scroller().scrollTop = 0;
-      $("patient-name").focus({preventScroll: true});
-    }
-  }, {groups: PATIENT_GROUPS, keypersons, additions: [initialConditionsEditor()]});
-  hcMain(el("section", null, "card patient-create", {"aria-label": "患者の登録"}, form));
+  hcMain(el("p", "読込中…", "empty"));
+  const schema = await loadProfileFields().catch(() => null);
+  if (!current()) return;
+  if (!schema) {
+    hcMain(readProblem("登録項目を読み込めませんでした。", null, () => showHcPatient(null)));
+    return;
+  }
+  hcMain(patientEditor(null, schema, current));
+  hc.page.reloadForActor = () => showHcPatient(null);
 }
 
 // ---------- キーパーソン ----------
@@ -875,13 +901,16 @@ function keypersonSection(patient, current) {
 }
 
 // ---------- 訪問時の情報 ----------
-function contactPairs(patient) {
+function preferredContact(patient, keyperson = keypersonContact(patient)) {
   const preferred = patient.preferred_contact;
-  const keyperson = keypersonContact(patient);
   // The preferred contact is the entry it names, never another entry's number: 施設・その他 alone use contact_phone.
-  const reach = preferred === "patient" ? withPhone("本人", patient.phone)
+  return preferred === "patient" ? withPhone("本人", patient.phone)
     : preferred === "keyperson" ? keyperson || el("span", "キーパーソン 未登録", "hc-quiet")
     : CONTACTS[preferred] ? withPhone(CONTACTS[preferred], patient.contact_phone) : null;
+}
+function contactPairs(patient) {
+  const preferred = patient.preferred_contact, keyperson = keypersonContact(patient);
+  const reach = preferredContact(patient, keyperson);
   const place = [patient.postal_code && `〒${patient.postal_code}`, patient.address].filter(Boolean).join(" ");
   const residency = patient.current_residency;
   const placeRows = residency?.label
@@ -966,22 +995,16 @@ function historyCard(patientId, current) {
 
 function sheetView(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
-  if (patient.caution_note) grid.append(card("注意事項", [el("p", patient.caution_note, "hc-caution")], {wide: true, tone: "warn"}));
-  const allergyLines = allergyNotice(patient.allergies);
-  const primary = (patient.conditions || []).find(row => row.primary_flag && !row.ended_on);
-  if (allergyLines || primary) {
-    const lines = [];
-    if (primary) lines.push(el("p", `主な病名 ${primary.name}`, "hc-caution"));
-    if (allergyLines) lines.push(allergyLines);
-    grid.append(card("アレルギー・主な病名", lines, {wide: true, tone: "warn"}));
-  }
+  const alerts = patientAlerts(patient, data.profile_sections || []);
+  if (alerts) grid.append(alerts);
+  grid.append(...patientProfileSections(patient, data.profile_sections || []));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
     {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
   overview.append(card("連絡と訪問先", [
     contact.some(([, value]) => value) ? kv(contact) : el("p", "連絡先・訪問先は台帳に登録されていません。", "hc-quiet"),
-  ], {actions: [go("basic", "基本情報を開く")]}));
+  ], {actions: [go("basic", "台帳を開く")]}));
   const visits = [el("h4", "次の予定")];
   data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
   if (!data.next_visits.length) visits.push(el("p", "登録されている予定はありません。", "hc-quiet"));
@@ -1118,12 +1141,18 @@ function patientFields(row) {
   return values;
 }
 
-function patientDifferences(before, saved, draft) {
+function patientDifferences(before, saved, draft, spec = PATIENT_FORM) {
   const node = el("div", null, "patient-differences"), values = {...saved}, choices = [];
-  for (const [key, label, type, options] of PATIENT_FORM) {
-    if (draft[key] === saved[key]) continue;
-    const show = value => !value ? "（空欄）" : type === "select" ? options[value] : value;
-    const local = draft[key] !== before[key], remote = saved[key] !== before[key];
+  for (const [key, label, type, options] of spec) {
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (same(draft[key], saved[key])) continue;
+    const show = value => {
+      if (!value || Array.isArray(value) && !value.length) return "（空欄）";
+      if (typeof type === "function") return type(value);
+      if (type === "multi") return value.map(code => options[code]).join("・");
+      return type === "select" ? options[value] : value;
+    };
+    const local = !same(draft[key], before[key]), remote = !same(saved[key], before[key]);
     const item = el("fieldset", null, "patient-difference", el("legend", label.replace(/（必須）$/, "")));
     if (local && remote) {
       item.firstChild.textContent += "（選択必須）";
@@ -1154,20 +1183,24 @@ async function compareBasicInfo(record, draft, active) {
       || patient.version < record.version || (patient.version === record.version && JSON.stringify(before) !== JSON.stringify(saved))) {
     throw new Error("invalid patient version");
   }
-  const {node, values, choices} = patientDifferences(before, saved, draft);
+  const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
+  if (!values || !active() || !scopeAllowsPatient(id)) return null;
+  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
+}
+
+async function confirmPatientDifferences(record, {node, values, choices}, title) {
   const changed = node.children.length > 0;
   const description = changed ? (choices.length ? `両方で変更した${choices.length / 2}項目は、使う内容を選んでください。` : "") +
     "入力欄に反映したあと、「保存」を押すまで記録は変わりません。" :
-    "基本情報は最新の記録と同じです。もう一度保存する必要はありません。";
-  const accepted = await reviewAction({title: changed ? "基本情報の違いを確認" : "保存済みの内容と一致しました",
+    `${title}は最新の記録と同じです。もう一度保存する必要はありません。`;
+  const accepted = await reviewAction({title: changed ? `${title}の違いを確認` : "保存済みの内容と一致しました",
     fields: [patientRef(record)], description, controls: changed ? [node] : [], accept: changed ? "入力欄に反映" : "確認しました",
     collect: () => {
       if (choices.some(({radio}) => !radio.validity.valid)) return null;
       for (const {key, radio, value} of choices) if (radio.checked) values[key] = value;
       return true;
     }});
-  if (!accepted || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
+  return accepted ? values : null;
 }
 
 function registerView(patientId, data, current) {
@@ -2269,15 +2302,18 @@ async function initHomecare() {
     $("hc-tools").hidden = false;
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
+      if (String(hc.actor || "") === next) return;
+      const reloadPatient = hc.actor && hc.page?.reloadForActor && hasEditors(hc.page) ? hc.page.reloadForActor : null;
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
         if (typeof startNotificationCenter === "function") startNotificationCenter();
+        if (reloadPatient) return reloadPatient();
         if (hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (hc.mode === "office" && hasEditors(hc.page)) {
+      if (reloadPatient || hc.mode === "office" && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }

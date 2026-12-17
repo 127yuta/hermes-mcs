@@ -286,13 +286,8 @@ function showCollab(options = {}) {
 
   if (!hc.actor) {
     const actor = $("hc-actor");
-    const choose = el("button", null, "button", {type: "button"}, icon("user"), el("span", "操作者を選ぶ"));
-    choose.onclick = () => {
-      actor.focus();
-      try {actor.showPicker?.();} catch {} // A browser may require opening the focused select directly.
-    };
     hcMain(el("section", null, "card", actor.disabled || actor.closest("label")?.hidden
-      ? el("p", "連絡・タスクを利用できる職員を確認できませんでした。", "state-note") : choose));
+      ? el("p", "連絡・タスクを利用できる職員を確認できませんでした。", "state-note") : operatorPrompt()));
     return;
   }
 
