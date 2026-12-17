@@ -11,8 +11,9 @@ import stat
 import time
 from contextlib import suppress
 
-from health_policy import (CARD_STALL_S, COVERAGE_COUNT_S, HEALTH_REL, PATIENT_CONTEXT_CARRY_S,
-                           STATUS_MAX_BYTES, RUN_GRACE_S, WATCH_STATUS_REL, freshness_deadline)
+from health_policy import (CARD_STALL_S, COVERAGE_COUNT_S, HEALTH_REL, HUMAN_WAIT_S,
+                           PATIENT_CONTEXT_CARRY_S, STATUS_MAX_BYTES, RUN_GRACE_S, WATCH_STATUS_REL,
+                           freshness_deadline, human_wait_counts)
 from stats_math import finite_number
 import safe_io
 import fetch_job_kinds
@@ -231,10 +232,12 @@ def db_maintenance_ages(data: str, now: float) -> dict:
 def collection(result: dict) -> dict:
     """Collection verdict: a stalled history_head or an incomplete
     unread fetch or a deferred missing room is 'incomplete'; lag alone is information.
+    A missing room set aside for a person (frontier_review) stays listed as
+    unread but no longer makes the verdict incomplete.
     --jobs-only runs collect nothing, so they carry the last full
     tick's verdict forward instead of resetting it to 'ok'."""
     keys = ("collection", "incomplete_projects", "coverage_lagging",
-            "coverage_stalled", "frontier_waiting")
+            "coverage_stalled", "frontier_waiting", "frontier_review")
     if result.get("jobs_only"):
         prev = prev_health()
         if prev.get("collection") in ("ok", "incomplete"):
@@ -246,7 +249,7 @@ def collection(result: dict) -> dict:
         result.get("incomplete") or [],
         {"count": len(gaps),
          "max_lag_s": max((g.get("lag_s") or 0 for g in gaps), default=0)},
-        stalled, result.get("frontier_waiting", 0))))
+        stalled, result.get("frontier_waiting", 0), result.get("frontier_review") or [])))
 
 
 # identity marker: a run that crashed before _config() has no backup evidence
@@ -764,9 +767,12 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
     # an unmeasurable read is not unfinished work: it is reported under its
     # own reason, never as a measured count of incomplete parts
     parts_unmeasured = incomplete_parts['status'] == 'unknown'
+    # parts that only wait for a person's approved resolution past a day are
+    # reported under human_wait, not as newly unfinished work
+    parts_waiting, unknown_waiting = human_wait_counts(incomplete_parts)
     parts_incomplete = not parts_unmeasured and (bool(
-        incomplete_parts.get('active_total', incomplete_parts['total'])) or bool(
-        incomplete_parts.get('unknown_parts_total', 0)))
+        incomplete_parts.get('active_total', incomplete_parts['total']) - parts_waiting) or bool(
+        incomplete_parts.get('unknown_parts_total', 0) - unknown_waiting))
     part_holds = part_holds_health(db, now, seconds=min(NOTIFICATION_OBSERVATION_S, remaining()))
     outbox = pending_health(db, now, seconds=remaining())
     # an unmeasurable pending count can never read as delivered work
@@ -783,6 +789,7 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
         f"AND b.transport IN ({marks})) AND NOT EXISTS(SELECT 1 FROM "
         "notification_intent_batches b WHERE b.event_id=o.event_id "
         f"AND b.transport NOT IN ({marks}))") if retired else "0"
+    waited = now - HUMAN_WAIT_S
     try:
         _held_rows = bounded_health_read(db, lambda _check: db.execute(f"""
           SELECT CASE
@@ -795,35 +802,46 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
               THEN code
             WHEN code IS NULL THEN 'not_recorded'
             ELSE 'unknown'
-          END AS reason, retired, COUNT(*) AS count
+          END AS reason, retired, COUNT(*) AS count,
+          COALESCE(SUM(held_at<=?),0) AS waiting, MIN(CASE WHEN held_at<=? THEN held_at END) AS waiting_since
           FROM (
             SELECT json_extract({json_or_null('o.progress')},'$.hold_reason') AS code,
-                   ({on_retired}) AS retired
+                   ({on_retired}) AS retired,
+                   CASE WHEN typeof(o.updated_at) IN ('integer','real') THEN o.updated_at END AS held_at
             FROM notify_outbox o WHERE state='failed' AND next_try IS NULL
           ) GROUP BY reason, retired ORDER BY reason
-        """, retired * 2).fetchall(), seconds=remaining())
+        """, (waited, waited, *retired * 2)).fetchall(), seconds=remaining())
     except Exception as exc:
-        held = None
+        held = held_waiting = None
+        held_waiting_since = None
         retired_held = None
         held_reasons = {"status": "unknown", "observed_at": now,
                         "reason": _observation_failure(exc)}
     else:
         held_reasons = {}
-        retired_held = 0
+        retired_held = held_waiting = 0
+        held_waiting_since = None
         for row in _held_rows:
             if row["retired"]:
                 retired_held += row["count"]
             else:
                 held_reasons[row["reason"]] = row["count"]
+                # a send held past a day waits for a person; it stays counted in held
+                held_waiting += row["waiting"]
+                since = row["waiting_since"]
+                if finite_number(since) and (held_waiting_since is None or since < held_waiting_since):
+                    held_waiting_since = since
         held = sum(held_reasons.values())
     # an unmeasurable held queue can never read as delivered work
     if held is None:
         notify_state = "incomplete"
+    held_new = held - held_waiting if held is not None else None
     # held sends keep their posts' attachments past retention; old ones
     # are counted so files kept for them never sit on disk unnoticed
     held_pins = {"count": 0, "bytes": 0}
-    if held:
+    if held_new:
         notify_state = "incomplete"
+    if held:
         try:
             held_pins = bounded_health_read(
                 db, lambda _check: maintenance.held_pinned_attachments(db, now),
@@ -856,8 +874,25 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
             "cards_unknown": cards_unknown, "incomplete_parts": incomplete_parts,
             "active_part_rows": active_part_rows, "parts_unmeasured": parts_unmeasured,
             "parts_incomplete": parts_incomplete, "part_holds": part_holds, "outbox": outbox,
-            "pending_unknown": pending_unknown, "held": held, "retired_held": retired_held,
-            "held_reasons": held_reasons, "held_pins": held_pins}
+            "pending_unknown": pending_unknown, "held": held, "held_new": held_new,
+            "retired_held": retired_held,
+            "held_reasons": held_reasons, "held_pins": held_pins,
+            "human_wait": _human_wait(incomplete_parts, parts_waiting, unknown_waiting,
+                                      held_waiting, held_waiting_since, now)}
+
+
+def _human_wait(parts: dict, parts_waiting: int, unknown_waiting: int, held_waiting,
+                held_since, now: float) -> dict:
+    """Notification work only a person can settle, waiting past HUMAN_WAIT_S: counts and the oldest age.
+
+    Shown beside the verdict, never hidden: these items alone do not degrade health."""
+    ages = [max(0.0, now - held_since)] if held_since is not None else []
+    wait = parts.get("human_wait") if isinstance(parts, dict) else None
+    if (parts_waiting or unknown_waiting) and isinstance(wait, dict) and finite_number(wait.get("oldest_age_s")):
+        ages.append(wait["oldest_age_s"])
+    return {"held": held_waiting, "parts": parts_waiting, "unknown_parts": unknown_waiting,
+            "oldest_age_s": round(max(ages), 1) if ages else None,
+            "after_s": HUMAN_WAIT_S}
 
 
 def _queue_rows(db, remaining):
@@ -1160,7 +1195,7 @@ def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, not
             ("notification_failed", bool(notify_res.get("failed"))),
             ("notification_deferred", bool(notify_res.get("skipped"))),
             ("notification_parked", bool(notify_res.get("parked"))),
-            ("notification_held", bool(notify["held"])),
+            ("notification_held", bool(notify["held_new"])),
             ("notification_pending", bool(notify["outbox"]["pending"])),
             ("notification_pending_unavailable", notify["pending_unknown"]),
             ("notification_parts_incomplete", notify["parts_incomplete"]),
@@ -1353,6 +1388,7 @@ def build_health(db, result: dict, status: str,
                    "held_reasons": notify["held_reasons"],
                    "retired_held": notify["retired_held"],
                    "held_pinned_attachments": notify["held_pins"],
+                   "human_wait": notify["human_wait"],
                    "incomplete_parts": incomplete_parts,
                    "part_holds": notify["part_holds"]},
         "semantic_jobs": {**_queue_block(queue_rows[0] if queue_rows is not None else None, now),

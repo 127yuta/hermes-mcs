@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from health_policy import HUMAN_WAIT_S
 from notify_card_state import PARTS_IN_FLIGHT_SQL
 from notify_values import finite_time
 from mcs_util import valid_hash
@@ -24,6 +25,12 @@ _ATTENTION_REASONS = frozenset({
 
 
 PENDING_ATTENTION_S = 6 * 3600
+
+
+# Unfinished part states whose only way forward is a person's approved
+# resolution (ops.card_part_resolve, card_part_plan) or an operator hold;
+# past HUMAN_WAIT_S they are counted under human_wait (health_policy).
+HUMAN_WAIT_STATES = frozenset({'unknown', 'not_sent', 'held'})
 
 
 OUTBOX_PENDING_WHERE = (
@@ -171,6 +178,10 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
     # unresolved. Only the candidates are restricted by delivery_ids. Proof may be
     # supplied by any later matching receipt, never by a later card revision alone.
     # CROSS JOIN keeps the scoped render lookup ahead of the delivered parts scan.
+    # Unfinished parts left under cancelled renders far outnumber the delivered ones,
+    # so candidates are the distinct deliveries of the parts index, kept only when
+    # idx_nrenders_state_delivery proves the render delivered: a cancelled render's
+    # row and parts are never read.
     rows = db.execute(f'''
         WITH pending AS MATERIALIZED (
           SELECT p.delivery_id,p.part_id,p.state,p.kind,p.error_code,r.card_id,r.transport,
@@ -194,13 +205,17 @@ def _incomplete_part_rows(db, cfg=None, *, delivery_ids=None, proof_state=None):
                            AND json_extract(CASE WHEN m.type='object' THEN m.value END,'$.attachment_id')=p.attachment_id
                            AND json_type(CASE WHEN m.type='object' THEN m.value END,'$.unavailable')='true'))
                  ELSE 0 END unavailable
-          FROM notification_render_parts p
-          JOIN notification_renders r USING(delivery_id)
+          FROM notification_renders r
+          CROSS JOIN notification_render_parts p ON p.delivery_id=r.delivery_id
+           AND p.state IN ('pending','unknown','not_sent','held')
           -- Card-less notices may have unfinished overflow parts.
-          LEFT JOIN notification_cards c USING(card_id)
-          WHERE r.state='delivered' AND (r.card_id IS NULL OR (c.revoked_at IS NULL
+          LEFT JOIN notification_cards c ON c.card_id=r.card_id
+          WHERE r.state='delivered' AND r.delivery_id IN (
+             SELECT delivery_id FROM notification_render_parts
+             WHERE state IN ('pending','unknown','not_sent','held'))
+          AND (r.card_id IS NULL OR (c.revoked_at IS NULL
              AND c.delivery_state NOT IN ('revoked','message_deleted')))
-          AND p.kind!='card' AND p.state IN ('pending','unknown','not_sent','held') {live} {selected}
+          AND p.kind!='card' {live} {selected}
         ), scopes AS (
           SELECT card_id,transport,profile,application_id,guild_id,team_id,channel_id,
                  MIN(render_rev) first_rev
@@ -297,6 +312,7 @@ def incomplete_parts_health(db, now: float, cfg=None, *, active_rows=None,
     active_states = dict(states)
     active_plans = dict(by_plan)
     cards, oldest, active_cards, active_oldest, closed = set(), None, set(), None, 0
+    waiting, waiting_oldest = 0, None
     for row, acknowledged in _tracked_incomplete_part_rows(
             db, cfg, observation=observation, checkpoint=checkpoint):
         states[row['state']] += 1
@@ -317,12 +333,21 @@ def incomplete_parts_health(db, now: float, cfg=None, *, active_rows=None,
             active_cards.add(row['card_id'])
         if at is not None:
             active_oldest = min(active_oldest, at) if active_oldest is not None else at
+            if row['state'] in HUMAN_WAIT_STATES and now - at >= HUMAN_WAIT_S:
+                waiting += 1
+                waiting_oldest = min(waiting_oldest, at) if waiting_oldest is not None else at
     if checkpoint is not None:
         checkpoint()
     if observation is not None:
         observation["phase"] = "unknown_count"
-    unknown = db.execute("SELECT COUNT(*) FROM notification_render_parts "
-                         "WHERE kind!='card' AND state='unknown'").fetchone()[0]
+    # the same age rule as the active rows: a part's own update, else its render's creation
+    unknown, unknown_waiting, unknown_waiting_oldest = db.execute(
+        "SELECT COUNT(*),COALESCE(SUM(at<=?),0),MIN(CASE WHEN at<=? THEN at END) FROM ("
+        "SELECT CASE WHEN typeof(COALESCE(p.updated_at,r.created_at)) IN ('integer','real') "
+        "THEN COALESCE(p.updated_at,r.created_at) END at FROM notification_render_parts p "
+        "LEFT JOIN notification_renders r ON r.delivery_id=p.delivery_id "
+        "WHERE p.kind!='card' AND p.state='unknown')", (now - HUMAN_WAIT_S,) * 2).fetchone()
+    waiting_at = [at for at in (waiting_oldest, finite_time(unknown_waiting_oldest)) if at is not None]
     return {"active_total": sum(active_states.values()), "active_cards": len(active_cards),
             "acknowledged_unresolved_total": closed, "unknown_parts_total": unknown,
             "active_by_state": active_states, "active_by_plan": active_plans,
@@ -330,6 +355,10 @@ def incomplete_parts_health(db, now: float, cfg=None, *, active_rows=None,
             "total": sum(states.values()), "cards": len(cards),
             "by_state": states, "by_plan": by_plan,
             "oldest_age_s": max(0.0, now - oldest) if oldest is not None else None,
+            # subsets of active_total and unknown_parts_total that only wait for a person
+            "human_wait": {"active_total": waiting, "unknown_parts_total": unknown_waiting,
+                           "oldest_age_s": max(0.0, now - min(waiting_at)) if waiting_at else None,
+                           "after_s": HUMAN_WAIT_S},
             "observed_at": now}
 
 

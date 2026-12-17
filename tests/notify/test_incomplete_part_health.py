@@ -760,3 +760,45 @@ def test_tracked_rows_reuse_one_body_coverage_proof_state(stored, monkeypatch):
     monkeypatch.setattr(notify_tracking_ack, "receipt_targets", lambda db: {})
     assert list(notify_delivery_health._tracked_incomplete_part_rows(stored, SLACK)) == []
     assert len(seen) == 1 and seen[0] is not None
+
+
+DAY = 24 * 3600
+
+
+@pytest.mark.parametrize('state', ['unknown', 'not_sent', 'held'])
+def test_part_waiting_a_day_for_a_person_is_shown_but_no_longer_new_work(stored, state):
+    _, delivery = _render(stored, [('attachment_part', state, 'synthetic_failure')])
+    stored.execute("UPDATE notification_render_parts SET updated_at=? WHERE delivery_id=?",
+                   (NOW - 3 * DAY, delivery))
+    stored.commit()
+    before = stored.total_changes
+    report = health_report.build_health(stored, {'errors': [], 'notify': {}}, 'ok', cfg=SLACK)
+    assert stored.total_changes == before
+    parts = report['notify']['incomplete_parts']
+    # still counted as unfinished: nothing is resolved, hidden or removed
+    assert parts['total'] == parts['active_total'] == 1 and parts['by_state'][state] == 1
+    assert parts['human_wait']['active_total'] == 1
+    assert parts['human_wait']['unknown_parts_total'] == (1 if state == 'unknown' else 0)
+    assert report['notify']['human_wait'] == {
+        'held': 0, 'parts': 1, 'unknown_parts': 1 if state == 'unknown' else 0,
+        'oldest_age_s': 3 * DAY, 'after_s': DAY}
+    assert 'notification_parts_incomplete' not in report['state_reasons']
+    assert report['notify']['state'] == 'ok'
+    assert health_watch._part_measurement(report['notify'], NOW + 1)['active'] is False
+    assert stored.execute("SELECT state FROM notification_render_parts WHERE delivery_id=?",
+                          (delivery,)).fetchone()[0] == state
+
+
+@pytest.mark.parametrize('case', ['recent', 'pending', 'mixed'])
+def test_new_or_automatic_unfinished_parts_still_degrade(stored, case):
+    _, old = _render(stored, [('attachment_part', 'pending' if case == 'pending' else 'unknown',
+                               'synthetic_failure')])
+    stored.execute("UPDATE notification_render_parts SET updated_at=? WHERE delivery_id=?",
+                   (NOW - (60 if case == 'recent' else 3 * DAY), old))
+    if case == 'mixed':
+        _render(stored, [('body_part', 'not_sent', 'synthetic_failure')])
+    stored.commit()
+    report = health_report.build_health(stored, {'errors': [], 'notify': {}}, 'ok', cfg=SLACK)
+    assert 'notification_parts_incomplete' in report['state_reasons']
+    assert report['notify']['state'] == 'incomplete' and report['overall'] == 'degraded'
+    assert health_watch._part_measurement(report['notify'], NOW + 1)['active'] is True
