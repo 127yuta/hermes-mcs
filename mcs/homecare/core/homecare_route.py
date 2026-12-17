@@ -12,7 +12,7 @@ import os
 import time
 import urllib.parse
 import urllib.request
-from collections import Counter
+from collections import Counter, defaultdict
 
 from mcs_util import NoRedirect, no_proxy_opener
 from safe_io import read_regular_nofollow
@@ -116,6 +116,8 @@ class _PlanLocations:
         self.searches = {}
         self.addresses = {}
         self.stop_counts = Counter()
+        self.individuals = []
+        self.pending_copies = []
         for rows in grouped.values():
             self.stop_counts.update({row["patient_id"] for row in rows})
             for patient in rows:
@@ -125,9 +127,10 @@ class _PlanLocations:
         self.saved = {pid: (point, when) for pid, point, when in locations.saved_points(db, self.addresses)}
         self.patients = {pid: point for pid, (point, _) in self.saved.items()}
 
-    def resolve_individuals(self, db, rows, *, fetch):
-        """Only positions saved for residents of this stop can cover another resident here."""
-        ids = dict.fromkeys(row["patient_id"] for row in rows)
+    def collect_individuals(self, db, item, *, fetch):
+        """Look up uncovered addresses, keeping any same-stop copies out of the patient records."""
+        ids = tuple(dict.fromkeys(row["patient_id"] for row in item["rows"]))
+        self.individuals.append((item, ids))
         shared = {}
         points = set()
         for pid in ids:
@@ -145,34 +148,70 @@ class _PlanLocations:
             if pid in self.saved:
                 continue
             candidate = shared.get(self.addresses.get(pid))
-            if candidate is not None and self.stop_counts[pid] > 1:
-                # The other resident supplies this stop's destination, never this patient's own position.
+            if candidate is not None:
+                if self.stop_counts[pid] == 1:
+                    self.pending_copies.append((item, pid, *candidate))
                 continue
-            point = self.resolve_patient(db, pid, fetch=fetch, candidate=candidate)
+            point = self.resolve_patient(db, pid, fetch=fetch)
             if point is not None:
                 points.add(point)
                 if len(points) > 1:
                     return
 
-    def resolve_patient(self, db, pid, *, fetch, candidate=None):
-        """Use the patient's own position, an agreed single-stop position or a fresh search."""
+    def _assign_destinations(self):
+        """Use only patients' own positions. Flag anyone provisionally routed to different places."""
+        destinations = defaultdict(set)
+        for item, ids in self.individuals:
+            points = {self.patients.get(pid) for pid in ids}
+            points.discard(None)
+            item["point"] = points.pop() if len(points) == 1 else None
+            if item["point"] is not None:
+                for pid in ids:
+                    if self.patients.get(pid) is None:
+                        destinations[pid].add(item["point"])
+        return {pid for pid, points in destinations.items() if len(points) > 1}
+
+    def finalize_individuals(self, db, *, fetch):
+        """Reconcile every visit before persisting any position inferred from another resident."""
+        conflicts = self._assign_destinations()
+        if conflicts:
+            for pid in sorted(conflicts):
+                self.resolve_patient(db, pid, fetch=fetch)
+            conflicts = self._assign_destinations()
+            for item, ids in self.individuals:
+                if not conflicts.isdisjoint(ids):
+                    item["point"] = None
+
+        # A position that suffices for a stop may be unsafe to reuse on a later day.
+        # Include conflicting evidence elsewhere in this plan, even a failed address match.
+        if self.pending_copies:
+            observed = defaultdict(set)
+            for pid, point in self.patients.items():
+                observed[self.addresses[pid]].add(point)
+            for item, pid, point, when in self.pending_copies:
+                if item["point"] == point and observed[self.addresses[pid]] == {point}:
+                    self._save(db, pid, point, when)
+
+    def resolve_patient(self, db, pid, *, fetch):
+        """Use the patient's own position or a current search, including a previous miss."""
         if pid in self.patients:
             return self.patients[pid]
         address = self.addresses.get(pid)
         if not address:
             return None
-        if candidate is not None:
-            point, located_at = candidate
-        else:
-            if address not in self.searches:
-                self.searches[address] = (geocode(address, fetch=fetch), time.time())
-            point, located_at = self.searches[address]
+        if address not in self.searches:
+            self.searches[address] = (geocode(address, fetch=fetch), time.time())
+        point, located_at = self.searches[address]
         if point is not None:
-            db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
-                       "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
-                       "located_at=excluded.located_at", (pid, locations.address_digest(address), *point, located_at))
+            self._save(db, pid, point, located_at)
         self.patients[pid] = point
         return point
+
+    def _save(self, db, pid, point, located_at):
+        db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
+                   "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
+                   "located_at=excluded.located_at",
+                   (pid, locations.address_digest(self.addresses[pid]), *point, located_at))
 
 
 def _located_facility(db, facility_id, address, *, fetch):
@@ -229,14 +268,10 @@ def _locate_stops(db, grouped, homes, *, fetch):
             residents = (cache.resolve_patient(db, row["patient_id"], fetch=fetch) for row in rows)
             item["point"] = next((point for point in residents if point is not None), None)
         else:
-            cache.resolve_individuals(db, rows, fetch=fetch)
+            cache.collect_individuals(db, item, fetch=fetch)
         stops.append(item)
 
-    for item in stops:
-        if "point" not in item:
-            points = {cache.patients.get(row["patient_id"]) for row in item["rows"]}
-            points.discard(None)
-            item["point"] = points.pop() if len(points) == 1 else None
+    cache.finalize_individuals(db, fetch=fetch)
     return stops
 
 
