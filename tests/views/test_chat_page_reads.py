@@ -109,6 +109,25 @@ class ChatPageReadsTest(unittest.TestCase):
         self.assertIn("message_id IN (", captures[0])
         self.assertFalse(any("source='shadow'" in q for q in statements))
 
+    def test_unprocessed_posts_need_no_checkpoint_or_final_context_hashes(self):
+        import extract_llm_progress as progress
+        import extract_llm_proofs as proofs
+        db = self.view.db
+        posts = db.execute("SELECT * FROM messages WHERE message_id IN (1,6,7) ORDER BY message_id").fetchall()
+        self.assertEqual(len(posts), 3)
+        with patch.object(progress, "_chunk_context", wraps=progress._chunk_context) as final, \
+                patch.object(proofs, "_chunk_context", wraps=proofs._chunk_context) as checkpoint:
+            page = progress.progress_for_messages(db, posts, model="synthetic")
+            self.assertEqual(page, [progress.progress_for_message(db, row, model="synthetic") for row in posts])
+            self.assertEqual([(p["completed"], p["total"]) for p in page], [(0, 1)] * 3)
+            final.assert_not_called()
+            checkpoint.assert_not_called()
+        malformed = {**dict(posts[0]), "posted_at": b"invalid"}
+        with self.assertRaises(TypeError):
+            progress.progress_for_messages(db, [malformed], model="synthetic")
+        with self.assertRaises(TypeError):
+            progress.progress_for_message(db, malformed, model="synthetic")
+
     def test_context_checks_a_saved_scope_and_live_status_with_one_read_of_originals(self):
         db = self.view.db
         provenance = state._local_provenance({})

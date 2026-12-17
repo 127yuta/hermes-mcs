@@ -464,13 +464,18 @@ def _saved_chunk_state(db, r, context=None, *, chunk_size=None, identities=None,
     if "_source_binding" not in r.keys():
         r = {**dict(r), "_source_binding": inference_dependency_loss.source_binding(db, r["project_id"], r["message_id"])}
     chunk_size = _CHUNK_SIZE if chunk_size is None else chunk_size
-    binding = _chunk_context(r, context, checkpoint=True)
+    # Hash the prompt and schema on the first saved chunk. Keep the original
+    # validation of malformed timestamps (e.g. a BLOB) even on an empty page.
+    posted = r["posted_at"]
+    binding = None if posted is None or type(posted) is str else _chunk_context(r, context, checkpoint=True)
     records = {}
     rows = (mcs_queries.iter_artifacts(db, "extract_llm_chunk", message_id=r["message_id"])
             if proof_rows is None else proof_rows)
     proof_lookup = ({row["artifact_id"]: row for row in proof_rows}
                     if proof_rows is not None else None)
     for a in rows:
+        if binding is None:
+            binding = _chunk_context(r, context, checkpoint=True)
         try:
             meta = json.loads(a["meta"] or "{}")
         except (ValueError, TypeError, RecursionError):

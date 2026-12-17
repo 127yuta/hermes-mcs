@@ -148,7 +148,7 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
     if expected_artifact_id is not None and (final is None or final["artifact_id"] != expected_artifact_id):
         return out
     final_meta = (loads_dict(final["meta"]) or {}) if final else {}
-    provider_contract = stored_provider_contract(final_meta)
+    provider_contract = stored_provider_contract(final_meta) if final else None
     if provider_contract is False:
         return out
     if provider_contract is not None:
@@ -208,8 +208,8 @@ def _progress_steps(db, row, *, model: str | None, expected_artifact_id=None, re
             held = yield ("held", r["project_id"], r["message_id"])
             if held:
                 return out
-    binding = _chunk_context(r, context)
     if final:
+        binding = _chunk_context(r, context)
         try:
             meta, document = json.loads(final["meta"]), json.loads(final["content"])
         except (ValueError, TypeError, RecursionError):
