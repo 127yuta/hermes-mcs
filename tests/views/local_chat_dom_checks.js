@@ -6560,6 +6560,10 @@ async function checkTenantCollabAndNotifications() {
     // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
     await run('setScreen("collab", {section: "messages"})');
     await new Promise(r => setImmediate(r));
+    sandbox.hcPost = async (op, {values}) => {
+      assert.equal(op, "message.create");
+      return {record: {message_id: 703, ...values}};
+    };
     const comp2 = panelView.querySelector(".collab-composer");
     comp2.open = true;
     const compForm = comp2.querySelector("form");
@@ -6567,6 +6571,7 @@ async function checkTenantCollabAndNotifications() {
     compBody.value = "1通目の連絡";
     compBody.listeners.input({});
     await compForm.onsubmit({preventDefault() {}});
+    assert.equal(compBody.value, "", "a successful send clears the first draft");
     comp2.open = true;
     compBody.value = "2通目の下書き";
     compBody.listeners.input({});
@@ -6633,4 +6638,6 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkTenantCollabAndNotifications();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
-main().catch(error => {console.error(error); process.exitCode = 1;});
+// Node can exit while a stubbed request is still pending and no handles are live.
+process.exitCode = 1;
+main().then(() => {process.exitCode = 0;}, error => {console.error(error);});
