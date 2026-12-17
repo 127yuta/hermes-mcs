@@ -95,3 +95,12 @@ def test_busy_writer_lock_stops_with_a_resumable_record(root, capsys, monkeypatc
     code, out = _run(capsys, "--apply", "--confirm-human", "--reason", "合成の待機")
     assert code == 0 and out["status"] == "lock_busy" and out["next_after_id"] == 0
     assert [kind for kind, _ in _contents(root)] == ["text"] * 3
+
+
+def test_default_kinds_are_the_kinds_this_version_writes_compressed(root, capsys, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(mcs_util, "HOME", str(root))
+    code, out = _run(capsys)
+    assert code == 0 and out["dry_run"] is True
+    assert sorted(out["kinds"]) == sorted(artifact_content.ENCODE_KINDS)
+    assert out["kinds"][KIND]["rows"] == 3

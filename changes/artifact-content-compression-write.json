@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "意味解析の解析結果を圧縮して保存する",
+  "summary": "この版から、新しく保存する意味解析の結果のうち、事実の抽出結果（semantic_facts）・抽出の分割結果（semantic_extraction_chunk）・要約（semantic_summary）・要約の候補（semantic_candidate）・実行記録（semantic_drain_run）の5種類を、1KiB 以上で元の 80% 以下に縮むときだけ圧縮形式（先頭 MCZ1 の BLOB）で台帳に書きます。読み出した内容・通知・解析結果・保存済みのハッシュは変わらず、解析のやり直しも起きません。患者の経過まとめ（patient_rollup）・抽出（extract_llm）・クラウド利用記録・判定（semantic_assess）などほかの種類は従来どおり TEXT のままです。既存の行は書き換えず、台帳ファイルの大きさもこの版だけでは縮みません。",
+  "upgrade": "前の版（圧縮した解析結果を読めるようにした版）をすべての常駐処理に適用し、gateway・常駐処理・LINE WORKS アダプターを再起動した後に適用してください。古い版の処理が残っていると、圧縮された行を読めずに解析をやり直すことがあります。既存の行を圧縮するには、バックアップを取ったうえで mcs/ops/mcs_artifact_compress.py をまず試行で実行して件数を確かめ、所有者の承認後に --apply --confirm-human --reason <理由> を付けて実行します。圧縮で空いた領域をファイルから返すには別途 VACUUM が必要ですが、この版では行いません。この版を戻すときは、先に --decode --kinds <種類> --apply --confirm-human --reason <理由> で元の形式へ戻してください。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "artifact_content.ENCODE_KINDS を semantic_facts・semantic_extraction_chunk・semantic_summary・semantic_candidate・semantic_drain_run の5種類にしました。Ledger.artifact_add_tx はこの5種類の新しい行だけを圧縮します。",
+    "圧縮するのは 1024 バイト以上・64MiB 以下で、NUL を含まず、圧縮後が元の 80% 以下になる文字列だけです。それ以外は従来どおり TEXT で保存します。",
+    "既存の行を移すコマンド mcs/ops/mcs_artifact_compress.py は、--kinds を省くとこの5種類を対象にします。既定は試行で、書き換えには人の確認と理由が必要です。"
+  ],
+  "refs": [
+    "mcs/core/ledger/artifact_content.py",
+    "mcs/ops/mcs_artifact_compress.py"
+  ]
+}

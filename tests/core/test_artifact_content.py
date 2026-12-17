@@ -119,6 +119,7 @@ def test_ledger_writes_compressed_only_for_enabled_kinds(tmp_path, monkeypatch):
     led = make_ledger(tmp_path)
     try:
         text = _text()
+        monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset())
         plain = led.artifact_add(KIND, text, project_id=1)
         monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset({KIND}))
         packed = led.artifact_add(KIND, text, project_id=1)
@@ -213,5 +214,22 @@ def test_migration_refuses_kinds_this_version_does_not_write_compressed(tmp_path
             artifact_content.migration_plan(led.db, [KIND])
         # Decoding back is allowed for any kind, so a rollback never depends on the setting.
         assert artifact_content.migration_plan(led.db, [KIND], decode_rows=True) == {KIND: {"rows": 0, "bytes": 0}}
+    finally:
+        led.close()
+
+
+def test_this_version_writes_the_five_semantic_result_kinds_compressed(tmp_path):
+    expected = {"semantic_facts", "semantic_extraction_chunk", "semantic_summary", "semantic_candidate",
+                "semantic_drain_run"}
+    assert artifact_content.ENCODE_KINDS == expected
+    led = make_ledger(tmp_path)
+    try:
+        for kind in sorted(expected) + ["semantic_audit", "semantic_assess", "extract_llm"]:
+            led.artifact_add(kind, _text(), project_id=1)
+        stored = dict(led.db.execute("SELECT kind,typeof(content) FROM artifacts").fetchall())
+        assert stored == {**dict.fromkeys(expected, "blob"),
+                          **dict.fromkeys(("semantic_audit", "semantic_assess", "extract_llm"), "text")}
+        assert all(artifact_content.text(value) == _text()
+                   for (value,) in led.db.execute("SELECT content FROM artifacts"))
     finally:
         led.close()
