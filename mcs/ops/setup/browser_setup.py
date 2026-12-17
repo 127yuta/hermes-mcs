@@ -87,12 +87,32 @@ def _verify_account(adapter, ask) -> bool:
     return True
 
 
-def _trigger_initial_check(home: str) -> bool:
-    """Start one detached initial check after interactive login when health.json does not exist yet."""
-    import subprocess
+def collection_never_succeeded(home: str) -> bool:
+    """Whether no collection has succeeded yet: no health record, or one with no unread fetch and no success.
+
+    The services start before the first sign-in, so a scheduled run usually
+    records session_expired first; that record still means nothing was
+    collected. An unreadable or linked record is not treated as a first run."""
+    import safe_io
     health = os.path.join(home, "data", "health.json")
-    script = os.path.join(home, "scripts", "mcs_check.sh")
-    if os.path.lexists(health) or os.path.islink(script) or not os.path.isfile(script) or not os.access(script, os.X_OK):
+    if not os.path.lexists(health):
+        return True
+    try:
+        record = safe_io.read_json_nofollow(health, 1024 * 1024)
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(record, dict) and "unread_at" in record
+            and record.get("unread_at") is None and record.get("last_ok_at") is None)
+
+
+def trigger_initial_check(home: str, scripts_dir: str) -> bool:
+    """Start one detached collection run after the interactive sign-in, while no collection has succeeded yet.
+
+    ``scripts_dir`` is where the services deployed mcs_check.sh for this runtime."""
+    import subprocess
+    script = os.path.join(scripts_dir, "mcs_check.sh")
+    if not collection_never_succeeded(home) or os.path.islink(script) \
+            or not os.path.isfile(script) or not os.access(script, os.X_OK):
         return False
     try:
         subprocess.Popen(["/bin/bash", script], stdin=subprocess.DEVNULL,
@@ -120,7 +140,6 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         print(f"  Google Chromeが見つかりません: {chrome_bin}"
               "\n  対処: Google Chromeを入れてから、もう一度 mcs setup browser を実行してください。")
         return 1
-    live_adapter = adapter is None
     if adapter is None:
         from mcs_adapter import MCSAdapter
         adapter = MCSAdapter(token_cache=mcs_util.CACHE)
@@ -131,8 +150,7 @@ def run(*, adapter=None, ask=input, platform: str = sys.platform,
         if state == "ok":
             if not _verify_account(adapter, ask):
                 return 1
-            kick = start_initial_check if start_initial_check is not None else (_trigger_initial_check if live_adapter else None)
-            started = bool(kick and kick(mcs_util.HOME))
+            started = bool(start_initial_check and start_initial_check(mcs_util.HOME))
             print("  完了: MCSへログインした状態を確認しました。定期収集はこのログインを使います。")
             if started:
                 print("  初回のデータ収集をバックグラウンドで開始しました（完了次第ケアボードと mcs doctor に反映されます）。")

@@ -21,11 +21,22 @@ import setup_wizard
 
 ENV_PATH = os.path.join(HOME, ".env")
 
+class HermesConfigUnreadable(Exception):
+    """`hermes config get` failed for a reason other than an unset key."""
+
+
 def _hermes_config_get(exe: str, profile: str, key: str):
+    """The stored value, or None when the key is not set.
+
+    Hermes exits 1 with "Config key not set" for an unset key; any other
+    failure (timeout, missing CLI, unreadable config) raises, so a caller
+    never mistakes an unreadable setting for an absent one."""
     r = service_management.hermes_cli(exe, profile, 'config', 'get', key)
-    if r and r.returncode == 0 and r.stdout.strip():
-        return r.stdout.strip()
-    return None
+    if r is not None and r.returncode == 0:
+        return r.stdout.strip() or None
+    if r is not None and r.returncode == 1 and "Config key not set" in (r.stderr or ""):
+        return None
+    raise HermesConfigUnreadable(key)
 
 
 def _hermes_config_set(exe: str, profile: str, key: str, val) -> bool:
@@ -403,15 +414,31 @@ def _apply_plugin_integration(cfg: dict, args) -> bool:
 
     for key, flag_val, desc, default in lists:
         if flag_val is None:
-            if _hermes_config_get(exe, profile,
-                                  f"{PLUGIN_SETTINGS}.{key}") or (
-                    key == "project_ids"
-                    and (_hermes_config_get(exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto") or "").lower() == "true"):
-                print(f"  settings.{key}: 設定済み")
+            # The plugin needs project_ids itself even under project_ids_auto,
+            # so only a stored value is kept; the scope it grants is shown.
+            try:
+                automatic = key == "project_ids" and (_hermes_config_get(
+                    exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto") or "").lower() == "true"
+                stored = _hermes_config_get(exe, profile, f"{PLUGIN_SETTINGS}.{key}")
+            except HermesConfigUnreadable:
+                # An unreadable value is not an unset one: never replace or widen it.
+                print(f"  settings.{key}: Hermesの設定を読み取れませんでした（変更していません）")
+                missing.append(key)
+                failed = True
                 continue
-            if args.yes:
-                # Before the first collection no project id is known: --yes scopes to every collected patient.
-                if key != "project_ids":
+            if stored:
+                scope = "" if key != "project_ids" else (
+                    "（収集した全患者を自動対象）" if automatic else "（指定したプロジェクトのみ）")
+                print(f"  settings.{key}: 設定済み{scope}")
+                continue
+            if automatic:
+                # An earlier automatic choice stopped before project_ids was written: finish it.
+                flag_val = "auto"
+            elif args.yes:
+                # Before the first collection no project id is known: an explicit
+                # `init --yes` scopes to every collected patient. Internal
+                # non-interactive callers never widen the scope on their own.
+                if key != "project_ids" or not getattr(args, "auto_project_scope", False):
                     missing.append(key)
                     continue
                 flag_val = "auto"
@@ -436,6 +463,12 @@ def _apply_plugin_integration(cfg: dict, args) -> bool:
             if lit is None:
                 print(f"  settings.{key}: 0より大きい整数のプロジェクトID を"
                       "カンマ区切りで指定してください")
+                missing.append(key)
+                failed = True
+                continue
+            # Explicit ids replace an automatic scope; clearing it first means a
+            # failed write leaves the scope narrower, never wider.
+            if not _hermes_config_set(exe, profile, f"{PLUGIN_SETTINGS}.project_ids_auto", "false"):
                 missing.append(key)
                 failed = True
                 continue

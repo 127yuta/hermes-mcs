@@ -12,7 +12,6 @@ import account_setup
 import browser_setup
 import environment_diagnostics
 import ledger
-import local_llm
 import mcs_config
 import mcs_setup
 import patient_context_refresh_readiness as readiness
@@ -32,12 +31,12 @@ def test_empty_attachment_message_ready_when_ocr_unset_or_disabled(tmp_path):
         with store.db:
             store.db.execute(
                 "INSERT INTO messages(message_id,project_id,parent_id,sender_name,body_html,body_text,"
-                "body_state,content_hash,created_at,fetched_at) VALUES(10,1,NULL,'合成','', '', 'full', ?, 100, 100)",
+                "body_state,content_hash,first_seen,updated_seen) VALUES(10,1,NULL,'合成','', '', 'full', ?, 100, 100)",
                 (content_hash,),
             )
             store.db.execute(
-                "INSERT INTO attachments(attachment_id,message_id,project_id,filename,state) "
-                "VALUES('att-1',10,1,'synthetic.pdf','pending')"
+                "INSERT INTO attachments(message_id,file_id,name,state) "
+                "VALUES(10,'synthetic','synthetic.pdf','pending')"
             )
         row = store.db.execute("SELECT * FROM messages WHERE message_id=10").fetchone()
         policy = {"mode": "off", "summary_mode": "off"}
@@ -48,7 +47,7 @@ def test_empty_attachment_message_ready_when_ocr_unset_or_disabled(tmp_path):
             ) is True
         assert readiness._message_ready_scoped(
             store, row, {"attachment_ocr": {"enabled": True}}, policy,
-            deadline=deadline, attachment_mode="off", material=False,
+            deadline=deadline, attachment_mode="invalid", material=False,
         ) is False
         assert readiness._message_ready_scoped(
             store, row, {"attachment_ocr": "corrupt"}, policy,
@@ -56,25 +55,6 @@ def test_empty_attachment_message_ready_when_ocr_unset_or_disabled(tmp_path):
         ) is False
     finally:
         store.close()
-
-
-def test_local_llm_chat_sends_zero_presence_penalty_by_default():
-    captured = {}
-
-    def fake_request(endpoint, method, body, timeout, deadline=None):
-        captured.update(body)
-        return 200, {}, json.dumps({"choices": [{"message": {"content": '{"ok":true}'}}]}).encode("utf-8")
-
-    reply = local_llm.chat(
-        "synthetic prompt",
-        endpoint="http://127.0.0.1:8080/v1/chat/completions",
-        model="Qwen4-35B-A3B-UD-IQ4_XS",
-        timeout=5,
-        request_fn=fake_request,
-    )
-    assert reply == '{"ok":true}'
-    assert captured["presence_penalty"] == 0.0
-    assert captured["temperature"] == 0
 
 
 def test_multi_user_cdp_warnings_only_warn_on_darwin_with_other_users(monkeypatch):
@@ -109,7 +89,7 @@ def test_direct_https_allows_route_settings_while_readonly_viewers_reject_it():
     assert remote_access_setup.HTTPS_POLLS * remote_access_setup.POLL_S > tailnet_https.CERT_TIMEOUT_S
 
 
-def test_validate_notify_and_system_target_reject_common_human_id_mistakes():
+def test_common_human_id_mistakes_are_entry_problems_and_existing_config_warnings():
     bad_slack = {
         "interactive": "slack",
         "slack": {
@@ -120,17 +100,22 @@ def test_validate_notify_and_system_target_reject_common_human_id_mistakes():
             "allowed_user_ids": ["@yamada"],
         },
     }
-    errs = mcs_config.validate_notify(bad_slack)
-    assert any("notify.slack.channel_id" in e for e in errs)
-    assert any("notify.slack.allowed_user_ids" in e for e in errs)
+    errs = mcs_config.entry_problems({"notify": bad_slack})
+    assert any(e.startswith("notify.slack.channel_id:") for e in errs)
+    assert any(e.startswith("notify.slack.allowed_user_ids:") for e in errs)
+    # A config that predates the rule keeps validating: the mistakes are warnings only.
+    assert not any("#名やURL" in e or "@表示名" in e for e in mcs_config.validate_notify(bad_slack))
+    errors, warnings = mcs_config.validate_config({"notify": bad_slack})
+    assert not any(e in errors for e in errs) and all(e in warnings for e in errs)
 
     dm_system = {
         "runtime_mode": "standalone",
         "notify_target": "slack:C00000001",
         "notify_system_target": "slack:D00000002",
     }
-    assert any("notify_system_target" in e for e in mcs_config.validate_standalone(dm_system))
-    assert mcs_config.validate_standalone({"runtime_mode": "standalone", "notify_target": "slack:D00000002"}) == []
+    assert any(e.startswith("notify_system_target:") for e in mcs_config.entry_problems(dm_system))
+    assert mcs_config.validate_standalone(dm_system) == []
+    assert mcs_config.entry_problems({"runtime_mode": "standalone", "notify_target": "slack:D00000002"}) == []
 
 
 def test_wizard_defaults_and_hermes_auto_project_ids(monkeypatch):

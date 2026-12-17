@@ -77,6 +77,35 @@ def _collection_converging(collection) -> bool:
     return _warning_within(collection, _backlog_buckets() | {CATEGORIES["incomplete"][1]})
 
 
+def _collection_login_only(collection) -> bool:
+    """Whether a collection warning names authentication besides the first-import backlog.
+
+    The services run before the first sign-in, so the health record they
+    leave holds only session_expired. Alone this proves nothing; the caller
+    waits on it only while no collection has ever succeeded."""
+    from collection_diagnostics import CATEGORIES
+    auth = CATEGORIES["login"][1]
+    errors = collection.get("errors") if isinstance(collection, dict) else None
+    reasons = errors.get("reasons") if isinstance(errors, dict) else None
+    return (isinstance(reasons, dict) and type(reasons.get(auth)) is int and reasons[auth] > 0
+            and _warning_within(collection, _backlog_buckets()
+                                | {CATEGORIES["incomplete"][1], auth}))
+
+
+def _collection_attention(collection) -> list[str]:
+    """The fixed attention codes a collection warning reports with a count above zero.
+
+    These sit in the shared 'incomplete' bucket but later runs do not settle
+    them, so a first import must not wait on them. A report without the
+    attention block (written before it existed) names none."""
+    from collection_diagnostics import ATTENTION_CODES
+    errors = collection.get("errors") if isinstance(collection, dict) else None
+    counts = errors.get("attention") if isinstance(errors, dict) else None
+    if not isinstance(counts, dict):
+        return []
+    return [code for code in ATTENTION_CODES if type(counts.get(code)) is int and counts[code] > 0]
+
+
 def _doctor_result(raw: bytes) -> dict:
     from support_diagnostics import SCHEMA_VERSION
     try:
@@ -87,13 +116,18 @@ def _doctor_result(raw: bytes) -> dict:
         if mode not in ("standalone", "hermes"):
             raise ValueError
         checks = report["checks"]
-        # A services warning names an optional or advisory finding (no local AI
-        # agent, a recovery watchdog pointing at another checkout); errors make
-        # it 'blocked' and an unverified domain leaves it 'not_checked'.
+        # Under Hermes a services warning names an optional or advisory finding
+        # (no local AI agent, a recovery watchdog pointing at another checkout);
+        # errors make it 'blocked' and an unverified domain leaves it 'not_checked'.
+        # A standalone host runs every scheduled job itself, and its warnings
+        # include a host that is not installed, down or crash-looping, so there
+        # only 'healthy' passes.
         # Scopes a first collection can leave pending (restore hold, collection)
         # come last, so waiting for them never hides a failure that needs a fix.
         accepted = {"card_worker": ("healthy",)}
-        if sys.platform == "darwin" or mode == "standalone":
+        if mode == "standalone":
+            accepted["services"] = ("healthy",)
+        elif sys.platform == "darwin":
             accepted["services"] = ("healthy", "warning")
         accepted["restore_delivery"] = ("healthy",)
         for name, statuses in accepted.items():
@@ -101,8 +135,13 @@ def _doctor_result(raw: bytes) -> dict:
                 return {"rc": 1, "reason": name}
         collection = report["collection"]
         if collection["status"] != "healthy" and not _collection_settling(collection):
+            attention = _collection_attention(collection)
+            if attention:
+                return {"rc": 1, "reason": "collection", "attention": attention}
             if _collection_converging(collection):
                 return {"rc": 1, "reason": "collection", "waiting": True}
+            if _collection_login_only(collection):
+                return {"rc": 1, "reason": "collection", "login_only": True}
             return {"rc": 1, "reason": "collection"}
     except (KeyError, TypeError, ValueError, RecursionError):
         return {"rc": 1, "reason": "diagnosis_unverified"}
@@ -118,14 +157,22 @@ def _first_collection_pending(home: str, probe: dict) -> bool:
     """Whether a doctor failure only reflects a first collection that has not written yet.
 
     A new install has no health record and no ledger until its first run ends,
-    so collection reads 'unknown' and the restore hold cannot be read. Waiting
-    is never success: the probe still fails and the deadline still applies."""
+    so collection reads 'unknown' and the restore hold cannot be read. The
+    services also run before the first sign-in and record session_expired with
+    no unread fetch and no success; that record waits too while the first
+    collection after sign-in runs. Waiting is never success: the probe still
+    fails and the deadline still applies."""
     if probe["name"] != "doctor" or probe["reason"] not in ("collection", "restore_delivery"):
         return False
     data = Path(home) / "data"
     absent = ("health.json",) if probe["reason"] == "collection" else (
         "health.json", "ledger.db", "restore_pending.json")
-    return not any(os.path.lexists(data / name) for name in absent)
+    if not any(os.path.lexists(data / name) for name in absent):
+        return True
+    if probe["reason"] == "collection" and probe.get("login_only") is True:
+        from browser_setup import collection_never_succeeded
+        return collection_never_succeeded(home)
+    return False
 
 
 def _probe_commands(repo: Path) -> list[tuple[str, list[str]]]:
@@ -205,6 +252,9 @@ def _agent_brief(cycle: int, probes: list[dict]) -> str:
     ]
     for probe in failed:
         parts.append(f"- {probe['name']} (exit {probe['rc']}): {probe['reason']}")
+        if probe.get("attention"):
+            parts.append("  - 自動では解消しない取得未完了の理由: " + ", ".join(probe["attention"])
+                         + "（`mcs doctor` で収集の状態を確認してから対処）")
     parts.extend([
         "",
         "## 修正の境界",
@@ -246,6 +296,10 @@ def run(*, home: str, repo: str, duration: float = 600.0, interval: float = 60.0
                 break
             probe = {"name": name, "rc": int(result["rc"]),
                      "reason": result.get("reason", "command_failed")}
+            if result.get("attention"):
+                probe["attention"] = list(result["attention"])
+            if result.get("login_only") is True:
+                probe["login_only"] = True
             if probe["rc"] != 0 and result.get("waiting") is True:
                 probe["reason"] = "first_collection_converging"
             elif probe["rc"] != 0 and _first_collection_pending(home, probe):

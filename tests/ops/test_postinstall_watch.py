@@ -94,11 +94,23 @@ def test_shared_doctor_requires_observations(scope):
 
 @pytest.mark.parametrize("status,rc", [("healthy", 0), ("warning", 0), ("blocked", 1),
                                        ("not_checked", 1), ("unknown", 1)])
-def test_services_warning_alone_passes_but_errors_and_unverified_fail(status, rc):
-    # An optional finding (no local AI agent, --no-llm, a worktree checkout) is
-    # only a warning; an error or an unanswered launchctl domain still fails.
-    result = postinstall_watch._doctor_result(json.dumps(_shared_doctor(services=status)).encode())
+def test_services_warning_alone_passes_but_errors_and_unverified_fail(status, rc, monkeypatch):
+    # Under Hermes an optional finding (no local AI agent, --no-llm, a worktree
+    # checkout) is only a warning; an error or an unanswered launchctl domain still fails.
+    monkeypatch.setattr(postinstall_watch.sys, "platform", "darwin")
+    report = _shared_doctor(services=status)
+    report["software"]["mode"] = "hermes"
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
     assert result["rc"] == rc and (rc == 0 or result["reason"] == "services")
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_standalone_services_warning_fails(monkeypatch, platform):
+    # A standalone host that is not installed, down or crash-looping is only a
+    # services warning, and then no scheduled collection runs at all.
+    monkeypatch.setattr(postinstall_watch.sys, "platform", platform)
+    result = postinstall_watch._doctor_result(json.dumps(_shared_doctor(services="warning")).encode())
+    assert result == {"rc": 1, "reason": "services"}
 
 
 def _first_run_doctor(tmp_path, monkeypatch, errors, *, incomplete_projects=3):
@@ -187,6 +199,13 @@ def test_waiting_for_restore_hold_never_hides_blocked_services():
     (["probe 7: history_incomplete"], True),
     (["project 7: unread_capped", "session_expired"], False),   # a real failure is not waited on
     (["project 7: unread_capped", "db 7: write_failed"], False),
+    (["attach 7: download_failed"], True),           # retried on the next run
+    (["attach 7: url_not_allowed"], True),           # permanent: recorded as failed, not repeated
+    # incomplete-bucket reasons later runs do not settle fail at once
+    (["project 7: unread_capped", "import 7: window_stalled"], False),
+    (["mark 7: mark_result_unknown"], False),
+    (["backfill 7: coverage_stalled_failed"], False),
+    (["thread_read: reply_failed"], False),
 ])
 def test_first_import_incomplete_waits_but_never_passes(tmp_path, monkeypatch, errors, waiting):
     report = _first_run_doctor(tmp_path, monkeypatch, errors)
@@ -200,6 +219,29 @@ def test_first_import_incomplete_waits_but_never_passes(tmp_path, monkeypatch, e
     brief = tmp_path / "data/postinstall-watch/agent-repair-brief.md"
     assert brief.exists() is not waiting
     assert ("初回収集の完了待ち" in messages[-1]) is waiting
+
+
+def test_attention_reason_fails_at_once_with_fixed_codes_in_brief(tmp_path, monkeypatch):
+    report = _first_run_doctor(tmp_path, monkeypatch, [
+        "project 7: unread_capped", "import 7: window_stalled", "mark 8: mark_result_unknown"])
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert result == {"rc": 1, "reason": "collection",
+                      "attention": ["window_stalled", "mark_result_unknown"]}
+    messages = []
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", once=True,
+                                 runner=lambda argv, timeout: {"rc": 0} if argv[2] == "check" else result,
+                                 out=messages.append) == 1
+    assert "要修正" in messages[-1]
+    brief = (tmp_path / "data/postinstall-watch/agent-repair-brief.md").read_text()
+    assert "doctor (exit 1): collection" in brief
+    assert "window_stalled, mark_result_unknown" in brief
+
+
+def test_report_without_attention_block_keeps_waiting(tmp_path, monkeypatch):
+    report = _first_run_doctor(tmp_path, monkeypatch, ["project 7: unread_capped"])
+    del report["collection"]["errors"]["attention"]
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert result == {"rc": 1, "reason": "collection", "waiting": True}
 
 
 def test_first_collection_wait_still_fails_at_deadline(tmp_path):
@@ -343,3 +385,42 @@ def test_writable_resolved_root_is_rejected_before_data_is_created(tmp_path):
     runner, _ = _runner([(0, ""), (0, "")])
     assert postinstall_watch.run(home=str(alias), repo="/synthetic", once=True, runner=runner) == 1
     assert not (target / "data").exists()
+
+
+def _pre_login_doctor(tmp_path, errors, *, fetched=False):
+    """The shared doctor report from the health record the services leave before the first sign-in."""
+    import time
+    from collection_diagnostics import FETCH_LABELS, error_counts
+    from support_diagnostics import shared_report
+    import setup_doctor
+    at = time.time() - 10
+    incomplete = {"state": "known", "projects": 0, "reasons": dict.fromkeys(FETCH_LABELS, 0),
+                  "parent_bodies": 0, "oldest_observed_age_s": None, "age_unknown": 0}
+    health = tmp_path / "data" / "health.json"
+    health.parent.mkdir(parents=True, exist_ok=True)
+    health.write_text(json.dumps({"at": at, "unread_at": at if fetched else None, "last_ok_at": None,
+                                  "overall": "failed", "collection_diagnostics": {
+                                      "observed_at": at, "errors": error_counts(errors),
+                                      "incomplete": incomplete}}))
+    collection = setup_doctor._doctor_collection({}, probe=True, home=str(tmp_path))
+    healthy = {"status": "healthy", "errors": 0, "warnings": 0}
+    return shared_report({"mode": "standalone", "collection": collection,
+                          "checks": dict.fromkeys(("services", "card_worker", "restore_delivery"), healthy)})
+
+
+@pytest.mark.parametrize("errors,fetched,waiting", [
+    (["unread: session_expired"], False, True),       # first collection after sign-in still running
+    (["unread: session_expired"], True, False),       # a collection once fetched: a real expiry
+    (["unread: session_expired", "db 7: write_failed"], False, False),
+])
+def test_pre_login_session_expired_waits_for_first_collection(tmp_path, errors, fetched, waiting):
+    report = _pre_login_doctor(tmp_path, errors, fetched=fetched)
+    result = postinstall_watch._doctor_result(json.dumps(report).encode())
+    assert result["rc"] == 1 and result["reason"] == "collection"
+    messages = []
+    assert postinstall_watch.run(home=str(tmp_path), repo="/synthetic", once=True,
+                                 runner=lambda argv, timeout: {"rc": 0} if argv[2] == "check" else result,
+                                 out=messages.append) == 1
+    brief = tmp_path / "data/postinstall-watch/agent-repair-brief.md"
+    assert brief.exists() is not waiting
+    assert ("初回収集の完了待ち" in messages[-1]) is waiting

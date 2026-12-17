@@ -291,9 +291,50 @@ def validate_standalone(cfg: dict) -> list[str]:
         elif transport == "slack" and not re.fullmatch(r"[CGD][A-Z0-9]{8,}", channel):
             errors.append(f"{key}: 独立動作ではslack:<C/G/Dで始まる会話ID>を指定してください "
                           "（スレッド・ユーザー宛ての指定はHermes経由のみ対応）")
-        elif key == "notify_system_target" and transport == "slack" and channel.startswith("D"):
-            errors.append("notify_system_target: 運用通知先にはDM（D...）ではなく専用チャンネル（slack:<CまたはGで始まるID>）を指定してください")
     return errors
+
+
+def entry_problems(cfg: dict) -> list[str]:
+    """Rules for newly entered values only (common ID mistakes).
+
+    The setup wizard rejects an answer that breaks them; an existing config
+    that predates them stays valid and gets them as warnings, so an update or
+    an unrelated settings change never stops on a value that used to work."""
+    problems = []
+    target = cfg.get("notify_system_target")
+    if cfg.get("runtime_mode") == "standalone" and isinstance(target, str):
+        transport, _, channel = target.strip().partition(":")
+        if transport == "slack" and re.fullmatch(r"D[A-Z0-9]{8,}", channel):
+            problems.append("notify_system_target: 運用通知先にはDM（D...）ではなく専用チャンネル（slack:<CまたはGで始まるID>）を指定してください")
+    ntf = cfg.get("notify")
+    if not isinstance(ntf, dict):
+        return problems
+    for transport in ("slack", "discord"):
+        d = ntf.get(transport)
+        if not isinstance(d, dict):
+            continue
+        problems.extend(_connection_id_problems(f"notify.{transport}", transport, d))
+        users = d.get("allowed_user_ids")
+        if isinstance(users, list) and any(_id_mistake(u) for u in users):
+            problems.append(f"notify.{transport}.allowed_user_ids: @表示名ではなくユーザーIDを指定してください")
+    routes = ntf.get("routes")
+    for index, entry in enumerate(routes if isinstance(routes, list) else ()):
+        if isinstance(entry, dict) and entry.get("transport") in ("slack", "discord"):
+            problems.extend(_connection_id_problems(f"notify.routes[{index}]", entry["transport"], entry))
+    return problems
+
+
+def _connection_id_problems(prefix: str, transport: str, d: dict) -> list[str]:
+    """The ID mistakes in one Slack/Discord connection (the default scope or a route)."""
+    tenant = "team_id" if transport == "slack" else "guild_id"
+    return [f"{prefix}.{key}: #名やURL・空白を含まないIDを指定してください"
+            for key in ("profile", "application_id", tenant, "channel_id") if _id_mistake(d.get(key))]
+
+
+def _id_mistake(value) -> bool:
+    """A #name, @display name, URL or a value with spaces where an ID belongs."""
+    return isinstance(value, str) and bool(value.strip()) and (
+        any(ch.isspace() for ch in value) or any(ch in value for ch in "#@:/<>"))
 
 
 def _validate_llm(ll: dict) -> list[str]:
@@ -471,18 +512,6 @@ def validate_notify(ntf: dict) -> list[str]:
             if transport in ("slack", "lineworks") and "guild_id" in d:
                 errors.append(f"notify.{transport}.guild_id: この項目は使えません "
                               f"（{transport}ではteam_idを指定してください）")
-            if transport in ("slack", "discord"):
-                for key in ("profile", "application_id", tenant, "channel_id"):
-                    v = d.get(key)
-                    if isinstance(v, str) and v.strip() and (
-                            any(ch.isspace() for ch in v) or any(ch in v for ch in "#@:/<>")):
-                        errors.append(f"notify.{transport}.{key}: #名やURL・空白を含まないIDを指定してください")
-                users = d.get("allowed_user_ids")
-                if isinstance(users, list) and any(
-                        isinstance(u, str) and u.strip()
-                        and (any(ch.isspace() for ch in u) or any(ch in u for ch in "#@:/<>"))
-                        for u in users):
-                    errors.append(f"notify.{transport}.allowed_user_ids: @表示名ではなくユーザーIDを指定してください")
             if transport == "lineworks":
                 for key in ("application_id", "team_id"):
                     v = d.get(key)
@@ -741,6 +770,7 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                 and summary_schedule.shares_patient_destination(cfg, summary_target)):
             errors.append("periodic_summary.target: 患者ごとの通知先・カードのチャンネル・通知経路（notify.routes）・"
                           "運用通知先とは別の専用チャンネルを指定してください")
+    warnings.extend(entry_problems(cfg))
     if isinstance(cfg.get("notify"), dict):
         errors.extend(validate_notify(cfg["notify"]))
         # a scope block for the transport that is NOT active is stale —

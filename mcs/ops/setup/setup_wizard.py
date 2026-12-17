@@ -561,7 +561,7 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     signals.notify are valid only together with it), plus the earlier items it
     must agree with, so nothing that depends on items asked later is rejected
     here. The full validation before saving still covers the other combinations."""
-    from mcs_config import validate_config
+    from mcs_config import entry_problems, validate_config
     unanswered = value is UNSET or value is None
     if key == "stamps.enabled" and value is True and has_key(cfg, key):
         # Only an explicit true needs the account id; the unset default and false are always accepted.
@@ -595,7 +595,13 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
             set_key(probe, earlier, get_key(cfg, earlier))
     if not unanswered:
         set_key(probe, key, value)
-    for error in validate_config(probe)[0]:
+    # A new answer must also avoid the common ID mistakes an existing config only
+    # warns about; keeping the current value (Enter) leaves them warnings. Only the
+    # answered item's own mistakes count: an earlier item copied into the probe keeps
+    # its existing value, which stays a warning there.
+    kept = not unanswered and has_key(cfg, key) and value == get_key(cfg, key)
+    entries = [] if kept else [e for e in entry_problems(probe) if e.startswith(key + ":")]
+    for error in validate_config(probe)[0] + entries:
         if error == f"必須の設定項目がありません: {key}":
             return "必須項目です。値を入力してください。"
         if error.startswith(key + ":"):
@@ -886,6 +892,10 @@ def wizard(cfg: dict):
                         or (transport == "discord" and channel.isdecimal()
                             and any(c != "0" for c in channel))):
                     default = channel
+        if key in ("notify.slack.project_ids_auto", "notify.discord.project_ids_auto") \
+                and current is None and get_key(cfg, f"notify.{key.split('.')[1]}.project_ids"):
+            # An existing list of project ids stays the scope unless the user widens it.
+            default = False
         if key in FEATURES:
             _tell(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
         ask_options = {"allow_back": True}

@@ -26,7 +26,9 @@ APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 # How long a just-(re)started workspace may take to answer before it is not published.
 POLL_S, POLLS = 0.5, 40
 # Direct HTTPS listens only after the certificate is issued: wait past that bound.
-HTTPS_POLLS = int((tailnet_https.CERT_TIMEOUT_S + 40) / POLL_S)
+# Each TLS probe may itself take up to 8 s, so the wait is a time budget, not only a count.
+HTTPS_WAIT_S = tailnet_https.CERT_TIMEOUT_S + 40
+HTTPS_POLLS = int(HTTPS_WAIT_S / POLL_S)
 # A path no page uses: the resident workspace answers it with its fixed unregistered-login refusal.
 # The answer carries no clinical data and is also the only route owner-local probes may reach.
 PROBE_PATH = "/mcs-setup-probe"
@@ -126,12 +128,15 @@ def workspace_answers(socket_path, host, *, connection=UnixHTTPConnection, viewe
 
 
 def _workspace_listening(socket_path, host, viewer=None):
-    polls = HTTPS_POLLS if viewer == "personal-https" else POLLS
+    tls = viewer == "personal-https"
+    polls = HTTPS_POLLS if tls else POLLS
+    deadline = time.monotonic() + HTTPS_WAIT_S if tls else None
     for attempt in range(polls):
         if workspace_answers(socket_path, host, viewer=viewer):
             return True
-        if attempt + 1 < polls:
-            time.sleep(POLL_S)
+        if attempt + 1 >= polls or (deadline is not None and time.monotonic() + POLL_S >= deadline):
+            break
+        time.sleep(POLL_S)
     return False
 
 
