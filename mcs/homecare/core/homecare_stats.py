@@ -5,6 +5,7 @@
 """
 import datetime
 
+import homecare_locations as locations
 import homecare_visits as visits
 
 
@@ -102,9 +103,9 @@ def _patient_stats(db, today):
     hospitalized = _scalar(
         db, "SELECT COUNT(DISTINCT patient_id) FROM patient_absences WHERE started_on<=? "
             "AND (ended_on IS NULL OR ended_on>=?) AND kind='hospital'", (day, day))
-    no_location = _scalar(
-        db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
-            "AND NOT EXISTS (SELECT 1 FROM patient_locations pl WHERE pl.patient_id=p.patient_id)")
+    no_location = sum(not locations.matches_address(address, digest) for address, digest in db.execute(
+        "SELECT p.address,l.address_sha256 FROM patients p LEFT JOIN patient_locations l USING(patient_id) "
+        "WHERE p.status='active'"))
     no_next = _scalar(
         db, "SELECT COUNT(*) FROM patients p WHERE p.status='active' "
             "AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.patient_id=p.patient_id "

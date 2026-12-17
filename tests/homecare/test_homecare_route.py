@@ -275,6 +275,40 @@ def test_grouped_individual_visits_need_one_destination_without_a_facility_addre
         assert shared["patient_id"] is None and shared["patient_name"] == "合成施設"
 
 
+def test_correcting_a_conflicting_address_restores_each_patient_without_a_second_lookup(db, tmp_path):
+    actor = _actor(db)
+    facility = _facility(db, actor, address="")
+    first, second = [_patient(db, actor, f"合成 {i}", address=f"合成市{i}-2") for i in (1, 2)]
+    for patient in (first, second):
+        _resident(db, actor, patient, facility)
+        _visit(db, actor, patient, None, staff=actor)
+    searched = []
+
+    def fetch(request):
+        if request.full_url.startswith(route.GEOCODE_URL):
+            address = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)["q"][0]
+            searched.append(address)
+            if address == "合成市2-2":
+                return [{"geometry": {"coordinates": [139.2, 35.0]}}]
+        return _fetch_stub(request)
+
+    def missing():
+        return homecare_api.read(db, "stats", {"day": DAY}, registry=REGISTRY, mcs_patients=list)["patients"]["no_location"]
+
+    assert len(route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)["unlocated"]) == 2
+    assert missing() == 0
+    records.update(db, "patient", second, {"address": " 合成市1-2 "}, actor=actor, registry=REGISTRY,
+                   expected_version=records.get(db, "patient", second)["version"])
+    assert missing() == 1
+    searched.clear()
+    stop, = route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)["stops"]
+    assert stop["visits"] == 2 and searched == [SETTINGS["origin_address"]]
+    assert missing() == 0
+    params = {"day": "2026-06-16", "patients": f"{first},{second}", "staff": str(actor), "kind": "pharmacy.home_visit"}
+    proposal = homecare_api.read(db, "visit-proposal", params, registry=REGISTRY, mcs_patients=list)["proposal"]
+    assert [item["patient_id"] for item in proposal["items"]] == [first, second]
+
+
 def test_timeless_visits_share_a_stop_but_a_timed_and_a_timeless_do_not(db, tmp_path):
     actor = _actor(db)
     facility, patients, visits = _setup_facility_visits(db, actor, (None, None))

@@ -6,7 +6,6 @@ is off unless a private settings file names the openrouteservice key and the sta
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -19,6 +18,7 @@ from safe_io import read_regular_nofollow
 from homecare_records import clock_time, require_actor
 from homecare_store import audit, transaction
 from homecare_facilities import RESIDENT_ON
+import homecare_locations as locations
 import homecare_scope
 import homecare_visits as visits
 
@@ -108,34 +108,40 @@ def geocode(address, *, fetch=_fetch):
     return float(lon), float(lat)
 
 
-def _located(db, patient, *, fetch):
+def _located(db, patient, cache, *, fetch):
+    """Share a lookup by address, but keep a usable result for each patient in the plan."""
     address = (patient["address"] or "").strip()
     if not address:
         return None
-    digest = hashlib.sha256(address.encode()).hexdigest()
-    row = db.execute("SELECT lon, lat FROM patient_locations WHERE patient_id=? AND address_sha256=?",
-                     (patient["patient_id"], digest)).fetchone()
-    if row is not None:
-        return row["lon"], row["lat"]
-    point = geocode(address, fetch=fetch)
+    key = ("address", address)
+    row = db.execute("SELECT address_sha256,lon,lat,located_at FROM patient_locations WHERE patient_id=?",
+                     (patient["patient_id"],)).fetchone()
+    point = locations.cached_point(address, row)
+    if point is not None:
+        cache[key] = (point, row["located_at"])
+        return point
+    if key not in cache:
+        cache[key] = (geocode(address, fetch=fetch), time.time())
+    point, located_at = cache[key]
     if point is not None:
         db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET "
                    "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
-                   "located_at=excluded.located_at", (patient["patient_id"], digest, *point, time.time()))
+                   "located_at=excluded.located_at",
+                   (patient["patient_id"], locations.address_digest(address), *point, located_at))
     return point
 
 
 def _located_facility(db, facility_id, address, *, fetch):
-    digest = hashlib.sha256(address.encode()).hexdigest()
-    row = db.execute("SELECT lon, lat FROM facility_locations WHERE facility_id=? AND address_sha256=?",
-                     (facility_id, digest)).fetchone()
-    if row is not None:
-        return row["lon"], row["lat"]
+    row = db.execute("SELECT address_sha256,lon,lat FROM facility_locations WHERE facility_id=?",
+                     (facility_id,)).fetchone()
+    point = locations.cached_point(address, row)
+    if point is not None:
+        return point
     point = geocode(address, fetch=fetch)
     if point is not None:
         db.execute("INSERT INTO facility_locations VALUES(?,?,?,?,?) ON CONFLICT(facility_id) DO UPDATE SET "
                    "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
-                   "located_at=excluded.located_at", (facility_id, digest, *point, time.time()))
+                   "located_at=excluded.located_at", (facility_id, locations.address_digest(address), *point, time.time()))
     return point
 
 
@@ -171,12 +177,9 @@ def _stop_place(db, rows, facility, cache, *, fetch):
         return cache[key]
     destination = None
     for patient in rows:
-        patient_address = (patient["address"] or "").strip()
-        if not patient_address:
-            continue
-        key = ("address", patient_address)
+        key = ("patient", patient["patient_id"])
         if key not in cache:
-            cache[key] = _located(db, patient, fetch=fetch)
+            cache[key] = _located(db, patient, cache, fetch=fetch)
         point = cache[key]
         if point is None:
             continue

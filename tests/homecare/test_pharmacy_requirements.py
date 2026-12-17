@@ -1,4 +1,6 @@
 """算定要件の確認の補助 — 完全合成。点数計算・算定の可否は出さない。"""
+import hashlib
+
 import pytest
 
 import homecare_catalog
@@ -116,13 +118,19 @@ def test_distance_and_unknown(world):
     result = requirements.check(db, REGISTRY, pid, "2026-01")
     assert result["distance_status"] == "unknown" and result["distance_km"] is None
     # 合成の位置を直接登録（外部サービスは使わない）
+    address = homecare_records.get(db, "patient", pid)["address"]
     db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,?)",
-               (pid, "0" * 64, 135.0, 34.0, 0.0))
+               (pid, hashlib.sha256(address.encode()).hexdigest(), 135.0, 34.0, 0.0))
     near = requirements.check(db, REGISTRY, pid, "2026-01", office=(34.01, 135.01))
     assert near["distance_status"] == "within" and near["distance_km"] < 2
     far = requirements.check(db, REGISTRY, pid, "2026-01", office=(35.6, 139.7))
     assert far["distance_status"] == "over"
     assert "distance_over" in [i["code"] for i in far["items"]]
+    homecare_records.update(db, "patient", pid, {"address": "合成市別町"}, expected_version=1,
+                            actor=actor, registry=REGISTRY)
+    moved = requirements.check(db, REGISTRY, pid, "2026-01", office=(35.6, 139.7))
+    assert moved["distance_status"] == "unknown" and moved["distance_km"] is None
+    assert "distance_over" not in [i["code"] for i in moved["items"]]
 
 
 def test_filing_states(world):
