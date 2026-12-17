@@ -207,6 +207,21 @@ def classify(error) -> str:
     return _CODES.get(code, "other")
 
 
+def login_codes(errors) -> frozenset | None:
+    """The fixed codes of the bounded producer errors in the authentication category.
+
+    session_expired and account_mismatch share that category, but only the
+    first needs a sign-in. None when ``errors`` is not a list; never the text."""
+    if not isinstance(errors, list):
+        return None
+    codes = set()
+    for error in errors[:MAX_ERRORS]:
+        if classify(error) == "login":
+            match = _CODE.match(_text(error) or "")
+            codes.add(match.group() if match else "")
+    return frozenset(codes)
+
+
 def mark_stage(error: BaseException, stage: str) -> None:
     """Remember the innermost stage an exception escaped from; outer stages keep it."""
     if stage in STAGES and getattr(error, "_mcs_stage", None) is None:
