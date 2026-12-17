@@ -431,11 +431,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
             f"{start:%m-%d %H:%M}〜{end:%m-%d %H:%M}")
     title = ("📊 MCS サマリー" if private else "🌅 MCS 日次サマリー") \
         + f"（{end:%m-%d %H:%M} JST）"
-    max_age = cfg.get("notify_max_age_h")
     # Initial-import history rows are excluded by followup_queue.new_message_rows;
-    # notify_max_age_h adds an optional age floor from the window start so days:N keeps N days.
-    floor = (min(until - float(max_age) * 3600, since)
-             if type(max_age) in (int, float) and max_age > 0 else None)
+    # notify_max_age_h adds an optional age floor (the morning snapshot uses the same one).
+    floor = followup_queue.age_floor(cfg, since, until)
     rows = followup_queue.new_message_rows(db, since, until, ok, floor)
     urgent = followup_queue.urgent_rows(db, since, until, ok, floor, rows=rows)
     if snapshot_data is None:
