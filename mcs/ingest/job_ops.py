@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass
 from contextlib import nullcontext
 
-from mcs_contract import MCSError, SessionExpired
+from mcs_contract import MCSError, SessionExpired, acquisition_code
 from mcs_read_api import thread_page_budget
 from ledger import TERMINAL_BODY_STATES
 from mcs_util import loads_dict
@@ -574,7 +574,7 @@ def run_history_jobs(adapter, ledger, result, deadline, trickle: bool = False,
             raise
         except MCSError as e:
             _job_retry(ledger, job["job_id"], e, reason_code=_job_failure_reason(e))
-            result["errors"].append(f"import {pid}: {e.kind}")
+            result["errors"].append(f"import {pid}: {acquisition_code(e)}")
             continue
         hist = batch.messages
         stats = {"errors": result["errors"], "threads": 0,
@@ -608,7 +608,7 @@ def run_history_jobs(adapter, ledger, result, deadline, trickle: bool = False,
             if merged.error:
                 raise merged.error
             if batch.error:
-                result['errors'].append(f'import {pid}: {batch.error.kind}')
+                result['errors'].append(f'import {pid}: {acquisition_code(batch.error)}')
                 if isinstance(batch.error, SessionExpired):
                     raise batch.error
             failed_saves += 1
@@ -621,7 +621,7 @@ def run_history_jobs(adapter, ledger, result, deadline, trickle: bool = False,
             cohort_id=initial_state["cohort_id"] if initial else None,
             batch=batch, merged=merged, result=result)
         if batch.error:
-            result["errors"].append(f"import {pid}: {batch.error.kind}")
+            result["errors"].append(f"import {pid}: {acquisition_code(batch.error)}")
             if isinstance(batch.error, SessionExpired):
                 raise batch.error
         if merged.error:
@@ -702,7 +702,7 @@ def run_reconcile_jobs(adapter, ledger, result, deadline,
             _job_retry(ledger, job["job_id"], e, 300,
                        reason_code=_job_failure_reason(e),
                        fail_fast=False)
-            result["errors"].append(f"reconcile {pid}: {e.kind}")
+            result["errors"].append(f"reconcile {pid}: {acquisition_code(e)}")
             continue
         merged = merge_full_replies(adapter, batch.messages, 0, deadline,
                                     result, ledger=ledger)
@@ -719,7 +719,7 @@ def run_reconcile_jobs(adapter, ledger, result, deadline,
             if merged.error:
                 raise merged.error
             if batch.error:
-                result['errors'].append(f'reconcile {pid}: {batch.error.kind}')
+                result['errors'].append(f'reconcile {pid}: {acquisition_code(batch.error)}')
                 if isinstance(batch.error, SessionExpired):
                     raise batch.error
             continue
@@ -761,7 +761,7 @@ def run_reconcile_jobs(adapter, ledger, result, deadline,
                 _job_retry(ledger, job["job_id"], batch.error, 300, payload=pl,
                            reason_code=_job_failure_reason(batch.error),
                            fail_fast=False)
-            result["errors"].append(f"reconcile {pid}: {batch.error.kind}")
+            result["errors"].append(f"reconcile {pid}: {acquisition_code(batch.error)}")
         else:
             ledger.job_defer(job["job_id"],
                              0 if merged.checkpoint_safe or stalled else 300,

@@ -376,6 +376,9 @@ def test_err_str_includes_structured_detail():
     e2 = mcs_contract.MCSError("http_error", "GET /x", status=500)
     assert mcs_contract.describe_error(e2) == "http_error(status=500): GET /x"
     assert mcs_contract.describe_error(ValueError("v")) == "ValueError"
+    assert mcs_contract.acquisition_code(e2) == "http_error(status=500)"
+    for status in (None, "private", True, 1, 999):
+        assert mcs_contract.acquisition_code(mcs_contract.MCSError("http_error", "GET /x", status)) == "http_error"
 
 
 @pytest.mark.parametrize("state", ["snippet", "unknown", "full", "deleted"])

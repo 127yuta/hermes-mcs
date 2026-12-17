@@ -13,7 +13,7 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from mcs_contract import MCSError, SessionExpired, describe_error, valid_id
+from mcs_contract import MCSError, SessionExpired, acquisition_code, describe_error, valid_id
 from message_observations import METADATA_SHADOW_BACKOFF_S
 from health_policy import COVERAGE_STALL_S
 from mcs_util import ATTACH_DIR, loads_dict
@@ -159,7 +159,7 @@ def _seed_initial_activity_head(ledger, patients, *, adapter, result, deadline):
             try:
                 mid = adapter.fetch_latest(pid)["message_id"]
             except MCSError as exc:
-                result["errors"].append(f"probe {pid}: {exc.kind}")
+                result["errors"].append(f"probe {pid}: {acquisition_code(exc)}")
                 continue
             if not valid_id(mid) or job_ops.activity_stored(ledger, pid, mid) or ledger.job_state("history_head", pid, mid):
                 continue
@@ -534,7 +534,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
             raise
         except MCSError as e:
             result["errors"].append(
-                f"backfill {pid}: {describe_error(e)}")
+                f"backfill {pid}: {acquisition_code(e)}")
             continue
         hist = batch.messages
         try:
@@ -561,7 +561,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
             if merged.error:
                 raise merged.error
             if batch.error:
-                result['errors'].append(f'backfill {pid}: {describe_error(batch.error)}')
+                result['errors'].append(f'backfill {pid}: {acquisition_code(batch.error)}')
                 if isinstance(batch.error, SessionExpired):
                     raise batch.error
             continue
@@ -576,7 +576,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
             raise merged.error
         if batch.error:
             result["errors"].append(
-                f"backfill {pid}: {describe_error(batch.error)}")
+                f"backfill {pid}: {acquisition_code(batch.error)}")
             if isinstance(batch.error, SessionExpired):
                 raise batch.error
         if batch.reached and not batch.error and merged.checkpoint_safe \
@@ -665,7 +665,7 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
         except SessionExpired:
             raise
         except MCSError as e:
-            result["errors"].append(f"probe {pid}: {e.kind}")
+            result["errors"].append(f"probe {pid}: {acquisition_code(e)}")
             continue
         probed += 1
         mid = probe["message_id"]
@@ -682,7 +682,7 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
         except SessionExpired:
             raise
         except MCSError as e:
-            result["errors"].append(f"probe {pid}: {e.kind}")
+            result["errors"].append(f"probe {pid}: {acquisition_code(e)}")
             continue
         try:
             merged = job_ops.merge_full_replies(
@@ -710,7 +710,7 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
             if merged.error:
                 raise merged.error
             if batch.error:
-                result['errors'].append(f'probe {pid}: {batch.error.kind}')
+                result['errors'].append(f'probe {pid}: {acquisition_code(batch.error)}')
                 if isinstance(batch.error, SessionExpired):
                     raise batch.error
             continue
@@ -733,7 +733,7 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
         if merged.error:
             raise merged.error
         if batch.error:
-            result["errors"].append(f"probe {pid}: {batch.error.kind}")
+            result["errors"].append(f"probe {pid}: {acquisition_code(batch.error)}")
             if isinstance(batch.error, SessionExpired):
                 raise batch.error
     _save_walk(ledger, "self_probe", nxt)
