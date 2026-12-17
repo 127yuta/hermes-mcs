@@ -2354,7 +2354,7 @@ function setScreen(key, options = {}) {
   if (key.includes(".")) hc.patient = options.invalidTarget ? null : options.patient ?? options.id ?? hc.patient;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();
   if (key === "office") hc.officeSection = officeSection(options.section);
-  ++state.patientRequest; ++hc.request; hcScreen(); state.project = null; closeDetail();
+  ++state.patientRequest; ++hc.request; hcScreen(); stopPatientReads(); state.project = null; closeDetail();
   scroller().scrollTop = 0;
   const view = key === "patients" ? hc.patientView : "";
   shell.setMode(key, view);
@@ -2471,7 +2471,7 @@ async function showLinkedPharmacyPatient(projectId) {
   const current = () => request === hc.linkRequest && state.project === projectId;
   if (current()) $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
   try {
-    const data = await api("hc/linked", scopeParams({project: projectId, header: 1}));
+    const data = await patientApi("hc/linked", scopeParams({project: projectId, header: 1}));
     if (!current()) return;
     const patients = (data.patients || (data.patient ? [data.patient] : [])).filter(person => scopeAllowsPatient(person.patient_id));
     if (data.kind === "facility_group") {

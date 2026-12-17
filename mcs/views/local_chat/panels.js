@@ -99,7 +99,7 @@ function loadMain(firstPage = null) {
   $("panel-view").hidden = timeline;
   if (timeline) {
     $("panel-view").replaceChildren();
-    loadTimeline({firstPage});
+    return loadTimeline({firstPage});
   }
   else if (state.panel === requestsTab) openRequestsPanel(state.project);
   else if (state.panel) loadPanel();
@@ -199,7 +199,7 @@ function sideCard(key, title, request, project, previews) {
       if (cards !== undefined) return cards?.[key];
     }
     // A rail opened after a resize, or without a usable context, still has its own reader.
-    const data = await api("panel", {project, section: key});
+    const data = await patientApi("panel", {project, section: key});
     if (!current()) return;
     checkPatientRead(project, data);
     return data.panel;
@@ -254,8 +254,8 @@ async function loadPanel(follow = false) {
   $("error").hidden = true;
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
-    const data = registered ? await api("registered", {project})
-      : await api("panel", {project, section, page: state.panelPage || null});
+    const data = registered ? await patientApi("registered", {project})
+      : await patientApi("panel", {project, section, page: state.panelPage || null});
     if (!current()) return;
     if (!registered) checkPatientRead(project, data);
     show(registered ? renderRegistered(data) : renderPanel(data.panel, page => {
@@ -326,7 +326,7 @@ async function loadSearch() {
   clearSearchError();
   state.search = null;
   view.replaceChildren(el("p", "検索中…", "empty"));
-  const sources = cursor => api("sources", {project, q: query, cursor});
+  const sources = cursor => patientApi("sources", {project, q: query, cursor});
   try {
     const [data, senders] = await Promise.all([sources(null), senderMatches(project, query)]);
     if (request !== state.mainRequest) return;
@@ -376,7 +376,7 @@ async function senderMatches(project, query) {
   const feedback = el("div");
   more.setAttribute("aria-label", "投稿者名が一致する投稿の続きを表示");
   let cursor = null;
-  const read = () => api("senders", {project, q: query, cursor});
+  const read = () => patientApi("senders", {project, q: query, cursor});
   const append = data => {
     const offset = list.children.length;
     list.append(...data.items.map(row => post(row, false, null, {expandOriginal: true})));

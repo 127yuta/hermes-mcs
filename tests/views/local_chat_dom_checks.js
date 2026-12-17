@@ -286,6 +286,52 @@ async function checkPatientContext() {
   assert.doesNotMatch(content(rail), /別の部屋の投稿/);
   assert.match(content(rail), /取得できませんでした/);
   vm.runInContext("state.openPatient = null", sandbox);
+  await checkPatientReadCancellation();
+}
+async function checkPatientReadCancellation() {
+  const run = code => vm.runInContext(code, sandbox);
+  const previous = {api: sandbox.api, AbortController: sandbox.AbortController, setTimeout: sandbox.setTimeout};
+  const delays = [], sent = [];
+  try {
+    sandbox.AbortController = AbortController;
+    sandbox.setTimeout = (callback, ms) => {assert.equal(ms, 50); delays.push(callback);};
+    sandbox.api = (kind, params, {signal}) => {
+      sent.push([kind, params.project]);
+      if (kind === "timeline") return new Promise((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason));
+      });
+      return Promise.resolve({project_id: params.project, sections: []});
+    };
+    run("startPatientReads()");
+    const first = run('patientApi("timeline", {project:102})');
+    assert.deepEqual(sent, [["timeline", 102]], "a normal click does not wait");
+    run("startPatientReads()");
+    const superseded = run('patientApi("timeline", {project:103})');
+    run("startPatientReads(); state.project = 104");
+    const latest = run('patientApi("counts", {project:104})');
+    assert.equal(delays.length, 2);
+    for (const next of delays.splice(0)) next();
+    await assert.rejects(first, {name:"AbortError"});
+    await assert.rejects(superseded, {name:"AbortError"});
+    await latest;
+    assert.deepEqual(sent, [["timeline", 102], ["counts", 104]]);
+    const stalled = run("loadPatientContext(104, {firstPosts:new Promise(() => {})})");
+    assert.equal(sent.length, 2);
+    delays.shift()();
+    await stalled;
+    assert.deepEqual(sent.at(-1), ["context", 104], "a stalled timeline cannot hide the background");
+    const leaving = run("loadPatientContext(104, {firstPosts:new Promise(() => {})})");
+    run("stopPatientReads(); state.project = null");
+    delays.shift()();
+    await leaving;
+    assert.equal(sent.length, 3, "leaving the page cancels even a deferred context");
+    run("startPatientReads(); state.project = 102");
+    await run('loadPatientContext(102, {firstPosts:Promise.reject(new Error("synthetic timeline failure"))})');
+    assert.deepEqual(sent.at(-1), ["context", 102]);
+  } finally {
+    run("stopPatientReads(); state.project = 102");
+    Object.assign(sandbox, previous);
+  }
 }
 async function checkPanel() {
   const view = {title:"合成 — 訪問前の確認ノート", head:["見出し"], items:[{group:"新しい報告", quotes:["<b>合成の引用</b>"], source:"11/16 看護師 #1", message_id:5}], notes:["返信を含む全履歴の取得完了は未確認"], page:0, pages:2};

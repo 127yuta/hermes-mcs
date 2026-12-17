@@ -574,7 +574,38 @@ function openItemPanel(node) {
   $("close-detail").focus({preventScroll: true});
   return ++state.detailRequest;
 }
+// Only the selected patient's GETs belong to this lifetime. List paging, edits and screen-wide
+// reads stay independent. Keep the request counters too: a response can win the abort race.
+let patientReads = null;
+function stopPatientReads() {
+  patientReads?.controller.abort();
+  patientReads = null;
+}
+const selectionPause = () => new Promise(resolve => setTimeout(resolve, 50));
+function startPatientReads() {
+  const interrupted = patientReads?.pending;
+  stopPatientReads();
+  if (globalThis.AbortController) {
+    // A new click normally starts at once. During rapid switching, give the next click a
+    // chance to supersede this one before starting another group of server-side reads.
+    patientReads = {controller: new AbortController(), pending: 0, ready: interrupted ? selectionPause() : null};
+  }
+}
+async function patientApi(kind, values) {
+  const reads = patientReads;
+  if (!reads) return api(kind, values);
+  const {signal} = reads.controller;
+  ++reads.pending;
+  try {
+    if (reads.ready) await reads.ready;
+    if (signal.aborted || closingSession) throw signal.reason || new DOMException("Patient changed", "AbortError");
+    return await api(kind, values, {signal});
+  } finally {
+    --reads.pending;
+  }
+}
 function selectPatient(patient, {fresh = false, button = null, firstPage = null} = {}) {
+  startPatientReads();
   shell.openList(false);
   $("view-bar").hidden = false;
   state.project = patient.project_id; state.lastProject = patient.project_id; state.openPatient = patient;
@@ -594,8 +625,9 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null}
   state.panelPage = 0; closeDetail();
   if (button) selectPatientRow(button);
   else patientList();
-  loadMain(firstPage);
-  const context = loadPatientContext(patient.project_id, {side: wideRail?.matches !== false});
+  const timeline = loadMain(firstPage);
+  const context = loadPatientContext(patient.project_id, {side: wideRail?.matches !== false,
+    firstPosts: !firstPage && patient.message_count >= 1000 ? timeline : null});
   loadSideStatus(context);
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   state.onSelect?.(patient.project_id);
@@ -716,7 +748,7 @@ async function loadCounts(initial = null) {
   const request = ++state.countRequest, project = state.project, box = state.countBox;
   const current = () => request === state.countRequest && project === state.project && box.isConnected;
   try {
-    const data = initial || await api("counts", {project});
+    const data = initial || await patientApi("counts", {project});
     if (!current()) return;
     checkPatientRead(project, data);
     replacePatientInfo(box, ...countChips(data));
@@ -789,12 +821,19 @@ function contextGroup(group) {
   }
   return section;
 }
-async function loadPatientContext(project, {side = false} = {}) {
+async function loadPatientContext(project, {side = false, firstPosts = null} = {}) {
   const request = ++state.contextRequest, panel = $("patient-context");
+  const current = () => request === state.contextRequest && project === state.project && !closingSession;
   replacePatientInfo(panel, el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
   try {
-    const data = await api("context", {project, side: side ? 1 : null});
-    if (request !== state.contextRequest || project !== state.project) return;
+    // A long history can occupy the server while it is still building the first posts.
+    // Yield only briefly; even a stalled or failed timeline must not block the background.
+    if (firstPosts) {
+      await Promise.race([firstPosts.catch(() => {}), selectionPause()]);
+      if (!current()) return;
+    }
+    const data = await patientApi("context", {project, side: side ? 1 : null});
+    if (!current()) return;
     checkPatientRead(project, data);
     const groups = data.sections.filter(group => group.items.length);
     const preview = el("div", null, "context-preview"), details = el("details", null, "context-records"), sections = new Map();
@@ -848,7 +887,7 @@ async function loadPatientContext(project, {side = false} = {}) {
     replacePatientInfo(panel, el("h2", "患者コンテキスト"), ...content);
     return data.side;
   } catch (error) {
-    if (request === state.contextRequest && project === state.project) replacePatientInfo(panel, el("h2", "患者コンテキスト"), readProblem("背景情報を取得できませんでした。", error, () => loadPatientContext(project)));
+    if (current()) replacePatientInfo(panel, el("h2", "患者コンテキスト"), readProblem("背景情報を取得できませんでした。", error, () => loadPatientContext(project)));
   }
 }
 const karteStates = () => ({not_fetched: acquisitionLabel("not_fetched"), unknown: "未確認", failed: acquisitionLabel("fetch_failed"), empty: "空（MCS に記載がありません）", present: "あり"});
@@ -1256,7 +1295,7 @@ function loadTimeline({room = null, current = () => true, readPage = null, readP
     try {
       const initial = firstPage;
       firstPage = null;
-      const data = initial || (room ? await readPage(cursor) : await api("timeline", {project, cursor}));
+      const data = initial || (room ? await readPage(cursor) : await patientApi("timeline", {project, cursor}));
       if (!active()) return;
       const channel = room || currentChannel();
       if (data.project_id !== project || !timelineMatches(channel, data)) {
