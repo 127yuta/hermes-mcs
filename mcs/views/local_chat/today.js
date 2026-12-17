@@ -860,9 +860,12 @@ async function showToday({focusRound = false, focusFilter = false} = {}) {
   roundStart.onclick = () => showRoundScreen(pendingRound(), labels, actionLabels);
 
   async function load() {
+    const nav = hc.navRequest;
     const page = await readItems();
     if (!host.isConnected) return;
     const {data} = page;
+    // The nav bar's 今日 count comes from this answer, unless the scope changed or a write re-read it meanwhile.
+    if (nav === hc.navRequest) showFollowupCount(data);
     if (data.counts) {
       const total = Object.values(data.counts).reduce((sum, count) => sum + count, 0);
       filter.options[0].textContent = `すべて（${total}件）`;
