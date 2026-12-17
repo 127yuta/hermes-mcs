@@ -6,6 +6,7 @@ fingerprint.  Every attempt decides from durable state (the recorded input
 binding versus the current facts) — never from what one pass remembers — so a
 pass that stops between any two stages cannot leave a summary deferred forever.
 """
+import artifact_content
 import json
 import time
 
@@ -82,7 +83,7 @@ def _state(db):
 def _claims(db, artifact_id):
     """The stored claims of a summary row (the rendered layer repeats facts on its own)."""
     row = db.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()
-    return json.dumps(json.loads(row[0]).get("claims"), ensure_ascii=False)
+    return json.dumps(json.loads(artifact_content.text(row[0])).get("claims"), ensure_ascii=False)
 
 
 def _reasons(monkeypatch):
@@ -226,7 +227,7 @@ def test_cloud_candidate_of_earlier_facts_is_not_reused(tmp_path, monkeypatch):
         assert _state(db) == "done" and _summary(db, 1)
         # member 1's earlier candidate was replaced, never audited against the new facts
         candidates = _kind_rows(db, semantic_policy.KIND_CANDIDATE, 1)
-        assert len(candidates) == 2 and _B_STATEMENT in candidates[-1]["content"]
+        assert len(candidates) == 2 and _B_STATEMENT in artifact_content.text(candidates[-1]["content"])
         assert _B_STATEMENT in _claims(db, _summary(db, 1))
     finally:
         db.close()
@@ -588,7 +589,7 @@ def test_repaired_summary_is_not_replaced_by_its_rejected_candidate(tmp_path, mo
         repairs = len(_kind_rows(db, semantic_policy.KIND_REPAIR, 1))
         assert repairs >= 1
         candidates = _kind_rows(db, semantic_policy.KIND_CANDIDATE, 1)
-        assert _UNSUPPORTED in candidates[-1]["content"]
+        assert _UNSUPPORTED in artifact_content.text(candidates[-1]["content"])
         if case == "document_changed_cloud_current":
             # the repaired summary counts as cloud-produced: kept across the model change
             _mark_cloud(db, "PASS")
@@ -791,7 +792,7 @@ def test_unverifiable_prior_pass_is_not_cleared_by_skipped_reaudit(tmp_path, tam
                           "'$.claim_input_binding') WHERE artifact_id=?", (before["artifact_id"],))
         else:
             summary = db.artifacts("semantic_summary", message_id=1)[-1]
-            content = json.loads(summary["content"])
+            content = json.loads(artifact_content.text(summary["content"]))
             content["limitations"] = [*content.get("limitations", []), "synthetic-tamper"]
             db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
                           (json.dumps(content, ensure_ascii=False), summary["artifact_id"]))
@@ -840,7 +841,7 @@ def test_reaudited_unverifiable_pass_writes_a_new_pair(tmp_path, tamper):
         if meta_sql is not None:
             db.db.execute(f"UPDATE artifacts SET meta={meta_sql} WHERE artifact_id=?", (row["artifact_id"],))
         else:
-            content = json.loads(row["content"])
+            content = json.loads(artifact_content.text(row["content"]))
             if kind == "semantic_summary":
                 content["limitations"] = [*content.get("limitations", []), content_change]
             else:

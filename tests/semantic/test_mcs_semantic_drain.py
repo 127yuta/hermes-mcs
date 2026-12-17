@@ -2,6 +2,7 @@
 import mcs_util
 import semantic_drain
 import semantic_store
+import artifact_content
 import json
 import time
 import semantic_jev as jev
@@ -22,8 +23,8 @@ def test_shadow_full_pipeline(tmp_path):
                              (kind,)).fetchone(), kind
     audit = db.artifacts("semantic_audit", message_id=1)[-1]
     assert json.loads(audit["meta"])["audit_status"] == "PASS"
-    summ = json.loads(db.artifacts("semantic_summary",
-                                   message_id=1)[-1]["content"])
+    summ = json.loads(artifact_content.text(db.artifacts("semantic_summary",
+                                   message_id=1)[-1]["content"]))
     assert summ["claims"][0]["evidence_refs"]
     # shadow: outbox gets nothing (AT-049)
     assert db.db.execute("SELECT count(*) FROM notify_outbox "

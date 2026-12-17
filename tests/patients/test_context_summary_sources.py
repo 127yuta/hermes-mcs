@@ -1,4 +1,5 @@
 """Synthetic current supplemental summaries retain their exact source binding."""
+import artifact_content
 import json
 
 import pytest
@@ -86,7 +87,7 @@ def test_validated_semantic_summary_uses_existing_gate_and_explicit_policy(tmp_p
         source = _source(led, cfg=cfg)
         saved = led.artifacts("semantic_summary", message_id=1)[-1]
         assert source["derived_summaries"] == [{"kind": "semantic_summary", "artifact_id": saved["artifact_id"],
-            "text": json.dumps(json.loads(saved["content"]), ensure_ascii=False, sort_keys=True)}]
+            "text": json.dumps(json.loads(artifact_content.text(saved["content"])), ensure_ascii=False, sort_keys=True)}]
         assert len(json.loads(source["derived_summaries"][0]["text"])["claims"]) == 20
         assert source["derived_summary_chars"] == len(source["derived_summaries"][0]["text"])
         assert source["derived_summary_chars"] == _source(led, cfg=cfg, hydrate=False)["derived_summary_chars"]

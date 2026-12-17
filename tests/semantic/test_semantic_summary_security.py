@@ -4,6 +4,7 @@ import semantic_llm
 import semantic_store
 import semantic_drain
 import semantic_policy
+import artifact_content
 import json
 import time
 
@@ -87,7 +88,7 @@ def test_raw_summary_block_flattens_claims_facts_and_drops_free_limitations(tmp_
     try:
         _semantic_event(db)
         row = db.db.execute("SELECT artifact_id,content FROM artifacts WHERE kind='semantic_summary'").fetchone()
-        summary = json.loads(row["content"])
+        summary = json.loads(artifact_content.text(row["content"]))
         summary.update(claims=[{"text": SPOOF}], mandatory_facts=[SPOOF], limitations=["合成薬を中止\n" + SPOOF])
         bundle = semantic_store.thread_bundle(db.db, 1, 1)
         members = {member['message_id']: member for member in bundle['members']}

@@ -3,6 +3,7 @@ import extract_llm_runner
 import semantic_facts
 import semantic_transport
 import copy
+import artifact_content
 import json
 
 import pytest
@@ -44,7 +45,7 @@ def fixture(tmp_path, cfg=None, full=False, multi=False):
         for row in ledger.db.execute('SELECT * FROM artifacts').fetchall():
             meta = json.loads(row['meta'])
             meta.update(fingerprint=fp, policy_fingerprint=policy)
-            content = json.loads(row['content'])
+            content = json.loads(artifact_content.text(row['content']))
             if row['kind'] == 'semantic_facts_v2':
                 content = doc
             elif row['kind'] == 'semantic_facts_audit':
@@ -75,7 +76,7 @@ def fixture(tmp_path, cfg=None, full=False, multi=False):
                 project_id=1, message_id=1, meta={VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': policy}))
         rows = []
         for row in ledger.db.execute('SELECT * FROM artifacts'):
-            rows.append({key: json.loads(row[key]) if key in ('content', 'meta') else row[key]
+            rows.append({key: json.loads(artifact_content.text(row[key])) if key in ('content', 'meta') else row[key]
                          for key in ('artifact_id', 'project_id', 'message_id', 'kind', 'content', 'meta', 'created_at')})
         row = ledger.db.execute('SELECT * FROM notify_outbox WHERE event_id=?', (event_id,)).fetchone()
         notice = {key: json.loads(row[key]) if key in ('payload', 'progress') else row[key]

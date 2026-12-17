@@ -3,6 +3,7 @@ import mcs_contract
 import semantic_drain
 import semantic_policy
 import semantic_store
+import artifact_content
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -502,8 +503,8 @@ def test_loop_candidate_records_history(tmp_path):
     cand = json.loads(cands[0]["content"])
     assert cand["history"] and cand["history"][0]["state"] == "PROPOSED"
     assert cand["history"][0]["trigger_message_id"] in (1, 2)
-    facts = json.loads(
-        db.artifacts("semantic_facts", message_id=1)[-1]["content"])
+    facts = json.loads(artifact_content.text(
+        db.artifacts("semantic_facts", message_id=1)[-1]["content"]))
     assert facts["facts"][0]["occurred_at"] == "2026-09-20"
     # a completion_report relation derives the RESOLUTION_CANDIDATE
     # transition in the view — the stored artifact stays immutable

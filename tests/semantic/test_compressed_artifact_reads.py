@@ -20,6 +20,9 @@ def _scenario(tmp_path, monkeypatch, compressed):
             patch.setattr(artifact_content, "ENCODE_KINDS", frozenset(COMPRESSED))
             patch.setattr(artifact_content, "MIN_TEXT_BYTES", 1)
             patch.setattr(artifact_content, "MAX_RATIO", float("inf"))
+        else:
+            # The baseline stores every row as TEXT whatever this version compresses by default.
+            patch.setattr(artifact_content, "ENCODE_KINDS", frozenset())
         tmp_path.mkdir()
         db = _ledger(tmp_path)
         p = _patient(db)

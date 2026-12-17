@@ -1,5 +1,6 @@
 """Loop-only readiness is proven by the synthetic worker, not a done job."""
 import semantic_job_promotion
+import artifact_content
 import json
 import time
 
@@ -367,7 +368,7 @@ def test_completion_does_not_survive_changed_or_missing_worker_evidence(runtime,
     assert _run(led, cfg, llm=_request_llm, client=_FakeJev())["done"] == 1
     assert _state(led, cfg) == "current"
     row = led.artifacts(kind, project_id=1, message_id=1)[-1]
-    content = json.loads(row["content"])
+    content = json.loads(artifact_content.text(row["content"]))
     if damage == "alter":
         if kind == "semantic_facts":
             assert content["facts"]

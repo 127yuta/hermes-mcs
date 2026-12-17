@@ -3,6 +3,7 @@ import semantic_audit
 import semantic_drain
 import semantic_jev
 import semantic_store
+import artifact_content
 import json
 import time
 import pytest
@@ -63,9 +64,9 @@ def test_repair_once_then_needs_review(tmp_path):
     assert meta["audit_status"] == "NEEDS_REVIEW"
     initial = db.artifacts("semantic_candidate", message_id=1)
     assert len(initial) == 1 and len(drafts) >= 2
-    assert json.loads(initial[0]["content"])["claims"][0]["text"] == drafts[0]
+    assert json.loads(artifact_content.text(initial[0]["content"]))["claims"][0]["text"] == drafts[0]
     final = db.artifacts("semantic_summary", message_id=1)[-1]
-    assert json.loads(final["content"])["claims"][0]["text"] == drafts[1]
+    assert json.loads(artifact_content.text(final["content"]))["claims"][0]["text"] == drafts[1]
     assert json.loads(initial[0]["meta"])["fingerprint"] == json.loads(final["meta"])["fingerprint"]
     db.close()
 

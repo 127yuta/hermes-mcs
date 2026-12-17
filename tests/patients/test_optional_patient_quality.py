@@ -1,4 +1,5 @@
 """Synthetic patient-quality skip receipts and ownership checks."""
+import artifact_content
 import extract_llm
 import extract_llm_context
 import extract_llm_prepare
@@ -170,7 +171,7 @@ def test_post_semantic_and_qc_skips_admit_patient_context(runtime, cloud, monkey
     import semantic_qc
     scfg, errors = semantic_policy.runtime_config(cfg)
     assert not errors
-    facts = json.loads(ledger.artifacts('semantic_facts')[-1]['content']).get('facts', [])
+    facts = json.loads(artifact_content.text(ledger.artifacts('semantic_facts')[-1]['content'])).get('facts', [])
     assert facts and facts[0].get('evidence_refs'), [f.get('validation_status') for f in facts]
     latest_audit = ledger.artifacts('semantic_audit')[-1]
     assert json.loads(latest_audit['meta']).get('audit_status') == 'SKIPPED', [
