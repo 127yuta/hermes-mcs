@@ -972,6 +972,17 @@ class ChatHandler(BaseHTTPRequestHandler):
             hc.handle(self, "POST", route[7:], body=body)
 
 
+# Codes the direct-TLS start can fail with; any other failure is recorded as https_start_failed.
+HTTPS_START_CODES = frozenset({"unavailable_personal_https", "certificate_unavailable", "invalid_tunnel",
+                               "tunnel_unavailable", "invalid_address", "not_tailnet"})
+
+
+def exit_record(reason):
+    """One JSON line on stderr (the agent's log) saying why the workspace stopped serving: a fixed code,
+    never a login, host name, address or path."""
+    print(json.dumps({"event": "local_chat_exit", "reason": reason}), file=sys.stderr, flush=True)
+
+
 def resident_argv(cfg, root):
     """The arguments of the resident workspace that `mcs setup remote` saved under ``remote_access``:
     this Mac's published snapshot, all its patients and its ledger, behind its tailnet name."""
@@ -1117,11 +1128,16 @@ def main(argv=None):
             import tailnet_https
             from remote_access_setup import tailscale_cli
             try:
-                tailnet_https.serve(server, tailscale_cli(), ChatHandler)
-            except (OSError, ValueError, RuntimeError):
+                reason = tailnet_https.serve(server, tailscale_cli(), ChatHandler)
+            except (OSError, ValueError, RuntimeError) as exc:
+                exit_record(str(exc) if isinstance(exc, ValueError) and str(exc) in HTTPS_START_CODES
+                            else "https_start_failed")
                 parser.exit(2, "Tailscale専用のHTTPS画面を開始できません。Tailscaleの接続と証明書を確認してください。\n")
             except KeyboardInterrupt:
-                pass
+                exit_record("interrupted")
+                return
+            # The listeners closed: launchd starts the agent again and re-resolves the pinned identity.
+            exit_record(reason or "https_stopped")
             return
         if server.tailnet_host:
             print("常駐モードです。自分の tailnet にだけ公開するには次のコマンドを使ってください。Funnel は使わないでください。", flush=True)
