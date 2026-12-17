@@ -188,14 +188,15 @@ def _summary_producer(artifact, fp, policy, revision, *, db=None, bundle=None,
                     phase = 'pending'
                 else:
                     phase = 'rendered'
-            if (not isinstance(evidence, dict) or not isinstance(evidence.get('answer'), dict)
-                    or not isinstance(evidence['answer'].get('contract'), dict)
+            answers = _repair_evidence_answers(evidence)
+            if (answers is None
+                    or any(not isinstance(ans.get('contract'), dict) for ans in answers)
                     or row['project_id'] != evidence.get('project_id') or row['message_id'] != evidence.get('message_id')
                     or not isinstance(meta, dict) or not is_current(meta) or meta.get('invalidated')
                     or meta.get('fingerprint') != fp or meta.get('policy_fingerprint') != policy
                     or mcs_util.payload_hash(evidence) != reference['hash']
                     or proof['complete'] is not True
-                    or proof['providers'] != [evidence['answer']['contract'].get('backend')]
+                    or proof['providers'] != list(dict.fromkeys(ans['contract'].get('backend') for ans in answers))
                     or not _summary_repair_evidence(db, bundle, artifact['content'], evidence, fp, policy, revision,
                                                     completed_id=reference['artifact_id'], render_phase=phase)):
                 return unknown
@@ -312,6 +313,36 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
         return False
 
 
+def _repair_evidence_answers(evidence):
+    """Extract the non-empty answer list from single-part or multipart summary repair evidence."""
+    if not isinstance(evidence, dict):
+        return None
+    if 'answer' in evidence and 'answers' not in evidence and 'parts' not in evidence:
+        ans = evidence['answer']
+        return [ans] if isinstance(ans, dict) else None
+    if 'answers' in evidence and 'parts' in evidence and 'answer' not in evidence:
+        answers = evidence['answers']
+        if isinstance(answers, list) and answers and all(isinstance(a, dict) for a in answers):
+            return answers
+    return None
+
+
+def _valid_repair_parts(parts, fact_count):
+    """Verify that multipart repair parts form an exact partition of ``range(fact_count)``."""
+    if not isinstance(parts, list) or not parts:
+        return False
+    if fact_count == 0:
+        return parts == [[]]
+    seen = []
+    for part in parts:
+        if (not isinstance(part, list) or not part
+                or any(type(i) is not int or i < 0 or i >= fact_count for i in part)
+                or part != sorted(set(part))):
+            return False
+        seen.extend(part)
+    return len(seen) == fact_count and sorted(seen) == list(range(fact_count))
+
+
 def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision, *,
                              completed_id=None, render_phase=None):
     """Replay a QC summary repair against its retained inputs and settled answer."""
@@ -390,22 +421,14 @@ def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision
         if not verified_finding:
             return False
         feedback = [f.get('code', '') + ' ' + f.get('statement', f.get('claim', '')) for f in findings]
-        answer = evidence['answer']
-        # The absolute read ceiling here; verify_cloud_repair_evidence in
-        # reply() checks the exact bound of the answer's own reservation.
-        if (not isinstance(answer, dict) or set(answer) != {'text', 'prompt_sha256', 'reservation_id', 'contract', 'unit_key', 'owner'}
-                or not isinstance(answer['text'], str) or len(answer['text'].encode('utf-8')) > bounded_http.MAX_RESPONSE_BYTES_CEILING
-                or not isinstance(answer['reservation_id'], str) or not isinstance(answer['owner'], dict)):
+        answers = _repair_evidence_answers(evidence)
+        if answers is None:
             return False
-        reservations = db.execute("SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
-            "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) "
-            "THEN json_extract(meta,'$.reservation_id')=? ELSE 0 END LIMIT 2", (pid, mid, answer['reservation_id'])).fetchall()
-        if len(reservations) != 1 or reservations[0]['artifact_id'] <= evidence['repair_id']:
+        multipart = 'answers' in evidence
+        parts = evidence.get('parts') if multipart else None
+        if multipart and (not isinstance(parts, list) or len(parts) != len(answers)
+                          or not _valid_repair_parts(parts, len(facts))):
             return False
-        if completed_id is not None and (type(completed_id) is not int
-                                         or reservations[0]['artifact_id'] >= completed_id):
-            return False
-        owner = answer['owner']
         root = db.execute('SELECT COALESCE(parent_id,message_id) FROM messages WHERE project_id=? '
                           'AND message_id=?', (pid, mid)).fetchone()
         if root is None:
@@ -413,31 +436,58 @@ def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision
         members = db.execute('SELECT message_id FROM messages WHERE project_id=? AND (message_id=? OR parent_id=?) '
                              'ORDER BY message_id', (pid, root[0], root[0])).fetchall()
         occurrences = [(r[0], source_binding(db, pid, r[0])) for r in members]
-        if (not occurrences or any(binding is None for _, binding in occurrences)
-                or owner.get('semantic_target_id') != mid or owner.get('semantic_thread_root') != root[0]
-                or owner.get('semantic_phase') != 'summary'
-                or owner.get('semantic_source') != mcs_util.payload_hash(occurrences)
-                or not isinstance(owner.get('semantic_generation'), str) or not owner['semantic_generation']
-                or not isinstance(answer['unit_key'], str) or not answer['unit_key'].startswith('semantic:')):
+        if not occurrences or any(binding is None for _, binding in occurrences):
             return False
+        expected_source = mcs_util.payload_hash(occurrences)
+        reservation_ids = []
+        # The absolute read ceiling here; verify_cloud_repair_evidence in
+        # reply() checks the exact bound of each answer's own reservation.
+        for answer in answers:
+            if (set(answer) != {'text', 'prompt_sha256', 'reservation_id', 'contract', 'unit_key', 'owner'}
+                    or not isinstance(answer['text'], str)
+                    or len(answer['text'].encode('utf-8')) > bounded_http.MAX_RESPONSE_BYTES_CEILING
+                    or not isinstance(answer['reservation_id'], str) or not isinstance(answer['owner'], dict)):
+                return False
+            reservations = db.execute("SELECT artifact_id FROM artifacts WHERE kind='cloud_usage_reserve' "
+                "AND project_id=? AND message_id=? AND CASE WHEN json_valid(meta) "
+                "THEN json_extract(meta,'$.reservation_id')=? ELSE 0 END LIMIT 2",
+                (pid, mid, answer['reservation_id'])).fetchall()
+            if len(reservations) != 1 or reservations[0]['artifact_id'] <= evidence['repair_id']:
+                return False
+            if completed_id is not None and (type(completed_id) is not int
+                                             or reservations[0]['artifact_id'] >= completed_id):
+                return False
+            owner = answer['owner']
+            if (owner.get('semantic_target_id') != mid or owner.get('semantic_thread_root') != root[0]
+                    or owner.get('semantic_phase') != 'summary'
+                    or owner.get('semantic_source') != expected_source
+                    or not isinstance(owner.get('semantic_generation'), str) or not owner['semantic_generation']
+                    or not isinstance(answer['unit_key'], str) or not answer['unit_key'].startswith('semantic:')):
+                return False
+            reservation_ids.append(reservations[0]['artifact_id'])
         called = []
 
         def reply(prompt):
-            if called or answer['prompt_sha256'] != hashlib.sha256(prompt.encode('utf-8')).hexdigest():
+            idx = len(called)
+            if idx >= len(answers):
+                raise runtime.RuntimeStale('summary_repair_prompt_invalid')
+            answer = answers[idx]
+            if answer['prompt_sha256'] != hashlib.sha256(prompt.encode('utf-8')).hexdigest():
                 raise runtime.RuntimeStale('summary_repair_prompt_invalid')
             called.append(True)
             try:
                 cloud_inference.verify_cloud_repair_evidence(
-                    db, reservation_artifact_id=reservations[0]['artifact_id'], reservation_id=answer['reservation_id'],
+                    db, reservation_artifact_id=reservation_ids[idx], reservation_id=answer['reservation_id'],
                     route='semantic_backlog', project_id=pid, message_id=mid, unit_key=answer['unit_key'],
-                    owner=owner, prompt=prompt, answer_text=answer['text'], contract=answer['contract'])
+                    owner=answer['owner'], prompt=prompt, answer_text=answer['text'], contract=answer['contract'])
             except ValueError:
                 raise runtime.RuntimeStale('summary_repair_receipt_invalid') from None
             return answer['text']
 
+        replay_kwargs = {'parts': parts} if multipart else {'single_part': True}
         replay = semantic_llm.summarize(reply, bundle, mid, facts, assessment['verdicts'],
-                                        feedback=feedback, single_part=True)
-        if not called or not isinstance(replay, dict):
+                                        feedback=feedback, **replay_kwargs)
+        if len(called) != len(answers) or not isinstance(replay, dict):
             return False
         if kind == KIND_FACTS_V2:
             if render_phase == 'pending':

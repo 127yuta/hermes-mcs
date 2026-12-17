@@ -75,12 +75,14 @@ def test_edited_or_deleted_source_hides_the_earlier_generation_at_once(runtime, 
 
 
 def test_rescan_replaces_the_earlier_overview_without_a_blank_view(runtime, monkeypatch):
-    led, _, _ = runtime
+    led, clock, _ = runtime
     seed(led, body='生活環境: 合成の住居は階段のみ。')
     seed(led, 2, body='生活環境: 合成の家族が週末に訪問。')
     finish(runtime)
     assert readiness.context_view_input(led.db, 1, cfg=CFG) is not None
     _raise_scan_generation(monkeypatch)
+    # Advance past patient_context_quota.INTERVAL (3 h) so the new generation's overview is eligible.
+    clock.wall += 4 * 3600
     for _ in range(60):
         result = step(runtime)
         # Every intermediate state still shows an overview: the earlier one, then the new one.
