@@ -177,6 +177,8 @@ KNOWN_ERROR_CODES = frozenset({
     "activity_invalid", "device_not_approved", "unknown_device",
     "passkey_busy", "passkey_expired", "passkey_external", "passkey_invalid", "passkey_limit", "passkey_recent_login",
     "passkey_required",
+    "artifact_compress_confirmation_required", "artifact_compress_cursor_invalid", "artifact_compress_kind_not_enabled", "artifact_compress_kinds_invalid",
+    "artifact_compress_kinds_required", "artifact_compress_time_invalid", "history_invalid", "output_cap_invalid", "prompt_chars_invalid", "system_invalid",
 })
 
 
