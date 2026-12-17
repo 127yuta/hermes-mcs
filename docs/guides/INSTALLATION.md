@@ -150,7 +150,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | Slack・Discord・LINE WORKS | 任意。利用する場合に通知先・許可範囲・資格情報を設定。外部通知の推奨はSlack |
 | 収集・保存・全履歴・検索 | 定期収集は10分間隔。Chrome/CDPとMCSセッションが必要。既読化は取得完了とsnapshot timestampの条件を維持 |
 | 通知・カード・タスク・シグナル | Slackは設定にかかわらず元投稿のスレッドに返信カードを配送。Discordは`card_thread=true`かつ`reply_cards`省略または`true`で有効（`card_thread`はinit既定ON、`reply_cards`は省略時ON、LINE WORKS対象外）。Discordの旧カードは形式を保持。シグナル通知は`signals.notify`既定OFF |
-| MCSスタンプ | MCS本人ID・1人の操作者・対話通知が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
+| MCSスタンプ | MCS本人ID（`mcs_account_user_id`）・明示設定した操作者（`stamps.operators`、移行期は `stamps.operator` 1人も可）・対話通知（または書き込み可能なケアボード）が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
 | ローカルAIの抽出・要約 | ローカルLLMを使う。`--no-llm`では別途準備が必要。未解析・処理待ち・失敗を表示。共有brokerは別の明示設定（`config.json` の `local_llm.admission`、`MCS_LLM_ADMISSION` も可）で既定OFF。受付を再開する処理がないため、有効にすると`mcs_setup.py check`がエラーになる。有効にしない |
 | 患者コンテキスト・原記録の閲覧 | `patient_context`の生成・限定閲覧は省略時ON。不正設定は停止。新着抽出への`patient_state_context`は別設定で既定OFF。登録薬剤・検査GETの`clinical_metadata`も既定OFF |
 | Jev形式の追加解析・canonical | mode未指定ならローカルでassist。外部Jevキーは品質確認を追加する任意設定で、外部Jevは1日10000要求、明示modeで予算省略時は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
@@ -201,7 +201,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | 512 GB以上のUltraチップ | Qwen3.5-397B-A17B Q4_K_M（6分割） | 約244.1 GB |
 | 上記以外の128 GB以上のチップ | Qwen4-35B-A3B UD-Q8_K_XL（2分割） | 約62.3 GB |
 
-近年のMacでは、16 GBのMac mini・MacBook Air・iMacはQwen3.5-9B、24 GB以上のMacはメモリに応じたQwen4-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。Qwen4は24 GBではUD-IQ3_XXS、32 GBではUD-IQ4_XS、36 GBではUD-Q4_K_XL、48 GBではUD-Q6_K、64 GB以上ではUD-Q8_K_XLです。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。Qwen4-35B-A3Bにはllama.cpp 1.1.1以降が必要で、engramをSSDから読み、内蔵MTPと非thinking向けの設定を使います。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen4-35b-a3b-iq3xxs`・`qwen4-35b-a3b-iq4xs`・`qwen4-35b-a3b-q4kxl`・`qwen4-35b-a3b-q6k`・`qwen4-35b-a3b-q8kxl`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。`qwen4-35b-a3b` と `qwen4` はUD-IQ4_XSの別名です。
+近年のMacでは、16 GBのMac mini・MacBook Air・iMacはQwen3.5-9B、24 GB以上のMacはメモリに応じたQwen4-35B-A3B、128 GBのMacBook Pro・Mac StudioのMax構成と256 GBのMac Studio Ultra構成はQwen3.5-122B-A10B、512 GBのMac Studio Ultra構成はQwen3.5-397B-A17Bが対象です。Qwen4は24 GBではUD-IQ3_XXS、32 GBではUD-IQ4_XS、36 GBではUD-Q4_K_XL、48 GBではUD-Q6_K、64 GB以上ではUD-Q8_K_XLです。チップ名やメモリを検出できない場合は安全側のQwen3.5-9Bです。Qwen4-35B-A3Bにはllama.cpp 1.1.1以降が必要で、engramをSSDから読み、内蔵MTP（`draft-mtp`）と非thinking向けの設定を使います。自動判定を明示的に変える場合は、導入前に `MCS_LOCAL_MODEL` を `qwen3.5-9b`・`qwen3.8-27b`・`qwen3.6-35b-a3b`・`qwen4-35b-a3b-iq3xxs`・`qwen4-35b-a3b-iq4xs`・`qwen4-35b-a3b-q4kxl`・`qwen4-35b-a3b-q6k`・`qwen4-35b-a3b-q8kxl`・`qwen3.5-122b-a10b`・`qwen3.5-397b-a17b` のいずれかへ設定してください。`qwen4-35b-a3b` と `qwen4` はUD-IQ4_XSの別名です。
 
 必要なメモリと処理速度は、使うモデルと同時に動かすサービスに合わせて導入先のMacで確認してください。
 
@@ -360,8 +360,9 @@ macOS 標準の `/usr/bin/python3` は3.9系で古い）
     allowlists/scope 一式。Slack は `slack_*` settings キーにマップされる）と、
     `SLACK_BOT_TOKEN`+`SLACK_APP_TOKEN`（Discord は `DISCORD_BOT_TOKEN`）を同 profile の `.env` へ書き込む
     （stdin 経由、argv には載せない。既設定済みのトークンは残る）
-  - standaloneでは、同じトークンを `~/.mcs/data/slack-credentials.json` または
-    `~/.mcs/data/discord-credentials.json` の私有JSONへ保存し、許可ユーザー・プロジェクトなどの範囲は
+  - standaloneでは `init` で入力したトークン（または互換入力）を `~/.mcs/.env`（0600）へ保存したうえで
+    `mcs_standalone init` が `~/.mcs/data/slack-credentials.json` または
+    `~/.mcs/data/discord-credentials.json`（0600）の私有JSONへ取り込んで管理し、許可ユーザー・プロジェクトなどの範囲は
     `config.json` の `notify.slack` / `notify.discord` に保持する
 
 対話なしで基本設定を保存する場合も、通知先の指定は任意です。標準構成では `MCS_SETUP_PASSWORD` を安全な端末で設定し、次のように進めます。`--yes` では証明書を発行せず、職員も登録しません。
@@ -482,8 +483,8 @@ CDPは同じMacの別ユーザーからも到達できるため、他にログ�
 
 2. 開いた専用Chromeで、本人がMCSへログインします。ID・パスワード・Cookie・トークンを端末やチャットへ入力・貼付けしません。コマンドはログイン欄を自動入力しません。
 3. ログインできたら端末でEnterを押します。コマンドは既存アダプターで1回だけ読取りのセッション確認を行い、「ログインした状態を確認しました」と表示したら完了です。確認できたトークンは定期収集と同じ本人専用のキャッシュへ保存し、トークン・患者情報は表示しません。まだ確認できなければ、ログインを済ませて再度Enterを押します（`q`で中止）。
-   アカウントのプロフィールを読めない場合は警告だけを表示して進みます。この場合は登録の確認も表示されず、mcs_account_user_id は保存されません（収集は始まりますが、スタンプ送信はアカウントを証明できるまで動きません）。
-   確認できると、ログイン中のアカウントの表示名と施設を示します。まだアカウントを束縛していない導入では「このアカウントは薬局共有のMCSアカウントですか？」と尋ね、`y`と答えた場合だけユーザーID（`mcs_account_user_id`）を設定へ保存します。個人アカウントや不明なときはEnterで進みます（保存しません）。設定済みのIDと異なるアカウントでログインしている場合は「停止:」と対処を示して進みません。薬局共有アカウントでログインし直してからもう一度実行してください。
+   アカウントのプロフィールを読めない場合は警告だけを表示して進みます。この場合は登録の確認も表示されず、`mcs_account_user_id` は保存されません（収集は始まりますが、スタンプ送信やケアボード固定URL・職員登録は薬局共有アカウントを確認できるまで進めません）。
+   確認できると、ログイン中のアカウントの表示名と施設を示します。まだアカウントを束縛していない導入では「このアカウントは薬局共有のMCSアカウントですか？」と尋ね、肯定（`y` / `はい` / `1`）で答えた場合だけユーザーID（`mcs_account_user_id`）を設定へ保存します。個人アカウントや不明なときはEnterで進みます（保存しません。ただしケアボード固定URL・職員登録 `mcs setup accounts` / `postinstall` とスタンプ送信には、薬局共有アカウントの確認 `mcs_account_user_id` が必要です）。設定済みのIDと異なるアカウントでログインしている場合は「停止:」と対処を示して進みません。薬局共有アカウントでログインし直してからもう一度実行してください。
 4. `停止:`と表示された場合は、続く`対処:`に従います。他にログインできるOSアカウントがあると`manual_required:multi_user_host`と同じ理由でChromeを開かずに止まります。標準の対話設定（`mcs setup`）では、MCSアカウントの確認後にケアボードの固定URLを設定し、テナント管理者の個人端末とパスキーを登録します。中断した場合は `mcs setup accounts` で続けます。固定URLを使わない場合は職員登録を省略します。
 
 5. セッションを確認したら、承認した範囲の初回収集を確かめます。通知を追加した場合は到着も確認します。未実施・失敗なら、その段階を未確認として残します。standaloneは[独立モード](STANDALONE.md)のPythonを使います。
@@ -922,7 +923,7 @@ standaloneではStep 1の`From scratch`とStep 2〜7・9を使います。Step 8
 manifest --agent-view --write` で `~/.hermes/slack-manifest.json` を
 生成し、[api.slack.com/apps](https://api.slack.com/apps) →
 **Create New App** → **From an app manifest** に貼り付け（スコープ・
-イベント・Socket Mode が自動設定される）。Option B: **From scratch**
+イベント・Socket Mode が自動設定される。既定の非公開チャンネル自動作成 `mcs` / `mcslog` を使う場合は Bot Token Scopes に `groups:read`・`groups:write` が、スラッシュコマンド `/mcs-summary`・`/mcs` を使う場合は `commands` が manifest に含まれているか確認し、不足していれば追加してワークスペースへ再インストールする）。Option B: **From scratch**
 で手動作成し Steps 2–6 を実施。
 
 **Step 2: Bot Token Scopes** — **Features → OAuth & Permissions** の
@@ -1009,7 +1010,7 @@ SLACK_HOME_CHANNEL=C01234567890        # 任意: cron/通知の既定ch
 - **OAuth & Permissions** の Bot Token Scopes に `commands`（manifest生成済みなら含まれているか確認）
 
 Hermes連携では plugin settings の `snapshot` が必要です（未設定だと「元データが設定されていません」と返します）。
-返答は押した本人だけに見え（ephemeral）、`slack_allowed_user_ids` 以外のユーザーは拒否されます。
+実行できるのはカード配信対象の患者通知用指定チャンネル内のみです。返答は実行した本人だけに見え（ephemeral）、同一アプリの未許可ユーザーが指定チャンネルで実行した場合や、許可ユーザーが対象外チャンネル（`#mcslog` など）で実行した場合も、本人にのみエフェメラルで案内を返します。
 同名のコマンドを他アプリ・Hermes側で登録していないことを確認してください。
 
 ### 任意: `/mcs <JSON>`（全機能の閲覧・依頼管理・運用承認）
@@ -1017,7 +1018,7 @@ Hermes連携では plugin settings の `snapshot` が必要です（未設定だ
 Slackアプリの **Slash Commands** に `/mcs`、Usage Hint `<JSON>` を登録し、
 Bot Token Scopesの `commands` を確認してアプリを再インストールします。
 Socket ModeではRequest URLは不要です。`/mcs-summary` は引き続き使えます。
-許可ユーザー・固定チャンネル・公開snapshot・cmd inboxとinteractive設定が必要です。
+許可ユーザー・カード配信対象の指定チャンネル・公開snapshot（未作成時は `snapshot_not_ready` を返します）・cmd inboxとinteractive設定が必要です。同一アプリの権限外ユーザーや対象外チャンネルからの実行時は、本人にのみエフェメラルでエラーJSONを返します。
 Hermesでは既存Slack接続を使い、独立モードでは同じコマンドを独立SDK接続に登録します。
 
 ```text

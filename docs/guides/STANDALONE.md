@@ -88,12 +88,14 @@ Bot tokenを非表示入力で登録します。カード・添付・modal・本
       "team_id": "T0123456789",
       "channel_id": "C0123456789",
       "allowed_user_ids": ["U0123456789"],
-      "project_ids": [101],
-      "project_ids_auto": false
+      "project_ids": [],
+      "project_ids_auto": true
     }
   }
 }
 ```
+
+新規導入では `"project_ids_auto": true`（`"project_ids": []`）が推奨既定です。公開スナップショット内のプロジェクトを自動で対象にし、特定のプロジェクトIDだけに限定したい場合のみ `"project_ids_auto": false` にして `"project_ids"` を列挙します。
 
 原文・要約・添付・解析結果は患者情報側に送ります。送り先と運用通知の分離条件は
 [患者情報と運用通知の送り先](#患者情報と運用通知の送り先)を参照してください。
@@ -105,9 +107,8 @@ actor/project範囲を設定します。`allowed_role_ids`は任意で、@everyo
 テキスト通知のみで`interactive=off`にしても、配信先のscopeと資格情報は必須です。
 
 秘密情報は`~/.mcs/data/slack-credentials.json`（`bot_token`・`app_token`）または
-`discord-credentials.json`（`bot_token`）へ0600で保存します。
-既存worktree版のroot配下 `.env`（0600）も互換入力として利用できます。
-`init`はその明示ファイルをJSONへ取り込み、既存ファイルは削除しません。
+`discord-credentials.json`（`bot_token`）へ0600で保存して管理します。
+`mcs setup init` で入力したトークン（または既存worktree版のroot配下 `.env`（0600）の互換入力）は `~/.mcs/.env`（0600）へ保存されたうえで、`mcs_standalone init` が上記の私有JSONへ取り込みます（既存の `.env` は削除しません）。
 JSONが存在して壊れている場合は `.env` へfallbackせず停止します。
 CLIのrun/sendは秘密値をargvで受け取らず、環境やHermes profileから自動取得しません。
 `"$PY" -m mcs_standalone init --transport slack`または`discord`で認証情報を登録できます。
@@ -123,7 +124,7 @@ CLIのrun/sendは秘密値をargvで受け取らず、環境やHermes profileか
 保留ファイルの状態を確認できます。この確認ではファイルを変更せず、旧版や手動で
 起動したプロセスの停止は確認できません。保留中や状態不明の場合は管理担当者に相談してください。
 
-LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。カード・操作を使う場合だけ公開HTTPS Callbackを設定し、独立hostがLINE WORKSアダプターも起動するため、別の常駐アダプターと併用しません。文章だけの通知ではアダプターの常駐は不要です。
+LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。文章だけの通知（`interactive=off`）でも `notify.lineworks` の接続範囲・認証設定と独立アダプターCLIによる送信を使います。カード・操作を使う場合だけ公開HTTPS Callbackを設定し、独立hostがLINE WORKSアダプターも常駐起動するため、別の常駐アダプターと併用しません（文章だけの通知ではCallbackサーバーの常駐は不要です）。
 
 ### 患者情報と運用通知の送り先
 

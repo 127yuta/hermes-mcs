@@ -1,0 +1,38 @@
+{
+  "category": "fixed",
+  "title": "初回導入・ケアボード初期起動・ローカルAI起動設定・初日の通知と診断の不具合を修正",
+  "summary": "初めて導入したMacで、初回収集前のケアボードが使えない、OCR未設定時に患者要約が完了しない、Qwen4の内蔵MTPが無効になる、トークン登録前にstandaloneが再起動を繰り返す、初日の誤警報や過去履歴のまとめ配信混入、postinstallの誤失敗が起きる問題を直しました。Slack連携の対象プロジェクトは、新規設定時の既定を「収集した全患者を自動対象（project_ids_auto）」に変えました。",
+  "upgrade": "追加操作は不要です。Qwen4を使うMacでは、次回の ./install.sh または更新適用で ai.mcs.llamaserver.plist の --spec-type が draft-mtp の1つだけになります。Qwen4以外のモデルは従来どおり ngram-simple です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "attachment_ocr が未設定または無効のとき、本文のない添付だけの投稿で patient_context_refresh が待ち続ける不具合を修正しました。",
+    "Qwen4 の plist で後続の --spec-type ngram-simple が draft-mtp を上書きしていた問題を修正しました。ローカルLLMへの要求には presence_penalty=0.0 を明示し、サーバー既定の 1.5 が構造化抽出にかからないようにしました。",
+    "初回スナップショットの作成前でも、ケアボードの在宅台帳（患者登録・シート・編集）と日次締めの確認が 503 にならず動き、MCS 側は初回収集待ちとして表示します。",
+    "mcs setup browser でログインを確認した直後に、初回収集をバックグラウンドで1回起動します。共有アカウントの確認は y・yes・1・はい を肯定として受け付け、想定外の入力は聞き直します。個人アカウントや不明の場合の扱い（固定URL・職員登録には共有アカウントの確認が必要）は変えていません。",
+    "Tailscale 直接 HTTPS の初回証明書発行を待つ時間を、証明書取得の上限（90秒）より長い130秒にしました。直接 HTTPS の職員認証構成では訪問ルート設定（--route-settings）を有効にできます。",
+    "Slack・Discord の初期設定で、project_ids_auto の新規既定をオン、profile の既定を default にし、ID形式の誤り（#名・URL・空白）をウィザード中に検出します。Hermes モードでも project_ids を空欄（または --yes）にすると project_ids_auto=true で設定します。運用通知先（notify_system_target）に Slack の DM（D...）は指定できません。",
+    "standalone の常駐ホストは、通知トークンが未登録でもホスト全体を止めず、収集と抽出を続けて、トークン登録後に接続します。新規入力したトークンについて、直後に保持・変更を聞き直さなくなりました。",
+    "初回ログイン前・初回 DB 作成前の session_expired と OCR の database_unavailable を初期待機として扱い、警報を出しません。導入初日の日次まとめ配信には、初回取込の過去履歴を新着として数えません。",
+    "Slack の /mcs と /mcs-summary は、許可外のユーザーや対象外のチャンネルから実行されたとき、本人だけに理由を返します。スナップショットが未作成なら snapshot_not_ready を返します。",
+    "mcs setup postinstall は、services が警告だけなら合格にし、初回収集の完了待ち（health.json 未作成や初回取込の未完了）は期限まで失敗扱いにせず待ちます。期限を過ぎた場合と、ほかの失敗が混ざる場合は従来どおり失敗です。",
+    "install.sh の事前確認で、ほかのログインユーザーがいる Mac（専用 Chrome の自動起動が manual_required:multi_user_host で止まる）を警告し、mcs setup check も同じ警告を出します。Hugging Face の疎通確認はリダイレクト先まで確かめます。固定URLを使わない選択では、ケアボードも導入しないことを案内します。"
+  ],
+  "refs": [
+    "install.sh",
+    "deployment/install/runtime.sh",
+    "deployment/launchagents/ai.mcs.llamaserver.plist",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/llm/transport/local_llm.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/ops/setup/browser_setup.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "mcs/ops/setup/setup_wizard.py",
+    "mcs/ops/setup/setup_integration.py",
+    "mcs/ops/setup/postinstall_watch.py",
+    "mcs_standalone/__main__.py",
+    "mcs_standalone/runtime.py",
+    "mcs/notify/notify_digest.py",
+    "mcs/ingest/health_watch.py",
+    "adapters/slack/actions.py"
+  ]
+}

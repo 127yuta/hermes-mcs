@@ -792,11 +792,12 @@ Hermes cronとは併用しません。以下のcron・wrapper配置先はHermes�
   MCSサーバーの負荷対策として、収集は24時間10分間隔に変更した。
   health watcher 自身は5分間隔でローカルの状態を確認し、
   `health.tick_interval_s`（既定600秒）と`health.max_missed_runs`から欠測許容を判定する。
-- 深掘り trickle: hermes cron `MCS durable drain`（`10,40 * * * *`, `--jobs-only`） —
-  未読取得を飛ばし fetch_jobs のみ消化。全患者の全履歴を
-  `since=0` まで少しずつ取得(1run=最大8患者×3頁、cursor は payload に
-  耐久保存、中断しても次 run で続きから)。config `deep_history` で
-  有効/無効、`trickle_pages` で頁数変更
+- 履歴・深掘りジョブ消化: hermes cron `MCS durable drain`（`10,40 * * * *`, `--jobs-only`）。
+  未読取得を飛ばし `fetch_jobs` のみ消化。新規認識したアクティブ部屋の初回全履歴取得は
+  `trickle=False` の `history` ジョブ（2周ウォークのダイジェスト一致確認でコホートを確定）で行い、
+  それとは別に深掘り `trickle=True` が既存患者の全履歴を `since=0` まで少しずつ取得する
+  （1run=最大8患者×3頁、cursor は payload に耐久保存、中断しても次 run で続きから）。
+  config `deep_history` で深掘りの有効/無効、`trickle_pages` で頁数変更
 - discovery: `fetch_jobs(kind='discovery')` が1日1回 `/projects` を
   列挙 → 未読を出さない新規患者を自動登録し trickle seed。
   `discover_archived` が有効なら `/kartes?is_archived=1` も列挙し、
