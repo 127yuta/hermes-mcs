@@ -1,4 +1,5 @@
 """Synthetic latest-receipt and frozen-notice publication boundaries."""
+import artifact_content
 import json
 
 import pytest
@@ -211,8 +212,10 @@ def test_summary_and_fact_binding_fail_closed(world, tamper):
             db.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=1 AND message_id=1",
                           (semantic_policy.KIND_AUDIT,))
         elif tamper == "duplicate":
-            db.db.execute("UPDATE artifacts SET content=substr(content,1,length(content)-1)||? WHERE artifact_id=?",
-                          (', "audit_status":"PASS"}', ids["summary"]))
+            stored = artifact_content.text(db.db.execute("SELECT content FROM artifacts WHERE artifact_id=?",
+                                                         (ids["summary"],)).fetchone()[0])
+            db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                          (stored[:-1] + ', "audit_status":"PASS"}', ids["summary"]))
         elif tamper == "invalidated":
             db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',1) WHERE artifact_id=?",
                           (ids["summary"],))
@@ -378,7 +381,7 @@ def _copy_generation(db, bundle, ids, fingerprint, policy):
                     meta=bundle_meta)
     copied = {}
     for kind in ("facts", "summary", "audit"):
-        content = json.loads(rows[kind]["content"])
+        content = json.loads(artifact_content.text(rows[kind]["content"]))
         meta = json.loads(rows[kind]["meta"])
         meta["fingerprint"] = fingerprint
         meta["policy_fingerprint"] = policy
@@ -391,9 +394,9 @@ def _copy_generation(db, bundle, ids, fingerprint, policy):
             facts = content["facts"]
         else:
             pass
-    content = json.loads(rows["audit"]["content"])
+    content = json.loads(artifact_content.text(rows["audit"]["content"]))
     meta = json.loads(rows["audit"]["meta"])
-    summary = json.loads(rows["summary"]["content"])
+    summary = json.loads(artifact_content.text(rows["summary"]["content"]))
     meta.update(fingerprint=fingerprint, policy_fingerprint=policy,
                 summary_artifact_id=copied["summary"],
                 claim_input_binding=mcs_util.payload_hash({

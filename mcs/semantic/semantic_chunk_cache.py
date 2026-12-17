@@ -7,6 +7,7 @@ import sqlite3
 from inference_version import is_current
 from inference_dependency_loss import fatal_read_error
 from mcs_queries import iter_artifacts
+import artifact_content
 import mcs_util
 import extraction_provenance
 import provider_registry
@@ -22,7 +23,7 @@ def _provider_input(row):
     try:
         import cloud_policy
         meta = mcs_util.strict_json(row["meta"])
-        content = mcs_util.strict_json(row["content"])
+        content = mcs_util.strict_json(artifact_content.json_text(row["content"]))
         proof = meta["provider_provenance"]
         provider = proof.get("provider")
         actual = meta.get("actual_model")
@@ -180,7 +181,7 @@ def _chunk_candidates(rows, specs, source, source_fp, body_hash, revision, schem
                     or meta.get("start_codepoint") != spec["start"]
                     or meta.get("end_codepoint") != spec["end"]):
                 continue
-            content = json.loads(row["content"])
+            content = json.loads(artifact_content.json_text(row["content"]))
             if (not isinstance(content, dict)
                     or content.get("chunk_index") != index
                     or content.get("start_codepoint") != spec["start"]

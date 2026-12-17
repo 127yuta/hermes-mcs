@@ -6,7 +6,12 @@
   "details": [
     "ルームのアーカイブ、患者のアーカイブ、過去の投稿やファイルの削除は行いません。取得済みの範囲（カバレッジ）も進めません。",
     "確認待ちの間はそのルームへの取得要求を送らないため、404 の取得エラーも記録されません。未取得であることは frontier_review で確認できます。",
-    "確認待ちを人が手動で解除する操作はありません。MCSでルームを見られる状態に戻すと、一覧への再表示で自動的に解除されます。"
+    "確認待ちを人が手動で解除する操作はありません。MCSでルームを見られる状態に戻すと、一覧への再表示で自動的に解除されます。",
+    "障害からの復帰直後など、MCSの一覧を正しく取れなかった回は途中の回数だけを数え直し、すでに確認待ちに入ったルームはそのまま確認待ちに残します。"
   ],
-  "refs": ["mcs/ingest/frontier_retry.py", "mcs/ingest/health_report.py", "tests/ingest/test_walk_tick_cap.py"]
+  "refs": [
+    "mcs/ingest/frontier_retry.py",
+    "mcs/ingest/health_report.py",
+    "tests/ingest/test_walk_tick_cap.py"
+  ]
 }

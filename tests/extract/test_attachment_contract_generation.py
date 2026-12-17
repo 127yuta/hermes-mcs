@@ -131,8 +131,9 @@ REVIEWED = {
 # downgrade order), the parse of its answer, the rule hints put into the prompt and the chunk size.
 # An edit of one is classified like an edit of a bound source.
 PINNED = {
-    # Reject malformed wire responses before extraction. Valid requests and stored outputs are unchanged.
-    ('local_llm', 'chat'): '1ecbd3d884f48436ae9e7812701c279875857ad94d1cc2839a9481063695db35',
+    # An optional system part and history that no extraction request passes: the body each call
+    # sends, the sampling the model runs with and the stored outputs are unchanged.
+    ('local_llm', 'chat'): '4ce2ad27ad57c5243bef65d7d3ded24a8e2a5c89759060d46c36ef1a90394343',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
     ('extract_llm_provider', '_llm_call'): '1231cd7d809cf8d8e947acd01e3340785929f3ef5f338abe5b0f275fd12172fa',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',

@@ -8,6 +8,7 @@ import semantic_drain
 import semantic_extraction
 import semantic_policy
 import semantic_store
+import artifact_content
 import json
 import re
 import socket
@@ -503,7 +504,7 @@ def _semantic_event(db, text="notice"):
         "target_revision": bundle["members"][0]["revision"],
         "fingerprint": bundle["source_fingerprint"],
         "policy_version": semantic_policy.POLICY_VERSION,
-        "summary_artifact_id": summary["artifact_id"], "summary_hash": payload_hash(json.loads(summary["content"])),
+        "summary_artifact_id": summary["artifact_id"], "summary_hash": payload_hash(json.loads(artifact_content.text(summary["content"]))),
         "policy_fingerprint": semantic_policy.policy_fingerprint(semantic_policy.semantic_config(_cfg("enforce"))[0]),
         "text": _notice_text(text), "notice_text_hash": payload_hash(_notice_text(text)),
     }

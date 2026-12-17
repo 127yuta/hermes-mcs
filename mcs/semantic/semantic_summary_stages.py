@@ -1,5 +1,6 @@
 """Verify summaries and repair evidence before guarded stage persistence."""
 from __future__ import annotations
+import artifact_content
 import mcs_util
 import semantic_audit
 import semantic_render
@@ -247,7 +248,7 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
                            'AND message_id=? ORDER BY artifact_id DESC LIMIT 1', (KIND_AUDIT, pid, mid)).fetchone()
         if prior is None or audit is None:
             return False
-        stored, smeta = strict_json(prior['content']), strict_json(prior['meta'])
+        stored, smeta = strict_json(artifact_content.json_text(prior['content'])), strict_json(prior['meta'])
         result, ameta = strict_json(audit['content']), strict_json(audit['meta'])
         fact_kind = evidence.get('fact_kind')
         if fact_kind not in (KIND_FACTS, KIND_FACTS_V2):
@@ -257,7 +258,7 @@ def _summary_repair_pending(db, bundle, summary, evidence, fp, policy, revision,
                               (evidence.get('facts_id'), fact_kind, pid, mid)).fetchone()
         if fact_row is None:
             return False
-        fact_doc, fact_meta = strict_json(fact_row['content']), strict_json(fact_row['meta'])
+        fact_doc, fact_meta = strict_json(artifact_content.json_text(fact_row['content'])), strict_json(fact_row['meta'])
         if (not isinstance(fact_doc, dict) or not isinstance(fact_meta, dict) or not is_current(fact_meta)
                 or fact_meta.get('invalidated') or fact_meta.get('stale')
                 or fact_meta.get('fingerprint') != fp or fact_meta.get('policy_fingerprint') != policy):
@@ -326,7 +327,7 @@ def _summary_repair_evidence(db, bundle, summary, evidence, fp, policy, revision
                                 'AND project_id=? AND message_id=?', (artifact_id, kind, pid, mid)).fetchone()
             if result is None:
                 raise ValueError('summary_repair_reference_missing')
-            content, meta = strict_json(result['content']), strict_json(result['meta'])
+            content, meta = strict_json(artifact_content.json_text(result['content'])), strict_json(result['meta'])
             if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
                     or meta.get('invalidated') or meta.get('stale') or meta.get('fingerprint') != fp
                     or meta.get('policy_fingerprint') != policy):
@@ -453,7 +454,7 @@ def _empty_repair_prior(db, pid, mid):
         if row is None:
             refs.append(None)
             continue
-        content, meta = strict_json(row['content']), strict_json(row['meta'])
+        content, meta = strict_json(artifact_content.json_text(row['content'])), strict_json(row['meta'])
         if not isinstance(content, dict) or not isinstance(meta, dict):
             raise ValueError('empty_repair_prior_invalid')
         refs.append({'id': row['artifact_id'], 'hash': mcs_util.payload_hash([content, meta])})
@@ -505,7 +506,7 @@ def _empty_repair_consumed(db, pid, mid, fp, policy, candidate_id, content) -> b
             continue
         summary = db.execute('SELECT content FROM artifacts WHERE artifact_id=? AND kind=? AND project_id=? '
                              'AND message_id=?', (meta['summary_artifact_id'], KIND_SUMMARY, pid, mid)).fetchone()
-        summary = strict_json(summary['content']) if summary is not None else None
+        summary = strict_json(artifact_content.json_text(summary['content'])) if summary is not None else None
         if (isinstance(summary, dict) and meta.get('summary_hash') == mcs_util.payload_hash(summary)
                 and summary.get('claims') == content.get('claims')):
             return True
@@ -574,7 +575,7 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
         rows = db.execute('SELECT * FROM artifacts WHERE kind=? AND project_id=? '
                           'AND message_id=? ORDER BY artifact_id DESC', (KIND_CANDIDATE, pid, mid))
         row = next(rows, None)
-        content, meta = (strict_json(row['content']), strict_json(row['meta'])) if row else (None, None)
+        content, meta = (strict_json(artifact_content.json_text(row['content'])), strict_json(row['meta'])) if row else (None, None)
         candidate_bound = (isinstance(meta, dict) and meta.get('stage') == 'empty_repair'
                            and meta.get('fingerprint') == fp)
         marker = db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? '
@@ -654,7 +655,7 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
         bound = unreadable = None
         repair_checked = None
         for repair_row in itertools.chain([row] if row is not None else [], rows):
-            repair_content, repair_meta = strict_json(repair_row['content']), strict_json(repair_row['meta'])
+            repair_content, repair_meta = strict_json(artifact_content.json_text(repair_row['content'])), strict_json(repair_row['meta'])
             if not isinstance(repair_meta, dict):
                 if unreadable is None and repair_row['artifact_id'] > marker['artifact_id']:
                     unreadable = (repair_content, repair_meta, repair_row)
@@ -757,7 +758,7 @@ def _reused_pass_current(db, pid, mid, fp, policy, revision, mode, result, facts
         if row is None:
             return False
         try:
-            content, meta = mcs_util.strict_json(row["content"]), mcs_util.strict_json(row["meta"])
+            content, meta = mcs_util.strict_json(artifact_content.json_text(row["content"])), mcs_util.strict_json(row["meta"])
             if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
                     or meta.get("invalidated") or meta.get("stale") or meta.get("audit_status") != "PASS"
                     or meta.get("fingerprint") != fp or meta.get("policy_fingerprint") != policy
@@ -810,7 +811,7 @@ def _prior_pending_findings(db, pid, mid, fp, policy, revision, mode, repaired, 
         ameta = mcs_util.strict_json(audit["meta"])
         content = mcs_util.strict_json(audit["content"])
         smeta = mcs_util.strict_json(prior_sum["meta"])
-        stored = mcs_util.strict_json(prior_sum["content"])
+        stored = mcs_util.strict_json(artifact_content.json_text(prior_sum["content"]))
         bound = (is_current(ameta) and is_current(smeta)
                  and ameta == previous["meta"] and content == previous["content"]
                  and ameta.get("audit_content_hash") == mcs_util.payload_hash(content)

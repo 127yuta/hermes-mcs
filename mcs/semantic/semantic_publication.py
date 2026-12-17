@@ -26,6 +26,7 @@ mints that single self-correcting pipeline as engine v4:
 from __future__ import annotations
 
 from inference_version import CURRENT_VERSION, VERSION_KEY, is_current, current_meta_pred
+import artifact_content
 import semantic_facts
 import semantic_store
 import semantic_transport
@@ -885,7 +886,7 @@ def _publish_skipped(ledger, pid, mid, fp, policy, member, doc):
         if row is None:
             return None
         try:
-            content, meta = strict_json(row["content"]), strict_json(row["meta"])
+            content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
         except (ValueError, TypeError, UnicodeError, RecursionError):
             return None
         if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)
@@ -955,7 +956,7 @@ def current_skipped(db, pid, mid, fp, policy, member):
         if row is None:
             return None
         try:
-            content, meta = strict_json(row["content"]), strict_json(row["meta"])
+            content, meta = strict_json(artifact_content.json_text(row["content"])), strict_json(row["meta"])
         except (ValueError, TypeError, UnicodeError, RecursionError):
             return None
         if (not isinstance(content, dict) or not isinstance(meta, dict) or not is_current(meta)

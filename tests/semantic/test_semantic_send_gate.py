@@ -3,6 +3,7 @@ import semantic_render
 import semantic_send_gate
 import semantic_policy
 import semantic_store
+import artifact_content
 import json
 
 import pytest
@@ -70,7 +71,7 @@ def _raw_notice_with_claims(db, claims):
     _semantic_event(db)
     row = db.db.execute("SELECT artifact_id,content FROM artifacts "
                         "WHERE kind='semantic_summary'").fetchone()
-    summary = json.loads(row["content"])
+    summary = json.loads(artifact_content.text(row["content"]))
     facts = [f"合成必須事実{i} [fact_{i}; ev_{i}]" for i in range(41)]
     summary.update(claims=claims, mandatory_facts=facts)
     with db.db:
@@ -79,7 +80,7 @@ def _raw_notice_with_claims(db, claims):
         audit = db.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind='semantic_audit' "
                               "ORDER BY artifact_id DESC LIMIT 1").fetchone()
         meta = json.loads(audit["meta"])
-        binding_facts = json.loads(db.artifacts("semantic_facts", message_id=1)[-1]["content"])["facts"]
+        binding_facts = json.loads(artifact_content.text(db.artifacts("semantic_facts", message_id=1)[-1]["content"]))["facts"]
         meta["summary_hash"] = payload_hash(summary)
         meta["claim_input_binding"] = payload_hash({
             "project_id": 1, "message_id": 1, "fingerprint": meta["fingerprint"],
@@ -491,7 +492,7 @@ def _rebuilt_pair(db, status, model):
     """A rebuilt summary + audit pair of the same input, stored with ``status``."""
     summary = db.artifacts("semantic_summary", message_id=1)[-1]
     audit = db.artifacts("semantic_audit", message_id=1)[-1]
-    content = dict(json.loads(summary["content"]), audit_status=status)
+    content = dict(json.loads(artifact_content.text(summary["content"])), audit_status=status)
     summary_id = db.artifact_add("semantic_summary", json.dumps(content), project_id=1, message_id=1,
                                  model=model, meta=dict(json.loads(summary["meta"]), audit_status=status))
     db.artifact_add("semantic_audit", json.dumps(dict(json.loads(audit["content"]), status=status)),

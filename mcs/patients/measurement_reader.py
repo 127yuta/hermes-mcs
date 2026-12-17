@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 
+import artifact_content
 import measurement_sources
 import measurement_timeline
 import semantic_policy
@@ -183,6 +184,12 @@ def _preflight(db, table, scope, params, columns, *, row_limit):
         field = '"' + name.replace('"', '""') + '"'
         limit = (_MAX_BODY_BYTES if table == "messages" and name == "body_text" else
                  _MAX_HTML_BYTES if table == "messages" and name == "body_html" else _MAX_FIELD_BYTES)
+        if table == "artifacts" and name == "content":
+            # A compressed analysis result counts and is bounded by its declared text length.
+            terms.append(f"COALESCE({artifact_content.stored_bytes_sql(field)},0)")
+            unsafe.append(f"CASE WHEN typeof({field}) NOT IN ('text','blob') THEN 0 "
+                          f"ELSE {artifact_content.unsafe_sql(field, limit)} END")
+            continue
         terms.append(f"COALESCE(octet_length({field}),0)")
         unsafe.append(f"CASE WHEN typeof({field}) NOT IN ('text','blob') THEN 0 "
                       f"WHEN octet_length({field})>{limit} THEN 1 "

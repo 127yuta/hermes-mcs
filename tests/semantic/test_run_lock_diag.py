@@ -1,6 +1,7 @@
 """Log-only run-lock timing: transport vs. reacquire seconds and the window
 a lost reacquire had — never persisted, never carrying a job identity."""
 import writer_lock
+import artifact_content
 import json
 import os
 import time
@@ -90,7 +91,7 @@ def test_a_normal_pass_reports_transport_seconds_only_in_its_output(lock_env):
         assert jev.http > 0
         [run] = db.db.execute("SELECT content FROM artifacts "
                               "WHERE kind='semantic_drain_run'").fetchall()
-        assert "transport" not in json.loads(run[0])      # log only
+        assert "transport" not in json.loads(artifact_content.text(run[0]))      # log only
     finally:
         db.close()
 
@@ -175,7 +176,7 @@ def test_a_pass_reports_what_the_shadow_v2_comparison_cost(tmp_path, monkeypatch
         assert shadow["incomplete"] == (0 if complete else shadow["calls"])
         [run] = db.db.execute("SELECT content FROM artifacts "
                               "WHERE kind='semantic_drain_run'").fetchall()
-        assert "shadow_v2" not in json.loads(run[0])     # log only
+        assert "shadow_v2" not in json.loads(artifact_content.text(run[0]))     # log only
         # released with the pass: a later direct _fact_stage cannot add to it
         before = dict(out["shadow_v2"])
         _direct_shadow_stage(db, clock[0] + 480)
@@ -246,7 +247,7 @@ def test_lock_hold_counts_each_held_segment_once(lock_env, monkeypatch):
         assert set(out["transport"]) == KEYS    # the four transport values unchanged
         [run] = db.db.execute("SELECT content FROM artifacts "
                               "WHERE kind='semantic_drain_run'").fetchall()
-        assert "lock_hold" not in json.loads(run[0]) and "transport" not in json.loads(run[0])
+        assert "lock_hold" not in json.loads(artifact_content.text(run[0])) and "transport" not in json.loads(artifact_content.text(run[0]))
     finally:
         db.close()
 

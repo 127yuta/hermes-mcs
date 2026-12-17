@@ -25,6 +25,7 @@ The snapshot is opened ``mode=ro`` inside one read transaction; nothing
 is written to the ledger and no source text is emitted.
 """
 from __future__ import annotations
+import artifact_content
 import semantic_facts
 
 import sqlite3
@@ -198,7 +199,7 @@ def fact_lifecycle(db, final_id: int, artifact_ids: dict | None = None,
                      (final_id, KIND_SUMMARY)).fetchone()
     if row is None:
         raise EvaluationError("artifact_missing")
-    summary, meta = loads_dict(row["content"]), loads_dict(row["meta"])
+    summary, meta = loads_dict(artifact_content.json_text(row["content"])), loads_dict(row["meta"])
     pid, mid = row["project_id"], row["message_id"]
     if (summary is None or meta is None or type(pid) is not int
             or type(mid) is not int or not isinstance(meta.get("fingerprint"), str)
@@ -213,7 +214,7 @@ def fact_lifecycle(db, final_id: int, artifact_ids: dict | None = None,
         other = db.execute("SELECT * FROM artifacts WHERE artifact_id=? AND kind=?",
                            (aid, kind)).fetchone() if type(aid) is int else None
         other_meta = loads_dict(other["meta"]) if other is not None else None
-        other_content = loads_dict(other["content"]) if other is not None else None
+        other_content = loads_dict(artifact_content.json_text(other["content"])) if other is not None else None
         bound = (other_content or {}).get("source_fingerprint") \
             if kind == "semantic_bundle" else (other_meta or {}).get("fingerprint")
         if other is None or other["project_id"] != pid or bound != fp or (

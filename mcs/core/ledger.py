@@ -27,6 +27,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 
+import artifact_content
 import ledger_cloud_usage_guard
 import ledger_relation_guards
 import ledger_schema
@@ -605,11 +606,12 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
                         model: str = "", meta: dict | None = None) -> int:
         """artifact_add's INSERT without the commit — callers holding
         `with self.db` can commit artifacts together with the job state
-        transition they belong to (spec §18.3, INV-16)."""
+        transition they belong to (spec §18.3, INV-16). The content of an
+        ``artifact_content.ENCODE_KINDS`` kind is stored compressed."""
         cur = self.db.execute("""
           INSERT INTO artifacts(kind,project_id,message_id,content,model,
             meta,created_at) VALUES(?,?,?,?,?,?,?)
-        """, (kind, project_id, message_id, content, model,
+        """, (kind, project_id, message_id, artifact_content.encode(kind, content), model,
               json.dumps(meta or {}, ensure_ascii=False), time.time()))
         return cur.lastrowid
 

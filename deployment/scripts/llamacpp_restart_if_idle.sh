@@ -281,7 +281,12 @@ def main():
         if busy == 0 and time.monotonic() < deadline:
             # The server has no atomic idle-and-restart API; keep this check next to kickstart.
             if reload and reload_pending():
-                return reload_definition(label, model)
+                if published_model_name() == model:
+                    return reload_definition(label, model)
+                # install.sh published another model during the wait: unloading now would leave
+                # neither model running, so keep the loaded definition and leave the change to it.
+                log("published definition changed its model during the idle wait — not unloaded; "
+                    "restarting the current one; rerun install.sh to load the new model")
             result = subprocess.run(
                 ["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
                 timeout=5,
