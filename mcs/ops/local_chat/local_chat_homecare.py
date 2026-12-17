@@ -15,6 +15,8 @@ from mcs_view import View
 from access_log import AccessLogError
 import homecare_api
 import homecare_links
+import homecare_mcs_import
+import patient_channels
 import homecare_notifications
 import homecare_outputs
 import homecare_devices
@@ -44,13 +46,53 @@ _PATIENTS_CACHE_LOCK = threading.Lock()
 _PATIENTS_CACHE: dict[tuple, list[dict]] = {}
 
 
+def _snapshot_signature(snapshot, allowed):
+    resolved = Path(snapshot).resolve()
+    st = resolved.stat()
+    scope_key = None if allowed is None else tuple(sorted(allowed))
+    return (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, scope_key)
+
+
+class PatientImport:
+    """Observe published snapshots from the server loop, independently of browser sessions."""
+
+    def __init__(self, server):
+        self.server = server
+        self.signature = None
+        self.next_check = 0
+        self.state = {"state": "waiting"}
+
+    def refresh(self):
+        server = self.server
+        if server.homecare is None or server.read_only:
+            return
+        now = time.monotonic()
+        if now < self.next_check:
+            return
+        self.next_check = now + 5
+        try:
+            signature = _snapshot_signature(server.snapshot, server.allowed)
+            if signature == self.signature:
+                return
+            with closing(View(server.snapshot)) as view:
+                rows = patient_channels.rooms(view.db, server.allowed)
+                generation = view.meta["generation_id"]
+            registry = server.homecare_registry
+            with closing(homecare_store.connect(server.homecare, registry.modules)) as db:
+                # A busy ledger must not make a listener unresponsive. Retry on the next pass.
+                db.execute("PRAGMA busy_timeout=250")
+                counts = homecare_mcs_import.sync(db, rows, registry=registry, generation=generation)
+            self.signature = signature
+            self.state = {"state": "ready", **counts}
+        except (OSError, sqlite3.Error, ValueError, RuntimeError):
+            # Never expose an exception, source path, chart ID or patient in service logs.
+            self.signature = None
+            self.state = {"state": "unavailable"}
+
+
 def mcs_patients(snapshot, allowed):
-    sig = None
     try:
-        resolved = Path(snapshot).resolve()
-        st = resolved.stat()
-        scope_key = None if allowed is None else tuple(sorted(allowed))
-        sig = (str(resolved), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, scope_key)
+        sig = _snapshot_signature(snapshot, allowed)
     except OSError:
         sig = None
     if sig is not None:
@@ -578,7 +620,8 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route in ("patient", "sheet"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
-        ids = _ids([result.get("mcs") or {}]) + _ids(result.get("candidates"))
+        channel = result.get("mcs") or {}
+        ids = _ids([channel]) + list(channel.get("project_ids") or ()) + _ids(result.get("candidates"))
         if route == "patient":
             ids += _ids(result.get("history"))
         ids = list(dict.fromkeys(ids))

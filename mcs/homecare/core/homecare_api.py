@@ -523,6 +523,10 @@ def _read_patients(db, params, ctx):
     choices = params.get("choices") == "1"
     unlinked = params.get("link") == "unlinked"
     linked = links.current(db) if unlinked or not choices else {}
+    if not choices and ctx.allowed is not None:
+        for link in links.current_rows(db):
+            if link["project_id"] in ctx.allowed and linked[link["patient_id"]] not in ctx.allowed:
+                linked[link["patient_id"]] = link["project_id"]
     patient_id = _id(params["id"]) if choices and "id" in params else None
     visible = None
     if params.get("scope", "all") != "all":
@@ -542,8 +546,7 @@ def _read_patient(db, params, ctx):
     patient_id = _id(params.get("patient"))
     row = records.get(db, "patient", patient_id)
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
-    link = links.link_of(db, patient_id)
-    project = link and link["project_id"]
+    link, project, channel = _patient_channel(db, patient_id, scope)
     row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
@@ -552,7 +555,7 @@ def _read_patient(db, params, ctx):
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
     return {"patient": row,
             "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
-                    **_link_shape(db, link)},
+                    **_link_shape(db, link), **channel},
             "history": links.history(db, patient_id),
             "team": team.current(db, patient_id),
             "absences": homecare_absences.for_patient(db, patient_id),
@@ -579,15 +582,17 @@ def _read_linked(db, params, ctx):
 
 def _read_link_candidates(db, params, ctx):
     rows = list(ctx.mcs_patients())
-    linked = links.current(db)
+    active = links.current_rows(db)
+    linked = {row["patient_id"] for row in active}
+    taken = {row["project_id"] for row in active}
     rooms = [row for row in rows
-             if row["project_id"] not in linked.values() and row.get("project_type") != "group"]
+             if row["project_id"] not in taken and row.get("project_type") != "group"]
     patients = []
     for row in records.patient_list(db):
         if row["patient_id"] in linked:
             continue
         patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"), "birth_date": row.get("birth_date"),
-                         "candidates": links.candidates(db, row["patient_id"], rooms)})
+                         "candidates": links.candidates(db, row["patient_id"], rooms, taken=taken)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
     return {"patients": patients, "rooms": rooms}
 
@@ -751,6 +756,20 @@ def _room_preview(room, kind):
     name = room.get("patient_name") or ""
     key = json.dumps([room["project_id"], kind, name]).encode()
     return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest()}
+
+
+def _patient_channel(db, patient_id, scope):
+    """Prefer the medical room when visible, otherwise an in-scope secondary room."""
+    rows = [row for row in links.current_rows(db) if row["patient_id"] == patient_id]
+    visible = [row["project_id"] for row in rows if row["project_id"] in scope]
+    link = rows[0] if rows else None
+    project = visible[0] if visible else link and link["project_id"]
+    return link, project, {"project_ids": visible} if len(visible) > 1 else {}
+
+
+def _check_channel_scope(db, project, allowed):
+    if allowed is not None and not set(links.channel_projects(db, project)).issubset(allowed):
+        raise ValueError("project_not_allowed")
 
 
 def _link_shape(db, link):
@@ -1483,6 +1502,7 @@ def _write_link(db, body, op, ctx):
         raise ValueError("project_not_allowed")
     patient = _id(body.get("patient"))
     with transaction(db):
+        _check_channel_scope(db, project, ctx.allowed)
         if "expected_patient_version" in body:
             version = body["expected_patient_version"]
             if type(version) is not int or records.get(db, "patient", patient)["version"] != version:
@@ -1513,7 +1533,9 @@ def _write_link_bulk(db, body, op, ctx):
                 raise ValueError("bad_request")
             patient, project = _id(item.get("patient")), _id(item.get("project"))
             kind = _link_kind(project, ctx.allowed, scope)
-            links.link(db, patient, project, actor=actor, reason=reason, kind=kind)
+            with transaction(db):
+                _check_channel_scope(db, project, ctx.allowed)
+                links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind)
             results.append({"patient": patient, "project": project, "ok": True})
         except homecare_store.Conflict as error:
             results.append({"patient": patient, "project": project, "ok": False, "error": str(error)})
@@ -1773,9 +1795,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
                "keypersons": homecare_keypersons.for_patient(db, patient_id),
                "conditions": homecare_conditions.for_patient(db, patient_id),
                "allergies": homecare_conditions.allergies_for_patient(db, patient_id)}
-    link = links.link_of(db, patient_id)
-    project = link and link["project_id"]
     scope = {row["project_id"]: row for row in mcs_patients()}
+    link, project, channel = _patient_channel(db, patient_id, scope)
     recent = visits.done(db, patient_id)
     # 前回から変わったこと on the sheet means since the last visit that took place.
     since = visits.started_at(recent[0]) if recent else None
@@ -1789,7 +1810,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
             "modules": {module.name: module.api.sheet(db, patient_id)
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},
             "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"], "since": since,
-                    **_link_shape(db, link)}
+                    **_link_shape(db, link), **channel}
             if project in scope else {"project_id": None, "patient_name": None, "since": None, "kind": None}}
 
 

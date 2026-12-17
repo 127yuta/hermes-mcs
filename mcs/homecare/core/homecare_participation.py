@@ -21,7 +21,9 @@ def participation(db, mcs_rows, *, today):
     upcoming = visits.next_planned(db, today)
     patients = [dict(row) for row in db.execute(
         "SELECT patient_id,name,kana FROM patients WHERE status='active' ORDER BY kana,name,patient_id")]
-    current = {row["patient_id"]: row for row in links.current_rows(db)}
+    current = {}
+    for row in links.current_rows(db):
+        current.setdefault(row["patient_id"], []).append(row)
 
     unlinked = []
     for patient in patients:
@@ -38,34 +40,33 @@ def participation(db, mcs_rows, *, today):
     unmeasured = {"out_of_scope": 0, "incomplete": 0, "no_posts": 0,
                   "profession_unknown": 0, "shared_room": 0}
     for patient in patients:
-        link = current.get(patient["patient_id"])
-        if link is None:
+        channel = current.get(patient["patient_id"])
+        if not channel:
             continue
-        project_id = link["project_id"]
-        if link["kind"] != "patient_room":
+        if channel[0]["kind"] != "patient_room":
             unmeasured["shared_room"] += 1
             continue
-        activity = activities.get(project_id)
-        if activity is None:
+        visible = [activities[row["project_id"]] for row in channel if row["project_id"] in activities]
+        measured.update(item["project_id"] for item in visible)
+        if len(visible) != len(channel):
             unmeasured["out_of_scope"] += 1
             continue
-        measured.add(project_id)
-        if activity.get("fetch_state") != "complete" or activity.get("history_floor") != -1:
+        if any(item.get("fetch_state") != "complete" or item.get("history_floor") != -1 for item in visible):
             unmeasured["incomplete"] += 1
             continue
-        posts = activity.get("posts") if type(activity.get("posts")) is int else 0
-        professions = sorted(profession for profession in activity.get("professions") or []
-                             if isinstance(profession, str) and profession)
+        posts = sum(item["posts"] for item in visible if type(item.get("posts")) is int)
+        professions = sorted({profession for item in visible for profession in item.get("professions") or []
+                              if isinstance(profession, str) and profession})
         if posts == 0:
             unmeasured["no_posts"] += 1
         elif len(professions) > 1:
             continue
-        elif not professions or activity.get("profession_unknown_posts"):
+        elif not professions or any(item.get("profession_unknown_posts") for item in visible):
             # A single known profession beside posts of unknown profession is not one-sided.
             unmeasured["profession_unknown"] += 1
         else:
-            narrow.append({**patient, "project_id": project_id, "profession": professions[0],
-                           "posts": posts, "window_days": activity.get("window_days")})
+            narrow.append({**patient, "project_id": visible[0]["project_id"], "profession": professions[0],
+                           "posts": posts, "window_days": visible[0].get("window_days")})
     return {"unlinked": unlinked, "narrow": narrow, "unmeasured": unmeasured,
             "projects": sorted(measured),
             "window_days": next((row.get("window_days") for row in mcs_rows

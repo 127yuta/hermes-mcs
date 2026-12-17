@@ -114,7 +114,7 @@ def _clean_staff(values, registry, held):
     return {**row, "admin": int(row["admin"]), "active": int(row["active"])}, sorted(codes)
 
 
-def _clean_patient(values):
+def _clean_patient(values, *, awaiting_phone=False):
     bad = unknown_fields(values, PATIENT_FIELDS)
     row = {field: text_field(values, bad, field, limit, required=field == "name")
            for field, limit in PATIENT_FIELDS.items() if limit}
@@ -134,7 +134,8 @@ def _clean_patient(values):
         # The preferred contact must be reachable by phone. For keyperson this means the first active row of
         # patient_keypersons, which a pure field cleaning cannot see; create_tx/update_tx check it on the ledger.
         required = {"patient": ("phone",), "facility": ("contact_phone",), "other": ("contact_phone",)}
-        bad.extend(field for field in required.get(row["preferred_contact"], ()) if not reachable_phone(row[field]))
+        if not (awaiting_phone and row["preferred_contact"] == "patient" and not row["phone"]):
+            bad.extend(field for field in required.get(row["preferred_contact"], ()) if not reachable_phone(row[field]))
     row["status"] = values.get("status", "active")
     if row["status"] not in STATUSES:
         bad.append("status")
@@ -217,6 +218,18 @@ def strip_legacy_keyperson(row):
 def qualifications(db, staff_id):
     return [row["code"] for row in db.execute(
         "SELECT code FROM staff_qualifications WHERE staff_id=? ORDER BY code", (staff_id,))]
+
+
+def register_mcs_patient_tx(db, name, *, registry, source):
+    """Import a chart name without inventing a contact number, clinician or diagnosis."""
+    from homecare_store import system_audit
+    if not db.in_transaction:
+        raise RuntimeError("record write outside transaction")
+    row = _clean_patient({"name": name}, awaiting_phone=True)
+    patient_id = _insert(db, "patients", row, time.time())
+    system_audit(db, registry, "core.import", "import.mcs_patient.create", patient_id, None,
+                 get(db, "patient", patient_id), source=source)
+    return patient_id
 
 
 def create_tx(db, kind, values, *, actor, registry):
@@ -314,7 +327,12 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
             raise InvalidFields(["condition_changes"])
         if not isinstance(profile, dict):
             raise InvalidFields(["profile"])
-        row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values)
+        # Only an imported patient still awaiting their first contact number may remain without one.
+        awaiting_phone = (before["preferred_contact"] == "patient" and not before["phone"]
+                          and db.execute("SELECT 1 FROM mcs_patient_channels WHERE registered_patient_id=?",
+                                         (record_id,)).fetchone() is not None)
+        row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values,
+                             awaiting_phone=awaiting_phone)
         table, key = "patients", "patient_id"
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons

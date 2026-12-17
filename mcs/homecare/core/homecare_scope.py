@@ -58,10 +58,11 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
     than confirmed individual-home patients.
     """
     patients = scope_patients(db, scope, actor=actor, today=today)
-    links = homecare_links.current(db)
-    linked_projects = {links[patient] for patient in patients if patient in links}
+    links = homecare_links.current_rows(db)
+    linked_patients = {row["patient_id"] for row in links}
+    linked_projects = {row["project_id"] for row in links if row["patient_id"] in patients}
     available = None if mcs_projects is None else {int(p) for p in mcs_projects}
-    linked_inverse = set(links.values())
+    linked_inverse = {row["project_id"] for row in links}
     unlinked_mcs = available - linked_inverse if available is not None else set()
     projects = set(linked_projects)
     kind, _value = _parse(scope)
@@ -70,5 +71,5 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
         if kind == "all":
             projects |= unlinked_mcs
     return {"projects": frozenset(projects), "patients": frozenset(patients),
-            "unlinked": sum(patient not in links for patient in patients),
+            "unlinked": len(patients - linked_patients),
             "unlinked_mcs": len(unlinked_mcs), "as_of": ledger_version(db)}

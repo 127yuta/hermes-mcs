@@ -409,6 +409,12 @@ class ChatServer(ThreadingHTTPServer):
             super().__init__(str(self.socket_path), ChatHandler)
         else:
             super().__init__(("127.0.0.1", port), ChatHandler)
+        self.patient_import = hc.PatientImport(self)
+        self.patient_import.refresh()
+
+    def service_actions(self):
+        """Import new charts even when nobody has the board open."""
+        self.patient_import.refresh()
 
     def server_bind(self):
         TCPServer.server_bind(self)
@@ -812,7 +818,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             if "unlinked" in filter_values:
                 import homecare_links
                 candidates = {row["project_id"] for row in hc.mcs_patients(self.server.snapshot, allowed)}
-                unlinked = candidates - set(homecare_links.current(db).values())
+                unlinked = candidates - {row["project_id"] for row in homecare_links.current_rows(db)}
                 projects = unlinked if projects is None else projects & unlinked
         finally:
             db.close()
@@ -830,6 +836,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             result = response(self.server.snapshot, allowed, route, query,
                               homecare_path=None if getattr(self.server, "read_only", False) else self.server.homecare,
                               patient_ids=patients)
+            if route == "people" and hasattr(self.server, "patient_import"):
+                result["patient_import"] = self.server.patient_import.state
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:

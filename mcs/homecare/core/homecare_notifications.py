@@ -109,8 +109,8 @@ def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=Non
         linked_pid = homecare_links.patient_of(db, project_id)
         if linked_pid is not None and linked_pid != patient_id:
             raise records.InvalidFields(["project_id"])
-        link = homecare_links.link_of(db, patient_id)
-        if link is not None and link["project_id"] != project_id:
+        projects = homecare_links.projects_of(db, patient_id)
+        if projects and project_id not in projects:
             raise records.InvalidFields(["project_id"])
         residents = homecare_links.residents_of(db, project_id)
         if residents and patient_id not in residents:
@@ -120,11 +120,9 @@ def resolve_patient_and_project(db, patient_id, project_id, allowed_projects=Non
         if linked_pid is not None:
             patient_id = linked_pid
     elif patient_id is not None and project_id is None:
-        link = homecare_links.link_of(db, patient_id)
-        if link is not None and link.get("kind") != "facility_group":
-            cand = link["project_id"]
-            if allowed_projects is None or cand in allowed_projects:
-                project_id = cand
+        project_id = next((row["project_id"] for row in homecare_links.current_rows(db)
+                           if row["patient_id"] == patient_id and row["kind"] == "patient_room"
+                           and (allowed_projects is None or row["project_id"] in allowed_projects)), None)
     return patient_id, project_id
 
 
@@ -1241,7 +1239,7 @@ def sync_mcs_posts(
         project_patients.setdefault(row["project_id"], set()).add(row["patient_id"])
     # Only 1:1 personal patient_room links may stamp patient_id on an MCS notification.
     personal_patient_by_project = {
-        proj_id: pat_id for pat_id, proj_id in homecare_links.personal_projects(link_rows).items()
+        row["project_id"]: row["patient_id"] for row in link_rows if row["kind"] == "patient_room"
     }
 
     def select_recipients(linked_pids, self_staff, urgent):

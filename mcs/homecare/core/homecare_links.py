@@ -1,4 +1,4 @@
-"""Human-confirmed links from home-care patients to their MCS room or a shared facility group room.
+"""Staff decisions and initial imports linking patients to MCS channels or shared facility rooms.
 
 The links are kept as an append-only history and shared by every profession module."""
 from __future__ import annotations
@@ -13,27 +13,56 @@ from homecare_store import Conflict, audit, transaction
 KINDS = ("patient_room", "facility_group")
 
 
+def _active(db):
+    """One active decision per patient. A read-only job may see a pre-import ledger."""
+    source = "patient_mcs_actions" if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='view' AND name='patient_mcs_actions'").fetchone() else "patient_mcs_links"
+    rows = db.execute(f"""SELECT l.patient_id,l.project_id,l.action,l.kind FROM {source} l
+        JOIN (SELECT patient_id,project_id,max(link_id) AS link_id FROM {source}
+              GROUP BY patient_id,project_id) latest USING(link_id)
+        WHERE l.action='link'""")
+    return source, [dict(row) for row in rows]
+
+
 def current_rows(db):
-    """The active link rows, newest action per patient/project pair."""
-    rows = db.execute("""SELECT l.patient_id,l.project_id,l.action,l.kind FROM patient_mcs_links l
-        JOIN (SELECT patient_id,project_id,max(link_id) AS link_id FROM patient_mcs_links
-              GROUP BY patient_id,project_id) latest USING(link_id)""")
-    return [dict(row) for row in rows if row["action"] == "link"]
+    """Expand an active decision to both rooms of the chart, medical first."""
+    source, active = _active(db)
+    if source == "patient_mcs_links" or not active:
+        return active
+    channels = {}
+    for row in db.execute("""SELECT a.project_id,b.project_id FROM mcs_patient_channels a
+                             JOIN mcs_patient_channels b USING(karte_id) ORDER BY b.project_type"""):
+        channels.setdefault(row[0], []).append(row[1])
+    return [{**row, "project_id": project}
+            for row in active for project in channels.get(row["project_id"], [row["project_id"]])]
 
 
 def current(db):
-    """{patient_id: project_id} for every link whose latest row is a link."""
-    return {row["patient_id"]: row["project_id"] for row in current_rows(db)}
+    """One preferred project per patient, for opening their chart."""
+    return {row["patient_id"]: row["project_id"] for row in reversed(current_rows(db))}
 
 
 def personal_projects(rows):
-    """The individual rooms whose posts can be attributed to one patient."""
-    return {row["patient_id"]: row["project_id"] for row in rows if row["kind"] == "patient_room"}
+    """The preferred individual room per patient, excluding shared facilities."""
+    return {row["patient_id"]: row["project_id"] for row in reversed(rows) if row["kind"] == "patient_room"}
 
 
 def link_of(db, patient_id):
-    """The patient's active link row (``project_id``, ``kind``), or None."""
+    """The patient's preferred active link row, or None."""
     return next((row for row in current_rows(db) if row["patient_id"] == patient_id), None)
+
+
+def projects_of(db, patient_id):
+    """All source rooms currently linked to a patient, medical first."""
+    return [row["project_id"] for row in current_rows(db) if row["patient_id"] == patient_id]
+
+
+def channel_projects(db, project):
+    """The registered source IDs even when a channel has been manually disconnected."""
+    return [row[0] for row in db.execute(
+        "SELECT project_id FROM mcs_patient_channels WHERE karte_id="
+        "(SELECT karte_id FROM mcs_patient_channels WHERE project_id=?) ORDER BY project_type",
+        (project,))] or [project]
 
 
 def project_of(db, patient_id):
@@ -87,10 +116,11 @@ def unlink_tx(db, patient_id, project_id, *, actor, reason=""):
         raise RuntimeError("link write outside transaction")
     _check(project_id, reason)
     require_actor(db, actor)
-    active = link_of(db, patient_id)
-    if active is None or active["project_id"] != project_id:
+    if project_id not in projects_of(db, patient_id):
         raise Conflict("not_linked")
-    _record(db, patient_id, project_id, "unlink", actor, reason, active["kind"])
+    # Undo the original decision even if the other side of the channel was selected.
+    active = next(row for row in _active(db)[1] if row["patient_id"] == patient_id)
+    _record(db, patient_id, active["project_id"], "unlink", actor, reason, active["kind"])
 
 
 def unlink(db, patient_id, project_id, *, actor, reason=""):
@@ -100,7 +130,7 @@ def unlink(db, patient_id, project_id, *, actor, reason=""):
 
 def check_history(db, patient_id, last_link_id):
     """Reject a stale decision even if the same patient and room were unlinked and linked again."""
-    latest = db.execute("SELECT coalesce(max(link_id),0) FROM patient_mcs_links WHERE patient_id=?",
+    latest = db.execute("SELECT coalesce(max(link_id),0) FROM patient_mcs_actions WHERE patient_id=?",
                         (patient_id,)).fetchone()[0]
     if type(last_link_id) is not int or last_link_id != latest:
         raise Conflict("version_conflict")
@@ -108,17 +138,18 @@ def check_history(db, patient_id, last_link_id):
 
 def history(db, patient_id):
     return [dict(row) for row in db.execute(
-        "SELECT link_id,project_id,kind,action,reason,actor_staff_id,at FROM patient_mcs_links "
+        "SELECT link_id,project_id,kind,action,reason,actor_staff_id,at FROM patient_mcs_actions "
         "WHERE patient_id=? ORDER BY link_id DESC", (patient_id,))]
 
 
-def candidates(db, patient_id, mcs_patients):
+def candidates(db, patient_id, mcs_patients, *, taken=None):
     """MCS patient rooms whose patient name matches after folding; suggestions for a person to confirm.
 
     A facility group room is never suggested: linking one is a deliberate choice by its ID."""
     patient = get(db, "patient", patient_id)
     names = {key for key in (patient_name_key(patient["name"]), patient_name_key(patient["kana"])) if key}
-    taken = set(current(db).values())
+    if taken is None:
+        taken = {row["project_id"] for row in current_rows(db)}
     return [{"project_id": row["project_id"], "patient_name": row["patient_name"]}
             for row in mcs_patients
             if row["project_id"] not in taken and row.get("patient_name") and row.get("project_type") != "group"

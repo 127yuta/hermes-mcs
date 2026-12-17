@@ -1,0 +1,225 @@
+"""Synthetic chart registration, channel identity and corrections across published generations."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import dataclasses
+from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+import homecare_api
+import homecare_catalog
+import homecare_links as links
+import homecare_mcs_import
+import homecare_modules
+import homecare_notifications
+import homecare_participation
+import homecare_records as records
+import homecare_scope
+import homecare_store
+import ledger
+import local_chat_homecare
+
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+def room(project_id, kind="medical", chart=90, name="合成 花子", **kw):
+    return {"project_id": project_id, "project_type": kind, "karte_id": chart,
+            "patient_name": name, "is_archived": 0, **kw}
+
+
+class PatientImportTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "data" / "homecare.db"
+        self.db = homecare_store.connect(self.path, REGISTRY.modules)
+        self.addCleanup(self.db.close)
+
+    def sync(self, *rows):
+        return homecare_mcs_import.sync(self.db, rows, registry=REGISTRY, generation="synthetic")
+
+    def staff(self):
+        return records.create(self.db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
+
+    def manual(self, staff, name):
+        return records.create(self.db, "patient", {"name": name, "phone": "000"},
+                              actor=staff, registry=REGISTRY)["patient_id"]
+
+    def test_same_chart_has_one_patient_without_staff_or_invented_fields(self):
+        rows = [room(1, "patient"), room(2)]
+        self.assertEqual(self.sync(*rows), {"created": 1, "rooms": 2, "deferred": 0})
+        self.assertEqual(self.sync(*reversed(rows)), {"created": 0, "rooms": 0, "deferred": 0})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM staff").fetchone()[0], 0)
+        patient, = records.patient_list(self.db)
+        self.assertEqual((patient["name"], patient["phone"], patient["birth_date"]), ("合成 花子", "", None))
+        pid = patient["patient_id"]
+        self.assertEqual(links.current(self.db), {pid: 2})
+        self.assertEqual(links.projects_of(self.db, pid), [2, 1])
+        self.assertEqual(links.patient_of(self.db, 1), pid)
+        self.assertEqual(links.patient_of(self.db, 2), pid)
+        self.assertEqual(homecare_scope.scope_projects(self.db, f"person:{pid}")["projects"], {1, 2})
+        self.assertEqual(homecare_scope.scope_projects(self.db, "all", mcs_projects={1, 2})["unlinked_mcs"], 0)
+        for project in (1, 2):
+            self.assertEqual(homecare_notifications.resolve_patient_and_project(self.db, pid, project), (pid, project))
+            self.assertEqual(homecare_notifications.resolve_patient_and_project(self.db, pid, None, {project}), (pid, project))
+        events = list(self.db.execute("SELECT * FROM audit_events"))
+        self.assertEqual(len(events), 3)
+        self.assertTrue(all(row["actor_staff_id"] is None and row["system_code"] == "core.import"
+                            and "synthetic" in row["source_json"] for row in events))
+        self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_later_medical_room_preserves_local_edits_and_disconnection(self):
+        self.sync(room(1, "patient"))
+        staff = self.staff()
+        pid = links.patient_of(self.db, 1)
+
+        def edit(version, **fields):
+            return records.update(self.db, "patient", pid, fields, expected_version=version,
+                                  actor=staff, registry=REGISTRY)
+
+        self.assertEqual(edit(1, name="合成 修正", status="suspended")["phone"], "")
+        edit(2, phone="000-0000")
+        with self.assertRaises(records.InvalidFields):
+            edit(3, phone="")
+        with self.assertRaises(records.InvalidFields):
+            records.create(self.db, "patient", {"name": "合成 入力"}, actor=staff, registry=REGISTRY)
+        self.sync(room(2), room(1, "patient"))
+        patient, = records.patient_list(self.db)
+        self.assertEqual((patient["name"], patient["status"], patient["phone"], patient["version"]),
+                         ("合成 修正", "suspended", "000-0000", 3))
+        self.assertEqual(links.project_of(self.db, pid), 2)
+        reviewed = links.history(self.db, pid)[0]["link_id"]
+        links.check_history(self.db, pid, reviewed)
+        links.unlink(self.db, pid, 2, actor=staff)
+        with self.assertRaises(homecare_store.Conflict):
+            links.check_history(self.db, pid, reviewed)
+        self.sync(room(2), room(1, "patient"))
+        self.assertEqual(links.current_rows(self.db), [])
+        self.assertEqual(len(records.patient_list(self.db)), 1)
+        links.link(self.db, pid, 1, actor=staff)
+        self.assertEqual(links.patient_of(self.db, 2), pid)
+        self.assertEqual([row["action"] for row in links.history(self.db, pid)], ["link", "unlink", "link"])
+
+    def test_legacy_staff_choice_is_preserved_and_names_never_join_charts(self):
+        staff = self.staff()
+        existing = self.manual(staff, "合成 花子")
+        self.assertEqual(self.sync(room(1))["deferred"], 1)
+        self.assertIsNone(links.patient_of(self.db, 1))
+        links.link(self.db, existing, 1, actor=staff)
+        self.sync(room(1), room(2, "patient"), room(3, chart=91), room(4, chart=92))
+        self.assertEqual(links.patient_of(self.db, 2), existing)
+        self.assertEqual(len(records.patient_list(self.db)), 3)
+        self.assertNotEqual(links.patient_of(self.db, 3), links.patient_of(self.db, 4))
+        self.assertEqual(links.candidates(self.db, existing, [room(2, "patient")]), [])
+        with self.assertRaises(homecare_store.Conflict):
+            links.link(self.db, self.manual(staff, "合成 別人"), 2, actor=staff)
+
+    def test_unusable_ambiguous_and_archived_rooms_are_not_new_active_patients(self):
+        self.sync(room(1, "group"), room(2, "other"), room(3, chart=0), room(4, chart=None),
+                  room(5, chart=1, is_archived=1), room(6, chart=2, name=" "), room(7, chart=3, name="仮" * 61),
+                  room(8, chart=4), room(9, chart=4), room(10, chart=5), room(11, "patient", 5, "合成 別人"))
+        self.assertEqual(records.patient_list(self.db), [])
+        self.sync(room(1), room(2, "patient"))
+        self.assertEqual(self.sync(room(1, chart=91))["deferred"], 1)
+        self.assertEqual(len(records.patient_list(self.db)), 1)
+
+    def test_sheet_participation_and_manual_changes_respect_both_sources_and_launch_scope(self):
+        rows = [room(1), room(2, "patient")]
+        self.sync(*rows)
+        staff = self.staff()
+        pid = links.patient_of(self.db, 1)
+        for visible in (rows, rows[1:]):
+            for route in ("patient", "sheet"):
+                answer = homecare_api.read(self.db, route, {"patient": str(pid)}, registry=REGISTRY,
+                                           mcs_patients=lambda: visible)
+                self.assertEqual(answer["mcs"]["project_id"], visible[0]["project_id"])
+                self.assertEqual(answer["mcs"].get("project_ids"), [1, 2] if len(visible) == 2 else None)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            homecare_api.write(self.db, "unlink", {"actor": staff, "patient": pid, "project": 2},
+                               registry=REGISTRY, allowed={2}, mcs_patients=lambda: rows[1:])
+        measured = [{**r, "fetch_state": "complete", "history_floor": -1, "posts": 1, "professions": ["合成 職種"]}
+                    for r in rows]
+        answer = homecare_participation.participation(self.db, measured, today="2026-01-01")
+        self.assertEqual(answer["projects"], [1, 2])
+        self.assertEqual(answer["narrow"][0]["posts"], 2)
+        measured[1]["professions"] = ["合成 他職種"]
+        self.assertFalse(homecare_participation.participation(self.db, measured, today="2026-01-01")["narrow"])
+
+    def test_concurrent_imports_are_atomic(self):
+        def run(_):
+            with closing(homecare_store.connect(self.path, REGISTRY.modules)) as db:
+                return homecare_mcs_import.sync(db, [room(1), room(2, "patient")], registry=REGISTRY, generation="test")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(run, range(2)))
+        self.assertEqual(sum(r["created"] for r in results), 1)
+        self.assertEqual(len(records.patient_list(self.db)), 1)
+        self.db.execute("""CREATE TEMP TRIGGER reject_room BEFORE INSERT ON mcs_patient_channels
+                        WHEN NEW.project_id=4 BEGIN SELECT RAISE(ABORT, 'synthetic'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.sync(room(3, chart=91), room(4, "patient", 91))
+        self.assertEqual(len(records.patient_list(self.db)), 1)
+        self.assertEqual(len(links.current_rows(self.db)), 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM audit_events").fetchone()[0], 3)
+
+    def test_old_database_retains_the_latest_staff_decision(self):
+        folder = self.root / "old"
+        folder.mkdir()
+        for path in sorted(homecare_modules.CORE.migrations.glob("*.sql"))[:41]:
+            shutil.copyfile(path, folder / path.name)
+        db_path = self.root / "legacy.db"
+        old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
+        with closing(homecare_store.connect(db_path, [old])) as db:
+            actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
+            for project in (1, 2):
+                patient = records.create(db, "patient", {"name": "合成 既存", "phone": "000"},
+                                         actor=actor, registry=REGISTRY)["patient_id"]
+                links.link(db, patient, project, actor=actor)
+            links.unlink(db, 2, 2, actor=actor)
+            before = [tuple(row) for row in db.execute("SELECT * FROM patient_mcs_links")]
+        with closing(homecare_store.connect(db_path, REGISTRY.modules)) as db:
+            homecare_mcs_import.sync(db, [room(1), room(2, chart=91), room(3, "patient")],
+                                     registry=REGISTRY, generation="next")
+            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM patient_mcs_links")], before)
+            self.assertEqual(links.patient_of(db, 3), 1)
+            self.assertIsNone(links.patient_of(db, 2))
+            self.assertEqual(len(records.patient_list(db)), 2)
+
+    def test_published_generation_is_imported_without_a_browser_and_failure_is_retried(self):
+        source = self.root / "ledger.db"
+        destination = self.root / "snapshots"
+        server = SimpleNamespace(snapshot=destination / "ledger-snapshot.db", allowed={1, 3}, homecare=self.path,
+                                 homecare_registry=REGISTRY, read_only=False)
+        watcher = local_chat_homecare.PatientImport(server)
+
+        def tick():
+            watcher.next_check = 0
+            watcher.refresh()
+
+        tick()
+        self.assertEqual(watcher.state["state"], "unavailable")
+        with closing(ledger.Ledger(str(source))) as store:
+            with store.db:
+                for project in (1, 2):
+                    store.db.execute("""INSERT INTO patients(project_id,karte_id,project_type,patient_name)
+                                     VALUES(?,?,'medical','合成 新規')""", (project, project))
+            ledger.publish_snapshot(str(source), str(destination))
+            server.read_only = True
+            tick()
+            self.assertEqual(records.patient_list(self.db), [])
+            server.read_only = False
+            tick()
+            self.assertEqual(watcher.state["created"], 1)
+            self.assertIsNone(links.patient_of(self.db, 2))
+            with store.db:
+                store.db.execute("""INSERT INTO patients(project_id,karte_id,project_type,patient_name)
+                                 VALUES(3,1,'patient','合成 新規')""")
+            ledger.publish_snapshot(str(source), str(destination))
+            tick()
+            self.assertEqual(watcher.state, {"state": "ready", "created": 0, "rooms": 1, "deferred": 0})
+            self.assertEqual(links.patient_of(self.db, 1), links.patient_of(self.db, 3))
