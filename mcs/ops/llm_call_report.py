@@ -8,9 +8,16 @@ the ledger, the local LLM or the network. Two record shapes are used:
   grouped by route: count, error and finish-reason codes, prompt_ms /
   predicted_ms / seconds quantiles, the prompt share of LLM time and the
   prefix-cache hit ratio (the shared ``_llm_call_stats`` sums).
+  Records that carry the request shape add the length-stop and cap-hit
+  rates, output-token quantiles, characters per prompt token, the format
+  and output-cap histograms, the repetition of length stops and the slot
+  length the server reported.
 - extractor pass lines (a ``lane`` and an ``llm_calls`` block) are grouped
   by lane: first/repair call counts, repair rates and the fixed repair
   issue histogram, summed by the same ``_llm_call_stats``.
+
+``health_block`` reads the newest ``mcs.log`` records (the live file, then
+rotated copies, under a byte bound) into the health report's LLM block.
 
 Output is an allowlist projection: fixed route/lane names, fixed codes and
 finite numbers. Unknown routes fold into ``other``; any other field of a
@@ -23,6 +30,7 @@ import json
 import math
 import os
 import sys
+import time
 
 # flat-import bootstrap: put mcs/ root on sys.path, then _mcs_path
 # registers every subdir holding .py files (any depth) as an import root
@@ -31,6 +39,7 @@ import _mcs_path  # noqa: F401,E402
 
 from extract_llm_admission import _llm_call_stats  # noqa: E402
 import extract_quality  # noqa: E402
+from local_llm import SLOT_CTX_TOKENS  # noqa: E402
 
 # The route names the callers set (local_llm.call_route): extract engine,
 # attachment OCR, patient context, semantic transport; "unscoped" is
@@ -48,6 +57,26 @@ QUANTILES = (("p50", 0.50), ("p90", 0.90), ("p99", 0.99))
 MAX_LINE_BYTES = 4 * 1024 * 1024
 PASS_COUNTS = ("calls", "first_calls", "repair_calls", "repair_wins", "length_stops",
                "length_resplits", "probe_runs", "format_downgrades", "checkpoint_reuses")
+FORMATS = ("schema", "object", "plain", "other")   # local_llm._request_shape codes
+MAX_CAPS = 16   # distinct output caps kept per route; more fold into "other"
+
+# Health block: the last day of call records, read newest first under a byte
+# bound (rotation keeps 5 MiB copies and production writes 11-30 MB a day).
+HEALTH_WINDOW_S = 86400
+HEALTH_MAX_BYTES = 32 * 1024 * 1024
+LOG_NAME = "mcs.log"            # run_log.LOG
+LOG_BACKUPS = "mcs-log-backups"  # run_log.BACKUPS
+CALL_MARK = b'"local_llm_call"'   # the event value; JSON parsing still decides
+# Length-stop share of calls per route measured 2026-12-09..12-17 before the
+# transport fixes (mixed output caps). A route warns when its last-day share
+# exceeds max(2 x baseline, baseline + 2 points) over at least LENGTH_MIN_CALLS
+# calls. Re-base on the first 7 days after the fixes; a warning never changes
+# the health verdict.
+LENGTH_BASELINE = {
+    "extract": 0.013, "extract.repair": 0.009, "ocr": 0.007,
+    "patient_context.scan": 0.092, "patient_context.summary": 0.0,
+    "semantic.facts": 0.002, "semantic.summary": 0.098}
+LENGTH_MIN_CALLS = 50
 
 
 def _number(value):
@@ -95,6 +124,40 @@ def _in_window(record, since, until) -> bool:
     return ts is not None and (since is None or ts >= since) and (until is None or ts < until)
 
 
+def _ratio(numerator, denominator):
+    return round(numerator / denominator, 4) if denominator else None
+
+
+def _shape_report(rows) -> dict:
+    """Length, cap, output, format and repetition numbers of one route's rows."""
+    finished = [row for row in rows if row["finish"] != "none"]
+    capped = [row for row in rows if row["cap"] is not None and "predicted_n" in row["timings"]]
+    sized = [row for row in rows if row["prompt_chars"] is not None
+             and "prompt_n" in row["timings"] and "cache_n" in row["timings"]]
+    tokens = sum(row["timings"]["prompt_n"] + row["timings"]["cache_n"] for row in sized)
+    chars = sum(row["prompt_chars"] for row in sized)
+    caps: dict[str, int] = {}
+    for row in rows:
+        if row["cap"] is not None:
+            key = str(row["cap"]) if str(row["cap"]) in caps or len(caps) < MAX_CAPS else "other"
+            caps[key] = caps.get(key, 0) + 1
+    return {
+        "length_rate": _ratio(sum(row["finish"] == "length" for row in rows), len(rows)),
+        "length_share_of_finished": _ratio(sum(row["finish"] == "length" for row in finished),
+                                           len(finished)),
+        "cap_hit_rate": _ratio(sum(row["timings"]["predicted_n"] >= row["cap"] for row in capped),
+                               len(capped)),
+        "cap_hit_calls": len(capped),
+        "predicted_n": _quantiles([row["timings"]["predicted_n"] for row in rows
+                                   if "predicted_n" in row["timings"]]),
+        "chars_per_token": round(chars / tokens, 3) if tokens and math.isfinite(chars / tokens) else None,
+        "chars_per_token_calls": len(sized),
+        "formats": {code: sum(row["fmt"] == code for row in rows) for code in (*FORMATS, "none")},
+        "caps": caps,
+        "repeat_ratio": _quantiles([row["repeat"] for row in rows if row["repeat"] is not None]),
+    }
+
+
 def _call_report(rows) -> dict:
     """One route's numbers from its allowlisted call rows."""
     metas = [{"calls": 1, "timings": row["timings"]} for row in rows]
@@ -125,6 +188,7 @@ def _call_report(rows) -> dict:
         "prompt_n": sums.get("prompt_n"),
         "cache_n": sums.get("cache_n"),
         "cache_hit_ratio": sums.get("cache_hit_ratio"),
+        **_shape_report(rows),
     }
 
 
@@ -144,11 +208,18 @@ def _pass_report(blocks) -> dict:
                               if isinstance(issues, dict) else None)}
 
 
+def _count_value(value, low=0):
+    """An int count of at least *low* (never bool), else None."""
+    return value if type(value) is int and low <= value <= sys.maxsize else None
+
+
 def summarize(lines, *, since=None, until=None) -> dict:
     """Aggregate an iterable of raw log lines (bytes or str) into a content-free report."""
     records, stats = _records(lines)
     calls: dict[str, list] = {}
     passes: dict[str, list] = {}
+    slot_ctx: dict[int, int] = {}
+    slot_ctx_last = None
     for record in records:
         if not _in_window(record, since, until):
             continue
@@ -160,12 +231,24 @@ def summarize(lines, *, since=None, until=None) -> dict:
             status = record.get("status")
             error = record.get("error")
             finish = record.get("finish_reason")
+            fmt = record.get("fmt")
+            repeat = _number(record.get("repeat_ratio"))
             calls.setdefault(route, []).append({
                 "timings": timings,
                 "seconds": _number(record.get("seconds")),
                 "status": status if type(status) is int and 0 <= status < 1000 else None,
                 "error": None if error is None else error if error in ERRORS else "other",
-                "finish": finish if isinstance(finish, str) and finish in FINISH else "none"})
+                "finish": finish if isinstance(finish, str) and finish in FINISH else "none",
+                "cap": _count_value(record.get("cap"), 1),
+                "fmt": fmt if isinstance(fmt, str) and fmt in FORMATS else "none",
+                "prompt_chars": _count_value(record.get("prompt_chars")),
+                "repeat": repeat if repeat is not None and repeat <= 1 else None})
+            ctx = _count_value(record.get("slot_ctx"), 1)
+            if ctx is not None and (ctx in slot_ctx or len(slot_ctx) < MAX_CAPS):
+                slot_ctx[ctx] = slot_ctx.get(ctx, 0) + 1
+                ts = _number(record.get("ts"))
+                if ts is not None and (slot_ctx_last is None or ts >= slot_ctx_last[0]):
+                    slot_ctx_last = (ts, ctx)
         elif "event" not in record and isinstance(record.get("llm_calls"), dict):
             lane = record.get("lane")
             name = f"lane{lane}" if type(lane) is int and lane in LANES else "other"
@@ -174,7 +257,9 @@ def summarize(lines, *, since=None, until=None) -> dict:
                 {key: block[key] for key in (*PASS_COUNTS, "repair_issues") if key in block})
     return {"input": dict(stats),
             "local_llm_call": {route: _call_report(rows) for route, rows in sorted(calls.items())},
-            "extract_passes": {lane: _pass_report(blocks) for lane, blocks in sorted(passes.items())}}
+            "extract_passes": {lane: _pass_report(blocks) for lane, blocks in sorted(passes.items())},
+            "slot_ctx": {"last": slot_ctx_last[1] if slot_ctx_last else None,
+                         "values": {str(k): v for k, v in sorted(slot_ctx.items())}}}
 
 
 def _bounded_lines(handle):
@@ -194,18 +279,123 @@ def _iter_files(paths):
             yield from _bounded_lines(handle)
 
 
+def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MAX_BYTES,
+                      deadline: float | None = None):
+    """Call-record lines of ``mcs.log`` and its rotated copies changed since *since*.
+
+    Newest first: the live log, then copies by modification time, each read
+    from its tail so the byte bound keeps the newest records. Lines that are
+    not call records are skipped unparsed. A file is read once by its identity
+    (rotation renames the live log into the copies, so a rotation between the
+    listing and the read cannot count one file twice); two records with the
+    same bytes are both kept. Returns ``(lines, info)``; ``info["complete"]``
+    is False when the bound or the deadline left older in-window bytes unread,
+    and ``info["log"]`` is ``"missing"`` without a live log."""
+    info = {"bytes_read": 0, "files": 0, "complete": True, "log": "present"}
+    live = os.path.join(data_dir, LOG_NAME)
+    paths = [live]
+    backups = os.path.join(data_dir, LOG_BACKUPS)
+    try:
+        with os.scandir(backups) as scan:
+            entries = list(scan)
+    except (FileNotFoundError, NotADirectoryError):
+        entries = []
+    copies = []
+    for entry in entries:
+        try:
+            if entry.name.endswith(".bin") and entry.is_file(follow_symlinks=False):
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+                if mtime >= since:
+                    copies.append((mtime, entry.path))
+        except OSError:
+            continue
+    paths += [path for _mtime, path in sorted(copies, reverse=True)]
+    seen = set()   # (st_dev, st_ino) of the files already read
+    lines = []
+    for path in paths:
+        if deadline is not None and time.monotonic() >= deadline:
+            info["complete"] = False
+            break
+        left = max_bytes - info["bytes_read"]
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if path == live:
+                info["log"] = "missing"
+            continue
+        with os.fdopen(fd, "rb") as handle:
+            st = os.fstat(handle.fileno())
+            if (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            size = st.st_size
+            if size > left:
+                info["complete"] = False
+                handle.seek(size - left)
+                handle.readline(MAX_LINE_BYTES + 1)   # a cut first line is not a record
+            info["files"] += 1
+            lines.extend(line.rstrip(b"\r\n") for line in _bounded_lines(handle)
+                         if CALL_MARK in line)
+            info["bytes_read"] += min(size, left)
+        if info["bytes_read"] >= max_bytes:
+            if path != paths[-1]:
+                info["complete"] = False
+            break
+    return lines, info
+
+
+def health_block(data_dir: str, now: float, *, deadline: float | None = None) -> dict:
+    """The health report's ``llm_calls_24h`` block: per-route call and
+    length-stop counts of the last day, the routes whose length-stop share is
+    high against LENGTH_BASELINE, and whether the slot length the server
+    reported differs from local_llm.SLOT_CTX_TOKENS. Numbers and fixed route
+    names only; a warning here never changes the health verdict."""
+    since = now - HEALTH_WINDOW_S
+    block = {"window_s": HEALTH_WINDOW_S, "counted_at": now, "status": "unknown",
+             "bytes_read": 0, "routes": {}, "length_rate_high": [],
+             "slot_ctx": None, "slot_ctx_expected": SLOT_CTX_TOKENS, "slot_ctx_mismatch": None}
+    try:
+        lines, info = recent_call_lines(data_dir, since, deadline=deadline)
+    except OSError:
+        block["reason"] = "log_unreadable"
+        return block
+    block["bytes_read"] = info["bytes_read"]
+    if info["log"] == "missing":
+        block["reason"] = "log_missing"
+        return block
+    report = summarize(lines, since=since, until=now + 1)
+    for route, numbers in report["local_llm_call"].items():
+        calls = numbers["calls"]
+        length = numbers["finish_reason"]["length"]
+        base = LENGTH_BASELINE.get(route)
+        entry = {"calls": calls, "length": length, "length_rate": numbers["length_rate"]}
+        if base is not None:
+            entry["threshold"] = round(max(2 * base, base + 0.02), 4)
+            if calls >= LENGTH_MIN_CALLS and length / calls > entry["threshold"]:
+                block["length_rate_high"].append(route)
+        block["routes"][route] = entry
+    ctx = report["slot_ctx"]["last"]
+    block["slot_ctx"] = ctx
+    block["slot_ctx_mismatch"] = None if ctx is None else ctx != SLOT_CTX_TOKENS
+    block["status"] = "recorded" if info["complete"] else "partial"
+    return block
+
+
 def _table(report) -> str:
     def fmt(value):
         return "-" if value is None else f"{value:.3f}" if isinstance(value, float) else str(value)
     out = [f"lines={report['input']['lines']} unreadable={report['input']['unreadable']} "
            f"oversized={report['input']['oversized']}",
-           "route calls err length prompt_ms.p50 prompt_ms.p90 predicted_ms.p50 "
-           "predicted_ms.p90 prompt_share cache_hit_ratio"]
+           "route calls err length length_rate cap_hit_rate predicted_n.p90 prompt_ms.p50 "
+           "prompt_ms.p90 predicted_ms.p50 predicted_ms.p90 prompt_share cache_hit_ratio "
+           "chars_per_token"]
     for route, r in report["local_llm_call"].items():
         out.append(" ".join(fmt(v) for v in (
             route, r["calls"], sum(r["errors"].values()), r["finish_reason"]["length"],
+            r["length_rate"], r["cap_hit_rate"], r["predicted_n"]["p90"],
             r["prompt_ms"]["p50"], r["prompt_ms"]["p90"], r["predicted_ms"]["p50"],
-            r["predicted_ms"]["p90"], r["prompt_share"], r["cache_hit_ratio"])))
+            r["predicted_ms"]["p90"], r["prompt_share"], r["cache_hit_ratio"],
+            r["chars_per_token"])))
     out.append("lane passes calls first_calls repair_calls repair_rate repair_win_rate")
     for lane, r in report["extract_passes"].items():
         out.append(" ".join(fmt(v) for v in (

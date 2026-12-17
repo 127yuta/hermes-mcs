@@ -121,6 +121,11 @@ WIRE_GEN_TOK_S = 7.0
 WIRE_PROMPT_TOK_S = 50.0
 WIRE_CHARS_PER_TOKEN = 2.0
 WIRE_TIMEOUT_CAP = 900.0
+# One deployed llama-server slot (-c 49152 -np 3) holds this many tokens of
+# prompt plus output. It is the one shared copy of the slot length; the
+# reserve keeps the chat template's own tokens out of the output room.
+SLOT_CTX_TOKENS = 16384
+SLOT_TOKEN_RESERVE = 256
 
 
 def wire_floor(prompt: str, max_tokens) -> float:
@@ -133,6 +138,55 @@ def wire_floor(prompt: str, max_tokens) -> float:
     gen_tokens = max_tokens if type(max_tokens) is int else MAX_TOKENS
     return min(est_prompt_tokens / WIRE_PROMPT_TOK_S
                + gen_tokens / WIRE_GEN_TOK_S, WIRE_TIMEOUT_CAP)
+
+
+# The smallest n_ctx this process saw in a /slots answer (None until one is
+# read). It only ever lowers the output room and feeds the health mismatch
+# check; it never sizes prompts or chunks, so no stored result depends on it.
+_SLOT_CTX_SEEN: int | None = None
+
+
+def observed_slot_ctx() -> int | None:
+    """Per-slot n_ctx the live server last reported to this process, or None."""
+    return _SLOT_CTX_SEEN
+
+
+def _note_slot_ctx(answer) -> None:
+    """Remember the slot length of one /slots answer, raw bytes or parsed
+    (all slots must report a positive int n_ctx; anything else leaves the
+    last value in place)."""
+    global _SLOT_CTX_SEEN
+    slots = answer
+    if isinstance(answer, bytes | bytearray):
+        try:
+            slots = json.loads(answer.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return
+    if not isinstance(slots, list) or not slots:
+        return
+    sizes = [s.get("n_ctx") if isinstance(s, dict) else None for s in slots]
+    if all(type(n) is int and 0 < n <= 1 << 24 for n in sizes):
+        _SLOT_CTX_SEEN = min(sizes)
+
+
+def output_room(prompt_tokens, prompt_chars: int, cap: int) -> int:
+    """Output tokens one request may ask for inside one slot, at most *cap*.
+
+    ``prompt_tokens`` is the server-reported prompt size when known; otherwise
+    ``prompt_chars`` (:func:`message_chars`: system, history and prompt) stands in (one token per character, the CJK worst case,
+    not a tokenizer measurement). A smaller slot the live server reported
+    lowers the room; a larger one never raises it above SLOT_CTX_TOKENS."""
+    if type(cap) is not int or cap < 0:
+        raise ValueError("output_cap_invalid")
+    if type(prompt_tokens) is not int or prompt_tokens < 0:
+        if type(prompt_chars) is not int or prompt_chars < 0:
+            raise ValueError("prompt_chars_invalid")
+        prompt_tokens = prompt_chars
+    ctx = SLOT_CTX_TOKENS
+    seen = _SLOT_CTX_SEEN
+    if seen is not None and seen < ctx:
+        ctx = seen
+    return max(0, min(cap, ctx - prompt_tokens - SLOT_TOKEN_RESERVE))
 
 
 @contextmanager
@@ -376,6 +430,7 @@ def _slots_snapshot(endpoint: str, deadline: float | None, request=None):
         return None
     if not isinstance(slots, list) or not slots:
         return None
+    _note_slot_ctx(slots)
     return slots
 
 
@@ -479,7 +534,8 @@ def admitted_chat(client_route: str, prompt: str, *,
             and client_route in ("mcs.extract", "mcs.semantic", "mcs.patient_context", "mcs.qc", "mcs.bench", "mcs.realtime")
             and broker.is_open()):
         _validate_chat_args(prompt, kw.get("endpoint", ENDPOINT), kw.get("timeout", TIMEOUT),
-                            kw.get("max_tokens", MAX_TOKENS), deadline)
+                            kw.get("max_tokens", MAX_TOKENS), deadline, kw.get("history"),
+                            kw.get("system"))
         _validate_wait(wait_s)
         if "extra_payload" in kw:
             kw["extra_payload"] = dict(kw["extra_payload"] or {})
@@ -527,7 +583,8 @@ def _admitted_chat(client_route: str, prompt: str, *,
     # as a backend-uncertain ``unknown`` permit that holds a slot
     _validate_chat_args(prompt, kw.get("endpoint", ENDPOINT),
                         kw.get("timeout", TIMEOUT),
-                        kw.get("max_tokens", MAX_TOKENS), deadline)
+                        kw.get("max_tokens", MAX_TOKENS), deadline, kw.get("history"),
+                        kw.get("system"))
     _validate_wait(wait_s)
     # Building caller input can fail before transport. Do it before a
     # permit exists so a malformed mapping cannot strand a sent slot.
@@ -779,6 +836,55 @@ def _emit_call_record(record: dict) -> None:
 
 
 _METRIC_TIMINGS = ("prompt_n", "cache_n", "predicted_n", "prompt_ms", "predicted_ms")
+# Request-shape fields of a call record: numbers and fixed codes taken from
+# the sent body, never its text. A schema name is kept only when it has the
+# shape of the code constants that name schemas; any other name is "other".
+_METRIC_SHAPE = ("cap", "fmt", "schema", "prompt_chars", "slot", "slot_ctx")
+_SCHEMA_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+_FORMAT_CODES = {"json_schema": "schema", "json_object": "object"}
+# repeat_ratio: the share of aligned REPEAT_CHUNK-character pieces of a
+# length-stopped answer that already occur earlier in it. A runaway loop of
+# any period scores near 1, a long but varied answer near 0.
+REPEAT_CHUNK = 64
+REPEAT_TEXT_MAX = 65536
+
+
+def _request_shape(body: dict) -> dict:
+    """Allowlisted numbers and codes describing one sent chat body."""
+    cap = body.get("max_tokens")
+    response_format = body.get("response_format")
+    if response_format is None:
+        fmt, schema = "plain", None
+    elif isinstance(response_format, dict):
+        kind = response_format.get("type")
+        fmt = _FORMAT_CODES.get(kind, "other") if isinstance(kind, str) else "other"
+        schema = None
+        if fmt == "schema":
+            spec = response_format.get("json_schema")
+            name = spec.get("name") if isinstance(spec, dict) else None
+            schema = name if isinstance(name, str) and _SCHEMA_NAME.match(name) else "other"
+    else:
+        fmt, schema = "other", None
+    slot = body.get("id_slot")
+    texts = [m.get("content") if isinstance(m, dict) else None for m in body["messages"]]
+    return {"cap": cap if type(cap) is int and cap > 0 else None,
+            "fmt": fmt, "schema": schema,
+            # a non-text part (an image) has no character length: unobserved, not short
+            "prompt_chars": (sum(len(t) for t in texts)
+                             if texts and all(isinstance(t, str) for t in texts) else None),
+            "slot": slot if type(slot) is int and 0 <= slot < SLOT_COUNT else None,
+            "slot_ctx": _SLOT_CTX_SEEN}
+
+
+def repeat_ratio(text: str) -> float:
+    """Share of aligned REPEAT_CHUNK pieces that occur earlier in *text* (0..1)."""
+    text = text[:REPEAT_TEXT_MAX]
+    starts = range(0, len(text) - REPEAT_CHUNK + 1, REPEAT_CHUNK)
+    if not starts:
+        return 0.0
+    repeated = sum(1 for start in starts
+                   if text.find(text[start:start + REPEAT_CHUNK], 0, start + REPEAT_CHUNK - 1) != -1)
+    return round(repeated / len(starts), 3)
 
 
 def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
@@ -788,7 +894,8 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
     record = {"event": "local_llm_call", "ts": round(time.time(), 3),
               "route": _metric_route(), "seconds": round(time.monotonic() - start, 3),
               "status": status if type(status) is int else None,
-              **dict.fromkeys(_METRIC_TIMINGS), "finish_reason": None}
+              **dict.fromkeys(_METRIC_TIMINGS), "finish_reason": None,
+              **_request_shape(body)}
     if error is not None:
         record["error"] = error
     if raw is not None:
@@ -805,6 +912,11 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
                 finish = choices[0].get("finish_reason")
                 record["finish_reason"] = (finish if isinstance(finish, str)
                                           and finish in _FINISH_REASONS else None)
+                message = choices[0].get("message")
+                text = message.get("content") if isinstance(message, dict) else None
+                if record["finish_reason"] == "length" and isinstance(text, str):
+                    # a number only: no piece of the answer leaves this function
+                    record["repeat_ratio"] = repeat_ratio(text)
     try:
         _emit_call_record(record)
     except Exception:
@@ -844,6 +956,9 @@ def bounded_request(endpoint: str, method: str, body, timeout: float,
     if method == "POST":
         with suppress(Exception):
             _record_wire_call(start, body, status=status, raw=raw)
+    elif status == 200 and endpoint.endswith("/slots"):
+        with suppress(Exception):
+            _note_slot_ctx(raw)
     return status, headers, raw
 
 
@@ -876,12 +991,55 @@ def _timings_dict(timings) -> dict | None:
     return out or None
 
 
+# Earlier turns one request may carry before its prompt (a conversation
+# continued, e.g. a repair that reuses the first prompt as a cached prefix).
+HISTORY_MAX_TURNS = 16
+
+
+def _history_messages(history) -> list:
+    """The chat messages of *history*: alternating user/assistant turns that
+    start with the user and end with the assistant, each non-empty text.
+    ``None`` is no history; anything else raises before a request exists."""
+    if history is None:
+        return []
+    if not isinstance(history, list | tuple) or not history \
+            or len(history) > HISTORY_MAX_TURNS or len(history) % 2:
+        raise ValueError("history_invalid")
+    out = []
+    for index, turn in enumerate(history):
+        role = "user" if index % 2 == 0 else "assistant"
+        if not isinstance(turn, dict) or set(turn) != {"role", "content"} \
+                or turn["role"] != role or not isinstance(turn["content"], str) \
+                or not turn["content"]:
+            raise ValueError("history_invalid")
+        out.append({"role": role, "content": turn["content"]})
+    return out
+
+
+def _system_messages(system) -> list:
+    """The leading system message of a fixed instruction part, or none."""
+    if system is None:
+        return []
+    if not isinstance(system, str) or not system:
+        raise ValueError("system_invalid")
+    return [{"role": "system", "content": system}]
+
+
+def message_chars(prompt: str, *, system: str | None = None, history=None) -> int:
+    """Characters of every message one ``chat`` call sends (system, history
+    and prompt): the prompt length its wire floor and output room count."""
+    return sum(len(m["content"]) for m in (*_system_messages(system),
+                                           *_history_messages(history))) + len(prompt)
+
+
 def _validate_chat_args(prompt, endpoint, timeout, max_tokens,
-                        deadline=None) -> None:
+                        deadline=None, history=None, system=None) -> None:
     """Pre-send argument checks shared by ``chat`` and ``admitted_chat``
     — a request rejected here provably never reached the backend."""
     if not isinstance(prompt, str) or not prompt:
         raise ValueError("prompt_invalid")
+    _system_messages(system)
+    _history_messages(history)
     if not bounded_http.loopback_endpoint_allowed(endpoint):
         raise ValueError("local_endpoint_not_allowed")
     if isinstance(timeout, bool) or not isinstance(timeout, int | float) \
@@ -903,7 +1061,8 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
          deadline: float | None = None, response_format=None,
          extra_payload: dict | None = None,
          request_fn=None, error_out: dict | None = None,
-         turn_min_s: float = 0.0) -> dict | None:
+         turn_min_s: float = 0.0, history: list | None = None,
+         system: str | None = None) -> dict | None:
     """One chat-completions round trip.
 
     Returns ``{"text", "finish_reason", "usage", "status"}`` on a parsed
@@ -918,12 +1077,25 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
     "unreachable" means the server refused the connection outright
     (never started / down), which callers may treat as free-of-cost
     unlike a timeout that consumed real server work.
+    ``system`` sends a fixed instruction part as a leading system message
+    (the server can checkpoint and reuse it across calls); ``history`` (see
+    :func:`_history_messages`) puts earlier turns before the prompt. Without
+    both the body is the single user message.
     """
-    _validate_chat_args(prompt, endpoint, timeout, max_tokens, deadline)
+    _validate_chat_args(prompt, endpoint, timeout, max_tokens, deadline, history, system)
+    messages = [*_system_messages(system), *_history_messages(history),
+                {"role": "user", "content": prompt}]
     body = {
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": messages,
         "temperature": 0,
+        # Penalties pinned at llama.cpp's own defaults: a server started with
+        # other sampling defaults must not penalize the verbatim source quotes
+        # every stage requires.
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "repeat_penalty": 1.0,
+        "dry_multiplier": 0,
         "chat_template_kwargs": {"enable_thinking": False},
         # No tools: the model cannot act, only answer.
     }
@@ -961,7 +1133,8 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
         body["id_slot"] = turn
         try:
             status, _headers, raw = send(endpoint, "POST", body,
-                                         max(timeout, wire_floor(prompt, max_tokens)),
+                                         max(timeout, wire_floor(
+                                             "".join(m["content"] for m in messages), max_tokens)),
                                          deadline)
         except urllib.error.HTTPError as error:
             status = error.code
@@ -1384,7 +1557,9 @@ def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = 
                    sender=None, prepare_send=None, before_send=None,
                    interrupt_response=None,
                    on_downgrade=None, before_retry=None,
-                   reset_error_each_send: bool = False) -> FormattedResult:
+                   reset_error_each_send: bool = False,
+                   history: list | None = None,
+                   system: str | None = None) -> FormattedResult:
     """Run one structured local-LLM invocation through the shared state machine.
 
     This is the single local invocation: optional probe and probe+first-body
@@ -1395,7 +1570,8 @@ def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = 
     adjusts one send, ``before_send``/``before_retry`` stop work with a
     caller-owned detail, ``on_downgrade`` records format memory, and
     ``reset_error_each_send`` reproduces callers whose retry loop used a
-    fresh transport-error mapping for every send."""
+    fresh transport-error mapping for every send. ``system`` and ``history``
+    (see :func:`chat`) reach the sender only when given."""
     if fmt is None and not probe_due:
         raise ValueError("local_llm_format_unprobed")
     err = error_out if error_out is not None else {}
@@ -1435,6 +1611,10 @@ def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = 
                       response_format=response_format,
                       extra_payload=extra_payload, request_fn=request_fn,
                       error_out=err, turn_min_s=turn_min_s)
+            if history is not None:
+                kw["history"] = history
+            if system is not None:
+                kw["system"] = system
             if prepare_send is not None:
                 override = prepare_send(fmt, response_format, sends, downgrades)
                 if override:
