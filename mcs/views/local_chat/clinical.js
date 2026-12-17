@@ -179,6 +179,11 @@ function patientConditionsEditor(patient = null) {
       addRow(null);
       fill(rows.lastElementChild, entry);
     }
+    // Restoring a conflict choice sets checked without firing change. Discarding
+    // the next temporary row must restore this choice, including an explicit clear.
+    const chosen = [...rows.children].filter(line => input(line, "primary").checked);
+    if (!chosen.length || chosen.some(line => saved.has(line))) primaryOrder.clear();
+    for (const line of chosen) primaryOrder.add(line);
     renumber();
   }
   return {node, collect, problems, review, differences, restore};

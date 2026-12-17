@@ -4429,6 +4429,22 @@ async function checkPatientProfile() {
     conditions.node.querySelector('[name="condition-ended_on"]').value = "2026-12-01";
     last.remove();
     assert.equal(original.checked, false, "a past condition cannot become primary");
+    const restored = run("patientConditionsEditor")({...patient, conditions: [
+      patient.conditions[0], {...patient.conditions[0], condition_id: 6, primary_flag: 0, name: "合成別名"},
+    ]});
+    restored.node.dispatchEvent = conditions.node.dispatchEvent;
+    const checked = () => restored.node.querySelectorAll('[name="condition-primary"]').map(control => control.checked);
+    const removeTemporary = () => {
+      restored.node.querySelectorAll("button").find(button => content(button).includes("病名・疾患名を追加")).onclick();
+      const row = restored.node.querySelector(".initial-condition-rows").lastElementChild;
+      const control = row.querySelector('[name="condition-primary"]');
+      control.checked = true; control.onchange(); row.lastElementChild.onclick();
+    };
+    for (const primary of [true, false]) {
+      restored.restore({"condition-5": {primary: false}, "condition-6": {primary}}, []);
+      removeTemporary();
+      assert.deepEqual(checked(), [false, primary], "keep the selection chosen during conflict review");
+    }
   } finally {
     sandbox.Event = previousEvent;
   }
