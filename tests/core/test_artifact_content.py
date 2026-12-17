@@ -203,6 +203,67 @@ def test_migration_skips_a_row_rewritten_concurrently_and_leaves_unreadable_rows
         led.close()
 
 
+class _CountingDb:
+    """The ledger connection, counting the artifact rows a migration batch fetches."""
+
+    def __init__(self, db):
+        self.db, self.fetched = db, 0
+
+    def __enter__(self):
+        return self.db.__enter__()
+
+    def __exit__(self, *exc):
+        return self.db.__exit__(*exc)
+
+    @property
+    def in_transaction(self):
+        return self.db.in_transaction
+
+    def execute(self, sql, params=()):
+        cursor = self.db.execute(sql, params)
+        return _CountingCursor(cursor, self) if sql.lstrip().startswith("SELECT") else cursor
+
+
+class _CountingCursor:
+    def __init__(self, cursor, owner):
+        self.cursor, self.owner = cursor, owner
+
+    def fetchone(self):
+        row = self.cursor.fetchone()
+        self.owner.fetched += row is not None
+        return row
+
+    def fetchall(self):
+        rows = self.cursor.fetchall()
+        self.owner.fetched += len(rows)
+        return rows
+
+    def __iter__(self):
+        for row in self.cursor:
+            self.owner.fetched += 1
+            yield row
+
+    def close(self):
+        self.cursor.close()
+
+
+def test_migration_batch_reads_no_row_past_its_byte_budget(tmp_path, monkeypatch, enabled):
+    led = make_ledger(tmp_path)
+    try:
+        monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset())
+        ids = [led.artifact_add(KIND, _text(60 + i), project_id=1) for i in range(6)]
+        led.db.commit()
+        monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset({KIND}))
+        counting = _CountingDb(led.db)
+        stats = artifact_content.migrate_batch(counting, [KIND], max_bytes=1)
+        # The first row spends the budget: the other five candidates are never fetched.
+        assert counting.fetched == 1
+        assert stats["rewritten"] == 1 and stats["next_after_id"] == ids[0] and not stats["done"]
+        assert [kind for kind, _ in (_rows(led)[i] for i in ids)] == ["blob"] + ["text"] * 5
+    finally:
+        led.close()
+
+
 def test_migration_refuses_kinds_this_version_does_not_write_compressed(tmp_path, monkeypatch):
     monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset())
     led = make_ledger(tmp_path)

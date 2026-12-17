@@ -183,16 +183,27 @@ def migrate_batch(db, kinds, *, decode_rows=False, after_id=0,
     with db:
         if not db.in_transaction:
             db.execute("BEGIN IMMEDIATE")
-        rows = db.execute(
+        # Rows are fetched one at a time until the byte budget is spent, so one batch never
+        # reads or holds more than about max_bytes (plus one row) under the write lock.
+        cursor = db.execute(
             f"SELECT artifact_id,kind,content FROM artifacts WHERE kind IN ({marks}) "
             f"AND artifact_id>? AND {form} ORDER BY artifact_id LIMIT ?",
-            (*kinds, after_id, max_rows)).fetchall()
-        last_id, read = after_id, 0
+            (*kinds, after_id, max_rows))
+        rows, read, exhausted = [], 0, False
+        try:
+            while read < max_bytes:
+                row = cursor.fetchone()
+                if row is None:
+                    exhausted = True
+                    break
+                rows.append(row)
+                old = row[2]
+                read += len(old) if isinstance(old, bytes) else len(old.encode("utf-8", "surrogatepass"))
+        finally:
+            cursor.close()
+        last_id = after_id
         for artifact_id, kind, old in rows:
-            if read >= max_bytes:
-                break
             last_id = artifact_id
-            read += len(old) if isinstance(old, bytes) else len(old.encode("utf-8", "surrogatepass"))
             if decode_rows:
                 try:
                     new = decode(old)
@@ -218,5 +229,5 @@ def migrate_batch(db, kinds, *, decode_rows=False, after_id=0,
             stats["bytes_before"] += len(old) if isinstance(old, bytes) else len(old.encode("utf-8"))
             stats["bytes_after"] += len(new) if isinstance(new, bytes) else len(new.encode("utf-8"))
     stats["next_after_id"] = last_id
-    stats["done"] = len(rows) < max_rows and last_id == (rows[-1][0] if rows else after_id)
+    stats["done"] = exhausted and len(rows) < max_rows
     return stats
