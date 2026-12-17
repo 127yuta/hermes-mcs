@@ -5673,6 +5673,67 @@ async function checkCollabComposer(run) {
   }
 }
 
+async function checkFeedWriteOrder(run) {
+  const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
+  const state = run("collabState"), previous = {...state};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    sandbox.collabChanged = () => {};
+    for (const [section, reset] of [["tasks", false], ["tasks", true], ["messages", false]]) {
+      const task = section === "tasks";
+      const row = {title: "合成の記録", version: 1, priority: "normal", ...(task
+        ? {task_id: 88, status: "in_progress", assignee_staff_id: 1, checklist: [], comments: []}
+        : {message_id: 77, author_staff_id: 1, channel: "general", body: "合成本文", created_at: 1793491200})};
+      Object.assign(state, {tab: section, focusId: null, msgChannel: "", msgQuery: ""});
+      run("resetTaskFilters()");
+      const views = [];
+      let saved = false, releaseWrite, releaseRead;
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, task ? "task.update" : "message.archive");
+        await new Promise(resolve => {releaseWrite = resolve;});
+        saved = true;
+        const result = {record: {...row, version: 2, status: "done"}};
+        if (task) assert.ok(options.verify(result));
+        return result;
+      };
+      sandbox.api = async (path, params) => {
+        if (path !== "hc/" + section || params.overview) return {items: [], counts: {}};
+        views.push(params.view);
+        const items = saved ? [{...row, task_id: 89, title: "切り替え後の合成タスク"}] : [row];
+        // Resolve the pre-write snapshot last even if its signal has been aborted.
+        if (views.length === 2) await new Promise(resolve => {releaseRead = resolve;});
+        return {items, counts: {total_open: items.length}};
+      };
+      await run("mountCollabFeed")(host, section);
+      const label = task ? "完了にする" : "アーカイブ";
+      const write = host.querySelectorAll("button").find(b => content(b).trim() === label).onclick();
+      if (reset) {
+        const filters = host.querySelector(".feed-filters").querySelectorAll("button");
+        filters.find(b => content(b).trim().startsWith("すべて")).onclick();
+      } else state.reloadList({background: true});
+      assert.equal(typeof releaseRead, "function");
+      releaseWrite();
+      await write;
+      if (!task) timers.pop()(); // archive exit animation
+      releaseRead();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.doesNotMatch(content(host), /合成の記録/, "a delayed read must not restore a completed or archived row");
+      if (reset) {
+        assert.deepEqual(views, ["mine", "all", "all"]);
+        assert.match(content(host), /切り替え後の合成タスク/);
+      } else {
+        assert.equal(views.length, 2, "an in-place update needs no extra list read");
+        assert.match(content(host), /該当する.+はありません/);
+      }
+    }
+  } finally {
+    host.remove();
+    sandbox.api = api; sandbox.hcPost = post; sandbox.collabChanged = changed;
+    Object.assign(state, previous);
+  }
+}
+
 async function checkTenantCollabAndNotifications() {
   const run = code => vm.runInContext(code, sandbox);
   const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
@@ -5685,6 +5746,7 @@ async function checkTenantCollabAndNotifications() {
       collabState.taskDraftsByActor = new Map();`);
 
     await checkCollabComposer(run);
+    await checkFeedWriteOrder(run);
 
     // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
     const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");

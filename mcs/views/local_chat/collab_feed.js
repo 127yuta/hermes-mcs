@@ -196,7 +196,8 @@ function mountCollabFeed(container, section, patient = null) {
   let selection = null, before = null, nextButton = null, returnTop = 0;
   const staffName = collabStaffNames();
   let countRequest = 0;
-  const active = () => list.isConnected && hc.actor === actor && collabState.tab === section;
+  const sameTab = () => hc.actor === actor && collabState.tab === section;
+  const active = () => list.isConnected && sameTab();
   function setTarget(id) {
     if (id === collabState.focusId) return;
     collabState.focusId = id;
@@ -273,7 +274,7 @@ function mountCollabFeed(container, section, patient = null) {
     const handlers = {
       staffName,
       onReloadAll: load,
-      onArchived: remove,
+      onArchived: id => patch(id, null, {archived: true}),
       onRecordPatched: patch,
       onRefreshSingle: (messageId, options) => patch(messageId, null, options),
       preserveThreadOpen: open, preserveCommentsOpen: open,
@@ -384,10 +385,13 @@ function mountCollabFeed(container, section, patient = null) {
     const key = draftKey(id);
     if (sent && drafts.get(key)?.trim() === sent) drafts.delete(key);
     if (opts.sentStepText && stepDrafts.get(id)?.trim() === opts.sentStepText) stepDrafts.delete(id);
+    if (!sameTab()) return;
     const row = rows.get(id);
-    if (!active() || !row) return;
-    // A list read started before this write can reinsert a completed task.
+    // A filter reset can clear the rows before a write returns. Re-read the
+    // current feed in its own scope rather than inserting the old card.
+    if (!row || !list.isConnected) return collabState.reloadList?.({background: true});
     invalidateCollabList();
+    if (opts.archived) return remove(id);
     const rev = ++row.revision;
     if (opts.refreshCounts) refreshCounts();
     const current = () => active() && rows.get(id) === row && rev === row.revision;
