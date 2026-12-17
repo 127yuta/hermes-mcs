@@ -16,12 +16,12 @@ const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], 
 const PATIENT_STATUS = {active: "利用中", suspended: "休止", ended: "終了"};
 // The patient form is grouped by meaning; the flat spec is what is read back and sent.
 const PATIENT_GROUPS = [
-  ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"]]],
+  ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"],
+    ["status", "利用状態", "select", PATIENT_STATUS]]],
   ["連絡先", [["phone", "本人電話", "tel"], ["preferred_contact", "優先連絡先", "select", CONTACTS],
     ["contact_phone", "優先連絡先の電話（施設・その他）", "tel"], ["contact_note", "連絡しやすい時間など"]]],
   ["訪問先", [["postal_code", "郵便番号"], ["address", "住所"], ["residence", "施設・部屋"],
-    ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]],
-  ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
+    ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]]];
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
 const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
@@ -29,6 +29,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
+  mention_target: "メンション先を特定できません。@ に続けて氏名を入力し、職員IDを確認して候補を選び直してください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
   bad_format: "このファイルは JPEG・PNG・PDF として読めません。形式を確かめてください。",
   file_too_large: "ファイルが大きすぎます。10MBまでにしてください。",
@@ -72,7 +73,10 @@ async function hcPost(op, body, {quiet = false, verify = null} = {}) {
   }
   if (!ok) {
     if (upload && status === 413) data.error = "file_too_large";
-    const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。");
+    if (!upload && status === 413) throw Object.assign(new Error("入力の合計が上限を超えています。長いメモを短くして、もう一度保存してください。"),
+      {code: "payload_too_large", fields: []});
+    const code = data.error === "invalid_fields" && data.fields?.includes?.("mention_target") ? "mention_target" : data.error;
+    const error = new Error(HC_ERRORS[code] || "保存できませんでした。");
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.batchIndex = data.batch_index; error.code = data.error;
     throw error;
@@ -341,6 +345,15 @@ function hcScreen() {
   return () => turn === hc.view;
 }
 function hcMain(...nodes) {const page = el("div", null, "hc-page"); hc.page = page; page.append(...(hc.notice ? [noticeBar()] : []), ...nodes); shell.main(page);}
+function chooseOperator() {
+  const actor = $("hc-actor");
+  actor.focus();
+  try {actor.showPicker?.();} catch {} // Some browsers only allow opening the focused select directly.
+}
+function operatorPrompt() {
+  return restrictToActor(el("button", null, "button choose-operator", {type: "button", onclick: chooseOperator},
+    icon("user"), el("span", "操作者を選ぶ")), () => !hc.resident && !hc.actor);
+}
 function markPatient(patientId) {
   for (const button of $("patients").querySelectorAll(".patient")) {
     const picked = button.dataset.patient === String(patientId);
@@ -442,10 +455,10 @@ function patientChoice(person, unified) {
 function directoryActions(compact = false) {
   const add = el("button", "＋ 患者を登録", compact ? "sidebar-more" : "button button-primary");
   const bulk = el("button", compact ? "MCS との対応付けをまとめて確認" : "MCSの対応付け", compact ? "sidebar-more" : "button");
-  if (!compact) for (const [button, short] of [[add, "登録"], [bulk, "対応付け"]]) {
-    const label = button.textContent;
+  if (!compact) for (const [button, symbol, short] of [[add, "plus", "登録"], [bulk, "link", "対応付け"]]) {
+    const label = button === add ? "患者を登録" : button.textContent;
     button.setAttribute("aria-label", label);
-    button.replaceChildren(el("span", label), el("span", short, "short-action"));
+    button.replaceChildren(icon(symbol), el("span", label, "long-action"), el("span", short, "short-action"));
   }
   add.type = bulk.type = "button";
   add.onclick = () => openNewHcPatient();
@@ -457,6 +470,21 @@ function renderHcPatients(rows, unified, query) {
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const buttons = rows.map(row => patientChoice(row, unified));
+  // Only the combined directory supplies an in-scope room. Keep the shortcut separate from the sheet button.
+  const entries = buttons.map((button, i) => {
+    const person = rows[i];
+    if (!unified || button.dataset.link !== "both" || !scopeAllowsProject(person.project_id)) return button;
+    const room = person.link_kind === "facility_group" ? "MCS施設グループ" : "MCS";
+    const open = el("button", null, "patient-room text-button", {
+      type: "button", "aria-label": `${person.name}（台帳ID ${person.patient_id}）の${room}を開く　MCS ID ${person.project_id}`,
+      onclick: () => {
+        const opening = openLinkedPatient(person.project_id);
+        $("patient-name").focus({preventScroll: true});
+        return opening;
+      },
+    }, icon("chat"), el("span", "MCS"));
+    return el("div", null, "linked-patient", button, open);
+  });
   const empty = el("div", null, "empty");
   const reset = clearPatientSearch(loadHcPatients);
   const show = which => {
@@ -488,7 +516,7 @@ function renderHcPatients(rows, unified, query) {
   }
   if (filters.children.length < 2) filters.replaceChildren();
   else {pick.onchange = () => show(pick.value); filters.append(pick);}
-  $("patients").replaceChildren(...buttons, empty, ...directoryActions(true));
+  $("patients").replaceChildren(...entries, empty, ...directoryActions(true));
   show("all");
   $("patients").scrollTop = 0;
 }
@@ -563,7 +591,7 @@ function defaultPatientTab() {
 function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section));
   const current = hcScreen();
-  if (patientId == null || patientId !== hc.patient) hc.notice = null;
+  if (patientId == null || patientId !== hc.patient || tab === "profile" && hc.notice?.tone === "done") hc.notice = null;
   if (patientId != null && (!Number.isSafeInteger(patientId) || patientId <= 0 || !scopeAllowsPatient(patientId))) {
     hc.patient = null; closeDetail(); markPatient(null);
     shell.heading("患者を確認できません");
@@ -576,6 +604,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
   scroller().scrollTop = 0;
   if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
+  if (tab === "profile" && (hc.readOnly || !hc.enabled)) tab = "sheet";
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
   const name = ledgerPatients().find(row => row.patient_id === patientId)?.name || "患者";
   shell.heading(name, "患者台帳", [], [], `台帳ID ${patientId}`); hcMain(el("p", "読込中…", "empty"));
@@ -590,15 +619,17 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "") {
 function modulePatientTabs() {
   const enabled = name => hc.meta.modules?.some(module => module.name === name);
   return Object.entries(hc.modules)
-    .filter(([name, view]) => enabled(name) && view.patientTab?.key && view.patientTab?.label && view.patientTab?.render)
-    .map(([, view]) => [view.patientTab.key, view.patientTab.label, view.patientTab.render])
+    .filter(([name]) => enabled(name))
+    .map(([, view]) => view.patientTab)
+    .filter(tab => tab?.key && tab?.label && tab?.render)
+    .map(tab => [tab.key, tab.label, tab.render])
     .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
 }
 async function openPatientTab(patientId, tab, section = "") {
   await showHcPatient(patientId, tab, section);
   if (hc.patient !== patientId || document.activeElement !== document.body) return;
   const retry = hc.page?.querySelector(":scope > .read-problem > button");
-  const target = retry || $("heading-actions").querySelector(".tab[aria-selected=true]");
+  const target = retry || (tab === "profile" ? hc.page?.querySelector(".tab[aria-selected=true]") : $("heading-actions").querySelector(".tab[aria-selected=true]"));
   if (!target) return;
   // On a short screen the tabs can scroll away when the latest post opens.
   const last = tab === "timeline" && $("timeline").lastElementChild;
@@ -626,22 +657,24 @@ function patientHeading(patient, tab, projectId = null) {
   hc.patientIdentity = {patient_id: patient.patient_id, name: patient.name};
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
+  if (tab === "profile") {
+    const back = el("button", null, "button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "sheet")},
+      icon("close"), el("span", "シートへ戻る"));
+    shell.heading(patient.name, meta, [], [el("h2", "患者情報を編集", "profile-heading"), back], `台帳ID ${patient.patient_id}`);
+    shell.fitReadingArea?.();
+    return;
+  }
   const chips = patient.status !== "active" && PATIENT_STATUS[patient.status] ? [chip(PATIENT_STATUS[patient.status], "muted")] : [];
-  if (typeof openQuickMessageDialog === "function" && typeof notifEnabled === "function" && notifEnabled()) {
-    chips.push(
-      el("button", "テナント内連絡", "chip chip-info", {
-        type: "button",
-        title: "この患者について事業所内で連絡する",
-        onclick: () => openQuickMessageDialog({channel: "patient", patientId: patient.patient_id, patientName: patient.name, projectId}),
-      }),
-      el("button", "タスク追加", "chip chip-planned", {
-        type: "button",
-        title: "この患者のタスクを割り当てる",
-        onclick: () => openQuickTaskDialog({patientId: patient.patient_id, patientName: patient.name, projectId}),
-      }),
-    );
+  if (tab !== "sheet" && typeof patientComposeAction === "function" && hc.enabled && !hc.readOnly) {
+    for (const task of [false, true]) chips.push(restrictToActor(patientComposeAction(task, patient), notifEnabled));
   }
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `台帳ID ${patient.patient_id}`);
+  if (tab === "sheet" && hc.enabled && !hc.readOnly) {
+    const edit = $("patient-edit");
+    edit.hidden = false;
+    edit.title = "患者情報を編集";
+    edit.onclick = () => openPatientTab(patient.patient_id, "profile");
+  }
   shell.fitReadingArea?.();
 }
 function showPatientTimeline(patientId, room, current) {
@@ -660,38 +693,38 @@ function showPatientTimeline(patientId, room, current) {
 }
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current, section = "") {
-  const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
+  const [data, schema] = await Promise.all([
+    api(tab === "sheet" ? "hc/sheet" : "hc/patient", tab === "profile" ? {patient: patientId, profile: "1"} : {patient: patientId}),
+    tab === "profile" ? loadProfileFields() : null,
+  ]);
   if (!current()) return;
   if (data.patient?.patient_id !== patientId) throw new Error("患者を照合できませんでした。");
   const room = data.mcs?.project_id && scopeAllowsProject(data.mcs.project_id) ? data.mcs : null;
+  if (tab === "profile" && !profileMatches(data.patient, schema)) throw new Error("患者情報を照合できませんでした。");
   if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
   patientHeading(data.patient, tab, room?.project_id);
   if (tab === "timeline") return showPatientTimeline(patientId, room, current);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   const content = tab === "sheet" ? sheetView(data, current)
+       : tab === "profile" ? patientEditor(data.patient, schema, current, section)
        : tab === "visits" ? patientVisitSection(data.patient, current, "訪問・業務").card
        : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current);
   if (!current()) return;
   hcMain(content);
+  hc.page.reloadForActor = () => showHcPatient(patientId, tab, section);
   if (tab === "edit" && section) focusRegisterSection(content.querySelector(`[data-register-section="${section}"]`));
 }
-function newPatient(current) {
+async function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
-  const keypersons = keypersonsEditor();
-  hcMain(card("患者の登録", [recordForm("patient", PATIENT_FORM, null, async saved => {
-    if (!current()) return;
-    hc.patient = scopeAllowsPatient(saved.patient_id) ? saved.patient_id : null;
-    writeScreenHash(); await loadHcPatients();
-    if (!current()) return;
-    if (hc.patient == null) {
-      shell.heading("患者を登録しました", "患者台帳");
-      hcMain(el("p", "登録した患者は現在の範囲に含まれません。患者の範囲を「全体」に切り替えると、一覧から確認できます。", "hc-note"));
-    } else await drawPatient(saved.patient_id, "edit", current);
-    if (current()) {
-      scroller().scrollTop = 0;
-      $("patient-name").focus({preventScroll: true});
-    }
-  }, {groups: PATIENT_GROUPS, keypersons})], {wide: true}));
+  hcMain(el("p", "読込中…", "empty"));
+  const schema = await loadProfileFields().catch(() => null);
+  if (!current()) return;
+  if (!schema) {
+    hcMain(readProblem("登録項目を読み込めませんでした。", null, () => showHcPatient(null)));
+    return;
+  }
+  hcMain(patientEditor(null, schema, current));
+  hc.page.reloadForActor = () => showHcPatient(null);
 }
 
 // ---------- キーパーソン ----------
@@ -723,9 +756,10 @@ function keypersonContact(patient) {
 // Inputs are prefixed so they never collide with the patient's own fields.
 function keypersonsEditor() {
   const box = el("fieldset", null, "hc-group hc-keyperson-editor"), grid = el("div");
-  const add = el("button", "＋ キーパーソンを追加", "button", {type: "button"});
+  const add = el("button", null, "button", {type: "button"}, icon("plus"), el("span", "キーパーソンを追加"));
   const hint = el("p", null, "hc-quiet", {role: "status"});
-  box.append(el("legend", "キーパーソン"), hint, grid, add);
+  box.append(el("legend", "キーパーソン"), hint, grid, add,
+    actionHelp("キーパーソン", "連絡する順に追加します。優先連絡先に選ぶと、1番の人の電話番号を使います。"));
   let preferred = false, submitted = [];
   function renumber() {
     const rows = [...grid.children];
@@ -737,7 +771,7 @@ function keypersonsEditor() {
       requiredField(line.querySelector('[name="kp-phone"]'), first);
     });
     add.disabled = rows.length >= 10;
-    hint.textContent = (preferred ? "1番の人の氏名と電話番号が必要です。" : "必要な場合は連絡する順に追加してください。")
+    hint.textContent = (preferred ? "1番の人の氏名と電話番号が必要です。" : "")
       + (add.disabled ? "登録できるのは10人までです。" : "");
   }
   function addRow(focus) {
@@ -858,13 +892,16 @@ function keypersonSection(patient, current) {
 }
 
 // ---------- 訪問時の情報 ----------
-function contactPairs(patient) {
+function preferredContact(patient, keyperson = keypersonContact(patient)) {
   const preferred = patient.preferred_contact;
-  const keyperson = keypersonContact(patient);
   // The preferred contact is the entry it names, never another entry's number: 施設・その他 alone use contact_phone.
-  const reach = preferred === "patient" ? withPhone("本人", patient.phone)
+  return preferred === "patient" ? withPhone("本人", patient.phone)
     : preferred === "keyperson" ? keyperson || el("span", "キーパーソン 未登録", "hc-quiet")
     : CONTACTS[preferred] ? withPhone(CONTACTS[preferred], patient.contact_phone) : null;
+}
+function contactPairs(patient) {
+  const preferred = patient.preferred_contact, keyperson = keypersonContact(patient);
+  const reach = preferredContact(patient, keyperson);
   const place = [patient.postal_code && `〒${patient.postal_code}`, patient.address].filter(Boolean).join(" ");
   const residency = patient.current_residency;
   const placeRows = residency?.label
@@ -943,52 +980,60 @@ function historyCard(patientId, current) {
       if (current() && box.isConnected) box.replaceChildren(readProblem("訪問予定の変更履歴を読み込めませんでした。", error, show));
     }
   };
-  box.append(el("button", "変更の履歴を読む", "text-button", {type: "button", onclick: show}));
-  return card(title, [box]);
+  const button = el("button", null, "text-button", {type: "button", onclick: () => {
+    button.hidden = true;
+    show();
+  }}, icon("list"), el("span", "履歴を読む"));
+  box.classList.add("sheet-history");
+  return card(title, [box], {actions: [button]});
 }
 
 function sheetView(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
-  if (patient.caution_note) grid.append(card("注意事項", [el("p", patient.caution_note, "hc-caution")], {wide: true, tone: "warn"}));
-  const allergyLines = allergyNotice(patient.allergies);
-  const primary = (patient.conditions || []).find(row => row.primary_flag && !row.ended_on);
-  if (allergyLines || primary) {
-    const lines = [];
-    if (primary) lines.push(el("p", `主な病名 ${primary.name}`, "hc-caution"));
-    if (allergyLines) lines.push(allergyLines);
-    grid.append(card("アレルギー・主な病名", lines, {wide: true, tone: "warn"}));
-  }
+  const alerts = patientAlerts(patient, data.profile_sections || []);
+  if (alerts) grid.append(alerts);
+  grid.append(...patientProfileSections(patient, data.profile_sections || []));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
     {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
-  overview.append(card("連絡と訪問先", [
-    contact.some(([, value]) => value) ? kv(contact) : el("p", "連絡先・訪問先は台帳に登録されていません。", "hc-quiet"),
-  ], {actions: [go("basic", "基本情報を開く")]}));
-  const visits = [el("h4", "次の予定")];
-  data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
-  if (!data.next_visits.length) visits.push(el("p", "登録されている予定はありません。", "hc-quiet"));
-  visits.push(el("h4", "最近の実施"));
-  for (const visit of data.recent_visits) visits.push(visitItem(visit));
-  if (!data.recent_visits.length) visits.push(el("p", "実施の記録はまだありません。", "hc-quiet"));
-  overview.append(card("訪問", visits));
-  const assigned = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
-    : el("p", "事業所の担当は未登録です。訪問担当は訪問ごとに表示します。", "hc-quiet");
-  overview.append(card("担当と連携", [
-    el("div", null, "sheet-people",
-      el("div", null, "", el("h4", "この事業所のケアチーム"), assigned, go("team", "担当職員を確認")),
-      el("div", null, "", el("h4", "主治医・訪問看護・ケアマネなど"), go("organizations", "関係機関を開く"))),
-  ]));
-  grid.append(overview);
-  for (const [name, part] of Object.entries(data.modules)) {
-    if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part, go));
+  const contacts = contact.some(([, value]) => value) ? [kv(contact)] : [];
+  overview.append(card("連絡と訪問先", contacts, {actions: [
+    !contacts.length ? chip("未登録", "muted") : null, go("basic", "台帳を開く"),
+  ].filter(Boolean)}));
+  const visits = [];
+  if (data.next_visits.length) {
+    visits.push(el("h4", "次の予定"));
+    data.next_visits.forEach((visit, index) => visits.push(visitItem(visit, index === 0)));
   }
-  grid.append(filesCard(patient, data.files, data.file_rules, current));
-  grid.append(historyCard(patient.patient_id, current));
+  if (data.recent_visits.length) {
+    visits.push(el("h4", "最近の実施"));
+    for (const visit of data.recent_visits) visits.push(visitItem(visit));
+  }
+  const missing = [!data.next_visits.length && "予定", !data.recent_visits.length && "実施記録"].filter(Boolean);
+  overview.append(card("訪問", visits, {actions: [
+    ...(missing.length ? [chip(missing.join("・") + "なし", "muted")] : []),
+    el("button", "訪問・業務", "text-button", {type: "button", onclick: () => openPatientTab(patient.patient_id, "visits")}),
+  ]}));
+  const team = data.team.length ? kv(data.team.map(member => [roleLabel(member.role), teamMemberLabel(member)]))
+    : el("p", "事業所の担当未登録", "hc-quiet");
+  overview.append(card("担当と連携", [team], {actions: [
+    go("team", "担当職員"), go("organizations", "関係機関"),
+    actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
+  ]}));
+  grid.append(overview);
   if (typeof patientCollabCard === "function") {
-    const collab = patientCollabCard(patient, data.mcs, current);
+    const collab = patientCollabCard(patient, current);
     if (collab) grid.append(collab);
   }
+  const related = el("div", null, "sheet-related");
+  for (const [name, part] of Object.entries(data.modules)) {
+    if (hc.modules[name]?.sheet) related.append(hc.modules[name].sheet(part, go));
+  }
+  const tools = el("div", null, "sheet-tools",
+    filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
+  related.append(tools);
+  grid.append(related);
   grid.append(mcsCard(data.mcs, current));
   return grid;
 }
@@ -1101,12 +1146,18 @@ function patientFields(row) {
   return values;
 }
 
-function patientDifferences(before, saved, draft) {
+function patientDifferences(before, saved, draft, spec = PATIENT_FORM) {
   const node = el("div", null, "patient-differences"), values = {...saved}, choices = [];
-  for (const [key, label, type, options] of PATIENT_FORM) {
-    if (draft[key] === saved[key]) continue;
-    const show = value => !value ? "（空欄）" : type === "select" ? options[value] : value;
-    const local = draft[key] !== before[key], remote = saved[key] !== before[key];
+  for (const [key, label, type, options] of spec) {
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (same(draft[key], saved[key])) continue;
+    const show = value => {
+      if (!value || Array.isArray(value) && !value.length) return "（空欄）";
+      if (typeof type === "function") return type(value);
+      if (type === "multi") return value.map(code => options[code]).join("・");
+      return type === "select" ? options[value] : value;
+    };
+    const local = !same(draft[key], before[key]), remote = !same(saved[key], before[key]);
     const item = el("fieldset", null, "patient-difference", el("legend", label.replace(/（必須）$/, "")));
     if (local && remote) {
       item.firstChild.textContent += "（選択必須）";
@@ -1137,20 +1188,24 @@ async function compareBasicInfo(record, draft, active) {
       || patient.version < record.version || (patient.version === record.version && JSON.stringify(before) !== JSON.stringify(saved))) {
     throw new Error("invalid patient version");
   }
-  const {node, values, choices} = patientDifferences(before, saved, draft);
+  const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
+  if (!values || !active() || !scopeAllowsPatient(id)) return null;
+  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
+}
+
+async function confirmPatientDifferences(record, {node, values, choices}, title) {
   const changed = node.children.length > 0;
   const description = changed ? (choices.length ? `両方で変更した${choices.length / 2}項目は、使う内容を選んでください。` : "") +
     "入力欄に反映したあと、「保存」を押すまで記録は変わりません。" :
-    "基本情報は最新の記録と同じです。もう一度保存する必要はありません。";
-  const accepted = await reviewAction({title: changed ? "基本情報の違いを確認" : "保存済みの内容と一致しました",
+    `${title}は最新の記録と同じです。もう一度保存する必要はありません。`;
+  const accepted = await reviewAction({title: changed ? `${title}の違いを確認` : "保存済みの内容と一致しました",
     fields: [patientRef(record)], description, controls: changed ? [node] : [], accept: changed ? "入力欄に反映" : "確認しました",
     collect: () => {
       if (choices.some(({radio}) => !radio.validity.valid)) return null;
       for (const {key, radio, value} of choices) if (radio.checked) values[key] = value;
       return true;
     }});
-  if (!accepted || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, patient_id: id, version: patient.version}, saved, values};
+  return accepted ? values : null;
 }
 
 function registerView(patientId, data, current) {
@@ -1414,12 +1469,13 @@ function hashScreenRequest(params = hashParams()) {
 }
 // A badge states what the number counts and never shows one that was not read: today = open follow-ups in the caller's scope.
 function navBadge(key) {
-  const count = hc.navCounts[key];
+  const count = key === "collab" ? typeof notifEnabled === "function" && notifEnabled()
+    && notifState.actor === hc.actor && notifState.unreadTotal : hc.navCounts[key];
   if (!count) return null;
-  const label = key === "today" ? `確認項目 ${count}件` : `本日 ${count}件`;
+  const label = key === "collab" ? `未読 ${count}件` : key === "today" ? `確認項目 ${count}件` : `本日 ${count}件`;
   const badge = el("span", ` ${label}`, "nav-badge");
-  badge.dataset.count = String(count);
-  badge.title = key === "today" ? label : `本日の訪問予定と実施の合計 ${count}件（中止を除く）`;
+  badge.dataset.count = key === "collab" && count > 99 ? "99+" : String(count);
+  badge.title = key === "visits" ? `本日の訪問予定と実施の合計 ${count}件（中止を除く）` : label;
   badge.setAttribute("aria-label", badge.title);
   return badge;
 }
@@ -1485,7 +1541,11 @@ async function refreshNavBadges() {
   if (request !== hc.navRequest) return;
   hc.navLoaded = true;
   Object.assign(hc.navCounts, updates);
+  renderNavBadges();
+}
+function renderNavBadges(key = null) {
   for (const button of ($("hc-modes")?.querySelectorAll("button") || [])) {
+    if (key && button.screenKey !== key) continue;
     button.querySelectorAll(".nav-badge").forEach(node => node.remove());
     const badge = navBadge(button.screenKey);
     if (badge) button.append(badge);
@@ -1817,61 +1877,76 @@ async function showLinkReview() {
   }
   hcMain(card(`対応付けの候補　${candidates.length}人`, pieces, {wide: true}));
 }
+function participationList(rows, title, describe) {
+  const section = el("section", null, "hc-participation-section", el("h3", `${title} ${rows.length}人`));
+  const list = el("div", null, "hc-card-list"), more = el("button", null, "text-button", {type: "button"});
+  let offset = 0;
+  function appendPage() {
+    const start = offset;
+    for (const row of rows.slice(start, start + 10)) {
+      const name = `${row.name}（台帳ID ${row.patient_id}）`;
+      list.append(itemRow({...row, patient_name: name}, {
+        meta: [row.kana, describe(row)].filter(Boolean).join(" · "),
+        onOpen: () => openPatient(row.patient_id),
+      }));
+      ++offset;
+    }
+    more.hidden = offset >= rows.length;
+    more.textContent = `さらに表示（残り${rows.length - offset}人）`;
+    if (start) list.children[start].focus();
+  }
+  more.onclick = appendPage;
+  section.append(list, more);
+  appendPage();
+  return section;
+}
 function unlinkedPatientsCard() {
-  const body = el("div");
-  const box = card("MCSへの参加を確かめる患者", [body]);
-  body.append(el("p", "読込中…", "empty"));
-  const addRows = (rows, sectionTitle, emptyText, rowFor) => {
-    const section = el("section", null, "hc-participation-section");
-    section.append(el("h3", sectionTitle));
-    if (!rows.length) {
-      section.append(el("p", emptyText, "empty"));
-      return section;
+  const host = el("div", null, "hc-participation");
+  const load = async () => {
+    host.replaceChildren(el("span", "MCSの連携状況を確認中…", "hc-quiet"));
+    try {
+      const data = await api("hc/participation");
+      if (!host.isConnected) return;
+      const unlinked = scopedRows(data.unlinked, "patient"), narrow = scopedRows(data.narrow, "patient");
+      const counts = data.unmeasured;
+      const missing = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"],
+        [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
+        .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
+      const expandable = unlinked.length || narrow.length;
+      const summary = el(expandable ? "summary" : "div", null, "participation-summary",
+        chip(`MCS未連携 ${unlinked.length}人`, unlinked.length ? "warn" : "muted"),
+        chip(`投稿が1職種 ${narrow.length}人`, narrow.length ? "warn" : "muted"));
+      // The API reports exclusions for the entire directory, without identifiers to re-filter by unit.
+      if (missing.length) summary.append(el("span", `${hc.scope === "all" ? "" : "全体の"}集計外　${missing.join("・")}`));
+      const help = actionHelp("MCSの連携状況",
+        `MCS未連携は、台帳とMCSの対応付けがない患者です。投稿の職種は直近${data.window_days || 30}日間の記録で集計します。`);
+      if (!expandable) {host.replaceChildren(summary, help); return;}
+      summary.append(el("span", "対象者", "participation-label", icon("chevron")));
+      const details = el("details", null, "", summary);
+      details.ontoggle = () => {
+        if (!details.open || details.children.length > 1) return;
+        const groups = el("div", null, "participation-groups");
+        if (unlinked.length) groups.append(participationList(unlinked, "MCS未連携", patient => {
+          const visit = patient.next_visit;
+          return visit ? `次の訪問 ${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}` : "";
+        }));
+        if (narrow.length) groups.append(participationList(narrow, "投稿が1職種", patient =>
+          `直近${data.window_days || 30}日　${patient.profession}のみ ${patient.posts}件`));
+        details.append(groups);
+      };
+      host.replaceChildren(details, help);
+    } catch (error) {
+      host.replaceChildren(readProblem("MCSの連携状況を取得できませんでした。", error, load));
     }
-    const list = el("div", null, "hc-card-list");
-    for (const patient of rows.slice(0, 10)) list.append(rowFor(patient));
-    section.append(list);
-    if (rows.length > 10) {
-      // The patient list does not show this judgement, so the rest stay reachable here.
-      const more = el("details", null, "hc-details");
-      more.append(el("summary", `ほか ${rows.length - 10} 件を表示`));
-      const rest = el("div", null, "hc-card-list");
-      for (const patient of rows.slice(10)) rest.append(rowFor(patient));
-      more.append(rest);
-      section.append(more);
-    }
-    return section;
   };
-  // The card is secondary: a failed read stays inside it and never blocks the patient list below.
-  Promise.resolve().then(() => api("hc/participation", {})).then(data => {
-    body.replaceChildren();
-    body.append(addRows(scopedRows(data.unlinked || [], "patient"), "MCS 未参加", "MCS と対応付いていない患者はいません。", patient => {
-      const visit = patient.next_visit;
-      return itemRow({...patient, patient_name: patient.name}, {
-        badges: [chip("MCS なし", "warn")],
-        reason: "MCS のグループとの紐づけがありません",
-        meta: [patient.kana || "", visit ? `次の訪問 ${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}` : ""].filter(Boolean).join(" · "),
-        onOpen: () => openPatient(patient.patient_id)
-      });
-    }));
-    body.append(addRows(scopedRows(data.narrow || [], "patient"), "投稿が偏っている", "投稿が1職種だけの患者はいません。", patient => itemRow({...patient, patient_name: patient.name}, {
-      badges: [chip("要確認", "warn")],
-      reason: `直近${data.window_days || 30}日の投稿の記録は${patient.profession}のみです`,
-      meta: `${patient.kana || ""}${patient.kana ? " · " : ""}${patient.posts}件`,
-      onOpen: () => openPatient(patient.patient_id)
-    })));
-    const counts = data.unmeasured || {};
-    const parts = [[counts.incomplete, "取得未完了"], [counts.no_posts, "直近の記録なし"], [counts.profession_unknown, "職種不明"], [counts.shared_room, "共用ルーム"], [counts.out_of_scope, "閲覧範囲外"]]
-      .filter(([count]) => count).map(([count, label]) => `${label}${count}件`);
-    if (parts.length) body.append(el("p", `判定できない患者: ${parts.join("・")}。投稿が偏っているとは表示しません。`, "hc-quiet"));
-  }).catch(() => body.replaceChildren(el("p", "MCSへの参加状況を読み込めませんでした。", "state-note")));
-  return box;
+  load();
+  return host;
 }
 function showDirectory() {
   const host = el("section", null, "directory");
   host.setAttribute("aria-label", "患者一覧");
   $("directory-actions").replaceChildren(...directoryActions());
-  shell.heading(hc.patientView === "unified" ? "患者" : "患者台帳", "氏名とIDを確かめて選択してください");
+  shell.heading(hc.patientView === "unified" ? "患者" : "患者台帳");
   hcMain(unlinkedPatientsCard(), host);
   shell.placePatients(host);
 }
@@ -2232,15 +2307,19 @@ async function initHomecare() {
     $("hc-tools").hidden = false;
     $("hc-actor").onchange = () => {
       const next = $("hc-actor").value;
+      if (String(hc.actor || "") === next) return;
+      const reloadPatient = hc.actor && hc.page?.reloadForActor && hasEditors(hc.page) ? hc.page.reloadForActor : null;
       const change = () => {
         $("hc-actor").value = next;
         hc.actor = next ? Number(next) : null;
         if (typeof startNotificationCenter === "function") startNotificationCenter();
+        for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
+        if (reloadPatient) return reloadPatient();
         if (hc.mode === "office") showOffice();
         else if (hc.mode === "collab" && typeof showCollab === "function") showCollab({section: collabState.tab});
         else for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActor();
       };
-      if (hc.mode === "office" && hasEditors(hc.page)) {
+      if (reloadPatient || hc.mode === "office" && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
         return leaveEditors(hc.page, change);
       }

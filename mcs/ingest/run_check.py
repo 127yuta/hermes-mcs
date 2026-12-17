@@ -80,6 +80,7 @@ import job_ops
 import chat_destination
 import collection_diagnostics
 import collection_stages
+import frontier_retry
 import health_heartbeat
 import health_report
 import local_backup
@@ -198,7 +199,7 @@ def _code_changed(result: dict) -> bool:
 
 # ---------- metadata orchestration ----------
 
-def _run_metadata_shadow(adapter, ledger, result, deadline, cfg, *, manual=False):
+def _run_metadata_shadow(adapter, ledger, result, deadline, cfg, *, manual=False, no_notify=False):
     """Select off, storage-only shadow, or publish mode for scheduled and manual runs."""
     enabled = cfg.get("metadata_shadow", False)
     reason = ("config_invalid" if type(enabled) is not bool else
@@ -210,7 +211,7 @@ def _run_metadata_shadow(adapter, ledger, result, deadline, cfg, *, manual=False
     # a non-bool switch is off: publishing or actor walks need an explicit true
     collection_stages.stage_metadata_shadow(adapter, ledger, result, deadline,
                           publish=cfg.get("metadata_refresh_publish") is True,
-                          actors=cfg.get("metadata_actors") is True, cfg=cfg)
+                          actors=cfg.get("metadata_actors") is True, cfg=None if no_notify else cfg)
 
 
 def _report_open_transaction(ledger, result):
@@ -280,6 +281,10 @@ def _collection_account_ok(adapter, cfg, result) -> bool:
         result["account_mismatch"] = True
         return False
     verdict = mcs_account.session_account_ok(adapter, cfg)
+    if _user_id is not None:
+        # Diagnostic only. Every actual stamp still needs its own live proof.
+        result["collection_account_check"] = ("unverified" if verdict is None
+                                              else "matched" if verdict else "mismatch")
     if verdict is False:
         result["errors"].append("account_mismatch")
         result["account_mismatch"] = True
@@ -301,7 +306,7 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     outage_since = session_recovery.outage_since()
     if outage_since is not None:
         result["outage_since"] = outage_since
-    session_recovery.with_relogin(adapter, ledger, result, "unread",
+    snapshot = session_recovery.with_relogin(adapter, ledger, result, "unread",
                   collection_stages.stage_unread, adapter, ledger, result, deadline,
                   run_id, mark_read=args.mark_read, semantic=seed_on,
                   notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
@@ -314,10 +319,12 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
     # own / other-read post on its first pages would be stored silently
     # and the probe would then see the latest id as already stored
     window = None
+    retry = frontier_retry.for_snapshot(
+        ledger, snapshot, enabled=self_posts and not args.no_backfill and outage_since is None)
     if self_posts:
         window = session_recovery.with_relogin(adapter, ledger, result, "self_probe",
                       collection_stages.stage_self_probe, adapter, ledger, result,
-                      deadline, run_id, semantic=seed_on,
+                      deadline, run_id, semantic=seed_on, retry=retry,
                       notify_max_age_s=notify_max_age_s, ack_exclusions=ack_exclusions)
         _require_closed_transaction(ledger, result)
     if notify:
@@ -334,8 +341,10 @@ def _stage_fetch(adapter, ledger, args, cfg, result, deadline, run_id,
                       notify_max_age_s=notify_max_age_s,
                       notify_all_new=outage_since is not None,
                       notify_after=probe_after, ack_exclusions=ack_exclusions,
-                      order=window)
+                      order=window, retry=retry)
         _require_closed_transaction(ledger, result)
+        if retry:
+            retry.finish(result)
     if outage_since is not None:
         collection_stages.seed_outage_catchup(ledger, result, outage_since)
 
@@ -1230,7 +1239,7 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     if not result.get("account_mismatch"):
         _run_stage(result, "metadata_shadow", deadline, _run_metadata_shadow,
                    adapter, ledger, result, deadline, cfg,
-                   manual=args.metadata_shadow, stop_sql=ledger.db)
+                   manual=args.metadata_shadow, no_notify=args.no_notify, stop_sql=ledger.db)
         _require_closed_transaction(ledger, result)
     if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
             and not result.get("account_mismatch"):

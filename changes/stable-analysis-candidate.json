@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "再起動で同じ解析条件が別の候補と判定される問題を修正",
+  "summary": "検査項目名の長さが同じ場合に並び順を固定します。条件が同じなら、プロセスごとに項目名の順序が変わって保存済みの解析結果や承認が使えなくなることを防げます。検査項目、単位、判定基準は変わりません。",
+  "upgrade": "今回の更新で候補指紋が変わります。fact_source=canonical では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録を現行のものとして再利用できません。legacy では承認の更新は不要です。",
+  "details": [
+    "従来どおり長い検査項目名を優先します。同じ長さの名前に限り、文字順で並べます。",
+    "添付の再処理を止める条件、抽出処理の予約確認、データベースの競合を記録する工程名も候補指紋に影響します。いずれも事実の解釈を変更しません。承認の照合は省略しません。"
+  ],
+  "refs": ["mcs/extract/clinical/clinical_labs.py", "mcs/extract/attachment_inference.py", "mcs/extract/attachment_inference_checkpoints.py", "mcs/extract/attachment_ocr.py", "mcs/extract/llm/extract_llm_errors.py", "mcs/llm/cloud_backlog_codes.py", "tests/extract/clinical/test_lab_names_gen12.py"]
+}

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "新着確認、取込、再照合でもHTTPエラーの種類を判別",
+  "summary": "新着確認、取込、再照合でHTTPエラーが発生したとき、収集記録に応答番号を残し、取得制限や閲覧権限に関するエラーを見分けられるようにしました。",
+  "upgrade": "追加操作は不要です。更新後の収集分から応答番号を確認できます。",
+  "details": [
+    "履歴補完を含む4経路のエラーにリクエスト先や応答本文を含めません。取得範囲・再試行・通知・既読化の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/core/mcs_contract.py",
+    "mcs/ingest/collection_stages.py",
+    "mcs/ingest/job_ops.py",
+    "tests/ingest/test_job_reasons_ingest.py"
+  ]
+}

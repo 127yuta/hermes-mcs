@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "「今日」で確認項目と台帳のお知らせを並べて表示",
+  "summary": "広い画面ではMCSの確認項目と台帳のお知らせを左右に並べます。事業所内の未読通知、期限超過や未完了のタスク、未解決・未確認の連絡は件数から一覧を開けます。未取得の記録がある患者は別に表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "画面に合わせて患者の範囲と表示タブを見出しにまとめ、補足は「？」で開けるようにしました。「テナント内連絡」タブの表示名は「メッセージ」です。",
+    "通知の読み込みと画面切り替えの順番によって未読表示が消える問題を修正しました。件数の表示やタブの切り替えで確認を記録することはありません。"
+  ],
+  "refs": ["mcs/views/local_chat/today.js", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/collab.js", "mcs/views/local_chat/ui_kit.js", "tests/views/local_chat_dom_checks.js"]
+}

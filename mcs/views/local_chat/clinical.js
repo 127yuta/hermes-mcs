@@ -8,6 +8,187 @@ const CONDITION_FORM = [["name", "病名（必須）"], CLINICAL_SOURCE, ["confi
 const ALLERGY_FORM = [["kind", "種類（必須）", "select", {"": "種類を選択", ...ALLERGY_KINDS}], ["cause", "原因（必須）"],
   ["symptom", "症状", "textarea"], ["timing", "時期"], CLINICAL_SOURCE, ["confirmed_on", "確認日", "date"], ["note", "メモ", "textarea"]];
 
+// Store sourced conditions here. A reported or suspected diagnosis in the profile stays separate.
+function patientConditionsEditor(patient = null) {
+  const spec = [...CONDITION_FORM, ["ended_on", "終了日（既往歴）", "date"], ["primary", "主な病名", "checkbox", false]];
+  const node = el("fieldset", null, "hc-group initial-conditions", el("legend", "病名・既往歴"));
+  const rows = el("div", null, "initial-condition-rows");
+  const add = el("button", null, "button", {type: "button"}, icon("plus"), el("span", "病名・疾患名を追加"));
+  node.append(rows, add, actionHelp("病名・既往歴", "情報源を選んで登録します。終了日を入れた病名は既往歴になります。現在の病名から1件を「主な病名」に選べます。"));
+  const saved = new Map(), existing = patient?.conditions || [];
+  const past = existing.filter(row => row.ended_on);
+  const previous = existing.find(row => row.primary_flag && !row.ended_on);
+  const primaryOrder = new Set();
+  let submitted = [];
+  const input = (line, key) => line.querySelector(`[name="condition-${key}"]`);
+  const problem = (line, key, text) => ({
+    input: input(line, key), text, prefix: `病名${[...rows.children].indexOf(line) + 1}　`,
+  });
+  function renumber() {
+    let added = 0;
+    for (const line of rows.children) {
+      if (saved.has(line)) {
+        const row = saved.get(line);
+        const name = input(line, "name").value.trim() || row.name;
+        const status = input(line, "ended_on").value ? "既往歴" : input(line, "primary").checked ? "主な病名" : "病名";
+        line.firstChild.textContent = `${status}　${name}`;
+      } else line.firstChild.textContent = `病名 ${++added}`;
+    }
+    add.disabled = added >= 30;
+  }
+  function addRow(row) {
+    const fields = el("fieldset", null, "initial-condition", el("legend", row ? "病名を編集" : ""));
+    const line = row ? el("details", null, "saved-condition", el("summary"), fields) : fields;
+    if (row) saved.set(line, row);
+    for (const item of spec) {
+      const wrapper = field(item, item[0] === "primary" ? Boolean(row?.primary_flag) : row?.[item[0]], "condition");
+      const control = wrapper.querySelector(`[name="${item[0]}"]`);
+      control.name = "condition-" + item[0];
+      if (item[0] === "name") control.maxLength = 100;
+      if (item[0] === "note") {control.maxLength = 200; control.rows = 1;}
+      fields.append(wrapper);
+    }
+    const primary = input(line, "primary");
+    if (primary.checked) primaryOrder.add(line);
+    primary.onchange = () => {
+      if (!primary.checked) return primaryOrder.clear();
+      primaryOrder.delete(line);
+      primaryOrder.add(line);
+      for (const other of rows.children) if (other !== line) input(other, "primary").checked = false;
+    };
+    rows.append(line);
+    if (row) {
+      if (row.primary_flag) input(line, "ended_on").onchange = () => {
+        if (input(line, "ended_on").value) primary.checked = false;
+      };
+      return;
+    }
+    const drop = el("button", null, "text-button", {type: "button"}, icon("close"), el("span", "外す"));
+    drop.onclick = () => {
+      const next = line.nextElementSibling;
+      primaryOrder.delete(line);
+      line.remove();
+      // Discarding a draft must also undo its implicit change to the existing primary.
+      if (primary.checked) {
+        const restore = [...primaryOrder].reverse().find(other => !input(other, "ended_on").value);
+        if (restore) input(restore, "primary").checked = true;
+      }
+      renumber();
+      node.dispatchEvent(new Event("change", {bubbles: true}));
+      (next ? input(next, "name") : add).focus();
+    };
+    line.append(drop);
+    renumber();
+    input(line, "name").focus();
+  }
+  for (const row of existing) if (!row.ended_on) addRow(row);
+  if (past.length) node.append(el("details", null, "clinical-history", el("summary", `既往歴　${past.length}件`),
+    past.map(row => conditionEntry(patient, row))));
+  rows.addEventListener("change", renumber);
+  renumber();
+  add.onclick = () => addRow(null);
+  function collect(form, values) {
+    const issues = [], entries = [], names = new Set(past.map(row => row.name));
+    let hasPrimary = false;
+    submitted = [];
+    for (const line of rows.children) {
+      const entry = formValues(line, spec, "condition-");
+      const original = saved.get(line);
+      if (!original && !Object.values(entry).some(value => typeof value === "string" ? value.trim() : value)) continue;
+      const name = entry.name.trim();
+      if (!name) issues.push(problem(line, "name", "病名を入力してください。"));
+      else if (names.has(name)) issues.push(problem(line, "name", "同じ病名が複数あります。"));
+      if (!entry.source) issues.push(problem(line, "source", "情報源を選んでください。"));
+      if (entry.started_on && entry.ended_on && entry.started_on > entry.ended_on) {
+        issues.push(problem(line, "ended_on", "開始日以降の日付を指定してください。"));
+      }
+      if (entry.ended_on && entry.primary) issues.push(problem(line, "primary", "既往歴は主な病名に選べません。"));
+      if (entry.primary && hasPrimary) issues.push(problem(line, "primary", "主な病名を1件だけ選んでください。"));
+      if (entry.primary) hasPrimary = true;
+      names.add(name);
+      if (original) {
+        const changed = Object.entries(entry).filter(([key, value]) =>
+          value !== (key === "primary" ? Boolean(original.primary_flag) : original[key] ?? ""));
+        if (!changed.length) continue;
+        entries.push({condition_id: original.condition_id, expected_version: original.version, ...Object.fromEntries(changed)});
+      } else entries.push(entry);
+      submitted.push(line);
+    }
+    if (entries.length > 30) issues.push(problem(submitted[30], "name", "病名は一度に30件まで変更できます。"));
+    if (entries.length) values[patient ? "condition_changes" : "initial_conditions"] = entries;
+    return issues;
+  }
+  function problems(error) {
+    const line = submitted[error.batchIndex - 1];
+    if (!line) return [];
+    return spec.filter(([key]) => error.fields?.includes((patient ? "condition_" : "initial_condition_") + key))
+      .map(([key, title]) => problem(line, key, recordIssueText(error, key, input(line, key), title)));
+  }
+  function review(values) {
+    const changes = values.condition_changes || [];
+    const ending = changes.filter(row => row.condition_id && row.ended_on);
+    const switchPrimary = changes.some(row => Object.hasOwn(row, "primary") && (row.condition_id || row.primary));
+    if (!patient || !ending.length && !switchPrimary) return true;
+    const fields = [patientRef(patient)];
+    const nameOf = row => row.name || existing.find(entry => entry.condition_id === row.condition_id)?.name;
+    if (switchPrimary) {
+      const next = changes.find(row => row.primary);
+      fields.push(["変更前の主な病名", previous?.name || "指定なし"], ["変更後の主な病名", next ? nameOf(next) : "指定なし"]);
+    }
+    for (const row of ending) fields.push(["既往歴へ移す", `${nameOf(row)}　${row.ended_on} 終了`]);
+    return reviewAction({title: "病名の変更を確認", fields, accept: "変更を保存"});
+  }
+  // Compare a sourced condition as a unit. A name must never inherit another edit's source or dates.
+  const fromRecord = row => Object.fromEntries(spec.map(([key]) =>
+    [key, key === "primary" ? Boolean(row.primary_flag) : row[key] ?? ""]));
+  function differences(latest, fields, before, stored, draft) {
+    const additions = [], closed = [];
+    const describe = entry => [entry.name, CONDITION_SOURCES[entry.source],
+      entry.confirmed_on && `確認 ${entry.confirmed_on}`, entry.started_on && `開始 ${entry.started_on}`,
+      entry.ended_on && `終了 ${entry.ended_on}`, entry.primary && "主な病名", entry.note].filter(Boolean).join("　");
+    for (const line of rows.children) {
+      const entry = formValues(line, spec, "condition-"), row = saved.get(line);
+      if (!row) {
+        if (!Object.values(entry).some(Boolean)) continue;
+        if (!latest.some(item => JSON.stringify(fromRecord(item)) === JSON.stringify(entry))) additions.push(entry);
+        continue;
+      }
+      const fresh = latest.find(item => item.condition_id === row.condition_id);
+      if (!fresh || fresh.version < row.version) throw new Error("invalid condition");
+      const key = "condition-" + row.condition_id;
+      if (fresh.ended_on) {
+        if (JSON.stringify(entry) !== JSON.stringify(fromRecord(row))) closed.push(describe(entry));
+        continue;
+      }
+      fields.push([key, "病名　" + row.name, describe]);
+      before[key] = fromRecord(row);
+      stored[key] = fromRecord(fresh);
+      draft[key] = entry;
+    }
+    return {additions, closed};
+  }
+  function restore(values, additions) {
+    const fill = (line, entry) => {
+      for (const [key, value] of Object.entries(entry)) input(line, key)[key === "primary" ? "checked" : "value"] = value;
+    };
+    for (const [line, row] of saved) {
+      const entry = values["condition-" + row.condition_id];
+      if (entry) fill(line, entry);
+    }
+    for (const entry of additions) {
+      addRow(null);
+      fill(rows.lastElementChild, entry);
+    }
+    // Restoring a conflict choice sets checked without firing change. Discarding
+    // the next temporary row must restore this choice, including an explicit clear.
+    const chosen = [...rows.children].filter(line => input(line, "primary").checked);
+    if (!chosen.length || chosen.some(line => saved.has(line))) primaryOrder.clear();
+    for (const line of chosen) primaryOrder.add(line);
+    renumber();
+  }
+  return {node, collect, problems, review, differences, restore};
+}
+
 function allergyText(row) {
   return [ALLERGY_KINDS[row.kind] || row.kind, row.cause, row.symptom].filter(Boolean).join("：");
 }

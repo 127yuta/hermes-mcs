@@ -17,10 +17,12 @@ const shell = {
     if (host) document.body.dataset.directory = "true";
     else delete document.body.dataset.directory;
     (host || $("sidebar")).append($("patient-browser"));
+    shell.placeBoardControls?.();
   },
   setMode(mode, view = "") {
     shell.placePatients();
     document.body.dataset.mode = mode; document.body.dataset.view = view;
+    shell.placeBoardControls?.();
     $("view-bar").hidden = true;
     $("view-content").removeAttribute("role");
     $("view-content").removeAttribute("aria-label");
@@ -28,6 +30,8 @@ const shell = {
   heading(title, meta = "", chips = [], actions = [], identity = "") {
     $("patient-name").textContent = title; $("patient-meta").textContent = meta;
     $("patient-id").textContent = identity;
+    $("patient-edit").hidden = true;
+    $("patient-edit").onclick = null;
     $("patient-chips").replaceChildren(...chips); $("heading-actions").replaceChildren(...actions);
     $("page-head").scrollTop = 0; $("page-sub").scrollTop = 0;
   },
@@ -1355,6 +1359,7 @@ async function openDetail(row, {fromEvidence = false, hit = null} = {}) {
       focusSearchTarget(position);
     } else if (selected && !match) selected.scrollIntoView({block: "nearest"});
     await Promise.all([readReplies(), showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null)]);
+    return current();
   } catch (error) {
     if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => openDetail(row, {hit})));
   }

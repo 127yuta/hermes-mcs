@@ -572,8 +572,8 @@ def search_results():
 
 
 def stamp_actions():
-    s = Screen(14, "読んだ確認を、対象の投稿へ1回で。",
-               "観測済みスタンプと送信操作を分け、取消しも同じ場所から行います。", 980)
+    s = Screen(14, "スタンプを選んで、MCSへの反映を確認する",
+               "結果は操作した本人に届きます。「確認中」の間は押し直さずにお待ちください。", 980)
     x, y = s.app()
     s.text(x, y, "💬 山田 花子（あおぞら）", 21, INK, True)
     y += 34
@@ -597,14 +597,16 @@ def stamp_actions():
     s.parts.append(f'<polygon points="{x + 342},{y + 72} {x + 374},{y + 84} {x + 342},{y + 96}" fill="{GREEN}"/>')
     x2 = x + 392
     s.rect(x2, y, 378, 18 + 39 * len(labels), "#f8fcfb", 8, "#9fd7c7")
-    s.text(x2 + 18, y + 34, "送信後の表示（説明図）", 15, MUTED, True)
-    s.text(x2 + 18, y + 73, "👀2 田中・佐藤", 17, INK)
-    s.text(x2 + 18, y + 112, "🙆2 鈴木・自分 ✓", 17, GREEN, True)
-    s.text(x2 + 18, y + 151, "もう一度選ぶと取消", 16, MUTED)
-    s.text(x2 + 18, y + 190, "ボタン期限・権限は送信前に再検証", 14, MUTED)
+    s.text(x2 + 18, y + 26, "操作した本人への通知例", 15, MUTED, True)
+    s.text(x2 + 18, y + 56, "⏳ スタンプを確認中です。", 17, INK)
+    s.text(x2 + 18, y + 81, "1時間たっても結果が届かなければ、", 16, INK)
+    s.text(x2 + 18, y + 104, "押し直さずにMCSで元の投稿を確認してください。", 15, INK)
+    s.text(x2 + 18, y + 135, "MCSスタンプを反映しました", 17, GREEN, True)
+    s.text(x2 + 18, y + 158, "（MCSで確認済み）。", 17, GREEN, True)
+    s.text(x2 + 18, y + 193, "🙆承知✓（押印済み）  ▾", 17, INK)
     y += 18 + 39 * len(labels) + 34
-    y = s.paragraph(x, y, "スタンプ送信は操作者1人とMCSアカウントを設定したときだけ有効です。"
-                    "読取りのスタンプ表示は、送信を設定しない画面にも残ります。", 770, 17, MUTED)
+    s.paragraph(x, y, "本人IDを取得できないときは未送信です。「MCSで開く」から元の投稿を確認してください。"
+                "取消はメニューの「✓（取消）」を選びます。", 770, 17, MUTED)
     return s.finish()
 
 

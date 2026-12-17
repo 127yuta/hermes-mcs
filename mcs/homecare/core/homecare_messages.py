@@ -92,6 +92,33 @@ def _can_see_message(db, row, actor, allowed_projects=None):
     ).fetchone() is not None
 
 
+def _reaction_summaries(db, msg_ids, actor):
+    """Read only reactions for already visibility-checked messages, in catalog order."""
+    marks = ",".join("?" for _ in msg_ids)
+    grouped = {}
+    for row in db.execute(
+        "SELECT mr.message_id, mr.reaction, mr.staff_id, s.name FROM tenant_message_reactions mr "
+        f"JOIN staff s ON s.staff_id=mr.staff_id WHERE mr.message_id IN ({marks}) ORDER BY mr.created_at ASC",
+        tuple(msg_ids),
+    ):
+        grouped.setdefault(row["message_id"], {}).setdefault(row["reaction"], []).append(
+            (row["staff_id"], row["name"]))
+    result = {}
+    for mid, reactions in grouped.items():
+        result[mid] = []
+        for kind in REACTIONS:
+            entries = reactions.get(kind)
+            if entries:
+                result[mid].append({
+                    "kind": kind,
+                    "label": REACTION_LABELS[kind],
+                    "count": len(entries),
+                    "mine": any(sid == actor for sid, _ in entries),
+                    "actors": [name for _, name in entries],
+                })
+    return result
+
+
 def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
     if not rows:
         return []
@@ -117,15 +144,7 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
             {"staff_id": row["staff_id"], "name": row["name"],
              "acked_at": row["acked_at"], "note": row["note"]})
 
-    # Reactions grouped in canonical REACTIONS order
-    raw_reactions = {}
-    for row in db.execute(
-        f"SELECT mr.message_id, mr.reaction, mr.staff_id, s.name FROM tenant_message_reactions mr "
-        f"JOIN staff s ON s.staff_id=mr.staff_id WHERE mr.message_id IN ({marks}) ORDER BY mr.created_at ASC",
-        tuple(msg_ids),
-    ):
-        raw_reactions.setdefault(row["message_id"], {}).setdefault(row["reaction"], []).append(
-            (row["staff_id"], row["name"]))
+    reactions = _reaction_summaries(db, msg_ids, actor)
 
     # Tasks linked from these messages (filtered by project scope)
     linked_tasks_map = {}
@@ -187,19 +206,6 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
         mid = r["message_id"]
         acks = acks_map.get(mid, [])
         mentions = mentions_map.get(mid, [])
-        msg_reacts = raw_reactions.get(mid, {})
-        reaction_summary = []
-        for kind in REACTIONS:
-            entries = msg_reacts.get(kind)
-            if not entries:
-                continue
-            reaction_summary.append({
-                "kind": kind,
-                "label": REACTION_LABELS[kind],
-                "count": len(entries),
-                "mine": any(sid == actor for sid, _ in entries),
-                "actors": [name for _, name in entries],
-            })
         item = {
             **dict(r),
             "pinned": bool(r["pinned"]),
@@ -212,7 +218,7 @@ def _hydrate(db, rows, *, actor, include_replies=False, allowed_projects=None):
             "ack_count": len(acks),
             "acked_by_me": any(a["staff_id"] == actor for a in acks),
             "mentioned_me": any(m["staff_id"] == actor for m in mentions) or mid in reply_mentioned_roots,
-            "reactions": reaction_summary,
+            "reactions": reactions.get(mid, []),
             "linked_tasks": linked_tasks_map.get(mid, []),
             "reply_count": int(reply_counts.get(mid, 0)),
         }
@@ -529,7 +535,7 @@ def update_tx(db, message_id, values, *, actor, allowed_projects=None):
         next_duty = {sid for sid, info in existing_rows.items() if info["via_duty"]}
         next_all = {sid for sid, info in existing_rows.items() if info["via_all"]}
     else:
-        old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"] or ""))
+        old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"] or "", previous=True))
         # Explicit migration/fallback handling for legacy rows that lack per-source flags (all 0):
         # reconstruct sources conservatively from the previous body so @全員 removal never leaves non-duty viewers.
         created_duty_cache = None
@@ -675,8 +681,11 @@ def update(db, message_id, values, *, actor, allowed_projects=None):
         return update_tx(db, message_id, values, actor=actor, allowed_projects=allowed_projects)
 
 
-def react_tx(db, message_id, reaction, *, actor, allowed_projects=None):
-    """Toggle one quick stamp reaction on a message (pressing an active stamp removes it)."""
+_TOGGLE = object()
+
+
+def react_tx(db, message_id, reaction, *, actor, allowed_projects=None, active=_TOGGLE, version=None):
+    """Set the desired stamp on the version seen. Legacy calls without either field toggle it."""
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
     records.require_actor(db, actor)
@@ -684,39 +693,42 @@ def react_tx(db, message_id, reaction, *, actor, allowed_projects=None):
         raise records.InvalidFields(["message_id"])
     if reaction not in REACTIONS:
         raise records.InvalidFields(["reaction"])
+    if active is not _TOGGLE or version is not None:
+        if type(active) is not bool:
+            raise records.InvalidFields(["active"])
+        if type(version) is not int or version <= 0:
+            raise records.InvalidFields(["version"])
     row = db.execute(
-        "SELECT * FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
+        "SELECT message_id, project_id, channel, parent_id, author_staff_id, version "
+        "FROM tenant_messages WHERE message_id=? AND archived_at IS NULL",
         (message_id,),
     ).fetchone()
     if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
         raise ValueError("not_found")
+    if version is not None and row["version"] != version:
+        raise Conflict("version_conflict")
     existing = db.execute(
         "SELECT 1 FROM tenant_message_reactions WHERE message_id=? AND staff_id=? AND reaction=?",
         (message_id, actor, reaction),
-    ).fetchone()
-    now = time.time()
-    if existing is not None:
+    ).fetchone() is not None
+    added = not existing if active is _TOGGLE else active
+    if existing and not added:
         db.execute(
             "DELETE FROM tenant_message_reactions WHERE message_id=? AND staff_id=? AND reaction=?",
             (message_id, actor, reaction),
         )
         audit(db, actor, "tenant_message.unreact", message_id, {"reaction": reaction}, None)
-        added = False
-    else:
+    elif added and not existing:
         db.execute(
             "INSERT INTO tenant_message_reactions(message_id, staff_id, reaction, created_at) VALUES(?,?,?,?)",
-            (message_id, actor, reaction, now),
+            (message_id, actor, reaction, time.time()),
         )
         audit(db, actor, "tenant_message.react", message_id, None, {"reaction": reaction})
-        added = True
-    fresh = db.execute(
-        "SELECT m.*, s.name AS author_name, p.name AS patient_name "
-        "FROM tenant_messages m JOIN staff s ON s.staff_id=m.author_staff_id "
-        "LEFT JOIN patients p ON p.patient_id=m.patient_id WHERE m.message_id=?",
-        (message_id,),
-    ).fetchone()
-    hydrated = _hydrate(db, [fresh], actor=actor, include_replies=False, allowed_projects=allowed_projects)[0]
-    return {"message_id": message_id, "reaction": reaction, "added": added, "reactions": hydrated["reactions"]}
+    reactions = _reaction_summaries(db, [message_id], actor)
+    result = {"message_id": message_id, "reaction": reaction, "added": added, "reactions": reactions.get(message_id, [])}
+    if active is not _TOGGLE:
+        result.update(staff_id=actor, version=version)
+    return result
 
 
 def react(db, message_id, reaction, *, actor, allowed_projects=None):
@@ -761,7 +773,7 @@ def resolve(db, message_id, resolved, *, actor, version, allowed_projects=None):
         return resolve_tx(db, message_id, resolved, actor=actor, version=version, allowed_projects=allowed_projects)
 
 
-def ack_tx(db, message_id, *, actor, note="", allowed_projects=None):
+def ack_tx(db, message_id, *, actor, note="", allowed_projects=None, notification_id=None):
     """Record explicit staff acknowledgement of a tenant message."""
     if not db.in_transaction:
         raise RuntimeError("message write outside transaction")
@@ -778,16 +790,16 @@ def ack_tx(db, message_id, *, actor, note="", allowed_projects=None):
     ).fetchone()
     if row is None or not _can_see_message(db, row, actor, allowed_projects=allowed_projects):
         raise ValueError("not_found")
+    if notification_id is not None and row["parent_id"] is not None:
+        raise Conflict("version_conflict")
     now = time.time()
+    notifications.mark_entity_read_tx(
+        db, actor=actor, entity_type="tenant_message", entity_id=row["parent_id"] or message_id,
+        record=row, now=now, notification_id=notification_id)
     db.execute(
         "INSERT INTO tenant_message_acks(message_id, staff_id, acked_at, note) VALUES(?,?,?,?) "
         "ON CONFLICT(message_id, staff_id) DO UPDATE SET acked_at=excluded.acked_at, note=excluded.note",
         (message_id, actor, now, clean_note),
-    )
-    db.execute(
-        "UPDATE staff_notifications SET read_at=COALESCE(read_at, ?), snoozed_until=NULL "
-        "WHERE recipient_staff_id=? AND entity_type='tenant_message' AND entity_id=?",
-        (now, actor, row["parent_id"] or message_id),
     )
     audit(db, actor, "tenant_message.ack", message_id, None, {"note": clean_note})
     return {"message_id": message_id, "staff_id": actor, "acked_at": now, "note": clean_note}
@@ -900,15 +912,9 @@ def listing(
     """List visible top-level tenant messages with replies, reactions, linked tasks, and counts."""
     records.require_actor(db, actor)
     limit = max(1, min(int(limit or 40), 100))
-    scope_sql, scope_args = notifications.project_scope_sql("m.project_id", allowed_projects)
-    clauses = [
-        "m.archived_at IS NULL",
-        "m.parent_id IS NULL",
-        scope_sql,
-        "(m.channel != 'direct' OR m.author_staff_id=? "
-        " OR EXISTS(SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))",
-    ]
-    args = [*scope_args, actor, actor]
+    visible, visible_args = notifications.visible_threads_sql(actor, allowed_projects)
+    clauses = [visible]
+    args = list(visible_args)
     if channel:
         if channel not in CHANNELS:
             raise ValueError("bad_request")
@@ -923,19 +929,17 @@ def listing(
         clauses.append("m.project_id=?")
         args.append(int(project_id))
     if only_mentions:
+        # Start with this staff member's mentions. The outer thread filter still
+        # enforces direct recipients, project scope, archives and pagination.
         clauses.append(
-            "(EXISTS(SELECT 1 FROM tenant_message_mentions mm WHERE mm.message_id=m.message_id AND mm.staff_id=?) "
-            " OR EXISTS(SELECT 1 FROM tenant_messages rm "
-            "           JOIN tenant_message_mentions rmm ON rmm.message_id=rm.message_id "
-            "           WHERE rm.parent_id=m.message_id AND rm.archived_at IS NULL AND rmm.staff_id=?))"
+            "m.message_id IN (SELECT COALESCE(r.parent_id, r.message_id) FROM tenant_message_mentions mm "
+            "JOIN tenant_messages r ON r.message_id=mm.message_id "
+            "WHERE mm.staff_id=? AND r.archived_at IS NULL)"
         )
-        args.extend([actor, actor])
+        args.append(actor)
     if unacked_only:
-        clauses.append("m.author_staff_id != ?")
-        args.append(actor)
-        clauses.append(
-            "NOT EXISTS(SELECT 1 FROM tenant_message_acks ak WHERE ak.message_id=m.message_id AND ak.staff_id=?)")
-        args.append(actor)
+        clauses.append(notifications.UNACKED_MESSAGE_SQL)
+        args.extend([actor, actor])
     if unresolved_only:
         clauses.append("m.needs_resolution=1 AND m.resolved_at IS NULL")
     if bookmarked_only:
@@ -971,10 +975,8 @@ def listing(
             anchor = db.execute(
                 f"SELECT m.message_id, m.pinned, (m.needs_resolution=1 AND m.resolved_at IS NULL) AS unres, m.updated_at "
                 f"FROM tenant_messages m "
-                f"WHERE m.message_id=? AND m.archived_at IS NULL AND m.parent_id IS NULL AND {scope_sql} "
-                f"AND (m.channel != 'direct' OR m.author_staff_id=? "
-                f"     OR EXISTS(SELECT 1 FROM tenant_message_mentions dm WHERE dm.message_id=m.message_id AND dm.staff_id=?))",
-                (bid, *scope_args, actor, actor),
+                f"WHERE m.message_id=? AND {visible}",
+                (bid, *visible_args),
             ).fetchone()
             if anchor is not None:
                 cursor_tuple = (

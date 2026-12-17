@@ -23,6 +23,7 @@ import upgrade_scope
 import writer_lock
 from mcs_util import load_config
 from mcs_util import payload_hash as payload_hash
+from stats_math import finite_number
 
 KIND = attachment_extraction.KIND
 SCHEMA = attachment_extraction.SCHEMA
@@ -206,10 +207,28 @@ _CHECKPOINT_KIND = attachment_inference_checkpoints.KIND
 _CHECKPOINT_SCHEMA = attachment_inference_checkpoints.SCHEMA
 
 
-def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
+def _local_deferral(ledger, source, cfg, generation, result, meta, deadline):
+    """An unfinished call is not a failed repair, even if it left a candidate."""
+    reason = getattr(extract_llm._CALL_NOTES, 'defer_reason', None)
+    if result is extract_llm._DEFERRED:
+        return attachment_inference_deferral.llm_reason(reason) or attachment_inference_deferral.UNCLASSIFIED
+    if not isinstance(result, dict):
+        return attachment_inference_deferral.UNCLASSIFIED
+    if meta.get('_quality_hold'):
+        return 'quality_hold'
+    if reason is None and attachment_inference_checkpoints.record_unresolved(
+            ledger, source, cfg, result, meta,
+            write=lambda fn: _write(ledger, source, cfg, generation, fn, deadline=deadline)):
+        return 'quality_unresolved'
+    return 'save_deferred'
+
+
+def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_failed_before=None):
     """Process bounded OCR pages through the existing admission and paid-response recovery."""
     counts = {'done': 0, 'deferred': 0}
-    if stage not in ('local', 'cloud') or type(limit) is not int or not 1 <= limit <= 30:
+    if (stage not in ('local', 'cloud') or type(limit) is not int or not 1 <= limit <= 30
+            or retry_failed_before is not None and (stage != 'local'
+                or not finite_number(retry_failed_before) or retry_failed_before < 0)):
         raise ValueError('attachment_inference_args')
     if attachment_ocr.config_error(cfg) or not cfg.get('attachment_ocr', {}).get('enabled', False):
         return counts
@@ -305,7 +324,13 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                 if used >= limit or time.monotonic() >= deadline:
                     finished = False
                     break
-                local = _stored(ledger.db, row['project_id'], key, 'local', cfg)
+                if stage == 'local' and attachment_inference_checkpoints.repair_paused(
+                        ledger.db, source, cfg, retry_failed_before=retry_failed_before):
+                    # This page is still incomplete. Spend the call slot on a different page.
+                    counts['deferred'] += 1
+                    defer_reasons['quality_paused'] = defer_reasons.get('quality_paused', 0) + 1
+                    continue
+                local = _stored(ledger.db, row['project_id'], key, 'local', cfg) if stage == 'cloud' else None
                 if stage == 'cloud' and local is None:
                     continue
                 # A closed send route retires new sends, never the unit a prior
@@ -347,12 +372,10 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                     if (not isinstance(result, dict) or meta.get('_quality_hold')
                             or not _save(ledger, source, cfg, generation, stage, result, meta, unit, local,
                                      deadline=deadline)):
-                        counts['deferred'] += 1
                         if stage == 'local':
-                            code = (result is extract_llm._DEFERRED and attachment_inference_deferral.llm_reason(
-                                getattr(extract_llm._CALL_NOTES, 'defer_reason', None))
-                                or attachment_inference_deferral.UNCLASSIFIED)
+                            code = _local_deferral(ledger, source, cfg, generation, result, meta, deadline)
                             defer_reasons[code] = defer_reasons.get(code, 0) + 1
+                        counts['deferred'] += 1
                     else:
                         counts['done'] += 1
                 except (cloud_inference.CloudFallback, cloud_client.CloudNotSent, OSError, ValueError, sqlite3.Error) as err:

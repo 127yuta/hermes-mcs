@@ -173,7 +173,9 @@ _LAB_LATER_SENTENCE = re.compile(r"[。;；][^\r\n\v\f\x1c-\x1e\x85\u2028\u2029]
 
 def _lab_name_pattern(names) -> str:
     # Longest first, so 血小板数 is not read as 血小板 followed by 数.
-    return "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    # The panel pattern is built from a set. Resolve ties identically across
+    # processes so its pattern text is stable in the candidate fingerprint.
+    return "|".join(re.escape(n) for n in sorted(names, key=lambda n: (-len(n), n)))
 
 
 def _line_starts(evidence: str, starts: list, ends: list) -> list[int]:

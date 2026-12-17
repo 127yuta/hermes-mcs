@@ -6,7 +6,7 @@
 // - Skeleton loading on first fetch, top progress bar on revalidation, and keyset cursor pagination.
 const COLLAB_TABS = [
   ["notifications", "通知"],
-  ["messages", "テナント内連絡"],
+  ["messages", "メッセージ"],
   ["tasks", "タスク"],
   ["handover", "引き継ぎ"],
 ];
@@ -28,7 +28,7 @@ function freshMessageDraft() {
     open: false,
     channel: "general",
     priority: "normal",
-    patientId: "",
+    patientId: null,
     title: "",
     body: "",
     needsResolution: false,
@@ -51,41 +51,35 @@ const collabState = {
   msgUnresolvedOnly: false,
   msgBookmarkedOnly: false,
   msgQuery: "",
-  msgNextBefore: null,
-  msgItems: [],
-  activeStaffCount: 0,
+  entryDrafts: new Map(),
   msgDraft: freshMessageDraft(),
   msgDraftsByActor: new Map(),
   taskView: "mine",
   taskStatus: "active",
   taskBookmarkedOnly: false,
   taskQuery: "",
-  taskNextBefore: null,
-  taskItems: [],
   handoverHours: 24,
-  patientsCache: null,
+  taskDraftsByActor: new Map(),
   request: 0,
   listAbort: null,
   reloadList: null,
 };
 
-function beginCollabListFetch() {
+function invalidateCollabList() {
+  collabState.request++;
   try {collabState.listAbort?.abort();} catch {}
+  collabState.listAbort = null;
+}
+
+function beginCollabListFetch() {
+  invalidateCollabList();
   collabState.listAbort = globalThis.AbortController ? new AbortController() : null;
-  return {req: ++collabState.request, signal: collabState.listAbort?.signal || null};
+  return {req: collabState.request, signal: collabState.listAbort?.signal || null};
 }
 
 function updateCollabNavBadge() {
-  for (const btn of ($("hc-modes")?.querySelectorAll("button") || [])) {
-    if (btn.screenKey !== "collab") continue;
-    btn.querySelectorAll(".nav-badge").forEach(node => node.remove());
-    const n = notifState.unreadTotal;
-    if (n > 0) {
-      const badge = el("span", ` 未読 ${n > 99 ? "99+" : n}`, "nav-badge");
-      badge.title = `未読の通知 ${n}件`;
-      btn.append(badge);
-    }
-  }
+  renderNavBadges("collab");
+  hc.page?.querySelector(".today-collab-slot")?.syncUnread?.();
 }
 
 function getActorMessageDraft(actor = hc.actor) {
@@ -97,30 +91,6 @@ function getActorMessageDraft(actor = hc.actor) {
   }
   collabState.msgDraft = draft;
   return draft;
-}
-
-async function ensureCollabPatients() {
-  if (Array.isArray(collabState.patientsCache)) return collabState.patientsCache;
-  try {
-    const data = await api("hc/patients");
-    collabState.patientsCache = Array.isArray(data?.items) ? data.items : [];
-    return collabState.patientsCache;
-  } catch {
-    collabState.patientsCache = null;
-    return [];
-  }
-}
-
-function patientSelectControl(selectedId = null) {
-  const select = el("select", null, "", new Option("患者を紐づけない", ""));
-  const list = collabState.patientsCache || [];
-  for (const p of list) {
-    const label = `${p.name}（台帳ID ${p.patient_id}）`;
-    const opt = new Option(label, String(p.patient_id));
-    if (selectedId != null && String(selectedId) !== "" && Number(selectedId) === p.patient_id) opt.selected = true;
-    select.append(opt);
-  }
-  return select;
 }
 
 function isUserEditingInsideList(container) {
@@ -174,39 +144,51 @@ function escapeRegExp(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function buildMentionMatcher() {
-  const staff = activeStaffOptions();
-  const me = staff.find(s => s.staff_id === hc.actor);
-  const myNames = new Set();
-  if (me?.name) {
-    myNames.add(me.name);
-    myNames.add(me.name.replace(/\s+/g, ""));
+// Keep token boundaries in sync with homecare_notifications. Quoted text never expands the audience.
+function buildMentionMatcher(staff = collabStaff()) {
+  const named = new Map();
+  for (const row of staff) {
+    for (const alias of new Set([row.name, row.compact])) {
+      if (!alias) continue;
+      if (!named.has(alias)) named.set(alias, new Set());
+      named.get(alias).add(row.id);
+    }
   }
-  const tokens = ["全員", "当番"];
-  for (const s of staff) {
-    if (!s.name) continue;
-    tokens.push(s.name);
-    const compact = s.name.replace(/\s+/g, "");
-    if (compact && compact !== s.name) tokens.push(compact);
+  const tokens = [...named.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  tokens.push("全員", "当番", "[aA][lL][lL]", "[oO][nN][dD][uU][tT][yY]");
+  const boundary = "\\s、。,.!?！？:：;；/／()（）\\[\\]「」『』<>";
+  const pattern = new RegExp("(^|[" + boundary + "])([@＠](" + tokens.join("|")
+    + ")(?:（職員ID ([1-9][0-9]{0,18})）)?)(?!（職員ID)(?=(?:さん|様|先生|氏|君)?(?:$|[" + boundary + "@＠]))", "g");
+  return {pattern, named};
+}
+
+function textMentions(line, matcher) {
+  if (/^\s*[>＞]/.test(line) || !/[@＠]/.test(line)) return [];
+  const found = [];
+  for (const match of line.matchAll(matcher.pattern)) {
+    const [, prefix, token, name, key] = match;
+    const ids = matcher.named.get(name);
+    const all = !key && /^(?:全員|all)$/i.test(name), duty = !key && /^(?:当番|onduty)$/i.test(name);
+    // An obsolete full name must not look like a shorter valid recipient or group.
+    const qualified = !key && /^([^@＠\n]{1,60}?)（職員ID(?: ([1-9][0-9]{0,18})）)?/u.exec(
+      line.slice(match.index + prefix.length + 1));
+    const parts = qualified && qualified[1].split(/[。！？!?]/);
+    const stale = qualified && (parts.length === 1 || !matcher.named.get(parts.at(-1).trim())?.has(Number(qualified[2])));
+    const ambiguous = stale || (!all && !duty && (key ? !ids?.has(Number(key)) : ids?.size !== 1));
+    const me = !ambiguous && (all || (duty ? notifState.onDuty : key ? Number(key) === hc.actor : ids?.has(hc.actor)));
+    found.push({start: match.index + prefix.length, token, all, duty, ambiguous, me});
   }
-  const unique = [...new Set(tokens)].sort((a, b) => b.length - a.length);
-  const pattern = new RegExp(`([@＠](?:${unique.map(escapeRegExp).join("|")}))`, "g");
-  return {pattern, myNames};
+  return found;
 }
 
 function appendRichTextWithMentions(target, lineText, matcher) {
-  if (!lineText) return;
-  const parts = String(lineText).split(matcher.pattern);
-  for (const part of parts) {
-    if (!part) continue;
-    if ((part.startsWith("@") || part.startsWith("＠")) && part.length > 1) {
-      const bare = part.slice(1);
-      const isMe = bare === "全員" || (bare === "当番" && notifState.onDuty) || matcher.myNames.has(bare);
-      target.append(el("span", part, `collab-mention-pill${isMe ? " is-me" : ""}`));
-    } else {
-      target.append(part);
-    }
+  let from = 0;
+  for (const {start, token, me} of textMentions(lineText, matcher)) {
+    if (start > from) target.append(lineText.slice(from, start));
+    target.append(el("span", token, "collab-mention-pill" + (me ? " is-me" : "")));
+    from = start + token.length;
   }
+  if (from < lineText.length) target.append(lineText.slice(from));
 }
 
 function renderRichMessageBody(text, {compact = false} = {}) {
@@ -222,7 +204,7 @@ function renderRichMessageBody(text, {compact = false} = {}) {
       const qBox = el("blockquote", null, "collab-quote-block");
       buf.forEach((line, idx) => {
         if (idx > 0) qBox.append("\n");
-        appendRichTextWithMentions(qBox, line, matcher);
+        qBox.append(line);
       });
       wrap.append(qBox);
     } else {
@@ -238,7 +220,7 @@ function renderRichMessageBody(text, {compact = false} = {}) {
   };
 
   for (const rawLine of lines) {
-    const qMatch = rawLine.match(/^(?:>\s?|＞\s?)(.*)$/);
+    const qMatch = rawLine.match(/^\s*[>＞]\s?(.*)$/);
     if (qMatch) {
       if (mode !== "quote") flush();
       mode = "quote";
@@ -260,6 +242,7 @@ function bindDebouncedSearch(searchInput, getCurrentQuery, applyQuery) {
       clearTimeout(timerId);
       timerId = null;
     }
+    if (!searchInput.isConnected) return;
     const next = searchInput.value.trim();
     if (next === getCurrentQuery()) return;
     applyQuery(next);
@@ -286,66 +269,40 @@ function showCollab(options = {}) {
   collabState.reloadList = null;
   getActorMessageDraft();
   shell.setMode("collab");
-  shell.heading("連絡・タスク", "事業所内の通知・メッセージ・タスク・引き継ぎ");
+  const strip = tabs(COLLAB_TABS, validTab, key => {
+    if (key !== collabState.tab) showCollab({section: key, focusTab: true});
+  }, {label: "連絡・タスクの表示", controls: "panel-view"});
+  const symbols = {notifications: "bell", messages: "chat", tasks: "task", handover: "handover"};
+  COLLAB_TABS.forEach(([key], i) => strip.children[i].prepend(icon(symbols[key])));
+  shell.heading("連絡・タスク", "", [], [strip]);
   if (typeof writeScreenHash === "function") writeScreenHash();
-  const tabs = el("div", null, "tabs", {role: "tablist", "aria-label": "連絡・タスクの表示"});
-  let activeTabBtn = null;
-  for (const [key, label] of COLLAB_TABS) {
-    const selected = collabState.tab === key;
-    const btn = el("button", label, "tab", {
-      type: "button", role: "tab", "aria-selected": String(selected), tabIndex: selected ? 0 : -1,
-    });
-    if (selected) activeTabBtn = btn;
-    btn.onclick = () => {
-      collabState.tab = key;
-      collabState.focusId = null;
-      showCollab({section: key, focusTab: true});
-    };
-    tabs.append(btn);
-  }
-  tabs.onkeydown = event => {
-    const buttons = [...tabs.querySelectorAll('[role="tab"]')];
-    const idx = buttons.indexOf(document.activeElement);
-    if (idx < 0) return;
-    let next = -1;
-    if (event.key === "ArrowRight") next = (idx + 1) % buttons.length;
-    else if (event.key === "ArrowLeft") next = (idx - 1 + buttons.length) % buttons.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = buttons.length - 1;
-    if (next >= 0) {event.preventDefault(); buttons[next].focus();}
-  };
-  $("heading-actions").replaceChildren(tabs);
-  if (options.focusTab && activeTabBtn) activeTabBtn.focus({preventScroll: true});
+  if (options.focusTab) [...strip.children].find(button => button.tabIndex === 0)?.focus({preventScroll: true});
 
   if (!hc.actor) {
-    hcMain(el("section", null, "card",
-      el("h2", "操作者を選択してください"),
-      el("p", "画面上部で操作者を選ぶと、通知・テナント内連絡・タスク割り当て・引き継ぎサマリーを利用できます。"),
-    ));
+    const actor = $("hc-actor");
+    hcMain(el("section", null, "card", actor.disabled || actor.closest("label")?.hidden
+      ? el("p", "連絡・タスクを利用できる職員を確認できませんでした。", "state-note") : operatorPrompt()));
     return;
   }
 
   const body = el("div", null, "collab-body");
-  body.append(buildLoadingSkeleton(3, {label: "連絡・タスク画面を準備しています…"}));
   hcMain(body);
-  ensureCollabPatients().then(() => {
-    if (hc.mode === "collab" && body.isConnected) renderCollabBody(body);
-  });
+  const initial = renderCollabBody(body, options.patientFilter);
+  if (options.onOpened) return Promise.resolve(initial).then(options.onOpened);
 }
 
-function renderCollabBody(container) {
+function renderCollabBody(container, patientFilter = null) {
   if (!container || !container.isConnected) return;
   collabState.reloadList = null;
   if (collabState.tab === "notifications") mountNotificationsTab(container);
-  else if (collabState.tab === "messages") mountMessagesTab(container);
-  else if (collabState.tab === "tasks") mountTasksTab(container);
+  else if (["messages", "tasks"].includes(collabState.tab)) return mountCollabFeed(container, collabState.tab, patientFilter);
   else if (collabState.tab === "handover") mountHandoverTab(container);
 }
 
 // ---------- Tab 1: Notifications ----------
 
 function mountNotificationsTab(container) {
-  const filterBar = el("div", null, "collab-toolbar");
+  const filterBar = el("div", null, "collab-toolbar inbox-toolbar");
   const modeWrap = el("div", null, "chips");
   const modeBtns = new Map();
 
@@ -355,7 +312,7 @@ function mountNotificationsTab(container) {
       btn.className = active ? "chip chip-info" : "chip chip-muted";
       btn.setAttribute("aria-pressed", String(active));
     }
-    readAllBtn.disabled = notifState.unreadTotal <= 0;
+    if (notifState.unreadTotal <= 0) readAllBtn.disabled = true;
   };
 
   for (const [mode, label] of [
@@ -389,42 +346,31 @@ function mountNotificationsTab(container) {
     loadList();
   };
 
-  const readAllBtn = el("button", null, "button", el("span", "未読をすべて既読"), {
-    type: "button",
-    disabled: notifState.unreadTotal <= 0,
-    onclick: async () => {
-      if (readAllBtn.disabled) return;
-      setButtonBusy(readAllBtn, true, "既読化中…");
-      try {
-        await markAllNotificationsRead(collabState.notifCategory);
-        loadList();
-      } catch (err) {
-        if (typeof showNotice === "function") showNotice(err?.message || "既読にできませんでした。", "warn");
-      } finally {
-        setButtonBusy(readAllBtn, false);
-        syncToolbarState();
-      }
-    },
-  });
+  const readAllBtn = notificationReadAllButton(() => loadList());
 
   const prefsSlot = el("div", null, "collab-prefs-slot");
   if (collabState.notifShowPrefs) prefsSlot.append(buildNotificationPrefsForm());
-  const prefsLabel = el("span", collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定");
+  const prefsLabel = el("span", collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定", "sr-only");
   const prefsToggle = el("button", null, "button", icon("sliders"), prefsLabel, {
     type: "button",
     onclick: () => {
       collabState.notifShowPrefs = !collabState.notifShowPrefs;
+      prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
       prefsLabel.textContent = collabState.notifShowPrefs ? "通知設定を閉じる" : "通知設定";
       if (collabState.notifShowPrefs) prefsSlot.replaceChildren(buildNotificationPrefsForm());
       else prefsSlot.replaceChildren();
     },
   });
 
+  prefsToggle.classList.add("inbox-prefs");
+  prefsToggle.title = "通知設定";
+  prefsToggle.setAttribute("aria-expanded", String(collabState.notifShowPrefs));
   if (notifState.onDuty) filterBar.append(chip("現在当番中", "info"));
   filterBar.append(modeWrap, el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect), readAllBtn, prefsToggle);
 
   const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
-  const listBox = el("div", null, "collab-list");
+  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認」は送信者に伝わり、「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。"));
+  const listBox = el("div", null, "inbox-list");
   container.replaceChildren(filterBar, prefsSlot, filterMeta, listBox);
 
   const emptyMessage = () => ({
@@ -437,6 +383,8 @@ function mountNotificationsTab(container) {
   async function loadList({append = false, moreBtn = null} = {}) {
     if (!listBox.isConnected) return;
     const {req, signal} = beginCollabListFetch();
+    const actor = hc.actor;
+    if (!append) readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory);
     let progressBar = null;
     if (!append) {
       if (listBox.querySelectorAll(".notif-item").length > 0) {
@@ -454,19 +402,22 @@ function mountNotificationsTab(container) {
       if (collabState.notifCategory) params.category = collabState.notifCategory;
       if (append && collabState.notifNextBefore) params.before = collabState.notifNextBefore;
       const data = await api("hc/notifications", params, {signal});
-      if (req !== collabState.request || !listBox.isConnected) return;
+      if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       progressBar?.remove();
 
+      const fetched = notificationRows(data, actor);
       notifState.unreadTotal = Number(data.unread_total || 0);
       notifState.unreadUrgent = Number(data.unread_urgent || 0);
       notifState.snoozedTotal = Number(data.snoozed_total || 0);
       notifState.bookmarkedTotal = Number(data.bookmarked_total || 0);
-      notifState.listLatestId = Math.max(notifState.listLatestId || 0, Number(data.latest_id || 0));
+      if (!append) {
+        notifState.listLatestId = Number(data.latest_id || 0);
+        readAllBtn.bindPage(collabState.notifFilter, collabState.notifCategory, data);
+      }
       notifState.pollEtag = "";
       updateBellBadge();
       syncToolbarState();
 
-      const fetched = data.items || [];
       const newlyAdded = [];
       if (append) {
         const seen = new Set(collabState.notifItems.map(i => i.notification_id));
@@ -482,11 +433,12 @@ function mountNotificationsTab(container) {
       }
       collabState.notifNextBefore = data.next_before || null;
 
+      const filteredCount = () => `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`;
       const hasFilter = collabState.notifFilter !== "all" || Boolean(collabState.notifCategory);
       if (hasFilter) {
         filterMeta.hidden = false;
         filterMeta.replaceChildren(
-          el("span", `絞り込み表示中（${collabState.notifItems.length}${collabState.notifNextBefore ? "+" : ""}件）`, "hc-quiet"),
+          el("span", filteredCount(), "hc-quiet"),
           el("button", "絞り込みを解除", "text-button", {
             type: "button",
             onclick: () => {
@@ -510,9 +462,10 @@ function mountNotificationsTab(container) {
       }
       const leavesFilter = collabState.notifFilter === "unread" || collabState.notifFilter === "snoozed";
       const handleRemoved = removedItem => {
-        if (removedItem?.notification_id != null) {
-          collabState.notifItems = collabState.notifItems.filter(n => n.notification_id !== removedItem.notification_id);
-        }
+        if (!listBox.isConnected || actor !== hc.actor || !collabState.notifItems.includes(removedItem)) return;
+        collabState.notifItems = collabState.notifItems.filter(i => i !== removedItem);
+        readAllBtn.restrictTo(collabState.notifItems[0]);
+        if (filterMeta.firstChild) filterMeta.firstChild.textContent = filteredCount();
         syncToolbarState();
         if (!listBox.querySelectorAll(".notif-item").length) {
           if (collabState.notifNextBefore) {
@@ -560,12 +513,12 @@ function mountNotificationsTab(container) {
     } catch (err) {
       progressBar?.remove();
       if (err?.name === "AbortError") return;
-      if (req !== collabState.request || !listBox.isConnected) return;
+      if (req !== collabState.request || actor !== hc.actor || !listBox.isConnected) return;
       if (append) {
         setButtonBusy(moreBtn, false);
         if (typeof showNotice === "function") showNotice("通知の続きを読み込めませんでした。もう一度お試しください。", "warn");
       } else {
-        listBox.replaceChildren(el("div", null, "read-problem", el("p", "通知を読み込めませんでした。")));
+        listBox.replaceChildren(notificationReadProblem(() => loadList()));
       }
     }
   }
@@ -576,255 +529,95 @@ function mountNotificationsTab(container) {
 
 // ---------- Tab 2: Internal Tenant Messages ----------
 
-function buildReactionBar(messageId, reactions, onFallbackReload) {
-  const byKind = new Map((reactions || []).map(r => [r.kind, r]));
-  const bar = el("div", null, "collab-reactions", {"aria-label": "リアクションスタンプ"});
+function reactionMatches(data, request, actor) {
+  if (data?.message_id !== request.message_id || data.staff_id !== actor || data.version !== request.version
+      || data.reaction !== request.reaction || data.added !== request.active || !Array.isArray(data.reactions)) return false;
+  const seen = new Set();
+  let mine = false;
+  for (const entry of data.reactions) {
+    if (!entry || seen.has(entry.kind) || !REACTION_CATALOG.some(([kind]) => kind === entry.kind)
+        || typeof entry.mine !== "boolean" || !Number.isSafeInteger(entry.count) || entry.count < 1
+        || !Array.isArray(entry.actors) || entry.actors.length !== entry.count
+        || !entry.actors.every(name => typeof name === "string")) return false;
+    seen.add(entry.kind);
+    if (entry.kind === request.reaction) mine = entry.mine;
+  }
+  return mine === request.active;
+}
+
+function buildReactionBar(message, reload) {
+  const actor = hc.actor;
+  const byKind = new Map((message.reactions || []).map(r => [r.kind, r]));
+  const bar = el("div", null, "collab-reactions", {role: "group", "aria-label": "リアクションスタンプ"});
+  const feedback = el("span", "", "reaction-feedback", {role: "status"});
+  const live = () => bar.isConnected && actor === hc.actor;
+  const summary = [];
+  const buttons = [];
   for (const [kind, label] of REACTION_CATALOG) {
     const entry = byKind.get(kind);
     const count = entry?.count || 0;
     const mine = Boolean(entry?.mine);
-    const text = count > 0 ? `${label} ${count}` : label;
-    const btn = el("button", text, `collab-reaction-btn${mine ? " is-mine" : ""}${count ? " has-count" : ""}`, {
-      type: "button",
-      "aria-pressed": String(mine),
-      title: count ? `${label}: ${entry.actors.join("、")}${mine ? "（もう一度押すと取消）" : ""}` : `「${label}」を押す`,
-      onclick: async () => {
-        btn.disabled = true;
-        try {
-          const res = await hcPost("message.react", {message_id: messageId, reaction: kind}, {quiet: true});
-          if (Array.isArray(res?.reactions) && bar.parentNode) {
-            // Instant zero-GET in-place update directly from write receipt!
-            const nextBar = buildReactionBar(messageId, res.reactions, onFallbackReload);
-            replaceNodeInPlace(bar, nextBar);
-          } else {
-            onFallbackReload?.();
+    const names = count ? label + "　" + entry.actors.join("、") : "";
+    if (names) summary.push(names);
+    const btn = el("button", null, "collab-reaction-btn" + (mine ? " is-mine" : "") + (count ? " has-count" : ""),
+      mine ? icon("check") : null, el("span", count ? label + " " + count : label), {
+        type: "button", "aria-pressed": String(mine),
+        title: names ? names + (mine ? "（もう一度押すと取消）" : "") : "「" + label + "」を押す",
+        onclick: async () => {
+          if (!live() || btn.disabled || bar.getAttribute("aria-busy") === "true") return;
+          bar.setAttribute("aria-busy", "true");
+          for (const other of buttons) other.setAttribute("aria-disabled", "true");
+          feedback.replaceChildren();
+          const request = {message_id: message.message_id, version: message.version, reaction: kind, active: !mine};
+          try {
+            const res = await hcPost("message.react", request, {quiet: true,
+              verify: data => reactionMatches(data, request, actor)});
+            if (!live()) {
+              if (actor === hc.actor) await reload();
+              return;
+            }
+            message.reactions = res.reactions;
+            const next = buildReactionBar(message, reload);
+            const focus = buttons.indexOf(document.activeElement);
+            replaceNodeInPlace(bar, next);
+            if (focus >= 0) next.children[focus]?.focus({preventScroll: true});
+          } catch (err) {
+            if (!live()) return;
+            if (!["outcome_unknown", "version_conflict", "not_found"].includes(err.code)) {
+              feedback.textContent = err.message || "スタンプを更新できませんでした。";
+              return;
+            }
+            for (const other of buttons) other.disabled = true;
+            const retry = el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"), {
+              type: "button", onclick: async () => {
+                if (!live() || retry.disabled) return;
+                const edit = bar.closest(".collab-msg-card")?.querySelector(".collab-edit-form");
+                if (edit) {
+                  feedback.firstElementChild.textContent = "編集中の内容を保存するか、キャンセルしてから再読み込みしてください。";
+                  edit.querySelector("textarea")?.focus();
+                  return;
+                }
+                retry.disabled = true;
+                try { await reload(); } finally { retry.disabled = false; }
+              },
+            });
+            feedback.replaceChildren(el("span", err.code === "outcome_unknown"
+              ? "スタンプの保存結果を確認できません。" : "この投稿が変更されました。"), retry);
+          } finally {
+            bar.removeAttribute("aria-busy");
+            for (const other of buttons) other.removeAttribute("aria-disabled");
           }
-        } catch {
-          btn.disabled = false;
-        }
-      },
-    });
+        },
+      });
+    buttons.push(btn);
     bar.append(btn);
   }
+  summary.push("もう一度押すと取り消せます。");
+  if (!message.parent_id && message.author_staff_id !== actor && !message.acked_by_me) {
+    summary.push("確認の記録は「確認しました」から。");
+  }
+  bar.append(actionHelp("リアクションと確認", summary.join("\n")), feedback);
   return bar;
-}
-
-function buildMessageComposer(onCreated) {
-  const draft = getActorMessageDraft();
-  const details = el("details", null, "card collab-composer", {open: Boolean(draft.open)});
-  const draftBadge = chip("", "info");
-  draftBadge.hidden = true;
-  const summary = el("summary", null, "collab-composer-summary",
-    icon("chat"),
-    el("span", "新しいテナント内連絡を書く"),
-    draftBadge,
-  );
-  const form = el("form", null, "collab-form");
-
-  const channel = el("select", null, "",
-    new Option("事業所全体へ連絡", "general"),
-    new Option("患者に紐づけて連絡", "patient"),
-    new Option("指定した職員へ個別連絡", "direct"),
-  );
-  channel.value = draft.channel || "general";
-  const priority = el("select", null, "",
-    new Option("通常", "normal"),
-    new Option("重要", "important"),
-    new Option("緊急", "urgent"),
-  );
-  priority.value = draft.priority || "normal";
-  const patientSelect = patientSelectControl(draft.patientId);
-  const titleInput = el("input", null, "", {type: "text", maxlength: "120", value: draft.title || "", placeholder: "件名（任意）"});
-  const bodyInput = el("textarea", null, "", {rows: "3", maxlength: "2000", required: true, value: draft.body || "", placeholder: "申し送りや相談内容を入力（@で候補表示、@氏名・@当番・@全員 対応、Ctrl/Cmd+Enterで送信）"});
-  const needsResInput = el("input", null, "", {type: "checkbox", checked: Boolean(draft.needsResolution)});
-  const pinnedInput = el("input", null, "", {type: "checkbox", checked: Boolean(draft.pinned)});
-  const counter = attachCharCounter(bodyInput, 2000);
-
-  const mentionWrap = el("div", null, "collab-mention-picks");
-  const mentionChecks = [];
-  const savedMentions = new Set(draft.mentions || []);
-  for (const s of activeStaffOptions()) {
-    if (s.staff_id === hc.actor) continue;
-    const cb = el("input", null, "", {type: "checkbox", value: String(s.staff_id), checked: savedMentions.has(s.staff_id)});
-    mentionChecks.push(cb);
-    mentionWrap.append(el("label", null, "collab-mention-chip", cb, el("span", s.name)));
-  }
-
-  const patientField = reviewField("関連患者（任意・患者連絡では必須）", patientSelect);
-  const mentionLegend = el("legend", "宛先・メンションする職員");
-  const mentionFieldset = mentionChecks.length ? el("fieldset", null, "collab-fieldset", mentionLegend, mentionWrap) : null;
-
-  const syncDraftAndHints = () => {
-    draft.open = Boolean(details.open);
-    draft.channel = channel.value;
-    draft.priority = priority.value;
-    draft.patientId = patientSelect.value;
-    draft.title = titleInput.value;
-    draft.body = bodyInput.value;
-    draft.needsResolution = needsResInput.checked;
-    draft.pinned = pinnedInput.checked;
-    draft.mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
-    const showDraftChip = !details.open && Boolean(draft.title.trim() || draft.body.trim());
-    draftBadge.hidden = !showDraftChip;
-    draftBadge.textContent = showDraftChip ? "下書きあり" : "";
-    patientField.classList.toggle("is-emphasized-field", channel.value === "patient");
-    if (mentionFieldset) {
-      mentionFieldset.classList.toggle("is-emphasized-field", channel.value === "direct");
-      const pickedCount = draft.mentions.length;
-      mentionLegend.textContent = channel.value === "direct"
-        ? `個別連絡の宛先職員（必須${pickedCount ? `・${pickedCount}名選択中` : ""}）`
-        : `宛先・メンションする職員${pickedCount ? `（${pickedCount}名選択中）` : ""}`;
-    }
-    clearBtn.hidden = !draft.title.trim() && !draft.body.trim() && !draft.mentions.length;
-  };
-
-  channel.onchange = syncDraftAndHints;
-  priority.onchange = syncDraftAndHints;
-  patientSelect.onchange = () => {
-    if (patientSelect.value && channel.value === "general") channel.value = "patient";
-    syncDraftAndHints();
-  };
-  titleInput.addEventListener("input", syncDraftAndHints);
-  bodyInput.addEventListener("input", syncDraftAndHints);
-  needsResInput.onchange = syncDraftAndHints;
-  pinnedInput.onchange = syncDraftAndHints;
-  for (const cb of mentionChecks) cb.onchange = syncDraftAndHints;
-  details.addEventListener("toggle", syncDraftAndHints);
-
-  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型文:", "hc-quiet"));
-  for (const tpl of MESSAGE_TEMPLATES) {
-    tplBar.append(el("button", tpl.label, "chip chip-muted", {
-      type: "button",
-      onclick: () => {
-        if (!titleInput.value.trim()) titleInput.value = tpl.title;
-        bodyInput.value = (bodyInput.value ? bodyInput.value + "\n" : "") + tpl.body;
-        priority.value = tpl.priority;
-        needsResInput.checked = tpl.needsResolution;
-        counter.update();
-        syncDraftAndHints();
-        bodyInput.focus();
-      },
-    }));
-  }
-
-  const status = el("p", "", "state-note", {role: "alert"});
-  const submit = el("button", null, "button button-primary", el("span", "連絡を送信"), {type: "submit"});
-  const clearBtn = el("button", "下書きをクリア", "text-button", {
-    type: "button",
-    hidden: true,
-    onclick: () => {
-      titleInput.value = "";
-      bodyInput.value = "";
-      channel.value = "general";
-      priority.value = "normal";
-      patientSelect.value = "";
-      needsResInput.checked = false;
-      pinnedInput.checked = false;
-      for (const cb of mentionChecks) cb.checked = false;
-      status.textContent = "";
-      counter.update();
-      syncDraftAndHints();
-    },
-  });
-
-  const row1 = el("div", null, "collab-form-grid",
-    reviewField("区分", channel),
-    reviewField("重要度", priority),
-    patientField,
-  );
-  const bodyField = reviewField("本文（必須）", attachMentionAutocomplete(bodyInput));
-  bodyField.append(counter.node);
-
-  form.append(...[
-    tplBar,
-    row1,
-    reviewField("件名（任意）", titleInput),
-    bodyField,
-    mentionQuickBar(bodyInput),
-    mentionFieldset,
-    el("label", null, "notif-pref-row", needsResInput, el("span", "相談・要返答として投稿（解決するまで追跡）")),
-    el("label", null, "notif-pref-row", pinnedInput, el("span", "重要連絡として上部にピン留め")),
-    el("div", null, "collab-form-actions", submit, clearBtn, status),
-  ].filter(Boolean));
-  syncDraftAndHints();
-  bindCtrlEnterSubmit(bodyInput, form);
-
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    const mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
-    const hasTextMention = /[@＠]\S+/.test(bodyInput.value);
-    if (channel.value === "direct" && !mentions.length && !hasTextMention) {
-      status.textContent = "個別連絡では宛先職員を選ぶか、本文に @氏名 を入力してください。";
-      return;
-    }
-    if (channel.value === "patient" && !patientSelect.value) {
-      status.textContent = "患者連絡では関連患者を選んでください。";
-      return;
-    }
-    setButtonBusy(submit, true, "送信中…");
-    status.textContent = "";
-    try {
-      const sentChannel = channel.value;
-      const sentPriority = priority.value;
-      const sentPatient = patientSelect.value;
-      const sentTitleRaw = titleInput.value;
-      const sentBodyRaw = bodyInput.value;
-      const sentNeedsRes = needsResInput.checked;
-      const sentPinned = pinnedInput.checked;
-      const sentMentionsKey = mentions.slice().sort((a, b) => a - b).join(",");
-      const values = {
-        channel: sentChannel,
-        priority: sentPriority,
-        title: sentTitleRaw.trim(),
-        body: sentBodyRaw.trim(),
-        needs_resolution: sentNeedsRes,
-        pinned: sentPinned,
-        mentions,
-      };
-      if (sentPatient) values.patient_id = Number(sentPatient);
-      const res = await hcPost("message.create", {values}, {quiet: true});
-      const curMentionsKey = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value)).sort((a, b) => a - b).join(",");
-      const editedDuringSend = (
-        titleInput.value !== sentTitleRaw
-        || bodyInput.value !== sentBodyRaw
-        || channel.value !== sentChannel
-        || priority.value !== sentPriority
-        || patientSelect.value !== sentPatient
-        || needsResInput.checked !== sentNeedsRes
-        || pinnedInput.checked !== sentPinned
-        || curMentionsKey !== sentMentionsKey
-      );
-      if (!editedDuringSend) {
-        Object.assign(draft, freshMessageDraft());
-        collabState.msgDraft = draft;
-        channel.value = "general";
-        priority.value = "normal";
-        patientSelect.value = "";
-        titleInput.value = "";
-        bodyInput.value = "";
-        needsResInput.checked = false;
-        pinnedInput.checked = false;
-        for (const cb of mentionChecks) cb.checked = false;
-        details.open = false;
-      } else {
-        if (titleInput.value === sentTitleRaw) titleInput.value = "";
-        if (bodyInput.value === sentBodyRaw) bodyInput.value = "";
-      }
-      counter.update();
-      syncDraftAndHints();
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      onCreated(res?.record || null);
-    } catch (err) {
-      status.textContent = err.message || "送信できませんでした。";
-    } finally {
-      setButtonBusy(submit, false);
-    }
-  };
-  details.append(summary, form);
-  return details;
 }
 
 function messageMatchesActiveFilters(msg) {
@@ -841,8 +634,30 @@ function messageMatchesActiveFilters(msg) {
   return true;
 }
 
-function buildMessageCard(msg, activeStaffCount, handlers = {}) {
-  const {onRefreshSingle = null, onReloadAll = null, onArchived = null, preserveThreadOpen = null, preserveReplyDraft = ""} = handlers;
+function collabRecordLinks(item) {
+  const controls = [];
+  const add = (text, symbol, tone, allowed, open) => {
+    if (allowed) {
+      controls.push(el("button", null, "chip chip-" + tone, icon(symbol), el("span", text), {type: "button", onclick: open}));
+    } else {
+      controls.push(chip(text + "・範囲外", "muted"),
+        actionHelp(text + "を開く方法", "上部の「患者の範囲」を切り替えると、選んだ範囲の台帳やMCSを開けます。"));
+    }
+  };
+  if (item.patient_name && item.patient_id) {
+    add(ledgerIdentity(item.patient_name, item.patient_id), "patients", "info",
+      scopeAllowsPatient(item.patient_id), () => openPatient(item.patient_id));
+  }
+  if (item.project_id) {
+    add("MCS" + (item.mcs_message_id ? " #" + item.mcs_message_id : ""), "link", "planned",
+      scopeAllowsProject(item.project_id), () => item.mcs_message_id
+        ? openLinkedMessage(item.project_id, item.mcs_message_id) : openLinkedPatient(item.project_id));
+  }
+  return controls;
+}
+
+function buildMessageCard(msg, handlers) {
+  const {staffName, onRefreshSingle = null, onReloadAll = null, onArchived = null, preserveThreadOpen = null, preserveReplyDraft = ""} = handlers;
   const reloadCard = (opts = {}) => (onRefreshSingle ? onRefreshSingle(msg.message_id, opts) : onReloadAll?.());
 
   const focused = collabState.focusId && collabState.focusId === msg.message_id;
@@ -855,19 +670,9 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
     chip(MSG_CHANNELS[msg.channel] || msg.channel, msg.channel === "direct" ? "planned" : "muted"),
     msg.priority !== "normal" ? chip(MSG_PRIORITIES[msg.priority], "warn") : null,
     msg.pinned ? chip("ピン留め", "info") : null,
-    unresolved ? chip("要返答・未解決", "warn") : msg.resolved ? chip(`解決済み${msg.resolved_by_name ? `（${msg.resolved_by_name}）` : ""}`, "done") : null,
+    unresolved ? chip("要返答・未解決", "warn") : msg.resolved ? chip(`解決済み${msg.resolved_by_name ? `（${staffName(msg.resolved_by, msg.resolved_by_name)}）` : ""}`, "done") : null,
     msg.mentioned_me ? chip("自分宛て", "warn") : null,
     msg.bookmarked ? chip("しおり", "info") : null,
-    msg.patient_name ? el("button", `患者: ${msg.patient_name}`, "chip chip-info", {
-      type: "button", onclick: () => openPatient(msg.patient_id),
-    }) : null,
-    msg.project_id ? el("button", `MCS${msg.mcs_message_id ? ` #${msg.mcs_message_id}` : ""}`, "chip chip-planned", {
-      type: "button",
-      onclick: async () => {
-        await setScreen("patients", {view: "mcs", project: msg.project_id});
-        if (msg.mcs_message_id && typeof openLinkedMessage === "function") openLinkedMessage(msg.project_id, msg.mcs_message_id);
-      },
-    }) : null,
   );
 
   const timeSpan = el("span", `${notifTime(msg.created_at)}${msg.edited_at ? "（編集済み）" : ""}`, "hc-quiet");
@@ -875,7 +680,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   const authorMeta = el("div", null, "collab-author-meta",
     buildStaffAvatar(msg.author_staff_id, msg.author_name),
     el("div", null, "collab-author-lines",
-      el("strong", msg.author_name, "collab-author-name"),
+      el("strong", staffName(msg.author_staff_id, msg.author_name), "collab-author-name"),
       timeSpan,
     ),
   );
@@ -890,7 +695,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   const bodyBox = el("div", null, "collab-msg-body-wrap", renderRichMessageBody(msg.body));
 
   const mentionRow = msg.mentions?.length
-    ? el("p", `宛先: ${msg.mentions.map(m => `@${m.name}`).join("、")}`, "hc-quiet")
+    ? el("p", `宛先: ${msg.mentions.map(m => "@" + staffName(m.staff_id, m.name)).join("、")}`, "hc-quiet")
     : null;
 
   // Linked tasks created from this message
@@ -905,12 +710,13 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
     )
     : null;
 
-  const reactionBar = buildReactionBar(msg.message_id, msg.reactions, () => reloadCard());
+  const status = el("span", "", "hc-quiet", {role: "status"});
+  const reactionBar = buildReactionBar(msg, () => reloadCard());
 
-  const ackNames = (msg.acks || []).map(a => a.name).join("、");
+  const ackNames = (msg.acks || []).map(a => staffName(a.staff_id, a.name)).join("、");
   const ackSummary = el("p", msg.ack_count
     ? `確認済み ${msg.ack_count}名（${ackNames}）`
-    : `確認済み 0名（在籍 ${activeStaffCount}名）`, "hc-quiet");
+    : "確認済み 0名", "hc-quiet");
 
   // Thread replies section (declared before actionRow so "引用返信" can target replyInput directly)
   const replies = msg.replies || [];
@@ -942,26 +748,25 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   };
 
   const actionRow = el("div", null, "card-actions");
-  const status = el("span", "", "hc-quiet", {role: "status"});
-
   const ackBtn = el("button", null, msg.acked_by_me ? "button" : "button button-primary", icon("check"),
     el("span", msg.acked_by_me ? "確認済み" : "確認しました"), {
       type: "button", disabled: msg.acked_by_me,
       onclick: async () => {
         setButtonBusy(ackBtn, true);
         try {
-          await hcPost("message.ack", {message_id: msg.message_id, note: ""}, {quiet: true});
-          notifState.pollEtag = "";
-          broadcastNotifSync();
-          pollNotifications({force: true});
+          const actor = hc.actor;
+          await acknowledgeCollab(msg.message_id);
+          if (actor !== hc.actor) return;
+          collabChanged();
           await reloadCard();
         } catch (err) {
           status.textContent = err.message || "記録できませんでした";
           setButtonBusy(ackBtn, false);
+          if (err.code === "outcome_unknown") ackBtn.disabled = true;
         }
       },
     });
-  actionRow.append(ackBtn);
+  if (msg.author_staff_id !== hc.actor) actionRow.append(ackBtn);
 
   if (msg.needs_resolution || msg.resolved) {
     const resBtn = el("button", null, msg.resolved ? "text-button" : "button",
@@ -983,7 +788,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
 
   const quoteBtn = el("button", null, "text-button", icon("chat"), el("span", "引用返信"), {
     type: "button",
-    onclick: () => insertQuoteReply(msg.author_name, msg.body),
+    onclick: () => insertQuoteReply(staffName(msg.author_staff_id, msg.author_name), msg.body),
   });
 
   const pinBtn = el("button", null, "text-button", icon("pin"), el("span", msg.pinned ? "ピン解除" : "ピン留め"), {
@@ -1022,6 +827,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
       projectId: msg.project_id,
       mcsMessageId: msg.mcs_message_id,
       sourceMessageId: msg.message_id,
+      fromDirect: msg.channel === "direct",
       // Never pre-fill private direct-message content into a workspace-visible task form.
       defaultTitle: msg.channel === "direct" ? "" : (msg.title || msg.body.slice(0, 50)),
       defaultDetail: msg.channel === "direct" ? "" : msg.body.slice(0, 400),
@@ -1034,6 +840,8 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
     const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
       type: "button",
       onclick: () => {
+        const editing = card.querySelector(".collab-edit-form");
+        if (editing) {editing.querySelector("textarea")?.focus(); return;}
         const editForm = el("form", null, "collab-edit-form");
         const tIn = el("input", null, "", {type: "text", maxlength: "120", value: msg.title || "", placeholder: "件名（任意）"});
         const bIn = el("textarea", null, "", {rows: "3", maxlength: "2000", required: true, value: msg.body});
@@ -1042,6 +850,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
           type: "button", onclick: () => bodyBox.replaceChildren(renderRichMessageBody(msg.body)),
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
+        guardForm(editForm, "メッセージの編集");
         bindCtrlEnterSubmit(bIn, editForm);
         editForm.onsubmit = async ev => {
           ev.preventDefault();
@@ -1092,7 +901,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
     const repActions = el("div", null, "collab-reply-actions");
     repActions.append(el("button", "引用", "text-button", {
       type: "button",
-      onclick: () => insertQuoteReply(rep.author_name, rep.body),
+      onclick: () => insertQuoteReply(staffName(rep.author_staff_id, rep.author_name), rep.body),
     }));
     if (rep.author_staff_id === hc.actor) {
       repActions.append(el("button", "編集", "text-button", {
@@ -1134,13 +943,13 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
       el("div", null, "collab-reply-meta",
         el("div", null, "collab-reply-author",
           buildStaffAvatar(rep.author_staff_id, rep.author_name, {small: true}),
-          el("strong", rep.author_name),
+          el("strong", staffName(rep.author_staff_id, rep.author_name)),
           repTime,
         ),
         repActions,
       ),
       repBodyWrap,
-      buildReactionBar(rep.message_id, rep.reactions, () => reloadCard({forceThreadOpen: true})),
+      buildReactionBar(rep, () => reloadCard({forceThreadOpen: true})),
     );
     replyList.append(repBox);
   }
@@ -1172,395 +981,8 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
   return card;
 }
 
-function mountMessagesTab(container) {
-  const toolbar = el("div", null, "collab-toolbar");
-  const chChips = el("div", null, "chips");
-  const chBtns = new Map();
-
-  const syncToolbarChips = () => {
-    for (const [key, btn] of chBtns.entries()) {
-      const active = collabState.msgChannel === key;
-      btn.className = active ? "chip chip-info" : "chip chip-muted";
-      btn.setAttribute("aria-pressed", String(active));
-    }
-    mentionToggle.className = collabState.msgMentionsOnly ? "chip chip-warn" : "chip chip-muted";
-    mentionToggle.setAttribute("aria-pressed", String(collabState.msgMentionsOnly));
-    unackedToggle.className = collabState.msgUnackedOnly ? "chip chip-info" : "chip chip-muted";
-    unackedToggle.setAttribute("aria-pressed", String(collabState.msgUnackedOnly));
-    unresolvedToggle.className = collabState.msgUnresolvedOnly ? "chip chip-warn" : "chip chip-muted";
-    unresolvedToggle.setAttribute("aria-pressed", String(collabState.msgUnresolvedOnly));
-    bmToggle.className = collabState.msgBookmarkedOnly ? "chip chip-info" : "chip chip-muted";
-    bmToggle.setAttribute("aria-pressed", String(collabState.msgBookmarkedOnly));
-  };
-
-  for (const [key, label] of [["", "すべて"], ["general", "全体連絡"], ["patient", "患者連絡"], ["direct", "個別連絡"]]) {
-    const btn = el("button", label, collabState.msgChannel === key ? "chip chip-info" : "chip chip-muted", {
-      type: "button", "aria-pressed": String(collabState.msgChannel === key),
-      onclick: () => {
-        if (collabState.msgChannel === key) return;
-        collabState.msgChannel = key;
-        collabState.msgNextBefore = null;
-        syncToolbarChips();
-        loadList();
-      },
-    });
-    chBtns.set(key, btn);
-    chChips.append(btn);
-  }
-  const mentionToggle = el("button", "自分宛て", collabState.msgMentionsOnly ? "chip chip-warn" : "chip chip-muted", {
-    type: "button", "aria-pressed": String(collabState.msgMentionsOnly),
-    onclick: () => {collabState.msgMentionsOnly = !collabState.msgMentionsOnly; collabState.msgNextBefore = null; syncToolbarChips(); loadList();},
-  });
-  const unackedToggle = el("button", "未確認", collabState.msgUnackedOnly ? "chip chip-info" : "chip chip-muted", {
-    type: "button", "aria-pressed": String(collabState.msgUnackedOnly),
-    onclick: () => {collabState.msgUnackedOnly = !collabState.msgUnackedOnly; collabState.msgNextBefore = null; syncToolbarChips(); loadList();},
-  });
-  const unresolvedToggle = el("button", "未解決の相談", collabState.msgUnresolvedOnly ? "chip chip-warn" : "chip chip-muted", {
-    type: "button", "aria-pressed": String(collabState.msgUnresolvedOnly),
-    onclick: () => {collabState.msgUnresolvedOnly = !collabState.msgUnresolvedOnly; collabState.msgNextBefore = null; syncToolbarChips(); loadList();},
-  });
-  const bmToggle = el("button", "しおり", collabState.msgBookmarkedOnly ? "chip chip-info" : "chip chip-muted", {
-    type: "button", "aria-pressed": String(collabState.msgBookmarkedOnly),
-    onclick: () => {collabState.msgBookmarkedOnly = !collabState.msgBookmarkedOnly; collabState.msgNextBefore = null; syncToolbarChips(); loadList();},
-  });
-
-  const searchForm = el("form", null, "collab-search-form");
-  const searchInput = el("input", null, "", {type: "search", placeholder: "件名・本文・患者名で検索", value: collabState.msgQuery, maxlength: "120"});
-  const flushSearch = bindDebouncedSearch(
-    searchInput,
-    () => collabState.msgQuery,
-    next => {collabState.msgQuery = next; collabState.msgNextBefore = null; loadList();},
-  );
-  searchForm.append(searchInput, el("button", "検索", "button", {type: "submit"}));
-  searchForm.onsubmit = event => {
-    event.preventDefault();
-    const next = searchInput.value.trim();
-    if (next !== collabState.msgQuery) flushSearch();
-    else loadList();
-  };
-  toolbar.append(chChips, el("div", null, "chips", mentionToggle, unackedToggle, unresolvedToggle, bmToggle), searchForm);
-
-  const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
-  const listBox = el("div", null, "collab-list");
-
-  const emptyMessage = () => "該当するテナント内連絡はありません。「新しいテナント内連絡を書く」から申し送りや相談を投稿できます。";
-
-  const findCardNode = messageId =>
-    [...listBox.querySelectorAll(".collab-msg-card")].find(n => n.dataset?.messageId === String(messageId));
-
-  const checkEmptyList = () => {
-    if (!listBox.querySelectorAll(".collab-msg-card").length) {
-      if (collabState.msgNextBefore) {
-        collabState.msgNextBefore = null;
-        loadList();
-      } else {
-        listBox.replaceChildren(el("p", emptyMessage(), "empty"));
-      }
-    }
-  };
-
-  const cardHandlers = {
-    onReloadAll: () => loadList(),
-    onArchived: messageId => {
-      collabState.msgItems = collabState.msgItems.filter(m => m.message_id !== messageId);
-      checkEmptyList();
-    },
-    onRefreshSingle: async (messageId, {forceThreadOpen = false, clearReplyDraft = false, sentReplyText = null} = {}) => {
-      const existing = findCardNode(messageId);
-      if (!existing) {
-        loadList();
-        return;
-      }
-      try {
-        const res = await api("hc/message", {actor: hc.actor, id: messageId});
-        const fresh = res?.record;
-        const liveNode = findCardNode(messageId);
-        if (!fresh || !liveNode?.parentNode) return;
-        const prevThread = liveNode.querySelector(".collab-thread");
-        const prevReplyBox = liveNode.querySelector(".collab-reply-textarea");
-        const keepOpen = forceThreadOpen ? true : Boolean(prevThread?.open);
-        const curReplyVal = prevReplyBox?.value || "";
-        const keepDraft = clearReplyDraft || (sentReplyText != null && curReplyVal.trim() === sentReplyText)
-          ? ""
-          : curReplyVal;
-        const idx = collabState.msgItems.findIndex(m => m.message_id === messageId);
-        if (idx >= 0) collabState.msgItems[idx] = fresh;
-        if (!messageMatchesActiveFilters(fresh)) {
-          collabState.msgItems = collabState.msgItems.filter(m => m.message_id !== messageId);
-          animateRemoveNode(liveNode, checkEmptyList);
-          return;
-        }
-        const nextCard = buildMessageCard(fresh, collabState.activeStaffCount, {
-          ...cardHandlers,
-          preserveThreadOpen: keepOpen,
-          preserveReplyDraft: keepDraft,
-        });
-        nextCard.classList.add("is-updated");
-        replaceNodeInPlace(liveNode, nextCard);
-      } catch {
-        loadList();
-      }
-    },
-  };
-
-  const composer = buildMessageComposer(() => {
-    collabState.msgNextBefore = null;
-    loadList({highlightFirst: true});
-  });
-  container.replaceChildren(composer, toolbar, filterMeta, listBox);
-
-  async function loadList({append = false, highlightFirst = false, background = false, moreBtn = null} = {}) {
-    if (!listBox.isConnected) return;
-    if (background && isUserEditingInsideList(container)) return;
-    const {req, signal} = beginCollabListFetch();
-    let progressBar = null;
-    if (!append) {
-      if (listBox.querySelectorAll(".collab-msg-card").length > 0) {
-        progressBar = buildRevalidateBar("テナント内連絡を更新しています…");
-        listBox.prepend(progressBar);
-      } else {
-        listBox.replaceChildren(buildLoadingSkeleton(3, {label: "テナント内連絡を読み込んでいます…"}));
-      }
-    }
-    try {
-      const params = {actor: hc.actor, limit: 30};
-      if (collabState.msgChannel) params.channel = collabState.msgChannel;
-      if (collabState.msgMentionsOnly) params.mentions = "1";
-      if (collabState.msgUnackedOnly) params.unacked = "1";
-      if (collabState.msgUnresolvedOnly) params.unresolved = "1";
-      if (collabState.msgBookmarkedOnly) params.bookmarked = "1";
-      if (collabState.msgQuery) params.q = collabState.msgQuery;
-      if (append && collabState.msgNextBefore) params.before = collabState.msgNextBefore;
-      const data = await api("hc/messages", params, {signal});
-      if (req !== collabState.request || !listBox.isConnected) return;
-      progressBar?.remove();
-
-      collabState.activeStaffCount = Number(data.active_staff_count || 0);
-      const fetched = data.items || [];
-      const newlyAdded = [];
-      if (append) {
-        const seen = new Set(collabState.msgItems.map(m => m.message_id));
-        for (const m of fetched) {
-          if (!seen.has(m.message_id)) {
-            seen.add(m.message_id);
-            collabState.msgItems.push(m);
-            newlyAdded.push(m);
-          }
-        }
-      } else {
-        collabState.msgItems = fetched;
-      }
-      collabState.msgNextBefore = data.next_before || null;
-
-      // When navigated with a target ID, fetch it directly if excluded by active filters or pagination.
-      let missingFocusNotice = null;
-      if (!append && collabState.focusId && !collabState.msgItems.some(m => m.message_id === collabState.focusId)) {
-        try {
-          const targeted = await api("hc/message", {actor: hc.actor, id: collabState.focusId}, {signal});
-          if (req !== collabState.request || !listBox.isConnected) return;
-          if (targeted?.record) {
-            collabState.msgItems = [targeted.record, ...collabState.msgItems];
-          } else {
-            missingFocusNotice = el("p", "指定されたテナント内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
-          }
-        } catch (focusErr) {
-          if (focusErr?.name === "AbortError") return;
-          missingFocusNotice = el("p", "指定されたテナント内連絡を表示できませんでした（アーカイブ済み、または閲覧範囲外です）。", "state-note", {role: "status"});
-        }
-      }
-
-      const hasActiveFilter = Boolean(
-        collabState.msgChannel || collabState.msgMentionsOnly || collabState.msgUnackedOnly
-        || collabState.msgUnresolvedOnly || collabState.msgBookmarkedOnly || collabState.msgQuery
-      );
-      if (hasActiveFilter) {
-        filterMeta.hidden = false;
-        filterMeta.replaceChildren(
-          el("span", `絞り込み中（${collabState.msgItems.length}${collabState.msgNextBefore ? "+" : ""}件表示）`, "hc-quiet"),
-          el("button", "絞り込みを解除", "text-button", {
-            type: "button",
-            onclick: () => {
-              collabState.msgChannel = "";
-              collabState.msgMentionsOnly = false;
-              collabState.msgUnackedOnly = false;
-              collabState.msgUnresolvedOnly = false;
-              collabState.msgBookmarkedOnly = false;
-              collabState.msgQuery = "";
-              collabState.msgNextBefore = null;
-              searchInput.value = "";
-              syncToolbarChips();
-              loadList();
-            },
-          }),
-        );
-      } else {
-        filterMeta.hidden = true;
-        filterMeta.replaceChildren();
-      }
-
-      if (background && isUserEditingInsideList(container)) return;
-      if (!collabState.msgItems.length) {
-        listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
-        return;
-      }
-      let nextBtn = null;
-      if (collabState.msgNextBefore) {
-        nextBtn = el("button", null, "load-more", el("span", "過去の連絡をさらに表示"), {
-          type: "button",
-          onclick: () => {
-            setButtonBusy(nextBtn, true, "読み込み中…");
-            loadList({append: true, moreBtn: nextBtn});
-          },
-        });
-      }
-      if (append && listBox.querySelector(".collab-msg-card")) {
-        const newCards = newlyAdded.map(msg => buildMessageCard(msg, collabState.activeStaffCount, cardHandlers));
-        if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
-        else listBox.querySelector(".load-more")?.remove();
-        listBox.append(...newCards, ...(nextBtn ? [nextBtn] : []));
-        return;
-      }
-      const preservedMsgDrafts = new Map();
-      for (const node of listBox.querySelectorAll(".collab-msg-card")) {
-        const mid = Number(node.dataset?.messageId);
-        if (!mid) continue;
-        const th = node.querySelector(".collab-thread");
-        const draftVal = th?.querySelector(".collab-reply-form")?.querySelector("textarea")?.value || "";
-        if (th?.open || draftVal) {
-          preservedMsgDrafts.set(mid, {open: Boolean(th?.open) || Boolean(draftVal), draft: draftVal});
-        }
-      }
-      const cards = collabState.msgItems.map((msg, i) => {
-        const saved = preservedMsgDrafts.get(msg.message_id);
-        const c = buildMessageCard(msg, collabState.activeStaffCount, saved ? {
-          ...cardHandlers,
-          preserveThreadOpen: saved.open,
-          preserveReplyDraft: saved.draft,
-        } : cardHandlers);
-        if (highlightFirst && i === 0) c.classList.add("is-entering");
-        return c;
-      });
-      if (missingFocusNotice) cards.unshift(missingFocusNotice);
-      if (nextBtn) cards.push(nextBtn);
-      listBox.replaceChildren(...cards);
-      if (!append) listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
-    } catch (err) {
-      progressBar?.remove();
-      if (err?.name === "AbortError") return;
-      if (req !== collabState.request || !listBox.isConnected) return;
-      if (append) {
-        setButtonBusy(moreBtn, false);
-        if (typeof showNotice === "function") showNotice("過去の連絡を読み込めませんでした。もう一度お試しください。", "warn");
-      } else {
-        listBox.replaceChildren(el("div", null, "read-problem", el("p", "テナント内連絡を読み込めませんでした。")));
-      }
-    }
-  }
-
-  collabState.reloadList = (opts = {}) => loadList(opts);
-  loadList();
-}
 
 // ---------- Tab 3: Task Assignment ----------
-
-function buildTaskComposer(onCreated) {
-  const details = el("details", null, "card collab-composer");
-  const summary = el("summary", null, "collab-composer-summary", icon("task"), el("span", "新しいタスクを割り当てる"));
-  const form = el("form", null, "collab-form");
-
-  const titleInput = el("input", null, "", {type: "text", maxlength: "160", required: true, placeholder: "やることを入力（例：申し送り事項の確認）"});
-  const assignee = el("select", null, "", new Option("未割当（誰でも引き受け可）", ""));
-  for (const s of activeStaffOptions()) {
-    assignee.append(new Option(s.name + (s.staff_id === hc.actor ? "（自分）" : ""), String(s.staff_id)));
-  }
-  const priority = el("select", null, "",
-    new Option("通常", "normal"),
-    new Option("高", "high"),
-    new Option("緊急", "urgent"),
-    new Option("低", "low"),
-  );
-  const dueDate = el("input", null, "", {type: "date", value: siteToday()});
-  const dueTime = el("input", null, "", {type: "time", value: ""});
-  const patientSelect = patientSelectControl();
-  const checklistInput = el("textarea", null, "", {rows: "2", maxlength: "1500", placeholder: "1行に1項目ずつ入力するとチェックリストになります（任意）"});
-  const detailInput = el("textarea", null, "", {rows: "2", maxlength: "2000", placeholder: "詳細・引き継ぎメモ（任意、@メンション可、Ctrl/Cmd+Enterで作成）"});
-
-  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型:", "hc-quiet"));
-  for (const tpl of TASK_TEMPLATES) {
-    tplBar.append(el("button", tpl.label, "chip chip-muted", {
-      type: "button",
-      onclick: () => {
-        if (!titleInput.value.trim()) titleInput.value = tpl.title;
-        checklistInput.value = tpl.checklist;
-        titleInput.focus();
-      },
-    }));
-  }
-
-  const status = el("p", "", "state-note", {role: "alert"});
-  const submit = el("button", null, "button button-primary", el("span", "タスクを作成"), {type: "submit"});
-
-  form.append(
-    tplBar,
-    reviewField("タスク名（必須）", titleInput),
-    el("div", null, "collab-form-grid",
-      reviewField("担当者", assignee),
-      reviewField("優先度", priority),
-      reviewField("関連患者（任意）", patientSelect),
-    ),
-    el("div", null, "collab-due-row",
-      reviewField("期限日", dueDate),
-      reviewField("時刻（任意）", dueTime),
-    ),
-    reviewField("手順チェックリスト（任意・1行1項目）", checklistInput),
-    reviewField("詳細（任意）", attachMentionAutocomplete(detailInput)),
-    el("div", null, "collab-form-actions", submit, status),
-  );
-  bindCtrlEnterSubmit(detailInput, form);
-  bindCtrlEnterSubmit(checklistInput, form);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    setButtonBusy(submit, true, "作成中…");
-    status.textContent = "";
-    try {
-      const sentTitleRaw = titleInput.value;
-      const sentChecklistRaw = checklistInput.value;
-      const sentDetailRaw = detailInput.value;
-      const checklist = sentChecklistRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const values = {
-        title: sentTitleRaw.trim(),
-        detail: sentDetailRaw.trim(),
-        priority: priority.value,
-        assignee_staff_id: assignee.value ? Number(assignee.value) : null,
-        checklist,
-        due_date: dueDate.value || null,
-        due_time: dueTime.value || "",
-      };
-      if (patientSelect.value) values.patient_id = Number(patientSelect.value);
-      const res = await hcPost("task.create", {values}, {quiet: true});
-      const taskEditedDuringSend = (
-        titleInput.value !== sentTitleRaw
-        || checklistInput.value !== sentChecklistRaw
-        || detailInput.value !== sentDetailRaw
-      );
-      if (titleInput.value === sentTitleRaw) titleInput.value = "";
-      if (checklistInput.value === sentChecklistRaw) checklistInput.value = "";
-      if (detailInput.value === sentDetailRaw) detailInput.value = "";
-      if (!taskEditedDuringSend) details.open = false;
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      onCreated(res?.record || null);
-    } catch (err) {
-      status.textContent = err.message || "タスクを登録できませんでした。";
-    } finally {
-      setButtonBusy(submit, false);
-    }
-  };
-  details.append(summary, form);
-  return details;
-}
 
 function buildChecklistSection(task, statusLine, onRecordPatched) {
   const items = task.checklist || [];
@@ -1606,7 +1028,8 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
         const res = await hcPost("task.update", {
           task_id: task.task_id, values: {checklist: nextList, version: task.version},
         }, {quiet: true});
-        onRecordPatched(res?.record || null);
+        if (addInput.value.trim() === text) addInput.value = "";
+        onRecordPatched(res?.record || null, {sentStepText: text});
       } catch (err) {
         statusLine.textContent = err.message || "項目を追加できませんでした";
         setButtonBusy(addBtn, false);
@@ -1635,8 +1058,9 @@ function taskMatchesActiveFilters(task) {
   return true;
 }
 
-function buildTaskCard(task, handlers = {}) {
+function buildTaskCard(task, handlers) {
   const {
+    staffName,
     onRecordPatched = null,
     onReloadAll = null,
     preserveCommentsOpen = null,
@@ -1661,22 +1085,12 @@ function buildTaskCard(task, handlers = {}) {
     task.due_date ? chip(`期限 ${dayLabel(task.due_date)}${task.due_time ? " " + task.due_time : ""}`, task.overdue ? "warn" : "muted") : null,
     task.checklist_total > 0 ? chip(`手順 ${task.checklist_done}/${task.checklist_total}`, task.checklist_done === task.checklist_total ? "done" : "info") : null,
     task.bookmarked ? chip("しおり", "info") : null,
-    task.patient_name ? el("button", `患者: ${task.patient_name}`, "chip chip-info", {
-      type: "button", onclick: () => openPatient(task.patient_id),
-    }) : null,
-    task.project_id ? el("button", `MCS${task.mcs_message_id ? ` #${task.mcs_message_id}` : ""}`, "chip chip-planned", {
-      type: "button",
-      onclick: async () => {
-        await setScreen("patients", {view: "mcs", project: task.project_id});
-        if (task.mcs_message_id && typeof openLinkedMessage === "function") openLinkedMessage(task.project_id, task.mcs_message_id);
-      },
-    }) : null,
     task.source_message_id ? el("button", `元の連絡: ${task.source_message_label || `#${task.source_message_id}`}`, "chip chip-muted", {
       type: "button",
       onclick: () => setScreen("collab", {section: "messages", id: task.source_message_id}),
     }) : null,
   );
-  const metaText = `担当: ${task.assignee_name || "未割当"} / 依頼: ${task.creator_name}`;
+  const metaText = `担当: ${staffName(task.assignee_staff_id, task.assignee_name) || "未割当"} / 依頼: ${staffName(task.created_by, task.creator_name)}`;
   const head = el("div", null, "card-head",
     el("div", null, "collab-card-title-wrap", chips, el("h3", task.title)),
     el("div", null, "collab-author-meta",
@@ -1686,24 +1100,27 @@ function buildTaskCard(task, handlers = {}) {
   );
   const detailNode = task.detail ? renderRichMessageBody(task.detail) : null;
   const doneNote = task.status === "done" && task.completed_at
-    ? el("p", `完了: ${task.completed_by_name || ""}（${postTime(task.completed_at)}）${task.completion_note ? ` — ${task.completion_note}` : ""}`, "hc-quiet")
+    ? el("p", `完了: ${staffName(task.completed_by, task.completed_by_name) || ""}（${postTime(task.completed_at)}）${task.completion_note ? ` — ${task.completion_note}` : ""}`, "hc-quiet")
     : null;
 
   const actions = el("div", null, "card-actions");
   const statusLine = el("span", "", "hc-quiet", {role: "status"});
-  const checklistNode = buildChecklistSection(task, statusLine, rec => patchCard(rec));
+  const checklistNode = buildChecklistSection(task, statusLine, patchCard);
 
   const applyUpdate = async (patch, label, btn = null) => {
     if (btn) setButtonBusy(btn, true);
     statusLine.textContent = "更新しています…";
     try {
-      const res = await hcPost("task.update", {task_id: task.task_id, values: {...patch, version: task.version}}, {quiet: true});
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
+      const actor = hc.actor;
+      const res = await updateCollabTask(task, patch);
+      if (actor !== hc.actor) return;
+      collabChanged();
       await patchCard(res?.record || null, {refreshCounts: true});
     } catch (err) {
-      if (btn) setButtonBusy(btn, false);
+      if (btn) {
+        setButtonBusy(btn, false);
+        if (err.code === "outcome_unknown") btn.disabled = true;
+      }
       statusLine.textContent = err.message || `${label}できませんでした`;
     }
   };
@@ -1740,7 +1157,7 @@ function buildTaskCard(task, handlers = {}) {
     const reassign = el("select", null, "collab-reassign", new Option("担当変更…", ""), new Option("未割当にする", "none"));
     for (const s of activeStaffOptions()) {
       if (s.staff_id === task.assignee_staff_id) continue;
-      reassign.append(new Option(`${s.name} へ変更`, String(s.staff_id)));
+      reassign.append(new Option(`${staffName(s.staff_id, s.name)} へ変更`, String(s.staff_id)));
     }
     reassign.setAttribute("aria-label", "担当者を変更");
     reassign.onchange = () => {
@@ -1784,7 +1201,7 @@ function buildTaskCard(task, handlers = {}) {
       el("div", null, "collab-reply-meta",
         el("div", null, "collab-reply-author",
           buildStaffAvatar(c.author_staff_id, c.author_name, {small: true}),
-          el("strong", c.author_name),
+          el("strong", staffName(c.author_staff_id, c.author_name)),
           cTime,
         ),
       ),
@@ -1821,609 +1238,279 @@ function buildTaskCard(task, handlers = {}) {
   return card;
 }
 
-function mountTasksTab(container) {
-  const summaryBar = el("div", null, "collab-summary-strip");
-  const toolbar = el("div", null, "collab-toolbar");
-  const viewChips = el("div", null, "chips");
-  const viewBtns = new Map();
 
-  const syncToolbarState = () => {
-    for (const [key, btn] of viewBtns.entries()) {
-      const active = collabState.taskView === key;
-      btn.className = active ? "chip chip-info" : "chip chip-muted";
-      btn.setAttribute("aria-pressed", String(active));
-    }
-    bmToggle.className = collabState.taskBookmarkedOnly ? "chip chip-info" : "chip chip-muted";
-    bmToggle.setAttribute("aria-pressed", String(collabState.taskBookmarkedOnly));
-  };
-
-  for (const [key, label] of [["mine", "自分の担当"], ["created", "自分が依頼"], ["unassigned", "未割当"], ["overdue", "期限超過"], ["due_today", "本日締切"], ["all", "すべて"]]) {
-    const btn = el("button", label, collabState.taskView === key ? "chip chip-info" : "chip chip-muted", {
-      type: "button", "aria-pressed": String(collabState.taskView === key),
-      onclick: () => {
-        if (collabState.taskView === key) return;
-        collabState.taskView = key;
-        collabState.taskNextBefore = null;
-        syncToolbarState();
-        loadList();
-      },
-    });
-    viewBtns.set(key, btn);
-    viewChips.append(btn);
-  }
-  const bmToggle = el("button", "しおり", collabState.taskBookmarkedOnly ? "chip chip-info" : "chip chip-muted", {
-    type: "button", "aria-pressed": String(collabState.taskBookmarkedOnly),
+// Patient and shift summaries use the same list/actions as the full feeds.
+function patientComposeAction(isTask, patient, onCreated) {
+  // The server resolves a current personal room from this patient. A shared
+  // facility room is never attached to a new private patient note implicitly.
+  const {patient_id: patientId, name: patientName} = patient;
+  const title = ledgerIdentity(patientName, patientId) + (isTask ? " にタスクを追加" : " について事業所内で連絡");
+  return el("button", null, "button brief-create", {
+    type: "button", title,
     onclick: () => {
-      collabState.taskBookmarkedOnly = !collabState.taskBookmarkedOnly;
-      collabState.taskNextBefore = null;
-      syncToolbarState();
-      loadList();
+      const preset = {patientId, patientName, onCreated};
+      if (isTask) openQuickTaskDialog(preset);
+      else openQuickMessageDialog({...preset, channel: "patient"});
     },
-  });
-  const statusSelect = el("select", null, "",
-    new Option("未完了（未着手・進行中）", "active"),
-    new Option("完了済み", "done"),
-    new Option("取消済み", "cancelled"),
-    new Option("すべての状態", "all"),
-  );
-  statusSelect.value = collabState.taskStatus;
-  statusSelect.onchange = () => {
-    collabState.taskStatus = statusSelect.value;
-    collabState.taskNextBefore = null;
-    loadList();
-  };
-
-  const searchForm = el("form", null, "collab-search-form");
-  const searchInput = el("input", null, "", {type: "search", placeholder: "タスク名・詳細・患者名で検索", value: collabState.taskQuery, maxlength: "120"});
-  const flushSearch = bindDebouncedSearch(
-    searchInput,
-    () => collabState.taskQuery,
-    next => {collabState.taskQuery = next; collabState.taskNextBefore = null; loadList();},
-  );
-  searchForm.append(searchInput, el("button", "検索", "button", {type: "submit"}));
-  searchForm.onsubmit = event => {
-    event.preventDefault();
-    const next = searchInput.value.trim();
-    if (next !== collabState.taskQuery) flushSearch();
-    else loadList();
-  };
-  toolbar.append(viewChips, bmToggle, el("label", null, "collab-inline-select", el("span", "状態", "sr-only"), statusSelect), searchForm);
-
-  const filterMeta = el("div", null, "collab-active-filters", {hidden: true});
-  const listBox = el("div", null, "collab-list");
-
-  const renderCounts = c => {
-    summaryBar.replaceChildren(
-      chip(`自分担当 ${c.mine_open || 0}件`, "planned"),
-      chip(`未割当 ${c.unassigned_open || 0}件`, c.unassigned_open ? "info" : "muted"),
-      chip(`期限超過 ${c.overdue || 0}件`, c.overdue ? "warn" : "muted"),
-      chip(`本日締切 ${c.due_today || 0}件`, c.due_today ? "info" : "muted"),
-    );
-  };
-
-  const emptyMessage = () => "該当するタスクはありません。「新しいタスクを割り当てる」から作成できます。";
-  const findTaskNode = taskId =>
-    [...listBox.querySelectorAll(".collab-task-card")].find(n => n.dataset?.taskId === String(taskId));
-  const checkEmptyList = () => {
-    if (!listBox.querySelectorAll(".collab-task-card").length) {
-      if (collabState.taskNextBefore) {
-        collabState.taskNextBefore = null;
-        loadList();
-      } else {
-        listBox.replaceChildren(el("p", emptyMessage(), "empty"));
-      }
-    }
-  };
-
-  const taskHandlers = {
-    onReloadAll: () => loadList(),
-    onRecordPatched: async (
-      taskId,
-      directRecord = null,
-      {forceCommentsOpen = false, clearCommentDraft = false, sentCommentText = "", refreshCounts = false} = {},
-    ) => {
-      const existing = findTaskNode(taskId);
-      if (!existing) {
-        loadList();
-        return;
-      }
-      try {
-        const isHydratedTask = directRecord && typeof directRecord.status === "string" && Array.isArray(directRecord.checklist);
-        const fresh = isHydratedTask ? directRecord : (await api("hc/task", {actor: hc.actor, id: taskId}))?.record;
-        const liveNode = findTaskNode(taskId);
-        if (!fresh || !liveNode?.parentNode) return;
-        const prevThread = liveNode.querySelector(".collab-thread");
-        const curDraft = prevThread?.querySelector(".collab-reply-form")?.querySelector("textarea")?.value || "";
-        const keepDraft = (clearCommentDraft || (sentCommentText && curDraft.trim() === sentCommentText)) ? "" : curDraft;
-        const keepOpen = forceCommentsOpen ? true : (Boolean(prevThread?.open) || Boolean(keepDraft));
-        if (refreshCounts) {
-          api("hc/tasks", {actor: hc.actor, view: "mine", status: "active", limit: 1})
-            .then(d => {if (summaryBar.isConnected && d?.counts) renderCounts(d.counts);})
-            .catch(() => {});
-        }
-        const idx = collabState.taskItems.findIndex(t => t.task_id === taskId);
-        if (idx >= 0) collabState.taskItems[idx] = fresh;
-        if (!taskMatchesActiveFilters(fresh)) {
-          collabState.taskItems = collabState.taskItems.filter(t => t.task_id !== taskId);
-          animateRemoveNode(liveNode, checkEmptyList);
-          return;
-        }
-        const nextCard = buildTaskCard(fresh, {
-          ...taskHandlers,
-          preserveCommentsOpen: keepOpen,
-          preserveCommentDraft: keepDraft,
-        });
-        nextCard.classList.add("is-updated");
-        replaceNodeInPlace(liveNode, nextCard);
-      } catch {
-        loadList();
-      }
-    },
-  };
-
-  const composer = buildTaskComposer(() => {
-    collabState.taskNextBefore = null;
-    loadList({highlightFirst: true});
-  });
-  container.replaceChildren(composer, summaryBar, toolbar, filterMeta, listBox);
-
-  async function loadList({append = false, highlightFirst = false, background = false, moreBtn = null} = {}) {
-    if (!listBox.isConnected) return;
-    if (background && isUserEditingInsideList(container)) return;
-    const {req, signal} = beginCollabListFetch();
-    let progressBar = null;
-    if (!append) {
-      if (listBox.querySelectorAll(".collab-task-card").length > 0) {
-        progressBar = buildRevalidateBar("タスク一覧を更新しています…");
-        listBox.prepend(progressBar);
-      } else {
-        listBox.replaceChildren(buildLoadingSkeleton(3, {label: "タスクを読み込んでいます…"}));
-      }
-    }
-    try {
-      const params = {actor: hc.actor, view: collabState.taskView, status: collabState.taskStatus};
-      if (collabState.taskBookmarkedOnly) params.bookmarked = "1";
-      if (collabState.taskQuery) params.q = collabState.taskQuery;
-      if (append && collabState.taskNextBefore) params.before = collabState.taskNextBefore;
-      const data = await api("hc/tasks", params, {signal});
-      if (req !== collabState.request || !listBox.isConnected) return;
-      progressBar?.remove();
-      renderCounts(data.counts || {});
-      const fetched = data.items || [];
-      const newlyAdded = [];
-      if (append) {
-        const seen = new Set(collabState.taskItems.map(t => t.task_id));
-        for (const t of fetched) {
-          if (!seen.has(t.task_id)) {
-            seen.add(t.task_id);
-            collabState.taskItems.push(t);
-            newlyAdded.push(t);
-          }
-        }
-      } else {
-        collabState.taskItems = fetched;
-      }
-      collabState.taskNextBefore = data.next_before || null;
-
-      // When navigated with a target task ID (e.g. from a completion notification), fetch it directly
-      // so it always appears even if excluded by active/mine/search filters.
-      let missingFocusNotice = null;
-      if (!append && collabState.focusId && !collabState.taskItems.some(t => t.task_id === collabState.focusId)) {
-        try {
-          const targeted = await api("hc/task", {actor: hc.actor, id: collabState.focusId}, {signal});
-          if (req !== collabState.request || !listBox.isConnected) return;
-          if (targeted?.record) {
-            collabState.taskItems = [targeted.record, ...collabState.taskItems];
-          } else {
-            missingFocusNotice = el("p", "指定されたタスクを表示できませんでした（現在の閲覧範囲外、または見つかりません）。", "state-note", {role: "status"});
-          }
-        } catch (focusErr) {
-          if (focusErr?.name === "AbortError") return;
-          missingFocusNotice = el("p", "指定されたタスクを表示できませんでした（現在の閲覧範囲外、または見つかりません）。", "state-note", {role: "status"});
-        }
-      }
-
-      const items = collabState.taskItems;
-      const hasCustomFilter = Boolean(
-        collabState.taskView !== "mine" || collabState.taskStatus !== "active"
-        || collabState.taskBookmarkedOnly || collabState.taskQuery
-      );
-      if (hasCustomFilter) {
-        filterMeta.hidden = false;
-        filterMeta.replaceChildren(
-          el("span", `絞り込み中（${items.length}${collabState.taskNextBefore ? "+" : ""}件表示）`, "hc-quiet"),
-          el("button", "標準（自分の未完了）に戻す", "text-button", {
-            type: "button",
-            onclick: () => {
-              collabState.taskView = "mine";
-              collabState.taskStatus = "active";
-              collabState.taskBookmarkedOnly = false;
-              collabState.taskQuery = "";
-              collabState.taskNextBefore = null;
-              statusSelect.value = "active";
-              searchInput.value = "";
-              syncToolbarState();
-              loadList();
-            },
-          }),
-        );
-      } else {
-        filterMeta.hidden = true;
-        filterMeta.replaceChildren();
-      }
-
-      if (background && isUserEditingInsideList(container)) return;
-      if (!items.length) {
-        listBox.replaceChildren(...[missingFocusNotice, el("p", emptyMessage(), "empty")].filter(Boolean));
-        return;
-      }
-      let nextBtn = null;
-      if (collabState.taskNextBefore) {
-        nextBtn = el("button", null, "load-more", el("span", "残りのタスクをさらに表示"), {
-          type: "button",
-          onclick: () => {
-            setButtonBusy(nextBtn, true, "読み込み中…");
-            loadList({append: true, moreBtn: nextBtn});
-          },
-        });
-      }
-      if (append && listBox.querySelector(".collab-task-card")) {
-        const newCards = newlyAdded.map(task => buildTaskCard(task, taskHandlers));
-        if (moreBtn && moreBtn.parentNode === listBox) moreBtn.remove();
-        else listBox.querySelector(".load-more")?.remove();
-        listBox.append(...newCards, ...(nextBtn ? [nextBtn] : []));
-        return;
-      }
-      const preservedTaskDrafts = new Map();
-      for (const node of listBox.querySelectorAll(".collab-task-card")) {
-        const tid = Number(node.dataset?.taskId);
-        if (!tid) continue;
-        const th = node.querySelector(".collab-thread");
-        const draftVal = th?.querySelector(".collab-reply-form")?.querySelector("textarea")?.value || "";
-        if (th?.open || draftVal) {
-          preservedTaskDrafts.set(tid, {open: Boolean(th?.open) || Boolean(draftVal), draft: draftVal});
-        }
-      }
-      const cards = items.map((task, idx) => {
-        const saved = preservedTaskDrafts.get(task.task_id);
-        const c = buildTaskCard(task, saved ? {
-          ...taskHandlers,
-          preserveCommentsOpen: saved.open,
-          preserveCommentDraft: saved.draft,
-        } : taskHandlers);
-        if (highlightFirst && idx === 0) c.classList.add("is-entering");
-        return c;
-      });
-      if (missingFocusNotice) cards.unshift(missingFocusNotice);
-      if (nextBtn) cards.push(nextBtn);
-      listBox.replaceChildren(...cards);
-      if (!append) listBox.querySelector(".is-focused")?.scrollIntoView({block: "nearest"});
-    } catch (err) {
-      progressBar?.remove();
-      if (err?.name === "AbortError") return;
-      if (req !== collabState.request || !listBox.isConnected) return;
-      if (append) {
-        setButtonBusy(moreBtn, false);
-        if (typeof showNotice === "function") showNotice("残りのタスクを読み込めませんでした。もう一度お試しください。", "warn");
-      } else {
-        listBox.replaceChildren(el("div", null, "read-problem", el("p", "タスクを読み込めませんでした。")));
-      }
-    }
-  }
-
-  collabState.reloadList = (opts = {}) => loadList(opts);
-  loadList();
+  }, icon(isTask ? "task" : "chat"), el("span", isTask ? "タスク追加" : "連絡する"));
 }
 
-// ---------- Tab 4: Shift Handover Summary ----------
+function openBriefFeed(section, patient, id = null) {
+  if (section === "tasks") resetTaskFilters("all");
+  else resetMessageFilters();
+  const patientFilter = patient ? {name: patient.name, patient_id: patient.patient_id} : null;
+  return setScreen("collab", {section, id, patientFilter});
+}
 
-function mountHandoverTab(container) {
-  const toolbar = el("div", null, "collab-toolbar");
-  const hoursWrap = el("div", null, "chips");
-  const hourBtns = new Map();
-  for (const h of [12, 24, 48, 72]) {
-    const btn = el("button", `直近 ${h}時間`, collabState.handoverHours === h ? "chip chip-info" : "chip chip-muted", {
-      type: "button", "aria-pressed": String(collabState.handoverHours === h),
-      onclick: () => {
-        if (collabState.handoverHours === h) return;
-        collabState.handoverHours = h;
-        for (const [val, b] of hourBtns.entries()) {
-          const active = val === h;
-          b.className = active ? "chip chip-info" : "chip chip-muted";
-          b.setAttribute("aria-pressed", String(active));
-        }
-        loadHandover();
-      },
-    });
-    hourBtns.set(h, btn);
-    hoursWrap.append(btn);
+function acknowledgeCollab(messageId, notificationId) {
+  const actor = hc.actor;
+  return hcPost("message.ack", {message_id: messageId, note: "", notification_id: notificationId}, {quiet: true,
+    verify: data => data?.record?.message_id === messageId && data.record.staff_id === actor
+      && Number.isFinite(data.record.acked_at) && data.record.acked_at > 0});
+}
+
+function updateCollabTask(task, changes, notificationId) {
+  const body = {task_id: task.task_id, values: {...changes, version: task.version}, notification_id: notificationId};
+  return hcPost("task.update", body, {quiet: true,
+    verify: data => data?.record?.task_id === task.task_id && data.record.version === task.version + 1
+      && (!changes.status || data.record.status === changes.status)
+      && (!Object.hasOwn(changes, "assignee_staff_id") || data.record.assignee_staff_id === changes.assignee_staff_id)});
+}
+
+function collabChanged() {
+  notifState.pollEtag = "";
+  broadcastNotifSync();
+  return pollNotifications({force: true});
+}
+
+function briefRow(item, section, {patient, actor, staffName, refresh}) {
+  const isTask = section === "tasks";
+  const id = isTask ? item.task_id : item.message_id;
+  const row = el("div", null, "brief-row", {role: "group", "aria-labelledby": "brief-" + section + "-" + id});
+  const live = () => row.isConnected && hc.actor === actor;
+  const open = () => live() && openBriefFeed(section, patient, id);
+  const body = el("button", null, "feed-row", {type: "button", onclick: open},
+    feedRowContent(item, isTask, staffName), el("span", "を開く", "sr-only"));
+  body.querySelector(".feed-subject").id = "brief-" + section + "-" + id;
+  row.append(body);
+  const status = el("div", null, "brief-status", {role: "status"});
+  const pending = isTask ? item.checklist_total === 0 && Number.isSafeInteger(item.version)
+    : item.acked_by_me === false && item.author_staff_id && item.author_staff_id !== actor;
+  if (pending) {
+    const label = isTask ? "完了" : "確認";
+    const action = el("button", null, "button brief-action", {type: "button",
+      title: isTask ? "完了にする" : "確認済みにする"}, icon("check"), el("span", label));
+    action.onclick = async () => {
+      if (!live() || action.disabled) return;
+      setButtonBusy(action, true);
+      status.replaceChildren();
+      try {
+        if (isTask) await updateCollabTask(item, {status: "done"});
+        else await acknowledgeCollab(id);
+      } catch (err) {
+        if (!live()) return;
+        setButtonBusy(action, false);
+        action.disabled = ["outcome_unknown", "version_conflict", "not_found"].includes(err.code);
+        status.replaceChildren(el("span", err.message || "記録できませんでした。"),
+          el("button", "再読み込み", "text-button", {type: "button", onclick: () => refresh()}));
+        return;
+      }
+      if (hc.actor === actor) collabChanged();
+      if (live()) refresh({section, id});
+    };
+    row.append(action, status);
+  } else if (isTask || !item.acked_by_me) {
+    body.classList.add("has-chevron");
+    body.append(icon("chevron"));
+  } else {
+    row.append(el("span", null, "brief-confirmed", icon("check"), el("span", "確認済み")));
   }
-  const quickMsg = el("button", "引き継ぎ連絡を書く", "button", {
-    type: "button",
-    onclick: () => openQuickMessageDialog({channel: "general", defaultTitle: "シフト引き継ぎ", onCreated: () => loadHandover()}),
-  });
-  toolbar.append(hoursWrap, quickMsg);
+  row.dataset.itemId = id;
+  return row;
+}
 
-  const content = el("div", null, "collab-handover-grid");
+function briefSection(section, data, context) {
+  const task = section === "tasks";
+  const items = data[section];
+  const total = data.counts?.[task ? "open_tasks" : "messages"];
+  const count = total > items.length ? items.length + "/" + total :
+    String(items.length) + (data["more_" + section] ? "+" : "");
+  const title = task ? "未完了タスク" : "メッセージ";
+  const head = el("div", null, "brief-head", el("h3", null, "", icon(task ? "task" : "chat"),
+    el("span", title), el("span", String(count), "feed-count")));
+  if (data.counts) {
+    const c = data.counts;
+    const badges = task ? [["期限超過", c.overdue_tasks], ["本日", c.due_today_tasks]]
+      : [["未解決", c.unresolved_messages], ["未確認", c.unacked_messages]];
+    for (const [label, n] of badges) if (n) head.append(chip(label + " " + n, "warn"));
+  }
+  head.append(el("button", null, "text-button", {
+    type: "button", "aria-label": title + "をすべて開く",
+    title: context.patient ? "この患者の" + title + "を表示" : "期間を絞らずに" + title + "を表示",
+    onclick: () => openBriefFeed(section, context.patient),
+  }, el("span", "すべて"), icon("chevron")));
+  const body = el("section", null, "brief-section", head);
+  body.dataset.section = section;
+  if (!items.length) body.append(el("p", "該当なし", "hc-quiet"));
+  for (const item of items) body.append(briefRow(item, section, context));
+  return body;
+}
+
+function focusBriefItem(root, action) {
+  if (!action || document.activeElement !== document.body) return;
+  const section = root.querySelector('[data-section="' + action.section + '"]');
+  const target = section?.querySelector('[data-item-id="' + action.id + '"] .feed-row') ||
+    section?.querySelector(".feed-row") || section?.querySelector(".text-button") || root.querySelector("button");
+  target?.focus({preventScroll: true});
+}
+
+// ---------- Shift handover ----------
+function mountHandoverTab(container) {
+  const actor = hc.actor;
+  let selected = "messages";
+  const hours = el("select", null, "brief-hours", {"aria-label": "引き継ぎの期間"});
+  for (const h of [12, 24, 48, 72]) hours.append(new Option("直近" + h + "時間", String(h)));
+  hours.value = String(collabState.handoverHours);
+  hours.onchange = () => {
+    collabState.handoverHours = Number(hours.value);
+    loadHandover();
+  };
+  const compose = el("button", null, "button button-primary", {
+    type: "button", onclick: () => openQuickMessageDialog({channel: "general", defaultTitle: "シフト引き継ぎ",
+      onCreated: () => {selected = "messages"; loadHandover();}}),
+  }, icon("chat"), el("span", "引き継ぎを書く"));
+  const duty = el("span", null, "brief-duty");
+  const toolbar = el("div", null, "brief-toolbar", hours,
+    actionHelp("引き継ぎの対象", "期間内のメッセージとMCSの受信通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
+    duty, compose);
+  const content = el("div", null, "shift-board");
   container.replaceChildren(toolbar, content);
 
-  async function loadHandover() {
-    if (!content.isConnected) return;
+  async function loadHandover(action) {
+    if (!content.isConnected || actor !== hc.actor) return;
     const {req, signal} = beginCollabListFetch();
-    let progressBar = null;
-    if (content.querySelectorAll(".card").length > 0) {
-      progressBar = buildRevalidateBar("引き継ぎサマリーを更新しています…");
-      content.prepend(progressBar);
-    } else {
-      content.replaceChildren(buildLoadingSkeleton(3, {label: "引き継ぎ情報をまとめています…"}));
+    const current = () => req === collabState.request && content.isConnected && hc.actor === actor;
+    const duration = collabState.handoverHours;
+    const keep = content.dataset.hours === String(duration) && content.querySelector(".brief-section");
+    const progress = keep ? buildRevalidateBar("引き継ぎを更新しています…") : null;
+    if (progress) content.prepend(progress);
+    else {
+      duty.textContent = "";
+      content.replaceChildren(buildLoadingSkeleton(3, {label: "引き継ぎを読み込んでいます…"}));
     }
     try {
-      const data = await api("hc/handover", {actor: hc.actor, hours: collabState.handoverHours}, {signal});
-      if (req !== collabState.request || !content.isConnected) return;
-      progressBar?.remove();
-      const c = data.counts || {};
-      const dutyNames = (data.duty_staff || []).map(s => s.name).join("、");
-      const statsStrip = el("div", null, "collab-summary-strip",
-        dutyNames ? chip(`現在の当番: ${dutyNames}`, "info") : null,
-        chip(`未解決の相談 ${c.unresolved_messages || 0}件`, c.unresolved_messages ? "warn" : "done"),
-        chip(`未確認の重要連絡 ${c.unacked_messages || 0}件`, c.unacked_messages ? "warn" : "done"),
-        chip(`期限超過タスク ${c.overdue_tasks || 0}件`, c.overdue_tasks ? "warn" : "done"),
-        chip(`本日締切タスク ${c.due_today_tasks || 0}件`, c.due_today_tasks ? "info" : "muted"),
-        chip(`MCS新着 ${c.mcs_recent || 0}件（未読 ${c.mcs_unread || 0}）`, c.mcs_unread ? "planned" : "muted"),
-      );
-
-      const msgSec = el("section", null, "card", el("div", null, "card-head", el("h3", "重要・未解決・直近のテナント内連絡")));
-      if (!(data.messages || []).length) {
-        msgSec.append(el("p", "この期間の重要なテナント内連絡はありません。", "hc-quiet"));
-      } else {
-        for (const m of data.messages) {
-          const unresolved = m.needs_resolution && !m.resolved_at;
-          const ackChip = m.acked_by_me ? chip("確認済み", "done") : chip("未確認", "warn");
-          let ackBtn = null;
-          if (!m.acked_by_me) {
-            ackBtn = el("button", null, "button", el("span", "確認済みにする"), {
-              type: "button",
-              onclick: async () => {
-                setButtonBusy(ackBtn, true);
-                try {
-                  await hcPost("message.ack", {message_id: m.message_id, note: ""}, {quiet: true});
-                  notifState.pollEtag = "";
-                  broadcastNotifSync();
-                  pollNotifications({force: true});
-                  replaceNodeInPlace(ackChip, chip("確認済み", "done"));
-                  ackBtn.remove();
-                } catch {
-                  setButtonBusy(ackBtn, false);
-                }
-              },
-            });
-          }
-          const row = el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                unresolved ? chip("未解決の相談", "warn") : null,
-                m.pinned ? chip("ピン留め", "info") : null,
-                m.priority !== "normal" ? chip(MSG_PRIORITIES[m.priority], "warn") : null,
-                m.patient_name ? chip(m.patient_name, "muted") : null,
-                ackChip,
-              ),
-              el("strong", m.title || m.body.slice(0, 60)),
-              el("p", `${m.author_name} · ${notifTime(m.created_at)} — ${m.body.slice(0, 120)}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              ackBtn,
-              el("button", "開く", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "messages", id: m.message_id}),
-              }),
-            ),
-          );
-          msgSec.append(row);
-        }
+      const data = await api("hc/handover", {actor, hours: duration}, {signal});
+      if (!current()) return;
+      const c = data.counts;
+      if (data.hours !== duration || !Array.isArray(data.mcs_recent) || !c ||
+          ![c.messages, c.open_tasks, c.mcs_recent].every(Number.isSafeInteger)) throw new Error();
+      const context = {actor, staffName: collabStaffNames(), refresh: loadHandover};
+      const people = data.duty_staff.map(s => context.staffName(s.staff_id, s.name));
+      duty.textContent = people.length ? "当番　" + people.join("、") : "";
+      const choose = el("div", null, "brief-choices", {role: "group", "aria-label": "引き継ぎの種類"});
+      const grid = el("div", null, "brief-columns");
+      const switchSection = key => {
+        selected = key;
+        grid.dataset.selected = key;
+        for (const button of choose.children) button.setAttribute("aria-pressed", String(button.dataset.key === key));
+      };
+      for (const [key, label, count] of [["messages", "連絡", c.messages], ["tasks", "タスク", c.open_tasks], ["mcs", "MCS", c.mcs_recent]]) {
+        const button = el("button", null, "", {type: "button", onclick: () => switchSection(key)},
+          el("span", label), el("span", String(count), "feed-count"));
+        button.dataset.key = key;
+        choose.append(button);
       }
-
-      const taskSec = el("section", null, "card", el("div", null, "card-head", el("h3", "未完了・要対応タスク")));
-      if (!(data.tasks || []).length) {
-        taskSec.append(el("p", "未完了のタスクはありません。", "hc-quiet"));
-      } else {
-        for (const t of data.tasks) {
-          let rowNode = null;
-          const doneBtn = el("button", null, "button", el("span", "完了"), {
-            type: "button",
-            onclick: async () => {
-              setButtonBusy(doneBtn, true);
-              try {
-                await hcPost("task.update", {task_id: t.task_id, values: {status: "done", version: t.version}}, {quiet: true});
-                notifState.pollEtag = "";
-                broadcastNotifSync();
-                pollNotifications({force: true});
-                animateRemoveNode(rowNode, () => {
-                  if (!taskSec.querySelectorAll(".collab-handover-row").length) {
-                    taskSec.append(el("p", "未完了のタスクはありません。", "hc-quiet"));
-                  }
-                });
-              } catch {
-                setButtonBusy(doneBtn, false);
-              }
-            },
-          });
-          rowNode = el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                t.overdue ? chip("期限超過", "warn") : t.due_today ? chip("本日締切", "info") : chip(TASK_STATUSES[t.status], "muted"),
-                t.patient_name ? chip(t.patient_name, "muted") : null,
-                t.due_date ? chip(dayLabel(t.due_date), t.overdue ? "warn" : "muted") : null,
-              ),
-              el("strong", t.title),
-              el("p", `担当: ${t.assignee_name || "未割当"} / 依頼: ${t.creator_name}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              doneBtn,
-              el("button", "開く", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "tasks", id: t.task_id}),
-              }),
-            ),
-          );
-          taskSec.append(rowNode);
-        }
+      const mcs = el("section", null, "brief-section",
+        el("div", null, "brief-head", el("h3", null, "", icon("bell"), el("span", "MCS受信"),
+          el("span", String(c.mcs_recent), "feed-count")), c.mcs_unread ? chip("未読 " + c.mcs_unread, "info") : null));
+      mcs.dataset.section = "mcs";
+      if (!data.mcs_recent.length) mcs.append(el("p", "期間内の受信通知なし", "hc-quiet"));
+      for (const item of data.mcs_recent) {
+        mcs.append(buildNotificationCard(item, {compact: true, onChanged: () => loadHandover()}));
       }
-
-      const mcsSec = el("section", null, "card", el("div", null, "card-head", el("h3", "直近のMCS受信")));
-      if (!(data.mcs_recent || []).length) {
-        mcsSec.append(el("p", "この期間の新しいMCS受信通知はありません。", "hc-quiet"));
-      } else {
-        for (const n of data.mcs_recent) {
-          mcsSec.append(buildNotificationCard(n, {compact: true, onChanged: () => loadHandover()}));
-        }
+      if (c.mcs_recent > data.mcs_recent.length) {
+        mcs.append(el("button", "通知をすべて開く", "text-button", {type: "button",
+          onclick: () => showCollab({section: "notifications"})}));
       }
-
-      content.replaceChildren(statsStrip, msgSec, taskSec, mcsSec);
+      grid.append(briefSection("messages", data, context),
+        el("div", null, "brief-side", briefSection("tasks", data, context), mcs));
+      switchSection(selected);
+      content.dataset.hours = duration;
+      content.replaceChildren(choose, grid);
+      focusBriefItem(content, action);
     } catch (err) {
-      progressBar?.remove();
-      if (err?.name === "AbortError") return;
-      if (req !== collabState.request || !content.isConnected) return;
-      content.replaceChildren(el("div", null, "read-problem", el("p", "引き継ぎ情報を読み込めませんでした。")));
+      if (!current() || err?.name === "AbortError") return;
+      duty.textContent = "";
+      content.replaceChildren(readProblem("引き継ぎを読み込めませんでした。", null, () => loadHandover()));
+    } finally {
+      progress?.remove();
     }
   }
-
   collabState.reloadList = () => loadHandover();
   loadHandover();
 }
 
-// ---------- Embedded widgets for Patient Sheet and Today Screen ----------
+// ---------- Patient sheet and today ----------
 
-function patientCollabCard(patient, mcsLink, current) {
+function patientCollabCard(patient, current) {
   if (!hc.enabled || hc.readOnly || !patient?.patient_id) return null;
   const body = el("div", null, "sheet-collab-body");
-  const projectId = mcsLink?.project_id || null;
   let loadSeq = 0;
-  const load = async () => {
+  const load = async action => {
     const seq = ++loadSeq;
-    const reqActor = hc.actor;
-    if (!notifEnabled() || !reqActor) {
-      body.replaceChildren(el("p", "画面上部で操作者を選択すると、この患者のテナント内連絡とタスクを表示します。", "hc-quiet"));
+    const actor = hc.actor;
+    if (!notifEnabled()) {
+      body.replaceChildren(operatorPrompt());
       return;
     }
-    body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "テナント内連絡とタスクを確認しています…"}));
+    const active = () => seq === loadSeq && hc.actor === actor && current() && body.isConnected;
+    body.replaceChildren(buildLoadingSkeleton(2, {compact: true, label: "連絡とタスクを読み込んでいます…"}));
     try {
-      const data = await api("hc/patient-collab", {actor: reqActor, patient: patient.patient_id});
-      if (seq !== loadSeq || hc.actor !== reqActor || !current() || !body.isConnected) return;
-      const tasks = data.tasks || [], msgs = data.messages || [];
-      if (!tasks.length && !msgs.length) {
-        body.replaceChildren(el("p", "この患者に紐づく未完了のタスクやテナント内連絡はありません。", "hc-quiet"));
-        return;
+      const data = await api("hc/patient-collab", {actor, patient: patient.patient_id});
+      if (!active()) return;
+      if (data.patient_id !== patient.patient_id ||
+          ![data.messages, data.tasks].every(items => Array.isArray(items) && items.every(item => item.patient_id === patient.patient_id))) {
+        throw new Error("患者を照合できませんでした。");
       }
-      const nodes = [];
-      if (tasks.length) {
-        nodes.push(el("h4", `未完了タスク ${tasks.length}件`));
-        for (const t of tasks) {
-          let rowNode = null;
-          const doneBtn = el("button", null, "button", el("span", "完了"), {
-            type: "button",
-            onclick: async () => {
-              setButtonBusy(doneBtn, true);
-              try {
-                await hcPost("task.update", {task_id: t.task_id, values: {status: "done", version: t.version}}, {quiet: true});
-                notifState.pollEtag = "";
-                broadcastNotifSync();
-                pollNotifications({force: true});
-                animateRemoveNode(rowNode, load);
-              } catch {
-                setButtonBusy(doneBtn, false);
-              }
-            },
-          });
-          rowNode = el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                t.overdue ? chip("期限超過", "warn") : t.due_today ? chip("本日締切", "info") : chip(TASK_STATUSES[t.status], "muted"),
-                t.due_date ? chip(dayLabel(t.due_date), t.overdue ? "warn" : "muted") : null,
-              ),
-              el("strong", t.title),
-              el("p", `担当: ${t.assignee_name || "未割当"}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              doneBtn,
-              el("button", "詳細", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "tasks", id: t.task_id}),
-              }),
-            ),
-          );
-          nodes.push(rowNode);
-        }
-      }
-      if (msgs.length) {
-        nodes.push(el("h4", `最近のテナント内連絡 ${msgs.length}件`));
-        for (const m of msgs) {
-          const unresolved = m.needs_resolution && !m.resolved_at;
-          const ackChip = m.acked_by_me ? chip("確認済み", "done") : chip("未確認", "warn");
-          let ackBtn = null;
-          if (!m.acked_by_me) {
-            ackBtn = el("button", null, "button", el("span", "確認"), {
-              type: "button",
-              onclick: async () => {
-                setButtonBusy(ackBtn, true);
-                try {
-                  await hcPost("message.ack", {message_id: m.message_id, note: ""}, {quiet: true});
-                  notifState.pollEtag = "";
-                  broadcastNotifSync();
-                  pollNotifications({force: true});
-                  replaceNodeInPlace(ackChip, chip("確認済み", "done"));
-                  ackBtn.remove();
-                } catch {
-                  setButtonBusy(ackBtn, false);
-                }
-              },
-            });
-          }
-          nodes.push(el("div", null, "collab-handover-row",
-            el("div", null, "collab-handover-main",
-              el("div", null, "chips",
-                unresolved ? chip("未解決の相談", "warn") : null,
-                m.pinned ? chip("ピン留め", "info") : null,
-                ackChip,
-              ),
-              el("strong", m.title || m.body.slice(0, 60)),
-              el("p", `${m.author_name} · ${notifTime(m.created_at)}${m.reply_count ? ` · 返信 ${m.reply_count}` : ""}`, "hc-quiet"),
-            ),
-            el("div", null, "card-actions",
-              ackBtn,
-              el("button", "開く", "text-button", {
-                type: "button",
-                onclick: () => setScreen("collab", {section: "messages", id: m.message_id}),
-              }),
-            ),
-          ));
-        }
-      }
-      body.replaceChildren(...nodes);
-    } catch {
-      if (seq === loadSeq && hc.actor === reqActor && current() && body.isConnected) {
-        body.replaceChildren(el("p", "テナント内連絡・タスクを読み込めませんでした。", "hc-quiet"));
-      }
+      const context = {patient, actor, staffName: collabStaffNames(), refresh: load};
+      const sections = ["messages", "tasks"].filter(key => data[key].length);
+      if (sections.length) body.replaceChildren(...sections.map(key => briefSection(key, data, context)));
+      else body.replaceChildren(el("p", "メッセージ・未完了タスクなし", "hc-quiet"));
+      focusBriefItem(widget, action);
+    } catch (err) {
+      if (active()) body.replaceChildren(readProblem("連絡とタスクを読み込めませんでした。", err, () => load()));
     }
   };
-  const actions = [
-    el("button", "＋ テナント内連絡", "button", {
-      type: "button",
-      onclick: () => openQuickMessageDialog({channel: "patient", patientId: patient.patient_id, patientName: patient.name, projectId, onCreated: load}),
-    }),
-    el("button", "＋ タスク追加", "button", {
-      type: "button",
-      onclick: () => openQuickTaskDialog({patientId: patient.patient_id, patientName: patient.name, projectId, onCreated: load}),
-    }),
-  ];
-  const widget = card("この患者のテナント内連絡・タスク", [body], {wide: true, actions});
-  widget.classList.add("actor-restricted");
+  const actions = [false, true].map(task => patientComposeAction(task, patient, () => load()));
+  const widget = card("連絡・タスク", [body], {wide: true, actions});
+  widget.classList.add("actor-restricted", "sheet-collab");
   widget.refreshActor = () => {
-    const active = notifEnabled();
-    for (const btn of actions) btn.hidden = !active;
+    for (const btn of actions) btn.hidden = !notifEnabled();
     load();
   };
   widget.refreshActor();
   return widget;
+}
+
+function resetTaskFilters(view = "mine") {
+  collabState.taskView = view;
+  collabState.taskStatus = "active";
+  collabState.taskBookmarkedOnly = false;
+  collabState.taskQuery = "";
+}
+
+function openTaskView(view) {
+  resetTaskFilters(view);
+  return setScreen("collab", {section: "tasks"});
+}
+
+function resetMessageFilters({unacked = false, unresolved = false} = {}) {
+  collabState.msgChannel = "";
+  collabState.msgMentionsOnly = false;
+  collabState.msgUnackedOnly = unacked;
+  collabState.msgUnresolvedOnly = unresolved;
+  collabState.msgBookmarkedOnly = false;
+  collabState.msgQuery = "";
 }
 
 function attachTodayCollabStrip(host) {
@@ -2431,81 +1518,62 @@ function attachTodayCollabStrip(host) {
   const slot = el("div", null, "today-collab-slot actor-restricted");
   host.prepend(slot);
   let stripSeq = 0;
-  const loadStrip = () => {
+  const loadStrip = async () => {
     const seq = ++stripSeq;
     slot.replaceChildren();
+    slot.hidden = true;
+    slot.syncUnread = null;
     if (!notifEnabled()) return;
-    const reqActor = hc.actor;
-    api("hc/handover", {actor: reqActor, hours: 24}).then(data => {
-      if (seq !== stripSeq || hc.actor !== reqActor || !slot.isConnected || !data?.counts) return;
+    const actor = hc.actor;
+    const current = () => seq === stripSeq && hc.actor === actor && slot.isConnected;
+    const metric = (label, tone, onclick) => el("button", null, `today-metric today-${tone}`,
+      {type: "button", onclick}, el("span", label), el("strong"));
+    const unread = metric("未読通知", "info", () => {
+      collabState.notifFilter = "unread";
+      collabState.notifCategory = "";
+      setScreen("collab", {section: "notifications"});
+    });
+    const items = el("div", null, "today-metrics", unread);
+    const more = el("button", "引き継ぎ", "text-button", icon("chevron"), {
+      type: "button", onclick: () => setScreen("collab", {section: "handover"}),
+    });
+    const banner = el("section", null, "today-collab-banner", el("strong", "事業所内"), items, more);
+    // The first notification poll and the board totals can arrive in either order.
+    slot.syncUnread = () => {
+      if (!current()) return;
+      const n = notifState.actor === actor ? notifState.unreadTotal : 0;
+      unread.hidden = !n;
+      unread.querySelector("strong").textContent = `${n}件`;
+      slot.hidden = unread.hidden && items.children.length === 1;
+    };
+    slot.append(banner);
+    slot.syncUnread();
+    try {
+      const data = await api("hc/handover", {actor, overview: 1});
+      if (!current()) return;
+      if (!data?.counts) throw new Error("missing_counts");
       const c = data.counts;
-      const items = [];
-      if (notifState.unreadTotal > 0) {
-        items.push(el("button", `未読通知 ${notifState.unreadTotal}件`, "chip chip-info", {
-          type: "button", onclick: () => {
-            collabState.notifFilter = "unread";
-            collabState.notifCategory = "";
-            setScreen("collab", {section: "notifications"});
-          },
-        }));
-      }
-      if (c.overdue_tasks > 0) {
-        items.push(el("button", `期限超過タスク ${c.overdue_tasks}件`, "chip chip-warn", {
-          type: "button", onclick: () => {
-            collabState.taskView = "overdue";
-            collabState.taskStatus = "active";
-            collabState.taskBookmarkedOnly = false;
-            collabState.taskQuery = "";
-            setScreen("collab", {section: "tasks"});
-          },
-        }));
-      }
-      if (c.due_today_tasks > 0) {
-        items.push(el("button", `本日締切タスク ${c.due_today_tasks}件`, "chip chip-planned", {
-          type: "button", onclick: () => {
-            collabState.taskView = "due_today";
-            collabState.taskStatus = "active";
-            collabState.taskBookmarkedOnly = false;
-            collabState.taskQuery = "";
-            setScreen("collab", {section: "tasks"});
-          },
-        }));
-      }
-      if (c.unresolved_messages > 0) {
-        items.push(el("button", `未解決の相談 ${c.unresolved_messages}件`, "chip chip-warn", {
-          type: "button", onclick: () => {
-            collabState.msgChannel = "";
-            collabState.msgMentionsOnly = false;
-            collabState.msgUnackedOnly = false;
-            collabState.msgUnresolvedOnly = true;
-            collabState.msgBookmarkedOnly = false;
-            collabState.msgQuery = "";
-            setScreen("collab", {section: "messages"});
-          },
-        }));
-      }
-      if (c.unacked_messages > 0) {
-        items.push(el("button", `未確認の重要連絡 ${c.unacked_messages}件`, "chip chip-info", {
-          type: "button", onclick: () => {
-            collabState.msgChannel = "";
-            collabState.msgMentionsOnly = false;
-            collabState.msgUnackedOnly = true;
-            collabState.msgUnresolvedOnly = false;
-            collabState.msgBookmarkedOnly = false;
-            collabState.msgQuery = "";
-            setScreen("collab", {section: "messages"});
-          },
-        }));
-      }
-      if (!items.length) return;
-      slot.replaceChildren(el("section", null, "card today-collab-banner",
-        el("strong", "事業所内の動き"),
-        el("div", null, "chips", ...items),
-        el("button", "引き継ぎを開く", "text-button", {
-          type: "button", onclick: () => setScreen("collab", {section: "handover"}),
-        }),
-      ));
-    }).catch(() => {});
+      const add = (label, count, tone, onclick) => {
+        if (!count) return;
+        const button = metric(label, tone, onclick);
+        button.querySelector("strong").textContent = `${count}件`;
+        items.append(button);
+      };
+      const messages = filters => {
+        resetMessageFilters(filters);
+        return setScreen("collab", {section: "messages"});
+      };
+      add("期限超過タスク", c.overdue_tasks, "warn", () => openTaskView("overdue"));
+      add("本日締切タスク", c.due_today_tasks, "planned", () => openTaskView("due_today"));
+      add("未完了タスク", c.open_tasks, "info", () => openTaskView("all"));
+      add("未解決の相談", c.unresolved_messages, "warn", () => messages({unresolved: true}));
+      add("未確認の連絡", c.unacked_messages, "info", () => messages({unacked: true}));
+    } catch {
+      if (!current()) return;
+      items.append(el("span", "連絡とタスクの件数を取得できませんでした。", "state-note", {role: "status"}),
+        el("button", "再試行", "text-button", {type: "button", onclick: loadStrip}));
+    }
+    slot.syncUnread();
   };
   slot.refreshActor = loadStrip;
   loadStrip();

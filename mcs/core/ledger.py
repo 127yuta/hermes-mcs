@@ -664,7 +664,8 @@ class LedgerReader(Ledger):
             raise
 
 
-def valid_mcs_db(path: str, *, deadline: float | None = None) -> bool:
+def valid_mcs_db(path: str, *, deadline: float | None = None,
+                 isolated_snapshot: bool = False) -> bool:
     """Validate a static recovery/publication candidate without sidecars."""
     if not os.path.isfile(path) or os.path.getsize(path) == 0:
         return False
@@ -676,6 +677,12 @@ def valid_mcs_db(path: str, *, deadline: float | None = None) -> bool:
         try:
             if deadline is not None:
                 sql_deadline.stop_at(db, deadline, clock=monotonic)
+            if isolated_snapshot:
+                # Only the fenced validator child owns a stable, private copy
+                # and confines a mapped-file I/O fault to a failed candidate.
+                # SQLite bounds the read-only mapping by the file and build
+                # limits. The same checks run even when mapping is disabled.
+                db.execute("PRAGMA mmap_size=4294967296").fetchone()
             if db.execute("PRAGMA quick_check").fetchone()[0] != "ok" \
                     or not ledger_static_contract.static_contract_ok(db, schema_version=SCHEMA_VERSION):
                 return False

@@ -409,10 +409,10 @@ def test_time_only_probe_rotates_after_failure_without_extra_gets(db):
     def latest(pid):
         calls.append(pid)
         if pid == 1:
-            raise mcs_contract.MCSError("http_error", status=503)
+            raise mcs_contract.MCSError("http_error", "GET /synthetic", status=503)
         return {"message_id": 200}
 
-    assert _capture(db, patients, latest=latest)["errors"] == ["probe 1: http_error"]
+    assert _capture(db, patients, latest=latest)["errors"] == ["probe 1: http_error(status=503)"]
     assert calls == [1]
     assert _capture(db, patients, latest=latest)["errors"] == []
     assert calls == [1, 2]

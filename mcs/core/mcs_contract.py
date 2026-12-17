@@ -160,13 +160,19 @@ def valid_group_name(value):
     return value.strip() or None
 
 
+def acquisition_code(error: MCSError) -> str:
+    """Keep a numeric HTTP status for diagnostics without including request details."""
+    status = getattr(error, "status", None)
+    return f"{error.kind}(status={status})" if type(status) is int and 100 <= status <= 599 else error.kind
+
+
 def describe_error(e: Exception) -> str:
     """Describe structured acquisition failures without response bodies.
 
     MCSError.detail is internal structured text (e.g.
     'auto_login=keychain_locked') and is safe for logs/alerts."""
     if isinstance(e, MCSError):
-        base = f"{e.kind}(status={e.status})" if e.status else e.kind
+        base = acquisition_code(e)
         detail = getattr(e, "detail", "")
         return f"{base}: {detail}" if detail else base
     return type(e).__name__

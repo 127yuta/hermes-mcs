@@ -373,6 +373,21 @@ def test_one_matching_delivery_resolves_older_claims_without_settling_them(store
         'WHERE r.card_id=? ORDER BY r.render_rev', (card,))] == ['unknown', 'not_sent', 'held', 'delivered']
 
 
+def test_selected_unfinished_parts_require_later_proof_in_their_own_scope(stored):
+    card, first = _render(stored, [('body_part', 'unknown', None)])
+    _render(stored, [('body_part', 'delivered', None)], card=card, revision=2)
+    _, newest = _render(stored, [('body_part', 'unknown', None)], card=card, revision=3)
+    _, other = _render(stored, [('body_part', 'unknown', None)], card=card, revision=4)
+    _, proof = _render(stored, [('body_part', 'delivered', None)], card=card, revision=5)
+    stored.execute("UPDATE notification_renders SET channel_id='synthetic-other' WHERE delivery_id IN (?,?)",
+                   (other, proof))
+    # Only candidates are filtered. Both proofs are outside this selection, and
+    # neither proves delivery of revision 3 (earlier receipt or wrong channel).
+    rows = list(notify_delivery_health._incomplete_part_rows(stored, SLACK, delivery_ids=[first, newest, other]))
+    assert [(row['delivery_id'], row['superseded']) for row in rows] == [(newest, 1)]
+    assert not list(notify_delivery_health._incomplete_part_rows(stored, SLACK, delivery_ids=[]))
+
+
 @pytest.mark.parametrize('field', ['profile', 'application_id', 'guild_id', 'team_id', 'channel_id', 'transport'])
 def test_other_delivery_scope_cannot_resolve_an_old_part(stored, field):
     card, _ = _render(stored, [('body_part', 'unknown', None)])

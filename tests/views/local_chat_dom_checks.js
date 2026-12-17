@@ -1769,14 +1769,23 @@ async function checkParticipationCard() {
     await run("showPatientsScreen({})");
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.ok(panel.querySelector(".directory"), "the patient directory still renders with the card");
-    assert.match(content(panel), /MCSへの参加を確かめる患者/);
-    assert.match(content(panel), /MCS 未参加/);
-    assert.match(content(panel), /MCS のグループとの紐づけがありません/);
-    assert.match(content(panel), /直近30日の投稿の記録は医師のみです/);
+    const participation = panel.querySelector(".hc-participation");
+    const details = participation.querySelector("details");
+    assert.match(content(details), /MCS未連携 1人[\s\S]*投稿が1職種 12人/);
+    assert.equal(details.querySelectorAll(".item-row").length, 0);
     assert.match(content(panel), /取得未完了1件/);
-    // Past the first ten, the rest of the one-sided rooms stay reachable inside the card.
-    assert.match(content(panel), /ほか 2 件を表示/);
+    details.open = true;
+    details.ontoggle();
+    assert.match(content(details), /合成 未参加（台帳ID 7）/);
+    assert.match(content(details), /直近30日　医師のみ 4件/);
+    assert.equal(details.querySelectorAll(".item-row").length, 11);
+    const next = details.querySelectorAll("button").find(b => b.textContent === "さらに表示（残り2人）");
+    next.onclick();
+    assert.equal(next.hidden, true);
+    assert.match(content(document.activeElement), /合成 偏り11/);
     assert.match(content(panel), /合成 偏り12/);
+    details.ontoggle();
+    assert.equal(details.querySelectorAll(".item-row").length, 13, "reopening the summary keeps a single list");
     assert.doesNotMatch(content(panel), /未対応|見ていない/);
   } finally {sandbox.api = prior;}
 }
@@ -2880,6 +2889,17 @@ async function checkLocalStampSend() {
   assert.equal(statusOf(box).length, 1, "refusals do not stack notes");
   assert.match(statusOf(box)[0].textContent, /自分のスタンプの状態が変わっています/);
   assert.equal(press.disabled, false);
+  for (const [check, detail] of [["unverified", "本人IDを取得できません"], ["mismatch", "設定と異なります"],
+                                  [undefined, "照合できませんでした"]]) {
+    run("stampAttempts.clear()");
+    box = run("localStampControls")(row);
+    sandbox.fetch = async route => route === "api/hc/stamp"
+      ? reply({command_id: "11111111-1111-4111-8111-111111111111"})
+      : reply({state: "rejected", error: "stamp_account_mismatch", stamp_account_check: check});
+    await button(box, "承知").onclick(); await settle();
+    assert.ok(statusOf(box)[0].textContent.includes(detail));
+  }
+  run("stampAttempts.clear()");
   // 取り消し sends a cancel without a kind; the poll reports a confirmed send, and says when it stops following.
   box = run("localStampControls")({...row, stamps: {state: "observed", self: "👀"}}); press = button(box, "取り消し");
   let states = ["queued", "confirmed"];
@@ -3712,7 +3732,8 @@ async function checkTodayScreen() {
     && todayText.indexOf("理由:") < todayText.indexOf("経過:")
     && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
-  assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  assert.match(content(page), /確認項目を集計できていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  assert.equal(page.querySelector(".help-trigger").getAttribute("aria-label"), "MCSの確認項目の説明");
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
   const extra = more.onclick();
   assert.equal(more.getAttribute("aria-busy"), "true");
@@ -3724,7 +3745,7 @@ async function checkTodayScreen() {
   assert.equal(document.activeElement, reading, "do not take focus back from the filter while appending work items");
   assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
   assert.match(content(page), /合成 次郎/);
-  assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
+  assert.equal((content(page).match(/確認項目を集計できていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
   reading.value = "urgent";
   reading.onchange();
   await tick();
@@ -3734,7 +3755,7 @@ async function checkTodayScreen() {
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
   await run("showToday()");
   assert.match(content(byId("panel-view")), /この条件に合う確認項目は見つかりませんでした。/);
-  assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
+  assert.doesNotMatch(content(byId("panel-view")), /確認項目を集計できていない患者|ありません/);
   // A snapshot from before the follow-up table existed says the follow-ups are not computed yet, not "none".
   sandbox.api = async () => ({items: [], next_cursor: null, computed: false, not_counted: []});
   await run("showToday()");
@@ -4091,6 +4112,9 @@ async function checkPatientDirectory() {
   assert.match(content(visible()[2]), /MCS閲覧範囲外/);
   assert.doesNotMatch(content(list), /999/);
   assert.match(content(visible()[3]), /MCS ID 104[\s\S]*MCSを開く/);
+  const shortcuts = list.querySelectorAll(".patient-room");
+  assert.equal(shortcuts.length, 1, "only an in-scope linked room has a second destination");
+  assert.match(shortcuts[0].getAttribute("aria-label"), /合成 同名（台帳ID 1）.*MCS ID 101/);
   const select = filters.querySelector("select"), tabs = filters.querySelectorAll("button");
   tabs.find(b => b.dataset.link === "ledger").onclick();
   assert.equal(select.value, "ledger");
@@ -4349,6 +4373,162 @@ async function checkKeypersonContacts() {
   editor.collect(form, values);
   assert.deepEqual(values.keypersons.length, 1);
   assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
+}
+
+function checkInitialConditions() {
+  const editor = vm.runInContext("patientConditionsEditor()", sandbox), form = document.createElement("form");
+  form.append(editor.node);
+  const add = editor.node.querySelector("button");
+  add.onclick(); add.onclick();
+  const values = {}, collect = () => editor.collect(form, values);
+  assert.equal(collect().length, 0);
+  assert.equal(values.initial_conditions, undefined, "an empty row is not a condition");
+  const [first, second] = editor.node.querySelectorAll('[name="condition-name"]');
+  second.value = "合成病名";
+  assert.equal(collect()[0].input.name, "condition-source");
+  const [source1, source2] = editor.node.querySelectorAll('[name="condition-source"]');
+  source2.value = "patient_family";
+  assert.equal(collect().length, 0);
+  assert.equal(editor.problems({code: "invalid_fields", batchIndex: 1, fields: ["initial_condition_name"]})[0].input, second);
+  first.value = second.value; source1.value = "other";
+  assert.equal(collect()[0].input, second);
+  first.value = "合成既往";
+  const [p1, p2] = editor.node.querySelectorAll('[name="condition-primary"]');
+  editor.node.querySelector('[name="condition-ended_on"]').value = "2026-12-01";
+  p1.checked = true; p1.onchange();
+  assert.equal(collect()[0].input, p1);
+  p2.checked = true; p2.onchange();
+  assert.equal(collect().length, 0);
+  assert.deepEqual(Array.from(values.initial_conditions, row => row.primary), [false, true]);
+  assert.equal(form.querySelector('[name="name"]'), null, "no duplicate patient fields");
+}
+
+async function checkPatientProfile() {
+  const run = code => vm.runInContext(code, sandbox);
+  const patient = {patient_id: 9, version: 1, name: "合成患者", birth_date: null, status: "active", preferred_contact: "patient",
+    conditions: [{patient_id: 9, condition_id: 5, version: 3, name: "合成病名", primary_flag: 1, source: "doctor_document"}],
+    profile: {course: "合成経過", preparations: ["sterile"]}};
+  for (const [key] of run("PATIENT_FORM")) if (!Object.hasOwn(patient, key)) patient[key] = "";
+  const conditions = run("patientConditionsEditor")(patient);
+  const original = conditions.node.querySelector('[name="condition-primary"]');
+  const previousEvent = sandbox.Event;
+  try {
+    sandbox.Event = Event;
+    conditions.node.dispatchEvent = event => {assert.equal(event.type, "change");};
+    const draft = () => {
+      conditions.node.querySelectorAll("button").find(button => content(button).includes("病名・疾患名を追加")).onclick();
+      const row = conditions.node.querySelector(".initial-condition-rows").lastElementChild;
+      const primary = row.querySelector('[name="condition-primary"]');
+      primary.checked = true;
+      primary.onchange();
+      return {primary, remove: () => row.lastElementChild.onclick()};
+    };
+    const first = draft(), second = draft();
+    assert.equal(original.checked, false);
+    second.remove();
+    assert.equal(first.primary.checked, true);
+    first.remove();
+    assert.equal(original.checked, true);
+    const values = {};
+    assert.equal(conditions.collect(null, values).length, 0);
+    assert.equal(values.condition_changes, undefined, "no implicit demotion on save");
+    const third = draft(), fourth = draft();
+    third.remove(); fourth.remove();
+    assert.equal(original.checked, true);
+    original.checked = false;
+    original.onchange();
+    draft().remove();
+    assert.equal(original.checked, false, "explicit clearing survives a discarded draft");
+    original.checked = true;
+    original.onchange();
+    const last = draft();
+    conditions.node.querySelector('[name="condition-ended_on"]').value = "2026-12-01";
+    last.remove();
+    assert.equal(original.checked, false, "a past condition cannot become primary");
+    const restored = run("patientConditionsEditor")({...patient, conditions: [
+      patient.conditions[0], {...patient.conditions[0], condition_id: 6, primary_flag: 0, name: "合成別名"},
+    ]});
+    restored.node.dispatchEvent = conditions.node.dispatchEvent;
+    const checked = () => restored.node.querySelectorAll('[name="condition-primary"]').map(control => control.checked);
+    const removeTemporary = () => {
+      restored.node.querySelectorAll("button").find(button => content(button).includes("病名・疾患名を追加")).onclick();
+      const row = restored.node.querySelector(".initial-condition-rows").lastElementChild;
+      const control = row.querySelector('[name="condition-primary"]');
+      control.checked = true; control.onchange(); row.lastElementChild.onclick();
+    };
+    for (const primary of [true, false]) {
+      restored.restore({"condition-5": {primary: false}, "condition-6": {primary}}, []);
+      removeTemporary();
+      assert.deepEqual(checked(), [false, primary], "keep the selection chosen during conflict review");
+    }
+  } finally {
+    sandbox.Event = previousEvent;
+  }
+  const site = run("hc"), prior = {enabled: site.enabled, readOnly: site.readOnly, patientIdentity: site.patientIdentity};
+  const oldApi = sandbox.api, open = sandbox.openPatientTab;
+  const pages = ["basic", "clinical", "medication", "living", "team", "request"].map(key => ({
+    key, title: key, groups: [{title: key, rows: [[{key, kind: "text", label: key, limit: 30}]]}],
+  }));
+  pages[1].groups[0].rows.push([{key: "course", label: "病状・経過", kind: "textarea", limit: 100}]);
+  pages[2].groups[0].rows.push([{key: "preparations", label: "特別な準備", kind: "multi",
+    options: {sterile: "無菌調剤", none: "なし", unknown: "不明"}, exclusive: ["none", "unknown"]}]);
+  const apiCalls = [];
+  let target;
+  try {
+    sandbox.api = async kind => {apiCalls.push(kind); return {pages};};
+    sandbox.openPatientTab = (...where) => {target = where;};
+    Object.assign(site, {enabled: true, readOnly: false});
+    const header = run("patientHeading"), edit = document.getElementById("patient-edit");
+    header(patient, "sheet");
+    assert.equal(edit.hidden, false);
+    edit.click();
+    assert.deepEqual(target, [patient.patient_id, "profile"]);
+    assert.doesNotMatch(content(document.getElementById("heading-actions")), /電話受付/);
+    header(patient, "visits");
+    assert.equal(edit.hidden, true); assert.equal(edit.onclick, null);
+    site.readOnly = true; header(patient, "sheet");
+    assert.equal(edit.hidden, true, "a read-only sheet has no edit action");
+    site.readOnly = false;
+    const schema = await run("loadProfileFields()");
+    assert.equal(await run("loadProfileFields()"), schema);
+    assert.deepEqual(apiCalls, ["hc/patient-profile-fields"], "only field definitions are cached");
+    assert.equal(run("profileMatches")(patient, schema), true);
+    assert.equal(run("profileMatches")({...patient, patient_id: 10}, schema), false);
+    assert.equal(run("profileMatches")({...patient, profile: {otherPatient: "unknown"}}, schema), false);
+    const editor = run("profileEditor")(schema, patient.profile);
+    const draft = {};
+    editor.collect(null, draft);
+    assert.deepEqual(draft, {}, "unmodified fields stay off the wire");
+    const course = editor.entries.get("course");
+    course.input.value = "";
+    const boxes = editor.entries.get("preparations").box.querySelectorAll("input");
+    boxes[1].checked = true; boxes[1].onchange();
+    assert.equal(boxes[0].checked, false);
+    editor.collect(null, draft);
+    assert.deepEqual(JSON.parse(JSON.stringify(draft.profile)), {course: "", preparations: ["none"]});
+    assert.equal(editor.problems({fields: ["profile_course"]})[0].input, course.input);
+    const condition = run("patientConditionsEditor")(patient), changes = {};
+    condition.collect(null, changes); assert.deepEqual(changes, {});
+    condition.node.querySelector('[name="condition-name"]').value = "合成病名の訂正";
+    condition.collect(null, changes);
+    assert.deepEqual(JSON.parse(JSON.stringify(changes.condition_changes)),
+      [{condition_id: 5, expected_version: 3, name: "合成病名の訂正"}]);
+    const alerts = run("patientAlerts")(patient, [{key: "clinical", items: [
+      {key: "allergy", code: "present", text: "あり"}, {key: "allergy_details", text: "合成申告"},
+      {key: "reaction", code: "none", text: "なし"},
+    ]}]);
+    assert.match(content(alerts), /合成病名/);
+    assert.match(content(alerts), /アレルギー（申告）/);
+    assert.match(content(alerts), /合成申告/);
+    assert.doesNotMatch(content(alerts), /副作用/);
+    const diff = run("patientDifferences")({care: ["a"]}, {care: ["b"]}, {care: []},
+      [["care", "選択項目", "multi", {a: "合成A", b: "合成B"}]]);
+    assert.equal(diff.choices.length, 2, "a conflicting clear needs an explicit choice");
+    assert.match(content(diff.node), /合成B/); assert.match(content(diff.node), /空欄/);
+  } finally {
+    run("profileSchema = null");
+    sandbox.api = oldApi; sandbox.openPatientTab = open; Object.assign(site, prior);
+  }
 }
 
 function checkPatientFiles() {
@@ -5425,6 +5605,151 @@ function checkNotificationOperationsScreen() {
   assert.match(content(unavailable), /取り下げ不可/);
 }
 
+async function checkCollabComposer(run) {
+  const api = sandbox.api, post = sandbox.hcPost, oldScope = run("hc.scope");
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const input = (composer, name) => composer.querySelector('[name="' + name + '"]');
+  const fill = (node, value) => {node.value = value; node.listeners.input({});};
+  const submit = composer => composer.querySelector("form").onsubmit({preventDefault() {}});
+  const build = run("buildComposer");
+  const searches = [], sends = [];
+  const row = id => ({name: "合成 同名", kana: "ゴウセイ ドウメイ", patient_id: id, status: "active"});
+  try {
+    run('hc.scope = "mine"');
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/patients");
+      searches.push({...params});
+      if (params.id) return {items: [row(12)], more: false};
+      if (params.offset) return {items: [row(13)], more: false};
+      return {items: [row(12)], more: true};
+    };
+    sandbox.hcPost = async (op, data, options) => {
+      sends.push({op, ...data});
+      assert.equal(options.verify({ok: true}), false, "a missing record is not a receipt");
+      assert.equal(options.verify({record: {task_id: 91}}), true);
+      throw Object.assign(new Error(), {code: "outcome_unknown"});
+    };
+    run('collabState.taskDraftsByActor.set(hc.actor, {...freshTaskDraft(), dueDate: "2000-01-01"})');
+    const message = build("message", {}), task = build("task", {});
+    assert.equal(input(task, "due_date").value, run("siteToday()"));
+    assert.equal(searches.length, 0, "opening either form never fetches a patient roster");
+    message.open = true;
+    const channel = input(message, "channel");
+    channel.value = "patient"; channel.onchange();
+    fill(input(message, "body"), "合成の連絡");
+    await submit(message);
+    assert.match(content(message), /関連患者を選んでください/);
+    assert.equal(sends.length, 0);
+    task.open = true;
+    fill(input(task, "title"), "合成の手順");
+    assert.equal(run("pageDrafts.has(collabState.taskDraftsByActor.get(hc.actor))"), true);
+    assert.equal(run("pageDrafts.has(collabState.msgDraftsByActor.get(hc.actor))"), true);
+    let prevented = false;
+    run("guardPageLeave")({preventDefault() {prevented = true;}});
+    assert.ok(prevented);
+    fill(input(task, "checklist"), "先に書いた手順");
+    const template = task.querySelector(".compose-templates");
+    template.value = "0"; template.onchange();
+    assert.match(input(task, "checklist").value, /^先に書いた手順\n./);
+    task.querySelector(".compose-pick").click(); await tick();
+    const list = task.querySelector(".lookup-list");
+    list.lastElementChild.click(); await tick();
+    assert.deepEqual(searches.map(p => [p.choices, p.scope, p.actor, p.offset]), [[1, "mine", 1, 0], [1, "mine", 1, 1]]);
+    list.lastElementChild.click();
+    assert.match(content(task.querySelector(".compose-pick")), /台帳ID 13/);
+    await submit(task);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].values.patient_id, 13);
+    assert.equal(sends[0].values.checklist[0], "先に書いた手順");
+    assert.match(content(task), /作成結果を確認できません/);
+    fill(input(task, "title"), "合成の手順  ");
+    await submit(task);
+    assert.equal(sends.length, 1, "trailing spaces do not permit an unknown write to be replayed");
+    run("hc.actor = 2");
+    assert.equal(input(build("task", {}), "title").value, "");
+    assert.equal(input(build("message", {}), "body").value, "");
+    run("hc.actor = 1");
+    const back = build("task", {});
+    await tick();
+    assert.equal(input(back, "title").value, "合成の手順  ");
+    assert.equal(searches.length, 3);
+    assert.equal(searches[2].id, 13);
+    assert.match(content(back.querySelector(".compose-pick")), /台帳ID 13 を確認できません/);
+    fill(input(back, "title"), "別件");
+    await submit(back);
+    assert.match(content(back), /関連患者を確認してください/);
+    assert.equal(sends.length, 1, "a mismatch must block submission");
+  } finally {
+    sandbox.api = api; sandbox.hcPost = post;
+    Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
+    run("hc").scope = oldScope;
+    run("hc.actor = 1; pageDrafts.clear(); collabState.taskDraftsByActor.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+  }
+}
+
+async function checkFeedWriteOrder(run) {
+  const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
+  const state = run("collabState"), previous = {...state};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    sandbox.collabChanged = () => {};
+    for (const [section, reset] of [["tasks", false], ["tasks", true], ["messages", false]]) {
+      const task = section === "tasks";
+      const row = {title: "合成の記録", version: 1, priority: "normal", ...(task
+        ? {task_id: 88, status: "in_progress", assignee_staff_id: 1, checklist: [], comments: []}
+        : {message_id: 77, author_staff_id: 1, channel: "general", body: "合成本文", created_at: 1793491200})};
+      Object.assign(state, {tab: section, focusId: null, msgChannel: "", msgQuery: ""});
+      run("resetTaskFilters()");
+      const views = [];
+      let saved = false, releaseWrite, releaseRead;
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, task ? "task.update" : "message.archive");
+        await new Promise(resolve => {releaseWrite = resolve;});
+        saved = true;
+        const result = {record: {...row, version: 2, status: "done"}};
+        if (task) assert.ok(options.verify(result));
+        return result;
+      };
+      sandbox.api = async (path, params) => {
+        if (path !== "hc/" + section || params.overview) return {items: [], counts: {}};
+        views.push(params.view);
+        const items = saved ? [{...row, task_id: 89, title: "切り替え後の合成タスク"}] : [row];
+        // Resolve the pre-write snapshot last even if its signal has been aborted.
+        if (views.length === 2) await new Promise(resolve => {releaseRead = resolve;});
+        return {items, counts: {total_open: items.length}};
+      };
+      await run("mountCollabFeed")(host, section);
+      const label = task ? "完了にする" : "アーカイブ";
+      const write = host.querySelectorAll("button").find(b => content(b).trim() === label).onclick();
+      if (reset) {
+        const filters = host.querySelector(".feed-filters").querySelectorAll("button");
+        filters.find(b => content(b).trim().startsWith("すべて")).onclick();
+      } else state.reloadList({background: true});
+      assert.equal(typeof releaseRead, "function");
+      releaseWrite();
+      await write;
+      if (!task) timers.pop()(); // archive exit animation
+      releaseRead();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.doesNotMatch(content(host), /合成の記録/, "a delayed read must not restore a completed or archived row");
+      if (reset) {
+        assert.deepEqual(views, ["mine", "all", "all"]);
+        assert.match(content(host), /切り替え後の合成タスク/);
+      } else {
+        assert.equal(views.length, 2, "an in-place update needs no extra list read");
+        assert.match(content(host), /該当する.+はありません/);
+      }
+    }
+  } finally {
+    host.remove();
+    sandbox.api = api; sandbox.hcPost = post; sandbox.collabChanged = changed;
+    Object.assign(state, previous);
+  }
+}
+
 async function checkTenantCollabAndNotifications() {
   const run = code => vm.runInContext(code, sandbox);
   const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
@@ -5434,7 +5759,43 @@ async function checkTenantCollabAndNotifications() {
         {staff_id: 1, name: "合成太郎", kana: "ゴウセイタロウ", active: true},
         {staff_id: 2, name: "合成花子", kana: "ゴウセイハナコ", active: true}
       ];
-      collabState.patientsCache = [{patient_id: 10, name: "合成患者"}];`);
+      collabState.taskDraftsByActor = new Map();`);
+
+    await checkCollabComposer(run);
+    await checkFeedWriteOrder(run);
+
+    // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
+    const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");
+    let finish;
+    sandbox.api = (route, params) => {
+      assert.equal(route, "hc/handover");
+      assert.equal(params.overview, 1);
+      return new Promise(resolve => {finish = resolve;});
+    };
+    const slot = run(`hc.page = el("div"); notifState.actor = 1; notifState.unreadTotal = 0;
+      attachTodayCollabStrip(hc.page); hc.page.querySelector(".today-collab-slot")`);
+    assert.equal(slot.hidden, true);
+    run("notifState.unreadTotal = 12; updateBellBadge()");
+    assert.equal(slot.hidden, false);
+    assert.match(content(slot), /未読通知\s*12件/);
+    assert.equal(run('navBadge("collab").dataset.count'), "12");
+    finish({counts: {open_tasks: 4, overdue_tasks: 1, unacked_messages: 2}});
+    await new Promise(setImmediate);
+    assert.match(content(slot), /期限超過タスク\s*1件[\s\S]*未完了タスク\s*4件[\s\S]*未確認の連絡\s*2件/);
+    run("notifState.unreadTotal = 0; updateBellBadge()");
+    assert.equal(slot.querySelector(".today-metric").hidden, true);
+    assert.equal(slot.hidden, false);
+    run("notifState.unreadTotal = 15; hc.actor = 2");
+    const stale = slot.refreshActor();
+    const late = finish;
+    assert.equal(run('navBadge("collab")'), null);
+    run("hc.actor = null");
+    await slot.refreshActor();
+    late({counts: {open_tasks: 99}});
+    await stale;
+    assert.equal(slot.children.length, 0);
+    Object.assign(run("notifState"), {actor: saves.actor, unreadTotal: saves.unread});
+    Object.assign(run("hc"), {page: saves.page, actor: 1});
 
     // 1. Skeleton & rich message body (zero innerHTML, quote block + @mention pills)
     const skel = run('buildLoadingSkeleton(2, {compact: true})');
@@ -5450,6 +5811,32 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(pills.length, 2);
     assert.equal(pills[0].textContent, "@当番");
     assert.equal(pills[1].textContent, "@合成花子");
+
+    // A duplicate name in the roster or its compact spelling needs an explicit ID.
+    const staff = run("hc.staff");
+    staff.push({staff_id: 3, name: "合成 花子", active: true});
+    try {
+      const options = run('buildMentionCandidates("合成花子")');
+      assert.equal(options[0].token, "@合成花子（職員ID 2）");
+      assert.equal(options[1].token, "@合成 花子（職員ID 3）");
+      assert.match(content(run('mentionQuickBar(el("textarea"))')), /@合成 花子（職員ID 3）/);
+      const examine = run("line => textMentions(line, buildMentionMatcher())");
+      assert.equal(examine("＠合成花子様。")[0].ambiguous, true);
+      assert.equal(examine("@合成花子（職員ID 2）")[0].ambiguous, false);
+      assert.equal(examine("@合成花子（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@全員 旧名（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@全員 旧名！（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@合成花子 元。担当（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("＠合成 花子 旧名（職員ID 9）")[0].ambiguous, true);
+      assert.equal(examine("@当番 に連絡。合成 花子（職員ID 3）を参照。")[0].ambiguous, false);
+      assert.equal(examine("  ＞ @全員 @当番").length, 0);
+      assert.equal(examine("user@all @alliance @全員で").length, 0);
+      assert.equal(examine("＠ALL、@合成花子（職員ID 2）")[0].all, true);
+      const message = run("renderRichMessageBody")("  > @当番\n@合成 花子（職員ID 3）さん、確認");
+      const recipients = message.querySelectorAll(".collab-mention-pill");
+      assert.equal(recipients.length, 1);
+      assert.equal(recipients[0].textContent, "@合成 花子（職員ID 3）");
+    } finally {staff.pop();}
 
     // 2. @mention autocomplete popup on textarea
     const ta = document.createElement("textarea");
@@ -5490,16 +5877,33 @@ async function checkTenantCollabAndNotifications() {
       }
       return {items: []};
     };
-    sandbox.hcPost = async (op, body) => {
+    let stampCalls = 0;
+    sandbox.hcPost = async (op, body, options) => {
       if (op === "message.react") {
+        stampCalls++;
         assert.equal(body.message_id, 501);
-        return {
-          message_id: 501, reaction: "understood", added: true,
-          reactions: [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}],
+        assert.equal(body.version, 1);
+        assert.equal(body.reaction, "understood");
+        assert.equal(body.active, stampCalls === 1);
+        const receipt = {
+          message_id: 501, staff_id: 1, version: 1, reaction: "understood", added: body.active,
+          reactions: body.active ? [{kind: "understood", label: "承知", count: 1, mine: true, actors: ["合成太郎"]}] : [],
         };
+        assert.equal(options.verify(receipt), true);
+        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {version: 2}, {added: !body.active},
+          {reaction: "checked"}, {reactions: [null]}, {reactions: [{kind: "understood", count: 1, actors: []}]}]) {
+          assert.equal(options.verify({...receipt, ...mismatch}), false);
+        }
+        if (!body.active) throw Object.assign(new Error("timeout"), {code: "outcome_unknown"});
+        return receipt;
       }
       if (op === "message.ack") {
-        return {message_id: 501, staff_id: 1};
+        const record = {message_id: 501, staff_id: 1, acked_at: 1793491200};
+        assert.equal(options.verify({record}), true);
+        for (const mismatch of [{message_id: 502}, {staff_id: 2}, {acked_at: 0}, {acked_at: null}]) {
+          assert.equal(options.verify({record: {...record, ...mismatch}}), false);
+        }
+        return {record};
       }
       return {ok: true};
     };
@@ -5521,10 +5925,18 @@ async function checkTenantCollabAndNotifications() {
 
     // Zero-GET reaction stamp update
     const stampBtn = findBtn(panelView, "承知");
-    await stampBtn.onclick();
+    await Promise.all([stampBtn.onclick(), stampBtn.onclick()]);
+    assert.equal(stampCalls, 1, "a busy reaction bar must ignore repeated clicks");
     assert.equal(listCalls, 1, "reaction stamp must not refetch the full message list");
     assert.equal(singleCalls, 0, "reaction stamp updates directly from POST receipt");
-    assert.ok(findBtn(panelView, "承知 1"));
+    const stamped = findBtn(panelView, "承知 1");
+    assert.equal(stamped.getAttribute("aria-pressed"), "true");
+    assert.match(content(stamped.parentNode.querySelector(".help-bubble")), /承知.*合成太郎/);
+    await stamped.onclick();
+    assert.equal(stamped.disabled, true);
+    assert.ok(findBtn(stamped.parentNode, "再読み込み"));
+    await stamped.onclick();
+    assert.equal(stampCalls, 2, "never toggle an uncertain result again");
 
     // Quote reply populates thread reply box
     const quoteReplyBtn = findBtn(panelView, "引用返信");
@@ -5544,6 +5956,45 @@ async function checkTenantCollabAndNotifications() {
     assert.equal(patchedCard.querySelector(".collab-thread").open, true);
     assert.match(patchedCard.querySelector(".collab-reply-textarea").value, /^> 合成花子:/);
     assert.equal(collabState_draftBody(run), "書きかけの下書き");
+
+    // The index and detail operate on the same record even with matching patient names.
+    // A stale notification must never select another patient's first visible record.
+    const {api: messageAPI} = sandbox;
+    const previews = [
+      {...baseMsg, message_id: 510, title: "合成の連絡1", patient_name: "同名", patient_id: 31},
+      {...baseMsg, message_id: 511, title: "合成の連絡2", patient_name: "同名", patient_id: 32},
+    ];
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/messages") return {items: previews, active_staff_count: 2};
+      if (kind === "hc/message" && params.id === 599) throw new Error("not_found");
+      return messageAPI(kind, params);
+    };
+    await run('setScreen("collab", {section: "messages", id: 599})');
+    await new Promise(r => setImmediate(r));
+    assert.match(content(panelView), /指定のメッセージを開けません/);
+    assert.equal(panelView.querySelector(".collab-msg-card"), null);
+    const indexRows = panelView.querySelectorAll(".feed-row");
+    assert.equal(indexRows.length, 2);
+    assert.match(content(indexRows[1]), /台帳ID 32/);
+    indexRows[0].onclick();
+    assert.equal(panelView.querySelectorAll(".collab-msg-card").length, 1);
+    assert.match(content(panelView.querySelector(".feed-context")), /台帳ID 31/);
+    const draftText = panelView.querySelector(".collab-reply-textarea");
+    draftText.value = "台帳31だけの返信下書き";
+    draftText.listeners.input({});
+    indexRows[0].onkeydown({key: "ArrowDown", preventDefault() {}});
+    assert.equal(document.activeElement, indexRows[1]);
+    indexRows[1].onclick();
+    assert.equal(panelView.querySelector(".collab-msg-card").dataset.messageId, "511");
+    assert.match(content(panelView.querySelector(".feed-context")), /台帳ID 32/);
+    assert.equal(panelView.querySelector(".collab-reply-textarea").value, "");
+    panelView.querySelector(".feed-prev").onclick();
+    assert.equal(panelView.querySelector(".collab-reply-textarea").value, "台帳31だけの返信下書き");
+    panelView.querySelector(".feed-back").onclick();
+    assert.equal(document.activeElement, indexRows[0]);
+    assert.equal(run("collabState.focusId"), null);
+    assert.equal(singleCalls, 1, "selecting and navigating visible rows needs no extra GET");
+    sandbox.api = messageAPI;
 
     // 4. Navigating to a targeted task excluded from active/mine filter still fetches and renders it via hc/task,
     //    and adding a comment (which returns a comment record, not a task) re-fetches hc/task instead of dropping the card.
@@ -5777,8 +6228,16 @@ async function checkTenantCollabAndNotifications() {
         }
         return {items: []};
       };
-      sandbox.hcPost = async (op, body) => {
-        if (op === "task.update") taskQuickPatch = body;
+      sandbox.hcPost = async (op, body, options) => {
+        if (op === "task.update") {
+          taskQuickPatch = body;
+          const record = {task_id: body.task_id, ...body.values, version: body.values.version + 1};
+          assert.ok(options.verify({record}));
+          for (const wrong of [{task_id: 999}, {status: "open"}, {version: 1}, {assignee_staff_id: 3}]) {
+            assert.equal(options.verify({record: {...record, ...wrong}}), false);
+          }
+          return {record};
+        }
         return {ok: true};
       };
       await run('setScreen("collab", {section: "tasks"})');
@@ -5800,11 +6259,48 @@ async function checkTenantCollabAndNotifications() {
       await new Promise(r => setImmediate(r));
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
 
-      const quickCard = run('buildNotificationCard({notification_id: 70, category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task", entity_id: 321, read: false})');
+      const quickCard = run(`buildNotificationCard({notification_id: 70, recipient_staff_id: 1,
+        category: "task_assigned", severity: "important", title: "未割当タスク", entity_type: "tenant_task",
+        entity_id: 321, quick_task: {task_id: 321, version: 1, status: "open", assignee_staff_id: null,
+        checklist_total: 0}, read: false})`);
+      panelView.append(quickCard);
       const quickStartBtn = findBtn(quickCard, "着手");
+      run("hc.actor = 2");
+      await quickStartBtn.onclick();
+      assert.equal(taskQuickPatch, null, "an earlier operator's visible button is inert");
+      run("hc.actor = 1");
       await quickStartBtn.onclick();
       assert.equal(taskQuickPatch.values.status, "in_progress");
+      assert.equal(taskQuickPatch.notification_id, 70);
+      assert.equal(taskQuickPatch.values.version, 1);
       assert.equal(taskQuickPatch.values.assignee_staff_id, 1, "starting an unclaimed task from notification assigns it to actor");
+
+      const checklistCard = run(`buildNotificationCard({notification_id: 71, recipient_staff_id: 1,
+        category: "task_assigned", title: "手順あり", entity_type: "tenant_task", entity_id: 322,
+        quick_task: {task_id: 322, version: 4, status: "in_progress", checklist_total: 1}})`);
+      assert.equal(findBtn(checklistCard, "完了"), undefined);
+      assert.ok(findBtn(checklistCard, "手順 1件"));
+      assert.throws(() => run('notificationRows({items:[{notification_id:1, recipient_staff_id:2}]}, 1)'), /宛先/);
+      const bulk = run("notificationReadAllButton(() => {})");
+      panelView.append(bulk);
+      const ids = [];
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, "notification.read-all");
+        ids.push(body.up_to_id);
+        assert.equal(body.category, "mention");
+        assert.ok(options.verify({updated: 0, read_at: 1800000000}));
+        assert.equal(options.verify({updated: 1}), false);
+        return {updated: 1, read_at: 1800000000};
+      };
+      bulk.bindPage("all", "mention", {latest_id: 90, unread_by_category: {mention: 1},
+        items: [{recipient_staff_id: 1, category: "mention", notification_id: 72}]});
+      run("notifState.latestId=95; notifState.listLatestId=99;");
+      await bulk.onclick();
+      assert.deepEqual(ids, [72], "a poll and a different inbox cannot advance this page's boundary");
+      bulk.bindPage("all", "mention", {unread_by_category: {mention: 3}, items: []});
+      await bulk.onclick();
+      assert.deepEqual(ids, [72], "an empty page cannot mark unshown notices read");
+      run("notifState.latestId=60; notifState.listLatestId=55;");
     } finally {
       document.hidden = prevHidden2;
       sandbox.Notification = prevNotif2;
@@ -5831,9 +6327,11 @@ async function checkTenantCollabAndNotifications() {
       }
       if (kind === "hc/patient-collab") {
         if (Number(params.actor) === 1) {
-          return {tasks: [], messages: [{message_id: 901, title: "職員1だけの秘密の個別連絡", body: "本文", author_name: "合成花子", created_at: 1800000000, acked_by_me: false, reply_count: 0}]};
+          return {patient_id: 77, tasks: [], messages: [{patient_id: 77, message_id: 901, channel: "direct",
+            title: "職員1だけの秘密の個別連絡", body: "本文", author_name: "合成花子", author_staff_id: 2,
+            created_at: 1800000000, acked_by_me: false, reply_count: 0}]};
         }
-        return {tasks: [], messages: []};
+        return {patient_id: 77, tasks: [], messages: []};
       }
       return {items: []};
     };
@@ -5873,7 +6371,7 @@ async function checkTenantCollabAndNotifications() {
       "newer draft typed while task.comment POST was pending is preserved",
     );
 
-    const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, null, () => true)');
+    const pWidget = run('patientCollabCard({patient_id: 77, name: "合成患者"}, () => true)');
     await new Promise(r => setImmediate(r));
     assert.ok(pWidget.classList.contains("actor-restricted"));
     assert.match(content(pWidget), /職員1だけの秘密の個別連絡/);
@@ -5881,8 +6379,72 @@ async function checkTenantCollabAndNotifications() {
     pWidget.refreshActor();
     assert.doesNotMatch(content(pWidget), /職員1だけの秘密の個別連絡/, "previous operator contents clear immediately on switch");
     await new Promise(r => setImmediate(r));
-    assert.match(content(pWidget), /この患者に紐づく未完了のタスクやテナント内連絡はありません/);
+    assert.match(content(pWidget), /メッセージ・未完了タスクなし/);
     run("hc.actor = 1");
+
+    // A mismatched patient must never appear in either summary or scoped feed.
+    const previousBriefAPI = sandbox.api;
+    const previousBriefPost = sandbox.hcPost;
+    let badPatient = true, posted = 0;
+    const sample = {...baseMsg, patient_id: 77, patient_name: "同名", author_staff_id: 2, message_id: 991};
+    const checked = {task_id: 497, patient_id: 77, title: "手順を確認", status: "open",
+      priority: "normal", version: 1, checklist_total: 2, assignee_staff_id: 1, assignee_name: "合成太郎"};
+    let listPatient;
+    sandbox.api = async (route, params) => {
+      if (route === "hc/patient-collab") return {patient_id: 77, more_tasks: true, tasks: [checked],
+        messages: [badPatient ? {...sample, patient_id: 78} : sample]};
+      if (route === "hc/messages") {
+        listPatient = params.patient;
+        return {items: [badPatient ? {...sample, patient_id: 78} : sample], active_staff_count: 2};
+      }
+      return previousBriefAPI(route, params);
+    };
+    sandbox.hcPost = async (op, body, options) => {
+      posted++;
+      assert.equal(op, "message.ack");
+      const record = {message_id: 991, staff_id: 1, acked_at: 1800000000};
+      assert.equal(body.message_id, record.message_id);
+      assert.ok(options.verify({record}));
+      for (const wrong of [{message_id: 992}, {staff_id: 2}, {acked_at: null}]) {
+        assert.equal(options.verify({record: {...record, ...wrong}}), false);
+      }
+      throw Object.assign(new Error("保存結果が不明です"), {code: "outcome_unknown"});
+    };
+    pWidget.refreshActor();
+    await new Promise(r => setImmediate(r));
+    assert.ok(pWidget.querySelector(".read-problem"));
+    assert.equal(pWidget.querySelector(".brief-row"), null);
+    badPatient = false;
+    pWidget.refreshActor();
+    await new Promise(r => setImmediate(r));
+    const summaryRows = pWidget.querySelectorAll(".brief-row");
+    assert.equal(summaryRows.length, 2);
+    assert.match(content(pWidget), /手順 2件/);
+    assert.doesNotMatch(content(pWidget), /undefined/);
+    assert.equal(summaryRows[1].querySelector(".brief-action"), null, "a checklist opens before completion");
+    const confirmBtn = summaryRows[0].querySelector(".brief-action");
+    await confirmBtn.onclick();
+    await confirmBtn.onclick();
+    assert.equal(posted, 1, "an unknown result requires a read instead of another write");
+    assert.equal(confirmBtn.disabled, true);
+    assert.match(content(summaryRows[0]), /保存結果が不明です[\s\S]*再読み込み/);
+    badPatient = true;
+    await summaryRows[0].querySelector(".feed-row").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(listPatient, 77);
+    assert.ok(panelView.querySelector(".feed-scope"));
+    assert.equal(panelView.querySelector(".feed-row"), null);
+    assert.match(content(panelView), /一覧の患者を照合できませんでした/);
+    badPatient = false;
+    await panelView.querySelector(".feed-notice").querySelector("button").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.ok(panelView.querySelector(".feed-row"));
+    panelView.querySelector(".feed-scope").onclick();
+    await new Promise(r => setImmediate(r));
+    assert.equal(listPatient, undefined);
+    assert.equal(panelView.querySelector(".feed-scope"), null);
+    sandbox.api = previousBriefAPI;
+    sandbox.hcPost = previousBriefPost;
 
     // An initial-load poll-sync from a newly opened sibling tab (`isInitial: true`) must NOT advance
     // an already-initialized tab's delivery cursor, and instead triggers delivery from the existing cursor.
@@ -5950,12 +6512,12 @@ async function checkTenantCollabAndNotifications() {
           unreadPageCalls += 1;
           if (unreadPageCalls === 1) {
             return {
-              items: [{notification_id: 81, category: "message", severity: "normal", title: "1ページ目最後の未読", read: false}],
+              items: [{notification_id: 81, recipient_staff_id: 1, category: "message", severity: "normal", title: "1ページ目最後の未読", read: false}],
               next_before: 80, unread_total: 2, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
             };
           }
           return {
-            items: [{notification_id: 79, category: "message", severity: "normal", title: "次ページから補充された未読", read: false}],
+            items: [{notification_id: 79, recipient_staff_id: 1, category: "message", severity: "normal", title: "次ページから補充された未読", read: false}],
             next_before: null, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0, latest_id: 81,
           };
         }
@@ -6076,6 +6638,10 @@ async function checkTenantCollabAndNotifications() {
     // Composer stays bound to the active operator's draft after sending the first message, and isolates drafts across operators
     await run('setScreen("collab", {section: "messages"})');
     await new Promise(r => setImmediate(r));
+    sandbox.hcPost = async (op, {values}) => {
+      assert.equal(op, "message.create");
+      return {record: {message_id: 703, ...values}};
+    };
     const comp2 = panelView.querySelector(".collab-composer");
     comp2.open = true;
     const compForm = comp2.querySelector("form");
@@ -6083,6 +6649,7 @@ async function checkTenantCollabAndNotifications() {
     compBody.value = "1通目の連絡";
     compBody.listeners.input({});
     await compForm.onsubmit({preventDefault() {}});
+    assert.equal(compBody.value, "", "a successful send clears the first draft");
     comp2.open = true;
     compBody.value = "2通目の下書き";
     compBody.listeners.input({});
@@ -6143,10 +6710,12 @@ async function main() {await checkDeviceGuide(); await checkEnrollmentFromNotifi
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkLoopAdoptionCard(); await checkCooperationScreens();
   await checkGroupLinkScreens();
-  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
+  await checkCoordination(); await checkPatientOrganizations(); await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); checkSelectEnterKeepsForm(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientDirectory(); await checkPatientBoard(); await checkLedgerTimeline(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkRecordProblems(); await checkMeetingForms(); checkInitialConditions(); await checkPatientProfile(); checkPatientFiles(); checkSheetPrescriptions(); checkRegisterNavigation(); await checkConditionAllergyDisplay();
   checkReviewKeyboard(); checkReviewViewport(); await checkPrescriptionRecipient(); await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkPeriodReport(); await checkRoundFailures(); await checkTodayApprovalAndReceipt();
   checkNotificationOperationsScreen();
   await checkTenantCollabAndNotifications();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
-main().catch(error => {console.error(error); process.exitCode = 1;});
+// Node can exit while a stubbed request is still pending and no handles are live.
+process.exitCode = 1;
+main().then(() => {process.exitCode = 0;}, error => {console.error(error);});

@@ -693,6 +693,32 @@ def _predates_table_recovery(doc):
     return doc.get("state") == "failed" and doc.get("reason") == "output_schema_table_overlap"
 
 
+def _output_limit_attempts(doc, source, occurrence):
+    """Count only proven consecutive overflows, never a general retry count."""
+    if (not valid_hash(occurrence) or not _matching(doc, source)
+            or doc.get("input_occurrence") != occurrence or doc.get("state") != "failed"
+            or doc.get("reason") != "output_limits"
+            or type(doc.get("input_limits_version")) is not int
+            or doc["input_limits_version"] != INPUT_LIMITS_VERSION):
+        return 0
+    count = doc.get("output_limit_attempts")
+    attempts = doc.get("attempts")
+    if type(count) is int and type(attempts) is int and 1 <= count <= attempts <= 3:
+        return count
+    return 0
+
+
+def _retry_basis(db, source):
+    """An identical file downloaded again must not inherit a previous stop."""
+    prior = _latest(db, source)
+    if (_matching(prior, source) and prior["state"] == "failed"
+            and prior.get("reason") in ("input_limits", "output_limits")
+            and valid_hash(prior.get("input_occurrence"))
+            and prior["input_occurrence"] != _source_occurrence(db, source)):
+        return None
+    return prior
+
+
 def _due(doc, source, *, retry_failed_before=None):
     """Keep ordinary retry timing; a failure no current run can reproduce is due at once."""
     if not _matching(doc, source):
@@ -719,9 +745,12 @@ def _due(doc, source, *, retry_failed_before=None):
             return False
         if recorded_at < retry_failed_before:
             return True
-    if (attempts == 3 and doc.get("reason") == "input_limits"
-            and doc.get("input_limits_version") == INPUT_LIMITS_VERSION):
-        return False
+    if attempts == 3 and doc.get("reason") in ("input_limits", "output_limits"):
+        occurrence = doc.get("input_occurrence")
+        if doc.get("reason") == "input_limits" and doc.get("input_limits_version") == INPUT_LIMITS_VERSION:
+            return False
+        if _output_limit_attempts(doc, source, occurrence) == 3:
+            return False
     if attempts == 3:
         recorded_at = doc.get("_recorded_at")
         if (type(recorded_at) not in (int, float) or recorded_at < 0
@@ -790,8 +819,8 @@ def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, r
                         or any(latest[key] != source[key] for key in ("message_id", "sha256", "bytes"))
                         or doc.get("input_occurrence") is not None
                         and doc["input_occurrence"] != _source_occurrence(ledger.db, latest)
-                        or not _due(_latest(ledger.db, latest), latest, **({"retry_failed_before": retry_failed_before}
-                                    if retry_failed_before is not None else {}))):
+                        or not _due(_retry_basis(ledger.db, latest), latest,
+                                    retry_failed_before=retry_failed_before)):
                     return False
                 dependencies = capture_dependencies_tx(ledger.db, attachment_id=source["attachment_id"])
                 ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
@@ -872,9 +901,8 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
             source = _source(ledger.db, row[0])
             if source is None:
                 continue
-            prior = _latest(ledger.db, source)
-            if not _due(prior, source, **({"retry_failed_before": retry_failed_before}
-                        if retry_failed_before is not None else {})):
+            prior = _retry_basis(ledger.db, source)
+            if not _due(prior, source, retry_failed_before=retry_failed_before):
                 continue
             occurrence = _source_occurrence(ledger.db, source)
             if "downloaded_at" in source and source["downloaded_at"] is not None and occurrence is None:
@@ -928,6 +956,8 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
                    **({"retry_requested_before": retry_failed_before} if retry_failed_before is not None else {}),
                    "attempts": attempts, "next_try": time.time() + (FAILURE_RETRY_S if attempts == 3 else 3600),
                    "reason": reason}
+            if reason == "output_limits" and valid_hash(occurrence):
+                doc["output_limit_attempts"] = min(_output_limit_attempts(prior, source, occurrence) + 1, 3)
             if _settle(ledger, source, doc, root, generation, settings, deadline=deadline,
                        **({"retry_failed_before": retry_failed_before} if retry_failed_before is not None else {})):
                 counts[state] += 1

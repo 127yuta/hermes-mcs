@@ -1,0 +1,529 @@
+"use strict";
+// The two work lists share paging, selection, and keyboard behaviour. Only the selected
+// row needs a full conversation, checklist, staff controls or editable fields.
+function feedSearch(label, key, run, canChange) {
+  const input = el("input", null, "", {
+    type: "search", maxlength: "120", autocomplete: "off", value: collabState[key],
+    placeholder: label, "aria-label": label,
+  });
+  const form = el("form", null, "collab-search-form", {role: "search"},
+    input, el("button", null, "button", {type: "submit", "aria-label": "検索"}, icon("search")));
+  const flush = bindDebouncedSearch(input, () => collabState[key], value => {
+    if (!canChange()) {input.value = collabState[key]; return;}
+    collabState[key] = value;
+    run();
+  });
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (input.value.trim() !== collabState[key]) flush();
+    else if (canChange()) run();
+  };
+  return {form, input};
+}
+
+function feedControls(isTask, composer, change, canChange = () => true) {
+  const state = collabState;
+  const query = isTask ? "taskQuery" : "msgQuery";
+  const search = feedSearch(isTask ? "タスク名・詳細・患者名" : "件名・本文・患者名", query, change, canChange);
+  const filters = el("div", null, "feed-filters", {role: "group", "aria-label": "絞り込み"});
+  const actions = el("div", null, "feed-options");
+  const switches = [], counters = new Map();
+  function addChoice(parent, key, label, value = null, count = null) {
+    const button = el("button", null, "chip", {type: "button"});
+    if (key.endsWith("BookmarkedOnly")) button.append(icon("bookmark"));
+    button.append(el("span", label));
+    const active = () => value == null ? state[key] : state[key] === value;
+    if (count) {
+      const badge = el("span", null, "feed-count");
+      counters.set(count, badge);
+      button.append(badge);
+    }
+    switches.push(() => {
+      button.className = active() ? "chip chip-info" : "chip chip-muted";
+      button.setAttribute("aria-pressed", String(active()));
+    });
+    button.onclick = () => {
+      if (value != null && active() || !canChange()) return;
+      state[key] = value == null ? !state[key] : value;
+      if (isTask && key === "taskView" && ["overdue", "due_today"].includes(value)) state.taskStatus = "active";
+      sync();
+      change();
+    };
+    parent.append(button);
+  }
+  const status = el("select", null, "feed-status", {"aria-label": "タスクの状態"},
+    new Option("未完了", "active"), new Option("完了済み", "done"),
+    new Option("取消済み", "cancelled"), new Option("すべての状態", "all"));
+  if (isTask) {
+    for (const [value, label, count] of [
+      ["mine", "自分の担当", "mine_open"], ["created", "自分が依頼"], ["unassigned", "未割当", "unassigned_open"],
+      ["overdue", "期限超過", "overdue"], ["due_today", "本日締切", "due_today"], ["all", "すべて", "total_open"],
+    ]) addChoice(filters, "taskView", label, value, count);
+    addChoice(actions, "taskBookmarkedOnly", "しおり");
+    status.onchange = () => {
+      if (!canChange()) {status.value = state.taskStatus; return;}
+      state.taskStatus = status.value;
+      if (status.value !== "active" && ["overdue", "due_today"].includes(state.taskView)) state.taskView = "all";
+      sync();
+      change();
+    };
+    actions.append(status);
+  } else {
+    for (const [value, label] of [["", "すべて"], ...Object.entries(MSG_CHANNELS)]) {
+      addChoice(filters, "msgChannel", label, value);
+    }
+    addChoice(actions, "msgMentionsOnly", "自分宛て");
+    addChoice(actions, "msgUnackedOnly", "未確認");
+    addChoice(actions, "msgUnresolvedOnly", "未解決");
+    addChoice(actions, "msgBookmarkedOnly", "しおり");
+  }
+  const reset = el("button", null, "feed-reset text-button", {type: "button"}, icon("close"), el("span", "解除"));
+  reset.setAttribute("aria-label", isTask ? "自分の未完了タスクに戻す" : "絞り込みを解除");
+  reset.onclick = () => {
+    if (!canChange()) return;
+    if (isTask) resetTaskFilters();
+    else resetMessageFilters();
+    search.input.value = "";
+    sync();
+    change();
+    search.input.focus({preventScroll: true});
+  };
+  const sync = () => {
+    for (const update of switches) update();
+    status.value = state.taskStatus;
+    reset.hidden = isTask ? state.taskView === "mine" && state.taskStatus === "active"
+      && !state.taskBookmarkedOnly && !state.taskQuery
+      : !state.msgChannel && !state.msgMentionsOnly && !state.msgUnackedOnly
+      && !state.msgUnresolvedOnly && !state.msgBookmarkedOnly && !state.msgQuery;
+  };
+  function showCounts(counts) {
+    for (const [key, badge] of counters) {
+      // These are totals of open work, independent of text search or the bookmark filter.
+      const value = counts?.[key];
+      badge.hidden = value == null || state.taskStatus !== "active";
+      badge.textContent = value == null ? "" : String(value);
+      badge.setAttribute("aria-label", "未完了 " + badge.textContent + "件");
+      badge.classList.toggle("is-late", key === "overdue" && value > 0);
+    }
+  }
+  const help = isTask
+    ? actionHelp("タスクの絞り込み", "数字は検索やしおりで絞る前の未完了件数です。期限超過と本日締切を選ぶと未完了に切り替わります。")
+    : actionHelp("メッセージの絞り込み", "連絡の種類と自分宛て、未確認、未解決、しおりを組み合わせて絞れます。開くだけでは確認済みになりません。");
+  sync();
+  const groups = el("div", null, "feed-groups", filters, actions, reset, help);
+  return {bar: el("div", null, "feed-controls", composer, search.form, groups), sync, showCounts};
+}
+
+function feedQuery(isTask) {
+  const s = collabState;
+  if (isTask) {
+    return {view: s.taskView, status: s.taskStatus, bookmarked: s.taskBookmarkedOnly ? "1" : null, q: s.taskQuery};
+  }
+  return {channel: s.msgChannel, limit: 30, q: s.msgQuery, mentions: s.msgMentionsOnly ? "1" : null,
+    unacked: s.msgUnackedOnly ? "1" : null, unresolved: s.msgUnresolvedOnly ? "1" : null,
+    bookmarked: s.msgBookmarkedOnly ? "1" : null};
+}
+
+function feedIdentity(cls, name, label) {
+  // Ellipsize long names only. The distinguishing ID stays visible in a narrow row.
+  if (!name || !label?.startsWith(name) || label === name) return el("span", label, cls);
+  return el("span", null, cls + " feed-identity", {title: label},
+    el("span", name), el("span", label.slice(name.length)));
+}
+
+function feedRowContent(item, isTask, staffName) {
+  const time = isTask ? item.due_date ? dayLabel(item.due_date) + (item.due_time ? " " + item.due_time : "") : ""
+    : notifTime(item.updated_at || item.created_at);
+  const author = isTask ? staffName(item.assignee_staff_id, item.assignee_name) || "未割当"
+    : staffName(item.author_staff_id, item.author_name);
+  const meta = el("span", null, "feed-row-meta");
+  const info = el("span", null, "feed-row-info");
+  if (item.pinned) meta.append(el("span", null, "feed-symbol", icon("pin"), el("span", "ピン留め", "sr-only")));
+  if (item.bookmarked) meta.append(el("span", null, "feed-symbol", icon("bookmark"), el("span", "しおり", "sr-only")));
+  if (isTask) {
+    if (item.overdue) meta.append(chip("期限超過", "warn"));
+    else if (item.due_today) meta.append(chip("本日締切", "planned"));
+    if (item.priority === "urgent" || item.priority === "high") meta.append(chip(TASK_PRIORITIES[item.priority], "warn"));
+    info.append(el("span", TASK_STATUSES[item.status]));
+    if (item.checklist_total) {
+      const steps = item.checklist_done == null ? item.checklist_total + "件" : item.checklist_done + "/" + item.checklist_total;
+      info.append(el("span", "手順 " + steps));
+    }
+  } else {
+    if (item.priority && item.priority !== "normal") meta.append(chip(MSG_PRIORITIES[item.priority], "warn"));
+    if (item.channel === "direct") meta.append(chip("個別", "planned"));
+    if (item.needs_resolution && !item.resolved) meta.append(chip("未解決", "warn"));
+    if (item.mentioned_me) info.append(el("span", "自分宛て", "feed-alert"));
+    if (!item.acked_by_me && item.author_staff_id !== hc.actor) info.append(el("span", "未確認", "feed-pending"));
+    if (!item.patient_name && item.channel !== "direct") info.append(el("span", MSG_CHANNELS[item.channel]));
+  }
+  meta.append(feedIdentity("feed-author", isTask ? item.assignee_name : item.author_name, author));
+  if (time) meta.append(el("span", time, "feed-time"));
+  if (item.patient_name) info.append(feedIdentity("feed-patient", item.patient_name,
+    ledgerIdentity(item.patient_name, item.patient_id)));
+  const replies = isTask ? item.comments?.length ?? item.comment_count : item.replies?.length ?? item.reply_count;
+  if (replies) info.append(el("span", (isTask ? "メモ " : "返信 ") + replies, "feed-replies"));
+  const subject = item.title || item.body || item.detail;
+  const heading = el("span", null, "feed-heading", el("strong", subject, "feed-subject"));
+  const preview = isTask ? item.detail : item.body;
+  if (item.title && preview) heading.append(el("span", preview.replace(/\s+/g, " ").trim().slice(0, 100), "feed-snippet"));
+  return [meta, heading, info];
+}
+
+function mountCollabFeed(container, section, patient = null) {
+  const isTask = section === "tasks";
+  const kind = isTask ? "task" : "message";
+  const label = isTask ? "タスク" : "メッセージ";
+  const actor = hc.actor;
+  const itemId = item => item[kind + "_id"];
+  // A patient filter belongs to this screen and operator only. Never put names in route history.
+  const inScope = row => !patient || row?.patient_id === patient.patient_id;
+  const filtersMatch = isTask ? taskMatchesActiveFilters : messageMatchesActiveFilters;
+  const matches = item => inScope(item) && filtersMatch(item);
+  const list = el("div", null, "collab-list");
+  const index = el("div", null, "feed-index", {role: "group", "aria-label": label + "一覧"});
+  const notice = el("div", null, "feed-notice", {role: "status"});
+  const back = el("button", null, "text-button feed-back", {type: "button"}, icon("list"), el("span", "一覧に戻る"));
+  const earlier = el("button", null, "text-button feed-prev", {type: "button"}, icon("chevron"), el("span", "前へ"));
+  const later = el("button", null, "text-button feed-next", {type: "button"}, el("span", "次へ"), icon("chevron"));
+  const position = el("span", "", "feed-position", {"aria-live": "polite"});
+  const context = el("div", null, "feed-context");
+  const cardHost = el("div", null, "feed-card");
+  const detail = el("section", null, "feed-detail",
+    {"aria-label": label + "の詳細", tabIndex: -1},
+    el("div", null, "feed-paging", back, context, position, earlier, later), cardHost);
+  const rows = new Map();
+  let selection = null, before = null, nextButton = null, returnTop = 0;
+  const staffName = collabStaffNames();
+  let countRequest = 0;
+  const sameTab = () => hc.actor === actor && collabState.tab === section;
+  const active = () => list.isConnected && sameTab();
+  function setTarget(id) {
+    if (id === collabState.focusId) return;
+    collabState.focusId = id;
+    writeScreenHash();
+  }
+  const onCreated = item => {
+    if (!active() || !canChange()) return;
+    setTarget(null);
+    load({reset: true, created: item && itemId(item)});
+  };
+  const composer = patient ? patientComposeAction(isTask, patient, onCreated) : buildComposer(kind, {onCreated});
+  const controls = feedControls(isTask, composer, () => {
+    if (!active()) return;
+    setTarget(null);
+    controls.sync();
+    load({reset: true});
+  }, canChange);
+  if (patient) {
+    const name = ledgerIdentity(patient.name, patient.patient_id);
+    const release = el("button", null, "chip chip-info feed-scope", {
+      type: "button", "aria-label": name + " の絞り込みを解除", title: "この患者の絞り込みを解除",
+      onclick: () => {
+        if (!active()) return;
+        setScreen("collab", {section});
+      },
+    }, icon("patients"), el("span", name), icon("close"));
+    controls.bar.querySelector(".feed-groups").prepend(release);
+  }
+  const draftKey = id => actor + "/" + kind + "/" + id;
+  const drafts = collabState.entryDrafts;
+  const openThreads = new Map();
+  const stepDrafts = new Map();
+
+  function rememberEntry() {
+    if (!selection) return;
+    const field = cardHost.querySelector(".collab-reply-form")?.querySelector("textarea");
+    const thread = cardHost.querySelector(".collab-thread");
+    if (thread) openThreads.set(selection, thread.open);
+    if (field?.value) drafts.set(draftKey(selection), field.value);
+    else drafts.delete(draftKey(selection));
+    const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
+    if (step?.value) stepDrafts.set(selection, step.value);
+    else stepDrafts.delete(selection);
+  }
+
+  function updatePosition() {
+    const at = [...rows.keys()].indexOf(selection);
+    position.textContent = at < 0 ? "" : (at + 1) + " / " + rows.size + (before ? "+" : "");
+    earlier.disabled = at <= 0;
+    later.disabled = at < 0 || at >= rows.size - 1;
+  }
+
+  function focusDetail(row) {
+    if (!list.classList.contains("feed-reading")) returnTop = scroller()?.scrollTop || 0;
+    list.classList.add("feed-reading");
+    detail.focus({preventScroll: true});
+    row.button.scrollIntoView?.({block: "nearest"});
+    if (detail.getBoundingClientRect?.().top < 0) detail.scrollIntoView?.({block: "start"});
+  }
+
+  function showCard(id, {restore = false} = {}) {
+    const row = rows.get(id);
+    if (selection !== id) rows.get(selection)?.button.removeAttribute("aria-current");
+    selection = row ? id : null;
+    detail.hidden = !row;
+    if (!row) {
+      cardHost.replaceChildren();
+      list.classList.remove("feed-reading");
+      return;
+    }
+    const top = restore ? detail.scrollTop : 0;
+    const draft = drafts.get(draftKey(id)) || "";
+    const open = openThreads.get(id) ?? (draft ? true : null);
+    const handlers = {
+      staffName,
+      onReloadAll: load,
+      onArchived: id => patch(id, null, {archived: true}),
+      onRecordPatched: patch,
+      onRefreshSingle: (messageId, options) => patch(messageId, null, options),
+      preserveThreadOpen: open, preserveCommentsOpen: open,
+      preserveReplyDraft: draft, preserveCommentDraft: draft,
+    };
+    row.button.setAttribute("aria-current", "true");
+    const card = isTask ? buildTaskCard(row.item, handlers) : buildMessageCard(row.item, handlers);
+    const links = collabRecordLinks(row.item);
+    context.replaceChildren(...(links.length ? links : [el("strong", row.item.title || row.item.body, "feed-subject")]));
+    context.classList.toggle("has-links", links.length > 0);
+    const field = card.querySelector(".collab-reply-form")?.querySelector("textarea");
+    field?.addEventListener("input", rememberEntry);
+    const step = card.querySelector(".collab-check-add")?.querySelector("input");
+    if (step) step.value = stepDrafts.get(id) || "";
+    cardHost.replaceChildren(card);
+    updatePosition();
+    detail.scrollTop = top;
+  }
+
+  function canChange() {
+    const editor = cardHost.querySelector(".collab-edit-form");
+    if (!editor) return true;
+    notice.textContent = "編集中の内容を保存するか、キャンセルしてから切り替えてください。";
+    editor.querySelector("textarea")?.focus();
+    return false;
+  }
+
+  function select(id) {
+    if (!rows.has(id) || selection !== id && !canChange()) return;
+    rememberEntry();
+    notice.replaceChildren();
+    setTarget(id);
+    if (selection !== id) showCard(id);
+    focusDetail(rows.get(id));
+  }
+
+  function moveBy(delta) {
+    const ids = [...rows.keys()];
+    select(ids[ids.indexOf(selection) + delta]);
+  }
+  earlier.onclick = () => moveBy(-1);
+  later.onclick = () => moveBy(1);
+  back.onclick = () => {
+    setTarget(null);
+    list.classList.remove("feed-reading");
+    const button = rows.get(selection)?.button;
+    const page = scroller();
+    if (page) page.scrollTop = returnTop;
+    button?.focus({preventScroll: true});
+    button?.scrollIntoView?.({block: "nearest"});
+  };
+
+  function appendRow(item) {
+    const id = itemId(item);
+    if (rows.has(id)) return;
+    const button = el("button", null, "feed-row", {type: "button"}, feedRowContent(item, isTask, staffName));
+    button.onclick = () => select(id);
+    button.onkeydown = event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      const ids = [...rows.keys()];
+      const at = ids.indexOf(id);
+      const next = {ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: ids.length - 1}[event.key];
+      if (next == null) return;
+      event.preventDefault();
+      rows.get(ids[next])?.button.focus();
+    };
+    rows.set(id, {item, button, revision: 0});
+    index.append(button);
+  }
+
+  function showEmpty() {
+    const empty = el("p", "該当する" + label + "はありません。", "empty");
+    list.replaceChildren(empty);
+  }
+
+  function remove(id) {
+    if (!active()) return;
+    const row = rows.get(id);
+    if (!row) return;
+    const at = [...rows.keys()].indexOf(id);
+    row.button.remove();
+    rows.delete(id);
+    openThreads.delete(id);
+    if (id === collabState.focusId) setTarget(null);
+    if (selection === id) {
+      showCard([...rows.keys()][Math.min(at, rows.size - 1)]);
+      list.classList.remove("feed-reading");
+      rows.get(selection)?.button.focus({preventScroll: true});
+    } else updatePosition();
+    if (!rows.size) {
+      if (before) load({reset: true});
+      else showEmpty();
+    }
+  }
+
+  async function refreshCounts() {
+    const req = ++countRequest;
+    try {
+      const data = await api("hc/tasks", {actor, overview: "1", ...(patient && {patient: patient.patient_id})});
+      if (active() && countRequest === req) controls.showCounts(data.counts);
+    } catch {
+      if (active() && countRequest === req) controls.showCounts(null);
+    }
+  }
+
+  async function patch(id, record, opts = {}) {
+    const sent = opts.sentCommentText ?? opts.sentReplyText;
+    const key = draftKey(id);
+    if (sent && drafts.get(key)?.trim() === sent) drafts.delete(key);
+    if (opts.sentStepText && stepDrafts.get(id)?.trim() === opts.sentStepText) stepDrafts.delete(id);
+    if (!sameTab()) return;
+    const row = rows.get(id);
+    // A filter reset can clear the rows before a write returns. Re-read the
+    // current feed in its own scope rather than inserting the old card.
+    if (!row || !list.isConnected) return collabState.reloadList?.({background: true});
+    invalidateCollabList();
+    if (opts.archived) return remove(id);
+    const rev = ++row.revision;
+    if (opts.refreshCounts) refreshCounts();
+    const current = () => active() && rows.get(id) === row && rev === row.revision;
+    try {
+      const item = record || (await api("hc/" + kind, {actor, id})).record;
+      if (!current()) return;
+      if (!item || itemId(item) !== id || !inScope(item)) throw new Error("更新後の内容を取得できませんでした。");
+      if (selection === id) {
+        const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
+        if (opts.sentStepText && step?.value.trim() === opts.sentStepText) step.value = "";
+        rememberEntry();
+      }
+      if (!matches(item) && !row.outside) {
+        remove(id);
+        return;
+      }
+      row.item = item;
+      row.button.replaceChildren(...feedRowContent(item, isTask, staffName));
+      if (opts.forceCommentsOpen || opts.forceThreadOpen) openThreads.set(id, true);
+      if (selection === id) showCard(id, {restore: true});
+    } catch {
+      if (current()) showError("操作後の" + label + "を再取得できませんでした。", () => load());
+    }
+  }
+
+  function showError(text, retry) {
+    notice.replaceChildren(el("span", text), el("button", null, "text-button", icon("refresh"), el("span", "再読み込み"),
+      {type: "button", onclick: retry}));
+  }
+
+  async function load({append = false, background = false, reset = false, created = null} = {}) {
+    if (!active() || (background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+    const {req, signal} = beginCollabListFetch();
+    const current = () => active() && req === collabState.request;
+    const focus = collabState.focusId;
+    const button = append ? nextButton : null;
+    const showLoading = reset || !rows.size;
+    const spinner = !showLoading && !append ? buildRevalidateBar(label + "を更新しています…") : null;
+    notice.replaceChildren();
+    if (button) setButtonBusy(button, true);
+    if (showLoading) {
+      rememberEntry();
+      rows.clear();
+      showCard(null);
+      list.replaceChildren(buildLoadingSkeleton(3, {compact: true, label: label + "を読み込んでいます…"}));
+    } else if (spinner) container.prepend(spinner);
+    try {
+      const params = {actor, ...feedQuery(isTask)};
+      if (patient) params.patient = patient.patient_id;
+      if (append) params.before = before;
+      const data = await api("hc/" + section, params, {signal});
+      if (!current()) return;
+      const page = data.items || [];
+      if (!page.every(inScope)) throw new Error("一覧の患者を照合できませんでした。");
+      const target = !append && focus && !page.some(item => itemId(item) === focus);
+      let linked = null;
+      if (target) {
+        try {
+          linked = (await api("hc/" + kind, {actor, id: focus}, {signal})).record;
+        } catch {
+          // Never substitute the first visible record for an inaccessible notification target.
+        }
+        if (!current()) return;
+        if (linked && (itemId(linked) !== focus || !inScope(linked))) linked = null;
+      }
+      if ((background && isUserEditingInsideList(container)) || (!append && !canChange())) return;
+      const previous = selection;
+      const indexTop = index.scrollTop;
+      const reading = list.classList.contains("feed-reading");
+      const focusedRow = previous && rows.get(previous)?.button === document.activeElement;
+      if (!append) {
+        rememberEntry();
+        rows.clear();
+        index.replaceChildren();
+        list.replaceChildren(index, detail);
+        if (linked) {
+          appendRow(linked);
+          rows.get(focus).outside = !matches(linked);
+        }
+      } else button?.remove();
+      before = data.next_before || null;
+      if (isTask) {
+        countRequest++;
+        controls.showCounts(data.counts);
+      }
+      const start = rows.size;
+      for (const item of page) appendRow(item);
+      nextButton = null;
+      if (before) {
+        nextButton = el("button", isTask ? "残りのタスクをさらに表示" : "過去の連絡をさらに表示",
+          "button load-more", {type: "button", onclick: () => load({append: true})});
+        index.append(nextButton);
+      }
+      if (created && !rows.has(created)) {
+        notice.replaceChildren(el("span", isTask ? "タスクを作成しました。" : "送信しました。"),
+          el("button", "開く", "text-button", {type: "button", onclick: () => {
+            setTarget(created);
+            load({reset: true});
+          }}));
+      } else if (target && !linked) {
+        showError("指定の" + label + "を開けません。", () => load({reset: true}));
+      } else if (linked && !matches(linked)) {
+        notice.textContent = "一覧の条件外にある" + label + "を先頭に表示しています。";
+      }
+      if (!rows.size) {
+        showCard(null);
+        showEmpty();
+      } else if (append) {
+        updatePosition();
+        const firstNew = rows.get([...rows.keys()][start]);
+        (firstNew?.button || nextButton)?.focus();
+      } else {
+        const selected = rows.has(previous) && !reset ? previous
+          : rows.has(created) ? created : focus || rows.keys().next().value;
+        const keep = selected === previous && rows.has(selected);
+        showCard(selected, {restore: keep});
+        index.scrollTop = keep ? indexTop : 0;
+        list.classList.toggle("feed-reading", rows.has(selected) && (keep ? reading : selected === focus));
+        if (focusedRow && keep) rows.get(selected)?.button.focus({preventScroll: true});
+        if (selected === focus && !keep) rows.get(selected)?.button.scrollIntoView?.({block: "nearest"});
+        if (selection === focus && rows.has(focus)) return selection;
+      }
+    } catch (err) {
+      if (!current() || err.name === "AbortError") return;
+      if (showLoading) list.replaceChildren();
+      showError(err.message || label + "を取得できませんでした。", () => load({append, reset}));
+    } finally {
+      spinner?.remove();
+      if (button) setButtonBusy(button, false);
+    }
+  }
+  container.replaceChildren(controls.bar, notice, list);
+  collabState.reloadList = load;
+  return load();
+}

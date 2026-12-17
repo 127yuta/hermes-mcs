@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "事業所内のスタンプが二重操作で消えるのを防ぐ",
+  "summary": "送信時にスタンプの追加と取消を区別し、同じ操作が続けて届いても状態を反転させません。保存結果が不明なときや投稿が更新されたときは、再読み込みで最新の状態を確認できます。",
+  "upgrade": "画面を再読み込みしてください。従来の呼び出しは追加と取消を切り替える動作を保ちます。設定やデータの移行は不要です。",
+  "details": [
+    "投稿と返信で、職員、投稿、版、スタンプの種類と結果を照合します。閲覧範囲と個別連絡の宛先を確認したうえで、変更したときだけ操作履歴に残します。",
+    "「？」の吹き出しから、誰がどのスタンプを押したか確認できます。選択中のスタンプにはチェックを表示します。",
+    "保存後は該当する投稿のスタンプだけを取得します。MCSやSlackへの送信、確認記録、通知、既読化の条件は変わりません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_messages.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/collab.js", "mcs/views/local_chat/homecare.css", "tests/homecare/test_homecare_notifications.py", "tests/views/local_chat_dom_checks.js", "docs/guides/LOCAL_CHAT.md"]
+}

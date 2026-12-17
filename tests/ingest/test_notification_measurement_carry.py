@@ -196,15 +196,21 @@ def _seed_history(db, cards=300):
             'payload_sha256,remote_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?)', rows['parts'])
 
 
-class OriginalProof:
-    """Replay the proof correlated on r.card_id, as before the card filter moved first."""
+class LateCardFilter:
+    """Replay the same proof with revoked/deleted cards filtered only after matching receipts."""
 
     def __init__(self, db):
         self.db = db
+        self.replayed = False
 
     def execute(self, sql, *args):
-        if 'done.card_id=c.card_id' in sql:
-            sql = sql.replace('done.card_id=c.card_id', 'done.card_id=r.card_id', 1)
+        if 'WITH pending AS MATERIALIZED' in sql:
+            start = sql.index('LEFT JOIN notification_cards c USING(card_id)')
+            end = sql.index("AND p.kind!='card'", start)
+            join, where = sql[start:end].split("WHERE r.state='delivered' AND ")
+            candidates = sql[:start] + "WHERE r.state='delivered' " + sql[end:]
+            sql = f"SELECT r.* FROM ({candidates}) r {join} WHERE {where}"
+            self.replayed = True
         return self.db.execute(sql, *args)
 
 
@@ -227,8 +233,10 @@ def test_cheaper_part_query_keeps_verdicts_on_old_history(stored):
     assert stored.execute("SELECT COUNT(*) FROM notification_render_parts "
                           "WHERE state!='delivered'").fetchone()[0] > 900
     actual, steps = _operations(stored, lambda: notify_delivery_health.incomplete_parts_health(stored, NOW, SLACK))
+    late = LateCardFilter(stored)
     expected, original_steps = _operations(
-        stored, lambda: notify_delivery_health.incomplete_parts_health(OriginalProof(stored), NOW, SLACK))
+        stored, lambda: notify_delivery_health.incomplete_parts_health(late, NOW, SLACK))
+    assert late.replayed
     assert actual == expected
     # cards 51, 102, 153, 204 and 255: live, divisible by 17, one unconfirmed latest part each
     assert actual['active_total'] == actual['total'] == 5 and actual['cards'] == 5

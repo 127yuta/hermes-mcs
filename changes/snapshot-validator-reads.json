@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "閲覧用データの更新で検証時の読み込み負荷を軽減",
+  "summary": "公開前の一時コピーを検証する専用プロセスだけで、SQLiteの読み取りにメモリマップを利用します。整合性検査、検証の制限時間、公開前のロックと台帳の同一性確認は維持します。",
+  "upgrade": "設定変更は不要です。メモリマップが使えないSQLiteでも同じ検査を実行します。",
+  "details": [
+    "読み取り専用のマップはファイルの大きさ、SQLiteの制限、4 GiBのうち最小の範囲です。稼働中の台帳、バックアップ、復元処理には使いません。",
+    "一時コピーの作成時に、指定した保存形式への切り替えを確認します。切り替えや検証に失敗した場合は従来の公開分を残します。"
+  ],
+  "refs": ["mcs/core/ledger.py", "mcs/core/snapshots.py", "tests/core/test_ledger_candidate_validation.py", "tests/core/test_snapshot_maintenance.py"]
+}

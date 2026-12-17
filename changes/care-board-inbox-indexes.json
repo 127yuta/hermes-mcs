@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "通知の件数と一覧を少ない読み込みで表示",
+  "summary": "既読の履歴が多くても新着順に通知を開けるようにしました。未読、後で再通知、しおりの件数を調べるときも、対象の職員と通知を絞り込んで読みます。",
+  "upgrade": "ケアボードの初回起動時に通知の索引を作り直します。台帳を共有するプロセスは同じ版に更新してください。移行後の台帳は旧版で開けません。",
+  "details": [
+    "通知の本文、宛先、保存期間、既読と再通知の判定、MCSの取得範囲は変わりません。",
+    "通知番号で表示する範囲を決めてから本文やタスクの状態を取得します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/migrations/0041_notification_page_order.sql",
+    "mcs/homecare/core/homecare_notifications.py",
+    "tests/homecare/test_homecare_notifications.py"
+  ]
+}

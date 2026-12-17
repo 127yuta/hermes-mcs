@@ -20,3 +20,18 @@ def test_followup_drop_names_one_winner(tmp_path):
     reg.put_followup("cmd", {"kind": "human"})
     assert reg.drop_followup("cmd") is True
     assert reg.drop_followup("cmd") is False
+
+
+def test_delayed_followup_claim_must_still_match_a_live_click(tmp_path, monkeypatch):
+    reg = registry.Registry(str(tmp_path))
+    now = 100.0
+    monkeypatch.setattr(registry.time, "time", lambda: now)
+    reg.put_followup("cmd", {"request_id": "first"}, expires=110)
+    first = reg.followups()["cmd"]
+    reg.put_followup("cmd", {"request_id": "second"}, expires=112)
+    assert not reg.drop_followup("cmd", expected=first)
+    second = reg.followup("cmd")
+    assert second["request_id"] == "second"
+    now = 112.0
+    assert not reg.drop_followup("cmd", expected=second)
+    assert not reg.followups()

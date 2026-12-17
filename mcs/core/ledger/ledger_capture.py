@@ -763,18 +763,19 @@ class LedgerCaptureMixin:
         attachment_ocr.record_dependencies_tx(self.db, ocr_dependencies)
         return 0 if existing is not None else 1
 
-    def _save_message_metadata(self, m, *, source, now, body_changed=False):
+    def _save_message_metadata(self, m, *, source, now, body_changed=False) -> bool:
         metadata = {k: v for k, v in getattr(m, "metadata", {}).items()
                     if k != initial_import_state.META_KEY}
         errors = getattr(m, "metadata_errors", [])
         if (not metadata and not errors and source == "capture"
                 and not body_changed):
-            return
+            return False
         row = self.db.execute(
-            "SELECT content FROM message_metadata WHERE message_id=? AND source=?",
+            "SELECT content,last_error FROM message_metadata WHERE message_id=? AND source=?",
             (m.message_id, source)).fetchone()
-        content = (loads_dict(row["content"]) or {}) if row else {}
-        if row and source == "capture" and loads_dict(row["content"]) is None:
+        stored = loads_dict(row["content"]) if row else {}
+        content = stored or {}
+        if row and source == "capture" and stored is None:
             active = self.db.execute(
                 "SELECT 1 FROM patients p JOIN messages m ON m.project_id=p.project_id "
                 "WHERE m.message_id=? AND p.initial_import IS NOT NULL", (m.message_id,)).fetchone()
@@ -788,10 +789,11 @@ class LedgerCaptureMixin:
         # observed_at marks when this value was first seen: unread posts
         # are re-captured every tick, and refreshing an unchanged value
         # would re-render cards and recount digests each time.
-        content.update({key: {"value": value, "observed_at": now}
-                        for key, value in metadata.items()
-                        if not (isinstance(content.get(key), dict)
-                                and content[key].get("value") == value)})
+        changed = {key: {"value": value, "observed_at": now}
+                   for key, value in metadata.items()
+                   if not (isinstance(content.get(key), dict)
+                           and content[key].get("value") == value)}
+        content.update(changed)
         self.db.execute("""
           INSERT INTO message_metadata(message_id,source,content,checked_at,last_error)
           VALUES(?,?,?,?,?) ON CONFLICT(message_id,source) DO UPDATE SET
@@ -799,9 +801,13 @@ class LedgerCaptureMixin:
             last_error=excluded.last_error
         """, (m.message_id, source, json.dumps(content, ensure_ascii=False),
               now, ",".join(errors) or None))
+        # Recovery can change the stamp row even if the saved counts match.
+        return "reactions" in changed or bool(
+            "reactions" in metadata and row and row["last_error"]
+            and not only_field_errors(str(row["last_error"]).split(",")))
 
-    def save_metadata_shadow(self, m, *, error=None, publish=False):
-        """Save refresh observations without changing chat, coverage or delivery.
+    def save_metadata_shadow(self, m, *, error=None, publish=False) -> bool:
+        """Save refresh observations and report whether published reactions changed.
 
         publish=True also writes a successful refresh to capture in the
         same transaction, including fields that validated while another
@@ -818,7 +824,8 @@ class LedgerCaptureMixin:
         with self.db:
             self._save_message_metadata(m, source="shadow", now=now)
             if publish is True and error is None and only_field_errors(getattr(m, "metadata_errors", [])):
-                self._save_message_metadata(m, source="capture", now=now)
+                return self._save_message_metadata(m, source="capture", now=now)
+        return False
 
     def save_reaction_actors(self, message_id, rows, complete, *, error=None, now=None):
         """Merge a complete walk into the kept actor history.

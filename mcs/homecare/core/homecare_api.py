@@ -5,6 +5,7 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 from __future__ import annotations
 
 import hashlib
+from itertools import islice
 import json
 
 import homecare_registry
@@ -25,6 +26,7 @@ import homecare_mcs_context
 import homecare_identities
 import homecare_keypersons
 import homecare_conditions
+import homecare_profiles
 import homecare_notices
 import homecare_files
 import homecare_settings
@@ -518,16 +520,22 @@ def _read_notices(db, params, ctx):
 
 
 def _read_patients(db, params, ctx):
-    linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
-    rows = records.patient_list(db, query=params.get("q", ""))
+    choices = params.get("choices") == "1"
+    unlinked = params.get("link") == "unlinked"
+    linked = links.current(db) if unlinked or not choices else {}
+    patient_id = _id(params["id"]) if choices and "id" in params else None
+    visible = None
     if params.get("scope", "all") != "all":
         scope, actor = _ledger_scope(params)
-        patients = homecare_scope.scope_patients(db, scope, actor=actor)
-        rows = [row for row in rows if row["patient_id"] in patients]
-    if params.get("link") == "unlinked":
-        rows = [row for row in rows if row["patient_id"] not in linked]
+        visible = homecare_scope.scope_patients(db, scope, actor=actor)
+    rows = records.patient_rows(db, query=params.get("q", ""), choices=choices, patient_id=patient_id)
+    eligible = (row for row in rows if (visible is None or row["patient_id"] in visible)
+                and (not unlinked or row["patient_id"] not in linked))
+    if choices:
+        return records.page(lambda limit, offset: list(islice(eligible, offset, offset + limit)), params, size=30)
+    upcoming = visits.next_planned(db, visits.site_today())
     return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
-                      for row in rows]}
+                      for row in eligible]}
 
 
 def _read_patient(db, params, ctx):
@@ -540,6 +548,8 @@ def _read_patient(db, params, ctx):
     row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
     row["conditions"] = homecare_conditions.for_patient(db, patient_id)
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
+    if params.get("profile") == "1":
+        row["profile"] = homecare_profiles.for_patient(db, patient_id)
     return {"patient": row,
             "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
                     **_link_shape(db, link)},
@@ -547,6 +557,10 @@ def _read_patient(db, params, ctx):
             "team": team.current(db, patient_id),
             "absences": homecare_absences.for_patient(db, patient_id),
             "candidates": [] if project else links.candidates(db, patient_id, scope.values())}
+
+
+def _read_profile_fields(db, params, ctx):
+    return {"pages": homecare_profiles.PAGES}
 
 
 def _read_linked(db, params, ctx):
@@ -619,7 +633,7 @@ def _read_handover(db, params, ctx):
     actor = _id(params.get("actor"))
     hours = _opt_int(params, "hours") or 24
     return homecare_notifications.handover_summary(
-        db, actor=actor, hours=hours, allowed_projects=ctx.allowed)
+        db, actor=actor, hours=hours, allowed_projects=ctx.allowed, overview=params.get("overview") == "1")
 
 
 def _read_patient_collab(db, params, ctx):
@@ -651,7 +665,7 @@ def _read_tasks(db, params, ctx):
         patient_id=_opt_int(params, "patient"), project_id=_opt_int(params, "project"),
         bookmarked_only=params.get("bookmarked") == "1",
         query=params.get("q", ""), limit=_opt_int(params, "limit") or 60,
-        before=params.get("before") or None,
+        before=params.get("before") or None, overview=params.get("overview") == "1",
         allowed_projects=ctx.allowed)
 
 
@@ -709,6 +723,7 @@ READS = {
     "notices": homecare_registry.read(_read_notices),
     "patients": homecare_registry.read(_read_patients),
     "patient": homecare_registry.read(_read_patient),
+    "patient-profile-fields": homecare_registry.read(_read_profile_fields),
     "linked": homecare_registry.read(_read_linked),
     "link-candidates": homecare_registry.read(_read_link_candidates),
     "notifications": homecare_registry.read(_read_notifications),
@@ -1564,10 +1579,13 @@ def _write_message_update(db, body, op, ctx):
 
 
 def _write_message_react(db, body, op, ctx):
+    state = {}
+    if "active" in body or "version" in body:
+        state = {"active": body.get("active"), "version": body.get("version")}
     with transaction(db):
         return homecare_messages.react_tx(
             db, body.get("message_id"), body.get("reaction"),
-            actor=body.get("actor"), allowed_projects=ctx.allowed)
+            actor=body.get("actor"), allowed_projects=ctx.allowed, **state)
 
 
 def _write_message_resolve(db, body, op, ctx):
@@ -1582,7 +1600,7 @@ def _write_message_resolve(db, body, op, ctx):
 def _write_message_ack(db, body, op, ctx):
     with transaction(db):
         record = homecare_messages.ack_tx(
-            db, body.get("message_id"), actor=body.get("actor"),
+            db, body.get("message_id"), actor=body.get("actor"), notification_id=body.get("notification_id"),
             note=body.get("note", ""), allowed_projects=ctx.allowed)
     return {"record": record}
 
@@ -1613,7 +1631,7 @@ def _write_task_create(db, body, op, ctx):
 def _write_task_update(db, body, op, ctx):
     with transaction(db):
         record = homecare_tasks.update_tx(
-            db, body.get("task_id"), body.get("values"),
+            db, body.get("task_id"), body.get("values"), notification_id=body.get("notification_id"),
             actor=body.get("actor"), allowed_projects=ctx.allowed)
     return {"record": record}
 
@@ -1762,6 +1780,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     # 前回から変わったこと on the sheet means since the last visit that took place.
     since = visits.started_at(recent[0]) if recent else None
     return {"patient": patient, "team": team.current(db, patient_id),
+            "profile_sections": homecare_profiles.on_sheet(db, patient_id),
             "files": homecare_files.of_patient(db, patient_id),
             "file_rules": {"kinds": homecare_files.KINDS, "types": homecare_files.MIMES,
                            "max_bytes": homecare_files.MAX_SIZE, "limit": homecare_files.MAX_PER_PATIENT},

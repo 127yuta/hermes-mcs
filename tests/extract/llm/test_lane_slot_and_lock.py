@@ -15,12 +15,15 @@ import extract_llm_store
 import writer_lock
 import json
 import os
+import sqlite3
 import time
+from contextlib import closing, nullcontext
 from types import SimpleNamespace
 
 import pytest
 
 import extract_llm
+import cloud_backlog_codes
 import cloud_inference
 from extract_testkit import _ledger, _message
 
@@ -209,6 +212,36 @@ def _decay_lease(db, carry, left_s):
                   (decayed,))
     db.db.commit()
     carry[0] = (r, decayed, commit)
+
+
+def test_resident_does_not_queue_for_duplicate_claims_or_a_fresh_lease(tmp_path):
+    """Another SQLite writer must not block the no-op path or be able to grant a lease."""
+    with closing(_ledger(tmp_path)) as db, closing(sqlite3.connect(tmp_path / "ledger.db")) as writer:
+        db.save_messages([_message(body="合成の本文")])
+        row = dict(db.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
+        lease = extract_llm._claim(db, row, 1230)
+        assert lease
+        carry = [(row, lease, None)]
+        db.db.execute("PRAGMA busy_timeout=10")
+        writes = db.db.total_changes
+        writer.execute("BEGIN IMMEDIATE")
+        assert extract_llm._claim(db, dict(row)) is None
+        assert extract_llm._renew(db, dict(row, _claim_token="other"), lease) is None
+        assert extract_llm._renew(db, dict(row, content_hash="changed"), lease) is None
+        assert extract_llm._renew(db, row, lease + 1) is None
+        for _ in range(5):
+            settled, count, _ = extract_llm._settle_carry(
+                db, carry, final=False, lock_context=nullcontext(False), report=False)
+            assert count == settled["deferred"] == 0 and carry == [(row, lease, None)]
+        assert db.db.total_changes == writes and not db.db.in_transaction
+        with pytest.raises(sqlite3.OperationalError) as busy:
+            extract_llm._claim(db, dict(row, message_id=2))
+        assert cloud_backlog_codes._exception_observation(busy.value) == {
+            "class": "OperationalError", "sqlite_errorcode": sqlite3.SQLITE_BUSY,
+            "sqlite_errorname": "SQLITE_BUSY", "sqlite_step": "extract_claim"}
+        assert not db.db.in_transaction
+        writer.rollback()
+        assert _claims(db) == [lease]
 
 
 def test_carried_result_lease_is_renewed_while_lock_bound(tmp_path, monkeypatch):

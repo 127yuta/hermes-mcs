@@ -498,9 +498,11 @@ class Registry:
         return self._unexpired("followups", command_id)
 
     @_locked
-    def drop_followup(self, command_id: str) -> bool:
-        """True for the one caller that removed the record — it delivers
-        the result; a concurrent sweep that lost the race gets False."""
+    def drop_followup(self, command_id: str, *, expected: dict | None = None) -> bool:
+        """Claim a result once. A sweep can pin the exact record it read
+        so expiry or a new click under the same command ID defeats the claim."""
+        if expected is not None and self._unexpired("followups", command_id) is not expected:
+            return False
         if self._data["followups"].pop(command_id, None) is not None:
             self.save(immediate=True)
             return True
@@ -508,6 +510,7 @@ class Registry:
 
     @_locked
     def followups(self) -> dict:
+        """Snapshot of keys with the original records for conditional claims."""
         return dict(self._data["followups"])
 
     # -- capability cache ------------------------------------------

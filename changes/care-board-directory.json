@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "患者の統合一覧からシートとMCSの記録を直接開く",
+  "summary": "氏名、台帳ID、連携先を見比べて、患者シートとMCSの記録を開けます。MCS未連携の患者と投稿が1職種の患者は件数を先に示し、対象者を開いたときに10人ずつ表示します。集計外の理由も一覧に残ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "MCSへのボタンは統合一覧に閲覧できる連携先がある場合にだけ表示します。施設の共用ルームは「施設グループ」と表示します。閲覧権限や登録・対応付けの確認手順は変わりません。",
+    "連携状況を取得できないときは患者一覧を表示したまま、連携状況だけを読み直せます。"
+  ],
+  "refs": ["mcs/views/local_chat/homecare.js", "mcs/views/local_chat/homecare.css", "tests/views/local_chat_dom_checks.js"]
+}

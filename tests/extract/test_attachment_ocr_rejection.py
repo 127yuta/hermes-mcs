@@ -376,6 +376,69 @@ def test_other_failures_keep_ordinary_retry_timing(case, monkeypatch, reason, at
     assert _drain(case, cfg).get('complete', 0) == 0 and calls == []
 
 
+@pytest.mark.parametrize('resume', ['manual', 'reacquire', 'parent', 'runtime', 'limits'])
+def test_repeated_output_limit_pauses_only_the_same_input_and_keeps_original(case, monkeypatch, resume):
+    cfg, clock = configured(), [10 ** 9]
+    _runnable(case, monkeypatch, cfg, clock)
+    original = (case.data / 'attachments' / '1').read_bytes()
+    attempts = []
+
+    def fail(*args):
+        attempts.append(clock[0])
+        raise ValueError('output_limits')
+
+    monkeypatch.setattr(ocr, '_runtime', fail)
+    for attempt in range(1, 4):
+        assert _drain(case, cfg)['failed'] == 1 and len(attempts) == attempt
+        clock[0] += ocr.FAILURE_RETRY_S + 1
+    history = originals(case)
+    clock[0] += 30 * ocr.FAILURE_RETRY_S
+    assert _drain(case, cfg)['failed'] == 0 and len(attempts) == 3
+    assert originals(case) == history and (case.data / 'attachments' / '1').read_bytes() == original
+    assert ocr.view(case.db, 1, cfg=cfg)['state'] == 'failed'
+    assert ocr.current(case.db, 1) is None and ocr.awaiting_result(case.db, 1)
+    counts = observed(case, cfg)
+    assert counts['pending_failed'] == counts['unacknowledged_pending_failed'] == 1
+    assert counts['policy_rejected_failed'] == counts['acknowledged_exhausted'] == 0
+
+    calls = []
+    monkeypatch.setattr(ocr, '_runtime', _complete_runtime(calls))
+    if resume == 'manual':
+        for _ in range(3):
+            ocr.run_pending(case.ledger, cfg, retry_failed_before=clock[0])
+    elif resume == 'reacquire':
+        with case.db:
+            case.db.execute('UPDATE attachments SET downloaded_at=downloaded_at+1')
+    elif resume == 'parent':
+        with case.db:
+            case.db.execute('UPDATE messages SET content_hash=?', ('d' * 64,))
+    elif resume == 'runtime':
+        monkeypatch.setattr(ocr, 'RUNTIME_CONTRACT', 'synthetic-new-runtime')
+    else:
+        monkeypatch.setattr(ocr, 'INPUT_LIMITS_VERSION', ocr.INPUT_LIMITS_VERSION + 1)
+    _drain(case, cfg)
+    assert calls == [1] and ocr.current(case.db, 1)['state'] == 'complete'
+    assert originals(case)[:-1] == history
+    assert (case.data / 'attachments' / '1').read_bytes() == original
+
+
+def test_transient_failure_resets_consecutive_overflows_even_at_attempt_cap(case, monkeypatch):
+    cfg, clock = configured(), [10 ** 9]
+    _runnable(case, monkeypatch, cfg, clock)
+    outcomes = iter(['output_limits', 'output_limits', 'input_decode_failed', 'output_limits',
+                     'engine_load_failed', 'output_limits', 'output_limits', 'output_limits'])
+
+    def fail(*args):
+        raise ValueError(next(outcomes))
+
+    monkeypatch.setattr(ocr, '_runtime', fail)
+    for count in (1, 2, 0, 1, 0, 1, 2, 3):
+        assert _drain(case, cfg)['failed'] == 1
+        assert ocr._latest(case.db, ocr._source(case.db, 1)).get('output_limit_attempts', 0) == count
+        clock[0] += ocr.FAILURE_RETRY_S + 1
+    assert _drain(case, cfg)['failed'] == 0
+
+
 @pytest.mark.parametrize('reason,state', [('output_schema_table_overlap', 'original_pruned'),
                                           ('timeout', 'unavailable')])
 def test_pruned_original_with_overlap_failure_is_settled_not_pending(case, monkeypatch, reason, state):

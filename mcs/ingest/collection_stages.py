@@ -13,7 +13,7 @@ import sqlite3
 import time
 from types import SimpleNamespace
 
-from mcs_contract import MCSError, SessionExpired, describe_error, valid_id
+from mcs_contract import MCSError, SessionExpired, acquisition_code, describe_error, valid_id
 from message_observations import METADATA_SHADOW_BACKOFF_S
 from health_policy import COVERAGE_STALL_S
 from mcs_util import ATTACH_DIR, loads_dict
@@ -159,7 +159,7 @@ def _seed_initial_activity_head(ledger, patients, *, adapter, result, deadline):
             try:
                 mid = adapter.fetch_latest(pid)["message_id"]
             except MCSError as exc:
-                result["errors"].append(f"probe {pid}: {exc.kind}")
+                result["errors"].append(f"probe {pid}: {acquisition_code(exc)}")
                 continue
             if not valid_id(mid) or job_ops.activity_stored(ledger, pid, mid) or ledger.job_state("history_head", pid, mid):
                 continue
@@ -499,7 +499,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
                    notify_max_age_s: float | None = None,
                    notify_all_new: bool = False,
                    notify_after: dict | None = None, ack_exclusions=None,
-                   order=None):
+                   order=None, retry=None):
     """Catch posts the unread API misses (e.g. read by another human).
     notify_all_new (the first collecting run after an outage) announces
     every newly stored row, not only unread ones. notify_after maps a
@@ -516,6 +516,8 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
     patient not reached, so the next tick probes and backfills it first."""
     own = order is None
     order, nxt = _walk_window(ledger, "backfill") if own else (order, None)
+    if retry:
+        retry.begin_history()
     for row in order:
         pid = row["project_id"]
         if time.monotonic() > deadline - 30:
@@ -533,9 +535,14 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
         except SessionExpired:
             raise
         except MCSError as e:
+            if retry:
+                retry.history_failed(pid, e)
             result["errors"].append(
-                f"backfill {pid}: {describe_error(e)}")
+                f"backfill {pid}: {acquisition_code(e)}")
             continue
+        if (retry and batch.error and not batch.messages and not batch.pages
+                and not batch.reached and not batch.page_observations):
+            retry.history_failed(pid, batch.error)
         hist = batch.messages
         try:
             merged = job_ops.merge_full_replies(
@@ -561,7 +568,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
             if merged.error:
                 raise merged.error
             if batch.error:
-                result['errors'].append(f'backfill {pid}: {describe_error(batch.error)}')
+                result['errors'].append(f'backfill {pid}: {acquisition_code(batch.error)}')
                 if isinstance(batch.error, SessionExpired):
                     raise batch.error
             continue
@@ -576,7 +583,7 @@ def stage_backfill(adapter, ledger, result, deadline, run_id,
             raise merged.error
         if batch.error:
             result["errors"].append(
-                f"backfill {pid}: {describe_error(batch.error)}")
+                f"backfill {pid}: {acquisition_code(batch.error)}")
             if isinstance(batch.error, SessionExpired):
                 raise batch.error
         if batch.reached and not batch.error and merged.checkpoint_safe \
@@ -635,7 +642,8 @@ def _head_stall(ledger, pid: int) -> str | None:
 
 def stage_self_probe(adapter, ledger, result, deadline, run_id,
                      semantic: bool = False,
-                     notify_max_age_s: float | None = None, ack_exclusions=None):
+                     notify_max_age_s: float | None = None, ack_exclusions=None,
+                     retry=None):
     """Probe every active patient's `latest` message id against the
     stored ledger. The unread set structurally cannot contain posts the
     operator wrote (never unread for their author) or posts another
@@ -650,6 +658,8 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
     """
     probed = 0
     order, nxt = _walk_window(ledger, "self_probe")
+    if retry:
+        order = retry.window(order)
     for i, row in enumerate(order):
         pid = row["project_id"]
         wm = ledger.high_watermark(pid)
@@ -665,7 +675,9 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
         except SessionExpired:
             raise
         except MCSError as e:
-            result["errors"].append(f"probe {pid}: {e.kind}")
+            if retry:
+                retry.probe_failed(pid, e)
+            result["errors"].append(f"probe {pid}: {acquisition_code(e)}")
             continue
         probed += 1
         mid = probe["message_id"]
@@ -682,7 +694,7 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
         except SessionExpired:
             raise
         except MCSError as e:
-            result["errors"].append(f"probe {pid}: {e.kind}")
+            result["errors"].append(f"probe {pid}: {acquisition_code(e)}")
             continue
         try:
             merged = job_ops.merge_full_replies(
@@ -710,7 +722,7 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
             if merged.error:
                 raise merged.error
             if batch.error:
-                result['errors'].append(f'probe {pid}: {batch.error.kind}')
+                result['errors'].append(f'probe {pid}: {acquisition_code(batch.error)}')
                 if isinstance(batch.error, SessionExpired):
                     raise batch.error
             continue
@@ -733,7 +745,7 @@ def stage_self_probe(adapter, ledger, result, deadline, run_id,
         if merged.error:
             raise merged.error
         if batch.error:
-            result["errors"].append(f"probe {pid}: {batch.error.kind}")
+            result["errors"].append(f"probe {pid}: {acquisition_code(batch.error)}")
             if isinstance(batch.error, SessionExpired):
                 raise batch.error
     _save_walk(ledger, "self_probe", nxt)
@@ -871,6 +883,7 @@ def stage_metadata_shadow(adapter, ledger, result, deadline, *, publish=False,
     if stats["deferred"]:
         stats["deferred_reasons"]["cap"] = stats["deferred"]
     stopped = False
+    changed = {}
     try:
         adapter.set_deadline(shadow_deadline)
         for index, target in enumerate(targets):
@@ -903,20 +916,49 @@ def stage_metadata_shadow(adapter, ledger, result, deadline, *, publish=False,
                     stopped = True
                     break
                 continue
-            ledger.save_metadata_shadow(m, publish=publish)
+            if ledger.save_metadata_shadow(m, publish=publish) is True:
+                changed[(m.project_id, m.message_id)] = target
             stats["fetched"] += 1
             stats["published"] += bool(publish and message_observations.only_field_errors(m.metadata_errors))
             if m.metadata_errors:
                 stats["errors"].append({"message_id": m.message_id, "kind": "schema_error"})
+        if publish:
+            stats["reactions_changed"] = len(changed)
         if actors:
             stats["actors"] = _stage_reaction_actors(adapter, ledger, shadow_deadline,
-                                                     skip=stopped, cfg=cfg)
+                                                     skip=stopped, cfg=cfg, changed=changed)
+        if changed and cfg:
+            # A successful actor walk already rechecked its card. Counts
+            # and cancellations also change without a walk (age, cap,
+            # failure, or actors off). Leave any late work to the sweep.
+            import notify_scope
+            if (notify_scope.interactive_enabled(cfg)
+                    and any(r["transport"] == "slack" for r in notify_scope.routes(cfg))):
+                for index, target in enumerate(changed.values()):
+                    if time.monotonic() >= shadow_deadline:
+                        stats["card_refresh_deferred"] = len(changed) - index
+                        break
+                    _refresh_stamp_card(ledger, cfg, target, stats, update_transport="slack")
     finally:
         adapter.set_deadline(deadline)
         stats["elapsed_s"] = round(max(0, time.monotonic() - started), 3)
 
 
-def _stage_reaction_actors(adapter, ledger, until, *, skip, cfg=None):
+def _refresh_stamp_card(ledger, cfg, target, stats, **scope):
+    """Recheck the card through the normal render gates, never retry an uncertain delivery."""
+    try:
+        import notify_cards
+        planned = notify_cards.rerender_message_cards(
+            ledger, cfg, target["project_id"], target["message_id"], **scope)
+        stats["card_updates"] = stats.get("card_updates", 0) + len(planned or [])
+    except Exception as e:
+        if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            raise  # the run deadline stopped it: the stage defers
+        stats["errors"].append({"message_id": target["message_id"],
+                                "kind": f"card_rerender:{type(e).__name__}"})
+
+
+def _stage_reaction_actors(adapter, ledger, until, *, skip, cfg=None, changed=None):
     """Walk up to REACTION_ACTORS_TICK_CAP actor lists; incomplete walks keep the old set.
 
     A complete walk re-renders the live thread card holding the message
@@ -942,15 +984,9 @@ def _stage_reaction_actors(adapter, ledger, until, *, skip, cfg=None):
         if walk["complete"]:
             stats["complete"] += 1
             if cfg is not None:
-                try:
-                    import notify_cards
-                    notify_cards.rerender_message_cards(
-                        ledger, cfg, target["project_id"], target["message_id"])
-                except Exception as e:
-                    if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-                        raise           # the run deadline stopped it: the stage defers
-                    stats["errors"].append({"message_id": target["message_id"],
-                                            "kind": f"card_rerender:{type(e).__name__}"})
+                if changed is not None:
+                    changed.pop((target["project_id"], target["message_id"]), None)
+                _refresh_stamp_card(ledger, cfg, target, stats)
             continue
         stats["errors"].append({"message_id": target["message_id"], "kind": walk.get("error")})
         if walk.get("error") in ("session_expired", "deadline_exceeded"):

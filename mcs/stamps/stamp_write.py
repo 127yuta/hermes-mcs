@@ -241,10 +241,15 @@ def _form_hash(value, *, legacy=False):
 
 
 def refresh_rejected(ledger, req, result, cfg, now=None):
-    """Refresh an authorized stale stamp card without replacing its rejected intent."""
-    if (result.get("outcome") != "rejected"
-            or result.get("error") not in {"stale_source", "source_changed", "stamp_target_changed", "stamp_own_changed"}
-            or not enabled(cfg, req.get("actor"))):
+    """Renew stale choices and spent Slack presses, never a rejected intent."""
+    if result.get("outcome") != "rejected":
+        return result
+    error, actor = result.get("error"), req.get("actor")
+    stale = error in {"stale_source", "source_changed", "stamp_target_changed", "stamp_own_changed"}
+    spent = (isinstance(actor, str) and actor.startswith("slack:")
+             and error in {"stamp_account_mismatch", "stamp_intent_expired", "stamp_server_rejected",
+                           "stamp_observation_required", "stamp_reconcile_expired"})
+    if not (stale or spent) or not enabled(cfg, actor):
         return result
     try:
         now = time.time() if now is None else now
@@ -252,6 +257,8 @@ def refresh_rejected(ledger, req, result, cfg, now=None):
         tok = db.execute("SELECT * FROM notification_action_tokens WHERE token=?",
                          (req.get("token"),)).fetchone()
         if tok is None or tok["action"] not in {"stamp", "stamp_press"} or tok["expires_at"] <= now:
+            return result
+        if spent and tok["action"] != "stamp_press":
             return result
         card = notify_scope.card_row(db, tok["card_id"])
         scope = notify_scope.delivery_scope(cfg)
@@ -269,7 +276,8 @@ def refresh_rejected(ledger, req, result, cfg, now=None):
         if patient is None or patient[0] or member is None:
             return result
         import notify_cards
-        notify_cards.rerender_message_cards(ledger, cfg, card["project_id"], mid, now=now)
+        options = {"spent_stamp_token": tok["token"]} if spent else {}
+        notify_cards.rerender_message_cards(ledger, cfg, card["project_id"], mid, now=now, **options)
         return {**result, "stamp_reselect": True}
     except Exception as exc:
         # Rendering is best effort; the original refusal remains authoritative.
@@ -513,6 +521,8 @@ def _save_outcome(ledger, artifact_id, value, state, error=None):
         if row:
             receipt = json.loads(row[0])
             receipt.update(stamp_state=state, stamp_error=error)
+            if error == "stamp_account_mismatch" and value.get("stamp_account_check") in ("unverified", "mismatch"):
+                receipt["stamp_account_check"] = value["stamp_account_check"]
             ledger.db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
                               (canonical(receipt).decode(), req["command_id"]))
     return value
@@ -764,6 +774,9 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
         profile = adapter.self_profile()
         account = normalize_sender_id(profile.get("sender_id"))
         if account is None or account != req["mcs_user_id"]:
+            # Keep the established refusal code. The optional detail contains
+            # no identifiers and never alters the approved request or its hash.
+            value = {**value, "stamp_account_check": "unverified" if account is None else "mismatch"}
             raise StampRefused("stamp_account_mismatch")
         actual = _fresh_post(adapter, ledger, req)
         if prior is None:
@@ -888,6 +901,13 @@ def drain(ledger, adapter, cfg, root, deadline):
                     _move_behind(ledger, row["artifact_id"])
             value = json.loads(ledger.db.execute(
                 "SELECT content FROM artifacts WHERE artifact_id=?", (row["artifact_id"],)).fetchone()[0])
+            if state == "queued" and value.get("state") == "rejected":
+                check = value.get("stamp_account_check")
+                if check in ("unverified", "mismatch"):
+                    key = "account_" + check
+                    counts[key] = counts.get(key, 0) + 1
+                if value.get("error") == "stamp_intent_expired":
+                    counts["intent_expired"] = counts.get("intent_expired", 0) + 1
             try:
                 attempts, eligible, repaired = _publish_state(value, time.time())
                 if not eligible:
@@ -908,8 +928,8 @@ def drain(ledger, adapter, cfg, root, deadline):
                     rerender = not refreshed.get("stamp_reselect")    # a reselect card replaces it
                 if rerender:
                     import notify_cards
-                    notify_cards.rerender_message_cards(
-                        ledger, cfg, value["request"]["project_id"], value["request"]["message_id"])
+                    req = value["request"]
+                    notify_cards.rerender_message_cards(ledger, cfg, req["project_id"], req["message_id"])
             except Exception:
                 # The durable outcome stays authoritative if followup/render publication fails;
                 # spool recovery owns rerender, so this is not a publication failure.

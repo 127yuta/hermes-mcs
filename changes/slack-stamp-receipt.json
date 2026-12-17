@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "Slackでスタンプを選んだ本人に、MCSへの反映結果を知らせる",
+  "summary": "Slackのカードでスタンプを選ぶと、まず本人に「確認中」と表示します。元のボタンがカード更新で消えた後も、MCSでの反映を確認できたときや送信しなかったときに結果を知らせます。本人IDを取得できない場合と設定と異なる場合を区別します。",
+  "upgrade": "Hermesでは更新後にgatewayを再起動してください。独立したSlackアダプターを利用中の場合は、そのアダプターを再起動してください。本人IDを確認できないときは「MCSで開く」から元の投稿で操作してください。",
+  "details": [
+    "スタンプの選択またはフォームの確定から、Slackで本人への結果通知を最長1時間待ちます。送信先や権限を再確認し、操作した本人だけに通知します。投稿やスタンプの変更で操作が拒否されたときも、確認中のままにせず、最新のカードでの再確認を案内します。MCSへの送信期限は20分のままです。",
+    "受付の通知が遅れても、結果の後に「確認中」が届かないようにします。同じボタンを続けて押しても、古い結果の処理で新しい通知が消えません。1時間たっても結果が届かない場合は、押し直さずにMCSで元の投稿を確認するよう案内します。",
+    "本人確認や期限切れなどで拒否が確定したときは、該当するメニューを更新します。添付などの配信が保留中なら、保留が解けてから更新します。押し直さない限り新しい操作は作りません。結果不明の操作も自動で再送しません。",
+    "ケアボードにも本人確認と期限切れの理由を表示します。稼働状況に収集時の本人確認の状態と、送信結果や未送信理由ごとの件数を記録します。送信前の本人確認、承認条件、既読化は変わりません。"
+  ],
+  "refs": ["adapters/slack/actions.py", "adapters/common/registry.py", "adapters/common/text.py", "mcs/stamps/stamp_write.py", "mcs/notify/notify_actions.py", "mcs/notify/notify_card_renders.py", "mcs/notify/notify_cards.py", "mcs/ops/local_chat/local_chat_stamps.py", "mcs/views/local_chat/ops.js", "mcs/ingest/health_report.py", "mcs/ingest/run_check.py", "tests/adapters/slack/test_slack_stamp_refresh.py", "tests/adapters/slack/test_slack_human_receipt.py"]
+}

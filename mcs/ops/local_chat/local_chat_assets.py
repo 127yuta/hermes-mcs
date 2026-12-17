@@ -10,7 +10,7 @@ _JS = "text/javascript; charset=utf-8"
 _CSS = "text/css; charset=utf-8"
 # Only these files can be read. The HTML, not a directory listing, determines their order.
 _SCRIPTS = (
-    "ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "record_forms.js", "clinical.js",
+    "ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js", "record_forms.js", "clinical.js", "patient_profile.js",
     "visit_memos.js", "series.js", "absences.js", "coordination.js", "organizations.js",
     "relationships.js", "patient_files.js", "patient_visits.js", "facility_residents.js",
     "facilities.js", "round_planner.js", "staff.js", "urgent.js", "suggestions.js",
@@ -19,9 +19,9 @@ _SCRIPTS = (
     "pharmacy_editor.js", "pharmacy_history.js", "pharmacy_insurance.js", "pharmacy_requirements.js",
     "pharmacy_previsit.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_plans.js",
     "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "summary.js",
-    "notifications.js", "collab.js",
+    "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js",
 )
-_STYLES = ("style.css", "mcs.css", "homecare.css")
+_STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css")
 FILES = {"": ("index.html", _HTML),
          **{name: (name, _JS) for name in _SCRIPTS},
          **{name: (name, _CSS) for name in _STYLES}}

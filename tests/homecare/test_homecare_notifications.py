@@ -14,6 +14,7 @@ import homecare_identities
 import homecare_links
 import homecare_messages
 import homecare_notifications
+import homecare_records
 import homecare_store
 import homecare_tasks
 import homecare_team
@@ -115,6 +116,131 @@ def test_notification_emit_dedupes_snoozes_bookmarks_and_preserves_non_phi_os_ti
     assert homecare_notifications.listing(db, actor=s2, now=after_due)["items"] == []
 
 
+def test_inbox_ack_requires_the_original_visible_unmodified_message(db):
+    author, me, other, pid = _setup_tenant(db)
+    homecare_links.link(db, pid, 101, actor=author)
+    ctx = SimpleNamespace(allowed={101})
+
+    def send(title, body="合成の本文"):
+        msg = homecare_messages.create(
+            db, {"channel": "patient", "patient_id": pid, "title": title, "body": body}, actor=author)
+        notice = homecare_notifications.listing(db, actor=me)["items"][0]
+        assert notice["entity_id"] == msg["message_id"]
+        return msg["message_id"], notice
+
+    def ack(mid, notice, actor=me):
+        return homecare_api._write_message_ack(
+            db, {"actor": actor, "message_id": mid, "notification_id": notice["notification_id"]},
+            "message.ack", ctx)["record"]
+
+    mid, original = send("合成の連絡")
+    changed, changed_notice = send("訂正する連絡")
+    clipped, clipped_notice = send("長い本文", "あ" * 401)
+    current, current_notice = send("新しい連絡")
+    assert original["can_ack"] and changed_notice["can_ack"] and current_notice["can_ack"]
+    assert not clipped_notice["can_ack"]
+    assert not homecare_notifications.listing(db, actor=me, allowed_projects=set())["items"]
+    homecare_messages.update(db, changed, {"version": 1, "body": "修正後の本文"}, actor=author)
+    homecare_messages.create(db, {"parent_id": mid, "body": "返信", "mentions": [me]}, actor=author)
+    reply = homecare_notifications.listing(db, actor=me)["items"][0]
+    assert reply["entity_id"] == mid and not reply["can_ack"]
+
+    for target, notice in ((current, original), (mid, original), (mid, reply),
+                           (changed, changed_notice), (clipped, clipped_notice)):
+        with pytest.raises(homecare_store.Conflict):
+            ack(target, notice)
+    with pytest.raises(homecare_store.Conflict):
+        ack(current, current_notice, actor=other)
+    assert not db.execute("SELECT 1 FROM tenant_message_acks").fetchone()
+    saved = ack(current, current_notice)
+    assert saved["message_id"] == current and saved["staff_id"] == me
+    with pytest.raises(homecare_store.Conflict):
+        ack(current, current_notice)
+    items = homecare_notifications.listing(db, actor=me)["items"]
+    assert not any(item["can_ack"] for item in items)
+    assert [item["notification_id"] for item in items if item["read"]] == [current_notice["notification_id"]]
+    # Explicitly confirming after reading the thread keeps the detail-view behavior.
+    homecare_messages.ack(db, mid, actor=me)
+    assert all(item["read"] for item in homecare_notifications.listing(db, actor=me)["items"]
+               if item["entity_id"] == mid)
+
+
+def test_inbox_task_uses_the_displayed_version_and_only_consumes_its_notice(db):
+    author, me, _other, pid = _setup_tenant(db)
+    ctx = SimpleNamespace(allowed=None)
+
+    def assign(title, steps):
+        rec = homecare_tasks.create(
+            db, {"title": title, "patient_id": pid, "assignee_staff_id": me, "checklist": steps}, actor=author)
+        return rec["task_id"], homecare_notifications.listing(db, actor=me)["items"][0]
+
+    def update(task_id, notice, status="done", version=1, **extra):
+        return homecare_api._write_task_update(
+            db, {"task_id": task_id, "actor": me, "notification_id": notice["notification_id"],
+                 "values": {"status": status, "version": version, **extra}}, "task.update", ctx)["record"]
+
+    ready, original = assign("合成の割当", [])
+    task, steps = assign("手順がある割当", ["合成の手順"])
+    assert original["quick_task"] == {
+        "task_id": ready, "assignee_staff_id": me, "status": "open", "version": 1, "checklist_total": 0}
+    assert steps["quick_task"]["checklist_total"] == 1
+    with pytest.raises(homecare_store.Conflict):
+        update(ready, steps)
+    with pytest.raises(homecare_store.Conflict):
+        update(task, steps)
+    with pytest.raises(homecare_store.Conflict):
+        update(ready, original, version=2)
+    for extra in ({"checklist": ["合成の手順"]}, {"detail": "変更"}, {"completion_note": "変更"}):
+        with pytest.raises(homecare_records.InvalidFields):
+            update(ready, original, **extra)
+    with pytest.raises(homecare_store.Conflict):
+        update(ready, original, assignee_staff_id=author)
+    assert not db.execute("SELECT 1 FROM tenant_tasks WHERE version<>1").fetchone()
+    assert not db.execute("SELECT 1 FROM staff_notifications WHERE read_at IS NOT NULL").fetchone()
+
+    with homecare_store.transaction(db):
+        reminder, = homecare_notifications.emit_tx(
+            db, recipients=[me], category="task_overdue", severity="urgent", title="合成の期限",
+            entity_type="tenant_task", entity_id=ready, patient_id=pid, dedupe_key="example:due")
+    assert update(task, steps, "in_progress")["version"] == 2
+    assert update(ready, original)["status"] == "done"
+    notices = homecare_notifications.listing(db, actor=me)["items"]
+    assert not any(item["quick_task"] for item in notices)
+    assert [item["notification_id"] for item in notices if not item["read"]] == [reminder]
+
+
+def test_inbox_first_page_and_unread_work_do_not_grow_with_read_history(db):
+    _author, me, _other, _pid = _setup_tenant(db)
+
+    def steps(start, stop):
+        with homecare_store.transaction(db):
+            db.executemany(
+                "INSERT INTO staff_notifications(recipient_staff_id,category,title,os_title,"
+                "entity_type,entity_id,dedupe_key,created_at,read_at) "
+                "VALUES (?,'message','合成の連絡','通知','tenant_message',?,?,?,?)",
+                ((me, i, str(i), i, i + 1) for i in range(start, stop)))
+        calls = 0
+
+        def tick():
+            nonlocal calls
+            calls += 1
+            return 0
+
+        db.set_progress_handler(tick, 100)
+        try:
+            page = homecare_notifications.listing(db, actor=me, limit=20)
+            assert [item["notification_id"] for item in page["items"]] == list(range(stop - 1, stop - 21, -1))
+            assert page["latest_id"] == stop - 1
+            assert page["unread_total"] == page["snoozed_total"] == page["bookmarked_total"] == 0
+            assert not homecare_notifications.listing(db, actor=me, unread_only=True)["items"]
+        finally:
+            db.set_progress_handler(None, 0)
+        return calls
+
+    initial = steps(1, 201)
+    assert 0 < steps(201, 2001) < 3 * initial
+
+
 def test_notification_prefs_quiet_hours_and_duty_override(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     p2 = patient(db, s1, name="合成患者2_未割当")["patient_id"]
@@ -153,6 +279,39 @@ def test_notification_prefs_quiet_hours_and_duty_override(db):
     assert [i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s2)["items"]] == [12]
     # s3 (not on p1 team, BUT on duty with duty_override=True) gets both 11 and 12!
     assert sorted(i["mcs_message_id"] for i in homecare_notifications.listing(db, actor=s3)["items"]) == [11, 12]
+
+
+def test_overdue_poll_without_new_recipients_does_not_wait_for_writer(db, tmp_path):
+    creator, assignee, replacement, _ = _setup_tenant(db)
+    today = "2026-12-17"
+    task = homecare_tasks.create(db, {
+        "title": "合成の期限超過", "assignee_staff_id": assignee, "due_date": "2026-12-16",
+    }, actor=creator)
+    homecare_notifications.update_prefs(db, {"task_overdue": False}, actor=assignee)
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
+    nid = db.execute("SELECT notification_id FROM staff_notifications WHERE category='task_overdue'").fetchone()[0]
+    homecare_notifications.dismiss(db, nid, actor=creator)
+
+    writer = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    try:
+        db.execute("PRAGMA busy_timeout=0")
+        with homecare_store.transaction(writer):
+            assert homecare_notifications.sync_overdue_tasks(db, today=today) == 0
+    finally:
+        writer.close()
+
+    homecare_notifications.update_prefs(db, {"task_overdue": True}, actor=assignee)
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
+    homecare_tasks.update(db, task["task_id"], {
+        "assignee_staff_id": replacement, "version": task["version"],
+    }, actor=creator)
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 1
+    assert homecare_notifications.sync_overdue_tasks(db, today=today) == 0
+    rows = db.execute("SELECT recipient_staff_id, dedupe_key FROM staff_notifications "
+                      "WHERE category='task_overdue' ORDER BY notification_id")
+    assert [tuple(r) for r in rows] == [
+        (sid, f"task_overdue:{task['task_id']}:{today}") for sid in (creator, assignee, replacement)]
+    assert homecare_notifications.sync_overdue_tasks(db, today="2026-12-18") == 2
 
 
 def test_mcs_sync_pagination_and_late_urgent_promotion(db):
@@ -304,6 +463,137 @@ def test_messages_text_mentions_reactions_editing_resolution_and_scope(db):
     assert homecare_messages.listing(db, actor=s2, unresolved_only=True)["items"] == []
 
 
+def test_direct_mentions_never_pick_the_first_of_multiple_staff(db):
+    actor, other, _, _ = _setup_tenant(db)
+    first, second = [staff(db, actor, name="合成 同名")["staff_id"] for _ in range(2)]
+    different = staff(db, actor, name="合成同名一")["staff_id"]
+
+    for prefix, token in [("@当番", ("duty", None)), ("@全員", ("all", None)),
+                          ("@合成同名一", ("staff", different))]:
+        assert homecare_notifications.parse_text_mention_tokens(
+            db, f"{prefix} に連絡。合成 同名（職員ID {second}）を参照。") == [token]
+
+    def direct(body):
+        return homecare_messages.create(db, {"channel": "direct", "body": body, "mentions": [second]}, actor=actor)
+
+    for ambiguous in ["@合成 同名", "＠合成同名さん。", f"@合成 同名（職員ID {other}）", "@合成 同名（職員ID 1"]:
+        with pytest.raises(homecare_records.InvalidFields) as rejected:
+            direct(ambiguous)
+        assert homecare_api.error_body(rejected.value) == {"error": "invalid_fields", "fields": ["mention_target"]}
+    assert db.execute("SELECT COUNT(*) FROM tenant_messages").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM staff_notifications").fetchone()[0] == 0
+    assert homecare_notifications.resolve_text_mentions(
+        db, "＞ @合成同名\n  > @全員\n合成@合成同名 @合成同名一様。") == [different]
+
+    sent = direct(f"@合成 同名（職員ID {second}）さん、確認をお願いします。")
+    mid = sent["message_id"]
+    assert [m["staff_id"] for m in sent["mentions"]] == [second]
+    assert homecare_messages.detail(db, mid, actor=second)["message_id"] == mid
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.detail(db, mid, actor=first)
+    assert [r[0] for r in db.execute("SELECT recipient_staff_id FROM staff_notifications")] == [second]
+    outside = homecare_messages.create(
+        db, {"parent_id": mid, "body": f"@合成同名（職員ID {first}） 返信"}, actor=second)
+    assert outside["mentions"] == []
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_messages.update(db, mid, {"body": "@合成同名 修正", "version": sent["version"]}, actor=actor)
+    assert homecare_messages.detail(db, mid, actor=second)["body"] == sent["body"]
+
+
+@pytest.mark.parametrize(("label", "rename"), [
+    ("合成 旧名", False), ("合成 旧名", True), ("全員 旧名", True), ("当番 旧名", False),
+    ("合成 旧名！", False), ("合成 元。担当", True), ("全員 旧名？", True),
+])
+def test_stale_qualified_mention_cannot_expand_direct_audience_on_edit(db, label, rename):
+    actor, outsider, _, _ = _setup_tenant(db)
+    short = staff(db, actor, name="合成")["staff_id"]
+    original = staff(db, actor, name=label)["staff_id"]
+    text = f"@{label}（職員ID {original}） 確認"
+    sent = homecare_messages.create(db, {"channel": "direct", "body": text}, actor=actor)
+    mid = sent["message_id"]
+    with homecare_store.transaction(db):
+        if rename:
+            db.execute("UPDATE staff SET name='合成変更済' WHERE staff_id=?", (original,))
+        else:
+            db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (original,))
+    with pytest.raises(homecare_records.InvalidFields) as rejected:
+        homecare_messages.update(db, mid, {"body": text + "をお願いします", "version": sent["version"]}, actor=actor)
+    assert rejected.value.fields == ["mention_target"]
+    assert homecare_messages.detail(db, mid, actor=actor)["body"] == text
+    for other in (short, outsider):
+        with pytest.raises(ValueError, match="not_found"):
+            homecare_messages.detail(db, mid, actor=other)
+    assert [r[0] for r in db.execute("SELECT recipient_staff_id FROM staff_notifications")] == [original]
+    corrected = homecare_messages.update(
+        db, mid, {"body": f"@合成（職員ID {short}） 再選択", "version": sent["version"]}, actor=actor)
+    assert [m["staff_id"] for m in corrected["mentions"]] == [short]
+
+
+def test_ambiguous_task_mentions_roll_back_and_existing_mentions_can_be_corrected(db):
+    actor, _, _, _ = _setup_tenant(db)
+    chosen = staff(db, actor, name="合成 同名")["staff_id"]
+    values = {"title": "合成の手順", "detail": "@合成同名 依頼", "assignee_staff_id": actor}
+    task = homecare_tasks.create(db, values, actor=actor)
+    staff(db, actor, name="合成同名")
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.create(db, values, actor=actor)
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.comment(db, task["task_id"], values["detail"], actor=actor)
+    assert db.execute("SELECT COUNT(*) FROM tenant_tasks").fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM tenant_task_comments").fetchone()[0] == 0
+    updated = homecare_tasks.update(db, task["task_id"], {
+        "detail": f"@合成 同名（職員ID {chosen}） 再確認", "version": task["version"],
+    }, actor=actor)
+    with homecare_store.transaction(db):
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (chosen,))
+    with pytest.raises(homecare_records.InvalidFields):
+        homecare_tasks.comment(db, task["task_id"], updated["detail"], actor=actor)
+    corrected = homecare_tasks.update(
+        db, task["task_id"], {"detail": "確認済み", "version": updated["version"]}, actor=actor)
+    assert corrected["detail"] == "確認済み"
+
+
+def test_reactions_keep_the_requested_state_with_exact_receipts_and_no_duplicate_audit(db):
+    author, reader, other, patient_id = _setup_tenant(db)
+    homecare_links.link(db, patient_id, 101, actor=author)
+    top = homecare_messages.create(db, {
+        "channel": "patient", "patient_id": patient_id, "title": "合成の連絡", "body": "合成の本文"}, actor=author)
+    mid = top["message_id"]
+    reply = homecare_messages.create(db, {"parent_id": mid, "body": "合成の返信"}, actor=reader)
+    request = {"message_id": mid, "reaction": "thanks", "actor": reader, "active": True, "version": top["version"]}
+
+    def react(allowed=frozenset({101}), **changes):
+        return homecare_api.write(db, "message.react", {**request, **changes},
+                                  registry=REGISTRY, allowed=allowed, mcs_patients={})
+
+    def audit_count():
+        return db.execute("SELECT COUNT(*) FROM audit_events WHERE kind IN "
+                          "('tenant_message.react','tenant_message.unreact')").fetchone()[0]
+
+    receipt = react()
+    assert receipt == react()
+    assert receipt["added"] is True and receipt["staff_id"] == reader and receipt["version"] == top["version"]
+    assert receipt["reactions"] == homecare_messages.detail(db, mid, actor=reader)["reactions"]
+    assert audit_count() == 1
+    assert react(actor=other)["reactions"][0]["count"] == 2
+    removed = react(active=False)
+    assert removed == react(active=False) and removed["added"] is False
+    assert removed["reactions"][0]["mine"] is False and removed["reactions"][0]["count"] == 1
+    assert audit_count() == 3
+    assert react(message_id=reply["message_id"]) == react(message_id=reply["message_id"])
+    assert audit_count() == 4
+    for changes in ({"active": None}, {"active": 1}, {"version": True}, {"version": None}, {"version": 0}):
+        with pytest.raises(homecare_records.InvalidFields):
+            react(**changes)
+    with pytest.raises(ValueError, match="not_found"):
+        react(allowed=frozenset(), message_id=reply["message_id"])
+    homecare_messages.update(db, mid, {"version": top["version"], "body": "修正後の本文"}, actor=author)
+    with pytest.raises(homecare_store.Conflict):
+        react()
+    assert audit_count() == 4
+    assert react(version=top["version"] + 1)["added"] is True
+
+
 def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient_brief(db):
     s1, s2, s3, p1 = _setup_tenant(db)
     homecare_links.link(db, p1, 101, actor=s1)
@@ -346,6 +636,81 @@ def test_task_checklists_bidirectional_message_link_comment_mentions_and_patient
     brief = homecare_notifications.patient_brief(db, p1, actor=s2, today="2026-12-16")
     assert [t["task_id"] for t in brief["tasks"]] == [task["task_id"]]
     assert [m["message_id"] for m in brief["messages"]] == [src_msg["message_id"]]
+
+
+def test_patient_summary_limits_and_task_counters_respect_the_patient_and_scope(db):
+    author, me, other, pid = _setup_tenant(db)
+    homecare_links.link(db, pid, 101, actor=author)
+    homecare_tasks.create(db, {"title": "共通タスク", "assignee_staff_id": me}, actor=other)
+    for i in range(10):
+        if i < 8:
+            homecare_messages.create(db, {"channel": "patient", "patient_id": pid, "body": f"合成 {i}"}, actor=author)
+        homecare_tasks.create(db, {"title": f"合成 {i}", "patient_id": pid}, actor=author)
+    short = homecare_notifications.patient_brief(db, pid, actor=me)
+    assert not short["more_tasks"] and not short["more_messages"]
+    homecare_messages.create(db, {"channel": "patient", "patient_id": pid, "body": "追加の連絡"}, actor=author)
+    task = homecare_tasks.create(db, {"title": "追加のタスク", "priority": "urgent", "patient_id": pid,
+                                     "assignee_staff_id": me, "checklist": ["手順1", "手順2"]}, actor=author)
+    homecare_tasks.comment(db, task["task_id"], "合成の経過記録", actor=me)
+    brief = homecare_notifications.patient_brief(db, pid, actor=me)
+    assert len(brief["messages"]) == 8 and brief["more_messages"]
+    assert len(brief["tasks"]) == 10 and brief["more_tasks"]
+    assert brief["tasks"][0]["checklist_total"] == 2
+    assert brief["tasks"][0]["created_by"] == author
+    handover = homecare_notifications.handover_summary(db, actor=me)
+    assert handover["counts"]["messages"] == 9 and handover["counts"]["open_tasks"] == 12
+    assert handover["tasks"][0]["task_id"] == task["task_id"]
+    mid = brief["messages"][0]["message_id"]
+    homecare_messages.create(db, {"parent_id": mid, "body": "追加の合成返信"}, actor=author)
+    homecare_messages.ack(db, mid, actor=me)
+    refreshed = homecare_notifications.patient_brief(db, pid, actor=me)
+    shift = homecare_notifications.handover_summary(db, actor=me)
+    current = next(row for row in refreshed["messages"] if row["message_id"] == mid)
+    recent = next(row for row in shift["messages"] if row["message_id"] == mid)
+    assert current["patient_id"] == recent["patient_id"] == pid
+    assert current["reply_count"] == recent["reply_count"] == recent["ack_count"] == 1
+    assert current["updated_at"] == recent["updated_at"] >= recent["created_at"]
+    assert current["acked_by_me"] and recent["acked_by_me"]
+    query = f"actor={me}&patient={pid}&overview=1"
+    for scope, visible in [(set(), 0), ({101}, 1)]:
+        counts = homecare_api.read(db, "tasks", hc._read_params("tasks", query),
+                                   registry=REGISTRY, allowed=scope, mcs_patients=lambda: [])
+        assert counts == {"counts": {"mine_open": visible, "unassigned_open": 10 * visible,
+                                     "overdue": 0, "due_today": 0, "total_open": 11 * visible}}
+        assert hc.mcs_subject("GET", "tasks", query, None, counts) is None
+        filtered = homecare_tasks.listing(db, actor=me, patient_id=pid, query="該当なし", allowed_projects=scope)
+        assert filtered["items"] == [] and filtered["counts"] == counts["counts"]
+    page = homecare_tasks.listing(db, actor=me, patient_id=pid, allowed_projects={101})
+    assert len(page["items"]) == 1 and page["items"][0]["comment_count"] == len(page["items"][0]["comments"]) == 1
+    assert homecare_tasks.listing(db, actor=me)["counts"]["mine_open"] == 2
+
+
+def test_board_overview_counts_visible_threads_without_sending_patient_or_post_details(db):
+    author, viewer, other, patient_id = _setup_tenant(db)
+    homecare_links.link(db, patient_id, 101, actor=author)
+    old = homecare_messages.create(db, {"channel": "general", "body": "前のシフト"}, actor=author)
+    db.execute("UPDATE tenant_messages SET created_at=1 WHERE message_id=?", (old["message_id"],))
+    homecare_messages.create(db, {"parent_id": old["message_id"], "body": "補足"}, actor=other)
+    homecare_messages.create(db, {"channel": "direct", "body": "個別連絡", "mentions": [other]}, actor=author)
+    homecare_messages.create(db, {"channel": "general", "body": "自分の連絡"}, actor=viewer)
+    homecare_messages.create(db, {"channel": "patient", "patient_id": patient_id,
+                                  "body": "患者連絡", "needs_resolution": True}, actor=author)
+    homecare_tasks.create(db, {"title": "患者タスク", "patient_id": patient_id}, actor=author)
+    query = f"actor={viewer}&overview=1"
+    params = hc._read_params("handover", query)
+    for scope, visible in [(frozenset(), 0), (frozenset({101}), 1)]:
+        result = homecare_api.read(db, "handover", params, registry=REGISTRY, allowed=scope, mcs_patients=lambda: [])
+        assert result == {"counts": {"unacked_messages": 1 + visible, "unresolved_messages": visible,
+                                     "overdue_tasks": 0, "due_today_tasks": 0, "open_tasks": visible}}
+        assert hc.mcs_subject("GET", "handover", query, None, result) is None
+        feed = homecare_messages.listing(db, actor=viewer, unacked_only=True, allowed_projects=scope)
+        assert len(feed["items"]) == result["counts"]["unacked_messages"]
+        shift = homecare_notifications.handover_summary(db, actor=viewer, allowed_projects=scope)
+        assert shift["counts"]["unacked_messages"] == visible
+        assert hc.mcs_subject("GET", "handover", "", None, shift) == ((None, [101]) if visible else None)
+    homecare_messages.ack(db, old["message_id"], actor=viewer)
+    updated = homecare_notifications.handover_summary(db, actor=viewer, allowed_projects=set(), overview=True)
+    assert updated["counts"]["unacked_messages"] == 0
 
 
 def test_homecare_api_routes_and_audit_subject(db):
@@ -394,6 +759,70 @@ def test_homecare_api_routes_and_audit_subject(db):
     )
     assert hc.mcs_subject("GET", "patient-collab", "", None, pcollab) == (None, [101])
     assert time.time() > 0
+
+
+def test_feed_mentions_keep_thread_boundaries_scope_and_cursor_with_tied_times(db):
+    author, me, other, pid = _setup_tenant(db)
+    homecare_links.link(db, pid, 101, actor=author)
+
+    def post(**values):
+        return homecare_messages.create(db, {"body": "合成連絡", **values}, actor=author)
+
+    repeated = post(channel="general", mentions=[me], pinned=True)
+    post(parent_id=repeated["message_id"], mentions=[me])
+    reply_only = post(channel="general", needs_resolution=True)
+    post(parent_id=reply_only["message_id"], mentions=[me])
+    post(parent_id=reply_only["message_id"], mentions=[me])
+    hidden = post(channel="general")
+    old_reply = post(parent_id=hidden["message_id"], mentions=[me])
+    homecare_messages.archive(db, old_reply["message_id"], version=old_reply["version"], actor=author)
+    post(channel="direct", mentions=[other])
+    scoped = post(channel="patient", patient_id=pid, mentions=[me])
+    latest = post(channel="general", mentions=[me])
+    db.execute("UPDATE tenant_messages SET updated_at=1800000000")
+
+    def page_ids(allowed):
+        before = None
+        ids = []
+        for _ in range(6):
+            page = homecare_messages.listing(
+                db, actor=me, only_mentions=True, limit=1, before=before, allowed_projects=allowed)
+            ids.extend(row["message_id"] for row in page["items"])
+            before = page["next_before"]
+            if not before:
+                return ids
+        pytest.fail("mention cursor did not stop")
+
+    visible = [row["message_id"] for row in (repeated, reply_only, latest)]
+    assert page_ids(set()) == visible
+    assert page_ids({101}) == visible + [scoped["message_id"]]
+
+
+def test_first_page_work_is_bounded_when_unpinned_history_grows(db):
+    author, me, _other, _pid = _setup_tenant(db)
+
+    def steps(start, stop):
+        with homecare_store.transaction(db):
+            db.executemany(
+                "INSERT INTO tenant_messages(channel, body, author_staff_id, created_at, updated_at) "
+                "VALUES ('general', '合成連絡', ?, ?, ?)", ((author, i, i) for i in range(start, stop)))
+        calls = 0
+
+        def tick():
+            nonlocal calls
+            calls += 1
+            return 0
+
+        db.set_progress_handler(tick, 100)
+        try:
+            page = homecare_messages.listing(db, actor=me, limit=20)
+            assert len(page["items"]) == 20 and page["items"][0]["updated_at"] == stop - 1
+        finally:
+            db.set_progress_handler(None, 0)
+        return calls
+
+    initial = steps(0, 200)
+    assert 0 < steps(200, 2000) < 3 * initial
 
 
 def test_message_keyset_pagination_and_reply_edit(db):

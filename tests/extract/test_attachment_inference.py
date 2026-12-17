@@ -15,7 +15,7 @@ __all__ = ['routed', 'local_then_cloud']
 
 
 @pytest.fixture
-def page_store(local_then_cloud, monkeypatch):
+def page_store(local_then_cloud, monkeypatch, request):
     ledger, cfg, local_calls, cloud_calls, answers = local_then_cloud
     ledger.ensure_patient(1)
     cfg['attachment_ocr'] = {'enabled': True, 'executable': '/synthetic/yomitoku'}
@@ -26,7 +26,8 @@ def page_store(local_then_cloud, monkeypatch):
                         lambda path, **kw: worker.writer_lock.acquire_run_lock(path))
     ledger.db.execute("INSERT INTO attachments(attachment_id,message_id,state,sha256,bytes,downloaded_at) "
                       "VALUES(1,1,'downloaded',?,32,1)", ('a' * 64,))
-    pages = [{'page': 1, 'engine': 'pdf_text', 'text': '完全合成の経過記録です。'}]
+    texts = getattr(request, 'param', ('完全合成の経過記録です。',))
+    pages = [{'page': i, 'engine': 'pdf_text', 'text': text} for i, text in enumerate(texts, 1)]
     for page in pages:
         page['text_hash'] = attachment_ocr._hash(page['text'])
     doc = {'schema': attachment_ocr.SCHEMA, 'runtime_contract': attachment_ocr.RUNTIME_CONTRACT,
@@ -138,3 +139,70 @@ def test_page_save_refusal_and_unproven_hold_report_exact_causes_without_retry(p
     unproven = run(ledger, cfg, 'local')
     assert unproven['deferred'] == 1 and unproven['defer_reasons'] == {'unclassified': 1}
     assert len(local_calls) == 1
+
+
+def _visit_local(ledger, cfg, **options):
+    # An exhausted priority scan and an exhausted keyset scan can both precede a wrap.
+    for _ in range(4):
+        stats = worker.run_pending(ledger, cfg, deadline=time.monotonic() + 300, **options)
+        if stats['done'] or stats['deferred']:
+            return stats
+    raise AssertionError('no eligible page')
+
+
+@pytest.mark.parametrize('page_store', [('体温は38.5℃。発熱あり。', '合成の経過記録。')], indirect=True)
+def test_identical_failed_repairs_pause_one_page_without_consuming_the_next_slot(page_store, monkeypatch):
+    ledger, cfg, key, local_calls, cloud_calls, answers = page_store
+    cp = worker.attachment_inference_checkpoints
+    with monkeypatch.context() as scope:
+        scope.setattr(worker.upgrade_scope, 'attachment_admitted',
+                      lambda db, scope, pid, k, *a: k == key)
+        for _ in range(3):
+            assert _visit_local(ledger, cfg) == {
+                'done': 0, 'deferred': 1, 'defer_reasons': {'quality_unresolved': 1}}
+        assert len(local_calls) == 4  # one first pass plus three repairs of the same checkpoint
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'quality_paused': 1}
+        assert len(local_calls) == 4 and not ledger.artifacts(worker.KIND)
+    records = [json.loads(row[0]) for row in ledger.db.execute(
+        'SELECT content FROM artifacts WHERE kind=?', (cp.REPAIR_KIND,))]
+    assert len(records) == 3 and records[0] == records[1] == records[2]
+    assert set(records[0]) == {'basis', 'outcome'} and all(cp.valid_hash(v) for v in records[0].values())
+    # Both pages are now admitted. Start this bounded scan at the first page.
+    (attachment_ocr._data_root(ledger) / 'attachment_inference_local_cursor.json').unlink()
+    assert _visit_local(ledger, cfg) == {'done': 1, 'deferred': 1, 'defer_reasons': {'quality_paused': 1}}
+    assert len(local_calls) == 5 and worker.current(ledger.db, 1, key[:-1] + '2', cfg=cfg)
+    assert not worker.current(ledger.db, 1, key, cfg=cfg)
+    answers['local'] = {'symptoms': [], 'vitals': {'bt': 38.5}}
+    assert _visit_local(ledger, cfg, retry_failed_before=time.time()+1)['done'] == 1
+    assert len(local_calls) == 6 and not cloud_calls
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['ready']
+    assert attachment_ocr.current(ledger.db, 1, project_id=1)
+
+
+def test_only_completed_local_repairs_with_identical_evidence_count(page_store, monkeypatch):
+    ledger, cfg, key, _, _, _ = page_store
+    cp = worker.attachment_inference_checkpoints
+    source = original_source_keys.source(ledger.db, 1, key)
+    source['_feedback_revision'] = 0
+    meta = {'repair_calls': 1, 'completeness_chunks': 1,
+            '_provider_evidence': {'complete': True, 'providers': ['local']},
+            'completeness': {'0': {'state': 'unresolved', 'remaining_hint_candidates': 1}}}
+
+    def record(result=None, **kw):
+        return cp.record_unresolved(ledger, source, cfg, result or {'symptoms': []}, {**meta, **kw},
+                                    write=lambda fn: fn())
+
+    assert not record(repair_calls=0) and not record(repair_calls=True)
+    assert not record(_quality_hold=True) and not record(completeness_chunks=2)
+    assert not record(_provider_evidence={'complete': True, 'providers': ['cloud']})
+    assert not record(_provider_evidence={'complete': 1, 'providers': ['local']})
+    for state in ('pending', 'dispatch_unknown', 'skipped_budget', 'hint_gaps_resolved'):
+        assert not record(completeness={'0': {'state': state, 'remaining_hint_candidates': 1}})
+    assert not ledger.artifacts(cp.REPAIR_KIND)
+    assert record() and record() and record({'symptoms': [], 'vitals': {'bt': 37.5}})
+    assert not cp.repair_paused(ledger.db, source, cfg)
+    assert record() and record() and not cp.repair_paused(ledger.db, source, cfg)
+    assert record() and cp.repair_paused(ledger.db, source, cfg)
+    assert not cp.repair_paused(ledger.db, {**source, '_feedback_revision': 1}, cfg)
+    monkeypatch.setattr(worker.attachment_extraction, 'local_model', lambda cfg: 'changed-synthetic')
+    assert not cp.repair_paused(ledger.db, source, cfg)

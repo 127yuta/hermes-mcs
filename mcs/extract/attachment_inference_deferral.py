@@ -58,6 +58,10 @@ LOCAL_DEFER_REASONS = (
     "memory_low",           # memory headroom below the shared reserve at admission
     "inference_lock_busy",  # another process held the page-inference lock at admission
     "local_stage_error",    # the local stage raised; the job records it as a failure
+    "quality_hold",         # the engine withheld an unverified result
+    "quality_unresolved",   # a completed local repair still left a gap
+    "quality_paused",       # three identical repairs: skip the call, keep the gap visible
+    "save_deferred",        # a returned document did not pass the save path
     # the page extraction itself returned the deferred sentinel with this engine reason
     *sorted(_LLM_STATUS_CODES),
 )

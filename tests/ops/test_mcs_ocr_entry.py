@@ -648,13 +648,28 @@ def test_drain_clears_a_leftover_reason_before_the_call(tmp_path, monkeypatch):
         del extract_llm._CALL_NOTES.defer_reason
 
 
-def _drain_with(monkeypatch, local):
+def _drain_with(monkeypatch, local, **options):
     monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: (False, 1))
     monkeypatch.setattr(attachment_inference, "run_pending", local)
     monkeypatch.setattr(mcs_ocr.attachment_ocr, "run_pending", lambda *args, **kwargs: {"complete": 0})
     cfg = {"attachment_ocr": {"enabled": True, "timeout_seconds": 120}}
     return mcs_ocr._drain(SimpleNamespace(), cfg, (False, 1), mcs_ocr.time.monotonic() + 600,
-                          live_config=False)
+                          live_config=False, **options)
+
+
+def test_pause_does_not_block_other_pages_or_hide_a_real_deferral(monkeypatch):
+    cutoffs = []
+
+    def local(*args, **kwargs):
+        cutoffs.append(kwargs['retry_failed_before'])
+        if len(cutoffs) == 1:
+            return {'done': 1, 'deferred': 1, 'defer_reasons': {'quality_paused': 1}}
+        return {'done': 0, 'deferred': 2, 'defer_reasons': {'quality_paused': 1, 'llm_busy': 1}}
+
+    result = _drain_with(monkeypatch, local, retry_failed_before=100)
+    assert cutoffs == [100, 100]
+    assert result['local_done'] == 1 and result['local_deferred'] == 3
+    assert result['local_deferred_reasons'] == {'quality_paused': 2, 'llm_busy': 1}
 
 
 def test_drain_records_only_fixed_reason_counts_for_local_deferrals(monkeypatch):

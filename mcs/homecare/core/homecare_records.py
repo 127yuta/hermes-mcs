@@ -55,6 +55,11 @@ def clock_time(value):
     return isinstance(value, str) and bool(_CLOCK.fullmatch(value))
 
 
+def reachable_phone(value):
+    """A contact number in the register's format, with at least one digit."""
+    return isinstance(value, str) and bool(_PHONE.fullmatch(value)) and any(c.isdigit() for c in value)
+
+
 def weekday_list(value):
     """True for comma-separated weekday numbers ``0`` (Monday) to ``6``, such as ``"0,2,4"``."""
     return isinstance(value, str) and bool(_WEEKDAYS.fullmatch(value))
@@ -129,8 +134,7 @@ def _clean_patient(values):
         # The preferred contact must be reachable by phone. For keyperson this means the first active row of
         # patient_keypersons, which a pure field cleaning cannot see; create_tx/update_tx check it on the ledger.
         required = {"patient": ("phone",), "facility": ("contact_phone",), "other": ("contact_phone",)}
-        bad.extend(field for field in required.get(row["preferred_contact"], ())
-                   if not row[field] or field.endswith("phone") and not any(c.isdigit() for c in row[field]))
+        bad.extend(field for field in required.get(row["preferred_contact"], ()) if not reachable_phone(row[field]))
     row["status"] = values.get("status", "active")
     if row["status"] not in STATUSES:
         bad.append("status")
@@ -234,6 +238,12 @@ def create_tx(db, kind, values, *, actor, registry):
     else:
         values = dict(values)
         keypersons = values.pop("keypersons", None)
+        profile = values.pop("profile", {})
+        if not isinstance(profile, dict):
+            raise InvalidFields(["profile"])
+        initial_conditions = values.pop("initial_conditions", [])
+        if not isinstance(initial_conditions, list):
+            raise InvalidFields(["initial_conditions"])
         if keypersons is not None and not isinstance(keypersons, list):
             raise InvalidFields(["keypersons"])
         row = _clean_patient(values)
@@ -253,6 +263,12 @@ def create_tx(db, kind, values, *, actor, registry):
         if row["preferred_contact"] == "keyperson" \
                 and not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, created_id)):
             raise InvalidFields(["preferred_contact"])
+        if initial_conditions:
+            import homecare_conditions
+            homecare_conditions.register_initial_tx(db, created_id, initial_conditions, actor=actor)
+        if profile:
+            import homecare_profiles
+            homecare_profiles.save_tx(db, created_id, profile, actor=actor)
     created = get(db, kind, created_id)
     audit(db, created_id if first else actor, f"{kind}.create", created_id, None, created)
     return created
@@ -291,12 +307,25 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
         _set_qualifications(db, record_id, codes)
         table, key = "staff", "staff_id"
     else:
+        values = dict(values)
+        changes = values.pop("condition_changes", [])
+        profile = values.pop("profile", {})
+        if not isinstance(changes, list):
+            raise InvalidFields(["condition_changes"])
+        if not isinstance(profile, dict):
+            raise InvalidFields(["profile"])
         row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values)
         table, key = "patients", "patient_id"
         if row["preferred_contact"] == "keyperson":
             import homecare_keypersons
             if not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, record_id)):
                 raise InvalidFields(["preferred_contact"])
+        if changes:
+            import homecare_conditions
+            homecare_conditions.edit_patient_tx(db, record_id, changes, actor=actor)
+        if profile:
+            import homecare_profiles
+            homecare_profiles.save_tx(db, record_id, profile, actor=actor)
     db.execute(f"UPDATE {table} SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
                f"WHERE {key}=? AND version=?", (*row.values(), time.time(), record_id, expected_version))
     if kind == "staff":
@@ -346,9 +375,21 @@ def staff_list(db):
             for row in db.execute("SELECT * FROM staff ORDER BY active DESC, kana, name, staff_id")]
 
 
-def patient_list(db, *, query=""):
+def patient_rows(db, *, query="", choices=False, patient_id=None):
+    """Iterate in directory order. A picker never needs contact or clinical details."""
     if not isinstance(query, str) or len(query) > 100:
         raise ValueError("bad_query")
-    rows = db.execute("SELECT * FROM patients ORDER BY status='ended', kana, name, patient_id").fetchall()
+    if patient_id is not None and patient_id >= 2**63:
+        raise ValueError("bad_request")
+    columns = "patient_id, name, kana, status" if choices else "*"
+    clause = " WHERE patient_id=?" if patient_id is not None else ""
+    rows = db.execute(f"SELECT {columns} FROM patients{clause} ORDER BY status='ended', kana, name, patient_id",
+                      (patient_id,) if patient_id is not None else ())
     terms = [patient_name_key(term) for term in query.split()]
-    return [strip_legacy_keyperson(dict(row)) for row in rows if matches_patient(row, terms)]
+    for row in rows:
+        if matches_patient(row, terms):
+            yield strip_legacy_keyperson(dict(row))
+
+
+def patient_list(db, *, query=""):
+    return list(patient_rows(db, query=query))
