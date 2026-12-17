@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "抽出で、直しようのない属性の不一致に修復の再問合せをしないように修正",
+  "summary": "投稿の構造化抽出で、引用は本文にあるのに主体・状態・否定や依頼の宛先などを本文で確かめられないだけのとき、モデルへ修復を再度問い合わせなくなりました。その値は従来どおり外すか未確認のまま残します。引用が本文の複数箇所に一致するときは、一意に定まる引用を求める指示に変えました。",
+  "upgrade": "追加操作は不要です。保存済みの抽出結果・抽出の世代・再抽出は変わりません。更新後の抽出から、属性の不一致だけの区間では修復の呼出しが起きず、その分ローカルLLMとクラウドの修復回数が減ります。",
+  "details": [
+    "検証器は、本文に無い引用、複数箇所に一致する引用、引用が確かめない属性値を分けて記録します。属性値は従来と同じく保存結果の引用落ちの件数に数えます。",
+    "修復の起動条件から属性値だけの不一致を外しました。初回の出力で採用する内容、項目の未確認の印、件数は変わりません。",
+    "薬剤の主体が未記載のときの修復の指示から、選べない値 unknown を外しました。",
+    "修復の件数の集計で、複数箇所に一致する引用は引用の不一致に数えます。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_evidence_checks.py",
+    "mcs/extract/llm/extract_field_validator.py",
+    "mcs/extract/llm/extract_quality.py",
+    "mcs/extract/llm/extract_llm_engine.py",
+    "mcs/core/mcs_util.py",
+    "tests/extract/llm/test_repair_issue_classes.py"
+  ],
+  "meaning_contract": "unchanged"
+}
