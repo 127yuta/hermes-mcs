@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "OSに起動を止められた常駐処理を状態確認で知らせる",
+  "summary": "`mcs setup check` は、読み込み済みでもOSが起動を拒んだ常駐処理（コード署名や起動制約の更新待ちなど）を警告として表示します。これまでは読み込まれていれば正常と扱い、二度と起動しない処理を見落としていました。",
+  "upgrade": "追加操作は不要です。警告が出た常駐処理の再登録・再起動は自動では行いません。表示された `launchctl print` で状態を確かめてから、人の判断で対応してください。更新後の確認が以前の版の結果と食い違わないよう、エラーではなく警告として扱います。",
+  "details": [
+    "`launchctl print` の last exit reason が OS_REASON_ で始まる場合、または properties に needs LWCR update がある場合を対象にします。通常の終了コード（0以外を含む）は対象にしません。"
+  ],
+  "refs": ["mcs/ops/services/service_launchd.py", "mcs/ops/diagnostics/environment_diagnostics.py"]
+}

@@ -580,7 +580,16 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                     f"常駐処理{label}は導入済みですが読み込まれていません。"
                     + ("" if label == lw else "`mcs_setup.py services`を実行してください。")
                     + f"個別の起動方法: `launchctl bootstrap gui/{paths.uid} {plist}`")
-            elif label == lw:
+            elif (stop := service_launchd.agent_os_stop(label, paths=paths, **probe_args)) is not None:
+                # Loaded is not running: launchd keeps a job the OS refused
+                # (code signing / launch constraint) loaded but never starts it
+                # again. A warning, like the LINE WORKS check: an updater
+                # postcheck baseline from older code never sees a new error.
+                warnings.append(
+                    f"常駐処理{label}はOSに起動を止められています（{stop}）。"
+                    "再登録・再起動は人の判断で行ってください。"
+                    f"状態は`launchctl print gui/{paths.uid}/{label}`で確認できます")
+            if loaded and label == lw:
                 # Like the gateway check: the adapter loads its code once at startup.
                 pid = launchd_pid(f"gui/{paths.uid}/{lw}", **probe_args)
                 started = process_started_at(pid, **probe_args) if pid else None
