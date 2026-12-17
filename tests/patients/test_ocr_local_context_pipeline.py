@@ -74,7 +74,8 @@ def test_actual_local_ocr_result_becomes_full_context_input_without_individual_c
     def local_chat(_owner, prompt, **kwargs):
         assert not ledger.db.in_transaction
         local_calls.append(prompt)
-        assert OCR_TEXT in prompt
+        first = kwargs['history'][0]['content'] if kwargs.get('history') else prompt
+        assert OCR_TEXT in first
         return {'status': 200, 'finish_reason': 'stop',
                 'text': json.dumps({'symptoms': [], 'summary': LOCAL_SUMMARY})}
 

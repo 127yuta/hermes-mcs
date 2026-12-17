@@ -93,7 +93,7 @@ def test_generation_contract_keeps_symptoms_and_request_metadata(schema):
     assert "symptoms" in schema.get("required", [])
     symptoms = schema["properties"]["symptoms"]["items"]
     assert "negated" in symptoms["required"]
-    assert symptoms["properties"]["negated"]["type"] == "boolean"
+    assert symptoms["properties"]["negated"]["type"] == ["boolean", "null"]
     request = schema["properties"]["requests"]["items"]
     assert {"to", "from", "kind", "action"} <= set(request["required"])
     for key in ("to", "from", "kind"):

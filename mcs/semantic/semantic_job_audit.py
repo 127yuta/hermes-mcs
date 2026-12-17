@@ -149,9 +149,10 @@ def _prior_audit_bound(run, t):
     if prior_row is None:
         return True
     try:
-        return (t.prior_audit is not None
-                and strict_json(prior_row['content']) == t.prior_audit['content']
-                and strict_json(prior_row['meta']) == t.prior_audit['meta'])
+        prior = getattr(t, 'prior_audit', t.prev_audit)
+        return (prior is not None
+                and strict_json(prior_row['content']) == prior['content']
+                and strict_json(prior_row['meta']) == prior['meta'])
     except (ValueError, TypeError, RecursionError):
         return False
 
