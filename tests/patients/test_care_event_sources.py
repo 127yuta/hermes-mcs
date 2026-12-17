@@ -866,8 +866,15 @@ def test_limits_are_bounded_without_reading(store, value):
 def _compressed_facts(store, monkeypatch):
     import artifact_content
     monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset({"semantic_facts"}))
-    text = json.dumps({"facts": [{"statement": f"合成の事実 {i}", "quote": f"合成薬{i}mg"} for i in range(40)]},
-                      ensure_ascii=False)
+    # Whether zlib output holds a NUL depends on the zlib build, so pick a size whose output does.
+    for count in range(40, 400):
+        text = json.dumps({"facts": [{"statement": f"合成の事実 {i}", "quote": f"合成薬{i}mg"}
+                                     for i in range(count)]}, ensure_ascii=False)
+        blob = artifact_content._compress(text)
+        if blob is not None and b"\0" in blob:
+            break
+    else:
+        pytest.fail("no synthetic facts size compresses to a BLOB holding a NUL byte")
     artifact_id = store.artifact_add("semantic_facts", text, project_id=1, message_id=1, meta={})
     raw = store.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()[0]
     assert artifact_content.is_encoded(raw) and b"\0" in raw  # zlib output holds NUL bytes

@@ -593,7 +593,7 @@ def test_sql_interrupt_during_unknown_count_records_fixed_unknown_count_phase(db
     seen_unknown_sql = []
 
     def trace(sql):
-        if "WHERE kind!='card' AND state='unknown'" in sql:
+        if "WHERE p.kind!='card' AND p.state='unknown'" in sql:
             seen_unknown_sql.append(True)
             clock.advance(10.0)
 
