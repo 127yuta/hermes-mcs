@@ -861,3 +861,34 @@ def test_old_schema_missing_occurrence_binding_field_remains_unknown():
 def test_limits_are_bounded_without_reading(store, value):
     with pytest.raises(ValueError, match="care_event_scope_invalid"):
         care_event_sources.collect(store.db, 1, cfg={}, limit=value)
+
+
+def _compressed_facts(store, monkeypatch):
+    import artifact_content
+    monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset({"semantic_facts"}))
+    text = json.dumps({"facts": [{"statement": f"合成の事実 {i}", "quote": f"合成薬{i}mg"} for i in range(40)]},
+                      ensure_ascii=False)
+    artifact_id = store.artifact_add("semantic_facts", text, project_id=1, message_id=1, meta={})
+    raw = store.db.execute("SELECT content FROM artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()[0]
+    assert artifact_content.is_encoded(raw) and b"\0" in raw  # zlib output holds NUL bytes
+    return artifact_id, raw, len(text.encode("utf-8"))
+
+
+def test_compressed_analysis_result_is_bounded_by_its_declared_length_not_nul(store, monkeypatch):
+    body = "本人は2026年9月1日に退院しました。"
+    _save(store, 1, body, records=[_event(body)])
+    artifact_id, raw, declared = _compressed_facts(store, monkeypatch)
+    assert _read(store)["coverage"]["resource_state"] == "bounded"
+    store.db.rollback()
+    monkeypatch.setattr(care_event_sources, "_ARTIFACT_LIMIT", declared - 1)
+    assert _read(store)["coverage"]["resource_state"] == "oversize_or_nul"
+    store.db.rollback()
+    monkeypatch.setattr(care_event_sources, "_ARTIFACT_LIMIT", declared)
+    monkeypatch.setattr(care_event_sources, "_MAX_PREFLIGHT_BYTES", declared - 1)
+    assert _read(store)["coverage"]["resource_state"] == "byte_limit"
+    store.db.rollback()
+    monkeypatch.setattr(care_event_sources, "_MAX_PREFLIGHT_BYTES", 32 * 1024 * 1024)
+    store.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                     (raw[:4] + b"00000x0001" + raw[14:], artifact_id))
+    assert _read(store)["coverage"]["resource_state"] == "oversize_or_nul"
+    store.db.rollback()

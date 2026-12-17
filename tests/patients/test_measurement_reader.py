@@ -254,3 +254,21 @@ def test_interrupted_preflight_propagates_without_committing_caller_transaction(
             measurement_reader.read_measurements(ledger.db, 1, cfg={})
         assert caught.value is error and ledger.db.in_transaction
         ledger.db.rollback()
+
+
+def test_compressed_analysis_result_is_bounded_by_its_declared_length(tmp_path, monkeypatch):
+    import artifact_content
+    with closing(_setup(tmp_path, monkeypatch)) as ledger:
+        _seed(ledger)
+        monkeypatch.setattr(artifact_content, "ENCODE_KINDS", frozenset({"semantic_summary"}))
+        text = json.dumps({"claims": [{"text": f"合成の要約 {i}"} for i in range(60)]}, ensure_ascii=False)
+        ledger.artifact_add("semantic_summary", text, project_id=1, message_id=1, meta={})
+        raw = ledger.db.execute("SELECT content FROM artifacts WHERE kind='semantic_summary'").fetchone()[0]
+        assert artifact_content.is_encoded(raw) and b"\0" in raw  # zlib output holds NUL bytes
+        result = measurement_reader.read_measurements(ledger.db, 1, cfg={})
+        assert result["coverage"]["reader_state"] == "bounded"
+        assert [item["value"] for item in result["records"]] == ["1.0"]
+        monkeypatch.setattr(measurement_reader, "_MAX_FIELD_BYTES", len(text.encode("utf-8")) - 1)
+        limited = measurement_reader.read_measurements(ledger.db, 1, cfg={})
+        assert limited["coverage"]["reader_state"] == "resource_limit" and limited["records"] == []
+        ledger.db.rollback()
