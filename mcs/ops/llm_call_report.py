@@ -285,8 +285,10 @@ def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MA
 
     Newest first: the live log, then copies by modification time, each read
     from its tail so the byte bound keeps the newest records. Lines that are
-    not call records are skipped unparsed and a line seen twice (a copy still
-    being appended) is kept once. Returns ``(lines, info)``; ``info["complete"]``
+    not call records are skipped unparsed. A file is read once by its identity
+    (rotation renames the live log into the copies, so a rotation between the
+    listing and the read cannot count one file twice); two records with the
+    same bytes are both kept. Returns ``(lines, info)``; ``info["complete"]``
     is False when the bound or the deadline left older in-window bytes unread,
     and ``info["log"]`` is ``"missing"`` without a live log."""
     info = {"bytes_read": 0, "files": 0, "complete": True, "log": "present"}
@@ -308,7 +310,7 @@ def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MA
         except OSError:
             continue
     paths += [path for _mtime, path in sorted(copies, reverse=True)]
-    seen = set()
+    seen = set()   # (st_dev, st_ino) of the files already read
     lines = []
     for path in paths:
         if deadline is not None and time.monotonic() >= deadline:
@@ -322,17 +324,18 @@ def recent_call_lines(data_dir: str, since: float, *, max_bytes: int = HEALTH_MA
                 info["log"] = "missing"
             continue
         with os.fdopen(fd, "rb") as handle:
-            size = os.fstat(handle.fileno()).st_size
+            st = os.fstat(handle.fileno())
+            if (st.st_dev, st.st_ino) in seen:
+                continue
+            seen.add((st.st_dev, st.st_ino))
+            size = st.st_size
             if size > left:
                 info["complete"] = False
                 handle.seek(size - left)
                 handle.readline(MAX_LINE_BYTES + 1)   # a cut first line is not a record
             info["files"] += 1
-            for line in _bounded_lines(handle):
-                key = line.rstrip(b"\r\n")
-                if CALL_MARK in key and key not in seen:
-                    seen.add(key)
-                    lines.append(key)
+            lines.extend(line.rstrip(b"\r\n") for line in _bounded_lines(handle)
+                         if CALL_MARK in line)
             info["bytes_read"] += min(size, left)
         if info["bytes_read"] >= max_bytes:
             if path != paths[-1]:

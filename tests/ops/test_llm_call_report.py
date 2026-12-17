@@ -209,12 +209,15 @@ def test_recent_call_lines_reads_live_log_then_recent_copies_once(tmp_path):
     backups = tmp_path / "mcs-log-backups"
     backups.mkdir()
     newest, older = _shaped(ts=now - 10), _shaped(ts=now - 5000)
-    _write_log(tmp_path / "mcs.log", [b'{"done": 1}', newest, b"plain text"])
-    _write_log(backups / ("a" * 32 + ".bin"), [older, newest], mtime=now - 100)
+    # two records with the same bytes are two calls
+    _write_log(tmp_path / "mcs.log", [b'{"done": 1}', newest, b"plain text", newest])
+    _write_log(backups / ("a" * 32 + ".bin"), [older], mtime=now - 100)
     _write_log(backups / ("b" * 32 + ".bin"), [_shaped(ts=now - 999999)], mtime=now - 200000)
+    # the live file seen again under a copy's name (a rotation rename) is read once
+    os.link(tmp_path / "mcs.log", backups / ("c" * 32 + ".bin"))
     (backups / "note.txt").write_text("x")
     lines, info = llm_call_report.recent_call_lines(str(tmp_path), now - 86400)
-    assert lines == [newest, older]
+    assert lines == [newest, newest, older]
     assert info["files"] == 2 and info["complete"] is True and info["log"] == "present"
     assert info["bytes_read"] == sum(os.path.getsize(p) for p in (tmp_path / "mcs.log",
                                                                   backups / ("a" * 32 + ".bin")))

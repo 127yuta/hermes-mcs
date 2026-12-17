@@ -6,9 +6,9 @@
   "meaning_contract": "unchanged",
   "details": [
     "要求に presence_penalty 0・frequency_penalty 0・repeat_penalty 1.0・dry_multiplier 0 を加えます。温度 0 と thinking の無効化は今までどおりです。",
-    "呼出し記録の追加項目は cap（出力上限）・fmt（schema / object / plain / other）・schema（コード定数の形をした名前だけ、それ以外は other）・prompt_chars（文字数）・slot・slot_ctx（サーバが /slots で返したスロット長）です。出力が上限で止まったときだけ、同じ断片の繰返しの割合 repeat_ratio（0〜1 の数値）を加えます。",
+    "呼出し記録の追加項目は cap（出力上限）・fmt（schema / object / plain / other）・schema（コード定数の形をした名前だけ、それ以外は other）・prompt_chars（全メッセージの文字数。画像など文字でない部分を含む要求は記録しない）・slot・slot_ctx（サーバが /slots で返したスロット長）です。出力が上限で止まったときだけ、同じ断片の繰返しの割合 repeat_ratio（0〜1 の数値）を加えます。",
     "出力に使える token 数を計算する共通関数 output_room と、スロット長の定数 SLOT_CTX_TOKENS（16384）を送信層に置きました。サーバが返したスロット長が小さいときだけ上限を下げ、入力の分割や上限は変えません。今はどの段もまだ使っていません。",
-    "会話の続き（直前の依頼と回答を前に置いた要求）を送れる引数 history を追加しました。既存の要求は使わず、要求の内容は今までどおり1件の依頼文です。"
+    "固定の指示文を system メッセージとして先頭に置ける引数 system と、会話の続き（直前の依頼と回答を前に置いた要求）を送れる引数 history を追加しました。どちらも既存の要求は使わず、送る内容は今までどおり1件の依頼文です。system を使うと、サーバが固定部分の計算結果を使い回せる形になります（各段での切替えは別の作業です）。送信の待ち時間の見積りと記録の文字数には system と history も含めます。"
   ],
   "refs": [
     "mcs/llm/transport/local_llm.py",

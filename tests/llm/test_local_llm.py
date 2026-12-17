@@ -1095,14 +1095,16 @@ def test_repeat_ratio_counts_any_period_and_short_text():
     assert local_llm.repeat_ratio("abcdefg" * 1000) > 0.9   # period not a divisor of the chunk
 
 
-@pytest.mark.parametrize("prompt_tokens,chars", [(100, 9), (None, 3000), (-1, 15000), (16000, 1), (True, 50)])
-def test_output_room_matches_the_semantic_long_budget(monkeypatch, prompt_tokens, chars):
+@pytest.mark.parametrize("prompt_tokens,chars,room", [
+    (100, 9, 8192), (None, 3000, 8192), (-1, 15000, 1128), (16000, 1, 128), (True, 50, 8192)])
+def test_output_room_matches_the_semantic_long_budget(monkeypatch, prompt_tokens, chars, room):
     monkeypatch.setattr(local_llm, "_SLOT_CTX_SEEN", None)
     prompt = "字" * chars
+    assert local_llm.output_room(prompt_tokens, len(prompt), 8192) == room
+    # the stage copy this shared function replaces (drop once the stage uses output_room)
     usage = {"prompt_tokens": prompt_tokens} if prompt_tokens is not None else None
     expected = semantic_transport._long_output_budget(prompt, {"usage": usage})
     assert local_llm.output_room(prompt_tokens, len(prompt), semantic_transport.LLM_LONG_MAX_TOKENS) == expected
-    assert expected >= 0
     assert local_llm.SLOT_CTX_TOKENS == semantic_transport.LOCAL_SLOT_TOKENS
     assert local_llm.SLOT_TOKEN_RESERVE == semantic_transport.LOCAL_TOKEN_RESERVE
 
@@ -1134,3 +1136,55 @@ def test_slots_answers_set_the_observed_slot_length(monkeypatch, slots, seen):
     monkeypatch.setattr(local_llm.bounded_http, "bounded_http_request", get)
     local_llm.bounded_request("http://127.0.0.1:8080/slots", "GET", None, 2)
     assert local_llm.observed_slot_ctx() == seen
+
+
+def test_chat_system_leads_with_the_fixed_part_and_counts_it_in_the_wire_floor():
+    seen, timeouts = [], []
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        seen.append(body)
+        timeouts.append(timeout)
+        return 200, {}, json.dumps(_response('{"a": 1}')).encode()
+    fixed, variable = "合成の固定指示" * 2000, "合成の本文"
+    history = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    local_llm.chat(variable, request_fn=send, timeout=0.001, system=fixed)
+    local_llm.chat(variable, request_fn=send, timeout=0.001, system=fixed, history=history)
+    local_llm.chat(variable, request_fn=send, timeout=0.001)
+    assert seen[0]["messages"] == [{"role": "system", "content": fixed},
+                                   {"role": "user", "content": variable}]
+    assert seen[1]["messages"] == [{"role": "system", "content": fixed}, *history,
+                                   {"role": "user", "content": variable}]
+    assert seen[2]["messages"] == [{"role": "user", "content": variable}]
+    assert timeouts[0] == local_llm.wire_floor(fixed + variable, local_llm.MAX_TOKENS)
+    assert timeouts[2] == local_llm.wire_floor(variable, local_llm.MAX_TOKENS) < timeouts[0]
+    assert local_llm.message_chars(variable, system=fixed, history=history) == len(fixed) + 2 + len(variable)
+    assert local_llm.message_chars(variable) == len(variable)
+
+
+@pytest.mark.parametrize("system", ["", 7, ["fixed"]])
+def test_invalid_system_fails_before_any_send(system):
+    seen, send = _capture_body()
+    with pytest.raises(ValueError, match="system_invalid"):
+        local_llm.chat("synthetic", request_fn=send, system=system)
+    assert seen == []
+
+
+def test_formatted_chat_passes_system_only_when_given():
+    kwargs = []
+
+    def sender(prompt, **kw):
+        kwargs.append(kw)
+        return {"text": '{"a": 1}', "finish_reason": "stop", "status": 200}
+    for given in (None, "合成の固定指示"):
+        local_llm.formatted_chat("synthetic", endpoint=local_llm.ENDPOINT, model="m", fmt="object",
+                                 client_route="mcs.extract", sender=sender, system=given)
+    assert "system" not in kwargs[0] and kwargs[1]["system"] == "合成の固定指示"
+
+
+def test_call_record_counts_the_system_part_and_leaves_non_text_parts_unobserved(monkeypatch):
+    body = {"messages": [{"role": "system", "content": "固定" * 10}, {"role": "user", "content": "可変"}]}
+    assert _record_of(monkeypatch, body, _response('{"a": 1}'))["prompt_chars"] == 22
+    image = {"messages": [{"role": "user", "content": [{"type": "image_url"}]}],
+             "response_format": {"type": ["unhashable"]}}
+    row = _record_of(monkeypatch, image, _response('{"a": 1}'))
+    assert row["prompt_chars"] is None and row["fmt"] == "other"
