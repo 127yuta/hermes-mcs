@@ -4745,6 +4745,64 @@ async function checkPatientDirectory() {
   assert.deepEqual(ids(), ["1", "2", "3", ""]);
   assert.deepEqual(lookups, [["people", "101"], ["people", ""]], "no requests for edits within a loaded list");
   const submit = () => run('loadHcPatients({searchMode: "submit"})');
+  // A verified preview should not discard the complete, already scoped list or replace a focused row.
+  {
+    const submitted = [];
+    sandbox.api = async (kind, {q}) => {
+      submitted.push([kind, q]);
+      return {items: q ? rows.slice(0, 2).map(row => ({...row})) : rows};
+    };
+    const first = visible()[0];
+    preview("同名");
+    assert.equal(visible()[0], first, "unchanged rows survive a narrower preview");
+    first.focus();
+    await submit();
+    assert.equal(visible()[0], document.activeElement);
+    assert.match(content(byId("directory-count")), /検索結果.*2人/);
+    await preview("104");
+    assert.deepEqual(ids(), [""]);
+    assert.match(content(byId("directory-count")), /一覧内.*1人/);
+    assert.deepEqual(submitted, [["people", "同名"]], "editing after confirmation needs no directory fetch");
+    preview("");
+    let fail;
+    sandbox.api = () => new Promise((resolve, reject) => {fail = reject;});
+    preview("同名");
+    const waiting = submit();
+    preview("104");
+    fail(new Error("合成の古い失敗")); await waiting;
+    assert.deepEqual(ids(), [""]);
+    assert.doesNotMatch(content(list), /合成の古い失敗/);
+    assert.equal(list.getAttribute("aria-busy"), null);
+    // The same name and ID do not validate a changed pairing. Discard the old index on any change.
+    const changed = {...rows[0], project_ids: [101, 404]};
+    const reads = [];
+    sandbox.api = async (kind, {q}) => {
+      reads.push(q);
+      return {items: q ? [changed, rows[1]] : [changed, ...rows.slice(1)]};
+    };
+    preview("同名"); await submit();
+    assert.match(content(visible()[0]), /101 \/ 404/);
+    await preview("202");
+    assert.deepEqual(ids(), []);
+    assert.deepEqual(reads, ["同名", ""]);
+    preview("404"); assert.deepEqual(ids(), ["1"]);
+    preview("");
+    // Even an identical filtered reply cannot confirm that other patients are still in this scope.
+    run('hc.scope = "mine"; hc.scopeResolved = {patients: [1, 2, 3], projects: [101, 404, 104]}');
+    await run("loadHcPatients()");
+    preview("同名"); await submit();
+    sandbox.api = async (kind, {q}) => {
+      reads.push(q);
+      return {items: [changed, rows[1]]};
+    };
+    await preview("104");
+    assert.deepEqual(ids(), []);
+    assert.deepEqual(reads.slice(-3), ["", "同名", ""]);
+    run('hc.scope = "all"; hc.scopeResolved = null');
+    search.value = "";
+    sandbox.api = directoryApi;
+    await run("loadHcPatients()");
+  }
   sandbox.api = async () => new Promise(resolve => {late = resolve;});
   const choose = key => filters.querySelectorAll("button").find(b => b.dataset.link === key).onclick();
   choose("ledger");

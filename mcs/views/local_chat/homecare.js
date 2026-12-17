@@ -486,8 +486,9 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
   const filters = $("directory-filter"), count = $("directory-count");
   const pick = el("select"); pick.setAttribute("aria-label", "連携状態で絞り込み");
   const scope = hc.scopeResolved, user = hc.user, groups = new Map(), controls = [];
+  const source = state.generation, actor = hc.actor;
   const index = query ? null : patientDirectoryIndex(loaded, unified);
-  let rows = loaded, text = query;
+  let rows = loaded, text = query, confirmed = Boolean(query);
   function groupRows() {
     groups.clear();
     groups.set("all", rows);
@@ -517,11 +518,29 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
   const empty = el("div", null, "empty directory-feedback");
   const current = () => directory.request === hc.request && scope === hc.scopeResolved && user === hc.user &&
     !closingSession && empty.isConnected;
-  const directory = {request: hc.request, preview, current, unified, filter: () => pick.value || "all",
+  const directory = {request: hc.request, preview, confirm, current, unified, filter: () => pick.value || "all",
     matches: value => value === text};
   empty.directory = directory;
   const reset = clearPatientSearch(() => query ? loadHcPatients() : preview(""));
-  let mounted = [], generation = 0;
+  const mounted = [];
+  let shown = [], generation = 0;
+  function updateCount(which) {
+    const prefix = which === "all" ? "" : DIRECTORY_STATES[which] + "　";
+    const label = confirmed ? "検索結果　" : text ? "一覧内　" : "";
+    const visible = groups.get(which)?.length || 0;
+    count.textContent = `${label}${prefix}${visible}人`;
+    $("patient-count").textContent = String(visible);
+  }
+  // A submit still checks the live directory. Keep the current index and focus only
+  // when the entire answer (including links and visits) matches the preview in order.
+  function confirm(value, result) {
+    // A constrained scope can lose members outside the submitted result.
+    if (!index || !current() || hc.scope !== "all" || source !== state.generation || pendingSnapshotGeneration || actor !== hc.actor ||
+        value !== text || result.length !== rows.length || JSON.stringify(result) !== JSON.stringify(rows)) return false;
+    confirmed = true;
+    updateCount(directory.filter());
+    return true;
+  }
   const show = which => {
     if (!current()) return;
     for (const filter of filters.querySelectorAll("button")) filter.setAttribute("aria-pressed", String(filter.dataset.link === which));
@@ -529,8 +548,10 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
     filters.dataset.filtered = String(which !== "all");
     const matches = groups.get(which) || [];
     const visible = matches.length, turn = ++generation;
-    for (const node of mounted) node.remove();
-    mounted = [];
+    let keep = 0;
+    while (keep < mounted.length && shown[keep] === matches[keep]) ++keep;
+    while (mounted.length > keep) mounted.pop().remove();
+    shown = matches;
     // Make the first screen interactive now. Prepare the rest between interactions, with
     // no more server requests. A filter, search, sign-out or screen change supersedes this pass.
     function next() {
@@ -541,11 +562,8 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
       if (mounted.length >= visible) return;
       continuePatientRows(next);
     }
-    next();
-    const prefix = which === "all" ? "" : DIRECTORY_STATES[which] + "　";
-    const label = query ? "検索結果　" : text ? "一覧内　" : "";
-    count.textContent = `${label}${prefix}${visible}人`;
-    $("patient-count").textContent = String(visible);
+    if (mounted.length < visible) next();
+    updateCount(which);
     empty.hidden = visible > 0;
     const ids = unified ? "患者ID・MCS ID" : "患者ID";
     empty.replaceChildren(el("p", text ? `条件に合う患者が見つかりません。氏名・フリガナの一部か、${ids}の全桁で検索してください。`
@@ -557,6 +575,7 @@ function renderHcPatients(loaded, unified, query, typed = query, selected = "all
     if (value === text || !current()) return;
     // A submitted search may only contain a subset. On the next edit get the scoped directory once.
     if (!index) return loadHcPatients({searchMode: "input"});
+    confirmed = false;
     text = value;
     const terms = text.split(/\s+/).filter(Boolean).map(directoryKey);
     rows = terms.length ? index.filter(({name, ids}) =>
@@ -635,17 +654,21 @@ async function loadHcPatients({searchMode} = {}) {
     if (request !== hc.request) return;
     const typed = search.value.trim();
     if (q && typed !== q) return confirming ? false : loadHcPatients({searchMode: "input"});
-    if (unified) hc.people = rows;
-    else hc.patients = rows;
-    renderHcPatients(rows, unified, q, typed, directory?.filter());
+    if (!confirming || imported?.state === "unavailable" || imported?.deferred || !directory.confirm(q, rows)) {
+      if (unified) hc.people = rows;
+      else hc.patients = rows;
+      renderHcPatients(rows, unified, q, typed, directory?.filter());
+    }
+    $("patients").querySelector(".directory-import")?.remove();
     if (imported?.state === "unavailable") {
-      $("patients").prepend(el("p", "MCSからの患者登録を確認できません。自動で再試行します。", "state-note", {role: "status"}));
+      $("patients").prepend(el("p", "MCSからの患者登録を確認できません。自動で再試行します。", "state-note directory-import", {role: "status"}));
     } else if (imported?.deferred && hc.scope === "all" && !q) {
-      $("patients").prepend(el("p", `MCSからの自動登録を${imported.deferred}件保留しています。カルテID、氏名、対応付けを確認してください。`, "state-note", {role: "status"}));
+      $("patients").prepend(el("p", `MCSからの自動登録を${imported.deferred}件保留しています。カルテID、氏名、対応付けを確認してください。`, "state-note directory-import", {role: "status"}));
     }
     return true;
   } catch (error) {
     if (request !== hc.request) return;
+    if (confirming && directory.current() && !directory.matches(q)) return false;
     if (unified) hc.people = [];
     else hc.patients = [];
     $("directory-filter").replaceChildren();
