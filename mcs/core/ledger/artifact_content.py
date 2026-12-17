@@ -22,7 +22,7 @@ MAX_RATIO = 0.8
 MAX_TEXT_BYTES = 64 * 1024 * 1024
 # Kinds whose new rows are written compressed. Readers decode every kind regardless.
 ENCODE_KINDS = frozenset({"semantic_facts", "semantic_extraction_chunk", "semantic_summary",
-                          "semantic_candidate", "semantic_drain_run"})
+                          "semantic_summary_chunk", "semantic_candidate", "semantic_drain_run"})
 MIGRATION_BATCH_ROWS = 300
 MIGRATION_BATCH_BYTES = 4 * 1024 * 1024
 

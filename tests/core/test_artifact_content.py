@@ -279,9 +279,9 @@ def test_migration_refuses_kinds_this_version_does_not_write_compressed(tmp_path
         led.close()
 
 
-def test_this_version_writes_the_five_semantic_result_kinds_compressed(tmp_path):
-    expected = {"semantic_facts", "semantic_extraction_chunk", "semantic_summary", "semantic_candidate",
-                "semantic_drain_run"}
+def test_this_version_writes_the_six_semantic_result_kinds_compressed(tmp_path):
+    expected = {"semantic_facts", "semantic_extraction_chunk", "semantic_summary",
+                "semantic_summary_chunk", "semantic_candidate", "semantic_drain_run"}
     assert artifact_content.ENCODE_KINDS == expected
     led = make_ledger(tmp_path)
     try:
