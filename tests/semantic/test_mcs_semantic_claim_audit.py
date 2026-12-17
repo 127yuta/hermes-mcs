@@ -181,6 +181,13 @@ def test_quantity_untraced_needs_quote():
     ("貼付剤10µgを使用", "10μg", True),
     # Adjacent digits separated by space must never fuse into another number.
     ("合成薬1 5mgを記載", "15mg", False),
+    # Partial numeric or compound-unit substring matches must be rejected.
+    ("合成薬Aを15mgで開始", "5 mg", False),
+    ("合成薬Aを11日3回内服", "1日 3回", False),
+    ("合成薬Aを5mg/mLで開始", "5mg", False),
+    ("合成薬Aを5mg/日", "5mg", False),
+    ("照射20Gy", "20g", False),
+    ("合成薬Aを0.5mgで開始", "5mg", False),
     # Unit conversion is never performed.
     ("合成薬300mgを内服", "0.3g", False),
     # Whitespace-only quantity never matches.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 
 import semantic_jev as jev
@@ -51,16 +52,34 @@ def _normalize_trace_text(text: str) -> str:
     return "".join(parts)
 
 
+def _bounded_literal_match(needle: str, haystack: str) -> bool:
+    """Match *needle* in *haystack* at complete numeric and unit boundaries."""
+    if not needle:
+        return False
+    first, last = needle[0], needle[-1]
+    left = ""
+    if "0" <= first <= "9":
+        left = r"(?<![0-9.,+\-])"
+    elif "a" <= first <= "z":
+        left = r"(?<![a-z])"
+    right = ""
+    if "0" <= last <= "9":
+        right = r"(?![0-9]|[.,][0-9])"
+    elif "a" <= last <= "z" or last == "\u03bc":
+        right = r"(?![a-z\u03bc])(?!/[0-9]*[a-z\u03bc一-龥々ヶ])"
+    elif last == "%" or re.match(r"[一-龥々ヶ]", last):
+        right = r"(?!/[0-9]*[a-z\u03bc一-龥々ヶ])"
+    return re.search(left + re.escape(needle) + right, haystack) is not None
+
+
 def _quantity_traced(quantity: object, quote: object) -> bool:
     """Whether a fact's quantity string traces to its own evidence quote without unit conversion."""
     if not isinstance(quantity, str) or not isinstance(quote, str):
         return False
-    if quantity in quote:
-        return True
     needle = _normalize_trace_text(quantity)
     if not needle:
         return False
-    return needle in _normalize_trace_text(quote)
+    return _bounded_literal_match(needle, _normalize_trace_text(quote))
 
 
 def audit_code(bundle: dict, facts: list, summary: dict) -> list:
