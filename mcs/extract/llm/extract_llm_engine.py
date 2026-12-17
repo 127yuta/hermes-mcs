@@ -552,7 +552,10 @@ def llm_extract(body: str, *, context: str | None = None,
                                   if first_prompt.startswith(head) else first_prompt)
                     repair_scope = wire_request(
                         system=head,
-                        history=[first_user, json.dumps(d, ensure_ascii=False)],
+                        history=[
+                            {"role": "user", "content": first_user},
+                            {"role": "assistant", "content": json.dumps(d, ensure_ascii=False)},
+                        ],
                         user_prompt=_repair_followup(issues, protected_prior=piece_prior if piece_prior else None),
                         slot=piece_slot)
                 else:

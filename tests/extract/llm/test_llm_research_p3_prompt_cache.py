@@ -202,29 +202,28 @@ def test_local_extract_and_repair_share_system_head_history_and_slot(monkeypatch
     monkeypatch.setattr(extract_llm_provider, "_probe_format", lambda **kw: "plain")
     monkeypatch.setattr(extract_llm_provider, "_choose_slot", lambda: slot_calls.pop(0))
     monkeypatch.setattr(extract_llm.local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(extract_llm.local_llm, "scheduling_enabled", lambda: False)
     replies = [
-        {"status": 200, "finish_reason": "stop",
-         "text": json.dumps({"symptoms": [{"text": "咳", "negated": False, "evidence": "ない引用"}],
-                             "summary": "合成"}, ensure_ascii=False)},
-        {"status": 200, "finish_reason": "stop",
-         "text": json.dumps({"symptoms": [], "summary": "合成"}, ensure_ascii=False)},
+        json.dumps({"symptoms": [{"text": "咳", "negated": False, "evidence": "ない引用"}],
+                    "summary": "合成"}, ensure_ascii=False),
+        json.dumps({"symptoms": [], "summary": "合成"}, ensure_ascii=False),
     ]
 
-    def fake_chat(prompt, **kw):
-        sent.append({"prompt": prompt, "system": kw.get("system"),
-                     "history": kw.get("history"),
-                     "slot": (kw.get("extra_payload") or {}).get("id_slot")})
-        return replies.pop(0)
+    def fake_request(_endpoint, _method, body, _timeout, _deadline=None):
+        sent.append(json.loads(body.decode("utf-8")) if isinstance(body, (bytes, bytearray)) else body)
+        raw = json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": replies.pop(0)}}]},
+                         ensure_ascii=False).encode("utf-8")
+        return 200, {}, raw
 
-    monkeypatch.setattr(extract_llm.local_llm, "chat", fake_chat)
+    monkeypatch.setattr(extract_llm_provider, "_opener_request", fake_request)
     out = extract_llm.llm_extract("合成の本文です。", posted_at=POSTED)
     assert out is not None and len(sent) == 2
     first, repair = sent
-    assert first["system"] == extract_llm._PROMPT_HEAD
-    assert not first["prompt"].startswith(extract_llm._PROMPT_HEAD)
-    assert first["history"] is None
-    assert repair["system"] == first["system"]
-    assert repair["history"] is not None and len(repair["history"]) == 2
-    assert repair["history"][0] == first["prompt"]
-    assert repair["slot"] == first["slot"] == 1
-    assert "ない引用" in repair["prompt"]
+    assert [m["role"] for m in first["messages"]] == ["system", "user"]
+    assert first["messages"][0]["content"] == extract_llm._PROMPT_HEAD
+    assert not first["messages"][1]["content"].startswith(extract_llm._PROMPT_HEAD)
+    assert [m["role"] for m in repair["messages"]] == ["system", "user", "assistant", "user"]
+    assert repair["messages"][0] == first["messages"][0]
+    assert repair["messages"][1] == first["messages"][1]
+    assert repair["id_slot"] == first["id_slot"] == 1
+    assert "ない引用" in repair["messages"][3]["content"]
