@@ -213,3 +213,35 @@ def test_invalid_confidence_is_unassessed_without_persisting_detail(tmp_path):
         assert db.artifacts(assessment.KIND_ASSESS) == []
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("low,held", [
+    ({"change_kind", "speaker_basis"}, False),
+    ({"status"}, True),
+    ({"polarity"}, True),
+])
+def test_only_status_or_polarity_doubt_holds_medication_detail(tmp_path, low, held):
+    """change_kind and speaker_basis are kept as detail; only the checked dimensions hold."""
+    class Doubtful(_EventJev):
+        def evaluate(self, state, questions, deadline):
+            response = super().evaluate(state, questions, deadline)
+            for dimension in low:
+                response["answers"][dimension]["confidence"] = 0.5
+            return response
+
+    db = _ledger(tmp_path)
+    bundle, facts, _ = _bundle_and_facts(db)
+    try:
+        result = assessment.evaluate_medication_events(
+            db, bundle, 10, facts[:1], Doubtful(), SCFG, time.monotonic() + 30)
+        assert result["complete"]
+        assert set(result["details"]["f-start"]) == set(jev.MED_DETAIL_QUESTIONS)
+        codes = [(f["code"], f["dimension"]) for f in result["findings"]]
+        if held:
+            assert codes == [("medication_detail_low_confidence", next(iter(low)))]
+            assert semantic_audit_rules.audit_status_for(
+                result["findings"], [], True, False) == "NEEDS_REVIEW"
+        else:
+            assert codes == []
+    finally:
+        db.close()
