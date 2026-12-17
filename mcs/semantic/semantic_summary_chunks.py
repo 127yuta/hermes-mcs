@@ -198,8 +198,11 @@ def answer_at_bound(claims: list, limitations: list, part: list[int]) -> bool:
     The grammar closes the JSON at a bound, so a cut answer looks complete;
     taking it would turn "not obtained" into "absent". Only the exact bound
     counts: a longer value can only come from an unconstrained fallback form.
-    The limitations count is exempt — the parts' notes are capped anyway."""
-    if len(claims) == len(part) + CLAIMS_EXTRA:
+    The limitations count is exempt — the parts' notes are capped anyway.
+    So is the claims count of a part that cannot be split (one candidate or
+    none): its claims are whole and cite that candidate, so splitting cannot
+    help and the stub would lose a usable answer."""
+    if len(part) > 1 and len(claims) == len(part) + CLAIMS_EXTRA:
         return True
     for claim in claims:
         if not isinstance(claim, dict):

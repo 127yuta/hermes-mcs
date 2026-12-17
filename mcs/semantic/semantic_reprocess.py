@@ -742,16 +742,20 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     stub_rows, stub_scan_skip = (_priority_reprocess_rows(
         ledger.db, min(priority_limit, 32), generation, deadline, query=_stub_reprocess_sql)
         if adopt and priority_limit else ([], None))
-    active_limit = min(priority_limit - len(stub_rows), 32)
+    # Active patients keep their whole read slice: a stub row this pass cannot
+    # plan (patient cap, hold) must not take their place on every pass; the
+    # planned replays of both together stay within the priority half.
     priority_rows, priority_scan_skip = (_priority_reprocess_rows(
-        ledger.db, active_limit, generation, deadline)
-        if adopt and active_limit > 0 else ([], None))
+        ledger.db, min(priority_limit, 32), generation, deadline)
+        if adopt and priority_limit else ([], None))
     priority_rows = [*stub_rows, *priority_rows]
     priority_planned, priority_sources, priority_seen = [], {}, set()
     priority_review_keys = []
     if priority_rows:
         for row in priority_rows:
             if deadline is not None and time.monotonic() >= deadline:
+                break
+            if len(priority_planned) >= priority_limit:
                 break
             key = (row['project_id'], row['parent_id'] or row['message_id'])
             if key in priority_seen:

@@ -131,3 +131,26 @@ def test_an_earlier_generation_stub_is_replayed_first_and_only_once(store, monke
     assert json.loads(_job(store)["payload"])["execution_generation"] == generation
     # adopted under this generation: the stub shape no longer selects it
     assert semantic_reprocess._stub_reprocess_sql(store.db, 10, generation) == []
+
+
+def test_a_failed_replacement_keeps_the_earlier_generation_summary_shown(store, monkeypatch):
+    import time
+    from semantic_testkit import _FakeJev, _llm
+    cfg = _cfg(loop_mode="off")
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 1)
+    _evaluated(store, cfg, "history_import")
+    old_id = _shown(store, cfg)["artifact_id"]
+    audits = store.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_audit'").fetchone()[0]
+    monkeypatch.setattr(semantic_summary_chunks, "SUMMARY_MEANING_GENERATION", 2)
+    _settle(store, cfg)
+
+    def summary_fails(prompt, *args, **kwargs):
+        return "not json" if "要約器" in prompt else _llm(prompt)
+
+    drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
+                  jev_client=_FakeJev(), llm_fn=summary_fails)
+    # the job is not finished on a missing summary, and nothing is recorded over the shown one
+    assert _job(store)["state"] != "done"
+    assert _shown(store, cfg)["artifact_id"] == old_id
+    assert store.db.execute("SELECT count(*) FROM artifacts WHERE kind='semantic_audit'").fetchone()[0] == audits
+    assert _state(store, cfg) == "legacy_passed"
