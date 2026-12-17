@@ -1,0 +1,508 @@
+"use strict";
+// A search is short-lived and belongs to the form's operator and current patient scope.
+function openComposerPatients(host, currentId, choose) {
+  const actor = hc.actor, scope = hc.scope;
+  const dialog = el("dialog", null, "action-review patient-lookup", {"aria-label": "関連患者を選ぶ"});
+  const search = el("input", null, "", {type: "search", placeholder: "氏名・フリガナ・台帳ID",
+    maxLength: 100, autocomplete: "off", "aria-label": "氏名・フリガナ・台帳IDで検索"});
+  const close = el("button", null, "text-button", {type: "button", onclick: () => dialog.close(), "aria-label": "閉じる"}, icon("close"));
+  const list = el("div", null, "lookup-list", {role: "group", "aria-label": "患者の候補"});
+  const status = el("p", "", "state-note", {role: "status"});
+  dialog.append(el("div", null, "lookup-head", el("h2", "関連患者を選ぶ"), close), search, status, list);
+  let lookup = "", controller, request = 0, offset = 0;
+  const ids = new Set();
+  const active = () => dialog.open && host.isConnected && actor === hc.actor && scope === hc.scope;
+  async function load(more = null) {
+    if (!active()) return;
+    const number = ++request;
+    controller?.abort();
+    controller = globalThis.AbortController ? new AbortController() : null;
+    if (more) more.disabled = true;
+    else {
+      lookup = search.value.trim();
+      offset = 0; ids.clear(); list.replaceChildren(); list.scrollTop = 0;
+    }
+    status.textContent = "検索中…";
+    const fresh = () => active() && number === request && lookup === search.value.trim();
+    try {
+      const page = await api("hc/patients", scopeParams({choices: 1, q: lookup, offset}), {signal: controller?.signal});
+      if (!fresh()) return;
+      if (!Array.isArray(page?.items) || typeof page.more !== "boolean" || page.more && !page.items.length
+          || !page.items.every(validComposerPatient)) throw new Error("invalid_choice");
+      more?.remove();
+      const first = ids.size;
+      for (const row of page.items) {
+        if (ids.has(row.patient_id)) continue;
+        ids.add(row.patient_id);
+        const item = el("button", null, "lookup-row", {type: "button", "aria-pressed": String(row.patient_id === currentId)},
+          el("span", null, "", el("strong", row.name), row.kana && el("small", row.kana)),
+          row.status !== "active" ? chip(PATIENT_STATUS[row.status], "muted") : null,
+          el("span", "台帳ID " + row.patient_id, "lookup-id"));
+        item.onclick = () => {
+          if (!active() || lookup !== search.value.trim()) return;
+          choose(row); dialog.close();
+        };
+        list.append(item);
+      }
+      offset += page.items.length;
+      if (page.more) {
+        const next = el("button", "さらに表示", "button", {type: "button"});
+        next.onclick = () => load(next);
+        list.append(next);
+      }
+      status.textContent = ids.size ? (page.more ? ids.size + "人を表示中" : ids.size + "人") : "該当する患者はいません。";
+      if (more) (list.children[first] || search).focus();
+    } catch (err) {
+      if (!fresh() || err.name === "AbortError") return;
+      const retry = more || el("button", null, "button", {type: "button", onclick: () => load()});
+      retry.disabled = false; retry.textContent = "再試行";
+      if (!more) list.append(retry);
+      status.textContent = "患者の候補を取得できませんでした。";
+    }
+  }
+  search.addEventListener("input", () => {
+    if (search.value.trim() === lookup) return;
+    ++request; controller?.abort();
+    lookup = null;
+    list.replaceChildren();
+    status.textContent = "検索中…";
+  });
+  const run = bindDebouncedSearch(search, () => lookup, () => load());
+  search.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter" || event.key === "ArrowDown") {
+      event.preventDefault();
+      if (lookup !== search.value.trim()) run();
+      else list.firstElementChild?.focus();
+    }
+  };
+  list.onkeydown = event => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const index = [...list.children].indexOf(event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    const next = index + (event.key === "ArrowDown" ? 1 : -1);
+    (next < 0 ? search : list.children[next])?.focus();
+  };
+  dialog.onclose = () => {controller?.abort(); dialog.remove();};
+  host.append(dialog);
+  dialog.showModal(); search.focus(); load();
+}
+
+function validComposerPatient(row) {
+  return Number.isSafeInteger(row?.patient_id) && row.patient_id > 0 && typeof row.name === "string" && row.name.trim()
+    && typeof row.kana === "string" && Object.hasOwn(PATIENT_STATUS, row.status);
+}
+
+function composerPatient(value, changed) {
+  const actor = hc.actor, scope = hc.scope;
+  let id = value ? Number(value) : null, verified = !id, request = 0, restoring = false;
+  const label = el("span", "関連患者"), text = el("span");
+  const pick = el("button", null, "button compose-pick", {type: "button", "aria-haspopup": "dialog"}, icon("search"), text);
+  const clear = el("button", null, "text-button", {type: "button", "aria-label": "関連患者を外す"}, icon("close"));
+  const node = el("div", null, "review-reason compose-patient", {role: "group", "aria-label": "関連患者"},
+    label, el("div", null, "compose-selection", pick, clear));
+  const active = () => node.isConnected && actor === hc.actor && scope === hc.scope;
+  function display(row) {
+    id = row?.patient_id || null;
+    verified = true; clear.hidden = !id;
+    text.textContent = row ? ledgerIdentity(row.name, id) + (row.status === "active" ? "" : "・" + PATIENT_STATUS[row.status]) : "患者を選ぶ";
+  }
+  function update(row) {
+    if (!active()) return;
+    ++request; display(row); changed(id); pick.focus();
+  }
+  pick.onclick = () => openComposerPatients(node, id, update);
+  clear.onclick = () => update(null);
+  async function restore() {
+    if (!id || verified || restoring) return;
+    restoring = true;
+    const number = ++request;
+    const current = () => active() && number === request;
+    try {
+      const page = await api("hc/patients", scopeParams({choices: 1, id}));
+      if (!current()) return;
+      const row = page?.items?.[0];
+      if (validComposerPatient(row) && row.patient_id === id) {display(row); return;}
+    } catch {if (!current()) return;}
+    finally {restoring = false;}
+    text.textContent = "台帳ID " + id + " を確認できません。選び直す";
+  }
+  if (id) text.textContent = "台帳ID " + id + " を確認中…";
+  else display(null);
+  return {node, pick, restore, reset() {++request; display(null);},
+    get value() {return id;}, get ready() {return verified && (!id || active());},
+    require(required) {
+      const heading = required ? "関連患者（必須）" : "関連患者";
+      if (label.textContent !== heading) label.textContent = heading;
+      node.classList.toggle("is-emphasized-field", required);
+    }};
+}
+
+// Both entry points use these fields. A dialog launched from a patient or a post keeps that context fixed.
+function composerMenu(templates, apply) {
+  const menu = el("select", null, "compose-templates", {"aria-label": "定型文を挿入"},
+    new Option("定型文", ""), templates.map((item, i) => new Option(item.label, String(i))));
+  menu.onchange = () => {
+    if (menu.value === "") return;
+    const template = templates[Number(menu.value)];
+    menu.value = "";
+    apply(template);
+  };
+  return menu;
+}
+
+function composerStaff() {
+  const staff = activeStaffOptions(), names = new Map();
+  for (const row of staff) names.set(row.name, (names.get(row.name) || 0) + 1);
+  return staff.map(row => ({id: row.staff_id, label: row.name + (names.get(row.name) > 1 ? "（職員ID " + row.staff_id + "）" : "")}));
+}
+
+function composeOptions(items) {
+  return Object.entries(items).map(([key, text]) => new Option(text, key));
+}
+
+function messageEditor(draft, patient, changed) {
+  const channel = el("select", null, "", {name: "channel"},
+    new Option("事業所全体", "general"), new Option("患者連絡（全体）", "patient"), new Option("個別連絡", "direct"));
+  const priority = el("select", null, "", {name: "priority"}, composeOptions(MSG_PRIORITIES));
+  const title = el("input", null, "", {name: "title", type: "text", maxLength: 120, autocomplete: "off"});
+  const body = el("textarea", null, "", {name: "body", rows: 3, maxLength: 2000, required: true, placeholder: "申し送りや相談内容"});
+  const counter = attachCharCounter(body);
+  const needs = el("input", null, "", {type: "checkbox", name: "needs_resolution"});
+  const pinned = el("input", null, "", {type: "checkbox", name: "pinned"});
+  const choices = el("div", null, "collab-mention-picks");
+  const selected = el("span", "", "compose-selected");
+  const legend = el("strong");
+  const recipients = el("details", null, "compose-recipients", el("summary", null, "", legend, selected), choices);
+  const staff = composerStaff().filter(s => s.id !== hc.actor);
+  const missing = draft.mentions.filter(id => !staff.some(s => s.id === id));
+  for (const id of missing) staff.push({id, label: "在籍未確認（職員ID " + id + "）"});
+  const checks = staff.map(({id, label}) => {
+    const input = el("input", null, "", {type: "checkbox", name: "mentions", value: String(id)});
+    choices.append(el("label", null, "collab-mention-chip", input, el("span", label)));
+    return {input, id, label};
+  });
+  if (!checks.length) choices.append(el("span", "選べる職員がいません。", "hc-quiet"));
+  const tokens = el("div", null, "compose-tokens");
+  for (const name of ["@当番", "@全員"]) {
+    tokens.append(el("button", name, "chip chip-info", {type: "button", onclick: () => insertAtCursor(body, name)}));
+  }
+  const warning = el("p", "", "compose-audience", {role: "status"});
+  const menu = composerMenu(MESSAGE_TEMPLATES, tpl => {
+    if (!title.value.trim()) title.value = tpl.title;
+    body.value = (body.value ? body.value + "\n" : "") + tpl.body;
+    priority.value = tpl.priority;
+    needs.checked = tpl.needsResolution;
+    counter.update(); changed(); body.focus();
+  });
+  const actions = el("div", null, "compose-flags",
+    el("label", null, "notif-pref-row", needs, icon("chat"), el("span", "要返答")),
+    el("label", null, "notif-pref-row", pinned, icon("pin"), el("span", "ピン留め")),
+    actionHelp("要返答とピン留め", "要返答にすると解決まで追跡できます。ピン留めした連絡は一覧の上部に表示されます。"));
+  const bodyLabel = reviewField("本文（必須）", attachMentionAutocomplete(body));
+  bodyLabel.firstChild.append(counter.node);
+  const fields = el("div", null, "compose-fields compose-message",
+    el("div", null, "compose-address", reviewField("共有先", channel), reviewField("重要度", priority), patient?.node),
+    el("div", null, "compose-title", reviewField("件名", title), menu),
+    bodyLabel, warning,
+    el("div", null, "compose-tools", recipients, tokens, actions));
+  let priorChannel;
+  function hints() {
+    const direct = channel.value === "direct";
+    if (channel.value !== priorChannel) recipients.open = direct || checks.some(entry => entry.input.checked);
+    priorChannel = channel.value;
+    const heading = direct ? "宛先（必須）" : "職員に通知";
+    if (legend.textContent !== heading) legend.textContent = heading;
+    const picked = checks.filter(entry => entry.input.checked);
+    const addresses = picked.map(entry => entry.label).join("、");
+    if (selected.textContent !== addresses) selected.textContent = addresses;
+    patient?.require(channel.value === "patient");
+    tokens.hidden = direct;
+    const groups = body.value.split(/\r?\n/).filter(line => !/^\s*[>＞]/.test(line)).join("\n");
+    warning.textContent = !direct ? "" : /[@＠](?:全員|all)/i.test(groups) ? "本文の @全員 で在籍職員全員が宛先に含まれます。"
+      : /[@＠](?:当番|onduty)/i.test(groups) ? "本文の @当番 で現在の当番職員も宛先に含まれます。"
+      : /[@＠]\S/.test(groups) ? "本文のメンションも個別連絡の宛先になります。" : "";
+  }
+  function fill(raw) {
+    channel.value = raw.channel; priority.value = raw.priority;
+    title.value = raw.title; body.value = raw.body;
+    needs.checked = raw.needsResolution; pinned.checked = raw.pinned;
+    for (const entry of checks) entry.input.checked = raw.mentions.includes(entry.id);
+    priorChannel = null;
+    counter.update(); hints();
+  }
+  function read() {
+    return {channel: channel.value, priority: priority.value, title: title.value, body: body.value,
+      needsResolution: needs.checked, pinned: pinned.checked, mentions: checks.filter(e => e.input.checked).map(e => e.id)};
+  }
+  function problem(raw) {
+    if (!raw.body.trim()) return [body, "本文を入力してください。"];
+    if (raw.body.length > 2000) return [body, "本文は2,000文字までです。"];
+    if (raw.mentions.some(id => missing.includes(id))) {
+      recipients.open = true;
+      return [recipients.firstChild, "在籍を確認できない宛先を外してください。"];
+    }
+    if (raw.mentions.length > 50) return [recipients.firstChild, "宛先の選択は50人までです。"];
+    if (raw.channel === "direct" && !raw.mentions.length && !/[@＠]\S+/.test(raw.body)) {
+      recipients.open = true;
+      return [recipients.firstChild, "宛先を選ぶか、本文に @氏名 を入力してください。"];
+    }
+    if (patient && raw.channel === "patient" && !patient.value) return [patient.pick, "関連患者を選んでください。"];
+  }
+  function values(raw) {
+    return {channel: raw.channel, priority: raw.priority, title: raw.title.trim(), body: raw.body.trim(),
+      needs_resolution: raw.needsResolution, pinned: raw.pinned, mentions: raw.mentions};
+  }
+  fill(draft);
+  for (const control of [channel, priority, needs, pinned, ...checks.map(e => e.input)]) control.onchange = changed;
+  for (const control of [title, body]) control.addEventListener("input", changed);
+  return {fields, fill, read, hints, problem, values, first: body, shortcuts: [body], text: ["title", "body"],
+    assign(id) {if (id && channel.value === "general") channel.value = "patient";}};
+}
+
+function freshTaskDraft() {
+  return {open: false, priority: "normal", patientId: null, title: "", detail: "", checklist: "",
+    assignee: "", dueDate: siteToday(), dueTime: ""};
+}
+
+function taskEditor(draft, patient, changed) {
+  const title = el("input", null, "", {name: "title", type: "text", maxLength: 160, required: true, autocomplete: "off"});
+  const assignee = el("select", null, "", {name: "assignee"}, new Option("未割当", ""),
+    composerStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
+  const missing = draft.assignee && ![...assignee.options].some(o => o.value === draft.assignee) ? draft.assignee : null;
+  if (missing) assignee.append(new Option("在籍未確認（職員ID " + missing + "）", missing));
+  const priority = el("select", null, "", {name: "priority"}, composeOptions(TASK_PRIORITIES));
+  const date = el("input", null, "", {name: "due_date", type: "date"});
+  const time = el("input", null, "", {name: "due_time", type: "time"});
+  const steps = el("textarea", null, "", {name: "checklist", rows: 2, maxLength: 1500, placeholder: "1行に1項目"});
+  const detail = el("textarea", null, "", {name: "detail", rows: 2, maxLength: 2000, placeholder: "背景・引き継ぎメモ"});
+  const menu = composerMenu(TASK_TEMPLATES, tpl => {
+    if (!title.value.trim()) title.value = tpl.title;
+    steps.value = (steps.value.trim() ? steps.value.trimEnd() + "\n" : "") + tpl.checklist;
+    changed(); title.focus();
+  });
+  const fields = el("div", null, "compose-fields compose-task",
+    el("div", null, "compose-title", reviewField("タスク名（必須）", title), menu),
+    el("div", null, "compose-address", reviewField("担当者", assignee), reviewField("優先度", priority), patient?.node),
+    el("div", null, "collab-due-row", reviewField("期限日", date), reviewField("時刻", time)),
+    el("div", null, "compose-notes", reviewField("チェックリスト", steps), reviewField("詳細", attachMentionAutocomplete(detail))));
+  function fill(raw) {
+    title.value = raw.title; priority.value = raw.priority; assignee.value = raw.assignee;
+    steps.value = raw.checklist; detail.value = raw.detail;
+    date.value = raw.dueDate; time.value = raw.dueTime;
+  }
+  function read() {
+    return {title: title.value, priority: priority.value, assignee: assignee.value, checklist: steps.value, detail: detail.value,
+      dueDate: date.value, dueTime: time.value};
+  }
+  const split = raw => raw.checklist.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  function problem(raw) {
+    if (!raw.title.trim()) return [title, "タスク名を入力してください。"];
+    if (raw.assignee === missing) return [assignee, "担当者の在籍を確認できません。選び直してください。"];
+    if (raw.dueTime && !raw.dueDate) return [date, "時刻を指定する場合は期限日も入力してください。"];
+    const lines = split(raw);
+    if (lines.length > 30 || steps.value.length > 1500 || lines.some(line => line.length > 160))
+      return [steps, "チェックリストは30項目、各160文字、全体で1,500文字までです。"];
+  }
+  function values(raw) {
+    return {title: raw.title.trim(), priority: raw.priority, assignee_staff_id: raw.assignee ? Number(raw.assignee) : null,
+      checklist: split(raw), detail: raw.detail.trim(), due_date: raw.dueDate || null, due_time: raw.dueTime};
+  }
+  fill(draft);
+  for (const input of [title, steps, detail, date, time]) input.addEventListener("input", changed);
+  for (const input of [assignee, priority, date, time]) input.onchange = changed;
+  return {fields, fill, read, problem, values, first: title, shortcuts: [steps, detail], text: ["title", "checklist", "detail"]};
+}
+
+function composeContext(preset) {
+  const parts = [];
+  if (preset.patientId) parts.push(ledgerIdentity(preset.patientName, preset.patientId));
+  else if (preset.patientName) parts.push(preset.patientName);
+  if (preset.projectId) parts.push("MCS ID " + preset.projectId);
+  if (preset.mcsMessageId) parts.push("投稿 #" + preset.mcsMessageId);
+  if (preset.sourceMessageId) parts.push("元のメッセージ #" + preset.sourceMessageId);
+  return parts.join(" · ");
+}
+
+function composeDraft(task, actor) {
+  if (!task) return getActorMessageDraft(actor);
+  const drafts = collabState.taskDraftsByActor;
+  if (!drafts.has(actor)) drafts.set(actor, freshTaskDraft());
+  return drafts.get(actor);
+}
+
+// A send belongs to the operator's draft even if they visit another tab before it settles.
+function buildComposer(kind, {onCreated, preset = null}) {
+  const actor = hc.actor, task = kind === "task", quick = preset !== null;
+  const initial = task ? freshTaskDraft() : freshMessageDraft();
+  const caption = task ? "タスク追加" : "新規メッセージ";
+  const related = preset?.patientId || preset?.projectId;
+  if (quick) {
+    initial.title = preset.defaultTitle || "";
+    if (task) {
+      initial.detail = preset.defaultDetail || "";
+      initial.dueDate = preset.dueDate || siteToday();
+    } else {
+      initial.needsResolution = Boolean(preset.needsResolution);
+      initial.channel = preset.channel || (related ? "patient" : "general");
+    }
+  }
+  const draft = quick ? {...initial} : composeDraft(task, actor);
+  const owner = quick ? el("dialog", null, "action-review compose-dialog", {"aria-label": caption})
+    : el("details", null, "card collab-composer", {open: Boolean(draft.open)});
+  const form = el("form", null, quick ? "" : "collab-form", {autocomplete: "off"});
+  const submit = el("button", null, "button button-primary", {type: "submit"},
+    icon(task ? "task" : "chat"), el("span", task ? "タスクを作成" : "送信"));
+  const status = el("p", "", "state-note", {role: "alert", tabIndex: -1});
+  const badge = chip("下書きあり", "info");
+  const discard = el("button", quick ? "キャンセル" : "下書きを破棄", quick ? "button" : "text-button", {type: "button"});
+  const patient = related ? null : composerPatient(draft.patientId, id => {editor.assign?.(id); changed();});
+  const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
+  const raw = () => ({...editor.read(), patientId: patient?.value || null});
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const dirty = () => Object.entries(raw()).some(([key, v]) => !same(v, initial[key]));
+  const active = () => owner.isConnected && hc.actor === actor && (!quick || owner.open);
+  const notice = task ? "タスクを登録しました。" : "メッセージを送信しました。";
+  const sending = task ? "作成中…" : "送信中…";
+  const help = actionHelp(task ? "タスクの作成" : "メッセージの送信", task
+    ? "手順は1行ずつ入力します。詳細の @ で職員を指定できます。Ctrl または ⌘ と Enter で作成します。"
+    : "本文の @ で職員を指定できます。個別連絡は宛先とメンション先に届きます。Ctrl または ⌘ と Enter で送信します。");
+  function payload(fields) {
+    const values = editor.values(fields);
+    if (fields.patientId || preset?.patientId) values.patient_id = fields.patientId || preset.patientId;
+    if (preset?.projectId) values.project_id = preset.projectId;
+    if (preset?.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
+    if (task && preset?.sourceMessageId) values.source_message_id = preset.sourceMessageId;
+    return values;
+  }
+  function refresh() {
+    const modified = dirty();
+    badge.hidden = owner.open || !modified;
+    if (!quick) discard.hidden = !modified;
+    editor.hints?.();
+    if (status.textContent !== (draft.error || "")) status.textContent = draft.error || "";
+    submit.disabled = Boolean(draft.pending || draft.uncertain && same(draft.uncertain, payload(raw())));
+  }
+  function changed() {
+    if (!active()) return;
+    Object.assign(draft, raw());
+    if (!quick) draft.open = owner.open;
+    if (!draft.uncertain) draft.error = "";
+    refresh();
+  }
+  async function discardChanges() {
+    if (!active() || draft.pending) return;
+    if (dirty() && !await reviewAction({
+      title: "入力中の下書きを破棄しますか？", fields: [], accept: "破棄する",
+    })) return;
+    if (!active() || draft.pending) return;
+    if (quick) {owner.close(); return;}
+    Object.assign(draft, task ? freshTaskDraft() : freshMessageDraft(), {open: owner.open, error: "", uncertain: null});
+    editor.fill(draft); patient?.reset(); refresh(); editor.first.focus();
+  }
+  discard.onclick = discardChanges;
+
+  async function send(current, values) {
+    try {
+      const data = await hcPost(kind + ".create", {values}, {quiet: true,
+        verify: result => Number.isSafeInteger(result?.record?.[kind + "_id"]) && result.record[kind + "_id"] > 0});
+      if (active()) Object.assign(draft, raw());
+      const edited = Object.keys(current).some(key => !same(draft[key], current[key]));
+      if (edited) {
+        for (const key of editor.text) if (draft[key] === current[key]) draft[key] = "";
+      } else Object.assign(draft, task ? freshTaskDraft() : freshMessageDraft());
+      draft.uncertain = null; draft.error = "";
+      return {saved: true, record: data?.record, edited};
+    } catch (err) {
+      if (err.code === "outcome_unknown") {
+        draft.uncertain = values;
+        draft.error = task ? "作成結果を確認できません。タスク一覧を更新し、登録状況を確認してください。"
+          : "送信結果を確認できません。メッセージ一覧を更新し、送信状況を確認してください。";
+      } else if (err.fields?.includes("mentions")) {
+        draft.error = "宛先を確認してください。個別連絡にはほかの在籍職員を指定します。";
+      } else draft.error = err.message || "保存できませんでした。";
+      return {saved: false};
+    } finally {
+      draft.pending = null;
+    }
+  }
+
+  async function observe(pending) {
+    const controls = quick ? setFormControlsLocked(form, true) : null;
+    setButtonBusy(submit, true, sending);
+    discard.disabled = true;
+    const result = await pending;
+    if (!active()) return;
+    if (quick) setFormControlsLocked(form, false, controls);
+    setButtonBusy(submit, false);
+    discard.disabled = false;
+    if (!result.saved) {refresh(); status.focus(); return;}
+    editor.fill(draft);
+    if (!draft.patientId) patient?.reset();
+    if (!result.edited) {
+      if (quick) owner.close();
+      else {owner.open = false; owner.firstChild.focus({preventScroll: true});}
+    }
+    refresh();
+    if (quick) showNotice(notice, "info");
+    notifState.pollEtag = "";
+    broadcastNotifSync();
+    pollNotifications({force: true});
+    if (quick && hc.mode === "collab" && !preset.onCreated) refreshActiveCollabTab({background: true});
+    onCreated?.(result.record || null);
+  }
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!active() || draft.pending || submit.disabled || !notifEnabled()) return;
+    const current = raw();
+    const problem = patient && !patient.ready ? [patient.pick, "関連患者を確認してください。"] : editor.problem(current);
+    if (problem) {
+      status.textContent = problem[1]; problem[0].focus(); return;
+    }
+    const values = payload(current);
+    if (draft.uncertain && same(draft.uncertain, values)) return;
+    Object.assign(draft, current);
+    draft.error = ""; status.textContent = "";
+    draft.pending = send(current, values);
+    return observe(draft.pending);
+  };
+  for (const box of editor.shortcuts) bindCtrlEnterSubmit(box, form);
+
+  if (quick) {
+    const context = composeContext(preset);
+    const head = el("div", null, "review-header", el("h2", caption),
+      context ? el("p", context, "review-subject") : null,
+      preset.fromDirect ? el("p", "このタスクは事業所内で共有されます。", "compose-audience") : null);
+    form.append(el("div", null, "review-details", head, el("div", null, "review-content", editor.fields)),
+      el("div", null, "review-actions", status, help, discard, submit));
+    owner.oncancel = event => {event.preventDefault(); discardChanges();};
+    owner.onclose = () => owner.remove();
+    owner.append(form); document.body.append(owner);
+    owner.showModal(); editor.first.focus();
+  } else {
+    const summary = el("summary", null, "collab-composer-summary", icon("plus"), el("span", caption), badge);
+    form.append(editor.fields, el("div", null, "collab-form-actions", submit, help, discard, status));
+    owner.append(summary, form);
+    let open = owner.open;
+    owner.addEventListener("toggle", () => {
+      if (!active()) return;
+      if (owner.open && !open) patient?.restore();
+      draft.open = open = owner.open;
+      refresh();
+    });
+    if (open) patient?.restore();
+  }
+  refresh();
+  if (draft.pending) observe(draft.pending);
+  return owner;
+}
+
+function openQuickMessageDialog(preset = {}) {
+  if (notifEnabled()) buildComposer("message", {preset, onCreated: preset.onCreated});
+}
+
+function openQuickTaskDialog(preset = {}) {
+  if (notifEnabled()) buildComposer("task", {preset, onCreated: preset.onCreated});
+}

@@ -5523,6 +5523,83 @@ function checkNotificationOperationsScreen() {
   assert.match(content(unavailable), /取り下げ不可/);
 }
 
+async function checkCollabComposer(run) {
+  const api = sandbox.api, post = sandbox.hcPost, oldScope = run("hc.scope");
+  const oldShow = Element.prototype.showModal, oldClose = Element.prototype.close;
+  const input = (composer, name) => composer.querySelector('[name="' + name + '"]');
+  const fill = (node, value) => {node.value = value; node.listeners.input({});};
+  const submit = composer => composer.querySelector("form").onsubmit({preventDefault() {}});
+  const build = run("buildComposer");
+  const searches = [], sends = [];
+  const row = id => ({name: "合成 同名", kana: "ゴウセイ ドウメイ", patient_id: id, status: "active"});
+  try {
+    run('hc.scope = "mine"');
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/patients");
+      searches.push({...params});
+      if (params.id) return {items: [row(12)], more: false};
+      if (params.offset) return {items: [row(13)], more: false};
+      return {items: [row(12)], more: true};
+    };
+    sandbox.hcPost = async (op, data, options) => {
+      sends.push({op, ...data});
+      assert.equal(options.verify({ok: true}), false, "a missing record is not a receipt");
+      assert.equal(options.verify({record: {task_id: 91}}), true);
+      throw Object.assign(new Error(), {code: "outcome_unknown"});
+    };
+    const message = build("message", {}), task = build("task", {});
+    assert.equal(searches.length, 0, "opening either form never fetches a patient roster");
+    message.open = true;
+    const channel = input(message, "channel");
+    channel.value = "patient"; channel.onchange();
+    fill(input(message, "body"), "合成の連絡");
+    await submit(message);
+    assert.match(content(message), /関連患者を選んでください/);
+    assert.equal(sends.length, 0);
+    task.open = true;
+    fill(input(task, "title"), "合成の手順");
+    fill(input(task, "checklist"), "先に書いた手順");
+    const template = task.querySelector(".compose-templates");
+    template.value = "0"; template.onchange();
+    assert.match(input(task, "checklist").value, /^先に書いた手順\n./);
+    task.querySelector(".compose-pick").click(); await tick();
+    const list = task.querySelector(".lookup-list");
+    list.lastElementChild.click(); await tick();
+    assert.deepEqual(searches.map(p => [p.choices, p.scope, p.actor, p.offset]), [[1, "mine", 1, 0], [1, "mine", 1, 1]]);
+    list.lastElementChild.click();
+    assert.match(content(task.querySelector(".compose-pick")), /台帳ID 13/);
+    await submit(task);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].values.patient_id, 13);
+    assert.equal(sends[0].values.checklist[0], "先に書いた手順");
+    assert.match(content(task), /作成結果を確認できません/);
+    fill(input(task, "title"), "合成の手順  ");
+    await submit(task);
+    assert.equal(sends.length, 1, "trailing spaces do not permit an unknown write to be replayed");
+    run("hc.actor = 2");
+    assert.equal(input(build("task", {}), "title").value, "");
+    assert.equal(input(build("message", {}), "body").value, "");
+    run("hc.actor = 1");
+    const back = build("task", {});
+    await tick();
+    assert.equal(input(back, "title").value, "合成の手順  ");
+    assert.equal(searches.length, 3);
+    assert.equal(searches[2].id, 13);
+    assert.match(content(back.querySelector(".compose-pick")), /台帳ID 13 を確認できません/);
+    fill(input(back, "title"), "別件");
+    await submit(back);
+    assert.match(content(back), /関連患者を確認してください/);
+    assert.equal(sends.length, 1, "a mismatch must block submission");
+  } finally {
+    sandbox.api = api; sandbox.hcPost = post;
+    Element.prototype.showModal = oldShow; Element.prototype.close = oldClose;
+    run("hc").scope = oldScope;
+    run("hc.actor = 1; collabState.taskDraftsByActor.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+  }
+}
+
 async function checkTenantCollabAndNotifications() {
   const run = code => vm.runInContext(code, sandbox);
   const prevApi = sandbox.api, prevHcPost = sandbox.hcPost;
@@ -5532,7 +5609,9 @@ async function checkTenantCollabAndNotifications() {
         {staff_id: 1, name: "合成太郎", kana: "ゴウセイタロウ", active: true},
         {staff_id: 2, name: "合成花子", kana: "ゴウセイハナコ", active: true}
       ];
-      collabState.patientsCache = [{patient_id: 10, name: "合成患者"}];`);
+      collabState.taskDraftsByActor = new Map();`);
+
+    await checkCollabComposer(run);
 
     // The notification count has its own poll. Do not wait for the task counters or reuse another actor's unread.
     const saves = run("({page:hc.page, actor:notifState.actor, unread:notifState.unreadTotal})");

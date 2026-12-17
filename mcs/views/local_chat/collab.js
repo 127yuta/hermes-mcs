@@ -28,7 +28,7 @@ function freshMessageDraft() {
     open: false,
     channel: "general",
     priority: "normal",
-    patientId: "",
+    patientId: null,
     title: "",
     body: "",
     needsResolution: false,
@@ -59,7 +59,7 @@ const collabState = {
   taskBookmarkedOnly: false,
   taskQuery: "",
   handoverHours: 24,
-  patientsCache: null,
+  taskDraftsByActor: new Map(),
   request: 0,
   listAbort: null,
   reloadList: null,
@@ -85,30 +85,6 @@ function getActorMessageDraft(actor = hc.actor) {
   }
   collabState.msgDraft = draft;
   return draft;
-}
-
-async function ensureCollabPatients() {
-  if (Array.isArray(collabState.patientsCache)) return collabState.patientsCache;
-  try {
-    const data = await api("hc/patients");
-    collabState.patientsCache = Array.isArray(data?.items) ? data.items : [];
-    return collabState.patientsCache;
-  } catch {
-    collabState.patientsCache = null;
-    return [];
-  }
-}
-
-function patientSelectControl(selectedId = null) {
-  const select = el("select", null, "", new Option("患者を紐づけない", ""));
-  const list = collabState.patientsCache || [];
-  for (const p of list) {
-    const label = `${p.name}（台帳ID ${p.patient_id}）`;
-    const opt = new Option(label, String(p.patient_id));
-    if (selectedId != null && String(selectedId) !== "" && Number(selectedId) === p.patient_id) opt.selected = true;
-    select.append(opt);
-  }
-  return select;
 }
 
 function isUserEditingInsideList(container) {
@@ -292,11 +268,8 @@ function showCollab(options = {}) {
   }
 
   const body = el("div", null, "collab-body");
-  body.append(buildLoadingSkeleton(3, {label: "連絡・タスク画面を準備しています…"}));
   hcMain(body);
-  ensureCollabPatients().then(() => {
-    if (hc.mode === "collab" && body.isConnected) renderCollabBody(body);
-  });
+  renderCollabBody(body);
 }
 
 function renderCollabBody(container) {
@@ -579,224 +552,6 @@ function buildReactionBar(message, onFallbackReload, status) {
   return bar;
 }
 
-function buildMessageComposer(onCreated) {
-  const draft = getActorMessageDraft();
-  const details = el("details", null, "card collab-composer", {open: Boolean(draft.open)});
-  const draftBadge = chip("", "info");
-  draftBadge.hidden = true;
-  const summary = el("summary", null, "collab-composer-summary",
-    icon("plus"),
-    el("span", "新規メッセージ"),
-    draftBadge,
-  );
-  const form = el("form", null, "collab-form");
-
-  const channel = el("select", null, "",
-    new Option("事業所全体へ連絡", "general"),
-    new Option("患者に紐づけて連絡", "patient"),
-    new Option("指定した職員へ個別連絡", "direct"),
-  );
-  channel.value = draft.channel || "general";
-  const priority = el("select", null, "",
-    new Option("通常", "normal"),
-    new Option("重要", "important"),
-    new Option("緊急", "urgent"),
-  );
-  priority.value = draft.priority || "normal";
-  const patientSelect = patientSelectControl(draft.patientId);
-  const titleInput = el("input", null, "", {type: "text", maxlength: "120", value: draft.title || "", placeholder: "件名（任意）"});
-  const bodyInput = el("textarea", null, "", {rows: "3", maxlength: "2000", required: true, value: draft.body || "", placeholder: "申し送りや相談内容を入力（@で候補表示、@氏名・@当番・@全員 対応、Ctrl/Cmd+Enterで送信）"});
-  const needsResInput = el("input", null, "", {type: "checkbox", checked: Boolean(draft.needsResolution)});
-  const pinnedInput = el("input", null, "", {type: "checkbox", checked: Boolean(draft.pinned)});
-  const counter = attachCharCounter(bodyInput, 2000);
-
-  const mentionWrap = el("div", null, "collab-mention-picks");
-  const mentionChecks = [];
-  const savedMentions = new Set(draft.mentions || []);
-  for (const s of activeStaffOptions()) {
-    if (s.staff_id === hc.actor) continue;
-    const cb = el("input", null, "", {type: "checkbox", value: String(s.staff_id), checked: savedMentions.has(s.staff_id)});
-    mentionChecks.push(cb);
-    mentionWrap.append(el("label", null, "collab-mention-chip", cb, el("span", s.name)));
-  }
-
-  const patientField = reviewField("関連患者（任意・患者連絡では必須）", patientSelect);
-  const mentionLegend = el("legend", "宛先・メンションする職員");
-  const mentionFieldset = mentionChecks.length ? el("fieldset", null, "collab-fieldset", mentionLegend, mentionWrap) : null;
-
-  const syncDraftAndHints = () => {
-    draft.open = Boolean(details.open);
-    draft.channel = channel.value;
-    draft.priority = priority.value;
-    draft.patientId = patientSelect.value;
-    draft.title = titleInput.value;
-    draft.body = bodyInput.value;
-    draft.needsResolution = needsResInput.checked;
-    draft.pinned = pinnedInput.checked;
-    draft.mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
-    const showDraftChip = !details.open && Boolean(draft.title.trim() || draft.body.trim());
-    draftBadge.hidden = !showDraftChip;
-    draftBadge.textContent = showDraftChip ? "下書きあり" : "";
-    patientField.classList.toggle("is-emphasized-field", channel.value === "patient");
-    if (mentionFieldset) {
-      mentionFieldset.classList.toggle("is-emphasized-field", channel.value === "direct");
-      const pickedCount = draft.mentions.length;
-      mentionLegend.textContent = channel.value === "direct"
-        ? `個別連絡の宛先職員（必須${pickedCount ? `・${pickedCount}名選択中` : ""}）`
-        : `宛先・メンションする職員${pickedCount ? `（${pickedCount}名選択中）` : ""}`;
-    }
-    clearBtn.hidden = !draft.title.trim() && !draft.body.trim() && !draft.mentions.length;
-  };
-
-  channel.onchange = syncDraftAndHints;
-  priority.onchange = syncDraftAndHints;
-  patientSelect.onchange = () => {
-    if (patientSelect.value && channel.value === "general") channel.value = "patient";
-    syncDraftAndHints();
-  };
-  titleInput.addEventListener("input", syncDraftAndHints);
-  bodyInput.addEventListener("input", syncDraftAndHints);
-  needsResInput.onchange = syncDraftAndHints;
-  pinnedInput.onchange = syncDraftAndHints;
-  for (const cb of mentionChecks) cb.onchange = syncDraftAndHints;
-  details.addEventListener("toggle", syncDraftAndHints);
-
-  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型文:", "hc-quiet"));
-  for (const tpl of MESSAGE_TEMPLATES) {
-    tplBar.append(el("button", tpl.label, "chip chip-muted", {
-      type: "button",
-      onclick: () => {
-        if (!titleInput.value.trim()) titleInput.value = tpl.title;
-        bodyInput.value = (bodyInput.value ? bodyInput.value + "\n" : "") + tpl.body;
-        priority.value = tpl.priority;
-        needsResInput.checked = tpl.needsResolution;
-        counter.update();
-        syncDraftAndHints();
-        bodyInput.focus();
-      },
-    }));
-  }
-
-  const status = el("p", "", "state-note", {role: "alert"});
-  const submit = el("button", null, "button button-primary", el("span", "連絡を送信"), {type: "submit"});
-  const clearBtn = el("button", "下書きをクリア", "text-button", {
-    type: "button",
-    hidden: true,
-    onclick: () => {
-      titleInput.value = "";
-      bodyInput.value = "";
-      channel.value = "general";
-      priority.value = "normal";
-      patientSelect.value = "";
-      needsResInput.checked = false;
-      pinnedInput.checked = false;
-      for (const cb of mentionChecks) cb.checked = false;
-      status.textContent = "";
-      counter.update();
-      syncDraftAndHints();
-    },
-  });
-
-  const row1 = el("div", null, "collab-form-grid",
-    reviewField("区分", channel),
-    reviewField("重要度", priority),
-    patientField,
-  );
-  const bodyField = reviewField("本文（必須）", attachMentionAutocomplete(bodyInput));
-  bodyField.append(counter.node);
-
-  form.append(...[
-    tplBar,
-    row1,
-    reviewField("件名（任意）", titleInput),
-    bodyField,
-    mentionQuickBar(bodyInput),
-    mentionFieldset,
-    el("label", null, "notif-pref-row", needsResInput, el("span", "相談・要返答として投稿（解決するまで追跡）")),
-    el("label", null, "notif-pref-row", pinnedInput, el("span", "重要連絡として上部にピン留め")),
-    el("div", null, "collab-form-actions", submit, clearBtn, status),
-  ].filter(Boolean));
-  syncDraftAndHints();
-  bindCtrlEnterSubmit(bodyInput, form);
-
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    const mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
-    const hasTextMention = /[@＠]\S+/.test(bodyInput.value);
-    if (channel.value === "direct" && !mentions.length && !hasTextMention) {
-      status.textContent = "個別連絡では宛先職員を選ぶか、本文に @氏名 を入力してください。";
-      return;
-    }
-    if (channel.value === "patient" && !patientSelect.value) {
-      status.textContent = "患者連絡では関連患者を選んでください。";
-      return;
-    }
-    setButtonBusy(submit, true, "送信中…");
-    status.textContent = "";
-    try {
-      const sentChannel = channel.value;
-      const sentPriority = priority.value;
-      const sentPatient = patientSelect.value;
-      const sentTitleRaw = titleInput.value;
-      const sentBodyRaw = bodyInput.value;
-      const sentNeedsRes = needsResInput.checked;
-      const sentPinned = pinnedInput.checked;
-      const sentMentionsKey = mentions.slice().sort((a, b) => a - b).join(",");
-      const values = {
-        channel: sentChannel,
-        priority: sentPriority,
-        title: sentTitleRaw.trim(),
-        body: sentBodyRaw.trim(),
-        needs_resolution: sentNeedsRes,
-        pinned: sentPinned,
-        mentions,
-      };
-      if (sentPatient) values.patient_id = Number(sentPatient);
-      const res = await hcPost("message.create", {values}, {quiet: true});
-      const curMentionsKey = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value)).sort((a, b) => a - b).join(",");
-      const editedDuringSend = (
-        titleInput.value !== sentTitleRaw
-        || bodyInput.value !== sentBodyRaw
-        || channel.value !== sentChannel
-        || priority.value !== sentPriority
-        || patientSelect.value !== sentPatient
-        || needsResInput.checked !== sentNeedsRes
-        || pinnedInput.checked !== sentPinned
-        || curMentionsKey !== sentMentionsKey
-      );
-      if (!editedDuringSend) {
-        Object.assign(draft, freshMessageDraft());
-        collabState.msgDraft = draft;
-        channel.value = "general";
-        priority.value = "normal";
-        patientSelect.value = "";
-        titleInput.value = "";
-        bodyInput.value = "";
-        needsResInput.checked = false;
-        pinnedInput.checked = false;
-        for (const cb of mentionChecks) cb.checked = false;
-        details.open = false;
-      } else {
-        if (titleInput.value === sentTitleRaw) titleInput.value = "";
-        if (bodyInput.value === sentBodyRaw) bodyInput.value = "";
-      }
-      counter.update();
-      syncDraftAndHints();
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      onCreated(res?.record || null);
-    } catch (err) {
-      status.textContent = err.message || "送信できませんでした。";
-    } finally {
-      setButtonBusy(submit, false);
-    }
-  };
-  details.append(summary, form);
-  return details;
-}
-
 function messageMatchesActiveFilters(msg) {
   if (collabState.msgChannel && msg.channel !== collabState.msgChannel) return false;
   if (collabState.msgMentionsOnly && !msg.mentioned_me) return false;
@@ -1004,6 +759,7 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
       projectId: msg.project_id,
       mcsMessageId: msg.mcs_message_id,
       sourceMessageId: msg.message_id,
+      fromDirect: msg.channel === "direct",
       // Never pre-fill private direct-message content into a workspace-visible task form.
       defaultTitle: msg.channel === "direct" ? "" : (msg.title || msg.body.slice(0, 50)),
       defaultDetail: msg.channel === "direct" ? "" : msg.body.slice(0, 400),
@@ -1156,105 +912,6 @@ function buildMessageCard(msg, activeStaffCount, handlers = {}) {
 
 
 // ---------- Tab 3: Task Assignment ----------
-
-function buildTaskComposer(onCreated) {
-  const details = el("details", null, "card collab-composer");
-  const summary = el("summary", null, "collab-composer-summary", icon("plus"), el("span", "タスク追加"));
-  const form = el("form", null, "collab-form");
-
-  const titleInput = el("input", null, "", {type: "text", maxlength: "160", required: true, placeholder: "やることを入力（例：申し送り事項の確認）"});
-  const assignee = el("select", null, "", new Option("未割当（誰でも引き受け可）", ""));
-  for (const s of activeStaffOptions()) {
-    assignee.append(new Option(s.name + (s.staff_id === hc.actor ? "（自分）" : ""), String(s.staff_id)));
-  }
-  const priority = el("select", null, "",
-    new Option("通常", "normal"),
-    new Option("高", "high"),
-    new Option("緊急", "urgent"),
-    new Option("低", "low"),
-  );
-  const dueDate = el("input", null, "", {type: "date", value: siteToday()});
-  const dueTime = el("input", null, "", {type: "time", value: ""});
-  const patientSelect = patientSelectControl();
-  const checklistInput = el("textarea", null, "", {rows: "2", maxlength: "1500", placeholder: "1行に1項目ずつ入力するとチェックリストになります（任意）"});
-  const detailInput = el("textarea", null, "", {rows: "2", maxlength: "2000", placeholder: "詳細・引き継ぎメモ（任意、@メンション可、Ctrl/Cmd+Enterで作成）"});
-
-  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型:", "hc-quiet"));
-  for (const tpl of TASK_TEMPLATES) {
-    tplBar.append(el("button", tpl.label, "chip chip-muted", {
-      type: "button",
-      onclick: () => {
-        if (!titleInput.value.trim()) titleInput.value = tpl.title;
-        checklistInput.value = tpl.checklist;
-        titleInput.focus();
-      },
-    }));
-  }
-
-  const status = el("p", "", "state-note", {role: "alert"});
-  const submit = el("button", null, "button button-primary", el("span", "タスクを作成"), {type: "submit"});
-
-  form.append(
-    tplBar,
-    reviewField("タスク名（必須）", titleInput),
-    el("div", null, "collab-form-grid",
-      reviewField("担当者", assignee),
-      reviewField("優先度", priority),
-      reviewField("関連患者（任意）", patientSelect),
-    ),
-    el("div", null, "collab-due-row",
-      reviewField("期限日", dueDate),
-      reviewField("時刻（任意）", dueTime),
-    ),
-    reviewField("手順チェックリスト（任意・1行1項目）", checklistInput),
-    reviewField("詳細（任意）", attachMentionAutocomplete(detailInput)),
-    el("div", null, "collab-form-actions", submit, status),
-  );
-  bindCtrlEnterSubmit(detailInput, form);
-  bindCtrlEnterSubmit(checklistInput, form);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    setButtonBusy(submit, true, "作成中…");
-    status.textContent = "";
-    try {
-      const sentTitleRaw = titleInput.value;
-      const sentChecklistRaw = checklistInput.value;
-      const sentDetailRaw = detailInput.value;
-      const checklist = sentChecklistRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const values = {
-        title: sentTitleRaw.trim(),
-        detail: sentDetailRaw.trim(),
-        priority: priority.value,
-        assignee_staff_id: assignee.value ? Number(assignee.value) : null,
-        checklist,
-        due_date: dueDate.value || null,
-        due_time: dueTime.value || "",
-      };
-      if (patientSelect.value) values.patient_id = Number(patientSelect.value);
-      const res = await hcPost("task.create", {values}, {quiet: true});
-      const taskEditedDuringSend = (
-        titleInput.value !== sentTitleRaw
-        || checklistInput.value !== sentChecklistRaw
-        || detailInput.value !== sentDetailRaw
-      );
-      if (titleInput.value === sentTitleRaw) titleInput.value = "";
-      if (checklistInput.value === sentChecklistRaw) checklistInput.value = "";
-      if (detailInput.value === sentDetailRaw) detailInput.value = "";
-      if (!taskEditedDuringSend) details.open = false;
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      onCreated(res?.record || null);
-    } catch (err) {
-      status.textContent = err.message || "タスクを登録できませんでした。";
-    } finally {
-      setButtonBusy(submit, false);
-    }
-  };
-  details.append(summary, form);
-  return details;
-}
 
 function buildChecklistSection(task, statusLine, onRecordPatched) {
   const items = task.checklist || [];

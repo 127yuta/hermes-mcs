@@ -183,11 +183,11 @@ function mountCollabFeed(container, section) {
     collabState.focusId = id;
     writeScreenHash();
   }
-  const composer = (isTask ? buildTaskComposer : buildMessageComposer)(item => {
+  const composer = buildComposer(kind, {onCreated: item => {
     if (!active()) return;
     setTarget(null);
     load({reset: true, created: item && itemId(item)});
-  });
+  }});
   const controls = feedControls(isTask, composer, () => {
     if (!active()) return;
     setTarget(null);

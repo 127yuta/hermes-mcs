@@ -2109,14 +2109,14 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
   .feed-paging { top: var(--patient-heading); }
 }
 @container feed (min-width: 76rem) {
-  .feed-controls:not(:has(details[open])) {
+  .feed-controls:not(:has(.collab-composer[open])) {
     grid-template-areas: "create filters search"; grid-template-columns: auto minmax(0, 1fr) clamp(15rem, 20%, 24rem);
     gap: 10px;
   }
 }
 @container feed (max-width: 54rem) {
   .feed-controls:has(.collab-composer[open]) { grid-template-areas: "create" "search" "filters"; grid-template-columns: minmax(0, 1fr); }
-  .feed-controls:has(~ .feed-reading):not(:has(details[open])) { display: none; }
+  .feed-controls:has(~ .feed-reading):not(:has(.collab-composer[open])) { display: none; }
   .collab-list { grid-template-columns: minmax(0, 1fr); }
   .collab-list.feed-reading .feed-index, .collab-list:not(.feed-reading) .feed-detail { display: none; }
   .feed-back.text-button { display: inline-flex; }
@@ -2145,18 +2145,91 @@ button.board-mark { min-height: 38px; min-width: 44px; color: var(--accent-ink);
 .collab-msg-card, .collab-task-card {
   transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-.collab-form { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-.collab-form-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); }
-.collab-due-row { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
-.collab-fieldset { margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
-.collab-fieldset legend { padding: 0 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
-.is-emphasized-field select, .collab-fieldset.is-emphasized-field {
-  border-color: var(--accent); background: var(--bg-soft);
+.collab-composer[open] { padding: 6px 12px 10px; }
+.collab-form, .compose-dialog .review-content { container: composer / inline-size; min-width: 0; }
+.collab-form { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); padding-top: 6px; border-top: 1px solid var(--line); }
+.compose-dialog { width: min(48rem, calc(100% - 24px)); }
+.compose-dialog .review-actions { align-items: center; }
+.compose-fields, .compose-title, .compose-address, .compose-notes, .collab-due-row {
+  display: grid; gap: 7px 10px; grid-template-columns: minmax(0, 1fr); min-width: 0;
 }
-.collab-mention-picks { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.compose-address { grid-template-columns: minmax(0, 1.5fr) minmax(5.6rem, .7fr); }
+.compose-title { grid-template-columns: minmax(0, 1fr) minmax(5em, 7.4em); align-items: end; }
+.compose-fields > :is(.review-reason, .compose-tools, .compose-notes, .compose-audience) { grid-column: 1 / -1; }
+.compose-fields .review-reason { gap: 3px; align-content: start; min-width: 0; }
+.compose-fields :is(input:not([type=checkbox]), select, textarea) { min-width: 0; width: 100%; }
+.compose-fields textarea { resize: vertical; }
+.compose-fields :is(select, input:not([type=checkbox]), .compose-pick) { min-height: max(40px, var(--control)); }
+.compose-fields select { max-width: 100%; }
+
+.compose-fields .compose-templates { color: var(--accent-ink); background-color: var(--bg-soft); font-size: var(--fs-sm); }
+.compose-fields .compose-patient { grid-column: 1 / -1; }
+.compose-selection, .compose-tools, .compose-flags, .compose-tokens, .collab-form-actions, .collab-mention-picks {
+  display: flex; flex-wrap: wrap; gap: 5px 10px; align-items: center; min-width: 0;
+}
+.compose-selection { flex-wrap: nowrap; gap: 2px; }
+.compose-selection .compose-pick { min-width: 0; flex: 1; justify-content: flex-start; padding: 4px 9px; text-align: left; overflow-wrap: anywhere; }
+.compose-selection .text-button, .lookup-head .text-button { min-width: var(--control); color: var(--muted-ink); }
+.compose-patient.is-emphasized-field .compose-pick { border-color: var(--accent); }
+.collab-due-row { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+.compose-recipients { font-size: var(--fs-sm); min-width: 0; max-width: 100%; }
+.compose-recipients summary { padding: 7px 4px; color: var(--accent-ink); overflow-wrap: anywhere; }
+.compose-recipients[open] { width: 100%; }
+.compose-recipients[open] summary { padding-bottom: 1px; }
+.compose-selected { padding-inline-start: 8px; color: var(--ink-2); }
+.compose-tokens { gap: 5px; }
+.compose-tokens .chip { min-height: 32px; }
+.compose-flags { gap: 5px 12px; margin-left: auto; }
+.compose-flags .notif-pref-row { gap: 5px; }
+.compose-tools { row-gap: 0; }
+.compose-fields .collab-mention-picks { max-height: 12rem; overflow-y: auto; padding: 3px; }
 .collab-mention-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: var(--fs-sm); cursor: pointer; }
-.collab-form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.collab-char-count { justify-self: end; font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.compose-fields .collab-mention-chip { padding-inline: 6px; border-radius: var(--radius-sm); background: var(--bg-soft); overflow-wrap: anywhere; }
+.compose-fields .collab-mention-chip:has(:checked) { background: var(--accent-soft); color: var(--accent-ink); }
+.compose-dialog p.compose-audience, p.compose-audience { margin: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--warn-ink); }
+.compose-audience:empty, :is(.collab-form, .compose-dialog) .state-note:empty { display: none; }
+:is(.collab-form-actions, .compose-dialog .review-actions) .state-note { margin: 0; flex: 1 1 14rem; color: var(--danger); }
+.collab-form-actions { border-top: 1px solid var(--line); padding-top: 6px; }
+.collab-form-actions .button-primary { padding-inline: 20px; }
+.collab-char-count, .review-reason .collab-char-count { font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
+.review-reason .collab-char-count { float: right; }
+@container composer (min-width: 34rem) {
+  .compose-address:has(.compose-patient) { grid-template-columns: minmax(0, 1.05fr) minmax(5.6rem, .55fr) minmax(0, 1.4fr); }
+  .compose-fields .compose-patient { grid-column: auto; }
+  .compose-notes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .compose-task:not(:has(.compose-patient)) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .compose-task > .compose-title { grid-column: 1 / -1; }
+}
+@container composer (min-width: 53rem) {
+  .compose-task { grid-template-columns: minmax(0, 1.8fr) minmax(16rem, 1fr); }
+  .compose-message { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
+}
+@container composer (max-width: 33.999rem) {
+  .compose-title { grid-template-columns: minmax(0, 1fr) minmax(5em, 6em); }
+  .compose-flags { margin-left: 0; }
+  .compose-fields :is(.compose-tokens .chip, .collab-mention-chip, .notif-pref-row) { min-height: 40px; }
+  .compose-fields .compose-address, .compose-title, .collab-due-row { column-gap: 6px; }
+}
+@container composer (max-width: 21rem) {
+  .compose-flags .icon { display: none; }
+}
+.patient-lookup[open] {
+  display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto minmax(6rem, 1fr);
+  padding: 10px 14px; height: min(38rem, var(--review-space)); min-width: 0;
+}
+.lookup-head { display: flex; align-items: center; justify-content: space-between; }
+.patient-lookup > input { width: 100%; min-width: 0; }
+.patient-lookup .state-note { padding: 0; }
+.lookup-list { display: flex; flex-direction: column; align-items: stretch; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.lookup-list button:focus-visible { outline-offset: -3px; }
+.lookup-row {
+  display: flex; align-items: center; flex: none; gap: 8px; text-align: left; padding: 6px 8px; min-height: 44px;
+  border-bottom: 1px solid var(--line); font-size: var(--fs-sm);
+}
+.lookup-row > span:first-child { display: grid; gap: 2px; overflow-wrap: anywhere; flex: 1; }
+.lookup-id, .lookup-row small { color: var(--muted-ink); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.lookup-row:hover { background: var(--bg-hover); }
+.lookup-row[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); }
 .collab-char-count.is-near-limit { color: var(--warn-ink); font-weight: 600; }
 
 /* Author avatars, structured rich body, @mention pills & quote blocks */

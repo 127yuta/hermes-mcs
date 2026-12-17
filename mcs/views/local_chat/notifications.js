@@ -1,7 +1,7 @@
 "use strict";
 // Real-time local tenant notification center: bell badge, ETag-304 polling with queued-force retry,
 // cross-tab sync, snooze reminders, bookmarks, non-PHI browser notifications, accessible toast stack,
-// skeleton/revalidation loading primitives, @mention autocomplete, templates, and quick compose dialogs.
+// skeleton/revalidation loading primitives, @mention autocomplete, and message templates.
 const NOTIF_CATEGORIES = {
   mcs_urgent: {label: "緊急MCS", tone: "warn"},
   mcs_post: {label: "MCS受信", tone: "planned"},
@@ -161,7 +161,7 @@ function setButtonBusy(btn, busy, busyLabel = "") {
     }
     if (busyLabel) {
       const textNode = [...(btn.children || [])].find(
-        n => n.tagName === "span" && !(n.className || "").split(" ").includes("btn-spinner"),
+        n => n.tagName?.toLowerCase() === "span" && !(n.className || "").split(" ").includes("btn-spinner"),
       );
       if (textNode) {
         btn.dataset.origLabel = textNode.textContent;
@@ -176,7 +176,7 @@ function setButtonBusy(btn, busy, busyLabel = "") {
     btn.removeAttribute("aria-busy");
     btn.querySelector?.(".btn-spinner")?.remove();
     if (btn.dataset?.origLabel) {
-      const textNode = [...(btn.children || [])].find(n => n.tagName === "span");
+      const textNode = [...(btn.children || [])].find(n => n.tagName?.toLowerCase() === "span");
       if (textNode) textNode.textContent = btn.dataset.origLabel;
       delete btn.dataset.origLabel;
     }
@@ -1471,265 +1471,10 @@ document.addEventListener?.("pointerdown", event => {
   closeNotifDrawer(false);
 });
 
-// ---------- Quick compose dialogs (from any MCS post, patient sheet, message, or bell drawer) ----------
+// ---------- Staff options and actions on the MCS timeline ----------
 
 function activeStaffOptions() {
   return (hc.staff || []).filter(s => s.active);
-}
-
-function openQuickMessageDialog(preset = {}) {
-  if (!notifEnabled()) return;
-  const dialog = el("dialog", null, "action-review", {"aria-labelledby": "qm-title"});
-  const heading = el("h2", "テナント内連絡を送信", null, {id: "qm-title"});
-  const contextLine = preset.patientName || preset.projectId
-    ? el("p", `関連: ${preset.patientName || `MCS ID ${preset.projectId}`}${preset.mcsMessageId ? `（投稿 #${preset.mcsMessageId}）` : ""}`, "review-subject")
-    : null;
-
-  const channel = el("select", null, "",
-    new Option("事業所全体へ連絡", "general"),
-    new Option("患者に紐づけて連絡", "patient"),
-    new Option("指定した職員へ個別連絡", "direct"),
-  );
-  channel.value = preset.channel || (preset.patientId || preset.projectId ? "patient" : "general");
-
-  const priority = el("select", null, "",
-    new Option("通常", "normal"),
-    new Option("重要", "important"),
-    new Option("緊急", "urgent"),
-  );
-  const titleInput = el("input", null, "", {type: "text", maxlength: "120", value: preset.defaultTitle || "", placeholder: "件名（任意）"});
-  const bodyInput = el("textarea", null, "", {rows: "4", maxlength: "2000", required: true, placeholder: "連絡内容を入力（@で候補表示、@氏名・@当番・@全員 対応、Ctrl/Cmd+Enterで送信）"});
-  const needsResInput = el("input", null, "", {type: "checkbox", checked: Boolean(preset.needsResolution)});
-  const pinnedInput = el("input", null, "", {type: "checkbox"});
-  const counter = attachCharCounter(bodyInput, 2000);
-
-  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型文:", "hc-quiet"));
-  for (const tpl of MESSAGE_TEMPLATES) {
-    tplBar.append(el("button", tpl.label, "chip chip-muted", {
-      type: "button",
-      onclick: () => {
-        if (!titleInput.value.trim()) titleInput.value = tpl.title;
-        bodyInput.value = (bodyInput.value ? bodyInput.value + "\n" : "") + tpl.body;
-        priority.value = tpl.priority;
-        needsResInput.checked = tpl.needsResolution;
-        counter.update();
-        bodyInput.focus();
-      },
-    }));
-  }
-
-  const mentionBox = el("div", null, "collab-mention-picks");
-  const mentionChecks = [];
-  for (const member of activeStaffOptions()) {
-    if (member.staff_id === hc.actor) continue;
-    const cb = el("input", null, "", {type: "checkbox", value: String(member.staff_id)});
-    mentionChecks.push(cb);
-    mentionBox.append(el("label", null, "collab-mention-chip", cb, el("span", member.name)));
-  }
-
-  const errorNote = el("p", "", "state-note", {role: "alert"});
-  const cancel = el("button", "キャンセル", "button", {type: "button", onclick: () => dialog.close()});
-  const submit = el("button", null, "button button-primary", el("span", "連絡を送信"), {type: "submit"});
-
-  const bodyField = reviewField("本文（必須）", attachMentionAutocomplete(bodyInput));
-  bodyField.append(counter.node);
-
-  const content = el("div", null, "review-content",
-    tplBar,
-    reviewField("送信先区分", channel),
-    reviewField("重要度", priority),
-    reviewField("件名（任意）", titleInput),
-    bodyField,
-    mentionQuickBar(bodyInput),
-    mentionChecks.length ? el("fieldset", null, "collab-fieldset", el("legend", "宛先・メンションする職員"), mentionBox) : null,
-    el("label", null, "notif-pref-row", needsResInput, el("span", "相談・要返答として投稿（解決するまで追跡）")),
-    el("label", null, "notif-pref-row", pinnedInput, el("span", "重要連絡として上部にピン留めする")),
-    errorNote,
-  );
-  const form = el("form", null, null,
-    el("div", null, "review-details", el("div", null, "review-header", heading, contextLine), content),
-    el("div", null, "review-actions", cancel, submit),
-  );
-  bindCtrlEnterSubmit(bodyInput, form);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    const mentions = mentionChecks.filter(cb => cb.checked).map(cb => Number(cb.value));
-    const hasTextMention = /[@＠]\S+/.test(bodyInput.value);
-    if (channel.value === "direct" && !mentions.length && !hasTextMention) {
-      errorNote.textContent = "個別連絡では宛先職員を選ぶか、本文に @氏名 を入力してください。";
-      return;
-    }
-    if (channel.value === "patient" && !preset.patientId && !preset.projectId) {
-      errorNote.textContent = "患者に紐づける場合は、患者画面から開くか連絡・タスク画面で患者を選んでください。";
-      return;
-    }
-    const prevDisabled = setFormControlsLocked(form, true);
-    setButtonBusy(submit, true, "送信中…");
-    errorNote.textContent = "";
-    try {
-      const sentTitleRaw = titleInput.value;
-      const sentBodyRaw = bodyInput.value;
-      const values = {
-        channel: channel.value,
-        priority: priority.value,
-        title: sentTitleRaw.trim(),
-        body: sentBodyRaw.trim(),
-        needs_resolution: needsResInput.checked,
-        pinned: pinnedInput.checked,
-        mentions,
-      };
-      if (preset.patientId) values.patient_id = preset.patientId;
-      if (preset.projectId) values.project_id = preset.projectId;
-      if (preset.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
-      await hcPost("message.create", {values}, {quiet: true});
-      const editedDuringSend = titleInput.value !== sentTitleRaw || bodyInput.value !== sentBodyRaw;
-      showNotice("テナント内連絡を送信しました。", "info");
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
-      preset.onCreated?.();
-      if (editedDuringSend) {
-        setFormControlsLocked(form, false, prevDisabled);
-        setButtonBusy(submit, false);
-        if (titleInput.value === sentTitleRaw) titleInput.value = "";
-        if (bodyInput.value === sentBodyRaw) bodyInput.value = "";
-        counter.update();
-      } else {
-        dialog.close();
-      }
-    } catch (err) {
-      errorNote.textContent = err.message || "送信できませんでした。";
-      setFormControlsLocked(form, false, prevDisabled);
-      setButtonBusy(submit, false);
-    }
-  };
-  dialog.onclose = () => dialog.remove();
-  dialog.append(form);
-  document.body.append(dialog);
-  dialog.showModal();
-  bodyInput.focus();
-}
-
-function openQuickTaskDialog(preset = {}) {
-  if (!notifEnabled()) return;
-  const dialog = el("dialog", null, "action-review", {"aria-labelledby": "qt-title"});
-  const heading = el("h2", "タスクを割り当て", null, {id: "qt-title"});
-  const contextParts = [];
-  if (preset.patientName || preset.projectId) {
-    contextParts.push(`${preset.patientName || `MCS ID ${preset.projectId}`}${preset.mcsMessageId ? `（投稿 #${preset.mcsMessageId}）` : ""}`);
-  }
-  if (preset.sourceMessageId) contextParts.push(`元のテナント内連絡 #${preset.sourceMessageId}`);
-  const contextLine = contextParts.length ? el("p", `関連: ${contextParts.join(" / ")}`, "review-subject") : null;
-
-  const titleInput = el("input", null, "", {type: "text", maxlength: "160", required: true, value: preset.defaultTitle || "", placeholder: "やることを簡潔に入力"});
-  const assignee = el("select", null, "", new Option("未割当（誰でも引き受け可）", ""));
-  for (const member of activeStaffOptions()) {
-    assignee.append(new Option(member.name + (member.staff_id === hc.actor ? "（自分）" : ""), String(member.staff_id)));
-  }
-  const priority = el("select", null, "",
-    new Option("通常", "normal"),
-    new Option("高", "high"),
-    new Option("緊急", "urgent"),
-    new Option("低", "low"),
-  );
-  const dueDate = el("input", null, "", {type: "date", value: preset.dueDate || siteToday()});
-  const dueTime = el("input", null, "", {type: "time", value: ""});
-  const checklistInput = el("textarea", null, "", {rows: "3", maxlength: "1500", placeholder: "1行に1項目ずつ入力するとチェックリストになります（任意）"});
-  const detailInput = el("textarea", null, "", {rows: "3", maxlength: "2000", value: preset.defaultDetail || "", placeholder: "背景・引き継ぎメモ（任意、@メンション可、Ctrl/Cmd+Enterで作成）"});
-
-  const tplBar = el("div", null, "collab-quick-tokens", el("span", "定型:", "hc-quiet"));
-  for (const tpl of TASK_TEMPLATES) {
-    tplBar.append(el("button", tpl.label, "chip chip-muted", {
-      type: "button",
-      onclick: () => {
-        if (!titleInput.value.trim()) titleInput.value = tpl.title;
-        checklistInput.value = tpl.checklist;
-        titleInput.focus();
-      },
-    }));
-  }
-
-  const errorNote = el("p", "", "state-note", {role: "alert"});
-  const cancel = el("button", "キャンセル", "button", {type: "button", onclick: () => dialog.close()});
-  const submit = el("button", null, "button button-primary", el("span", "タスクを作成"), {type: "submit"});
-
-  const content = el("div", null, "review-content",
-    tplBar,
-    reviewField("タスク名（必須）", titleInput),
-    reviewField("担当者", assignee),
-    reviewField("優先度", priority),
-    el("div", null, "collab-due-row",
-      reviewField("期限日", dueDate),
-      reviewField("時刻（任意）", dueTime),
-    ),
-    reviewField("手順チェックリスト（任意・1行1項目）", checklistInput),
-    reviewField("詳細・メモ（任意）", attachMentionAutocomplete(detailInput)),
-    errorNote,
-  );
-  const form = el("form", null, null,
-    el("div", null, "review-details", el("div", null, "review-header", heading, contextLine), content),
-    el("div", null, "review-actions", cancel, submit),
-  );
-  bindCtrlEnterSubmit(detailInput, form);
-  bindCtrlEnterSubmit(checklistInput, form);
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    const prevDisabled = setFormControlsLocked(form, true);
-    setButtonBusy(submit, true, "作成中…");
-    errorNote.textContent = "";
-    try {
-      const sentTitleRaw = titleInput.value;
-      const sentChecklistRaw = checklistInput.value;
-      const sentDetailRaw = detailInput.value;
-      const checklist = sentChecklistRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const values = {
-        title: sentTitleRaw.trim(),
-        detail: sentDetailRaw.trim(),
-        priority: priority.value,
-        assignee_staff_id: assignee.value ? Number(assignee.value) : null,
-        checklist,
-        due_date: dueDate.value || null,
-        due_time: dueTime.value || "",
-      };
-      if (preset.patientId) values.patient_id = preset.patientId;
-      if (preset.projectId) values.project_id = preset.projectId;
-      if (preset.mcsMessageId) values.mcs_message_id = preset.mcsMessageId;
-      if (preset.sourceMessageId) values.source_message_id = preset.sourceMessageId;
-      await hcPost("task.create", {values}, {quiet: true});
-      const editedDuringSend = (
-        titleInput.value !== sentTitleRaw
-        || checklistInput.value !== sentChecklistRaw
-        || detailInput.value !== sentDetailRaw
-      );
-      showNotice("タスクを登録しました。", "info");
-      notifState.pollEtag = "";
-      broadcastNotifSync();
-      pollNotifications({force: true});
-      if (hc.mode === "collab" && typeof refreshActiveCollabTab === "function") refreshActiveCollabTab({background: true});
-      preset.onCreated?.();
-      if (editedDuringSend) {
-        setFormControlsLocked(form, false, prevDisabled);
-        setButtonBusy(submit, false);
-        if (titleInput.value === sentTitleRaw) titleInput.value = "";
-        if (checklistInput.value === sentChecklistRaw) checklistInput.value = "";
-        if (detailInput.value === sentDetailRaw) detailInput.value = "";
-      } else {
-        dialog.close();
-      }
-    } catch (err) {
-      errorNote.textContent = err.message || "タスクを登録できませんでした。";
-      setFormControlsLocked(form, false, prevDisabled);
-      setButtonBusy(submit, false);
-    }
-  };
-  dialog.onclose = () => dialog.remove();
-  dialog.append(form);
-  document.body.append(dialog);
-  dialog.showModal();
-  titleInput.focus();
 }
 
 // Hook for MCS timeline post cards: one-click tenant message or task assignment linked to the post.
