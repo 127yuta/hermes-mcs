@@ -92,3 +92,24 @@ def test_the_brief_reads_the_patients_evidence_once_for_every_section(snapshot, 
     with pytest.raises(ValueError):
         _brief(snapshot, sections=("changes", "unknown"))
     assert len(calls) == 1 + len(patient_brief.VISIT_SECTIONS)
+
+
+def test_the_brief_reads_the_replies_and_care_events_once_for_every_section(snapshot, monkeypatch):
+    import patient_context_view
+    calls = {"replies": [], "care_events": []}
+    real = {name: getattr(patient_context_view, name) for name in calls}
+    monkeypatch.setattr(patient_context_view, "replies",
+                        lambda db, pid: calls["replies"].append(pid) or real["replies"](db, pid))
+    monkeypatch.setattr(patient_context_view, "care_events",
+                        lambda db, pid, *, cfg=None: calls["care_events"].append(pid) or real["care_events"](db, pid, cfg=cfg))
+    brief = _brief(snapshot)
+    # 訪問前の確認 and 連絡・返答の確認 share one replies reading; 訪問前の確認 and 全体像 one care-events reading.
+    assert calls == {"replies": [1], "care_events": [1]}
+    view = mcs_view.View(snapshot)
+    try:
+        now = view.meta["generated_at"]
+        alone = [patient_brief.section(view.db, 1, key, cfg={}, now=now) for key in patient_brief.VISIT_SECTIONS]
+    finally:
+        view.close()
+    assert brief["sections"] == alone
+    assert calls == {"replies": [1, 1, 1], "care_events": [1, 1, 1]}
