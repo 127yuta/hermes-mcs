@@ -18,7 +18,11 @@ const shell = {
     else delete document.body.dataset.directory;
     (host || $("sidebar")).append($("patient-browser"));
     shell.placeBoardControls?.();
-    if (!host && !listSheet?.matches) revealSidebarPatient();
+    if (!host && !listSheet?.matches) {
+      // The scope selector may just have moved into the site header.
+      if (globalThis.innerHeight <= 600) shell.fitReadingArea?.();
+      revealSidebarPatient();
+    }
   },
   setMode(mode, view = "") {
     shell.placePatients();
@@ -61,9 +65,23 @@ const shell = {
 // The directory scrolls with the page. Its sidebar has its own scroll position,
 // so moving the list there must not move the patient information behind it.
 function revealSidebarPatient() {
+  if (document.body.dataset.directory) return null;
+  const sidebar = $("sidebar"), filters = $("patient-filters");
+  // A short drawer may inherit expanded filters from the full directory.
+  // Keep their values, but leave room for the results and the close control.
+  if (filters.open && sidebar.scrollHeight > sidebar.clientHeight && !filters.contains(document.activeElement)) {
+    filters.open = false;
+  }
   const list = $("patients"), row = list.querySelector(".selected");
-  if (!row?.matches(".hc-patient") || document.body.dataset.directory) return null;
+  if (!row?.matches(".hc-patient")) {
+    if (listSheet?.matches) sidebar.scrollTop = 0;
+    return null;
+  }
   const area = list.getBoundingClientRect?.(), target = row.getBoundingClientRect?.();
+  if (area?.height && sidebar.scrollHeight > sidebar.clientHeight && !filters.open) {
+    // The outer list can still scroll in landscape, even with the filters closed.
+    sidebar.scrollTop = Math.max(0, sidebar.scrollTop + area.bottom - sidebar.getBoundingClientRect().bottom);
+  }
   if (area?.height && target?.height && (target.top < area.top || target.bottom > area.bottom)) {
     list.scrollTop += (target.top + target.bottom - area.top - area.bottom) / 2;
   }

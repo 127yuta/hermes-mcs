@@ -464,8 +464,9 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   :root { --control: 44px; }
   body { grid-template-columns: minmax(0, 1fr); }
   .patients-toggle { display: inline-flex; flex-shrink: 0; }
-  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 60; width: min(25rem, 100%); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); visibility: hidden; }
+  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 60; width: min(25rem, 100%); padding: 0 16px calc(12px + env(safe-area-inset-bottom)); visibility: hidden; scroll-padding-block-start: calc(var(--control) + 12px); }
   body.list-open .sidebar { visibility: visible; box-shadow: 0 0 0 100vw #0d253763; }
+  .sidebar .side-head { position: sticky; top: 0; z-index: 2; flex-shrink: 0; min-height: calc(var(--control) + 12px); padding-top: 12px; background: inherit; }
   .sheet-close { display: inline-flex; }
   .scope-choice { min-width: 8rem; }
   #patient-search, input, textarea, select, .hc-scope select, .hc-actor select { font-size: 1rem; }
@@ -475,6 +476,12 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .card { padding: 12px; }
   .app-bar { gap: 8px; }
   .hc-modes > button, .nav-other > summary { font-size: var(--fs-sm); padding: 5px 7px; flex-direction: column; gap: 2px; }
+}
+@media (max-height: 460px) {
+  .sidebar { gap: 6px; }
+  .sidebar #patients { flex-basis: 7rem; }
+  .sidebar .patient-filters summary { gap: 4px; padding: 0 2px; line-height: 1.3; text-wrap: balance; }
+  .sidebar .patient-filters summary .icon:first-child, .sidebar .patient-filters #filter-state:empty { display: none; }
 }
 /* The same patient heading stays pinned when notices or larger text consume
    the reading space, even on a wider screen. */
@@ -490,7 +497,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .read-page[data-view="mcs"] #detail * { scroll-margin-block: 10px; }
 }
 @media (min-width: 900px) and (min-height: 601px) {
-  .read-page[data-view="mcs"] .sidebar { height: 100dvh; position: sticky; top: 0; }
+  .read-page[data-view="mcs"] .sidebar { height: max(12rem, 100dvh - var(--site-height, 52px)); position: sticky; top: 0; }
   .read-page[data-view="mcs"] :is(.side-status, .detail.open:not([aria-modal])) {
     max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);
   }
@@ -508,7 +515,7 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 }
 @media (max-height: 600px) and (min-width: 900px) {
   body { display: grid; grid-template-rows: auto 1fr; }
-  .sidebar { height: 100dvh; position: sticky; top: 0; }
+  .sidebar { height: max(12rem, 100dvh - var(--site-height, 52px)); position: sticky; top: 0; }
   .content { display: flex; }
   .side-status, .detail.open:not([aria-modal]) {
     max-height: calc(100dvh - var(--patient-heading)); position: sticky; top: var(--patient-heading);

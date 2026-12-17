@@ -433,6 +433,14 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .sidebar .directory-filter[data-filtered="true"]:not(:empty) { display: flex; }
 .sidebar .directory-filter .directory-choice { display: none; }
 .sidebar .directory-filter select { display: block; width: 100%; }
+@media (max-height: 460px) {
+  .sidebar #directory-tools:has(.patient-filters:not([open])):has(.directory-filter[data-filtered="true"]:not(:empty)) {
+    display: grid; grid-template-columns: minmax(6rem, 1fr) minmax(0, 2fr); gap: 6px; align-items: center; flex-shrink: 0;
+  }
+  .sidebar #patient-form { grid-column: 1 / -1; }
+  .sidebar .directory-filter { grid-column: auto; }
+  .sidebar .directory-filter select { padding-inline: 4px; }
+}
 .directory-count { margin: 0; grid-column: 3; text-align: end; color: var(--ink-2); font-size: var(--fs-sm); }
 .directory #patients { grid-column: 1 / -1; overflow: visible; margin: 0; padding: 0; background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); }
 .directory #patients .sidebar-more { display: none; }

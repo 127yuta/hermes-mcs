@@ -160,6 +160,7 @@ if (globalThis.ResizeObserver) {
       if (rootStyle.getPropertyValue(name) !== value + "px") rootStyle.setProperty(name, value + "px");
     };
     setHeight("--mobile-nav-height", navHeight);
+    setHeight("--site-height", $("site-header").offsetHeight);
     setHeight("--name-height", heading);
     setHeight("--patient-heading", heading + (pinned ? height : 0));
     setHeight("--patient-tabs-prefix", prefix);
