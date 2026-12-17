@@ -221,6 +221,48 @@ def test_a_stop_falls_back_to_a_later_patient_address_when_the_first_does_not_lo
     assert sorted(planned["stops"][0]["visit_ids"]) == sorted(row["visit_id"] for row in visits)
 
 
+@pytest.mark.parametrize("first_lon, second_lon, start_time", [
+    (139.2, 139.8, None),
+    (139.8, 139.2, "10:00"),
+    (139.2, 139.2, None),
+])
+def test_grouped_individual_visits_need_one_destination_without_a_facility_address(
+        db, tmp_path, first_lon, second_lon, start_time):
+    actor = _actor(db)
+    facility = _facility(db, actor, address="")
+    locations = {"合成市1-2": first_lon, "合成市1-3": second_lon}
+    grouped = []
+    for index, address in enumerate(["合成市1-2", "合成市1-2", "合成市1-3"]):
+        patient = _patient(db, actor, f"合成 入居者{index}", address=address)
+        _resident(db, actor, patient, facility)
+        grouped.append(_visit(db, actor, patient, start_time, staff=actor)["visit_id"])
+    other = _visit(db, actor, _patient(db, actor, "合成 個人宅"), None, staff=actor)
+    searched, jobs = [], []
+
+    def fetch(request):
+        if request.full_url.startswith(route.GEOCODE_URL):
+            address = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)["q"][0]
+            searched.append(address)
+            return [{"geometry": {"coordinates": [locations.get(address, 139.0), 35.0]}}]
+        jobs.extend(json.loads(request.data)["jobs"])
+        return _fetch_stub(request)
+
+    planned = route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)
+    assert sorted(searched) == sorted([SETTINGS["origin_address"], "合成市1-2", "合成市1-3", "合成市2-2"])
+    assert planned["unscheduled"] == []
+    assert any(stop["visit_ids"] == [other["visit_id"]] for stop in planned["stops"])
+    if first_lon != second_lon:
+        assert sorted(planned["unlocated"]) == sorted(grouped)
+        assert [job["location"] for job in jobs] == [[139.0, 35.0]]
+        assert len(planned["stops"]) == 1
+    else:
+        assert planned["unlocated"] == []
+        assert len(planned["stops"]) == 2
+        shared = next(stop for stop in planned["stops"] if stop["facility_id"] == facility)
+        assert sorted(shared["visit_ids"]) == sorted(grouped)
+        assert shared["patient_id"] is None and shared["patient_name"] == "合成施設"
+
+
 def test_timeless_visits_share_a_stop_but_a_timed_and_a_timeless_do_not(db, tmp_path):
     actor = _actor(db)
     facility, patients, visits = _setup_facility_visits(db, actor, (None, None))
