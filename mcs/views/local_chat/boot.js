@@ -23,13 +23,19 @@ $("timeline-panel").addEventListener("focusin", ({target}) => {
   if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
-$("show-context").onclick = () => {
+function togglePatientContext() {
   const context = $("patient-context");
+  const details = context.querySelector(".context-records");
+  if (details?.dataset.compact) {
+    details.open = !details.open;
+    if (!details.open) return;
+  }
   const target = context.querySelector(".context-brief, summary, button") || context;
   if (target === context) context.tabIndex = -1;
   target.focus({preventScroll: true});
   target.scrollIntoView({block: "start"});
-};
+}
+$("show-context").onclick = togglePatientContext;
 // Keep the same controls and search value while docking the switcher by the name on small screens.
 const compactHeader = globalThis.matchMedia?.("(max-width: 699px)");
 function setSearchOpen(open) {

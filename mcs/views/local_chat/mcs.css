@@ -9,9 +9,9 @@
 
 /* ---------- Patient context (background summary under the heading) ---------- */
 .patient-context { background: var(--bg); overflow-y: auto; max-height: 36dvh; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 2px; padding: 4px var(--gutter); border-bottom: 1px solid var(--line); font-size: var(--fs-xs); line-height: 1.5; }
-.patient-context:empty { display: none; }
+.patient-context:empty, .patient-context:has(.context-records[data-compact]:not([open])) { display: none; }
 .patient-context > h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
-.patient-context > .context-empty { grid-column: 1 / -1; margin: 0; color: var(--muted); }
+.context-records > .context-empty { margin: 0; color: var(--muted); }
 .context-preview { grid-column: 1 / -1; display: grid; align-items: start; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 16px; }
 .context-brief { display: block; min-width: 0; padding: 0; text-align: left; border-radius: var(--radius-sm); }
 .context-brief:hover .context-text { color: var(--accent-ink); text-decoration: underline; }
@@ -36,7 +36,7 @@
 .context-records > summary { display: flex; align-items: center; gap: 2px 12px; flex-wrap: wrap; min-height: 32px; padding: 2px 0; list-style: none; }
 .context-records > summary::-webkit-details-marker { display: none; }
 .context-records > summary:hover .context-more { text-decoration: underline; }
-.context-state { flex: 1 1 13rem; min-width: 0; color: var(--muted); font-weight: 400; }
+.context-state { flex: 1 1 13rem; min-width: 0; color: var(--warn-ink); font-weight: 550; }
 .context-overview { display: grid; gap: 8px; margin: 6px 0 10px; }
 .context-overview .card { padding: 8px 12px; }
 .context-overview h3 { font-size: var(--fs-xs); color: var(--muted); }
@@ -109,8 +109,6 @@ body[data-view="mcs"] main { background: var(--bg); }
 .post-role, .timestamp { font-size: var(--fs-xs); color: var(--muted); }
 .post-body { margin: 3px 0 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); line-height: var(--lh); }
 .post-body-missing { color: var(--muted); }
-.snapshot-note { max-width: 920px; margin: 12px 0 0; font-size: var(--fs-xs); color: var(--muted); }
-.snapshot-note:empty { display: none; }
 .post-summary { margin: 4px 0 0; overflow-wrap: anywhere; }
 .post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
 .post-summary-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 600; }
@@ -381,7 +379,6 @@ body[data-view="mcs"] .panel-view { max-width: 920px; }
   #message-search { width: 115px; }
   #message-form:focus-within #message-search, #message-search:not(:placeholder-shown) { width: 190px; }
   #message-form .button span { display: none; }
-  .snapshot-time { line-height: 1.5; }
 }
 @media (max-width: 899px) {
   #message-search { font-size: 1rem; }

@@ -405,13 +405,13 @@ body[data-mode="collab"] .tab .icon { width: 17px; height: 17px; }
 .patient-tabs { position: relative; }
 .patient-tabs .tab { min-width: 44px; }
 .page-sub.pinned { position: sticky; top: calc(var(--name-height) - var(--patient-tabs-prefix)); z-index: 9; }
-.snapshot-time { font-size: var(--fs-xs); color: var(--muted); }
-.snapshot-time { margin-left: auto; }
 #patient-chips:not(:empty) { display: contents; }
 body[data-view="mcs"] .page-sub { max-height: 22dvh; overflow-y: auto; }
 body[data-view="mcs"] .workspace > :not(.content) { flex-shrink: 0; }
 #show-context { display: none; }
-.snapshot-time.stale { color: var(--warn-ink); }
+#show-context[aria-expanded] { display: inline-flex; }
+#show-context[aria-expanded="true"] { background: var(--accent-soft); }
+body[data-view="mcs"] #refresh.stale,
 #refresh:has(#snapshot-update:not([hidden])) { color: var(--warn-ink); border-color: currentColor; }
 body:not([data-view="mcs"]) .mcs-only { display: none !important; }
 body:is([data-patient-sheet="false"], [data-list-kind="none"]) .patients-toggle { display: none; }
@@ -554,7 +554,6 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   .patient-id, .page-meta { font-size: var(--fs-xs); }
   .page-sub { gap: 4px 6px; padding-block: 4px; }
   body:not([data-view="mcs"]) .page-sub:not(:has(.page-meta:not(:empty), #patient-chips:not(:empty), .heading-actions:not(:empty))) { display: none; }
-  .snapshot-time { margin-left: 0; }
   .detail.open { width: 100%; }
   .tab { padding-inline: 9px; }
   .card { padding: 10px; }

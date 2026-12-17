@@ -22,6 +22,7 @@ const shell = {
   setMode(mode, view = "") {
     shell.placePatients();
     document.body.dataset.mode = mode; document.body.dataset.view = view;
+    if (view !== "mcs") $("refresh").removeAttribute("aria-description");
     shell.placeBoardControls?.();
     $("view-bar").hidden = true;
     $("view-content").removeAttribute("role");
@@ -89,7 +90,7 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   if (onEtag) onEtag(reply.headers?.get?.("ETag") || "");
   try {data = await reply.json();}
   catch {throw new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。");}
-  if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。公開スナップショットと閲覧範囲を確認してください。"), {code: data.error});
+  if (!reply.ok) throw Object.assign(new Error(errorTexts[data.error] || "データを表示できません。保存データと閲覧範囲を確認してください。"), {code: data.error});
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) throw new Error(errorTexts.cursor_scope_or_generation_changed);
   state.generation = data.snapshot.generation_id; state.snapshotAt = data.snapshot.generated_at;
@@ -101,7 +102,7 @@ const errorTexts = {
   snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
   access_log_unavailable: "閲覧記録を保存できません。管理者に連絡してください。",
   screen_changed: "画面の接続情報を確認できませんでした。接続を確かめて「更新」を押してください。",
-  cursor_scope_or_generation_changed: "スナップショットが更新されました。「更新」で読み直してください。",
+  cursor_scope_or_generation_changed: "表示内容が変わりました。「更新」で読み直してください。",
   bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
@@ -115,15 +116,23 @@ function ageText(seconds) {
   const minutes = Math.floor(Math.max(0, seconds) / 60);
   return minutes < 1 ? "1分以内" : minutes < 60 ? `${minutes}分前` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}時間前` : `${Math.floor(minutes / 1440)}日前`;
 }
-// How old the data is: in the heading, and as a line under the posts with the snapshot's own warnings.
+// Keep freshness warnings on the refresh control. Format the full timestamp and
+// coverage notes only for a reader who has opened the patient background.
 function snapshotNote() {
   if (state.snapshotAt == null) return;
   const ageSeconds = Date.now() / 1000 - state.snapshotAt;
-  const at = fmt(state.snapshotAt, {year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}), age = ageText(ageSeconds);
-  $("snapshot-time").textContent = `スナップショット ${at} JST · ${age}`;
-  $("snapshot-time").classList.toggle("stale", ageSeconds > 30 * 60);
-  const warnings = (state.snapshotWarnings || []).map(code => warningLabels[code] || `スナップショットの注意事項があります（${code}）。`);
-  $("snapshot-note").textContent = [`表示は ${at} JST（${age}）時点のスナップショットです。`, ...warnings].join("");
+  const refresh = $("refresh"), stale = ageSeconds > 30 * 60;
+  refresh.classList.toggle("stale", stale);
+  if (stale && document.body.dataset.view === "mcs") refresh.setAttribute("aria-description", `表示データは${ageText(ageSeconds)}のものです。`);
+  else refresh.removeAttribute("aria-description");
+  const details = $("patient-context").querySelector(".context-records");
+  if (!details?.open) return;
+  const note = details.querySelector(".context-data-time");
+  if (!note) return;
+  const at = fmt(state.snapshotAt, {year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
+  const warnings = (state.snapshotWarnings || []).map(code => warningLabels[code] || `保存データに注意事項があります（${code}）。`);
+  const text = [`表示データ　${at} JST（${ageText(ageSeconds)}）`, ...warnings].join("\n");
+  if (note.textContent !== text) note.textContent = text;
 }
 globalThis.setInterval?.(snapshotNote, 60000);
 // The generation probe is the only periodic read: it carries no patient data and, when the generation is unchanged,
@@ -186,6 +195,7 @@ function usePendingSnapshot() {
   if (!pendingSnapshotGeneration) return;
   state.generation = pendingSnapshotGeneration.generation_id;
   state.snapshotAt = pendingSnapshotGeneration.generated_at;
+  state.snapshotWarnings = [];
   pendingSnapshot(null);
   snapshotNote();
 }
@@ -679,8 +689,7 @@ function postStart(panel, article) {
 function showLatestPost() {
   const panel = scroller();
   panel.scrollTop = panel.scrollHeight;
-  // Leave the snapshot warning after the post, but never land partway through
-  // a long post to fit the warning. The sender and date must be readable first.
+  // Start a long post at the sender and date, even when its end falls below the fold.
   const start = postStart(panel, $("timeline").lastElementChild);
   if (start != null && start < 0) panel.scrollTop += start;
 }
@@ -824,10 +833,94 @@ function contextGroup(group) {
   }
   return section;
 }
+// The same disclosure stays operable while data is arriving. When it contains only
+// acquisition details, the toolbar button takes the place of a permanent status row.
+function contextDisclosure(current) {
+  const jump = $("show-context"), details = el("details", null, "context-records");
+  const summary = el("summary"), close = el("button", "背景を閉じる", "text-button", {type: "button"});
+  const loading = el("p", "背景を読み込んでいます…", "context-empty", {role: "status"});
+  details.append(summary, loading, close);
+  let opener;
+  function describe(label, compact, failed = false) {
+    summary.replaceChildren(el("span", label, "context-more", icon("chevron")));
+    if (failed) summary.prepend(el("span", "連携サマリーの取得に失敗", "context-state"));
+    if (compact) {
+      details.dataset.compact = "1";
+      jump.setAttribute("aria-expanded", String(Boolean(details.open)));
+    } else {
+      delete details.dataset.compact;
+      jump.removeAttribute("aria-expanded");
+    }
+    opener = compact ? jump : summary;
+  }
+  describe("背景・取得状況", true);
+  details.ontoggle = () => {
+    if (!current()) return;
+    if (details.open) snapshotNote();
+    if (details.dataset.compact) jump.setAttribute("aria-expanded", String(details.open));
+  };
+  function openAt(target, button) {
+    details.open = true;
+    opener = button;
+    // Allow for a wrapped sticky summary at larger text sizes.
+    details.style.setProperty("--context-summary-height", summary.offsetHeight + "px");
+    target.scrollIntoView({block: "start"});
+    target.focus({preventScroll: true});
+  }
+  function collapse() {
+    details.open = false;
+    opener.focus({preventScroll: true});
+    opener.scrollIntoView({block: "nearest"});
+  }
+  summary.onclick = () => {
+    if (details.dataset.compact) jump.focus({preventScroll: true});
+    else opener = summary;
+  };
+  close.onclick = collapse;
+  details.onkeydown = event => {
+    if (event.key === "Escape" && !event.isComposing && details.open) {
+      event.preventDefault();
+      collapse();
+    }
+  };
+  function show(data) {
+    const preview = el("div", null, "context-preview"), sections = [];
+    let total = 0;
+    for (const group of data.sections) {
+      if (!group.items.length) continue;
+      total += group.items.length;
+      const section = contextGroup(group);
+      if (sections.length < 4) {
+        const entry = contextPreview(group);
+        entry.onclick = () => openAt(section, entry);
+        preview.append(entry);
+      }
+      sections.push(section);
+    }
+    const karte = data.karte_summary, failed = karte?.failed_at != null || karte?.state === "failed";
+    const compact = !total && !failed && !data.summary?.length && !karte?.comment && karte?.state !== "present";
+    const label = total ? `背景・根拠をすべて表示 · ${total}件` : compact || failed ? "背景・取得状況" : "患者の背景を見る";
+    const overview = el("section", null, "context-overview", karteCard(karte));
+    overview.tabIndex = -1;
+    if (data.summary?.length) overview.append(el("div", null, "context-summary", el("h3", "まとめ"),
+      ...data.summary.map(item => el("p", [roomSource(item), item.text].filter(Boolean).join("　")))));
+    overview.append(el("div", null, "context-status", el("h3", "取得・解析の状況"), el("p", contextState(data)),
+      ...(data.status || []).map(line => el("p", line)), el("p", null, "context-data-time")));
+    keepReadingPosition(() => {
+      describe(label, compact, failed);
+      if (total) details.before(preview);
+      loading.before(overview, ...sections);
+      loading.remove();
+      if (details.open) snapshotNote();
+    });
+  }
+  return {details, show};
+}
 async function loadPatientContext(project, {side = false, firstPosts = null} = {}) {
   const request = ++state.contextRequest, panel = $("patient-context");
   const current = () => request === state.contextRequest && project === state.project && !closingSession;
-  replacePatientInfo(panel, el("h2", "患者コンテキスト"), el("p", "背景情報を読込中…", "context-empty"));
+  const background = contextDisclosure(current);
+  replacePatientInfo(panel, el("h2", "患者コンテキスト"), background.details);
   try {
     // A long history can occupy the server while it is still building the first posts.
     // Yield only briefly; even a stalled or failed timeline must not block the background.
@@ -838,59 +931,20 @@ async function loadPatientContext(project, {side = false, firstPosts = null} = {
     const data = await patientApi("context", {project, side: side ? 1 : null});
     if (!current()) return;
     checkPatientRead(project, data);
-    const groups = data.sections.filter(group => group.items.length);
-    const preview = el("div", null, "context-preview"), details = el("details", null, "context-records"), sections = new Map();
-    for (const group of groups.slice(0, 4)) {
-      const entry = contextPreview(group);
-      entry.onclick = () => openAt(sections.get(group), entry);
-      preview.append(entry);
-    }
-    const total = groups.reduce((count, group) => count + group.items.length, 0);
-    const status = (total ? "" : "分類別の記録はまだ保存されていません。 ") + contextState(data);
-    const label = total ? `背景・根拠をすべて表示 · ${total}件` : "取得状況を見る";
-    const summary = el("summary", null, null, el("span", status, "context-state"),
-      el("span", label, "context-more", icon("chevron")));
-    details.append(summary);
-    let opener = summary;
-    function openAt(target, button) {
-      details.open = true;
-      opener = button;
-      // The pinned status can span several lines at larger text sizes.
-      details.style.setProperty("--context-summary-height", summary.offsetHeight + "px");
-      target.scrollIntoView({block: "start"});
-      target.focus({preventScroll: true});
-    }
-    const collapse = () => {
-      details.open = false;
-      opener.focus({preventScroll: true});
-      opener.scrollIntoView({block: "start"});
-    };
-    summary.onclick = () => {opener = summary;};
-    details.onkeydown = event => {
-      if (event.key === "Escape" && !event.isComposing && details.open) {
-        event.preventDefault();
-        collapse();
-      }
-    };
-    // The expansion starts with the MCS 連携サマリー, the context summary and how complete the reading is.
-    const overview = el("section", null, "context-overview"); overview.tabIndex = -1;
-    overview.append(karteCard(data.karte_summary));
-    if (data.summary?.length) {const summary = el("div", null, "context-summary"); summary.append(el("h3", "まとめ"), ...data.summary.map(item => el("p", [roomSource(item), item.text].filter(Boolean).join("　")))); overview.append(summary);}
-    if (data.status?.length) {const status = el("div", null, "context-status"); status.append(el("h3", "取得・解析の状況"), ...data.status.map(line => el("p", line))); overview.append(status);}
-    details.append(overview);
-    for (const group of groups) {
-      const section = contextGroup(group);
-      sections.set(group, section);
-      details.append(section);
-    }
-    const close = el("button", "背景を閉じる", "text-button");
-    close.type = "button"; close.onclick = collapse;
-    details.append(close);
-    const content = groups.length ? [preview, details] : [details];
-    replacePatientInfo(panel, el("h2", "患者コンテキスト"), ...content);
+    background.show(data);
     return data.side;
   } catch (error) {
-    if (current()) replacePatientInfo(panel, el("h2", "患者コンテキスト"), readProblem("背景情報を取得できませんでした。", error, () => loadPatientContext(project)));
+    if (!current()) return;
+    const focus = panel.contains(document.activeElement);
+    $("show-context").removeAttribute("aria-expanded");
+    const problem = readProblem("背景情報を取得できませんでした。", error, () => {
+      if (!current()) return;
+      const retry = loadPatientContext(project);
+      togglePatientContext();
+      return retry;
+    });
+    replacePatientInfo(panel, el("h2", "患者コンテキスト"), problem);
+    if (focus) problem.querySelector("button").focus({preventScroll: true});
   }
 }
 const karteStates = () => ({not_fetched: acquisitionLabel("not_fetched"), unknown: "未確認", failed: acquisitionLabel("fetch_failed"), empty: "空（MCS に記載がありません）", present: "あり"});

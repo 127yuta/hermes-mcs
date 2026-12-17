@@ -174,14 +174,13 @@
       <div id="heading-actions" class="heading-actions"></div>
       <span id="read-only" class="chip chip-muted mcs-only">閲覧専用</span>
       <span id="patient-chips" class="chips"></span>
-      <span id="snapshot-time" class="snapshot-time mcs-only">記録の時点を確認しています…</span>
     </div>
     <div id="error" class="error" role="alert" hidden></div>
     <section id="patient-context" class="patient-context mcs-only" aria-label="患者コンテキスト"></section>
     <div id="view-bar" class="view-bar mcs-only" hidden>
       <div id="view-tabs" class="view-tabs"></div>
       <label class="view-picker"><span class="sr-only">すべての表示から選ぶ</span><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span class="picker-caption" aria-hidden="true">すべて</span><select id="all-views" aria-label="すべての表示から選ぶ"></select></label>
-      <button id="show-context" class="text-button" type="button" aria-controls="patient-context">背景</button>
+      <button id="show-context" class="text-button" type="button" aria-controls="patient-context" aria-label="患者の背景・取得状況">背景</button>
       <button id="toggle-search" class="text-button" type="button" aria-expanded="false" aria-controls="message-form"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>検索</span></button>
       <form id="message-form" role="search" aria-label="選んだ患者の投稿を検索">
         <label class="sr-only" for="message-search">この患者の本文・添付の文字・投稿者名を検索</label>
@@ -200,7 +199,6 @@
           </div>
           <div id="timeline-status" class="empty" role="status">画面を準備しています…</div>
           <div id="timeline"></div>
-          <p id="snapshot-note" class="snapshot-note mcs-only"></p>
         </div>
       </main>
       <aside id="side-status" class="side-status mcs-only" aria-label="いまの状況"></aside>

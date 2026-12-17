@@ -297,7 +297,35 @@ async function checkPatientContext() {
   assert.doesNotMatch(content(document.getElementById("patient-context")), /古い患者/);
   sandbox.api = async () => ({sections:[]});
   await vm.runInContext("loadPatientContext(102)", sandbox);
-  assert.match(content(document.getElementById("patient-context")), /まだ保存されていません/);
+  const jump = document.getElementById("show-context");
+  const info = document.getElementById("patient-context").querySelector(".context-records");
+  assert.doesNotMatch(content(info), /まだ保存されていません|スナップショット/);
+  assert.equal(info.dataset.compact, "1");
+  assert.equal(jump.getAttribute("aria-expanded"), "false");
+  jump.onclick(); info.ontoggle();
+  assert.equal(info.open, true);
+  assert.equal(jump.getAttribute("aria-expanded"), "true");
+  assert.equal(document.activeElement, info.firstChild);
+  info.onkeydown({key: "Escape", preventDefault() {}}); info.ontoggle();
+  assert.equal(info.open, false);
+  assert.equal(document.activeElement, jump);
+  assert.equal(jump.getAttribute("aria-expanded"), "false");
+  sandbox.api = async () => {throw new Error("合成の取得失敗");};
+  await vm.runInContext("loadPatientContext(102)", sandbox);
+  const background = document.getElementById("patient-context");
+  assert.match(content(background), /背景情報を取得できません/);
+  let complete;
+  sandbox.api = () => new Promise(resolve => {complete = resolve;});
+  const retry = background.querySelector("button").onclick();
+  const waiting = background.querySelector(".context-records");
+  assert.equal(waiting.open, true);
+  assert.equal(document.activeElement, waiting.firstChild);
+  complete({sections: []});
+  await retry;
+  assert.equal(waiting, background.querySelector(".context-records"));
+  assert.equal(document.activeElement, waiting.firstChild);
+  assert.doesNotMatch(content(waiting), /読み込んでいます/);
+  waiting.onkeydown({key: "Escape", preventDefault() {}});
   vm.runInContext("state.openPatient = {project_id: 102, project_ids: [102, 103]}", sandbox);
   const pending = [], panel = document.getElementById("patient-context"), rail = document.getElementById("side-status");
   sandbox.api = async (kind, params) => {
@@ -783,12 +811,28 @@ async function checkDisplayGaps() {
   await assert.rejects(run("api")("timeline"), /ケアボードに接続できませんでした/);
   sandbox.fetch = async () => ({ok: true, json: async () => {throw new SyntaxError("Unexpected token <");}});
   await assert.rejects(run("api")("timeline"), /応答を読み取れませんでした/);
-  // F3: snapshot age and warnings.
+  // F3: dates and routine coverage notes live in the background, not above and below each timeline.
   run("state.generation = null");
   sandbox.fetch = async () => ({ok: true, json: async () => ({snapshot: {generation_id: "g", generated_at: Date.now() / 1000 - 600}, warnings: ["history_completeness_unverified", "synthetic_new_warning"], items: []})});
   await run("api")("timeline");
-  assert.match(byId("snapshot-time").textContent, /スナップショット .* JST · 10分前/);
-  assert.match(byId("snapshot-note").textContent, /（10分前）時点[\s\S]*すべて取得できたかは確認できていません[\s\S]*synthetic_new_warning/);
+  assert.equal(byId("refresh").classList.contains("stale"), false);
+  assert.equal(byId("refresh").getAttribute("aria-description"), null);
+  const dataNote = new Element("p"), background = new Element("details");
+  dataNote.className = "context-data-time"; background.className = "context-records";
+  background.append(dataNote);
+  byId("patient-context").replaceChildren(background);
+  run("snapshotNote()");
+  assert.equal(dataNote.textContent, "");
+  background.open = true;
+  run("snapshotNote()");
+  assert.match(dataNote.textContent, /表示データ.* JST（10分前）[\s\S]*すべて取得できたかは確認できていません[\s\S]*synthetic_new_warning/);
+  assert.doesNotMatch(dataNote.textContent, /スナップショット/);
+  const oldView = document.body.dataset.view;
+  document.body.dataset.view = "mcs";
+  run("state.snapshotAt -= 1800; snapshotNote()");
+  assert.equal(byId("refresh").classList.contains("stale"), true);
+  assert.match(byId("refresh").getAttribute("aria-description"), /40分前/);
+  document.body.dataset.view = oldView;
   // Never replace a detail under the reader. A pending generation must not
   // mask a second replacement, or trigger any patient read from the timer.
   let probes = 0;
@@ -809,6 +853,7 @@ async function checkDisplayGaps() {
   byId("detail").classList.remove("open");
   run("usePendingSnapshot()");
   assert.equal(run("state.generation"), "next2");
+  assert.doesNotMatch(dataNote.textContent, /synthetic_new_warning/);
   assert.equal(byId("snapshot-update").hidden, true);
   assert.equal(byId("refresh-label").hidden, false);
   sandbox.fetch = () => new Promise(() => {});
@@ -832,7 +877,11 @@ async function checkDisplayGaps() {
   sandbox.api = async () => ({sections: [], analysis_incomplete: true, karte_summary: {state: "present", failed_at: 100}});
   await run("loadPatientContext(101)");
   const status = find(panel, node => node.tagName === "summary");
-  assert.match(content(status), /分類別の記録はまだ保存されていません。[\s\S]*最新の取得に失敗[\s\S]*背景情報の解析未完了[\s\S]*取得状況を見る/);
+  assert.doesNotMatch(content(status), /分類別の記録|背景情報の解析未完了|反映時点不明/);
+  assert.match(content(status), /連携サマリーの取得に失敗[\s\S]*背景・取得状況/);
+  assert.equal(status.parentNode.dataset.compact, undefined);
+  assert.equal(byId("show-context").getAttribute("aria-expanded"), null);
+  assert.match(content(panel.querySelector(".context-status")), /最新の取得に失敗[\s\S]*背景情報の解析未完了/);
   assert.equal(find(panel, node => node.className === "context-completeness"), null);
   const long = run("contextPreview")({label: "確認", items: [{subject: "family", text: "長い合成の記録".repeat(8)}]});
   assert.match(content(long), /家族.*記録を開く/);
