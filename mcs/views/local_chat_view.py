@@ -71,8 +71,34 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station=""):
-    """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
+class ReadDeadline(Exception):
+    """A read stopped at its deadline; nothing it read so far is answered."""
+
+
+def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station="", deadline=None):
+    """The launch scope's patients, sorted before paging by activity, waiting work, or name.
+
+    With a monotonic ``deadline`` the read's statements are interrupted once it passes and the whole read
+    raises ReadDeadline: an interrupted row may have degraded to a failed state, so no part of it is answered.
+    Failed reads are never kept for the generation, so a later read starts again."""
+    if deadline is None:
+        return _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station)
+    import sql_deadline
+    sql_deadline.stop_at(view.db, deadline, clock=time.monotonic)
+    try:
+        result = _patients(view, allowed, query=query, cursor=cursor, sort=sort, filters=filters, station=station)
+    except sqlite3.OperationalError:
+        if time.monotonic() >= deadline:
+            raise ReadDeadline() from None
+        raise
+    finally:
+        sql_deadline.release(view.db)
+    if time.monotonic() >= deadline:
+        raise ReadDeadline()
+    return result
+
+
+def _patients(view, allowed, *, query, cursor, sort, filters, station):
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     if sort not in ("activity", "waiting", "name"):
@@ -263,7 +289,7 @@ def _live_waiting_reply_table(view, ids, settings, now):
         return False
     rows = []
     for project in missing:
-        replies = _replies(view, project, settings)
+        replies = _replies(view, project, settings, judge_analysis=False)
         if type(replies.get("not_found")) is int and type(replies.get("unknown")) is int:
             rows.append((project, replies["not_found"] + replies["unknown"]))
     view.db.execute("DROP TABLE IF EXISTS live_reply_waiting")
@@ -316,7 +342,7 @@ def _patient(view, row, signals, settings):
         fetch_reason=code, fetch_reason_label=label,
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
-        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings))
+        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, judge_analysis=False))
     return result
 
 
@@ -809,15 +835,30 @@ def _stored_reply_row(view, project, cfg):
     return row if row is not None and time.time() < row["valid_until"] else None
 
 
-def _replies(view, project, settings):
+def _replies(view, project, settings, *, judge_analysis=True):
     """One patient's request-reply counts, read from the derived rows when current and otherwise
-    built once per snapshot generation and reading of the settings."""
+    built once per snapshot generation and reading of the settings.
+
+    The patient list passes ``judge_analysis=False``: proving the analysis complete is a per-patient
+    scan of the room's sources that no derived row carries, so a list row keeps its counts as a lower
+    bound (``partial``) until the room is opened in this generation, then shows the opened reading."""
     store = _generation_store(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
     if key in store and time.time() < store[key][1]:
         return store[key][0]
-    replies, kept, valid_until = _build_replies(view, project, settings[0])
+    counted = ("reply-counts", project, settings[1])
+    if counted in store and time.time() < store[counted][1]:
+        counts, valid_until = store[counted]
+    else:
+        counts, kept, valid_until = _count_replies(view, project, settings[0])
+        if not kept:
+            return counts
+        store[counted] = (counts, valid_until)
+    if counts["state"] == "failed" or not judge_analysis:
+        return counts
+    pending, kept = _analysis_pending(view, project, settings[0])
+    replies = {**counts, "state": "partial" if pending else "observed"}
     if kept:
         store[key] = (replies, valid_until)
     return replies
@@ -836,10 +877,9 @@ def _stored_reply_counts(view, project, cfg):
     return tuple(row) if row is not None else None
 
 
-def _build_replies(view, project, cfg):
+def _count_replies(view, project, cfg):
     """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
-    card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
-    counts stay a lower bound."""
+    card's requests, ``state`` ``partial`` (a lower bound until the analysis is judged) or ``failed``."""
     import patient_context_view as pcv
 
     counts = _stored_reply_counts(view, project, cfg)
@@ -860,22 +900,35 @@ def _build_replies(view, project, cfg):
         valid_until = talk.get("valid_until")
         if type(valid_until) not in (int, float):
             valid_until = -math.inf      # an evaluation without a known expiry is not kept
-    # While analysis is unfinished a request may not be recognised yet: the counts are a lower bound,
-    # as the 連絡・返答の確認 card says.
+    return ({"requests": requests_total, "not_found": not_found, "unknown": unknown, "state": "partial"},
+            True, valid_until)
+
+
+def _build_replies(view, project, cfg):
+    """``(counts, whether every read succeeded, when the evaluation expires)`` with the analysis judged:
+    what the patient's heading and opened room read."""
+    counts, kept, valid_until = _count_replies(view, project, cfg)
+    if counts["state"] == "failed":
+        return counts, kept, valid_until
+    pending, judged = _analysis_pending(view, project, cfg)
+    return {**counts, "state": "partial" if pending else "observed"}, kept and judged, valid_until
+
+
+def _analysis_pending(view, project, cfg):
+    """``(whether the analysis is unfinished, whether that judgment can be kept)``: while it is unfinished a
+    request may not be recognised yet, so the counts are a lower bound, as the 連絡・返答の確認 card says.
+    Without readable settings (``cfg`` None) completeness cannot be judged."""
     try:
         if cfg is None:
-            pending, kept = True, True
-        else:
-            import patient_context_refresh
-            inference = patient_context_refresh.inference_coverage(view.db, project, cfg)
-            pending, kept = notify_views.analysis_incomplete({"coverage": {"inference": inference}}), True
+            return True, True
+        import patient_context_refresh
+        inference = patient_context_refresh.inference_coverage(view.db, project, cfg)
+        return notify_views.analysis_incomplete({"coverage": {"inference": inference}}), True
     except sqlite3.OperationalError:
-        pending, kept = True, False
+        return True, False
     except (sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
         # Deterministic on one immutable snapshot: cache the lower-bound state.
-        pending, kept = True, True
-    return {"requests": requests_total, "not_found": not_found,
-            "unknown": unknown, "state": "partial" if pending else "observed"}, kept, valid_until
+        return True, True
 
 
 # Rows shown per registered dataset; rows_total says how many the record holds.

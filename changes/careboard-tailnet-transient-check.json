@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "Tailscale専用HTTPSのケアボードが一時的な確認失敗で再起動を繰り返す問題を修正",
+  "summary": "Tailscale専用HTTPSで常駐するケアボードは、`tailscale status` や `tailscale serve status` が1回応答しない（失敗・5秒超）だけで待ち受けを閉じ、常駐サービスが再起動していました。応答がない確認ではその接続だけを断り、応答のない状態が3回続き、かつ30秒以上続いたときだけ閉じるようにしました。端末名・アカウント・端末の識別情報の変化やTailscale Serve の設定が入った場合は、これまでどおりすぐに止めます。止めた理由はログに固定のコードで1行残します。",
+  "upgrade": "ケアボードの常駐サーバー（ai.mcs.local-chat）の再起動後に反映されます。設定の変更は不要です。",
+  "details": [
+    "応答がないあいだは、前回の確認結果で接続を受け付けることはしません（その接続は断ります）。",
+    "待ち受けを閉じたときと開始に失敗したときは、標準エラー（常駐ログ）に {\"event\": \"local_chat_exit\", \"reason\": 理由のコード} を1行出します。コードは tailnet_device_changed・tailnet_serve_configured・tailnet_unanswered・https_stopped・interrupted と、開始失敗の unavailable_personal_https・certificate_unavailable・invalid_tunnel・tunnel_unavailable・invalid_address・not_tailnet・https_start_failed です。ログイン名・端末名・アドレスは出しません。",
+    "3回・30秒は、launchd が常駐サービスを再起動する間隔（ThrottleInterval 30秒）より短い中断を、再起動せずにやり過ごすための値です。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/tailnet_https.py",
+    "mcs/ops/local_chat/tailnet_client.py",
+    "mcs/ops/mcs_local_chat.py",
+    "tests/ops/test_tailnet_https.py"
+  ]
+}
