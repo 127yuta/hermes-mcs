@@ -11,7 +11,8 @@
     "患者単位の読取りの事前確認（care_event_sources・measurement_reader）は、圧縮された解析結果を宣言された展開後の長さで数えて上限と比べ、NUL の検査は展開時に行います。TEXT の行の長さと NUL の検査は従来どおりです。",
     "pattern_cards の人名の拒否リストは、圧縮された解析結果の中の名前も集めます。展開できない圧縮行があれば、従来の読取り失敗と同じく検査せずに失敗します。",
     "既存の行を圧縮形式へ移す（または --decode で元に戻す）コマンド mcs/ops/mcs_artifact_compress.py を追加しました。既定は試行で件数と保存バイト数だけを表示します。書き換えには --apply・--confirm-human・--reason が必要で、run.lock を短い単位で取り直しながら進み、本人専用の記録（data/artifact_compress/ 配下の操作IDごとのJSON）を残します。この版では圧縮の対象がないため、圧縮側は実行できません。",
-    "locked_command に、run.lock と更新・復元の保留を確かめたうえで任意の処理を台帳に対して行う run_locked を追加し、apply_locked はそれを使う形にしました。apply_locked の動作は変わりません。"
+    "locked_command に、run.lock と更新・復元の保留を確かめたうえで任意の処理を台帳に対して行う run_locked を追加し、apply_locked はそれを使う形にしました。apply_locked の動作は変わりません。",
+    "移行の1回分は、対象の行を1行ずつ読み、読んだ量がバイト数の上限（既定4MiB）に達した時点で読むのをやめます。上限の行数（300行）をまとめて先に読み込むことはなく、書込みロックを持つ間に読む量と使うメモリは上限と1行分に収まります。"
   ],
   "refs": [
     "mcs/core/ledger/artifact_content.py",
