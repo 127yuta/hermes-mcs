@@ -297,6 +297,9 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         result[key] = {**doc, "_source_meta":meta,
                        "_binding": _binding(meta),
                        **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
+    if not result:
+        # No header matched this generation, so no chunk or receipt can contribute.
+        return result
     # Coverage and content digests are batched; fact JSON is decoded only
     # when the caller consumes a completed source.
     ranges, units, proofs = {}, {}, {}
