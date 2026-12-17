@@ -1042,6 +1042,15 @@ def _shadow_section(result: dict) -> dict:
         "mode", "reason", "due", "fetched", "published", "deferred", "budget_s", "elapsed_s",
         "interval_s", "backoff_s", "deferred_reasons") if key in shadow}
     shadow_health["error_count"] = len(shadow.get("errors") or [])
+    # Only counts, never the per-post errors or the identities of actors.
+    for key in ("reactions_changed", "card_updates", "card_refresh_deferred"):
+        if type(shadow.get(key)) is int:
+            shadow_health[key] = shadow[key]
+    actors = shadow.get("actors")
+    if isinstance(actors, dict):
+        counts = {key: actors[key] for key in ("due", "fetched", "complete", "deferred", "card_updates")
+                  if type(actors.get(key)) is int}
+        shadow_health["actors"] = {**counts, "error_count": len(actors.get("errors") or [])}
     return shadow_health
 
 

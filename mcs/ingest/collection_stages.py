@@ -871,6 +871,7 @@ def stage_metadata_shadow(adapter, ledger, result, deadline, *, publish=False,
     if stats["deferred"]:
         stats["deferred_reasons"]["cap"] = stats["deferred"]
     stopped = False
+    changed = {}
     try:
         adapter.set_deadline(shadow_deadline)
         for index, target in enumerate(targets):
@@ -903,20 +904,49 @@ def stage_metadata_shadow(adapter, ledger, result, deadline, *, publish=False,
                     stopped = True
                     break
                 continue
-            ledger.save_metadata_shadow(m, publish=publish)
+            if ledger.save_metadata_shadow(m, publish=publish) is True:
+                changed[(m.project_id, m.message_id)] = target
             stats["fetched"] += 1
             stats["published"] += bool(publish and message_observations.only_field_errors(m.metadata_errors))
             if m.metadata_errors:
                 stats["errors"].append({"message_id": m.message_id, "kind": "schema_error"})
+        if publish:
+            stats["reactions_changed"] = len(changed)
         if actors:
             stats["actors"] = _stage_reaction_actors(adapter, ledger, shadow_deadline,
-                                                     skip=stopped, cfg=cfg)
+                                                     skip=stopped, cfg=cfg, changed=changed)
+        if changed and cfg:
+            # A successful actor walk already rechecked its card. Counts
+            # and cancellations also change without a walk (age, cap,
+            # failure, or actors off). Leave any late work to the sweep.
+            import notify_scope
+            if (notify_scope.interactive_enabled(cfg)
+                    and any(r["transport"] == "slack" for r in notify_scope.routes(cfg))):
+                for index, target in enumerate(changed.values()):
+                    if time.monotonic() >= shadow_deadline:
+                        stats["card_refresh_deferred"] = len(changed) - index
+                        break
+                    _refresh_stamp_card(ledger, cfg, target, stats, update_transport="slack")
     finally:
         adapter.set_deadline(deadline)
         stats["elapsed_s"] = round(max(0, time.monotonic() - started), 3)
 
 
-def _stage_reaction_actors(adapter, ledger, until, *, skip, cfg=None):
+def _refresh_stamp_card(ledger, cfg, target, stats, **scope):
+    """Recheck the card through the normal render gates, never retry an uncertain delivery."""
+    try:
+        import notify_cards
+        planned = notify_cards.rerender_message_cards(
+            ledger, cfg, target["project_id"], target["message_id"], **scope)
+        stats["card_updates"] = stats.get("card_updates", 0) + len(planned or [])
+    except Exception as e:
+        if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            raise  # the run deadline stopped it: the stage defers
+        stats["errors"].append({"message_id": target["message_id"],
+                                "kind": f"card_rerender:{type(e).__name__}"})
+
+
+def _stage_reaction_actors(adapter, ledger, until, *, skip, cfg=None, changed=None):
     """Walk up to REACTION_ACTORS_TICK_CAP actor lists; incomplete walks keep the old set.
 
     A complete walk re-renders the live thread card holding the message
@@ -942,15 +972,9 @@ def _stage_reaction_actors(adapter, ledger, until, *, skip, cfg=None):
         if walk["complete"]:
             stats["complete"] += 1
             if cfg is not None:
-                try:
-                    import notify_cards
-                    notify_cards.rerender_message_cards(
-                        ledger, cfg, target["project_id"], target["message_id"])
-                except Exception as e:
-                    if getattr(e, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
-                        raise           # the run deadline stopped it: the stage defers
-                    stats["errors"].append({"message_id": target["message_id"],
-                                            "kind": f"card_rerender:{type(e).__name__}"})
+                if changed is not None:
+                    changed.pop((target["project_id"], target["message_id"]), None)
+                _refresh_stamp_card(ledger, cfg, target, stats)
             continue
         stats["errors"].append({"message_id": target["message_id"], "kind": walk.get("error")})
         if walk.get("error") in ("session_expired", "deadline_exceeded"):

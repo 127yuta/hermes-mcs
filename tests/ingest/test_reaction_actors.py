@@ -493,6 +493,15 @@ def test_config_gates(monkeypatch, cfg, publish, actors):
     assert seen == {"publish": publish, "actors": actors, "cfg": cfg}
 
 
+def test_no_notify_refreshes_data_but_supplies_no_delivery_config(monkeypatch):
+    monkeypatch.setattr(run_check, "_code_changed", lambda result: False)
+    seen = {}
+    monkeypatch.setattr(collection_stages, "stage_metadata_shadow", lambda *args, **kw: seen.update(kw))
+    cfg = {"metadata_shadow": True, "metadata_refresh_publish": True, "metadata_actors": True}
+    run_check._run_metadata_shadow(None, SimpleNamespace(), {}, 100, cfg, no_notify=True)
+    assert seen == {"publish": True, "actors": True, "cfg": None}
+
+
 def test_publish_stage_stats_and_health(db):
     save(db, message(reactions=[]))
     adapter = SimpleNamespace(set_deadline=lambda d: None,
@@ -526,6 +535,60 @@ def actor_stage_adapter(walks, shadow=None):
 def ok(*ids):
     return {"complete": True, "actors": [
         {"actor_id": i, "reaction_type": "viewed", "profession": None} for i in ids]}
+
+
+@pytest.mark.parametrize("actors,outcome", [(False, "off"), (True, "failed"), (True, "complete")])
+def test_published_stamp_refresh_rechecks_once_with_or_without_names(db, monkeypatch, actors, outcome):
+    import notify_cards
+    from slack_testkit import SLACK
+    calls = []
+    save(db, message(1, reactions=[]))
+    walk = ok(5) if outcome == "complete" else {"complete": False, "actors": [], "error": "http_error"}
+
+    def render(ledger, cfg, pid, mid, **scope):
+        calls.append((pid, mid, scope, reaction_actor_summary(ledger.db, mid)["state"]))
+        return ["synthetic"]
+
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", render)
+    _, adapter = actor_stage_adapter([walk])
+    result = {}
+    stage_metadata_shadow(adapter, db, result, time.monotonic() + 60, publish=True, actors=actors, cfg=SLACK)
+    stats = result["metadata_shadow"]
+    assert stats["reactions_changed"] == 1
+    assert calls[0][:3] == (1, 1, {} if outcome == "complete" else {"update_transport": "slack"})
+    assert len(calls) == 1
+    if actors:
+        assert calls[0][3] == outcome
+    assert stats.get("card_updates", 0) + stats.get("actors", {}).get("card_updates", 0) == 1
+
+
+def test_count_changes_include_cancel_and_recovery_but_do_not_recheck_unchanged_stamps(db, monkeypatch):
+    import notify_cards
+    from slack_testkit import SLACK
+    save(db, message(1, reactions=reactions(viewed=1)))
+    calls = []
+    monkeypatch.setattr(notify_cards, "rerender_message_cards", lambda *a, **kw: calls.append(kw))
+
+    def refresh(m, *, publish=True, cfg=SLACK):
+        with db.db:
+            db.db.execute("UPDATE message_metadata SET checked_at=1 WHERE source='shadow'")
+        _, adapter = actor_stage_adapter([], shadow=lambda pid, mid: m)
+        result = {}
+        stage_metadata_shadow(adapter, db, result, time.monotonic() + 60, publish=publish, cfg=cfg)
+        return result["metadata_shadow"].get("reactions_changed", 0)
+
+    assert not refresh(message(reactions=reactions(viewed=1), is_pinned=True))
+    assert not refresh(message(reactions=[]), publish=False)
+    assert not refresh(message(reactions="bad"))
+    assert calls == []
+    assert refresh(message(reactions=[])) == 1
+    with db.db:
+        db.db.execute("UPDATE message_metadata SET last_error='reactions_invalid' WHERE source='capture'")
+    assert refresh(message(reactions=[])) == 1
+    assert not refresh(message(reactions=[]))
+    assert refresh(message(reactions=reactions(good=1)), cfg=None) == 1
+    assert refresh(message(reactions=[]), cfg={"notify": {"interactive": "off"}}) == 1
+    assert calls == [{"update_transport": "slack"}] * 2
 
 
 def test_stage_caps_four_per_tick_and_detects_swap_on_expiry(db, monkeypatch):
