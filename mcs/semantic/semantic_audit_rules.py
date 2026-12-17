@@ -92,24 +92,24 @@ def _preserve_scripts(text: str) -> str:
             out.append("_" + unicodedata.normalize("NFKC", ch))
         elif decomp.startswith("<fraction> "):
             if out and unicodedata.normalize("NFKC", out[-1])[-1:].isdigit():
-                out.append(" ")
-            out.append(unicodedata.normalize("NFKC", ch))
+                out.append("_")
+            out.append(unicodedata.normalize("NFKC", ch).replace("\u2044", "/"))
         else:
             out.append(ch)
     return "".join(out)
 
 
 def _mask_scripts(text: str) -> str:
-    """Blank out superscript/subscript/mixed-fraction runs before NFKC numeric extraction."""
+    """Blank out superscript/subscript/fraction runs before NFKC numeric extraction."""
     out = _preserve_scripts(text)
-    out = re.sub(r"[0-9０-９]*[\^_][0-9+\-]+", " ", out)
-    return re.sub(r"[0-9０-９]+\s+[0-9]+/[0-9]+", " ", out)
+    out = re.sub(r"[0-9０-９]*[\^_][0-9+\-]+(?:/[0-9]+)?", " ", out)
+    return re.sub(r"[0-9０-９]+/[0-9]+", " ", out)
 
 
 def _compact(text: str) -> str:
     """NFKC, case-folded spelling for a literal trace, keeping digit- and Latin-word-separating spaces."""
     folded = unicodedata.normalize("NFKC", _preserve_scripts(text)).casefold()
-    folded = folded.replace("\u00b5", "\u03bc")
+    folded = folded.replace("\u00b5", "\u03bc").replace("\u2044", "/")
     folded = _range_mark_re.sub("-", folded)
     parts = []
     in_space = False
@@ -136,12 +136,12 @@ def _bounded_literal_match(needle: str, haystack: str) -> bool:
     first, last = needle[0], needle[-1]
     left = ""
     if "0" <= first <= "9":
-        left = r"(?<![0-9^_])(?<![0-9][.,])"
+        left = r"(?<![0-9^_])(?<![0-9][.,/])"
     elif "a" <= first <= "z":
         left = r"(?<![a-z])"
     right = ""
     if "0" <= last <= "9":
-        right = r"(?![0-9]|[.,][0-9])"
+        right = r"(?![0-9]|[.,/][0-9])"
     elif "a" <= last <= "z" or last == "\u03bc":
         right = r"(?![a-z\u03bc])(?!/[0-9]*[a-z\u03bc一-龥々ヶ])"
     elif last == "%" or re.match(r"[一-龥々ヶ]", last):
