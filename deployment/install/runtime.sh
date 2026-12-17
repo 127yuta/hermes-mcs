@@ -963,10 +963,12 @@ EOF_MODEL_SPECS
                 '    <string>--top-k</string><string>20</string>' \
                 '    <string>--min-p</string><string>0.0</string>' \
                 '    <string>--presence-penalty</string><string>1.5</string>')"
-        else
-            MODEL_EXTRA_ARGS_XML='    <string>--spec-type</string><string>ngram-simple</string>'
         fi
-        export MODEL_EXTRA_ARGS_XML
+        # Qwen4 sets its own --spec-type above; any other model keeps ngram-simple
+        # at its original place so its rendered plist stays byte-identical.
+        SPEC_TYPE_ARGS_XML='    <string>--spec-type</string><string>ngram-simple</string>'
+        if model_profile_is_qwen4 "$MODEL_PROFILE"; then SPEC_TYPE_ARGS_XML=""; fi
+        export MODEL_EXTRA_ARGS_XML SPEC_TYPE_ARGS_XML
         sed -e "s|__LLAMA_BIN__|$(xml_sed "$LLAMA_BIN")|g" \
             -e "s|__PYTHON__|$(xml_sed "$MCS_PY")|g" \
             -e "s|__RUN_LOG_HELPER__|$(xml_sed "$RUN_LOG_HELPER")|g" \
@@ -975,7 +977,8 @@ EOF_MODEL_SPECS
             -e "s|__MODEL_NAME__|$(xml_sed "$MODEL_NAME")|g" \
             -e "s|__HERMES_HOME__|$(xml_sed "$RUNTIME_HOME")|g" \
             "$REPO/deployment/launchagents/ai.mcs.llamaserver.plist" \
-            | perl -pe 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // "" } s/^__MODEL_EXTRA_ARGS__$/$x/' \
+            | perl -ne 'BEGIN { $x = $ENV{MODEL_EXTRA_ARGS_XML} // ""; $t = $ENV{SPEC_TYPE_ARGS_XML} // "" }
+                next if /^__SPEC_TYPE_ARGS__$/ && $t eq ""; s/^__SPEC_TYPE_ARGS__$/$t/; s/^__MODEL_EXTRA_ARGS__$/$x/; print' \
             > "$LLAMA_PLIST.tmp"
         _changed=0
         if publish "$LLAMA_PLIST.tmp" "$LLAMA_PLIST"; then _changed=1; fi
@@ -1037,14 +1040,27 @@ EOF_MODEL_SPECS
             fi
         elif [ "$SERVING" -eq 1 ]; then
             # never interrupt a serving model mid-request — tell the user
-            _mark_reload_pending \
-                || warn "再起動待ちの記録を保存できません。次回の install.sh ではこの注意を表示しません"
+            _reload_marked=1
+            _mark_reload_pending || {
+                _reload_marked=0
+                warn "再起動待ちの記録を保存できません。次回の install.sh ではこの注意を表示しません"
+            }
             if [ "$_reload_was_pending" -eq 1 ]; then
                 warn "以前に更新した AI サーバーの起動設定がまだ反映されていません。稼働中の処理は保持しました。処理が終わってから次を実行して反映してください:"
             else
                 warn "AI サーバーの起動設定を更新しましたが、稼働中の処理は保持しました。処理が終わってから次を実行して反映してください:"
             fi
-            warn "  launchctl bootout gui/$(id -u)/ai.mcs.llamaserver; launchctl bootstrap gui/$(id -u) $(shell_quote "$LLAMA_PLIST") && rm -f $(shell_quote "$_reload_pending")"
+            # bootout returns before the job is gone; bootstrapping it at once is
+            # rejected (5: Input/output error), so wait for the unload first.
+            warn "  launchctl bootout gui/$(id -u)/ai.mcs.llamaserver; n=0; while [ \$n -lt 60 ] && launchctl print gui/$(id -u)/ai.mcs.llamaserver >/dev/null 2>&1; do sleep 1; n=\$((n+1)); done; launchctl bootstrap gui/$(id -u) $(shell_quote "$LLAMA_PLIST") && rm -f $(shell_quote "$_reload_pending")"
+            # The daily idle restart loads a pending plist only when the serving
+            # model stays the same (llamacpp_restart_if_idle.sh); only this
+            # installer records a new model as local_llm.model.
+            if ! confirm_live_model "$MODEL_NAME"; then
+                warn "  AI モデルが変わるため、毎日の定期再起動では反映しません。上のコマンドで反映した後、install.sh を再実行して設定の AI モデル名をそろえてください"
+            elif [ "$_reload_marked" -eq 1 ] && [ "$SKIP_SERVICES" -eq 0 ]; then
+                warn "  実行しなくても、AI サーバーの毎日の定期再起動が、処理の無いときにこの設定で読み込み直します"
+            fi
             sum "4/6 ローカルAI:      起動設定を更新、再起動待ち（上の注意を参照）"
         else
             launchctl bootout "gui/$(id -u)/ai.mcs.llamaserver" 2>/dev/null || true

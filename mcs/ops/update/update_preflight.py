@@ -190,8 +190,6 @@ def _selected_model_profile(cfg: dict, profiles: dict[str, list[tuple[str, int]]
         return "qwen4-35b-a3b-q4kxl"
     if gib >= 32:
         return "qwen4-35b-a3b-iq4xs"
-    if gib >= 24:
-        return "qwen4-35b-a3b-iq3xxs"
     return "qwen3.5-9b"
 
 
