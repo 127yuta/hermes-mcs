@@ -698,9 +698,11 @@ def test_a_long_extraction_backlog_still_lets_notification_free_semantic_work_ru
         monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
         monkeypatch.setattr(module, "_extraction_pending",
                             lambda led, *, recent_only, **kw: not recent_only)
+        # A released pass runs one held semantic job (it ends 'retry' to open no semantic-first window).
         monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s, **kw: seen.append(
             (module.time.monotonic(), kw.get("yield_to_extraction", False)))
-            or {"errors": [], "job_metrics": []})
+            or {"errors": [], "job_metrics": [] if kw.get("yield_to_extraction") else [
+                {"kind": "semantic", "status": "retry"}]})
 
     _run_context_lane(monkeypatch, tmp_path, "1", BUSY, prepare=prepare, scan_s=3.0)
     held = [held for _, held in seen]
@@ -708,6 +710,29 @@ def test_a_long_extraction_backlog_still_lets_notification_free_semantic_work_ru
     released = [at for at, held in seen if not held]
     assert all(b - a >= 10.0 for a, b in zip(released, released[1:]))
     assert held[0] is True   # the hold starts with the process, not released at once
+
+
+def test_a_released_pass_that_ran_only_quality_checks_keeps_the_hold_released(
+        monkeypatch, tmp_path):
+    """Extraction keeps queueing QC jobs, so a released pass may serve only those. It ran no
+    held semantic job, so the next pass stays released instead of holding history another
+    full limit."""
+    seen = []
+
+    def prepare(module):
+        monkeypatch.setattr(module, "_quiet_semantic_hold_max_s", 10.0)
+        monkeypatch.setattr(module, "circuit_open_s", lambda db: 0.0)
+        monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, *, recent_only, **kw: not recent_only)
+        monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s, **kw: seen.append(
+            (module.time.monotonic(), kw.get("yield_to_extraction", False)))
+            or {"errors": [], "job_metrics": [{"kind": "extract_qc", "status": "done"}]})
+
+    _run_context_lane(monkeypatch, tmp_path, "1", BUSY, prepare=prepare, scan_s=3.0)
+    released = [at for at, held in seen if not held]
+    assert len(released) >= 2
+    assert any(b - a < 10.0 for a, b in zip(released, released[1:]))
 
 
 @pytest.mark.parametrize("waiting", [True, False])

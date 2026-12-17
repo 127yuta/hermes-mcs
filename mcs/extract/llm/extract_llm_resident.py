@@ -812,8 +812,6 @@ def _main() -> int:
                 options = {**({"idle_drain": True} if idle_drain else {}),
                            **({"yield_to_extraction": True} if yield_to_extraction else {})}
                 sem = _background_semantic(led, stop, wait_s, **options)
-                if not yield_to_extraction and sem.get("skipped") != "lock_busy":
-                    quiet_semantic_drained_at = started
                 llm_availability.record_semantic_turn(
                     os.path.join(HOME, "data", llm_availability.SEMANTIC_TURNS_NAME),
                     sem.get("skipped") == "lock_busy")
@@ -823,6 +821,10 @@ def _main() -> int:
                                  ensure_ascii=False), flush=True)
                 jobs = [m for m in sem.get("job_metrics") or [] if m.get("kind") == "semantic"]
                 ran = any(m.get("status") in _SEMANTIC_WORK for m in jobs)
+                if not yield_to_extraction and ran:
+                    # Only a released pass that ran a semantic job restarts the hold:
+                    # a QC-only, empty or lock-busy pass left the held history waiting.
+                    quiet_semantic_drained_at = started
                 # Only a finished job or a saved stage (``progressed``) opens or extends the
                 # semantic-first window; a short, failed or erroring job and a busy lock did
                 # no semantic work, and narrowing extraction for them only idles it. Any job
