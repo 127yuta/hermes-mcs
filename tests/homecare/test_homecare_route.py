@@ -276,7 +276,7 @@ def test_grouped_individual_visits_need_one_destination_without_a_facility_addre
         assert shared["patient_id"] is None and shared["patient_name"] == "合成施設"
 
 
-def _visits_with_saved_points(db, actor, saved, *, facility=None):
+def _visits_with_saved_points(db, actor, saved, *, facility=None, at=None):
     address = "合成市2-2"
     patients, visits = [], []
     for index, lon in enumerate(saved):
@@ -284,7 +284,7 @@ def _visits_with_saved_points(db, actor, saved, *, facility=None):
         patients.append(pid)
         if facility is not None:
             _resident(db, actor, pid, facility)
-        start_time = None if facility is not None else f"{10 + index}:00"
+        start_time = at if facility is not None else f"{10 + index}:00"
         visits.append(_visit(db, actor, pid, start_time, staff=actor)["visit_id"])
         if lon is not None:
             db.execute("INSERT INTO patient_locations VALUES(?,?,?,?,?)",
@@ -292,17 +292,7 @@ def _visits_with_saved_points(db, actor, saved, *, facility=None):
     return address, patients, visits
 
 
-@pytest.mark.parametrize("saved, search, expected", [
-    ((None, 139.3, None), [138.0, 139.0], (None, 139.3, None)),
-    ((None, 139.3, None), [139.7], (139.7, 139.3, 139.7)),
-    ((139.3, None, None), [], (139.3, None, None)),
-    ((139.3, 139.4, None), [], (139.3, 139.4, None)),
-    ((139.3, None, 139.4), [], (139.3, None, 139.4)),
-])
-def test_same_address_at_different_stops_keeps_search_results_separate_from_saved_points(
-        db, tmp_path, saved, search, expected):
-    actor = _actor(db)
-    address, patients, visits = _visits_with_saved_points(db, actor, saved)
+def _plan_with_address_results(db, tmp_path, actor, address, search):
     searched, jobs = [], []
 
     def fetch(request):
@@ -316,6 +306,21 @@ def test_same_address_at_different_stops_keeps_search_results_separate_from_save
         return _fetch_stub(request)
 
     planned = route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)
+    return planned, searched, jobs
+
+
+@pytest.mark.parametrize("saved, search, expected", [
+    ((None, 139.3, None), [138.0, 139.0], (None, 139.3, None)),
+    ((None, 139.3, None), [139.7], (139.7, 139.3, 139.7)),
+    ((139.3, None, None), [], (139.3, None, None)),
+    ((139.3, 139.4, None), [], (139.3, 139.4, None)),
+    ((139.3, None, 139.4), [], (139.3, None, 139.4)),
+])
+def test_same_address_at_different_stops_keeps_search_results_separate_from_saved_points(
+        db, tmp_path, saved, search, expected):
+    actor = _actor(db)
+    address, patients, visits = _visits_with_saved_points(db, actor, saved)
+    planned, searched, jobs = _plan_with_address_results(db, tmp_path, actor, address, search)
     assert searched == [SETTINGS["origin_address"], address]
     assert planned["unlocated"] == [visit for visit, lon in zip(visits, expected) if lon is None]
     assert jobs == [[lon, 35.0] for lon in expected if lon is not None]
@@ -335,6 +340,45 @@ def test_one_stop_never_copies_a_saved_point_before_checking_all_residents(db, t
     planned = route.plan(db, _settings(tmp_path), DAY, actor=actor, fetch=fetch)
     assert not planned["stops"] and planned["unlocated"] == visits
     assert dict(db.execute("SELECT patient_id,lon FROM patient_locations")) == {patients[0]: 139.3, patients[2]: 139.4}
+
+
+@pytest.mark.parametrize("saved", [(139.3, None), (None, 139.3)])
+def test_another_visit_to_the_located_resident_does_not_break_the_shared_stop(db, tmp_path, saved):
+    actor = _actor(db)
+    facility = _facility(db, actor, address="")
+    address, patients, together = _visits_with_saved_points(db, actor, saved, facility=facility, at="10:00")
+    owner = saved.index(139.3)
+    later = _visit(db, actor, patients[owner], "14:00", staff=actor)["visit_id"]
+
+    for _ in range(2):
+        planned, searched, jobs = _plan_with_address_results(db, tmp_path, actor, address, [139.301])
+        assert searched == [SETTINGS["origin_address"]]
+        assert jobs == [[139.3, 35.0]] * 2
+        assert planned["unlocated"] == []
+        assert [stop["visit_ids"] for stop in planned["stops"]] == [together, [later]]
+    stored = db.execute("SELECT patient_id,lon,located_at FROM patient_locations")
+    assert {pid: (lon, when) for pid, lon, when in stored} == dict.fromkeys(patients, (139.3, 100.0 + owner))
+
+
+@pytest.mark.parametrize("together_at, alone_at", [("10:00", "14:00"), ("14:00", "10:00")])
+@pytest.mark.parametrize("own_lon", [None, 139.301])
+def test_shared_position_does_not_leak_to_a_separate_visit_to_the_recipient(
+        db, tmp_path, together_at, alone_at, own_lon):
+    actor = _actor(db)
+    facility = _facility(db, actor, address="")
+    address, patients, together = _visits_with_saved_points(
+        db, actor, (139.3, None), facility=facility, at=together_at)
+    alone = _visit(db, actor, patients[1], alone_at, staff=actor)["visit_id"]
+    search = [] if own_lon is None else [own_lon]
+    planned, searched, jobs = _plan_with_address_results(db, tmp_path, actor, address, search)
+    assert searched == [SETTINGS["origin_address"], address]
+    stored = dict(db.execute("SELECT patient_id,lon FROM patient_locations"))
+    if own_lon is None:
+        assert planned["unlocated"] == [alone] and planned["stops"][0]["visit_ids"] == together
+        assert jobs == [[139.3, 35.0]] and stored == {patients[0]: 139.3}
+    else:
+        assert planned["unlocated"] == together and planned["stops"][0]["visit_ids"] == [alone]
+        assert jobs == [[own_lon, 35.0]] and stored == {patients[0]: 139.3, patients[1]: own_lon}
 
 
 def test_correcting_a_conflicting_address_restores_each_patient_without_a_second_lookup(db, tmp_path):
